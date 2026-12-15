@@ -648,6 +648,11 @@ impl NavigationId {
 /// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
+    /// The first invalid control whose invalid event was not canceled.
+    ValidationMessage {
+        node: NodeHandle,
+        message: String,
+    },
     /// A page requested a simple dialog. The headless answer has already been supplied.
     SimpleDialog {
         kind: &'static str,
@@ -3592,6 +3597,15 @@ impl View {
     }
 
     fn flush_rendering(&mut self, notify: bool) {
+        if let Some(page) = self.page.as_mut()
+            && let Some(n) = page.document.take_invalid()
+            && page.document.contains(n)
+        {
+            self.events.push_back(ViewEvent::ValidationMessage {
+                node: NodeHandle::of(n),
+                message: page.document.validation_message(n),
+            });
+        }
         self.flush_rendering_inner(notify);
         // Images the update looked up may have been blocked by the resource policy.
         self.queue_blocked_images();

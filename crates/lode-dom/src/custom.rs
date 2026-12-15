@@ -7,6 +7,7 @@ const MAX_BYTES: usize = 2 << 20;
 
 #[derive(Clone, Debug)]
 pub enum Reaction {
+    Reset(NodeId),
     Connected(NodeId),
     Disconnected(NodeId),
     Attribute(NodeId, String, Option<String>, Option<String>),
@@ -16,6 +17,7 @@ pub(super) struct Registry {
     names: HashSet<String>,
     upgraded: HashSet<NodeId>,
     pending: Vec<Reaction>,
+    forms_dirty: bool,
     bytes: usize,
 }
 
@@ -59,8 +61,18 @@ impl Document {
         }
     }
 
+    pub(super) fn reset_reaction(&mut self, id: NodeId) {
+        if self.is_associated(id)
+            && let Some(r) = &mut self.custom
+            && r.pending.len() < MAX_PENDING
+        {
+            r.pending.push(Reaction::Reset(id))
+        }
+    }
     pub fn reactions_pending(&self) -> bool {
-        self.custom.as_ref().is_some_and(|r| !r.pending.is_empty())
+        self.custom
+            .as_ref()
+            .is_some_and(|r| r.forms_dirty || !r.pending.is_empty())
     }
 
     pub fn take_reactions(&mut self) -> Vec<Reaction> {
@@ -68,6 +80,7 @@ impl Document {
             return vec![];
         };
         r.bytes = 0;
+        r.forms_dirty = false;
         std::mem::take(&mut r.pending)
     }
 
@@ -75,6 +88,11 @@ impl Document {
         let Some(mut r) = self.custom.take() else {
             return;
         };
+        if !self.validation.associated.is_empty()
+            && matches!(m, Mutation::Children { .. } | Mutation::Attribute { .. })
+        {
+            r.forms_dirty = true;
+        }
         if r.pending.len() < MAX_PENDING {
             r.record(self, m, old)
         }

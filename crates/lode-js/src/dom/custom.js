@@ -1,6 +1,6 @@
 // Autonomous custom elements. Only native HTML wrappers can be upgraded.
 // Pin successful instances so the wrapper cache cannot lose their prototypes.
-(function(watch,local,take){
+(function(watch,local,take,controls){
     "use strict";
     const bind=f=>Function.call.bind(f), apply=Reflect.apply, construct=Reflect.construct;
     const def=Object.defineProperty, desc=Object.getOwnPropertyDescriptor, setProto=Object.setPrototypeOf;
@@ -41,6 +41,7 @@
         if(building && building.d===d){
             if(building.used)throw new Type("Already constructed");
             building.used=true;
+            controls.init(building.el,d.associated);
             return building.el;
         }
         if(size(instances)>=4096)throw limit();
@@ -48,6 +49,7 @@
         setProto(el,d.proto);
         set(instances,el,d);
         watch(el);
+        controls.init(el,d.associated);
         return el;
     }
     HTMLElement.prototype=H.prototype;
@@ -80,6 +82,7 @@
             watch(el);
         }catch(e){report(e);return}finally{building=outer;depth--}
         for(let i=0;i<initial.length;i++)invoke(el,"attributeChangedCallback",initial[i]);
+        controls.sync(invoke);
         if(wasConnected)invoke(el,"connectedCallback",[]);
     }
     function tree(root,filter){
@@ -108,6 +111,7 @@
             if(key==="connectedCallback"&&get(instances,el)===undefined)upgrade(el);
             else invoke(el,key,args);
         }
+        controls.sync(invoke);
     }
     def(globalThis,"__lodeCustom",{value:deliver});
     method(D,"createElement",function(name){
@@ -151,8 +155,8 @@
             try{
                 const proto=ctor.prototype;
                 if(!proto||typeof proto!=="object")throw new Type("Expected prototype");
-                d={name,ctor,proto,observed:[]};
-                for(const key of ["connectedCallback","disconnectedCallback","adoptedCallback","attributeChangedCallback"]){
+                d={name,ctor,proto,observed:[],associated:!!ctor.formAssociated};
+                for(const key of ["connectedCallback","disconnectedCallback","adoptedCallback","attributeChangedCallback","formAssociatedCallback","formResetCallback","formDisabledCallback"]){
                     const callback=proto[key];
                     if(callback!==undefined&&typeof callback!=="function")throw new Type("Invalid callback");
                     d[key]=callback;

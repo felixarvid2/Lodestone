@@ -73,6 +73,7 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "blur",
     "input",
     "change",
+    "invalid",
     "submit",
     "reset",
     "load",

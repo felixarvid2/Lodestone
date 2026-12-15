@@ -87,8 +87,7 @@
 //! documents the scan caps): `:checked`, `:disabled`, `:enabled`, `:placeholder-shown`,
 //! `:default`, `:indeterminate` (radio groups without a checked member, `progress` without
 //! `value`; a checkbox's script-only `indeterminate` is never set), `:read-only`, `:read-write`,
-//! `:required` and `:optional`. Each is a pseudo-class `(0,1,0)`. There is no `:valid` /
-//! `:invalid` / `:in-range` (no constraint validation) and no `:user-valid`.
+//! `:required` and `:optional`. Each is a pseudo-class `(0,1,0)`. Validation uses the DOM form state, including user interaction.
 //!
 //! Everything else (other pseudo-classes, other pseudo-elements, namespaces, other attribute
 //! operators, unknown attribute flags) makes the selector invalid, and an invalid selector
@@ -280,11 +279,13 @@ pub(crate) enum FormState {
     ReadOnly,
     ReadWrite,
     Required,
+    Validity(bool, bool),
     Optional,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pseudo {
+    CustomState(String),
     Nth(Nth),
     /// `:nth-child(An+B of S)` / `:nth-last-child(An+B of S)`: `nth.of_type` is false. `of` is
     /// the non-empty list of complex selectors S (not forgiving: one invalid selector makes the
@@ -497,6 +498,18 @@ fn parse_compound(
                         }
                         "read-only" => Some(Pseudo::State(State::Form(FormState::ReadOnly))),
                         "read-write" => Some(Pseudo::State(State::Form(FormState::ReadWrite))),
+                        "valid" => {
+                            Some(Pseudo::State(State::Form(FormState::Validity(true, false))))
+                        }
+                        "invalid" => Some(Pseudo::State(State::Form(FormState::Validity(
+                            false, false,
+                        )))),
+                        "user-valid" => {
+                            Some(Pseudo::State(State::Form(FormState::Validity(true, true))))
+                        }
+                        "user-invalid" => {
+                            Some(Pseudo::State(State::Form(FormState::Validity(false, true))))
+                        }
                         "required" => Some(Pseudo::State(State::Form(FormState::Required))),
                         "optional" => Some(Pseudo::State(State::Form(FormState::Optional))),
                         other => return Err(format!("unsupported pseudo-class `:{other}`")),
@@ -536,6 +549,19 @@ fn parse_compound(
                                 ));
                             }
                             Pseudo::Has(parse_has_list(toks, pos, depth + 1, nodes)?)
+                        }
+                        "state" => {
+                            skip_ws(toks, pos);
+                            let Some(Token::Ident(name)) = toks.get(*pos) else {
+                                return Err("expected a custom state".into());
+                            };
+                            *pos += 1;
+                            skip_ws(toks, pos);
+                            if !matches!(toks.get(*pos), Some(Token::RParen)) {
+                                return Err("invalid custom state".into());
+                            }
+                            *pos += 1;
+                            Pseudo::CustomState(name.clone())
                         }
                         "lang" => Pseudo::Lang(parse_lang_list(toks, pos, nodes)?),
                         other => return Err(format!("unsupported pseudo-class `:{other}()`")),
@@ -656,6 +682,7 @@ fn compound_contains_has(c: &Compound) -> bool {
         Pseudo::Nth(_)
         | Pseudo::Only { .. }
         | Pseudo::State(_)
+        | Pseudo::CustomState(_)
         | Pseudo::Lang(_)
         | Pseudo::Nesting => false,
     })
@@ -673,7 +700,11 @@ fn compound_uses_pointer_state(c: &Compound) -> bool {
         Pseudo::Has(rels) => rels.iter().any(|r| complex_uses_pointer_state(&r.parts)),
         Pseudo::Logical(_, args) => args.iter().any(|a| complex_uses_pointer_state(a)),
         Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_uses_pointer_state(a)),
-        Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting | Pseudo::Lang(_) => false,
+        Pseudo::Nth(_)
+        | Pseudo::Only { .. }
+        | Pseudo::Nesting
+        | Pseudo::CustomState(_)
+        | Pseudo::Lang(_) => false,
     })
 }
 
@@ -784,6 +815,7 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
     for p in &c.pseudos {
         match p {
             Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => {}
+            Pseudo::CustomState(_) => mark(f, pos, |n| n.all = true),
             Pseudo::Lang(_) => {
                 // The nearest `lang` attribute at or above an element gives its language
                 // (HTML §3.2.6.2), so a change to it can change the element and
@@ -830,6 +862,7 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
                     );
                     mark(f, pos, |n| n.all = true);
                 }
+                FormState::Validity(..) => f.global = true,
                 FormState::Required | FormState::Optional => {}
                 FormState::PlaceholderShown => f.text = true,
             },
@@ -1209,7 +1242,11 @@ fn compound_specificity(c: &Compound) -> Specificity {
     );
     for p in &c.pseudos {
         let extra = match p {
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Lang(_) => (0, 1, 0),
+            Pseudo::Nth(_)
+            | Pseudo::Only { .. }
+            | Pseudo::State(_)
+            | Pseudo::CustomState(_)
+            | Pseudo::Lang(_) => (0, 1, 0),
             // Replaced before the selector is used (see `Pseudo::Nesting`).
             Pseudo::Nesting => (0, 0, 0),
             // The pseudo-class itself plus the most specific selector of S (Selectors 4).
@@ -1424,7 +1461,11 @@ fn count_nesting(c: &Compound) -> usize {
             Pseudo::Logical(_, args) => args.iter().map(complex).sum(),
             Pseudo::NthOf { of, .. } => of.iter().map(complex).sum(),
             Pseudo::Has(rels) => rels.iter().map(|r| complex(&r.parts)).sum(),
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Lang(_) => 0,
+            Pseudo::Nth(_)
+            | Pseudo::Only { .. }
+            | Pseudo::State(_)
+            | Pseudo::CustomState(_)
+            | Pseudo::Lang(_) => 0,
         })
         .sum()
 }
@@ -1456,7 +1497,11 @@ fn resolve_compound(c: &mut Compound, repl: &Repl<'_>) {
             Pseudo::Has(rels) => rels
                 .iter_mut()
                 .for_each(|r| resolve_complex(&mut r.parts, repl)),
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Lang(_) => {}
+            Pseudo::Nth(_)
+            | Pseudo::Only { .. }
+            | Pseudo::State(_)
+            | Pseudo::CustomState(_)
+            | Pseudo::Lang(_) => {}
         }
         c.pseudos.push(p);
     }
@@ -1482,6 +1527,7 @@ fn complex_depth(parts: &[Part]) -> usize {
             Pseudo::Nth(_)
             | Pseudo::Only { .. }
             | Pseudo::State(_)
+            | Pseudo::CustomState(_)
             | Pseudo::Lang(_)
             | Pseudo::Nesting => 0,
         })
@@ -1503,6 +1549,7 @@ fn complex_nodes(parts: &[Part]) -> usize {
                     Pseudo::NthOf { of, .. } => of.iter().map(|x| complex_nodes(x)).sum(),
                     Pseudo::Has(rels) => rels.iter().map(|r| complex_nodes(&r.parts)).sum(),
                     Pseudo::Lang(ranges) => ranges.len(),
+                    Pseudo::CustomState(_) => 1,
                     Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => 0,
                 })
                 .sum::<usize>()
@@ -1643,6 +1690,7 @@ fn compound_contains_scope(c: &Compound) -> bool {
             | Pseudo::Only { .. }
             | Pseudo::State(_)
             | Pseudo::Nesting
+            | Pseudo::CustomState(_)
             | Pseudo::Lang(_) => false,
         })
 }
@@ -2194,6 +2242,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
                 FormState::ReadOnly => {
                     el.data.namespace == lode_dom::Namespace::Html && !form::is_read_write(doc, n)
                 }
+                FormState::Validity(valid, user) => doc.matches_validity(n, *valid, *user),
                 FormState::Required => form::matches_required(doc, n, true),
                 FormState::Optional => form::matches_required(doc, n, false),
             }
@@ -2201,6 +2250,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         Pseudo::State(State::Link) => {
             (el.data.name == "a" || el.data.name == "area") && el.data.attr("href").is_some()
         }
+        Pseudo::CustomState(name) => el.doc.custom_state(el.node, name),
         Pseudo::Lang(ranges) => matches_lang(ranges, el, m),
         Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_complex(c, el, m)),
         Pseudo::Logical(_, args) => args.iter().any(|c| matches_complex(c, el, m)),

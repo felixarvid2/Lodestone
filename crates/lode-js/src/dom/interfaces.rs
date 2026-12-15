@@ -135,6 +135,9 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         Some(&html_element),
         forms::option_members,
     )?;
+    let fieldset = define(ctx, "HTMLFieldSetElement", Some(&html_element), |_| {})?;
+    let output = define(ctx, "HTMLOutputElement", Some(&html_element), |_| {})?;
+    let object = define(ctx, "HTMLObjectElement", Some(&html_element), |_| {})?;
     let button = define(ctx, "HTMLButtonElement", Some(&html_element), |_| {})?;
     let form = define(
         ctx,
@@ -182,6 +185,9 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         select: select.proto,
         option: option.proto,
         button: button.proto,
+        fieldset: fieldset.proto,
+        output: output.proto,
+        object: object.proto,
         form: form.proto,
         script: script.proto,
         link: link.proto,

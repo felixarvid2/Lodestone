@@ -318,3 +318,49 @@ fn stream_transform_waits_for_demand_and_strategy_does_not_receive_the_queue() {
     })().catch(e=>globalThis.asyncResult=e.name+":"+e.message);"###,
     );
 }
+
+#[test]
+fn validity_flags_and_form_elements() {
+    check(
+        r###"
+    m.innerHTML='<form><fieldset><input required pattern="[a-z]{3}"><textarea minlength=3></textarea><select required><option value="">pick</option></select></fieldset></form>';
+    const f=m.firstChild,i=f.querySelector("input"),t=f.querySelector("textarea"),sel=f.querySelector("select"),s=i.validity;
+    ok(s instanceof ValidityState && s.valueMissing && !f.checkValidity() && f.matches(":invalid"),"missing");
+    i.value="abc";ok(s.valid && i.matches(":valid"),"pattern pass");
+    i.value="a1";ok(s.patternMismatch,"pattern");
+    i.type="number";i.min="4";i.max="10";i.step="2";i.value="5";ok(s.stepMismatch,"step");
+    i.value="0";ok(s.rangeUnderflow,"min");i.value="20";ok(s.rangeOverflow,"max");
+    i.type="email";i.value="wrong";ok(s.typeMismatch,"email");
+    i.type="url";ok(s.typeMismatch,"url");
+    t.value="aa";ok(t.validity.tooShort,"short");
+    t.setCustomValidity("fix");ok(t.validationMessage==="fix"&&t.validity.customError,"custom");
+    ok(sel.validity.valueMissing,"placeholder");
+    f.firstChild.disabled=true;ok(f.checkValidity()&&!i.willValidate,"disabled");
+    "###,
+    );
+}
+#[test]
+fn internals_association_and_validity() {
+    check(
+        r###"
+    const calls=[];
+    m.innerHTML='<form id=f><x-amount name=amt></x-amount></form>';
+    class Amount extends HTMLElement {
+        static formAssociated=true;
+        constructor(){super();this.ctl=this.attachInternals()}
+        formAssociatedCallback(f){calls.push(f?.id??"-")}
+        formDisabledCallback(v){calls.push(v)}
+        formResetCallback(){calls.push("reset")}
+    }
+    customElements.define("x-amount",Amount);
+    const f=m.firstChild,x=f.firstChild,c=x.ctl;
+    ok(c instanceof ElementInternals && c.form===f && f.elements[0]===x,"owner");
+    c.setFormValue("23");c.setValidity({valueMissing:true},"amount needed");
+    ok(!f.checkValidity() && c.validity.valueMissing && x.matches(":invalid"),"validity");
+    c.setValidity({});c.states.add("chosen");
+    ok(x.matches(":state(chosen)") && f.checkValidity(),"state");
+    x.setAttribute("disabled","");x.removeAttribute("disabled");f.reset();x.remove();
+    ok(calls.join()==="f,true,false,reset,-","callbacks "+calls);
+    "###,
+    );
+}

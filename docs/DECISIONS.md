@@ -163,6 +163,11 @@ requires Rust 1.88. Its licence permits MIT and BSD-3-Clause. The lockfile adds
 `core_detect` and `multiversion_no_op` alongside it. Base64 and URL parsing already use
 workspace dependencies.
 
+**Constraint validation (2026-12-15).** `regex-lite` 0.1.9 is the current crates.io
+release from rust-lang/regex, maintained together with regex and licensed MIT or
+Apache-2.0. It has no dependencies. Its linear-time engine supports size and nesting
+limits for untrusted form patterns. ECMAScript-only syntax is outside this subset.
+
 ## D10: Networking in `lode-net`
 
 Date: 2026-12-06

@@ -480,7 +480,7 @@ See the limits in [the security model](../SECURITY_MODEL.md).
 `submit` event with `submitter` synchronously. `submit()` skips that event. Successful
 controls and submitter overrides are captured before returning to the caller. The latest
 queued request runs on the next pump. `stop()` or a newer embedder navigation cancels it.
-Constraint validation and dedicated event constructors remain open.
+Interactive validation runs before the submit event.
 
 ### Web storage
 
@@ -678,8 +678,7 @@ operations deliver reactions synchronously after releasing document borrows.
 Parser-created elements are upgraded at the next script or event checkpoint.
 Successful construction updates `:defined`. The registry retains the wrapper
 of each attempted upgrade for this realm's lifetime, including failed attempts.
-Shadow DOM, customized built-ins (`is=`) and form-associated custom elements
-are unsupported.
+Shadow DOM and customized built-ins (`is=`) are unsupported.
 
 ### Simple dialogs
 
@@ -741,6 +740,20 @@ Boundary events use the previous hit and its inclusive ancestors. The view reche
 last pointer position after rendering, also when a stationary mouse crosses a moved
 element. Enter and leave do not bubble. Related targets stay inside the same document.
 Canceling a middle-button `auxclick` prevents default link activation.
+
+### Validation and form-associated elements
+
+`ValidityState` is live. A checked control receives a cancelable `invalid` event
+on failure. Interactive submission honors `novalidate` and `formnovalidate`.
+The first unsuppressed error gets focus and a `ValidationMessage` report.
+Direct `form.submit()` skips validation. Patterns use the regex-lite subset,
+with full-string matching. Time and date controls retain their text-field behavior.
+
+`static formAssociated` opts an autonomous element into form ownership, validation,
+reset and disabled callbacks. `attachInternals()` also exposes `states` for `:state()`.
+FormData retains files and form entry lists use the filename for text encodings.
+The navigation host still disallows multipart submissions. `formStateRestoreCallback`
+has no session-history integration.
 
 ### What does not exist
 

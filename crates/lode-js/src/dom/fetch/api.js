@@ -162,11 +162,12 @@
     }
     iterable(Headers.prototype,headerData,"Headers");
 
+    const customEntries=globalThis.__lodeFormEntries,FileCtor=File;
     function formEdit(form, name, value, mode) {
         const data = required(formData,form);
         name = bounded(str(name),1048576);
-        if (mode !== "delete" && value instanceof BlobCtor) throw new Type("Binary uploads are not supported");
-        if (mode !== "delete") value = bounded(str(value),1048576);
+        if (mode !== "delete" && value instanceof BlobCtor && !(value instanceof FileCtor)) throw new Type("Binary uploads are not supported");
+        if (mode !== "delete" && !(value instanceof FileCtor)) value = bounded(str(value),1048576);
         const list = slice(data.list);
         let pos = list.length;
         if (mode !== "append") {
@@ -176,7 +177,7 @@
         }
         if (mode !== "delete") splice(list,pos,0,[name,value]);
         let size = 0;
-        for (let i = 0; i < list.length; ++i) size += list[i][0].length + list[i][1].length;
+        for (let i = 0; i < list.length; ++i) size += list[i][0].length + (list[i][1] instanceof FileCtor?list[i][1].size:list[i][1].length);
         if (list.length > 1024 || size > 1048576) throw new Type("FormData limit");
         data.list = list;
     }
@@ -185,9 +186,12 @@
             set(formData,this,{list:[]});
             if (form === undefined) return;
             if (!(form instanceof HTMLFormElement)) throw new Type("Expected a form");
-            const controls = form.querySelectorAll("input,textarea,select");
+            const controls=Array.from(form.elements);
             for (let i = 0; i < controls.length; ++i) {
                 const c = controls[i], name = c.getAttribute("name");
+                const entries=customEntries?.(c);
+                if(entries){for(const [k,v] of entries)if(k)formEdit(this,k,v,"append");continue}
+                if(!["input","select","textarea"].includes(c.localName)||c.matches(":disabled"))continue;
                 const t = lower(c.getAttribute("type") || "text");
                 if (!name || c.hasAttribute("disabled") || token(/^(button|file|reset|submit|image)$/,t)) continue;
                 if ((t === "checkbox" || t === "radio") && !c.checked) continue;
@@ -238,6 +242,7 @@
         let body = "";
         const crlf = s => replace(s,/\r\n|\r|\n/g,"\r\n");
         for (let i=0; i<fields.length; ++i) {
+            if(fields[i][1] instanceof BlobCtor)throw new Type("Binary uploads are not supported");
             const name = replace(crlf(fields[i][0]), /[\r\n"]/g, c => c === '"' ? "%22" : c === "\r" ? "%0D" : "%0A");
             body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name +
                 "\"\r\n\r\n" + crlf(fields[i][1]) + "\r\n";

@@ -1059,3 +1059,37 @@ fn pointer_boundaries_rehit_after_layout_and_middle_activation() {
         assert_eq!(messages(&settle(&mut v)), ["b auxclick - true 1"]);
     });
 }
+
+#[test]
+fn validation_blocks_submit_and_invalid_cancellation_suppresses_reporting() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<form><input id=x required><button>Send</button></form>
+        <script>
+        const f=document.forms[0],x=f.querySelector("input");
+        x.oninvalid=e=>console.log(e.type,e.bubbles,e.cancelable);
+        f.onsubmit=e=>{e.preventDefault();console.log("submit")};
+        f.requestSubmit();
+        </script>"#,
+        );
+        assert_eq!(messages(&events), ["invalid false true"]);
+        click_row(&mut v, 1);
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["invalid false true"]);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::ValidationMessage { .. }))
+        );
+        assert_eq!(v.focused_id().as_deref(), Some("x"));
+        assert!(v.evaluate_script("x.oninvalid=e=>e.preventDefault();f.requestSubmit();f.noValidate=true;f.requestSubmit()"));
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["submit"]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::ValidationMessage { .. }))
+        );
+    });
+}

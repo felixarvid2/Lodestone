@@ -1535,6 +1535,15 @@ The view retains at most 128 element IDs for boundary events per pointer and
 checks the frame generation before reusing a target. Layout-induced crossings run
 at most once per pump.
 
+### Validation and form-associated elements
+
+The document retains at most 4,096 custom errors of 4,096 bytes and 4,096 associated
+elements. Their aggregate submission values have a 1 MiB budget and at most 1,024
+entries per control. Each custom state set has up to 64 names of 128 bytes.
+Form patterns use a linear matcher, 1,024 bytes of source, nesting 32 and 32 KiB of
+compiled state. Pattern matching rejects values over 65,536 bytes. Unsupported or
+invalid patterns are ignored. Validation shares the existing bounded control scan.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in
