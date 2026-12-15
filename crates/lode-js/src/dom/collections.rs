@@ -345,6 +345,25 @@ impl Iterator for ElementsBelow<'_> {
     }
 }
 
+/// `alias(wrapper, list)`, for shims only: `wrapper` (a shim's own proxy over the collection
+/// proxy `list`, such as `select.options`) is unwrapped to the same collection, so the
+/// `HTMLCollection` members work with it as `this`. A wrapper is registered once and never
+/// re-pointed.
+pub(super) fn alias(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let wrapper = args
+        .first()
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?
+        .clone();
+    let target = this_collection(&args.get(1).cloned().unwrap_or_default(), ctx)?;
+    let data = unwrap_data(ctx)?;
+    if wrapper.is::<Collection>() || data.targets.has(&wrapper, ctx)? {
+        return Err(illegal());
+    }
+    data.targets.set(&wrapper, target.into(), ctx)?;
+    Ok(JsValue::undefined())
+}
+
 /// The real collection object behind `this` (the object itself, or the target of its proxy).
 fn this_collection(this: &JsValue, ctx: &mut Context) -> JsResult<JsObject> {
     let obj = this.as_object().ok_or_else(illegal)?;

@@ -1,5 +1,5 @@
 // The same pinned live collections and DOM edits as children and appendChild.
-(function(list, owner){
+(function(list, owner, alias){
     "use strict";
     const define=Object.defineProperty, desc=Object.getOwnPropertyDescriptor, create=Object.create;
     const bind=fn=>Function.call.bind(fn), get=bind(Element.prototype.getAttribute);
@@ -152,7 +152,7 @@
             has(t,k){return exists(t,k)||exists(l,k)},
             set(t,k,v,r){return options&&numeric(k)?setIndex(el,k>>>0,v):write(t,k,v,r)}
         });
-        save(owners,p,el);save(collections,p,l);return p;
+        save(owners,p,el);save(collections,p,l);alias(p,l);return p;
     }
     live(sel,"options",1,(l,s)=>specialized(l,s,true));
     live(form,"elements",0,(l,f)=>specialized(l,f,false));

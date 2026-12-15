@@ -77,7 +77,11 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     factory(
         ctx,
         include_str!("elements.js"),
-        &[super::forms::collection, super::forms::owner],
+        &[
+            super::forms::collection,
+            super::forms::owner,
+            super::collections::alias,
+        ],
     )?;
     super::image::install(ctx)?;
     super::idle::install(ctx)?;
