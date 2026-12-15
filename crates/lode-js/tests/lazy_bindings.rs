@@ -16,8 +16,10 @@ fn on_big_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) ->
 
 fn context(eager: bool, limits: Limits) -> JsContext {
     lode_js::dom::lazy::set_eager_bindings(eager);
-    let d = lode_html::parse_document("<!doctype html><body><canvas width=4 height=3></canvas>")
-        .document;
+    let d = lode_html::parse_document(
+        "<!doctype html><style>p { color: red }</style><body><canvas width=4 height=3></canvas>",
+    )
+    .document;
     let mut c = JsContext::new(limits);
     c.attach_document(Rc::new(RefCell::new(d))).unwrap();
     lode_js::dom::lazy::set_eager_bindings(false);
@@ -34,7 +36,9 @@ fn text(c: &mut JsContext, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CanvasRenderingContext2D", "ImageData", "CanvasGradient"];
+    const lazy = ["CanvasRenderingContext2D", "ImageData", "CanvasGradient", "CSSRule", "CSSRuleList",
+        "StyleSheetList", "CSSStyleSheet", "CSSStyleRule", "CSSMediaRule", "CSSImportRule",
+        "CSSFontFaceRule", "CSSKeyframesRule", "MediaList"];
     const out = [], g = Object.getOwnPropertyNames(globalThis);
     out.push("global:" + g.join(","));
     for (const n of g) {
@@ -69,7 +73,7 @@ const SHAPES: &str = r#"(() => {
 })()"#;
 
 /// Uses every lazy binding once, so that all of them are installed.
-const TOUCH: &str = "typeof ImageData";
+const TOUCH: &str = "typeof ImageData + typeof CSSRule";
 
 #[test]
 fn a_lazy_install_gives_the_surface_of_an_eager_install() {
@@ -121,6 +125,13 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             "delete window.ImageData; typeof CanvasGradient + ('ImageData' in window)",
             "function ImageData() { return 1 } typeof CanvasGradient + String(ImageData())",
             "var ImageData; typeof ImageData",
+            "String(document.styleSheets.length) + document.styleSheets[0].cssRules[0].selectorText",
+            "typeof CSSStyleSheet + new CSSStyleSheet().cssRules.length",
+            "document.adoptedStyleSheets = [new CSSStyleSheet()]; String(document.adoptedStyleSheets.length)",
+            "String(CSSRule.MEDIA_RULE) + typeof MediaList",
+            "const s = document.createElement('style'); s.textContent = 'a{}b{}'; document.body.append(s); String(s.sheet.cssRules.length) + s.disabled",
+            "String(document.querySelector('style').sheet instanceof CSSStyleSheet)",
+            "delete Document.prototype.styleSheets; typeof CSSRule + typeof document.styleSheets",
             "const g = Object.getOwnPropertyDescriptor(globalThis, 'ImageData').get; typeof g.call(globalThis) + typeof g.call(globalThis)",
         ];
         for src in cases {
@@ -130,6 +141,8 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             // Reading the placeholder's getter only works in the lazy context.
             if !src.starts_with("const g") {
                 assert_eq!(lazy.eval(src), want, "{src}");
+                lazy.eval(TOUCH).unwrap();
+                eager.eval(TOUCH).unwrap();
                 assert_eq!(text(&mut lazy, SHAPES), text(&mut eager, SHAPES), "{src}");
             } else {
                 assert_eq!(lazy.eval(src), Ok(Value::String("functionfunction".into())));
@@ -163,6 +176,14 @@ const HOSTILE: &str = r#"
     globalThis.WeakMap = hit("WeakMap"); globalThis.String = hit("String"); globalThis.TypeError = hit("TypeError");
     globalThis.DOMException = hit("DOMException"); globalThis.Uint8ClampedArray = hit("Uint8ClampedArray");
     globalThis.HTMLCanvasElement = hit("HTMLCanvasElement");
+    Map.prototype.set = hit("Map.set"); Map.prototype.get = hit("Map.get"); Array.from = hit("Array.from");
+    const globals = ["Map", "Proxy", "Document", "HTMLStyleElement", "HTMLLinkElement", "Symbol"];
+    for (let i = 0; i < globals.length; i++) {
+        const fake = hit(globals[i]), statics = ["iterator", "from", "of"];
+        for (let j = 0; j < statics.length; j++)
+            define(fake, statics[j], { __proto__: null, get: hit(globals[i] + "." + statics[j]) });
+        globalThis[globals[i]] = fake;
+    }
     F.call = hit("call"); F.bind = hit("bind"); F.apply = hit("apply");
 "#;
 
@@ -176,6 +197,11 @@ fn installing_never_calls_page_code() {
             "typeof canvas.width",
             "canvas.height = 2",
             "window.CanvasRenderingContext2D = 1",
+            "typeof CSSStyleSheet",
+            "typeof CSSRule.STYLE_RULE",
+            "HTMLStyleElement.prototype.sheet = 1",
+            "HTMLLinkElement.prototype.sheet = 1",
+            "Document.prototype.styleSheets = 1",
         ] {
             let mut c = context(false, Limits::default());
             c.eval("globalThis.canvas = document.querySelector('canvas'); 1")
@@ -186,12 +212,16 @@ fn installing_never_calls_page_code() {
             let last = c.eval("hits.last");
             assert_eq!(hits, Ok(Value::Number(0.0)), "{trigger}: {last:?}");
             assert_eq!(r, Ok(Value::Number(1.0)), "{trigger}");
-            // The install completed: the global is the binding's class.
+            // The installs complete: the globals are the bindings' classes.
             assert_eq!(
-                c.eval("typeof ImageData === 'function' && ImageData.name === 'ImageData'"),
+                c.eval(
+                    "typeof ImageData === 'function' && ImageData.name === 'ImageData' && \
+                        typeof CSSRule === 'function' && CSSRule.name === 'CSSRule'"
+                ),
                 Ok(Value::Bool(true)),
                 "{trigger}"
             );
+            assert_eq!(c.eval("hits.n"), Ok(Value::Number(0.0)), "{trigger}");
         }
     });
 }
@@ -225,6 +255,7 @@ fn an_install_that_fails_runs_again_and_leaves_no_partial_surface() {
             }
         }
         assert_eq!(ok, Some(Value::String("function".into())));
+        lazy.eval(TOUCH).unwrap();
         assert_eq!(text(&mut lazy, SHAPES), text(&mut eager, SHAPES));
         assert_eq!(
             text(

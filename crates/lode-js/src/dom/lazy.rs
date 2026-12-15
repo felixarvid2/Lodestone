@@ -46,7 +46,7 @@ pub(super) struct Binding {
 }
 
 /// Every lazy binding, by id.
-static BINDINGS: &[&Binding] = &[&super::canvas::BINDING];
+static BINDINGS: &[&Binding] = &[&super::canvas::BINDING, &super::sheets::BINDING];
 
 thread_local! {
     static EAGER: Cell<bool> = const { Cell::new(false) };

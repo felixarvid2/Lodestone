@@ -29,7 +29,15 @@
         weakMapGet: uncurry(WeakMap.prototype.get),
         weakMapSet: uncurry(WeakMap.prototype.set),
         Uint8ClampedArray,
+        Map,
+        mapSet: uncurry(Map.prototype.set),
+        Proxy,
+        arrayFrom: Array.from,
+        iterator: Symbol.iterator,
         HTMLCanvasElementPrototype: HTMLCanvasElement.prototype,
+        HTMLStyleElementPrototype: HTMLStyleElement.prototype,
+        HTMLLinkElementPrototype: HTMLLinkElement.prototype,
+        DocumentPrototype: Document.prototype,
     };
     return O.freeze(record);
 })()

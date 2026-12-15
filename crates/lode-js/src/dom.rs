@@ -675,7 +675,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     geometry::install(ctx)?;
     forms::install(ctx)?;
     platform::install(ctx)?;
-    sheets::install(ctx)?;
+    sheets::install(ctx, &lazy, &protos)?;
     custom::install(ctx)?;
     dialogs::install(ctx)?;
     layers::install(ctx)?;
