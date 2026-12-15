@@ -176,6 +176,24 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     Lazy::install(ctx)?;
     let lazy = Lazy::of(ctx)?;
     let global = ctx.global_object();
+    let ctors = ctx.intrinsics().constructors();
+    let (n, d, s) = (
+        ctors.number().prototype(),
+        ctors.date().prototype(),
+        ctors.string().prototype(),
+    );
+    lazy.defer(
+        ctx,
+        &INTL,
+        &[
+            (&global, "Intl", lazy::HIDDEN),
+            (&n, "toLocaleString", lazy::METHOD),
+            (&s, "localeCompare", lazy::METHOD),
+            (&d, "toLocaleString", lazy::METHOD),
+            (&d, "toLocaleDateString", lazy::METHOD),
+            (&d, "toLocaleTimeString", lazy::METHOD),
+        ],
+    )?;
     lazy.defer(ctx, &PATTERN, &[(&global, "URLPattern", lazy::HIDDEN)])?;
     blob::install(ctx)?;
     compression::install(ctx);
@@ -278,3 +296,37 @@ const STREAMS_CAPTURE: &str = r#"(function () {
 
 /// The streams binding's `ensure` function, for fetch.
 pub(super) struct Streams(pub JsObject);
+
+pub(super) static INTL: lazy::Binding = lazy::Binding {
+    source: include_str!("web/intl.js"),
+    hooks: &[segments],
+};
+// Return UTF-16 boundaries rather than exposing the Rust byte offsets.
+fn segments(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let input = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if input.len() > 65536 {
+        return Err(limit());
+    }
+    let s = input.to_std_string_lossy();
+    let mode = args.get(1).and_then(JsValue::as_number).unwrap_or_default();
+    let parts: Box<dyn Iterator<Item = &str> + '_> = match mode as u8 {
+        1 => Box::new(s.split_word_bounds()),
+        2 => Box::new(s.split_sentence_bounds()),
+        _ => Box::new(s.graphemes(true)),
+    };
+    let mut end = 0;
+    let mut result = Vec::new();
+    for p in parts {
+        if result.len() >= 32768 {
+            return Err(limit());
+        }
+        end += p.encode_utf16().count();
+        result.push(JsValue::from(end));
+        result.push(JsValue::from(p.chars().any(char::is_alphanumeric)));
+    }
+    Ok(boa_engine::object::builtins::JsArray::from_iter(result, ctx).into())
+}

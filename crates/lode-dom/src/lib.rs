@@ -390,6 +390,7 @@ pub struct Document {
     edit_range: Option<positions::PositionHandle>,
     highlights: Vec<(std::sync::Arc<str>, positions::HighlightRange)>,
     design_mode: bool,
+    tree_revision: u64,
     canvas_epochs: HashMap<NodeId, u32>,
     layers: Vec<(NodeId, Layer)>,
     details_toggles: Vec<(NodeId, bool)>,
@@ -434,6 +435,7 @@ impl Document {
             edit_range: None,
             highlights: vec![],
             design_mode: false,
+            tree_revision: 0,
             canvas_epochs: HashMap::new(),
             layers: vec![],
             details_toggles: vec![],
@@ -868,6 +870,12 @@ impl Document {
             }
             self.reset_canvas(*node, name)
         }
+        if matches!(
+            m,
+            Mutation::Children { .. } | Mutation::Attribute { .. } | Mutation::Text { .. }
+        ) {
+            self.tree_revision = self.tree_revision.wrapping_add(1);
+        }
         self.react(&m, old);
         self.observe_change(&m, old, previous, next);
         if !self.log.enabled || self.log.overflowed {
@@ -879,6 +887,12 @@ impl Document {
         } else {
             self.log.records.push(m);
         }
+    }
+
+    /// Structural and character changes invalidate XPath iterators even
+    /// after the observer queue or layout log has been drained.
+    pub fn tree_revision(&self) -> u64 {
+        self.tree_revision
     }
 
     pub fn fonts_changed(&mut self) {
@@ -1234,18 +1248,20 @@ impl Document {
         for t in targets {
             self.log_state_chain(t);
         }
-        if self.unlink(id) {
+        if self.unlink(id, false) {
             self.add_candidate(id);
         }
     }
 
     /// Unlink and log the child's former neighbours before they can change.
-    fn unlink(&mut self, id: NodeId) -> bool {
+    fn unlink(&mut self, id: NodeId, preserve: bool) -> bool {
         let Some(n) = self.get(id) else { return false };
         let Some(parent) = n.parent else { return false };
         let (prev, next) = (n.prev_sibling, n.next_sibling);
-        self.drop_layers_under(id);
-        self.before_remove(id, parent);
+        if !preserve {
+            self.drop_layers_under(id);
+        }
+        self.before_remove(id, parent, preserve);
         match prev {
             Some(p) => self.nodes[p.index()].next_sibling = next,
             None => self.nodes[parent.index()].first_child = next,
@@ -1283,6 +1299,36 @@ impl Document {
         child: NodeId,
         reference: Option<NodeId>,
     ) -> Result<(), DomError> {
+        self.insert_impl(parent, child, reference, false)
+    }
+
+    /// Reorder a node in one tree without discarding layers or selection.
+    /// Both child-list mutations still reach the layout log and observers.
+    pub fn move_before(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        reference: Option<NodeId>,
+    ) -> Result<(), DomError> {
+        if self.get(child).and_then(|n| n.parent()).is_none()
+            || self.get(parent).is_none()
+            || self.ancestors(child).last().unwrap_or(child)
+                != self.ancestors(parent).last().unwrap_or(parent)
+        {
+            return Err(DomError::HierarchyRequest);
+        }
+        let registry = self.custom.take();
+        let result = self.insert_impl(parent, child, reference, true);
+        self.custom = registry;
+        result
+    }
+    fn insert_impl(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        reference: Option<NodeId>,
+        preserve: bool,
+    ) -> Result<(), DomError> {
         if child == self.root() {
             return Err(DomError::InvalidNode);
         }
@@ -1314,7 +1360,7 @@ impl Document {
         for t in targets {
             self.log_state_chain(t);
         }
-        self.unlink(child);
+        self.unlink(child, preserve);
         self.before_insert(parent, reference);
         let prev = match reference {
             Some(r) => self.node(r).prev_sibling,

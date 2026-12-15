@@ -286,6 +286,32 @@ impl EventsShared {
         &self.store.map
     }
 
+    pub(super) fn clear_for_open(&self, doc: &lode_dom::Document) -> bool {
+        if self.frames.borrow().iter().any(|f| {
+            f.event
+                .downcast_ref::<EventData>()
+                .is_some_and(|ev| matches!(ev.st.borrow().ty.as_str(), "unload" | "beforeunload"))
+        }) {
+            return false;
+        }
+        let mut removed = 0;
+        self.store.map.borrow_mut().retain(|k, t| {
+            if let Tk::Node(id) = k
+                && doc.get(*id).is_some()
+                && !doc.is_inclusive_ancestor(doc.root(), *id)
+            {
+                return true;
+            }
+            for l in &t.list {
+                l.removed.set(true);
+            }
+            removed += t.list.len();
+            false
+        });
+        self.total.set(self.total.get().saturating_sub(removed));
+        true
+    }
+
     pub(super) fn has_entry(&self, k: &Tk) -> bool {
         self.store.map.borrow().contains_key(k)
     }

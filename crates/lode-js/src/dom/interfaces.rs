@@ -39,6 +39,8 @@ pub(super) fn define(
 ) -> JsResult<Interface> {
     let ctor = if name == "DocumentFragment" {
         tree::construct_fragment as super::Native
+    } else if name == "Document" {
+        markup::xml::construct
     } else {
         illegal_constructor
     };
@@ -120,6 +122,13 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         ("optgroup", "HTMLOptGroupElement"),
         ("datalist", "HTMLDataListElement"),
         ("img", "HTMLImageElement"),
+        ("track", "HTMLTrackElement"),
+        ("source", "HTMLSourceElement"),
+        ("time", "HTMLTimeElement"),
+        ("data", "HTMLDataElement"),
+        ("progress", "HTMLProgressElement"),
+        ("meter", "HTMLMeterElement"),
+        ("?", "HTMLUnknownElement"),
     ] {
         let interface = define(ctx, name, Some(&html_element), |_| {})?;
         for tag in tags.split_whitespace() {

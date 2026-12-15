@@ -1947,6 +1947,23 @@ and cancels the source. Text decoding accepts at most 1 MiB per input.
 The decoder retains the encoding's incremental state across chunks.
 The encoding stream holds at most one trailing high surrogate.
 
+### Document, language and media bindings
+
+Locale handling uses the fixed navigator language en-US and UTC. No system or network
+locale lookup runs. Locale lists take up to 64 names of 128 UTF-16 units. Formatting a list
+accepts 1,024 entries and 65,536 units. Segmentation accepts 65,536 units and 16,384 parts.
+XPath bounds each expression to 4,096 units, 512 tokens and 32 nesting levels, each set to
+4,096 nodes and traversal and pair comparison to 65,536 visits or pairs. String concatenation
+and translation work are bounded to 1,048,576 units or comparisons.
+
+Created documents share the inert parser's 16-document budget. Doctype public and system
+identifiers share 16 KiB. Whole-text reads stop at 16 Mi UTF-16 units. State-preserving moves
+require a common tree. Host-approved local search reads up to 1 MiB of text for a 1,024-byte
+query and reveals up to 256 ancestors. Headless views refuse search through this entry point.
+Media selection requests no playback bytes. Inline text tracks take up to 196,608 encoded
+units and 65,536 decoded units, 512 cues per track and 32 tracks per media list. At most 128
+image decode waits are queued. Only the image loader decides which candidate is decoded.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

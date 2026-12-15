@@ -2415,3 +2415,80 @@ fn timeline_buffered_observation_take_records_and_disconnect() {
         );
     });
 }
+
+#[test]
+fn invoker_buttons_handle_click_keys_and_cancel_submission() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<form><button commandfor="target" command="--Show">Go</button></form>
+ <p id="target"></p><script>
+ const t=document.querySelector("button");
+ document.querySelector("p").oncommand=e=>console.log(e.command,e.source===t);
+ document.onsubmit=e=>{e.preventDefault();console.log("unexpected submit")};
+ document.open();console.log(!!document.body);
+ </script>"#,
+        );
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["--Show true"]);
+        key(&mut v, Key::Enter);
+        assert_eq!(messages(&settle(&mut v)), ["--Show true"]);
+    });
+}
+#[test]
+fn host_find_reveals_nested_details_and_beforematch_runs_first() {
+    big_stack(|| {
+        let html = r#"<details><summary>Open</summary><p hidden="until-found">Needle</p></details>
+ <script>const item=document.querySelector("p");item.onbeforematch=()=>console.log(item.hidden);</script>"#;
+        let (mut headless, _) = load(true, html);
+        assert!(!headless.find_in_page("Needle"));
+        let mut v = hosted_page(html, |r| {
+            if matches!(r, lodestone::WebRequest::FindInPage) {
+                lodestone::WebDecision::Grant
+            } else {
+                lodestone::WebDecision::Deny
+            }
+        });
+        assert!(v.find_in_page("needle"));
+        v.evaluate_script("console.log(item.hidden,item.parentElement.open)");
+        assert_eq!(messages(&settle(&mut v)), ["until-found", "false true"]);
+    });
+}
+
+#[test]
+fn view_media_document_and_picture_lifecycle() {
+    big_stack(|| {
+        let (mut v, mut ev) = load(
+            true,
+            r#"<body>
+        <video><source src="one"></video>
+        <picture><source media="(min-width: 400px)" srcset="data:image/gif;wide=1;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
+        <img src="data:image/gif;small=1;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></picture>
+        <script>
+        const media=document.querySelector("video"),pic=document.querySelector("img");
+        media.onloadstart=()=>console.log("start",media.currentSrc);
+        media.onerror=()=>console.log("error",media.error.code);media.load();
+        const inert=document.implementation.createHTMLDocument("inert");
+        inert.body.innerHTML="<script>console.log('ran')<"+"/script><img src='/unused'>";
+        document.open();console.log(document.body!==null);
+        </script>"#,
+        );
+        ev.extend(settle(&mut v));
+        assert_eq!(
+            messages(&ev),
+            ["start https://a.test/one", "error 4", "true"]
+        );
+        v.evaluate_script(
+            "console.log(pic.complete,pic.currentSrc.includes('small=1'),pic.x>=0,pic.y>=0)",
+        );
+        assert_eq!(messages(&settle(&mut v)), ["true true true true"]);
+        v.resize(ViewConfig {
+            width: 534,
+            height: 222,
+            scale_factor: 1.,
+        });
+        settle(&mut v);
+        v.evaluate_script("console.log(pic.complete,pic.currentSrc.includes('wide=1'))");
+        assert_eq!(messages(&settle(&mut v)), ["true true"]);
+    })
+}

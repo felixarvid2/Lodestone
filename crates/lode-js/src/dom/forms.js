@@ -54,11 +54,32 @@
     method(input,"stepUp",function(n=1){numeric(this,4,n|0)});
     method(input,"stepDown",function(n=1){numeric(this,4,-(n|0))});
     for(const p of [button,input]){
-        for(const k of ["formAction","formMethod","formEnctype","formTarget"])reflected(p,k);
+        reflected(p,"formTarget");
+        prop(p,"formAction",function(){
+            const s=get(this,"formaction");if(!s)return this.ownerDocument.URL;
+            try{return new URL(s,this.ownerDocument.baseURI).href}catch{return s}
+        },function(v){set(this,"formaction",v)});
+        for(const [name,allowed] of [["formMethod",["get","post","dialog"]],["formEnctype",["application/x-www-form-urlencoded","multipart/form-data","text/plain"]]]){
+            const k=lower(name);
+            prop(p,name,function(){const v=lower(get(this,k)??"");return includes(allowed,v)?v:allowed[0]},function(v){set(this,k,v)});
+        }
     }
     const details=HTMLDetailsElement.prototype;
     reflected(details,"open",true);
     reflected(details,"name");
+    for(const [name,allowed] of [["inputMode",["none","text","decimal","numeric","tel","search","email","url"]],
+        ["enterKeyHint",["enter","done","go","next","previous","search","send"]],
+        ["autocapitalize",["none","sentences","words","characters"]]]){
+        const k=lower(name);
+        prop(HTMLElement.prototype,name,function(){
+            let v=lower(get(this,k)??"");
+            if(name==="autocapitalize"&&v)v=v==="off"?"none":includes(allowed,v)?v:"sentences";
+            return includes(allowed,v)?v:"";
+        },function(v){set(this,k,v)});
+    }
+    for(const k of ["autocorrect","spellcheck"])prop(HTMLElement.prototype,k,function(){
+        return lower(get(this,k)??"")!==(k==="autocorrect"?"off":"false")
+    },function(v){set(this,k,k==="autocorrect"?v?"on":"off":v?"true":"false")});
     reflected(HTMLElement.prototype,"inert",true);
     reflected(HTMLElement.prototype,"autofocus",true);
     prop(option,"defaultSelected",function () { return has(this,"selected"); },
@@ -77,19 +98,60 @@
         return includes(types,t) ? t : "text";
     },function (v) { set(this,"type",v); });
 
+    const min=Math.min,max=Math.max,cut=bind(String.prototype.slice),string=String,Err=DOMException;
+    const pending=new WeakSet(),directions=new WeakMap(),queue=Promise.prototype.then.bind(Promise.resolve());
+    function change(el,i,j,dir,old=selection(el)){
+        selection(el,i,j,dir==="backward");
+        const now=selection(el);
+        const direction=dir==="forward"||dir==="backward"?dir:"none";
+        store(directions,el,{__proto__:null,a:now[0],b:now[1],direction});
+        if(old&&old[0]===now[0]&&old[1]===now[1]&&old[2]===direction||busy(pending,el))return;
+        enter(pending,el);
+        queue(()=>{
+            leave(pending,el);
+            dispatch(el,new E("select",{__proto__:null,bubbles:true}));
+            dispatch(el,new E("selectionchange",{__proto__:null,bubbles:true}));
+        });
+    }
+    function direction(el){
+        const s=selection(el),last=read(directions,el);
+        return s&&last&&s[0]===last.a&&s[1]===last.b?last.direction:s?.[2]??null;
+    }
     for (const p of [input,area]) {
         reflected(p,"placeholder");
+        method(p,"setRangeText",function(text,start,end,mode="preserve"){
+            const s=selection(this);
+            if(!s)throw new Err("Unsupported control","InvalidStateError");
+            if(arguments.length===0||arguments.length===2)throw new TypeError("Expected text or text and a range");
+            const v=this.value;
+            text=string(text);
+            if(arguments.length===1){start=s[0];end=s[1]}
+            start>>>=0;end>>>=0;
+            if(start>end)throw new Err("Inverted range","IndexSizeError");
+            if(mode!=="select"&&mode!=="start"&&mode!=="end"&&mode!=="preserve")throw new TypeError("Invalid mode");
+            start=min(start,v.length);end=min(end,v.length);
+            this.value=cut(v,0,start)+text+cut(v,end);
+            const next=start+text.length,delta=next-end;
+            let a=start,b=next;
+            if(mode==="start")b=a;
+            else if(mode==="end")a=b;
+            else if(mode==="preserve"){
+                a=s[0]>end?s[0]+delta:min(s[0],start);
+                b=s[1]>end?s[1]+delta:s[1]>start?next:s[1];
+            }
+            change(this,a,b,"none",s);
+        });
         reflected(p,"readOnly",true);
-        method(p,"select",function () { if (selection(this)) selection(this,0,0xffffffff,false); });
+        method(p,"select",function () { if (selection(this)) change(this,0,0xffffffff,"none"); });
         method(p,"setSelectionRange",function (start,end,direction) {
-            selection(this,start,end,direction === "backward");
+            change(this,start,end,direction);
         });
         prop(p,"selectionStart",function () { return selection(this)?.[0] ?? null; },
-            function (value) { const i = value >>> 0; selection(this,i,Math.max(i,this.selectionEnd),false); });
+            function (value) { const i = value >>> 0; change(this,i,max(i,this.selectionEnd),direction(this)); });
         prop(p,"selectionEnd",function () { return selection(this)?.[1] ?? null; },
-            function (value) { selection(this,this.selectionStart,value,false); });
-        prop(p,"selectionDirection",function () { return selection(this)?.[2] ?? null; },
-            function (value) { selection(this,this.selectionStart,this.selectionEnd,value === "backward"); });
+            function (value) { change(this,this.selectionStart,value,direction(this)); });
+        prop(p,"selectionDirection",function () { return direction(this); },
+            function (value) { change(this,this.selectionStart,this.selectionEnd,value); });
     }
     const output=HTMLOutputElement.prototype, forget=bind(WeakMap.prototype.delete);
     const defaults=new WeakMap();

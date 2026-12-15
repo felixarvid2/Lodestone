@@ -2351,6 +2351,9 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
+- [ ] (claude session) Represent hidden=until-found as content-visibility: hidden in layout,
+  preserving the element's box. Feed the view's fragment and host-approved beforematch reveal
+  through the same skipped-subtree state, including matches split across text nodes.
 - [ ] (claude session) Extend the page image loader to track detached Image objects created by
   script. Its current sync pass discovers connected images only. Keep the candidate selection,
   origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
@@ -3457,34 +3460,34 @@ installed lazily (see "Lazy bindings" in `docs/design/JS_GATE.md`), and a task t
 cost reports the instruction count per page context before and after. The open part 25 and 26
 tasks come first.
 
-- [ ] (claimed: claude) Internationalization: Boa is built without `intl`, so `Intl` is missing and
+- [x] (claimed: claude) Internationalization: Boa is built without `intl`, so `Intl` is missing and
   `toLocaleString`/`localeCompare` fall back. Measure Boa's `intl_bundled` feature (binary size,
   start cost, build time) and propose in the PR either enabling it or a lazily installed subset
   (`Intl.DateTimeFormat`, `NumberFormat`, `Collator`, `PluralRules`, `Segmenter`,
   `RelativeTimeFormat`, `ListFormat` for the root locale and the host's languages). Locale data
   comes from the build, never from the network. Tests in `lode-js`.
-- [ ] (claimed: claude) XPath: `document.evaluate`, `XPathEvaluator`, `XPathExpression`, `XPathResult` (every
+- [x] (claimed: claude) XPath: `document.evaluate`, `XPathEvaluator`, `XPathExpression`, `XPathResult` (every
   result type; iterators throw `InvalidStateError` after a mutation, snapshots do not),
   `createExpression`, `createNSResolver`, an XPath 1.0 parser with the HTML-document lowercase
   rules, and caps on expression length, nesting and node-set size. Tests in `lode-js`.
-- [ ] (claimed: claude) Document creation: `document.implementation` (`createHTMLDocument`, `createDocument`,
+- [x] (claimed: claude) Document creation: `document.implementation` (`createHTMLDocument`, `createDocument`,
   `createDocumentType`, `hasFeature`), `new Document()`, and documents from them that never run
   scripts, load resources or match the view's media; `importNode`/`adoptNode` between them and the
   page document; `document.open()`/`close()` on a parsed document as the spec says (listeners
   removed, no navigation, a no-op during unload or inside a parser-blocking script). Caps on
   live created documents. Tests in `lode-js` and `lodestone`.
-- [ ] (claimed: claude) Text and character data: `Node.normalize` and `Text.splitText` that update live ranges and
+- [x] (claimed: claude) Text and character data: `Node.normalize` and `Text.splitText` that update live ranges and
   the selection as the spec says, `Text.wholeText`, the `CharacterData` methods
   (`substringData`, `appendData`, `insertData`, `deleteData`, `replaceData`) with UTF-16 offsets
   and `IndexSizeError`, and `Element.moveBefore` / `Node.moveBefore` (state-preserving moves:
   focus, selection, `<details>` and `<dialog>` state kept, no removal or insertion reactions,
   `HierarchyRequestError` cases). Tests in `lode-js`.
-- [ ] (claimed: claude) Text control selection: `setRangeText` with every `selectMode`, `selectionStart`/
+- [x] (claimed: claude) Text control selection: `setRangeText` with every `selectMode`, `selectionStart`/
   `selectionEnd`/`selectionDirection` clamping and the `InvalidStateError` for types without a
   selection, `select()`, the `select` and `selectionchange` events on `<input>` and `<textarea>`
   (coalesced), and reflection of `inputMode`, `enterKeyHint`, `autocapitalize`, `autocorrect`
   and `spellcheck`. Tests in `lode-js` and `lodestone`.
-- [ ] (claimed: claude) Invoker commands: `commandfor` and `command` on `<button>` (`show-modal`, `close`,
+- [x] (claimed: claude) Invoker commands: `commandfor` and `command` on `<button>` (`show-modal`, `close`,
   `request-close`, `toggle-popover`, `show-popover`, `hide-popover`, and custom `--` commands),
   `CommandEvent` with `source` and `command`, the `commandForElement` and `command` reflection,
   activation through click and keys from the view, and the interaction with form submission
@@ -3495,7 +3498,7 @@ tasks come first.
   `beforematch` event first, and find-in-page through a host `ViewEvent` (no host, no find). The
   layout side (`content-visibility: hidden` for the element) goes through the core. Tests through
   `lodestone`.
-- [ ] (claimed: claude) Media elements without playback: `HTMLMediaElement` resource selection over `src` and
+- [x] (claimed: claude) Media elements without playback: `HTMLMediaElement` resource selection over `src` and
   `<source>` (`currentSrc`, `networkState`, `readyState`, `NETWORK_NO_SOURCE`), `canPlayType`
   answering `""` for everything the engine cannot decode, `play()` rejecting with
   `NotSupportedError`, `load()`, `error` with `MediaError`, the `loadstart`/`error`/`emptied`
@@ -3503,7 +3506,7 @@ tasks come first.
   `playsInline`, and `HTMLTrackElement` with `TextTrack`/`TextTrackList` and a capped WebVTT
   parser (cues listed, `cuechange` never fired without playback). No media bytes are fetched
   beyond what the core already loads. Tests in `lode-js` and `lodestone`.
-- [ ] (claimed: claude) Image element details: `img.decode()` (resolves after the core decodes, rejects with
+- [x] (claimed: claude) Image element details: `img.decode()` (resolves after the core decodes, rejects with
   `EncodingError` on a broken image), `complete` and `currentSrc` across `srcset`, `sizes` and
   `<picture>` reselection on a viewport change, `x`/`y`, `fetchPriority` reflected only, and the
   `Image()` constructor's width and height. Tests through `lodestone`.
@@ -3561,7 +3564,7 @@ tasks come first.
   `Request.signal` following the init signal, and `AbortSignal.timeout` rejecting with
   `TimeoutError`. Every check of the core's fetch stays the core's. Tests in `lode-js` and
   `lodestone`.
-- [ ] (claimed: claude) Reflection audit: a generated table test over every HTML element interface the engine
+- [x] (claimed: claude) Reflection audit: a generated table test over every HTML element interface the engine
   exposes, checking each reflected attribute against the spec's rules (enumerated attributes with
   missing and invalid value defaults, limited to known values, nullable enumerations, URL
   reflection resolved against the base URL, non-negative and clamped integers, boolean

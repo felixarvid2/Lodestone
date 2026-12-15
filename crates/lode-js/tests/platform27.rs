@@ -1,0 +1,161 @@
+use lode_js::{JsContext, Limits, Value};
+use std::{cell::RefCell, rc::Rc};
+fn check(src: &'static str) {
+    std::thread::Builder::new().stack_size(128<<20).spawn(move||{
+        let d=lode_html::parse_document("<!doctype html><body><main><p id=a>one</p><p id=b>two</p></main>").document;
+        let mut c=JsContext::new(Limits::default());
+        c.set_secure_context(true);
+        c.attach_document(Rc::new(RefCell::new(d))).unwrap();
+        let prelude="const d=document, m=d.querySelector('main'),a=m.firstChild,b=m.lastChild; function ok(v,k){if(!v)throw Error(k)} function throws(name,fn){try{fn()}catch(e){if(e.name===name)return;throw e;}throw Error('missing '+name)}";
+        let code=format!("{prelude}\nglobalThis.result='pending'; (async()=>{{{src}}})().then(()=>result='ok',e=>result=e.name+' '+e.message);true");
+        assert_eq!(c.eval(&code),Ok(Value::Bool(true)));
+        assert_eq!(c.eval("result"),Ok(Value::String("ok".into())));
+    }).unwrap().join().unwrap();
+}
+#[test]
+fn created_documents_and_doctypes_are_inert() {
+    check(
+        r###"
+ const I=d.implementation,x=I.createHTMLDocument("Hello!");
+ ok(x.title==="Hello!"&&x.body&&x.doctype.name==="html"&&I.hasFeature()&&x!==d,"HTML");
+ const dt=I.createDocumentType("page","p","s"),xml=I.createDocument(null,"page",dt);
+ ok(xml.doctype===dt&&dt.publicId==="p"&&dt.systemId==="s"&&new Document().documentElement===null,"XML");
+ ok(x.importNode(a,true).textContent==="one","import");
+ let runs=0;d.addEventListener("foo",()=>runs++);d.open();d.dispatchEvent(new Event("foo"));d.close();x.open();x.close();
+ ok(!runs&&!d.documentElement&&!x.documentElement&&x.readyState==="complete","open/close");
+ throws("InvalidStateError",()=>xml.open());
+"###,
+    );
+}
+#[test]
+fn move_preserves_live_selection_text_and_focus() {
+    check(
+        r###"
+ const t=a.firstChild,r=d.createRange();r.setStart(t,1);r.setEnd(t,3);getSelection().addRange(r);
+ const end=t.splitText(2);ok(t.wholeText==="one"&&r.endContainer===end,"split");
+ a.normalize();ok(r.endOffset===3&&r.endContainer===t,"merge");
+ b.moveBefore(a,null);ok(r.startContainer===t&&r.toString()==="ne","move");
+ throws("HierarchyRequestError",()=>a.moveBefore(b,null));
+ const input=d.createElement("input");m.append(input);input.focus({preventScroll:true});a.moveBefore(input,null);ok(d.activeElement===input,"focus");
+ t.replaceData(0,1,"😃");ok(t.substringData(2,2)==="ne","UTF16");throws("IndexSizeError",()=>t.deleteData(99,1));
+"###,
+    );
+}
+#[test]
+fn text_control_modes_and_coalesced_selection() {
+    check(
+        r###"
+ const t=d.createElement("textarea");m.append(t);t.value="abcd";
+ let log="";t.onselect=()=>log+="s";t.onselectionchange=()=>log+="c";
+ t.setSelectionRange(1,3,"backward");t.setRangeText("XY",1,3,"select");ok(t.value==="aXYd"&&t.selectionStart===1&&t.selectionEnd===3,"select");
+ t.setRangeText("!",0,1,"end");ok(t.selectionStart===1&&t.selectionEnd===1,"end");
+ t.setRangeText("xx",0,1,"preserve");ok(t.selectionEnd===2,"preserve");
+ t.setRangeText("",1,2,"start");ok(t.selectionEnd===1,"start");await Promise.resolve();ok(log==="sc",log);
+ t.enterKeyHint="GO";t.inputMode="weird";t.autocorrect=false;
+ ok(t.enterKeyHint==="go"&&t.inputMode===""&&!t.autocorrect,"reflect");
+ const n=d.createElement("input");n.type="number";throws("InvalidStateError",()=>n.setRangeText("x"));
+"###,
+    );
+}
+#[test]
+fn button_invokers_and_custom_commands() {
+    check(
+        r###"
+ m.innerHTML='<form><button commandfor="p" command="show-popover">Show</button></form><div id=p popover></div>';
+ const t=m.querySelector("button"),p=d.getElementById("p");let log="";
+ p.oncommand=e=>{if(e.source===t&&e instanceof CommandEvent)log+=e.command;e.preventDefault()};
+ t.click();ok(!p.matches(":popover-open")&&log==="show-popover","canceled "+log);
+ t.command="--Custom";t.click();ok(log.endsWith("--Custom"),"custom");
+ t.commandForElement=p;ok(t.commandForElement===p,"target");
+"###,
+    );
+}
+#[test]
+fn xpath_snapshot_iterator_and_predicates() {
+    check(
+        r###"
+ const xp=new XPathEvaluator(),run=(s,t=0)=>d.evaluate(s,d,null,t,null);
+ ok(run("count(//P)").numberValue===2,"count");
+ ok(run("string(//p[@id='b'])").stringValue==="two","string");
+ ok(run("boolean(//p[contains(.,'ne')])").booleanValue,"boolean");
+ ok(run("//main/p[last()]",9).singleNodeValue===b,"last");
+ const all=xp.createExpression("//p").evaluate(d,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
+ const it=run("//p");ok(it.iterateNext()===a,"iterator");
+ a.remove();ok(it.invalidIteratorState&&all.snapshotLength===2&&all.snapshotItem(0)===a,"snapshot");
+ throws("InvalidStateError",()=>it.iterateNext());
+ throws("SyntaxError",()=>run("//*["));throws("QuotaExceededError",()=>run("a".repeat(4097)));
+"###,
+    );
+}
+#[test]
+fn intl_uses_fixed_locale_and_utf16_breaks() {
+    check(
+        r###"
+ ok(new Intl.NumberFormat().format(12345.25)==="12,345.25","decimal");
+ ok(new Intl.DateTimeFormat("en-US").format(0)==="1/1/1970","date");
+ ok(new Intl.RelativeTimeFormat("en",{numeric:"auto"}).format(-1,"day")==="yesterday","relative");
+ ok(new Intl.ListFormat().format(["a","b","c"])==="a, b, and c","list");
+ ok(new Intl.Collator("en",{numeric:true}).compare("2","10")<0,"numeric");
+ ok(new Intl.PluralRules("en",{type:"ordinal"}).select(23)==="few","ordinal");
+ const g=new Intl.Segmenter().segment("e\u0301😀x");ok([...g].length===3&&g.containing(3).index===2,"graphemes");
+"###,
+    );
+}
+#[test]
+fn unsupported_media_and_inline_webvtt() {
+    check(
+        r###"
+const v=d.createElement("video"),s=d.createElement("source");s.src="https://e.test/v";v.append(s);
+const ev=[];for(const k of ["loadstart","error","emptied"])v.addEventListener(k,()=>{ev.push(k);v.load()});
+v.load();v.load();
+ok(ev.join()==="loadstart,error,emptied,loadstart,error",ev.join());
+ok(v.networkState===3&&v.currentSrc===s.src&&v.error.code===4&&v.canPlayType("audio/mp3")==="","media");
+await v.play().then(()=>ok(false,"play"),e=>ok(e.name==="NotSupportedError","play error"));
+const t=d.createElement("track");t.src="data:text/vtt,"+encodeURIComponent("WEBVTT\n\none\n00:01.000 --> 00:01.500\nhello\nworld\n");
+t.kind="captions";t.id="x";v.append(t);
+ok(v.textTracks.getTrackById("x")===t.track&&t.readyState===2,"track");
+const cue=t.track.cues.getCueById("one");ok(cue.text==="hello\nworld"&&cue.endTime===1.5,"vtt");
+ok(v.addTextTrack("chapters").mode==="hidden"&&v.textTracks.length===2,"added");
+t.src="https://e.test/track";ok(t.readyState===3,"no request");
+t.src="data:text/vtt,"+"a".repeat(65537);throws("QuotaExceededError",()=>t.track);"###,
+    );
+}
+#[test]
+fn html_interface_reflection_matrix() {
+    check(
+        r###"
+const table={
+ Anchor:"a",Area:"area",Table:"table",TableCaption:"caption",TableSection:"thead tbody tfoot",TableRow:"tr",
+ TableCell:"td th",OptGroup:"optgroup",DataList:"datalist",Image:"img",Track:"track",Source:"source",Time:"time",
+ Data:"data",Progress:"progress",Meter:"meter",Unknown:"nonesuch",Audio:"audio",Video:"video",Script:"script",Canvas:"canvas",
+ Details:"details",Dialog:"dialog",Style:"style",Link:"link",IFrame:"iframe",Input:"input",TextArea:"textarea",Select:"select",
+ Option:"option",FieldSet:"fieldset",Output:"output",Object:"object",Button:"button",Form:"form",Template:"template"
+};
+const bool={input:"disabled multiple required",select:"disabled required multiple",textarea:"disabled required",option:"disabled defaultSelected",
+ button:"disabled",optgroup:"disabled",video:"controls autoplay loop defaultMuted playsInline",audio:"controls autoplay loop defaultMuted",details:"open",dialog:"open",track:"default"};
+const strings={time:"dateTime",data:"value",th:"abbr headers",td:"abbr headers",track:"label srclang",source:"sizes srcset media type",
+ option:"label",optgroup:"label",select:"name",button:"name value formTarget",input:"name formTarget",textarea:"name",form:"name target",details:"name",img:"alt sizes srcset useMap"};
+for(const [kind,tags] of Object.entries(table))for(const tag of tags.split(" ")){
+ const n=d.createElement(tag);ok(n instanceof globalThis["HTML"+kind+"Element"],tag);
+ for(const k of ("title id lang "+(strings[tag]??"")).trim().split(" ")){
+    n[k]="one";ok(n.getAttribute(k.toLowerCase())==="one",tag+"."+k);n.setAttribute(k,"two");ok(n[k]==="two",tag+"."+k+" attr");
+ }
+ for(const k of ("inert autofocus "+(bool[tag]??"")).trim().split(" ")){
+    const name=({defaultSelected:"selected",defaultMuted:"muted"})[k]??k.toLowerCase();
+    n.setAttribute(name,"false");ok(n[k]===true,tag+"."+k);n[k]=false;ok(!n.hasAttribute(name),tag+"."+k+" false");
+ }
+}
+for(const [tag,k,missing,bad,valid] of [["img","loading","eager","eager","lazy"],["img","decoding","auto","auto","async"],["img","fetchPriority","auto","auto","high"],["track","kind","subtitles","metadata","captions"],["th","scope","","","col"],["video","preload","metadata","metadata","none"],["input","inputMode","","","tel"],["button","formMethod","get","get","post"],["audio","crossOrigin",null,"anonymous","use-credentials"]]){
+ const n=d.createElement(tag);ok(n[k]===missing,k+" missing");n[k]="bogus";ok(n[k]===bad,k+" invalid");n[k]=valid.toUpperCase();ok(n[k]===valid,k+" valid");
+}
+for(const [tag,k,max] of [["td","colSpan",1000],["th","rowSpan",65534],["select","size",999999],["img","width",999999]]){
+ const n=d.createElement(tag);n.setAttribute(k,"-2");ok(n[k]>=0,k);n[k]=999999;ok(n[k]===max,k+" max");
+}
+for(const tag of ["img","video","audio","track","source"]){const n=d.createElement(tag);n.src="https://e.test/a/../b";ok(n.src==="https://e.test/b",tag+" URL")}
+const p=d.createElement("progress"),meter=d.createElement("meter"),label=d.createElement("label");
+ok(p.position===-1&&p.max===1,"indeterminate");p.max=4;p.value=9;ok(p.value===4&&p.position===1,"progress");
+m.append(label,p,meter);p.id="p";meter.id="m";label.htmlFor="p";label.setAttribute("for","p");
+ok(p.labels[0]===label,"progress label");label.setAttribute("for","m");ok(meter.labels[0]===label,"meter label");
+"###,
+    );
+}

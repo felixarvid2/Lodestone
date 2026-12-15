@@ -144,7 +144,9 @@ pub(crate) fn button_kind(doc: &Document, node: NodeId) -> Option<ButtonKind> {
     match d.name.as_str() {
         "button" => {
             let t = d.attr("type").map(str::trim).unwrap_or("");
-            Some(if t.eq_ignore_ascii_case("reset") {
+            Some(if d.attr("commandfor").is_some() {
+                ButtonKind::Plain
+            } else if t.eq_ignore_ascii_case("reset") {
                 ButtonKind::Reset
             } else if t.eq_ignore_ascii_case("button") {
                 ButtonKind::Plain

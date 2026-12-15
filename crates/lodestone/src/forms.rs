@@ -503,7 +503,15 @@ impl View {
             }
             Control::Button => {
                 if matches!(key, Key::Enter | Key::Space) {
-                    self.activate_button(node);
+                    if self.dom_mouse(
+                        "click",
+                        node,
+                        (0., 0.),
+                        crate::PointerButton::Primary,
+                        modifiers,
+                    ) {
+                        self.activate_button(node);
+                    }
                     return true;
                 }
                 false
@@ -658,6 +666,7 @@ impl View {
             doc.set_control_caret(node, new_caret);
             page.reveal = Some(node);
             self.notify_control(node, input);
+            self.control_event(node, "selectionchange");
         } else if new_caret != caret || new_anchor.unwrap_or(new_caret) != anchor {
             doc.set_control_caret(node, new_caret);
             doc.set_control_anchor(node, new_anchor);
@@ -666,6 +675,10 @@ impl View {
                 self.clear_selection();
             }
             self.caret_moved();
+            if extend {
+                self.control_event(node, "select");
+            }
+            self.control_event(node, "selectionchange");
         }
     }
 
@@ -696,6 +709,8 @@ impl View {
                     page.reveal = Some(node);
                     self.clear_selection();
                     self.caret_moved();
+                    self.control_event(node, "select");
+                    self.control_event(node, "selectionchange");
                 }
                 true
             }

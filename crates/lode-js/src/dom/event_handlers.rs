@@ -121,6 +121,11 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "touchmove",
     "touchend",
     "touchcancel",
+    "select",
+    "command",
+    "beforematch",
+    "emptied",
+    "loadstart",
     "selectionchange",
     "readystatechange",
 ];

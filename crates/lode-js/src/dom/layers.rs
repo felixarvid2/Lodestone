@@ -19,8 +19,9 @@ pub(super) fn needs_default(s: &Shared, target: &Recv, ty: &str) -> JsResult<boo
     };
     Ok(match ty {
         "click" => d.ancestors(*id).chain([*id]).any(|n| {
-            d.element(n)
-                .is_some_and(|e| e.attr("popovertarget").is_some())
+            d.element(n).is_some_and(|e| {
+                e.attr("popovertarget").is_some() || e.attr("commandfor").is_some()
+            })
         }),
         "submit" => d.ancestors(*id).any(|n| d.is_element(n, "dialog")),
         _ => false,

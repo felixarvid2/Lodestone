@@ -68,7 +68,10 @@ static BINDINGS: &[&Binding] = &[
     &super::storage::indexed::BINDING,
     &super::web::STREAMS,
     &super::web::PATTERN,
+    &super::web::INTL,
     &super::geometry::LAYOUT_OBSERVERS,
+    &super::xpath::BINDING,
+    &super::extras::TRACKS,
 ];
 
 thread_local! {

@@ -1390,6 +1390,7 @@ dependencies = [
  "roxmltree",
  "serde_json",
  "tiny-skia 0.12.0",
+ "unicode-segmentation",
  "url",
 ]
 

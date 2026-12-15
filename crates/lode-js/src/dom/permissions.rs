@@ -11,6 +11,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Query(String),
+    FindInPage,
     ReadClipboard,
     WriteClipboard(String),
     WriteClipboardPng(Vec<u8>),

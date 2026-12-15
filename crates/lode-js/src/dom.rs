@@ -96,6 +96,7 @@ mod channels;
 mod event_handlers;
 mod event_types;
 mod events;
+mod extras;
 pub mod fetch;
 mod forms;
 mod geometry;
@@ -115,6 +116,7 @@ mod numeric;
 pub(crate) mod observer;
 mod platform;
 mod touch;
+mod xpath;
 pub use touch::TouchPoint;
 mod positions;
 mod reflection;
@@ -272,6 +274,7 @@ struct Protos {
 /// What the wrappers of one document share. See the module documentation.
 pub(crate) struct Shared {
     ready: std::cell::Cell<ReadyState>,
+    opened: std::cell::Cell<bool>,
     xml: std::cell::Cell<Option<&'static str>>,
     charset: std::cell::Cell<&'static str>,
     referrer: RefCell<String>,
@@ -306,6 +309,7 @@ impl Shared {
         events.set_inline_allowed(active);
         Rc::new(Self {
             ready: std::cell::Cell::new(ReadyState::Complete),
+            opened: std::cell::Cell::new(false),
             xml: Default::default(),
             charset: std::cell::Cell::new("UTF-8"),
             referrer: RefCell::default(),
@@ -551,7 +555,112 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "canvas" => &p.canvas,
                 "iframe" => &p.iframe,
                 "template" => &p.template,
-                tag => p.extra_html.get(tag).unwrap_or(&p.html_element),
+                tag => p.extra_html.get(tag).unwrap_or_else(|| {
+                    if tag.contains('-')
+                        || matches!(
+                            tag,
+                            "html"
+                                | "head"
+                                | "body"
+                                | "title"
+                                | "base"
+                                | "meta"
+                                | "noscript"
+                                | "slot"
+                                | "main"
+                                | "article"
+                                | "aside"
+                                | "header"
+                                | "hgroup"
+                                | "h1"
+                                | "h2"
+                                | "h3"
+                                | "h4"
+                                | "h5"
+                                | "h6"
+                                | "section"
+                                | "footer"
+                                | "nav"
+                                | "search"
+                                | "address"
+                                | "p"
+                                | "hr"
+                                | "pre"
+                                | "blockquote"
+                                | "ol"
+                                | "ul"
+                                | "menu"
+                                | "li"
+                                | "dl"
+                                | "dt"
+                                | "dd"
+                                | "figure"
+                                | "figcaption"
+                                | "div"
+                                | "em"
+                                | "strong"
+                                | "small"
+                                | "s"
+                                | "cite"
+                                | "q"
+                                | "dfn"
+                                | "abbr"
+                                | "ruby"
+                                | "rt"
+                                | "rp"
+                                | "b"
+                                | "i"
+                                | "u"
+                                | "bdi"
+                                | "bdo"
+                                | "mark"
+                                | "code"
+                                | "var"
+                                | "samp"
+                                | "kbd"
+                                | "sub"
+                                | "sup"
+                                | "span"
+                                | "br"
+                                | "wbr"
+                                | "ins"
+                                | "del"
+                                | "legend"
+                                | "summary"
+                                | "label"
+                                | "selectedcontent"
+                                | "picture"
+                                | "embed"
+                                | "map"
+                                | "col"
+                                | "colgroup"
+                                | "param"
+                                | "font"
+                                | "center"
+                                | "marquee"
+                                | "frameset"
+                                | "frame"
+                                | "big"
+                                | "tt"
+                                | "strike"
+                                | "dir"
+                                | "listing"
+                                | "xmp"
+                                | "plaintext"
+                                | "noframes"
+                                | "noembed"
+                                | "basefont"
+                                | "nobr"
+                                | "rb"
+                                | "rtc"
+                                | "acronym"
+                        )
+                    {
+                        &p.html_element
+                    } else {
+                        &p.extra_html["?"]
+                    }
+                }),
             },
             Some(NodeData::Element(e)) if e.namespace == Namespace::Svg => &p.svg_element,
             Some(NodeData::Element(_)) => &p.element,
@@ -712,7 +821,9 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     permissions::install(ctx)?;
     capture::install(ctx)?;
     timeline::install(ctx)?;
+    xpath::install(ctx, &lazy, &protos)?;
     channels::install(ctx)?;
     storage::install_indexed(ctx, &lazy)?;
+    extras::install(ctx, &lazy, &protos)?;
     Ok(shared)
 }

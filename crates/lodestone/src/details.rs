@@ -17,8 +17,8 @@
 //!   load only the first open one of a group stays open. Later open and name attribute changes
 //!   go through Document, which queues coalesced toggle events for script.
 //!
-//! Not done: `::details-content`, `hidden=until-found`, find-in-page opening
-//! a closed `details`, animations. The default summary is generated content, so it is not
+//! Fragment navigation and host-authorized find reveal hidden matches before opening
+//! a closed `details`. The default summary is generated content, so it is not
 //! focusable and has no Tab stop.
 
 use std::collections::HashSet;

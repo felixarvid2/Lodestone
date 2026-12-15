@@ -119,6 +119,16 @@ fn resolve(doc: &Document, id: NodeId, prefix: &str) -> Option<String> {
     }
     None
 }
+pub(in crate::dom) fn construct(
+    target: &JsValue,
+    _: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    if target.is_undefined() {
+        return Err(illegal());
+    }
+    super::parser::create_document(ctx, Document::new(), Some("application/xml"))
+}
 fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let text = |i: usize| {
         a.get(i)
@@ -131,6 +141,48 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         return super::parser::create_document(ctx, Document::new(), Some("application/xml"));
     }
     let item = a.get(1).ok_or_else(illegal)?;
+    if action == "doctype" {
+        let (_, s) = this_document(item)?;
+        let name = text(2);
+        let public = text(3);
+        let system = text(4);
+        if name.is_empty()
+            || name.len() > MAX_ATTR_NAME_BYTES
+            || name.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-')
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || ":_.-".contains(c))
+        {
+            return Err(s.exc("InvalidCharacterError", "Invalid doctype name"));
+        }
+        if public.len() + system.len() > 16384 {
+            return Err(s.exc("QuotaExceededError", "Doctype is too long"));
+        }
+        return tree::create(&s, |d| d.create_doctype(&name, &public, &system));
+    }
+    if action == "open" || action == "close" {
+        let (id, s) = this_document(item)?;
+        if s.xml.get().is_some() {
+            return Err(s.exc("InvalidStateError", "Expected HTML document"));
+        }
+        if action == "close" {
+            if s.opened.replace(false) {
+                s.ready.set(dom::ReadyState::Complete)
+            }
+            return Ok(JsValue::undefined());
+        }
+        let mut doc = s.doc_mut()?;
+        if !(s.ready.get() == dom::ReadyState::Loading && s.scripts.borrow().current.is_some())
+            && s.events.clear_for_open(&doc)
+        {
+            while let Some(n) = doc.node(id).first_child() {
+                doc.detach(n)
+            }
+            s.ready.set(dom::ReadyState::Loading);
+            s.opened.set(true);
+        }
+        return Ok(item.clone());
+    }
     if action == "create" {
         let (_, shared) = this_document(item)?;
         let ns = text(2);
@@ -174,6 +226,27 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let doc = shared.doc()?;
     if doc.get(id).is_none() {
         return Err(shared.stale());
+    }
+    if action == "doctypeOf" {
+        this_document(item)?;
+        let n = doc
+            .children(id)
+            .find(|n| matches!(doc.data(*n), NodeData::Doctype { .. }));
+        drop(doc);
+        return dom::wrap_opt(&shared, n);
+    }
+    if let NodeData::Doctype {
+        name,
+        public_id,
+        system_id,
+    } = doc.data(id)
+    {
+        match action.as_str() {
+            "name" => return Ok(JsString::from(name.as_str()).into()),
+            "publicId" => return Ok(JsString::from(public_id.as_str()).into()),
+            "systemId" => return Ok(JsString::from(system_id.as_str()).into()),
+            _ => {}
+        }
     }
     if action == "serialize" {
         let outer = !matches!(

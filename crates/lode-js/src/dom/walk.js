@@ -80,6 +80,17 @@
     method(C,"substringData",function(i,count){
         const s=data(this);i>>>=0;index(s,i);return slice(s,i,i+(count>>>0));
     });
+    const previous=getter(N,"previousSibling"),nextText=getter(N,"nextSibling");
+    prop(Text.prototype,"wholeText",function(){
+        let n=this,p,output="";
+        while((p=previous(n))&&type(p)===3)n=p;
+        for(;n&&type(n)===3;n=nextText(n)){
+            const s=data(n);
+            if(output.length+s.length>16777216)throw new Exception("Text limit","QuotaExceededError");
+            output+=s;
+        }
+        return output;
+    });
     method(Text.prototype,"splitText",function(offset){
         offset>>>=0;
         const s=data(this);index(s,offset);
