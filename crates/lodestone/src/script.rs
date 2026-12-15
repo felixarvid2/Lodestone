@@ -179,6 +179,7 @@ impl Drop for Lease<'_> {
 /// The script state of one page.
 pub(crate) struct ScriptHost {
     pub(crate) reports: crate::csp::Reports,
+    pub(crate) document_status: u16,
     pub(crate) hidden: bool,
     max_touch: u8,
     pub(crate) online: bool,
@@ -340,6 +341,7 @@ impl ScriptHost {
     pub(crate) fn new(header_csp: Csp) -> Self {
         ScriptHost {
             reports: Default::default(),
+            document_status: 0,
             ready: lode_js::dom::ReadyState::Loading,
             charset: "UTF-8",
             viewport: lode_css::Viewport::default(),
@@ -458,6 +460,7 @@ impl ScriptHost {
         self.inline_ok = policy.allows_inline_handler();
         if let Some(el) = self.el.as_mut() {
             el.js_mut().set_eval_allowed(policy.allows_eval());
+            crate::csp::compilation_reports(el.js_mut(), &policy);
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
         }
         let source = match kind {
@@ -505,12 +508,13 @@ impl ScriptHost {
         script: NodeId,
         source: &str,
     ) -> bool {
-        if !crate::script_integrity::inline(
+        if let Some(refusal) = crate::script_integrity::inline_refusal(
             policy,
             doc.element(script).and_then(|el| el.attr("nonce")),
             source,
         ) {
-            self.reports.inline("script-src-elem");
+            self.reports
+                .inline("script-src-elem", Some(refusal), source);
             if !self.blocked_reported {
                 self.blocked_reported = true;
                 self.out
@@ -980,6 +984,7 @@ impl ScriptHost {
             }
             el.js_mut()
                 .set_eval_allowed(self.observed_csp.allows_eval());
+            crate::csp::compilation_reports(el.js_mut(), &self.observed_csp);
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
             el.js_mut().init_viewport(self.viewport);
             el.js_mut().set_document_ready_state(self.ready);
@@ -1172,6 +1177,7 @@ impl ScriptHost {
         self.inline_ok = policy.allows_inline_handler();
         if let Some(el) = self.el.as_mut() {
             el.js_mut().set_eval_allowed(policy.allows_eval());
+            crate::csp::compilation_reports(el.js_mut(), &policy);
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
         }
         if let Some(fetch) = &self.fetch {
@@ -1294,9 +1300,6 @@ impl ScriptHost {
     pub(crate) fn report_events(&mut self, reports: lode_js::dom::EventReports) {
         for message in reports.errors {
             self.out.task_error(message);
-        }
-        if reports.handler_blocked {
-            self.reports.inline("script-src-attr");
         }
         if reports.handler_blocked && !std::mem::replace(&mut self.blocked_reported, true) {
             self.out

@@ -148,7 +148,10 @@ impl ScriptHost {
         {
             let observed = doc.has_observations() || doc.has_detail_toggles();
             let _lease = Lease::new(&cell, doc);
-            if let Some(result) = el.js_mut().flush_policy_reports(self.reports.take()) {
+            if let Some(result) = el
+                .js_mut()
+                .flush_policy_batch(self.reports.take(), self.document_status)
+            {
                 tick.ran = true;
                 note(el, result);
             }

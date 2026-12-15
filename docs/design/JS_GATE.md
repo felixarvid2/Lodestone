@@ -1300,8 +1300,7 @@ axis. Iterators observe document revisions independently of the observer queue.
 Created documents have no browsing context. Opening a document resets listeners and children
 without navigating. Controls coalesce selection notifications. Command buttons dispatch a
 cancelable event from both pointer and keyboard activation. Fragment navigation and
-host-approved single-text-node searches reveal hidden ancestors. Layout's skipped boxes are
-tracked in part 17. Media reports unsupported playback and can list inline WebVTT cues from
+host-approved searches across adjacent text nodes reveal hidden ancestors. Media reports unsupported playback and can list inline WebVTT cues from
 a text node or a percent-encoded text/vtt data URL. No playback clock or external track fetch
 runs. Image status, reselection and completion use the view's existing image loader.
 
@@ -1316,9 +1315,15 @@ the constructed stylesheet gate. Style queries fall back to the computed registe
 
 SecurityPolicyViolationEvent and ReportingObserver deliver local script, style, image,
 connection and compilation denials. The observer also records use of the deprecated
-execCommand API. Missing per-policy metadata and samples stay empty.
-Trusted Types provides the factory and brands. The engine does not yet enforce Trusted Types
-directives. Both core contracts are tracked in part 17. Sanitizer removes foreign trees,
+execCommand API. Reports describe the first refusing policy, the document status
+and up to 40 source characters when that effective list includes `'report-sample'`.
+Compilation denials include the caller's position when Boa supplies one. Unattributed
+or muted compilation has no source, location or sample. The parser has no source
+positions for blocked markup, so those fields remain empty or zero. Style changes
+are reported from the final connected DOM at a rendering update. Listeners receive
+the document event and observers receive the corresponding local report.
+Trusted Types provides the factory and brands. Enforcement of the two policy
+directives is still a core task in part 17. Sanitizer removes foreign trees,
 active and raw-text containers, templates and custom elements even if explicitly requested.
 
 ### Host integrations and upload streams

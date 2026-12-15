@@ -77,6 +77,15 @@ impl Request {
                     self.nonce.as_deref(),
                     &self.hashes,
                 ),
+                || {
+                    self.csp.refused_script_url(
+                        url,
+                        &self.document,
+                        redirected,
+                        self.nonce.as_deref(),
+                        &self.hashes,
+                    )
+                },
             )
             && self.policy.as_ref().is_none_or(|policy| {
                 policy.resource_request(&ResourceRequest {

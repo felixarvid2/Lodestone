@@ -331,7 +331,7 @@ impl HostHooks for Rejections {
             return Ok(());
         }
         if !policy.enabled {
-            crate::dom::reporting::eval_denied(ctx);
+            crate::dom::reporting::eval_denied(ctx, body);
             return Err(JsNativeError::eval()
                 .with_message("CSP blocks dynamic code compilation")
                 .into());

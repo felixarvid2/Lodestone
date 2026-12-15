@@ -135,6 +135,12 @@ impl ResourcePolicy for CspPolicy {
                 &request.url,
                 &request.document_url,
                 request.redirected,
+                self.csp.refused_url(
+                    request.destination,
+                    &request.url,
+                    &request.document_url,
+                    request.redirected,
+                ),
             );
             return ResourceDecision::Block;
         }
@@ -147,31 +153,136 @@ impl ResourcePolicy for CspPolicy {
 
 /// A passive, per-document log. Observation passes the core's answer through unchanged.
 /// Never report embedder vetoes, or a redirect path at a different origin.
-type Violation = (&'static str, String);
+use lode_js::dom::PolicyViolation as Violation;
+use lode_net::csp::Refusal;
 #[derive(Default, Clone)]
 pub(crate) struct Reports(Arc<std::sync::Mutex<Vec<Violation>>>);
 impl Reports {
-    fn push(&self, kind: &'static str, value: String) {
+    fn push(
+        &self,
+        kind: &'static str,
+        value: String,
+        metadata: Option<&Refusal>,
+        sample: impl FnOnce() -> String,
+    ) {
         if value.len() <= 4096
             && let Ok(mut q) = self.0.lock()
             && q.len() < 64
         {
-            q.push((kind, value))
+            let mut row = Violation {
+                directive: kind,
+                blocked: value,
+                ..Default::default()
+            };
+            if let Some(m) = metadata {
+                row.original = m.original_policy.clone();
+                if m.report_sample {
+                    row.sample = sample()
+                }
+            }
+            q.push(row)
         }
     }
-    pub(crate) fn inline(&self, kind: &'static str) {
-        self.push(kind, "inline".into())
+    pub(crate) fn inline(&self, kind: &'static str, metadata: Option<&Refusal>, source: &str) {
+        self.push(kind, "inline".into(), metadata, || {
+            source.chars().take(40).collect()
+        })
     }
-    pub(crate) fn observe(
+    pub(crate) fn style(&self, csp: &Csp, doc: &Document, node: NodeId, attribute: bool) {
+        let Some(el) = doc.element(node) else { return };
+        if attribute {
+            if let Some(text) = el.attr("style")
+                && let Some(meta) = csp.refused_style(InlineStyle::Attribute)
+            {
+                self.inline("style-src-attr", Some(meta), text);
+            }
+        } else if doc.is_element(node, "style")
+            && let Some(meta) = csp.refused_style(InlineStyle::Element {
+                nonce: el.attr("nonce"),
+            })
+        {
+            self.push("style-src-elem", "inline".into(), Some(meta), || {
+                doc.children(node)
+                    .filter_map(|n| match doc.data(n) {
+                        lode_dom::NodeData::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .flat_map(str::chars)
+                    .take(40)
+                    .collect()
+            });
+        }
+    }
+    /// Match the mutation batch the renderer just consumed. Report the final
+    /// connected value once, even when a new style and its text were logged
+    /// separately or a script wrote the same attribute several times.
+    pub(crate) fn changed_styles(
+        &self,
+        csp: &Csp,
+        doc: &Document,
+        batch: &lode_dom::MutationBatch,
+    ) {
+        use lode_dom::Mutation;
+        let mut seen = std::collections::HashSet::new();
+        let mut visits = 0;
+        let mut visit = |n, attr| {
+            visits += 1;
+            if visits > 4096 {
+                return false;
+            }
+            if seen.insert((n, attr))
+                && doc.get(n).is_some()
+                && doc.is_inclusive_ancestor(doc.root(), n)
+                && !doc.in_template_contents(n)
+            {
+                self.style(csp, doc, n, attr);
+            }
+            true
+        };
+        for change in &batch.records {
+            match change {
+                Mutation::Attribute { node, name } if name == "style" || name == "nonce" => {
+                    if !visit(*node, name == "style") {
+                        return;
+                    }
+                }
+                Mutation::Text { node } => {
+                    if let Some(p) = doc.get(*node).and_then(|n| n.parent())
+                        && !visit(p, false)
+                    {
+                        return;
+                    }
+                }
+                Mutation::Children { parent, added, .. } => {
+                    if !visit(*parent, false) {
+                        return;
+                    }
+                    for &id in added {
+                        if doc.get(id).is_none() {
+                            continue;
+                        }
+                        for n in std::iter::once(id).chain(doc.descendants(id)) {
+                            if !visit(n, false) || !visit(n, true) {
+                                return;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    pub(crate) fn observe<'a>(
         &self,
         d: lode_net::Destination,
         url: &lode_net::Url,
         source: &lode_net::Url,
         redirected: bool,
         allowed: bool,
+        metadata: impl FnOnce() -> Option<&'a Refusal>,
     ) -> bool {
         if !allowed {
-            self.denied(d, url, source, redirected)
+            self.denied(d, url, source, redirected, metadata())
         }
         allowed
     }
@@ -181,6 +292,7 @@ impl Reports {
         url: &lode_net::Url,
         source: &lode_net::Url,
         redirected: bool,
+        metadata: Option<&Refusal>,
     ) {
         use lode_net::Destination::*;
         let kind = match d {
@@ -205,7 +317,7 @@ impl Reports {
             let _ = u.set_username("");
             u.to_string()
         };
-        self.push(kind, uri)
+        self.push(kind, uri, metadata, String::new)
     }
     pub(crate) fn take(&self) -> Vec<Violation> {
         self.0
@@ -213,4 +325,12 @@ impl Reports {
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default()
     }
+}
+
+pub(crate) fn compilation_reports(js: &mut lode_js::JsContext, csp: &Csp) {
+    let report = |handler| {
+        csp.script_reporting(handler)
+            .map(|r| (r.original_policy.clone(), r.report_sample))
+    };
+    js.set_compilation_reporting(report(false), report(true));
 }

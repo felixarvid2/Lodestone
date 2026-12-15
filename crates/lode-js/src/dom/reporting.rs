@@ -44,47 +44,211 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
+/// One local CSP refusal. The enforcement side supplies the exact refusing
+/// policy. No request headers, cookies or response bytes cross this interface.
+#[derive(Clone, Debug, Default)]
+pub struct PolicyViolation {
+    pub directive: &'static str,
+    pub blocked: String,
+    pub original: std::sync::Arc<str>,
+    pub sample: String,
+    pub source: String,
+    pub line: u32,
+    pub column: u32,
+}
+
 #[derive(Default)]
-struct Violations(RefCell<Vec<(&'static str, String)>>);
+struct Violations {
+    rows: RefCell<Vec<PolicyViolation>>,
+    eval: RefCell<Option<(std::sync::Arc<str>, bool)>>,
+    handler: RefCell<Option<(std::sync::Arc<str>, bool)>>,
+}
+
 pub(super) fn deprecated_exec(ctx: &Context) {
     if let Some(q) = ctx.get_data::<Violations>()
-        && q.0.borrow().len() < 64
+        && q.rows.borrow().len() < 64
     {
-        q.0.borrow_mut()
-            .push(("deprecation", "DocumentExecCommand".into()));
+        q.rows.borrow_mut().push(PolicyViolation {
+            directive: "deprecation",
+            blocked: "DocumentExecCommand".into(),
+            ..Default::default()
+        });
     }
 }
-pub(crate) fn eval_denied(ctx: &Context) {
-    if let Some(q) = ctx.get_data::<Violations>()
-        && q.0.borrow().len() < 64
-    {
-        q.0.borrow_mut().push(("script-src", "eval".into()));
+
+pub(super) fn handler_denied(ctx: &Context, src: &str) {
+    let Some(q) = ctx.get_data::<Violations>() else {
+        return;
+    };
+    if q.rows.borrow().len() >= 64 {
+        return;
     }
+    let mut row = PolicyViolation {
+        directive: "script-src-attr",
+        blocked: "inline".into(),
+        ..Default::default()
+    };
+    if let Some((original, sample)) = q.handler.borrow().as_ref() {
+        row.original = original.clone();
+        if *sample {
+            row.sample = src.chars().take(40).collect()
+        }
+    }
+    q.rows.borrow_mut().push(row);
 }
+
+pub(crate) fn eval_denied(ctx: &Context, body: &boa_engine::JsString) {
+    let Some(q) = ctx.get_data::<Violations>() else {
+        return;
+    };
+    if q.rows.borrow().len() >= 64 {
+        return;
+    }
+    let mut row = PolicyViolation {
+        directive: "script-src",
+        blocked: "eval".into(),
+        ..Default::default()
+    };
+    let mut sample = false;
+    if let Some((original, opted_in)) = q.eval.borrow().as_ref() {
+        row.original = original.clone();
+        sample = *opted_in;
+    }
+    // A muted or unattributed task cannot disclose a caller's source, even
+    // if the document asked for samples. Do not convert an entire eval body.
+    if let Some(loc) = ctx.get_data::<crate::event_loop::CurrentLocation>()
+        && let Some(loc) = loc.0.borrow().as_ref()
+        && !loc.muted
+    {
+        if loc.filename.len() <= 4096
+            && let Ok(mut url) = url::Url::parse(&loc.filename)
+            && matches!(url.scheme(), "https" | "http")
+        {
+            url.set_fragment(None);
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            row.source = url.to_string();
+        }
+        if let Some(pos) = ctx.stack_trace().find_map(|f| f.position().position) {
+            row.line = pos.line_number();
+            row.column = pos.column_number();
+        }
+        if sample {
+            row.sample = char::decode_utf16(body.iter())
+                .take(40)
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect();
+        }
+    }
+    q.rows.borrow_mut().push(row);
+}
+
 impl crate::JsContext {
+    /// Set only the data used by the passive report queue. This never enables compilation.
+    pub fn set_compilation_reporting(
+        &mut self,
+        policy: Option<(std::sync::Arc<str>, bool)>,
+        handler: Option<(std::sync::Arc<str>, bool)>,
+    ) {
+        if let Some(q) = self.ctx.get_data::<Violations>() {
+            q.eval.replace(policy);
+            q.handler.replace(handler);
+        }
+    }
+
     pub fn flush_policy_reports(
         &mut self,
         rows: Vec<(&'static str, String)>,
     ) -> Option<Result<crate::Value, crate::JsError>> {
-        let q = self.ctx.get_data::<Violations>()?;
-        let room = 64usize.saturating_sub(q.0.borrow().len());
-        q.0.borrow_mut().extend(
+        self.flush_policy_batch(
             rows.into_iter()
-                .filter(|(k, s)| k.len() <= 64 && s.len() <= 4096)
+                .take(64)
+                .map(|(directive, blocked)| PolicyViolation {
+                    directive,
+                    blocked,
+                    ..Default::default()
+                })
+                .collect(),
+            0,
+        )
+    }
+
+    pub fn flush_policy_batch(
+        &mut self,
+        rows: Vec<PolicyViolation>,
+        status: u16,
+    ) -> Option<Result<crate::Value, crate::JsError>> {
+        let q = self.ctx.get_data::<Violations>()?;
+        let room = 64usize.saturating_sub(q.rows.borrow().len());
+        q.rows.borrow_mut().extend(
+            rows.into_iter()
+                .filter(|r| {
+                    r.directive.len() <= 64
+                        && r.blocked.len() <= 4096
+                        && r.original.len() <= 16384
+                        && r.source.len() <= 4096
+                        && r.sample.len() <= 160
+                })
                 .take(room),
         );
-        if q.0.borrow().is_empty() {
+        if q.rows.borrow().is_empty() {
             return None;
         }
+        self.ctx.insert_data(DocumentStatus(status));
         Some(self.eval("__lodePolicy()"))
     }
 }
+struct DocumentStatus(u16);
+
 pub(super) fn take_reports(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let rows = ctx.get_data::<Violations>().ok_or_else(illegal)?.0.take();
-    let mut out: Vec<JsValue> = Vec::with_capacity(rows.len() * 2);
-    for (k, s) in rows {
-        out.push(boa_engine::JsString::from(k).into());
-        out.push(boa_engine::JsString::from(s.as_str()).into());
+    let rows = ctx
+        .get_data::<Violations>()
+        .ok_or_else(illegal)?
+        .rows
+        .take();
+    let status = ctx.get_data::<DocumentStatus>().map_or(0, |s| s.0);
+    let mut out: Vec<JsValue> = Vec::with_capacity(2 + rows.len() * 8);
+    let shared = super::events::shared_of(ctx)?;
+    let url = super::navigation::document_url(&shared)
+        .and_then(|mut url| {
+            if !matches!(url.scheme(), "http" | "https") {
+                return Some(url.scheme().to_owned());
+            }
+            if url.as_str().len() > 4096 {
+                return None;
+            }
+            url.set_fragment(None);
+            let _ = url.set_password(None);
+            let _ = url.set_username("");
+            Some(url.to_string())
+        })
+        .unwrap_or_default();
+    out.push(boa_engine::JsString::from(url.as_str()).into());
+    let referrer = shared.referrer.borrow();
+    out.push(
+        boa_engine::JsString::from(if referrer.len() <= 4096 {
+            referrer.as_str()
+        } else {
+            ""
+        })
+        .into(),
+    );
+    drop(referrer);
+    for row in rows {
+        for s in [
+            row.directive,
+            &row.blocked,
+            &row.original,
+            &row.sample,
+            &row.source,
+        ] {
+            out.push(boa_engine::JsString::from(s).into());
+        }
+        out.extend([
+            JsValue::from(row.line),
+            row.column.into(),
+            u32::from(status).into(),
+        ]);
     }
     Ok(JsArray::from_iter(out, ctx).into())
 }

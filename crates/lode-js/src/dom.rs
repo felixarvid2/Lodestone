@@ -122,6 +122,7 @@ pub use touch::TouchPoint;
 mod positions;
 mod reflection;
 pub(crate) mod reporting;
+pub use reporting::PolicyViolation;
 mod scripts;
 mod sheets;
 pub mod storage;

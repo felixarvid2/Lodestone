@@ -3,14 +3,21 @@
     "use strict";
     const records=new P.WeakMap(),arr=()=>P.setPrototypeOf([],null),observers=arr(),history=arr();
     const read=o=>P.weakMapGet(records,o),save=(o,r)=>P.weakMapSet(records,o,r);
+    const fields=P.setPrototypeOf(["documentURI","referrer","blockedURI","violatedDirective","effectiveDirective","originalPolicy","sourceFile","sample","disposition"],null);
+    const prop=(target,key,value)=>P.defineProperty(target,key,{__proto__:null,value,enumerable:true});
+    function fill(event,init){
+        for(let i=0;i<fields.length;i++){
+            const k=fields[i];prop(event,k,P.String(init?.[k]??(k==="disposition"?"enforce":"")));
+        }
+        prop(event,"statusCode",init?.statusCode>>>0);
+        prop(event,"lineNumber",init?.lineNumber>>>0);
+        prop(event,"columnNumber",init?.columnNumber>>>0);
+        return event;
+    }
     class SecurityPolicyViolationEvent extends P.Event{
-        constructor(type,init={}){
+        constructor(type,init={__proto__:null}){
             super(type,init);
-            const strings=["documentURI","referrer","blockedURI","violatedDirective","effectiveDirective","originalPolicy","sourceFile","sample","disposition"];
-            for(let i=0;i<strings.length;i++){
-                const k=strings[i];P.defineProperty(this,k,{__proto__:null,value:P.String(init[k]??(k==="disposition"?"enforce":"")),enumerable:true});
-            }
-            this.statusCode=init.statusCode>>>0;this.lineNumber=init.lineNumber|0;this.columnNumber=init.columnNumber|0;
+            fill(this,init);
         }
     }
     function add(r,report){
@@ -55,19 +62,26 @@
         for(let j=0;j<observers.length;j++)add(read(observers[j]),report);
     }
     function flush(){
-        const rows=take();
-        for(let i=0;i<rows.length;i+=2){
-            const directive=rows[i],blocked=rows[i+1],url=P.page.URL;
+        const rows=take(),url=rows[0],referrer=rows[1];
+        for(let i=2;i<rows.length;i+=8){
+            const directive=rows[i],blocked=rows[i+1];
             if(directive==="deprecation"){
                 record("deprecation",url,P.freeze({id:blocked,message:"Document.execCommand is deprecated.",anticipatedRemoval:null,sourceFile:null,lineNumber:null,columnNumber:null}));
                 continue;
             }
-            const data={__proto__:null,documentURI:url,referrer:P.page.referrer,blockedURI:blocked,violatedDirective:directive,
-                effectiveDirective:directive,disposition:"enforce",bubbles:true};
+            const originalPolicy=rows[i+2],sample=rows[i+3],sourceFile=rows[i+4];
+            const lineNumber=rows[i+5],columnNumber=rows[i+6],statusCode=rows[i+7];
+            const data={__proto__:null,documentURI:url,referrer,blockedURI:blocked,
+                violatedDirective:directive,effectiveDirective:directive,disposition:"enforce",
+                originalPolicy,sample,sourceFile,lineNumber,columnNumber,statusCode};
             const body=P.freeze({documentURL:url,referrer:data.referrer,blockedURL:blocked,effectiveDirective:directive,
-                disposition:"enforce",sample:null,sourceFile:null,lineNumber:null,columnNumber:null,statusCode:0,originalPolicy:""});
+                disposition:"enforce",sample:sample||null,sourceFile:sourceFile||null,
+                lineNumber:lineNumber||null,columnNumber:columnNumber||null,statusCode,originalPolicy});
             record("csp-violation",url,body);
-            P.dispatchEvent(P.page,new SecurityPolicyViolationEvent("securitypolicyviolation",data));
+            // A swapped superclass must never run on a host-initiated dispatch.
+            const event=P.setPrototypeOf(new P.Event("securitypolicyviolation",{__proto__:null,bubbles:true}),
+                SecurityPolicyViolationEvent.prototype);
+            P.dispatchEvent(P.page,fill(event,data));
         }
         deliver();
     }
