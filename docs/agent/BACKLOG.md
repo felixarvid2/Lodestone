@@ -3228,7 +3228,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   'character' | 'word' | 'line' | 'lineboundary')` using the layout's line boxes; and
   `Selection.setBaseAndExtent`, `extend`, `collapseToStart`/`collapseToEnd` and
   `containsNode` if missing. Tests through `lodestone` on wrapped text, bidi-free.
-- [ ] (claimed: claude) The Navigation API for same-document navigations: `navigation`
+- [x] (claimed: claude) The Navigation API for same-document navigations: `navigation`
   (`currentEntry`, `entries()`, `canGoBack`/`canGoForward`, `navigate`, `reload`, `back`,
   `forward`, `traverseTo`, `updateCurrentEntry`), `NavigationHistoryEntry` (`url`, `key`, `id`,
   `index`, `sameDocument`, `getState`), and the `navigate` event with `intercept()` (handler
@@ -3236,7 +3236,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `currententrychange`, kept in step with `history` and `location`. Cross-document navigations go
   through the existing navigation path unchanged. Caps on entries and state size. Tests through
   `lodestone`.
-- [ ] (claimed: claude) Page lifecycle completion: `beforeunload` (a confirmation through a host
+- [x] (claimed: claude) Page lifecycle completion: `beforeunload` (a confirmation through a host
   `ViewEvent` when a listener calls `preventDefault` or sets `returnValue`, only after a user
   activation; navigation continues without a host), `pageshow`/`pagehide` with `persisted`
   false, `unload`, `readystatechange` with `document.readyState` moving through `loading`,

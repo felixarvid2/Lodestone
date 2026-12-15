@@ -1089,6 +1089,17 @@ and FormData reflect a selection. File data can be sent in multipart Fetch
 requests. The existing navigation refusal for multipart form POST remains
 a separate core task in part 17. Date and time controls retain text rendering.
 
+### Navigation and document lifetime
+
+Navigation entries reflect push, replacement and traversal in the current
+document. Handler promises settle before navigatesuccess. A document load
+uses the existing location path, with no transfer of callbacks into a
+new realm. There is no back-forward cache. Pageshow and pagehide therefore
+report persisted false. A WebPermission BeforeUnload request carries no
+page-supplied prompt text. Last-modified dates are shown in UTC, using
+the response header when present and the context creation time otherwise.
+Focus requires a connected focused element and a visible scripted page.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

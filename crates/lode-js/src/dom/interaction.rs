@@ -18,6 +18,10 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let Some(a) = ctx.get_data::<Slot>().and_then(|s| s.0.take()) else {
         return Ok(JsValue::null());
     };
+    if a.kind == "navigation" {
+        super::navigation::signal(ctx, &a.text)?;
+        return Ok(JsValue::null());
+    }
     let s = shared_of(ctx)?;
     Ok(JsArray::from_iter(
         [

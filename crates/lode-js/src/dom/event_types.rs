@@ -846,7 +846,9 @@ fn event_members(b: &mut ConstructorBuilder<'_>) {
         |this, args, _| {
             with_event(this, |e| {
                 // Setting it to `false` is `preventDefault()`; `true` does nothing.
-                if args.first().is_some_and(|v| !v.to_boolean()) {
+                if e.st.borrow().ty == "beforeunload"
+                    || args.first().is_some_and(|v| !v.to_boolean())
+                {
                     e.cancel();
                 }
                 JsValue::undefined()

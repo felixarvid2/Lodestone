@@ -1874,6 +1874,20 @@ limits still apply. The native multipart encoder enforces 1,024 parts and
 1 MiB including framing before the Fetch host checks a request. Native
 multipart form navigation still returns SubmissionBlocked::Multipart.
 
+### Session navigation and departure
+
+The Navigation API mirrors at most 256 entries from this document. It
+copies state through the existing 64 KiB structured history codec. URL,
+action and history limits are shared with location and history. Only one
+operation is pending and at most 32 intercept handlers may be registered on
+one navigate event. A handler can edit only a URL the core allows history
+to rewrite. A real load still uses the navigation delegate.
+
+Window names accept up to 4,096 UTF-8 bytes and survive only a same-origin,
+non-opaque document change. A beforeunload handler can request a host
+confirmation only after trusted activation and with modals enabled. A
+missing answer permits navigation. Only an explicit Cancel keeps the page.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

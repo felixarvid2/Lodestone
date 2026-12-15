@@ -207,6 +207,16 @@ impl View {
     /// Dispatches `event` at `target` of the page and returns whether it was **not** canceled.
     /// Queues what listeners reported and wakes the view when they left DOM changes.
     pub(crate) fn dom_dispatch(&mut self, target: HostTarget, event: &HostEvent) -> bool {
+        if ((matches!(event.type_.as_str(), "pointerdown" | "mousedown") && event.button == 0)
+            || (event.type_ == "keydown"
+                && event.key != "Escape"
+                && !event.ctrl
+                && !event.meta
+                && !event.alt))
+            && let Some(page) = self.page.as_mut()
+        {
+            page.activated = true
+        }
         // Through the page lease (see `cssom`), so that listeners can read geometry and computed
         // style; the lease delivers the listeners' reports when it ends.
         let Some(allowed) = self.run_in_page(|host, doc| host.dispatch(doc, target, event)) else {
@@ -621,5 +631,44 @@ impl View {
             HostTarget::Window,
             &HostEvent::new("pageshow", false, false),
         );
+    }
+}
+
+impl View {
+    /// This runs only after a navigation passed the normal delegate, scheme
+    /// and policy checks. A listener cannot veto a navigation on its own.
+    pub(crate) fn allow_unload(&mut self) -> bool {
+        if !self.dom_listening()
+            || self.dom_dispatch(
+                HostTarget::Window,
+                &HostEvent::new("beforeunload", false, true),
+            )
+        {
+            return true;
+        }
+        let Some(host) = self
+            .page
+            .as_ref()
+            .filter(|p| p.activated)
+            .and_then(|p| p.script.as_ref())
+        else {
+            return true;
+        };
+        if !host.modals {
+            return true;
+        }
+        let Some(windows) = host.windows.clone() else {
+            return true;
+        };
+        let origin = std::cell::RefCell::new(None);
+        let request = crate::WebRequest::BeforeUnload;
+        let answer = windows.permission(request.clone(), &|s| {
+            origin.replace(Some(s));
+        });
+        if let Some(origin) = origin.into_inner() {
+            self.events
+                .push_back(crate::ViewEvent::WebPermission { origin, request });
+        }
+        answer != crate::WebDecision::Cancel
     }
 }

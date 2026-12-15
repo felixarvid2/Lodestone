@@ -618,3 +618,180 @@ fn a_web_page_cannot_navigate_to_a_file_using_location_or_a_form() {
         }
     });
 }
+
+#[test]
+fn lifecycle_order_name_and_modified_header() {
+    big_stack(|| {
+        let (mut v, mock) = view(AllowAll);
+        let a = "https://a.test/p";
+        let b = "https://a.test/q";
+        let other = "https://b.test/r";
+        mock.respond(
+            a,
+            200,
+            &[
+                ("Content-Type", "text/html"),
+                ("Last-Modified", "Tue, 15 Nov 1994 12:45:26 GMT"),
+            ],
+            br#"<!doctype html><script>
+ console.log(document.readyState,document.lastModified);
+ window.name="saved";
+ document.onreadystatechange=()=>console.log(document.readyState);
+ document.addEventListener("DOMContentLoaded",()=>console.log("dom"));
+ window.onload=()=>console.log("loaded");
+ window.onpageshow=e=>console.log("shown",e.persisted);
+ window.onbeforeunload=e=>{e.preventDefault();console.log("before")};
+ window.onpagehide=e=>console.log("hidden",e.persisted);window.onunload=()=>console.log("gone");
+ </script>"#,
+        );
+        respond(&mock, b, "<script>console.log(window.name)</script>");
+        respond(
+            &mock,
+            other,
+            "<script>console.log(window.name.length)</script>",
+        );
+        v.load_url(a);
+        assert_eq!(
+            messages(&mut v),
+            [
+                "loading 11/15/1994 12:45:26",
+                "interactive",
+                "dom",
+                "complete",
+                "loaded",
+                "shown false"
+            ]
+        );
+        v.load_url(b);
+        assert_eq!(
+            messages(&mut v),
+            ["before", "hidden false", "gone", "saved"]
+        );
+        v.load_url(other);
+        assert_eq!(messages(&mut v), ["0"]);
+    });
+}
+
+#[test]
+fn navigation_entries_track_history_fragment_and_traversal() {
+    big_stack(|| {
+        let (mut v, mock) = page("");
+        run(
+            &mut v,
+            r#"
+ const nav=navigation,first=nav.currentEntry.key;
+ history.pushState({value:2},"","?other");
+ const second=nav.currentEntry;
+ console.log(second.index,nav.canGoBack,nav.canGoForward,second.getState().value);
+ const s={value:3};nav.updateCurrentEntry({state:s});s.value=4;
+ console.log(second===nav.currentEntry,second.getState().value);
+ nav.oncurrententrychange=e=>console.log(e.navigationType,e.from.index);
+ const move=nav.navigate('#test',{state:{value:5}});
+ move.committed.then(e=>console.log('committed',e.index,e.getState().value));
+ move.finished.then(e=>console.log('finished',e.url===location.href));
+ "#,
+        );
+        assert_eq!(messages(&mut v), ["1 true false 2", "true 3"]);
+        pump(&mut v);
+        assert_eq!(
+            messages(&mut v),
+            ["push 1", "committed 2 5", "finished true"]
+        );
+        run(
+            &mut v,
+            "nav.back().finished.then(e=>console.log(e===second,nav.canGoForward,e.getState().value))",
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["traverse 2", "true true 3"]);
+        run(&mut v, "nav.forward();");
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["traverse 1"]);
+        run(&mut v, "nav.traverseTo(first);");
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["traverse 2"]);
+        run(&mut v, "location.hash='last'");
+        pump(&mut v);
+        run(
+            &mut v,
+            "console.log(nav.entries().length,nav.currentEntry.url===document.URL,second.index)",
+        );
+        assert_eq!(messages(&mut v), ["push 0", "2 true -1"]);
+        assert!(mock.calls().is_empty());
+    });
+}
+#[test]
+fn navigation_interception_waits_and_propagates_errors() {
+    big_stack(|| {
+        let (mut v, mock) = page("");
+        run(
+            &mut v,
+            r#"
+ const n=navigation;
+ n.onnavigate=e=>{console.log(e.navigationType,e.canIntercept);
+    if(e.canIntercept)e.intercept({scroll:"manual",focusReset:"manual",handler:async()=>{
+     await Promise.resolve();
+     if(e.info==="bad")throw Error("rejected");
+     console.log("handled",location.pathname);
+    }});
+ };
+ n.onnavigatesuccess=()=>console.log("success");
+ n.onnavigateerror=e=>console.log("error",e.error.name);
+ const result=n.navigate('/route',{state:42});
+ result.committed.then(e=>console.log("commit",e.getState()));
+ result.finished.then(e=>console.log("finish",e===n.currentEntry));
+ "#,
+        );
+        assert_eq!(
+            messages(&mut v),
+            [
+                "push true",
+                "commit 42",
+                "handled /route",
+                "success",
+                "finish true"
+            ]
+        );
+        run(
+            &mut v,
+            r#"n.navigate('/reject',{info:'bad'}).finished.catch(e=>console.log(e.message))"#,
+        );
+        assert_eq!(messages(&mut v), ["push true", "error Error", "rejected"]);
+        run(
+            &mut v,
+            r#"n.navigate("javascript:void(0)").finished.catch(e=>console.log(e.name))"#,
+        );
+        assert_eq!(messages(&mut v), ["error SecurityError", "SecurityError"]);
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn navigation_cannot_intercept_a_cross_origin_load_or_bypass_the_delegate() {
+    big_stack(|| {
+        struct DenyExternal;
+        impl EmbedderDelegate for DenyExternal {
+            fn navigation_request(&self, req: &NavigationRequest) -> NavigationDecision {
+                if req.url.host_str() == Some("a.test") {
+                    NavigationDecision::Allow
+                } else {
+                    NavigationDecision::Deny
+                }
+            }
+        }
+        let (mut v, net) = view(DenyExternal);
+        respond(&net, PAGE, "<body>");
+        v.load_url(PAGE);
+        messages(&mut v);
+        run(
+            &mut v,
+            r#"
+ navigation.onnavigate=e=>{try{e.intercept()}catch(err){console.log(e.canIntercept,err.name)}};
+ navigation.navigate("https://b.test/").finished.catch(e=>console.log(e.name));
+ "#,
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["false SecurityError", "SecurityError"]);
+        assert_eq!(url(&v), PAGE);
+        assert_eq!(net.calls().len(), 1);
+    });
+}
