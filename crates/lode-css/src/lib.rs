@@ -73,7 +73,7 @@ pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_
 pub use clip_path::MAX_CLIP_PATH_POINTS;
 pub use computed_value::{
     PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, computed_property_names,
-    computed_property_value, has_no_box,
+    computed_property_value, computed_shorthand_names, has_no_box,
 };
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
@@ -2764,6 +2764,8 @@ pub struct ComputedStyle {
     /// `aspect-ratio: auto && <ratio>`: the ratio applies to the content box, whatever
     /// `box-sizing` is (it stands in for the natural ratio that a box without one lacks).
     pub aspect_ratio_auto: bool,
+    /// Ratio components retained for CSSOM. Layout uses the clamped scalar above.
+    pub aspect_ratio_terms: [f32; 2],
     /// `content` (not inherited): the items of the generated content of a `::before` /
     /// `::after` / `::marker`, `None` for `normal` and `Some` of an empty list for `none` (which
     /// generates no box). Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
@@ -2975,6 +2977,7 @@ impl Default for ComputedStyle {
             mask: Vec::new(),
             aspect_ratio: None,
             aspect_ratio_auto: false,
+            aspect_ratio_terms: [0.0, 1.0],
             object_fit: ObjectFit::Fill,
             object_position: GradientPoint::CENTER,
             image_rendering: ImageRendering::Auto,

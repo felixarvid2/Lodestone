@@ -1,0 +1,383 @@
+//! Exercise the parser, cascade and serializer together for non-initial values.
+use super::{ComputedStyle, computed_property_value};
+use lode_dom::{Attribute, Document};
+
+fn style(css: &str) -> ComputedStyle {
+    let mut doc = Document::new();
+    let html = doc.create_element("html", Vec::new());
+    doc.append_child(doc.root(), html).unwrap();
+    let el = doc.create_element("div", vec![Attribute::new("style", css)]);
+    doc.append_child(html, el).unwrap();
+    crate::compute_styles(&doc, &[]).get(el).unwrap().clone()
+}
+fn check(css: &str, expected: &[(&str, &str)]) {
+    let s = style(css);
+    let errors = expected
+        .iter()
+        .filter_map(|(name, want)| {
+            let got =
+                computed_property_value(&s, name, None).unwrap_or_else(|| panic!("missing {name}"));
+            (got != *want).then(|| format!("{name}: expected {want:?}, got {got:?}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(errors.is_empty(), "{css}\n{}", errors.join("\n"));
+}
+
+#[test]
+fn backgrounds_keep_layer_order_and_url_quoting() {
+    check(
+        r#"background-color: red;
+    background-image: url('pic.png'),linear-gradient(to right,red,blue 75%),none;
+    background-size:20px auto,contain; background-position:10% 12px, right 20px bottom 5px;
+    background-repeat:repeat-x,space round; background-origin:content-box;
+    background-clip:padding-box,border-box; background-attachment:fixed,scroll,local;"#,
+        &[
+            (
+                "background-image",
+                r#"url("pic.png"), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 75%), none"#,
+            ),
+            ("background-size", "20px, contain, 20px"),
+            (
+                "background-position",
+                "10% 12px, calc(100% - 20px) calc(100% - 5px), 10% 12px",
+            ),
+            ("background-position-x", "10%, calc(100% - 20px), 10%"),
+            ("background-position-y", "12px, calc(100% - 5px), 12px"),
+            ("background-repeat", "repeat-x, space round, repeat-x"),
+            ("background-origin", "content-box, content-box, content-box"),
+            ("background-clip", "padding-box, border-box, padding-box"),
+            ("background-attachment", "fixed, scroll, local"),
+        ],
+    );
+    check(
+        "background: linear-gradient(red,blue) 20% 30% / cover no-repeat red",
+        &[(
+            "background",
+            "rgb(255, 0, 0) linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) no-repeat scroll 20% 30% / cover padding-box border-box",
+        )],
+    );
+}
+#[test]
+fn shadows_and_filter_lists_keep_current_color() {
+    check("color:blue;box-shadow:inset 1px 2px 3px -4px, red 5px 6px;text-shadow:1px -2px;
+        filter:blur(3px) contrast(75%) brightness(1.5) hue-rotate(.5turn) grayscale(10%) invert(.25) opacity(.5) saturate(2) sepia(1) drop-shadow(4px 5px);",&[
+        ("box-shadow","rgb(0, 0, 255) 1px 2px 3px -4px inset, rgb(255, 0, 0) 5px 6px 0px 0px"),
+        ("text-shadow","rgb(0, 0, 255) 1px -2px 0px"),
+        ("filter","blur(3px) contrast(0.75) brightness(1.5) hue-rotate(180deg) grayscale(0.1) invert(0.25) opacity(0.5) saturate(2) sepia(1) drop-shadow(rgb(0, 0, 255) 4px 5px 0px)"),
+    ]);
+}
+#[test]
+fn clipping_and_mask_geometry() {
+    check("clip-path:inset(5px 12% round 3px / 4px) content-box;object-position:25% 80%;
+        mask-image:radial-gradient(circle at 30% 40%,red,blue), conic-gradient(from 20deg, black, white);
+        mask-mode:luminance; mask-repeat: no-repeat; mask-size: cover; mask-position:10% 20%;
+        mask-composite:exclude; mask-origin:padding-box; mask-clip:no-clip",&[
+        ("object-position","25% 80%"),
+        ("clip-path","inset(5px 12% round 3px / 4px) content-box"),
+        ("mask-image","radial-gradient(circle at 30% 40%, rgb(255, 0, 0), rgb(0, 0, 255)), conic-gradient(from 20deg, rgb(0, 0, 0), rgb(255, 255, 255))"),
+        ("mask-mode","luminance, luminance"),("mask-repeat","no-repeat, no-repeat"),
+        ("mask-size","cover, cover"),("mask-position","10% 20%, 10% 20%"),
+        ("mask-origin","padding-box, padding-box"),("mask-clip","no-clip, no-clip"),
+        ("mask-composite","exclude, exclude"),
+    ]);
+    check(
+        "clip-path:circle(40% at 10% 20%)",
+        &[("clip-path", "circle(40% at 10% 20%)")],
+    );
+    check(
+        "clip-path:ellipse(closest-side 10% at 20% 40%)",
+        &[("clip-path", "ellipse(closest-side 10% at 20% 40%)")],
+    );
+    check(
+        "clip-path:polygon(evenodd, 0 0, 50% 20%, 0 40%)",
+        &[("clip-path", "polygon(evenodd, 0px 0px, 50% 20%, 0px 40%)")],
+    );
+}
+#[test]
+fn edges_and_borders_use_css_quad_reduction() {
+    check(
+        "margin:1px 2px 1px 2px;padding:2px 4px 6px;inset:auto 2px 3px 4px;
+        border:3px solid red; border-radius:4px 5px / 2px; outline:1px dashed blue",
+        &[
+            ("margin", "1px 2px"),
+            ("padding", "2px 4px 6px"),
+            ("inset", "auto 2px 3px 4px"),
+            ("border-width", "3px"),
+            ("border-style", "solid"),
+            ("border-color", "rgb(255, 0, 0)"),
+            ("border", "3px solid rgb(255, 0, 0)"),
+            ("border-left", "3px solid rgb(255, 0, 0)"),
+            ("border-radius", "4px 5px / 2px"),
+            ("outline", "1px dashed rgb(0, 0, 255)"),
+        ],
+    );
+    check(
+        "border:1px solid red;border-left-color:blue",
+        &[("border", "")],
+    );
+    check(
+        "border-image:linear-gradient(red,blue) 25% 10 fill / 2 auto / 1px 3 repeat round",
+        &[
+            (
+                "border-image-source",
+                "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
+            ),
+            ("border-image-slice", "25% 10 fill"),
+            ("border-image-width", "2 auto"),
+            ("border-image-outset", "1px 3"),
+            ("border-image-repeat", "repeat round"),
+            (
+                "border-image",
+                "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) 25% 10 fill / 2 auto / 1px 3 repeat round",
+            ),
+            ("border", ""),
+        ],
+    );
+}
+#[test]
+fn grid_tracks_names_areas_and_auto_placement() {
+    check(
+        r#"grid-template-columns:[a] 30% [b b2] minmax(10px, 1fr) [e];
+        grid-template-rows:20px auto;grid-template-areas:'menu main' 'menu .';
+        grid-column:2 / span 3;grid-row:menu / -1;"#,
+        &[
+            (
+                "grid-template-columns",
+                "[a] 30% [b b2] minmax(10px, 1fr) [e]",
+            ),
+            ("grid-template-rows", "20px auto"),
+            ("grid-template-areas", r#""menu main" "menu .""#),
+            (
+                "grid",
+                r#""menu main" 20px "menu ." auto / [a] 30% [b b2] minmax(10px, 1fr) [e]"#,
+            ),
+            ("grid-column-start", "2"),
+            ("grid-column-end", "span 3"),
+            ("grid-column", "2 / span 3"),
+            ("grid-row-start", "menu"),
+            ("grid-row-end", "-1"),
+            ("grid-row", "menu / -1"),
+            ("grid-area", "menu / 2 / -1 / span 3"),
+        ],
+    );
+    check(
+        "grid-template-columns:[start] repeat(auto-fit,[a] 10px [b]) [end];grid-template-rows:subgrid [r] repeat(auto-fill,[s]) [t]",
+        &[
+            (
+                "grid-template-columns",
+                "[start] repeat(auto-fit, [a] 10px [b]) [end]",
+            ),
+            (
+                "grid-template-rows",
+                "subgrid [r] repeat(auto-fill, [s]) [t]",
+            ),
+        ],
+    );
+    check(
+        "grid-auto-columns:30px 2fr;grid-auto-rows:min-content auto;grid-auto-flow:column dense;grid-lanes-direction:row track-reverse;fit-tolerance:15%;",
+        &[
+            ("grid-auto-columns", "30px 2fr"),
+            ("grid-auto-rows", "min-content auto"),
+            ("grid-auto-flow", "column dense"),
+            ("grid-lanes-direction", "row track-reverse"),
+            ("fit-tolerance", "15%"),
+            ("grid", ""),
+        ],
+    );
+}
+
+#[test]
+fn fonts_emphasis_and_decorations() {
+    check(
+        r#"font-style:italic; font-weight:700; font-size:12px;line-height:1.5; font-family:serif;
+        text-emphasis: open triangle red; text-emphasis-position:under left;
+        text-decoration-thickness:20%; text-underline-offset:-2px; text-underline-position:under;
+        text-align-last:center; text-wrap:balance;line-break:strict;"#,
+        &[
+            ("font", "italic 700 12px / 18px serif"),
+            ("text-emphasis-style", "open triangle"),
+            ("text-emphasis-color", "rgb(255, 0, 0)"),
+            ("text-emphasis-position", "under left"),
+            ("text-emphasis", "open triangle rgb(255, 0, 0)"),
+            ("text-decoration-thickness", "20%"),
+            ("text-underline-offset", "-2px"),
+            ("text-underline-position", "under"),
+            ("text-align-last", "center"),
+            ("text-wrap", "balance"),
+            ("text-wrap-style", "balance"),
+            ("line-break", "strict"),
+        ],
+    );
+    check(
+        r#"font-variant-numeric:ordinal lining-nums slashed-zero tabular-nums diagonal-fractions;
+        font-variant-ligatures:no-common-ligatures discretionary-ligatures no-contextual;
+        font-variant-caps:all-small-caps; font-synthesis:style; font-kerning:none;
+        font-feature-settings:"liga" off, "kern" on, "cv01" 3; font-size-adjust:.5;"#,
+        &[
+            (
+                "font-variant-numeric",
+                "lining-nums tabular-nums diagonal-fractions ordinal slashed-zero",
+            ),
+            (
+                "font-variant-ligatures",
+                "no-common-ligatures discretionary-ligatures no-contextual",
+            ),
+            ("font-variant-caps", "all-small-caps"),
+            ("font-synthesis", "style"),
+            ("font-synthesis-weight", "none"),
+            ("font-synthesis-small-caps", "none"),
+            ("font-synthesis-style", "auto"),
+            ("font-kerning", "none"),
+            ("font-size-adjust", "0.5"),
+            ("font-feature-settings", r#""liga" 0, "kern", "cv01" 3"#),
+            ("font", ""),
+        ],
+    );
+}
+#[test]
+fn generated_content_counters_and_escapes() {
+    check(
+        r#"content:'a"b' attr(title) open-quote counter(step) counters(section, '.', upper-roman) close-quote;
+        quotes:'[' ']' '{' '}';counter-reset:step 5 section;counter-increment:step 2 section -3;counter-set:z;"#,
+        &[
+            (
+                "content",
+                r#""a\"b" attr(title) open-quote counter(step) counters(section, ".", upper-roman) close-quote"#,
+            ),
+            ("counter-reset", "step 5 section 0"),
+            ("counter-increment", "step 2 section -3"),
+            ("counter-set", "z 0"),
+            ("quotes", r#""[" "]" "{" "}""#),
+        ],
+    );
+    check(
+        "content:none;quotes:none",
+        &[("content", "none"), ("quotes", "none")],
+    );
+    assert_eq!(super::ident("23a b"), r#"\32 3a\ b"#);
+    assert_eq!(super::ident("-2"), r#"-\32 "#);
+    assert_eq!(super::string("\n\r\t\"\\Ø"), r#""\a \d \9 \"\\Ø""#);
+}
+
+#[test]
+fn scrolling_columns_and_sizing() {
+    check(
+        "scroll-margin:1px -2px 3px 4px;scroll-padding:auto 20% 5px 7px;
+        scrollbar-color: red blue;scrollbar-width:thin; column-width:12em; column-count:3;
+        column-fill:auto;column-span:all;column-rule:2px solid red;aspect-ratio:auto 16/9;
+        color-scheme:light dark;image-orientation:none;image-rendering:pixelated;
+        box-decoration-break:clone;overflow-clip-margin:content-box 2px;line-clamp:3",
+        &[
+            ("scroll-margin-top", "1px"),
+            ("scroll-margin-right", "-2px"),
+            ("scroll-margin-bottom", "3px"),
+            ("scroll-margin-left", "4px"),
+            ("scroll-padding-top", "auto"),
+            ("scroll-padding-right", "20%"),
+            ("scroll-padding-bottom", "5px"),
+            ("scroll-padding-left", "7px"),
+            ("scroll-padding", "auto 20% 5px 7px"),
+            ("scroll-margin", "1px -2px 3px 4px"),
+            ("scrollbar-color", "rgb(255, 0, 0) rgb(0, 0, 255)"),
+            ("scrollbar-width", "thin"),
+            ("column-width", "192px"),
+            ("column-count", "3"),
+            ("columns", "192px 3"),
+            ("column-fill", "auto"),
+            ("column-span", "all"),
+            ("column-rule-color", "rgb(255, 0, 0)"),
+            ("column-rule-width", "2px"),
+            ("column-rule-style", "solid"),
+            ("column-rule", "2px solid rgb(255, 0, 0)"),
+            ("aspect-ratio", "auto 16 / 9"),
+            ("color-scheme", "light dark"),
+            ("image-orientation", "none"),
+            ("image-rendering", "pixelated"),
+            ("box-decoration-break", "clone"),
+            ("overflow-clip-margin", "content-box 2px"),
+            ("line-clamp", "3"),
+        ],
+    );
+    check("aspect-ratio:1.5", &[("aspect-ratio", "1.5 / 1")]);
+    check(
+        "aspect-ratio:1e30 / 1e-30",
+        &[("aspect-ratio", "1000000 / 1")],
+    );
+}
+#[test]
+fn layout_and_transition_shorthands() {
+    check(
+        "flex:2 3 20%; flex-flow:column wrap;gap:3px 8px;place-items:start end;place-self:center;
+        container:menu / inline-size;appearance:auto; accent-color:blue;caret-color:red;
+        white-space:pre-wrap;transition:opacity 1s linear 200ms, color .5s ease-in",
+        &[
+            ("flex", "2 3 20%"),
+            ("flex-flow", "column wrap"),
+            ("gap", "3px 8px"),
+            ("place-items", "start end"),
+            ("place-self", "center"),
+            ("justify-self", "center"),
+            ("justify-items", "end"),
+            ("container-name", "menu"),
+            ("container-type", "inline-size"),
+            ("container", "menu / inline-size"),
+            ("appearance", "auto"),
+            ("accent-color", "rgb(0, 0, 255)"),
+            ("caret-color", "rgb(255, 0, 0)"),
+            ("white-space", "pre-wrap"),
+            (
+                "transition",
+                "opacity 1s linear 0.2s, color 0.5s ease-in 0s",
+            ),
+        ],
+    );
+    check(
+        "transition-property:color,opacity;transition-duration:2s",
+        &[("transition", "")],
+    );
+}
+#[test]
+fn a_large_area_matrix_cannot_expand_past_the_serialization_bound() {
+    use crate::{GridTemplateAreas, NamedArea};
+    let s = ComputedStyle {
+        grid_template_areas: Some(
+            GridTemplateAreas {
+                rows: 1000,
+                cols: 1000,
+                areas: vec![NamedArea {
+                    name: "long-area-name".into(),
+                    row_start: 0,
+                    row_end: 1000,
+                    col_start: 0,
+                    col_end: 1000,
+                }],
+            }
+            .into(),
+        ),
+        ..ComputedStyle::default()
+    };
+    for key in ["grid-template-areas", "grid-template", "grid"] {
+        assert_eq!(computed_property_value(&s, key, None).as_deref(), Some(""));
+    }
+}
+
+#[test]
+fn shared_grid_names_are_charged_for_each_repetition() {
+    use crate::{TemplateExtra, TrackSize};
+    use std::sync::Arc;
+    let n: Arc<str> = "n".repeat(8192).into();
+    let s = ComputedStyle {
+        grid_columns_extra: Some(
+            TemplateExtra {
+                names: (0..200).map(|i| (i, n.clone(), false)).collect(),
+                ..TemplateExtra::default()
+            }
+            .into(),
+        ),
+        grid_template_columns: vec![TrackSize::AUTO; 200],
+        ..ComputedStyle::default()
+    };
+    for key in ["grid-template-columns", "grid-template", "grid"] {
+        assert_eq!(computed_property_value(&s, key, None).as_deref(), Some(""));
+    }
+}

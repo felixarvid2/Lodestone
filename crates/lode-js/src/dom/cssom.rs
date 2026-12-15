@@ -25,7 +25,7 @@
 //!   (`style.marginTop`, `style["margin-top"]`, `style.cssFloat`). Every write (`setProperty`,
 //!   `removeProperty`, the setters, `cssText`) throws `NoModificationAllowedError`. `length` and
 //!   `item(i)` list the properties `lode_css::computed_property_names` serializes (no custom
-//!   properties); `getPropertyValue("--x")` reads a custom property. Indexed access (`style[0]`)
+//!   properties or shorthands). `getPropertyValue("--x")` reads a custom property. Indexed access (`style[0]`)
 //!   is not supported. A property the host does not serialize reads as `""` (a known gap, see
 //!   `docs/features.toml`).
 //! - Pseudo-elements: `::before`, `::after` and `::marker` (also with a single colon for the
@@ -643,7 +643,7 @@ fn style_members(b: &mut Builder<'_>) {
     super::accessor(b, "cssText", css_text_get, set_property);
     let realm = b.context().realm().clone();
     let setter: Native = set_property;
-    for name in lode_css::computed_property_names() {
+    for name in lode_css::computed_property_names().chain(lode_css::computed_shorthand_names()) {
         let get = property_getter(name).to_js_function(&realm);
         let set = NativeFunction::from_fn_ptr(setter).to_js_function(&realm);
         let attr = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;

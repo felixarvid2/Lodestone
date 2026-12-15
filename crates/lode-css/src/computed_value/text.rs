@@ -1,0 +1,191 @@
+//! Font features, emphasis, generated content and counters.
+use super::{ident, list_style_type, scalar, string, url};
+use crate::{
+    ComputedStyle, ContentItem, CounterOp, EmphasisShape, FontVariantLigatures, FontVariantNumeric,
+    ListStyleType, NumericFigure, NumericFraction, NumericSpacing, Quotes, TextEmphasisStyle,
+};
+
+fn normal(parts: &[&str]) -> String {
+    if parts.is_empty() {
+        "normal".into()
+    } else {
+        parts.join(" ")
+    }
+}
+pub(super) fn ligatures(l: FontVariantLigatures) -> String {
+    let mut parts = Vec::new();
+    for (state, on, off) in [
+        (l.common, "common-ligatures", "no-common-ligatures"),
+        (
+            l.discretionary,
+            "discretionary-ligatures",
+            "no-discretionary-ligatures",
+        ),
+        (
+            l.historical,
+            "historical-ligatures",
+            "no-historical-ligatures",
+        ),
+        (l.contextual, "contextual", "no-contextual"),
+    ] {
+        if let Some(enabled) = state {
+            parts.push(if enabled { on } else { off })
+        }
+    }
+    if [l.common, l.discretionary, l.historical, l.contextual] == [Some(false); 4] {
+        "none".into()
+    } else {
+        normal(&parts)
+    }
+}
+pub(super) fn numeric(n: FontVariantNumeric) -> String {
+    let mut parts = Vec::new();
+    if let Some(v) = n.figure {
+        parts.push(match v {
+            NumericFigure::Lining => "lining-nums",
+            NumericFigure::Oldstyle => "oldstyle-nums",
+        })
+    }
+    if let Some(v) = n.spacing {
+        parts.push(match v {
+            NumericSpacing::Proportional => "proportional-nums",
+            NumericSpacing::Tabular => "tabular-nums",
+        })
+    }
+    if let Some(v) = n.fraction {
+        parts.push(match v {
+            NumericFraction::Diagonal => "diagonal-fractions",
+            NumericFraction::Stacked => "stacked-fractions",
+        })
+    }
+    if n.ordinal {
+        parts.push("ordinal")
+    }
+    if n.slashed_zero {
+        parts.push("slashed-zero")
+    }
+    normal(&parts)
+}
+pub(super) fn features(s: &ComputedStyle) -> String {
+    if s.font_feature_settings.is_empty() {
+        return "normal".into();
+    }
+    s.font_feature_settings
+        .iter()
+        .map(|f| {
+            let tag = string(&String::from_utf8_lossy(&f.tag));
+            if f.value == 1 {
+                tag
+            } else {
+                format!("{tag} {}", f.value)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(super) fn synthesis(s: &ComputedStyle) -> String {
+    let mut values = Vec::new();
+    if s.font_synthesis_weight {
+        values.push("weight")
+    }
+    if s.font_synthesis_style {
+        values.push("style")
+    }
+    if s.font_synthesis_small_caps {
+        values.push("small-caps")
+    }
+    if values.is_empty() {
+        "none".into()
+    } else {
+        values.join(" ")
+    }
+}
+
+pub(super) fn emphasis(s: &ComputedStyle) -> String {
+    match &s.text_emphasis_style {
+        TextEmphasisStyle::None => "none".into(),
+        TextEmphasisStyle::Text(t) => string(t),
+        TextEmphasisStyle::Shape { filled, shape } => {
+            let shape = match shape {
+                EmphasisShape::Dot => "dot",
+                EmphasisShape::Circle => "circle",
+                EmphasisShape::DoubleCircle => "double-circle",
+                EmphasisShape::Triangle => "triangle",
+                EmphasisShape::Sesame => "sesame",
+            };
+            format!("{} {shape}", if *filled { "filled" } else { "open" })
+        }
+    }
+}
+
+fn counter_style(style: &ListStyleType) -> String {
+    if matches!(style, ListStyleType::Decimal) {
+        String::new()
+    } else {
+        format!(", {}", list_style_type(style))
+    }
+}
+pub(super) fn content(s: &ComputedStyle) -> String {
+    let Some(items) = &s.content else {
+        return "normal".into();
+    };
+    if items.is_empty() {
+        return "none".into();
+    }
+    items
+        .iter()
+        .map(|item| match item {
+            ContentItem::Text(t) => string(t),
+            ContentItem::Image(u) => url(u),
+            ContentItem::Counter { name, style } => {
+                format!("counter({}{})", ident(name), counter_style(style))
+            }
+            ContentItem::Counters {
+                name,
+                separator,
+                style,
+            } => format!(
+                "counters({}, {}{})",
+                ident(name),
+                string(separator),
+                counter_style(style)
+            ),
+            ContentItem::Attr(n) => format!("attr({})", ident(n)),
+            ContentItem::OpenQuote => "open-quote".into(),
+            ContentItem::CloseQuote => "close-quote".into(),
+            ContentItem::NoOpenQuote => "no-open-quote".into(),
+            ContentItem::NoCloseQuote => "no-close-quote".into(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+pub(super) fn counters(list: &[CounterOp]) -> String {
+    if list.is_empty() {
+        return "none".into();
+    }
+    list.iter()
+        .map(|op| format!("{} {}", ident(&op.name), op.value))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+pub(super) fn quotes(s: &ComputedStyle) -> String {
+    match &s.quotes {
+        Quotes::Auto => "auto".into(),
+        Quotes::None => "none".into(),
+        Quotes::Pairs(p) => p
+            .iter()
+            .map(|(a, b)| format!("{} {}", string(a), string(b)))
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+pub(super) fn ratio(s: &ComputedStyle) -> String {
+    let Some(r) = s.aspect_ratio else {
+        return "auto".into();
+    };
+    let [a, b] = s.aspect_ratio_terms;
+    let (a, b) = if a / b == r { (a, b) } else { (r, 1.0) };
+    let prefix = if s.aspect_ratio_auto { "auto " } else { "" };
+    format!("{prefix}{} / {}", scalar(a), scalar(b))
+}

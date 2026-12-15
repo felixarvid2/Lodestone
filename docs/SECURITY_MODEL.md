@@ -160,7 +160,10 @@ In place or being built:
     described in the module doc), `grid-template-columns/rows` keep at most 1000 line names
     (`MAX_GRID_LINE_NAMES`, also per auto repeat) and the expansion of an auto repeat's names is
     capped at 10 000 (`MAX_EXPANDED_LINE_NAMES`), `grid-template-areas` is invalid with more than
-    1000 rows, columns or named areas (`MAX_GRID_AREAS`), a named line is looked up in a hash map
+    1000 rows, columns or named areas (`MAX_GRID_AREAS`). CSSOM builds the matrix one row at a
+    time. Above 1 MiB of serialized area text (`MAX_AREA_BYTES`), the area property and dependent
+    shorthands read as empty. Each axis also allows at most 1 MiB of UTF-8 line names
+    before escaping, counting every occurrence in repeated tracks. A named line is looked up in a hash map
     and `span <name>` counts are clamped to `MAX_GRID_SPAN`. A subgrid sees at most 1000 of the
     parent's line names per axis (`MAX_GRID_LINE_NAMES`, the parent's names within its span),
     inherits at most `MAX_GRID_TRACKS` parent tracks, and expands its own name repeat to at most

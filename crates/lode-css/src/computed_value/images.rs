@@ -1,0 +1,493 @@
+//! Computed gradients, layers, filters, shadows and basic shapes.
+//! Each image layer follows the cascade's resolved parallel lists. A URL
+//! occupies a layer but consumes no entry of the compact gradient list.
+use super::{color, lp, pair, percent, px, quad, scalar, url};
+use crate::{
+    BackgroundAttachment, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
+    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BasicShape, BorderImageOutset,
+    BorderImageRepeat, BorderImageSlice, BorderImageWidth, Color, ComputedStyle, FilterFunction,
+    GeometryBox, Gradient, GradientDirection, GradientItem, GradientKind, GradientPoint,
+    GradientPosition, MaskComposite, MaskLayerStyle, MaskMode, RadialExtent, RadialSize,
+    ShapeRadius,
+};
+
+fn axis(p: f32, x: f32) -> String {
+    if x == 0.0 {
+        percent(p)
+    } else if p == 0.0 {
+        px(x)
+    } else {
+        format!(
+            "calc({} {} {})",
+            percent(p),
+            if x < 0.0 { "-" } else { "+" },
+            px(x.abs())
+        )
+    }
+}
+
+pub(super) fn point(p: GradientPoint) -> String {
+    format!(
+        "{} {}",
+        axis(p.x_percent, p.x_px),
+        axis(p.y_percent, p.y_px)
+    )
+}
+
+fn stop(p: GradientPosition) -> String {
+    match p {
+        GradientPosition::Px(x) => px(x),
+        GradientPosition::Percent(v) => percent(v),
+    }
+}
+
+fn radial(size: RadialSize) -> String {
+    match size {
+        RadialSize::Circle(r) => px(r),
+        RadialSize::Ellipse(x, y) => format!("{} {}", stop(x), stop(y)),
+        RadialSize::Extent { circle, extent } => {
+            let shape = if circle { "circle" } else { "" };
+            let extent = match extent {
+                RadialExtent::ClosestSide => "closest-side",
+                RadialExtent::FarthestSide => "farthest-side",
+                RadialExtent::ClosestCorner => "closest-corner",
+                RadialExtent::FarthestCorner => "",
+            };
+            format!("{shape} {extent}").trim().into()
+        }
+    }
+}
+
+fn gradient(g: &Gradient) -> String {
+    let (kind, mut prelude) = match g.kind {
+        GradientKind::Linear(dir) => (
+            "linear",
+            match dir {
+                GradientDirection::Angle(180.0) => String::new(),
+                GradientDirection::Angle(a) => format!("{}deg", scalar(a)),
+                GradientDirection::Corner { right, bottom } => format!(
+                    "to {} {}",
+                    if right { "right" } else { "left" },
+                    if bottom { "bottom" } else { "top" }
+                ),
+            },
+        ),
+        GradientKind::Radial { size, .. } => ("radial", radial(size)),
+        GradientKind::Conic { from, .. } => (
+            "conic",
+            if from == 0.0 {
+                String::new()
+            } else {
+                format!("from {}deg", scalar(from))
+            },
+        ),
+    };
+    if let GradientKind::Conic { center, .. } | GradientKind::Radial { center, .. } = g.kind
+        && center != GradientPoint::CENTER
+    {
+        if !prelude.is_empty() {
+            prelude.push(' ')
+        }
+        prelude.push_str(&format!("at {}", point(center)));
+    }
+    let mut args = Vec::new();
+    if !prelude.is_empty() {
+        args.push(prelude)
+    }
+    for item in &g.items {
+        args.push(match *item {
+            GradientItem::Hint(p) => stop(p),
+            GradientItem::Stop {
+                color: c,
+                position: Some(p),
+            } => format!("{} {}", color(c), stop(p)),
+            GradientItem::Stop {
+                color: c,
+                position: None,
+            } => color(c),
+        });
+    }
+    let prefix = if g.repeating { "repeating-" } else { "" };
+    format!("{prefix}{kind}-gradient({})", args.join(", "))
+}
+
+fn repeat(r: BackgroundRepeat) -> String {
+    use BackgroundRepeatStyle::*;
+    let one = |v| match v {
+        Repeat => "repeat",
+        NoRepeat => "no-repeat",
+        Space => "space",
+        Round => "round",
+    };
+    match (r.x, r.y) {
+        (Repeat, NoRepeat) => "repeat-x".into(),
+        (NoRepeat, Repeat) => "repeat-y".into(),
+        (x, y) => pair(one(x).into(), one(y).into()),
+    }
+}
+fn size(d: BackgroundSize) -> String {
+    let dim = |v| match v {
+        BackgroundSizeDim::Auto => "auto".into(),
+        BackgroundSizeDim::Px(p) => px(p),
+        BackgroundSizeDim::Percent(p) => percent(p),
+    };
+    match d {
+        BackgroundSize::Cover => "cover".into(),
+        BackgroundSize::Contain => "contain".into(),
+        BackgroundSize::Dims(x, BackgroundSizeDim::Auto) => dim(x),
+        BackgroundSize::Dims(x, y) => format!("{} {}", dim(x), dim(y)),
+    }
+}
+fn bounds(b: BackgroundBox) -> &'static str {
+    match b {
+        BackgroundBox::BorderBox => "border-box",
+        BackgroundBox::PaddingBox => "padding-box",
+        BackgroundBox::ContentBox => "content-box",
+        BackgroundBox::Text => "text",
+    }
+}
+fn attachment(a: BackgroundAttachment) -> &'static str {
+    match a {
+        BackgroundAttachment::Fixed => "fixed",
+        BackgroundAttachment::Local => "local",
+        BackgroundAttachment::Scroll => "scroll",
+    }
+}
+
+pub(super) enum Layer {
+    Image,
+    Position,
+    PositionX,
+    PositionY,
+    Size,
+    Repeat,
+    Origin,
+    Clip,
+    Attachment,
+    Mode,
+    Composite,
+    All,
+}
+
+const INITIAL_SIZE: BackgroundSize =
+    BackgroundSize::Dims(BackgroundSizeDim::Auto, BackgroundSizeDim::Auto);
+const INITIAL_POSITION: GradientPoint = GradientPoint {
+    x_percent: 0.0,
+    y_percent: 0.0,
+    x_px: 0.0,
+    y_px: 0.0,
+};
+const INITIAL_REPEAT: BackgroundRepeat = BackgroundRepeat {
+    x: BackgroundRepeatStyle::Repeat,
+    y: BackgroundRepeatStyle::Repeat,
+};
+
+pub(super) fn background(style: &ComputedStyle, part: Layer) -> String {
+    let default = BackgroundLayerStyle {
+        has_image: false,
+        position: INITIAL_POSITION,
+        size: INITIAL_SIZE,
+        repeat: INITIAL_REPEAT,
+        clip: style.background_color_clip,
+        origin: BackgroundBox::PaddingBox,
+        attachment: BackgroundAttachment::Scroll,
+    };
+    let layers = if style.background_layers.is_empty() {
+        std::slice::from_ref(&default)
+    } else {
+        &style.background_layers
+    };
+    let mut gradients = style.background_image.iter();
+    layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let mut image = || {
+                if l.has_image {
+                    gradients.next().map(gradient)
+                } else {
+                    style
+                        .background_urls
+                        .get(i)
+                        .and_then(|v| v.as_deref())
+                        .map(url)
+                }
+                .unwrap_or_else(|| "none".into())
+            };
+            match part {
+                Layer::Image => image(),
+                Layer::Position => point(l.position),
+                Layer::PositionX => axis(l.position.x_percent, l.position.x_px),
+                Layer::PositionY => axis(l.position.y_percent, l.position.y_px),
+                Layer::Repeat => repeat(l.repeat),
+                Layer::Size => size(l.size),
+                Layer::Clip => bounds(l.clip).into(),
+                Layer::Origin => bounds(l.origin).into(),
+                Layer::Attachment => attachment(l.attachment).into(),
+                Layer::All => {
+                    let c = if i + 1 == layers.len() {
+                        format!("{} ", color(style.background_color))
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{c}{} {} {} {} / {} {}",
+                        image(),
+                        repeat(l.repeat),
+                        attachment(l.attachment),
+                        point(l.position),
+                        size(l.size),
+                        pair(bounds(l.origin).into(), bounds(l.clip).into())
+                    )
+                }
+                Layer::Mode | Layer::Composite => unreachable!(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn mask_mode(m: MaskMode) -> &'static str {
+    match m {
+        MaskMode::Alpha => "alpha",
+        MaskMode::Luminance => "luminance",
+        MaskMode::MatchSource => "match-source",
+    }
+}
+fn composite(c: MaskComposite) -> &'static str {
+    match c {
+        MaskComposite::Add => "add",
+        MaskComposite::Subtract => "subtract",
+        MaskComposite::Intersect => "intersect",
+        MaskComposite::Exclude => "exclude",
+    }
+}
+pub(super) fn mask(s: &ComputedStyle, part: Layer) -> String {
+    let default = MaskLayerStyle {
+        image: None,
+        size: INITIAL_SIZE,
+        position: INITIAL_POSITION,
+        repeat: INITIAL_REPEAT,
+        mode: MaskMode::MatchSource,
+        origin: BackgroundBox::BorderBox,
+        clip: Some(BackgroundBox::BorderBox),
+        composite: MaskComposite::Add,
+    };
+    let layers = if s.mask.is_empty() {
+        std::slice::from_ref(&default)
+    } else {
+        &s.mask
+    };
+    layers
+        .iter()
+        .map(|l| {
+            let image = || {
+                l.image
+                    .as_ref()
+                    .map(gradient)
+                    .unwrap_or_else(|| "none".into())
+            };
+            let clip = || l.clip.map_or("no-clip", bounds);
+            match part {
+                Layer::Image => image(),
+                Layer::Position => point(l.position),
+                Layer::Repeat => repeat(l.repeat),
+                Layer::Size => size(l.size),
+                Layer::Clip => clip().into(),
+                Layer::Origin => bounds(l.origin).into(),
+                Layer::Mode => mask_mode(l.mode).into(),
+                Layer::Composite => composite(l.composite).into(),
+                Layer::All => format!(
+                    "{} {} / {} {} {} {} {}",
+                    image(),
+                    point(l.position),
+                    size(l.size),
+                    repeat(l.repeat),
+                    pair(bounds(l.origin).into(), clip().into()),
+                    composite(l.composite),
+                    mask_mode(l.mode)
+                ),
+                Layer::PositionX | Layer::PositionY | Layer::Attachment => unreachable!(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn shadow(c: Color, x: f32, y: f32, r: f32) -> String {
+    format!("{} {} {} {}", color(c), px(x), px(y), px(r))
+}
+
+pub(super) fn box_shadow(s: &ComputedStyle) -> String {
+    if s.box_shadow.is_empty() {
+        return "none".into();
+    }
+    s.box_shadow
+        .iter()
+        .map(|b| {
+            let offset = shadow(b.color.unwrap_or(s.color), b.offset_x, b.offset_y, b.blur);
+            format!(
+                "{offset} {}{}",
+                px(b.spread),
+                if b.inset { " inset" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(super) fn text_shadow(s: &ComputedStyle) -> String {
+    if s.text_shadow.is_empty() {
+        return "none".into();
+    }
+    s.text_shadow
+        .iter()
+        .map(|b| shadow(b.color.unwrap_or(s.color), b.offset_x, b.offset_y, b.blur))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(super) fn filters(s: &ComputedStyle) -> String {
+    use FilterFunction::*;
+    if s.filter.is_empty() {
+        return "none".into();
+    }
+    s.filter
+        .iter()
+        .map(|f| match *f {
+            Blur(v) => format!("blur({})", px(v)),
+            Brightness(v) => format!("brightness({})", scalar(v)),
+            Contrast(v) => format!("contrast({})", scalar(v)),
+            Grayscale(v) => format!("grayscale({})", scalar(v)),
+            HueRotate(a) => format!("hue-rotate({}deg)", scalar(a)),
+            Invert(v) => format!("invert({})", scalar(v)),
+            Opacity(v) => format!("opacity({})", scalar(v)),
+            Saturate(v) => format!("saturate({})", scalar(v)),
+            Sepia(v) => format!("sepia({})", scalar(v)),
+            DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color: c,
+            } => format!(
+                "drop-shadow({})",
+                shadow(c.unwrap_or(s.color), offset_x, offset_y, blur)
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn shape_radius(r: &ShapeRadius) -> String {
+    match r {
+        ShapeRadius::Length(v) => lp(v.clone()),
+        ShapeRadius::ClosestSide => "closest-side".into(),
+        ShapeRadius::FarthestSide => "farthest-side".into(),
+    }
+}
+
+pub(super) fn radii(r: &crate::BorderRadius, u: Option<&super::UsedValues>) -> String {
+    let corners = [&r.top_left, &r.top_right, &r.bottom_right, &r.bottom_left];
+    let (w, h) = u.map_or((0.0, 0.0), |u| u.border_box);
+    let x = quad(corners.map(|c| super::radius_axis(c.horizontal.clone(), u, w)));
+    let y = quad(corners.map(|c| super::radius_axis(c.vertical.clone(), u, h)));
+    if x == y { x } else { format!("{x} / {y}") }
+}
+
+pub(super) fn clip(s: &ComputedStyle) -> String {
+    let Some(clip) = &s.clip_path else {
+        return "none".into();
+    };
+    let bounds = match clip.geometry_box {
+        GeometryBox::BorderBox => "border-box",
+        GeometryBox::ContentBox => "content-box",
+        GeometryBox::PaddingBox => "padding-box",
+        GeometryBox::MarginBox => "margin-box",
+    };
+    let Some(shape) = &clip.shape else {
+        return bounds.into();
+    };
+    let at = |x: &crate::LengthPercentage, y: &crate::LengthPercentage| {
+        format!("at {} {}", lp(x.clone()), lp(y.clone()))
+    };
+    let value = match shape {
+        BasicShape::Circle { radius, x, y } => {
+            format!("circle({} {})", shape_radius(radius), at(x, y))
+        }
+        BasicShape::Ellipse { rx, ry, x, y } => format!(
+            "ellipse({} {} {})",
+            shape_radius(rx),
+            shape_radius(ry),
+            at(x, y)
+        ),
+        BasicShape::Inset {
+            top,
+            right,
+            bottom,
+            left,
+            radius,
+        } => {
+            let edges = quad([top, right, bottom, left].map(|p| lp(p.clone())));
+            let round = radii(radius, None);
+            if round == "0px" {
+                format!("inset({edges})")
+            } else {
+                format!("inset({edges} round {round})")
+            }
+        }
+        BasicShape::Polygon { evenodd, points } => {
+            let list = points
+                .iter()
+                .map(|(x, y)| format!("{} {}", lp(x.clone()), lp(y.clone())))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("polygon({}{list})", if *evenodd { "evenodd, " } else { "" })
+        }
+    };
+    if bounds == "border-box" {
+        value
+    } else {
+        format!("{value} {bounds}")
+    }
+}
+
+pub(super) fn border_source(s: &ComputedStyle) -> String {
+    s.border_image
+        .source
+        .as_ref()
+        .map(gradient)
+        .unwrap_or_else(|| "none".into())
+}
+pub(super) fn border_slice(s: &ComputedStyle) -> String {
+    let image = &s.border_image;
+    let mut value = quad(image.slice.map(|x| match x {
+        BorderImageSlice::Number(v) => scalar(v),
+        BorderImageSlice::Percent(v) => percent(v),
+    }));
+    if image.fill {
+        value.push_str(" fill")
+    }
+    value
+}
+pub(super) fn border_width(s: &ComputedStyle) -> String {
+    quad(s.border_image.width.each_ref().map(|x| match x {
+        BorderImageWidth::Number(v) => scalar(*v),
+        BorderImageWidth::Length(v) => lp(v.clone()),
+        BorderImageWidth::Auto => "auto".into(),
+    }))
+}
+pub(super) fn border_outset(s: &ComputedStyle) -> String {
+    quad(s.border_image.outset.map(|x| match x {
+        BorderImageOutset::Number(v) => scalar(v),
+        BorderImageOutset::Px(v) => px(v),
+    }))
+}
+pub(super) fn border_repeat(s: &ComputedStyle) -> String {
+    let [x, y] = s.border_image.repeat.map(|v| match v {
+        BorderImageRepeat::Stretch => "stretch",
+        BorderImageRepeat::Repeat => "repeat",
+        BorderImageRepeat::Round => "round",
+        BorderImageRepeat::Space => "space",
+    });
+    pair(x.into(), y.into())
+}
