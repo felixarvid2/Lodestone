@@ -62,6 +62,8 @@ use crate::pointer::{Modifiers, PointerButton};
 use crate::{Page, View, ViewEvent};
 
 /// Most text fragments one document contributes to selection (the rest cannot be selected).
+mod highlight;
+
 pub const MAX_RUNS: usize = 250_000;
 
 /// Most `<br>` line breaks one gap of the copied text reports.
@@ -1206,6 +1208,7 @@ mod tests {
             emphasis: None,
             selection: None,
             find: Vec::new(),
+            custom: None,
         }
     }
 

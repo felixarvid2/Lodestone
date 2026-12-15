@@ -689,3 +689,18 @@ fn indexeddb_failed_upgrade_is_atomic_and_does_not_spend_web_storage() {
         assert_eq!(lines, ["QuotaExceededError 0 ok"]);
     });
 }
+
+#[test]
+fn estimate_counts_utf16_bytes_for_the_active_origin() {
+    big_stack(|| {
+        let mut v = view(&engine(StorageConfig::default()), pages(&[PAGE]));
+        v.load_url(PAGE);
+        assert_eq!(
+            run(
+                &mut v,
+                "localStorage.a='12';sessionStorage.z='3';navigator.storage.estimate().then(r=>console.log(r.usage,r.quota>r.usage));void 0"
+            ),
+            ["10 true"]
+        );
+    })
+}

@@ -19,7 +19,7 @@ mod computed_value;
 mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
-pub use rule_text::{RuleText, split_rule_text};
+pub use rule_text::{RuleText, page_parts, split_rule_text};
 mod container;
 mod content;
 mod counter_style;
@@ -105,7 +105,8 @@ pub use restyle::{
     restyle_with_fonts, roots_from_mutations,
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
-pub use transform::MAX_TRANSFORM_FUNCTIONS;
+pub use supports::css_supports;
+pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -3219,6 +3220,7 @@ pub struct StyledDocument {
     first_line_roots: std::collections::HashSet<NodeId>,
     /// `::selection` colours by element (see [`StyledDocument::selection_style`]).
     selection: HashMap<NodeId, SelectionStyle>,
+    highlights: HashMap<NodeId, HighlightStyles>,
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
     first_line_pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle>,
@@ -3263,6 +3265,7 @@ impl PseudoSet {
         }
         let mut same_selection = old.clone();
         same_selection.selection = new.selection;
+        same_selection.highlights.clone_from(&new.highlights);
         if same_selection == *new {
             ChangeKind::Paint
         } else {
@@ -3280,6 +3283,7 @@ pub(crate) struct PseudoSet {
     backdrop: Option<SharedStyle>,
     first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
+    highlights: Option<HighlightStyles>,
 }
 
 impl PseudoSet {
@@ -3292,6 +3296,30 @@ impl PseudoSet {
             PseudoElement::Backdrop => self.backdrop.as_ref(),
             _ => None,
         }
+    }
+}
+
+type HighlightStyles = Vec<(std::sync::Arc<str>, std::sync::Arc<HighlightStyle>)>;
+#[derive(Clone, Debug, PartialEq)]
+pub struct HighlightStyle {
+    pub color: Option<Color>,
+    pub background: Option<Color>,
+    pub decoration: Option<(
+        TextDecorationLine,
+        Color,
+        TextDecorationStyle,
+        TextDecorationThickness,
+    )>,
+    pub shadows: Option<Vec<TextShadow>>,
+}
+
+impl StyledDocument {
+    pub fn highlight_style(&self, id: NodeId, name: &str) -> Option<&HighlightStyle> {
+        self.highlights
+            .get(&id)?
+            .iter()
+            .find(|(k, _)| &**k == name)
+            .map(|(_, v)| v.as_ref())
     }
 }
 
@@ -3338,6 +3366,8 @@ pub enum PseudoElement {
     /// The selected part of an element's text (CSS Pseudo-Elements 4 §3.2); only `color` and
     /// `background-color` apply (see [`StyledDocument::selection_style`]).
     Selection,
+    /// A named custom highlight. Index assigned by the stylesheet matcher.
+    Highlight(u8),
     Backdrop,
 }
 
@@ -3350,6 +3380,7 @@ impl StyledDocument {
             first_line: HashMap::new(),
             first_line_roots: std::collections::HashSet::new(),
             selection: HashMap::new(),
+            highlights: HashMap::new(),
             first_line_pseudo: HashMap::new(),
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
@@ -3790,6 +3821,7 @@ impl StyledDocument {
         self.first_line.retain(|id, _| live(id));
         self.first_line_roots.retain(live);
         self.selection.retain(|id, _| live(id));
+        self.highlights.retain(|id, _| live(id));
         self.first_line_pseudo.retain(|(id, _), _| live(id));
         let stale = |i: usize, g: u32| doc.id_at(i).is_none_or(|id| id.generation() != g);
         for (i, e) in self.styles.iter_mut().enumerate() {
@@ -3840,6 +3872,7 @@ impl StyledDocument {
             backdrop: take(&mut self.pseudo, &(i, PseudoElement::Backdrop)),
             first_letter: take(&mut self.first_letter, &i),
             selection: take(&mut self.selection, &i),
+            highlights: take(&mut self.highlights, &i),
         }
     }
 
@@ -3853,6 +3886,7 @@ impl StyledDocument {
             backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
             selection: self.selection.get(&i).copied(),
+            highlights: self.highlights.get(&i).cloned(),
         }
     }
 

@@ -207,6 +207,8 @@ pub(crate) struct PageImages {
     /// which nodes changed. Node ids are never reused inside a document today; the sync
     /// compares against the live document anyway, so a stale entry cannot attach to a new node.
     node_choice: HashMap<NodeId, Choice>,
+    reported: HashSet<NodeId>,
+    invalid: HashSet<NodeId>,
     /// What responsive source selection looks at: the viewport in CSS px and the device pixel
     /// ratio.
     viewport: lode_css::Viewport,
@@ -290,6 +292,8 @@ pub(crate) fn load_with_policy(
         clean: HashSet::new(),
         encoded_total: 0,
         node_choice: HashMap::new(),
+        reported: HashSet::new(),
+        invalid: HashSet::new(),
         viewport,
         backgrounds: lode_paint::BackgroundImages::default(),
         net,
@@ -411,6 +415,7 @@ impl PageImages {
     }
 
     pub(crate) fn sync(&mut self, document: &Document) {
+        let mut invalid = HashSet::new();
         let mut live: HashMap<NodeId, Choice> = HashMap::new();
         let mut inline = HashMap::new();
         let mut budget = 2 << 20;
@@ -454,6 +459,9 @@ impl PageImages {
                     cors: CrossOrigin::from_attr(el.attr("crossorigin")),
                 })
             }) else {
+                if el.attr("src").is_some() || el.attr("srcset").is_some() {
+                    invalid.insert(id);
+                }
                 continue;
             };
             if self.node_choice.get(&id) != Some(&choice) {
@@ -504,8 +512,81 @@ impl PageImages {
         }
         self.by_node
             .retain(|id, _| live.contains_key(id) || self.inline.contains_key(id));
+        self.reported.retain(|n| {
+            (invalid.contains(n) && self.invalid.contains(n))
+                || (live.contains_key(n) && self.node_choice.get(n) == live.get(n))
+        });
+        self.invalid = invalid;
+        // Posters never cause a request. Only reuse a decoded resource under the same
+        // URL and CORS mode, without adding the video to script-visible image choices.
+        for n in document.descendants(document.root()) {
+            let Some(e) = document
+                .element(n)
+                .filter(|e| e.name == "video" && document.is_html_element(n))
+            else {
+                continue;
+            };
+            if let Some(url) = e.attr("poster").and_then(|v| resolve(&self.base, v))
+                && let Some(Some(image)) = self
+                    .resources
+                    .get(&(url, CrossOrigin::from_attr(e.attr("crossorigin"))))
+            {
+                self.by_node
+                    .insert(n, lode_layout::ImageEntry::loaded(image.clone(), 1.));
+            }
+        }
         self.node_choice = live;
         self.refresh_counts();
+    }
+
+    pub(crate) fn script_status(&self, id: NodeId) -> Option<(String, u32, u32, bool)> {
+        let c = self.node_choice.get(&id)?;
+        let key = (c.url.clone(), c.cors);
+        let size = self
+            .resources
+            .get(&key)
+            .and_then(Option::as_ref)
+            .map(|i| {
+                let scale = |v: u32| (v as f32 / c.density) as u32;
+                (scale(i.width()), scale(i.height()))
+            })
+            .unwrap_or_default();
+        Some((
+            c.url.to_string(),
+            size.0,
+            size.1,
+            !self.loading.contains(&key),
+        ))
+    }
+
+    /// Drain at most one batch, after a load or failure has reached the image map.
+    pub(crate) fn take_events(&mut self, doc: &Document) -> Vec<(NodeId, bool)> {
+        if self.reported.len() == self.node_choice.len() + self.invalid.len() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for n in doc.descendants(doc.root()) {
+            if self.reported.contains(&n) {
+                continue;
+            }
+            let loaded = if let Some(c) = self.node_choice.get(&n) {
+                let key = (c.url.clone(), c.cors);
+                if self.loading.contains(&key) {
+                    continue;
+                }
+                self.resources.get(&key).is_some_and(Option::is_some)
+            } else if self.invalid.contains(&n) {
+                false
+            } else {
+                continue;
+            };
+            self.reported.insert(n);
+            out.push((n, loaded));
+            if out.len() == 128 {
+                break;
+            }
+        }
+        out
     }
 
     /// The URL the `<img>` node is currently synced to (after `srcset` selection), if any.

@@ -73,3 +73,35 @@ pub fn split_rule_text(source: &str) -> Option<Vec<RuleText>> {
     }
     Some(rules)
 }
+
+/// Separate margin boxes and ordinary declarations without treating an at
+/// sign inside a string, comment or function as a margin rule.
+pub fn page_parts(source: &str) -> (String, String) {
+    let mut ends = vec![0];
+    let (t, chars) = tokenize_with_ends(source, |n| ends.push(n));
+    let (mut declarations, mut rules) = (String::new(), String::new());
+    let mut i = 0;
+    while i < t.len() {
+        let start = i;
+        let margin = matches!(t[i], Token::AtKeyword(_));
+        while i < t.len() {
+            let block = matches!(t[i], Token::LBrace);
+            let end = matches!(t[i], Token::Semicolon);
+            i = if opens_block(&t[i]) {
+                skip_block(&t, i).0
+            } else {
+                i + 1
+            };
+            if block || end || matches!(t[start], Token::Whitespace) {
+                break;
+            }
+        }
+        let out = if margin {
+            &mut rules
+        } else {
+            &mut declarations
+        };
+        out.extend(&chars[ends[start]..ends[i]]);
+    }
+    (declarations, rules)
+}

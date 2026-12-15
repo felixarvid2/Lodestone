@@ -2348,6 +2348,10 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
+- [ ] (claude session) Add incremental script-fetch body delivery for EventSource. The current
+  completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
+  checks before exposing any bytes. Include cancellation on teardown and bounded backpressure.
+  Then enable the EventSource binding and local-server tests described in part 25.
 - [ ] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
   through all subresource loaders. Keep detailed cross-origin timings and sizes zero until
   every hop is accounted for. Provide the missing phase timestamps and byte counts.
@@ -2989,13 +2993,13 @@ fuzzers at 0 failures. Shadow DOM and CSS animations stay out. Anything that rea
 page goes through a host `ViewEvent` and is refused by default when no host answers. A new
 dependency must pass `cargo deny` and be named in the PR.
 
-- [ ] (claimed: claude) Compression streams: `CompressionStream` and `DecompressionStream` for
+- [x] (claimed: claude) Compression streams: `CompressionStream` and `DecompressionStream` for
   `gzip`, `deflate` and `deflate-raw` on top of the existing streams, with `flate2` (already a
   dependency). A cap on the decompressed size and the expansion ratio of one stream (a
   decompression bomb errors the stream with a `TypeError`), and on queued chunks. Truncated or
   corrupt input errors the stream. Tests in `lode-js`, including a bomb and `pipeThrough` with
   `Response.body`.
-- [ ] (claimed: claude) Web Crypto `crypto.subtle`, a subset: `digest` (SHA-1, SHA-256, SHA-384,
+- [x] (claimed: claude) Web Crypto `crypto.subtle`, a subset: `digest` (SHA-1, SHA-256, SHA-384,
   SHA-512), HMAC (`generateKey`, `importKey`/`exportKey` as `raw` and `jwk`, `sign`, `verify`),
   AES-GCM (`generateKey`, `importKey`/`exportKey` as `raw`, `encrypt`, `decrypt` with
   `additionalData` and `tagLength`) and PBKDF2 (`importKey`, `deriveBits`, `deriveKey`).
@@ -3003,37 +3007,37 @@ dependency must pass `cargo deny` and be named in the PR.
   Only in secure contexts (`undefined` elsewhere, as `isSecureContext` decides). Every other
   algorithm rejects with `NotSupportedError`. Caps on input sizes and the PBKDF2 iteration count.
   Test vectors from the specifications, in `lode-js`.
-- [ ] (claimed: claude) `URLPattern`: the constructor from a string with a base URL or from an
+- [x] (claimed: claude) `URLPattern`: the constructor from a string with a base URL or from an
   init dictionary, `test`, `exec` with the groups of every component, `ignoreCase`, and the
   pattern syntax (named groups, regular-expression groups, wildcards, optional and repeated
   groups). Caps on the pattern length and on the regular expressions it builds. The URL parsing
   stays the `url` crate's. Tests from the WPT `urlpatterntestdata.json` cases that apply, in
   `lode-js`.
-- [ ] (claimed: claude) Canvas 2D completion: `Path2D` (from SVG path data and the path methods,
+- [x] (claimed: claude) Canvas 2D completion: `Path2D` (from SVG path data and the path methods,
   `addPath` with a transform), `isPointInPath` and `isPointInStroke`, `createPattern` (repeat
   modes, `setTransform`), `canvas.toBlob`, `createImageBitmap` from images, canvases, blobs and
   `ImageData` (with the crop rectangle and `resizeWidth`/`resizeHeight`), `ImageBitmap` in
   `drawImage` and `close`. Origin-clean tainting stays the core's: a bitmap of a tainted source
   is tainted. Caps on path segments and bitmap area. Pixel tests through `lodestone`.
-- [ ] (claimed: claude) XML documents from script: `XMLSerializer.serializeToString` (namespaces
+- [x] (claimed: claude) XML documents from script: `XMLSerializer.serializeToString` (namespaces
   and prefixes kept, the HTML serializer for HTML documents), `DOMParser.parseFromString` for
   `application/xml`, `text/xml`, `application/xhtml+xml` and `image/svg+xml` with the existing
   `roxmltree` (an `XMLDocument`; a parse error gives a document with a `parsererror` element),
   `document.implementation.createDocument`. Never resolves external entities, DTDs or anything
   else outside the string. Caps on depth and size. Tests in `lode-js`.
-- [ ] (claimed: claude) ARIA reflection: every `ARIAMixin` attribute (`role`, `ariaLabel`,
+- [x] (claimed: claude) ARIA reflection: every `ARIAMixin` attribute (`role`, `ariaLabel`,
   `ariaHidden`, `ariaExpanded`, ... with the spec's nullable string reflection), the
   element-reference ones (`ariaLabelledByElements`, `ariaDescribedByElements`,
   `ariaControlsElements`, `ariaActiveDescendantElement`, ...) with the spec's scoping rules, and
   ARIA defaults on `ElementInternals` from part 23. Tests in `lode-js`.
-- [ ] (claimed: claude) CSS Typed OM, a subset: `CSS.px()`, `CSS.percent()` and the other unit
+- [x] (claimed: claude) CSS Typed OM, a subset: `CSS.px()`, `CSS.percent()` and the other unit
   factories, `CSSUnitValue`, `CSSKeywordValue`, `CSSMathSum` and the other math values with
   `to()` and `toSum()` for absolute units, `CSSStyleValue.parse`, `element.attributeStyleMap`
   (`get`, `set`, `append`, `delete`, `has`, `clear`, iteration) writing through the inline style
   path, and `element.computedStyleMap()` read from the existing computed-value serializers.
   Properties without a typed value return `CSSStyleValue` with their string. Tests through
   `lodestone`.
-- [ ] (claimed: claude) Inline `<svg>` in HTML documents, drawn with the `lode-svg` crate of part
+- [x] (claimed: claude) Inline `<svg>` in HTML documents, drawn with the `lode-svg` crate of part
   23: an `svg` element in the HTML namespace's foreign content is a replaced box sized as an
   `<img>` of that SVG would be (attributes, `viewBox`, CSS `width`/`height`). It draws again when
   its subtree changes (through the existing dirty marking). Presentation attributes and the
@@ -3042,31 +3046,31 @@ dependency must pass `cargo deny` and be named in the PR.
   (an `SVGAnimatedString`), `dataset` and `style`; `getBBox` on shapes. Scripts inside `svg`
   follow the existing script rules. The renderer itself loads nothing. Pixel tests through
   `lodestone`.
-- [ ] (claimed: claude) Touch events: a host touch input path on `View` (touch start, move, end
+- [x] (claimed: claude) Touch events: a host touch input path on `View` (touch start, move, end
   and cancel with an identifier and position), `TouchEvent`, `Touch` and `TouchList`
   (`touches`, `targetTouches`, `changedTouches`), the pointer events with `pointerType`
   `"touch"` from part 21's pointer path, the compatibility mouse events after a tap, a
   `touch-action: none` element not scrolling, and `navigator.maxTouchPoints` from the view's
   configuration (0 by default). Caps on active touches. Tests through `lodestone`.
-- [ ] (claimed: claude) Visibility and viewport: a host call that shows or hides a view,
+- [x] (claimed: claude) Visibility and viewport: a host call that shows or hides a view,
   `document.visibilityState` and `hidden` following it with `visibilitychange`; animation frame
   callbacks paused and timers throttled to 1 Hz while hidden; `window.visualViewport` (`width`,
   `height`, `offsetLeft`, `offsetTop`, `pageLeft`, `pageTop`, `scale` of 1, `resize` and
   `scroll` events); the `scrollend` event; and smooth scrolling for `scroll-behavior: smooth`
   and `behavior: "smooth"` in `scrollTo`, `scrollBy` and `scrollIntoView`, animated across
   pumps. Tests through `lodestone`.
-- [ ] (claimed: claude) `cookieStore`: `get`, `getAll`, `set` and `delete` with the options
+- [x] (claimed: claude) `cookieStore`: `get`, `getAll`, `set` and `delete` with the options
   dictionaries and the `change` event, on top of the core's cookie jar with exactly the
   decisions `document.cookie` gets (`HttpOnly` cookies are invisible, `Secure` needs a secure
   context, the same third-party blocking, no access from opaque origins). The jar keeps its
   caps. Tests through `lodestone`.
-- [ ] (claimed: claude) `navigator.sendBeacon` and `fetch` with `keepalive`: requests through
+- [x] (claimed: claude) `navigator.sendBeacon` and `fetch` with `keepalive`: requests through
   the script Fetch host with its CORS, CSP `connect-src`, request caps and embedder checks; a
   beacon with a non-safelisted content type goes in `cors` mode. A cap of 64 KiB on the bytes of
   pending keepalive requests per document; requests still pending when the document goes away
   are sent (through the core) or dropped, whichever the core already supports (documented). Tests
   through `lodestone` with the fake fetcher.
-- [ ] (claimed: claude) IndexedDB, in memory: `indexedDB.open` with versions and
+- [x] (claimed: claude) IndexedDB, in memory: `indexedDB.open` with versions and
   `upgradeneeded`, `deleteDatabase`, `databases`; object stores with key paths and key
   generators; indexes (`unique`, `multiEntry`); `get`, `getAll`, `getKey`, `put`, `add`,
   `delete`, `clear`, `count`; cursors and key ranges; transactions with their scopes, modes,
@@ -3074,7 +3078,7 @@ dependency must pass `cargo deny` and be named in the PR.
   `structuredClone` of part 22. Databases are kept per origin as `localStorage` is, in memory for
   the life of the engine; opaque origins get `SecurityError`. Caps on databases, stores, records
   and bytes per origin, with `QuotaExceededError`. Tests in `lode-js` and through `lodestone`.
-- [ ] (claimed: claude) The custom highlight API: `Highlight` (a set of `Range`s and
+- [x] (claimed: claude) The custom highlight API: `Highlight` (a set of `Range`s and
   `StaticRange`s with `priority` and `type`), `CSS.highlights` (a `HighlightRegistry`), and
   `::highlight(name)` styles (`color`, `background-color`, `text-decoration`, `text-shadow`)
   painted over the text in the ranges and below `::selection`. Changing a range or the
@@ -3096,7 +3100,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
 `docs/design/JS_GATE.md`) also follows that section's install-time rules and extends
 `lode-js/tests/lazy_bindings.rs`. A new dependency must pass `cargo deny` and be named in the PR.
 
-- [ ] (claimed: claude) Table APIs: `HTMLTableElement` (`caption`, `tHead`, `tFoot`, `tBodies`,
+- [x] (claimed: claude) Table APIs: `HTMLTableElement` (`caption`, `tHead`, `tFoot`, `tBodies`,
   `rows`, `createCaption`/`deleteCaption`, `createTHead`/`deleteTHead`, `createTFoot`/
   `deleteTFoot`, `createTBody`, `insertRow`/`deleteRow` with `-1` and `IndexSizeError`),
   `HTMLTableSectionElement` (`rows`, `insertRow`, `deleteRow`), `HTMLTableRowElement` (`cells`,
@@ -3104,27 +3108,27 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   (`cellIndex`, `colSpan`/`rowSpan` clamped as the spec says, `headers`, `scope`, `abbr`). Live
   collections in tree order across sections. Tests in `lode-js` and a pixel test of a table built
   by script.
-- [ ] (claimed: claude) Select and option APIs: `HTMLSelectElement` (`options` as an
+- [x] (claimed: claude) Select and option APIs: `HTMLSelectElement` (`options` as an
   `HTMLOptionsCollection` with `add(before)`, `remove`, `length` setter (capped), indexed setter and
   `selectedIndex`), `selectedIndex`, `selectedOptions`, `value`, `type`, `multiple`, `size`,
   `item`/`namedItem`, `new Option(text, value, defaultSelected, selected)`,
   `HTMLOptionElement` (`index`, `text`, `label`, `selected`, `defaultSelected`, `form`),
   `HTMLOptGroupElement` and `HTMLDataListElement.options`. Selection changes repaint the control
   and fire no events unless the user changed it. Tests through `lode-js` and `lodestone`.
-- [ ] (claimed: claude) Form and document collections: `form.elements` as an
+- [x] (claimed: claude) Form and document collections: `form.elements` as an
   `HTMLFormControlsCollection` whose `namedItem` returns a `RadioNodeList` (with `value` get and
   set) for repeated names, named and indexed access on the form (`form.username`, `form[0]`,
   shadowed by real properties as the spec says), `form.length`, `document.forms`, `images`,
   `links`, `anchors`, `embeds`, `plugins` and `scripts` as live collections, and
   `HTMLOutputElement` (`value`, `defaultValue`, `htmlFor`, `form`, `name`, `type`). Tests in
   `lode-js`.
-- [ ] (claimed: claude) The image element from script: `new Image(width, height)`, `complete`,
+- [x] (claimed: claude) The image element from script: `new Image(width, height)`, `complete`,
   `naturalWidth`/`naturalHeight`, `currentSrc` (the candidate the core chose from `srcset` and
   `sizes`), `decode()` (resolves once decoded, rejects with `EncodingError` on a broken image or
   when `src` changes first), and reflection of `srcset`, `sizes`, `loading`, `decoding`,
   `crossOrigin`, `referrerPolicy` and `useMap`. `load` and `error` fire once per load, after the
   core's decode. No change to how the core fetches or taints images. Tests through `lodestone`.
-- [ ] (claimed: claude) Media elements without playback: `HTMLMediaElement`,
+- [x] (claimed: claude) Media elements without playback: `HTMLMediaElement`,
   `HTMLVideoElement` (`videoWidth`/`videoHeight` 0, `poster`) and `HTMLAudioElement`
   (`new Audio(src)`) with reflection of `src`, `controls`, `autoplay`, `loop`, `muted`,
   `defaultMuted`, `preload`, `crossOrigin`, `volume` (`IndexSizeError` outside 0 to 1),
@@ -3132,7 +3136,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `play()` rejects with `NotSupportedError`; `load()` sets `error` to a `MediaError` with code 4
   and fires `error` on the element. Nothing is fetched. `<video>` keeps its placeholder box (300×150
   or the poster size when the poster is already an image). Tests in `lode-js`.
-- [ ] (claimed: claude) Error reporting: `reportError(e)`, `ErrorEvent` dispatched on `window` for
+- [x] (claimed: claude) Error reporting: `reportError(e)`, `ErrorEvent` dispatched on `window` for
   uncaught exceptions in scripts, timers, event listeners and microtasks (`message`, `filename`,
   `lineno`, `colno`, `error`), the five-argument `onerror` handler where `return true` cancels, and
   `unhandledrejection`/`rejectionhandled` with `PromiseRejectionEvent` if they are not there yet.
@@ -3140,7 +3144,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   no position, `error` null); if the loader does not expose that flag to the bindings, add a
   `(claude session)` task for it and mute all external scripts until then. Errors thrown inside an
   error handler do not recurse. Tests through `lodestone`.
-- [ ] (claimed: claude) Geometry interfaces: `DOMMatrixReadOnly`/`DOMMatrix` (2D and 3D, the
+- [x] (claimed: claude) Geometry interfaces: `DOMMatrixReadOnly`/`DOMMatrix` (2D and 3D, the
   constructor from a sequence or a CSS transform string parsed by `lode-css` with `SyntaxError` on
   relative units, `fromMatrix`, `fromFloat32Array`/`fromFloat64Array`, `multiply`, `translate`,
   `scale`, `scale3d`, `rotate`, `rotateAxisAngle`, `rotateFromVector`, `skewX`/`skewY`,
@@ -3163,7 +3167,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `getModifierState`, `repeat`, `location`, `isComposing` and the legacy `keypress`, `charCode`
   and `keyCode`/`which` values. `accesskey` activation with the platform modifier. Tests through
   `lodestone`.
-- [ ] (claimed: claude) The `CSS` namespace and grouping rules: `CSS.supports(property, value)`
+- [x] (claimed: claude) The `CSS` namespace and grouping rules: `CSS.supports(property, value)`
   and `CSS.supports(conditionText)` answered by the `lode-css` parser (the same answer as
   `@supports`), `CSS.escape`, and CSSOM classes for `@supports`, `@layer` (block and statement),
   `@container` and `@page` rules (`CSSSupportsRule`, `CSSLayerBlockRule`,
@@ -3194,19 +3198,19 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `FormData` and multipart form submission if they are not there yet, and `showPicker()` for file,
   date, time and color inputs (`NotAllowedError` without activation, `NotSupportedError` without a
   host). Caps on file count and total bytes. Tests through `lodestone`.
-- [ ] (claimed: claude) Web Locks inside one page: `navigator.locks.request(name, options,
+- [x] (claimed: claude) Web Locks inside one page: `navigator.locks.request(name, options,
   callback)` with `exclusive` and `shared` modes, `ifAvailable`, `steal`, `signal` (`AbortError`),
   the lock held until the callback's promise settles, `navigator.locks.query()` and `LockManager`,
   `Lock`. Scoped to the page's context (no sharing between frames or views); everything is released
   on teardown. Caps on held and pending requests and name length. Tests in `lode-js`.
-- [ ] (claimed: claude) Storage, connection and screen: `navigator.storage` (`estimate` from the
+- [x] (claimed: claude) Storage, connection and screen: `navigator.storage` (`estimate` from the
   storage cores' usage and quotas, `persist`/`persisted` resolving `false`), `navigator.onLine`
   with `online`/`offline` events from a host call, `navigator.hardwareConcurrency` and
   `navigator.languages` (fixed values, documented as anti-fingerprinting), and `window.screen`
   (`width`, `height`, `availWidth`, `availHeight`, `colorDepth`, `pixelDepth`) plus
   `screen.orientation` (`type`, `angle`, `change` event, `lock` rejecting) derived from the
   viewport in coarse buckets. Tests in `lode-js` and through `lodestone`.
-- [ ] (claimed: claude) `OffscreenCanvas` on the page's own thread (no workers):
+- [x] (claimed: claude) `OffscreenCanvas` on the page's own thread (no workers):
   the constructor, `width`/`height` (resizing clears), `getContext('2d')` returning an
   `OffscreenCanvasRenderingContext2D` that shares the canvas 2D implementation,
   `transferToImageBitmap`, `convertToBlob` (PNG), and
@@ -3214,7 +3218,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   its own `getContext` throws `InvalidStateError`). Taint follows the sources drawn. The same size
   and memory caps as canvas. `canvas.js` is lazy: follow its rules. Pixel tests through
   `lodestone`.
-- [ ] (claimed: claude) Abort and scheduling utilities: `AbortSignal.any`,
+- [x] (claimed: claude) Abort and scheduling utilities: `AbortSignal.any`,
   `AbortSignal.abort(reason)`, `throwIfAborted` (where missing), and the prioritized task
   scheduling API: `scheduler.postTask` (`priority` `user-blocking`/`user-visible`/`background`,
   `delay`, `signal`), `TaskController` and `TaskSignal` with `setPriority` and `prioritychange`,

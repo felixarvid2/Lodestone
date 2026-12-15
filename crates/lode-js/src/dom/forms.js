@@ -75,11 +75,29 @@
         prop(p,"selectionDirection",function () { return selection(this)?.[2] ?? null; },
             function (value) { selection(this,this.selectionStart,this.selectionEnd,value === "backward"); });
     }
+    const output=HTMLOutputElement.prototype, forget=bind(WeakMap.prototype.delete);
+    const defaults=new WeakMap();
+    reflected(output,"name");
+    prop(output,"type",()=>"output");
+    prop(output,"form",function(){return owner(this)});
+    prop(output,"value",function(){return this.textContent},function(v){
+        if(read(defaults,this)===undefined)store(defaults,this,this.textContent);
+        this.textContent=String(v);
+    });
+    prop(output,"defaultValue",function(){return read(defaults,this)??this.textContent},function(v){
+        if(read(defaults,this)===undefined)this.textContent=String(v);else store(defaults,this,String(v));
+    });
     method(form,"reset",function () {
         if (busy(resetting,this)) return;
         enter(resetting,this);
         try {
-            if (dispatch(this,new E("reset",{bubbles:true,cancelable:true}))) reset(this);
+            if (dispatch(this,new E("reset",{bubbles:true,cancelable:true}))) {
+                reset(this);
+                for(const n of collection(this,0)){
+                    const initial=read(defaults,n);
+                    if(initial!==undefined){forget(defaults,n);n.textContent=initial}
+                }
+            }
         } finally { leave(resetting,this); }
     });
 

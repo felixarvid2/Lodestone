@@ -72,6 +72,19 @@ pub(super) fn members(b: &mut Builder<'_>) {
     accessor(b, "title", title, set_title);
     getter(b, "forms", |t, _, c| list(t, c, "form"));
     getter(b, "images", |t, _, c| list(t, c, "img"));
+    getter(b, "embeds", |t, _, c| list(t, c, "embed"));
+    getter(b, "anchors", |t, _, ctx| {
+        let (root, s) = this_document(t)?;
+        collections::live_list(
+            ctx,
+            &s,
+            Source::Html {
+                root,
+                kind: collections::HtmlList::Anchors,
+            },
+            true,
+        )
+    });
     getter(b, "scripts", |t, _, c| list(t, c, "script"));
     getter(b, "links", |t, _, ctx| {
         let (root, s) = this_document(t)?;

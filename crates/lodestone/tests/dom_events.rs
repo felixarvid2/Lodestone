@@ -1513,3 +1513,188 @@ fn visual_viewport_and_smooth_scrolling_finish_once() {
         assert_eq!(v.scroll_y(), 300.);
     })
 }
+
+#[test]
+fn custom_highlight_paints_live_and_static_ranges_in_priority_order() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<style>
+            #words{font:24px/40px monospace}
+            #words::highlight(ink){background-color:red;color:white;text-decoration:underline lime 2px;text-shadow:3px 1px black}
+            ::highlight(note){background-color:blue}
+            #words::selection{background-color:lime}
+        </style>
+        <div id=words>MMMMMMMMM</div>
+        <script>
+        const box=document.getElementById("words"), text=box.firstChild;
+        const live=new Range();live.setStart(text,0);live.setEnd(text,4);
+        const fixed=new StaticRange({startContainer:text,startOffset:0,endContainer:text,endOffset:2});
+        const ink=new Highlight(live), note=new Highlight(fixed);
+        note.type="spelling-error";
+        CSS.highlights.set("ink",ink).set("note",note);
+        console.log(CSS.highlights.size,ink.has(live),note.type,[...note][0]===fixed);
+        </script>"#,
+        );
+        assert_eq!(
+            messages(&events),
+            ["2 true spelling-error true"],
+            "{events:?}"
+        );
+        let frame = v.render();
+        assert_eq!(px(&frame, 5, 2), BLUE);
+        assert_eq!(px(&frame, 39, 2), RED);
+        assert!(frame.rgba.chunks_exact(4).any(|p| p == [0, 255, 0, 255]));
+        v.evaluate_script("ink.priority=2");
+        settle(&mut v);
+        assert_eq!(px(&v.render(), 5, 2), RED);
+        v.evaluate_script("live.setStart(text,2)");
+        settle(&mut v);
+        assert_eq!(px(&v.render(), 5, 2), BLUE);
+        v.evaluate_script("CSS.highlights.delete('note');live.selectNodeContents(box)");
+        settle(&mut v);
+        assert_eq!(px(&v.render(), 92, 2), RED);
+        v.select_all();
+        assert_eq!(px(&v.render(), 92, 2), [0, 255, 0, 255]);
+        v.clear_selection();
+        assert_eq!(px(&v.render(), 92, 2), RED);
+        v.evaluate_script("live.setStart(text,2);live.setEnd(text,4);text.insertData(0,'MM');console.log(live.startOffset,fixed.startOffset)");
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["4 0"], "{events:?}");
+        assert_eq!(px(&v.render(), 68, 2), RED);
+        assert_ne!(px(&v.render(), 39, 2), RED);
+        v.evaluate_script("ink.clear()");
+        settle(&mut v);
+        assert_ne!(px(&v.render(), 68, 2), RED);
+    })
+}
+
+#[test]
+fn highlight_registry_checks_limits_without_losing_the_previous_state() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<script>
+        let h=new Highlight();
+        for(let i=0;i<64;i++)h.add(new Range());
+        try{h.add(new Range())}catch(e){console.log(e.name,h.size)}
+        for(let i=0;i<4;i++)CSS.highlights.set('m'+i,h);
+        try{CSS.highlights.set('another',h)}catch(e){console.log(e.name,CSS.highlights.size)}
+        CSS.highlights.clear();
+        for(let i=0;i<32;i++)CSS.highlights.set('a'+i,new Highlight());
+        try{CSS.highlights.set('b',new Highlight())}catch(e){console.log(e.name,CSS.highlights.size)}
+        </script>"#,
+        );
+        assert_eq!(
+            messages(&events),
+            [
+                "QuotaExceededError 64",
+                "QuotaExceededError 4",
+                "QuotaExceededError 32"
+            ],
+            "{events:?}"
+        );
+    })
+}
+
+#[test]
+fn scripted_table_and_live_options_reach_layout() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<body><style>table{border-spacing:0}td{background:red;width:48px;height:20px}</style>
+        <script>
+        const t=document.createElement("table");document.body.append(t);t.insertRow().insertCell();
+        const s=document.createElement("select");document.body.append(s);
+        let changes=0;s.onchange=()=>changes++;
+        s.add(new Option("old","a"));s.add(new Option("new","b"));s.selectedIndex=1;
+        console.log(s.options[1].selected,s.value,changes);
+        </script>"#,
+        );
+        assert_eq!(messages(&events), ["true b 0"]);
+        assert_eq!(px(&v.render(), 12, 10), RED);
+    })
+}
+
+#[test]
+fn image_completion_follows_the_core_and_source_changes() {
+    big_stack(|| {
+        let (mut v, mut ev) = load(
+            true,
+            r#"<body><script>
+        const img=new Image(20,30);
+        const good="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+        img.onload=()=>console.log("loaded",img.currentSrc===good,img.complete,img.naturalWidth,img.naturalHeight);
+        img.onerror=()=>console.log("broken");
+        img.srcset=good+" 1x";img.src="bad.png";document.body.append(img);
+        img.decode().then(()=>console.log("decoded"),e=>console.log(e.name));
+        </script>"#,
+        );
+        ev.extend(settle(&mut v));
+        assert_eq!(messages(&ev), ["loaded true true 1 1", "decoded"]);
+        v.evaluate_script("img.decode().catch(e=>console.log(e.name)); img.srcset='';img.src='data:image/gif;base64,AAAA'");
+        let mut ev = settle(&mut v);
+        ev.extend(settle(&mut v));
+        let m = messages(&ev);
+        assert_eq!(m.iter().filter(|x| *x == "broken").count(), 1, "{m:?}");
+        assert!(m.iter().any(|x| x == "EncodingError"), "{m:?}");
+    })
+}
+
+#[test]
+fn video_placeholder_uses_no_network() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<video src="https://blocked.test/a" style="background:red;display:block"></video>"#,
+        );
+        assert_eq!(px(&v.render(), 125, 145), RED);
+        assert_ne!(px(&v.render(), 125, 155), RED);
+        assert_eq!(v.image_stats().urls, 0);
+    })
+}
+
+#[test]
+fn connectivity_and_rounded_screen_follow_the_view() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<script>
+        navigator.storage.estimate().catch(e=>console.log(e.name));
+        console.log(navigator.onLine,screen.width,screen.height,screen.orientation.type);
+        screen.orientation.onchange=()=>console.log(screen.orientation.type,screen.width);
+        onoffline=()=>console.log("offline",navigator.onLine);ononline=()=>console.log("online");
+        </script>"#,
+        );
+        assert!(messages(&ev).contains(&"SecurityError".into()), "{ev:?}");
+        v.set_online(false);
+        v.set_online(false);
+        v.set_online(true);
+        v.resize(ViewConfig {
+            width: 534,
+            height: 222,
+            scale_factor: 1.,
+        });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["offline false", "online", "landscape-primary 500"]
+        );
+    })
+}
+
+#[test]
+fn transferred_canvas_is_visible_and_resizes() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<canvas width=60 height=60></canvas><script>
+ const el=document.querySelector('canvas'),o=el.transferControlToOffscreen(),g=o.getContext("2d");
+ g.fillStyle='red';g.fillRect(0,0,55,55);console.log(g.canvas===o);
+ </script>"#,
+        );
+        assert_eq!(messages(&ev), ["true"]);
+        assert_eq!(px(&v.render(), 25, 25), RED);
+        v.evaluate_script("o.width=70");
+        assert_ne!(px(&v.render(), 25, 25), RED);
+    });
+}

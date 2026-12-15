@@ -741,6 +741,14 @@ const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost) 
     }
     return end(event);
   }
+  Object.defineProperty(globalThis,'reportError',{__proto__:null,configurable:true,writable:true,value:function reportError(e) {
+    if (!arguments.length) throw new TypeError('Expected an error');
+    var p=report(e);
+    if(p!==undefined){
+        var ok=true;
+        try { ok=run(p[0],p[1]); } finally { reported(ok); }
+    }
+  }});
   return [
     function dispatchEvent(event) { return run(this, event); },
     function () {
@@ -966,6 +974,14 @@ fn native_end(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
 fn native_report(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let shared = shared_of(ctx)?;
     let thrown = args.first().cloned().unwrap_or_default();
+    if args.len() == 1 {
+        return report_listener_exception(
+            &shared,
+            ctx,
+            thrown,
+            &Origin(shared.events.current_location()),
+        );
+    }
     // The frame of this event, not the top one: a nested dispatch whose `step` threw leaves its
     // frame on the stack until the evaluation ends.
     let origin = args

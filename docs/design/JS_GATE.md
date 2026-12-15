@@ -1026,14 +1026,57 @@ can animate viewport and element offsets over 250 ms on the pump clock.
 Scroll changes are delivered after layout, followed by scrollend on the
 last change for each target.
 
+### Named highlights
+
+CSS.highlights is a map-like HighlightRegistry. Each Highlight is a
+set-like collection of Range or StaticRange objects. Live ranges use
+the existing DOM position updates. Static ranges retain their endpoints.
+Backgrounds, glyph colors, text shadows and decorations come from the
+normal selector and declaration cascade for `::highlight(name)`. Priority
+orders the layers, registration order breaks ties, and selection is
+painted last. The spelling-error and grammar-error types are exposed as
+metadata without a default platform squiggle. Text positions use the same
+shaped fragment boundaries as selection, including its limitations for
+collapsed whitespace.
+
+### HTML elements and media
+
+Tables, select controls, forms and document collections use the live document.
+Image metadata is supplied by the page loader after synchronization, including
+the chosen URL and density-corrected size. As with other image requests in this
+engine a detached Image needs to be inserted before loading. Decode promises
+are serviced at a rendering update. Video has a 300 by 150 fallback box, audio
+and video have no playback. The script Fetch host only completes a buffered
+body. EventSource awaits incremental delivery (backlog part 17).
+
+### Reporting, priorities, locks and the screen
+
+reportError uses the existing window error dispatcher. A rejection remaining unhandled
+at a task boundary may fire unhandledrejection, followed by rejectionhandled on later
+handling while retained. Reporting is suppressed when the origin is unknown or muted.
+Scheduler jobs with equal priority retain FIFO order among due jobs and run as separate
+event-loop tasks. LockManager arbitrates only within one realm. Storage estimates sum
+local, session and indexed usage. Persistence requests return false. View::set_online
+sets a connectivity hint, and screen orientation follows coarse viewport dimensions.
+No orientation lock is available.
+
+### Geometry and CSSOM
+
+DOMMatrix uses column-major coordinates and accepts absolute transforms
+through lode-css. Geometry's 3D math does not imply 3D page rendering.
+CSS.supports shares the @supports parser. Layer, supports, container and page
+rules round-trip through the sheet mutation path. Page rules have no print
+renderer. OffscreenCanvas runs on the page thread, with a transferred HTML
+canvas acting as the visible backing surface. No worker transfer is exposed.
+
 ### What does not exist
 
-XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
+Synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows communicate by message passing), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
-option of `addEventListener`, `SubmitEvent`, touch events, writable `Attr` objects,
+option of `addEventListener`, `SubmitEvent`, writable `Attr` objects,
 named property access on general HTML collections outside forms and options, `Object.keys` on collections,
-string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
+string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 
 ## Reproduce

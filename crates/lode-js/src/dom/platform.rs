@@ -2,6 +2,7 @@
 use super::{Native, illegal};
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Script, Source};
 struct Agent(&'static str);
+struct Connection(bool);
 pub(super) struct ViewInfo {
     pub hidden: bool,
     touches: u8,
@@ -13,6 +14,10 @@ impl crate::JsContext {
 }
 
 impl crate::JsContext {
+    pub fn set_online(&mut self, online: bool) {
+        self.ctx.insert_data(Connection(online));
+    }
+
     /// Set the fixed network identity before attaching a document.
     pub fn set_user_agent(&mut self, ua: &'static str) {
         self.ctx.insert_data(Agent(ua));
@@ -44,6 +49,8 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
                 Ok(JsString::from(ua).into())
             },
             |_, _, ctx| Ok(u32::from(ctx.get_data::<ViewInfo>().map_or(0, |v| v.touches)).into()),
+            |_, _, ctx| Ok(ctx.get_data::<Connection>().is_none_or(|v| v.0).into()),
+            super::storage::estimate,
         ],
     )?;
     factory(
@@ -64,8 +71,15 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             super::positions::access,
             super::positions::rects,
             super::positions::selection,
+            super::positions::highlights,
         ],
     )?;
+    factory(
+        ctx,
+        include_str!("elements.js"),
+        &[super::forms::collection, super::forms::owner],
+    )?;
+    super::image::install(ctx)?;
     super::idle::install(ctx)?;
     factory(ctx, include_str!("reader.js"), &[super::web::data_url])?;
     Ok(())

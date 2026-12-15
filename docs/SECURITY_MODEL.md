@@ -1803,6 +1803,55 @@ timer interval. At most 32 scrolling boxes can animate at once, with
 additional requests falling back to instant scroll. Up to 256 scrollend
 targets are tracked, using the existing 128-box scroll delivery batches.
 
+### Custom text highlights
+
+The registry holds up to 32 names of up to 128 UTF-8 bytes. Each Highlight
+accepts 64 distinct ranges and the document can register 256 range entries
+including repeats under other names. Live entries count toward the existing
+position budget. Invalid static endpoints do not produce paint commands.
+The cascade indexes at most 32 distinct highlight names and computes
+highlight declarations for up to 4,096 elements at a time. Painting has
+a two-million-step projection budget (boundary conversion, interval tests
+and ancestor style lookup), at most 16,384 spans, and at most 32 spans
+per shaped fragment. Excess spans are omitted. Only text paint properties
+are taken from these rules.
+
+### HTML collections and image events
+
+Table lists are pinned live views bounded by the DOM. An options length or indexed
+creation is limited to 10,000 options. Radio lists use the existing bounded form
+owner search. Output token lists use the same limits as classList.
+Up to 128 pending decode promises are retained per context. The image loader
+reports one terminal event per synchronized choice in batches of 128. Event
+tracking is bounded by the document's image nodes. No image bytes are exposed.
+Video posters can reuse an already decoded image with matching request mode.
+Media source and poster properties never start a request.
+
+### Task and rejection delivery, page locks and storage estimates
+
+The rejection tracker retains at most 128 unhandled, 128 notified and 128 late-handled
+promises per context. Events for unknown or muted origins are suppressed. Dispatch runs
+under the normal evaluation limits and reporting an error inside a handler cannot recurse.
+Signal composition accepts 128 inputs. A realm may queue 256 prioritized tasks, also
+charged against the ordinary timer limit, with delays up to 2,147,483,647 ms.
+Web Locks has 128 held and 128 pending requests with names up to 1,024 UTF-16 units.
+State belongs only to the realm and never crosses a document or frame boundary.
+Storage estimates consult the same origin check and backend quotas as Web Storage and
+IndexedDB. Hardware concurrency stays at 2, languages at en-US and en. The screen
+dimensions are the viewport rounded to 100 CSS pixels (minimum 100), depth 24.
+Connectivity is an explicit host hint and reveals no network probe.
+
+### Geometry, grouping rules and offscreen bitmaps
+
+A matrix holds 16 double-precision entries. Transform strings accept up to
+16,384 UTF-8 bytes and 32 functions with absolute lengths. CSS.supports
+takes up to 16,384 UTF-8 bytes and 4,096 tokens, CSS.escape up to 16,384
+UTF-16 units. Grouping and page rules share the existing sheet, rule and
+nesting budgets and origin checks. Offscreen surfaces use the same DOM
+bitmap and image budgets as canvas (16,384 per axis, 33,554,432 pixels).
+Only resizing or replacing the backing bitmap clears its taint. Transfers
+preserve taint on the returned image. PNG conversion checks readability.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

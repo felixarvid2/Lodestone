@@ -51,7 +51,9 @@ pub enum ListMarker {
         color: Color,
     },
     /// A number such as `"3. "`; its end touches the item's content box.
-    Text(TextFragment),
+    // Every LayoutBox embeds an optional marker. Keep custom highlight
+    // data off recursive layout frames unless there is an actual marker.
+    Text(Box<TextFragment>),
 }
 
 /// What box generation decided the marker is, before it is positioned.
@@ -210,7 +212,7 @@ pub(crate) fn place_marker<T: TextSystem>(
         MarkerSpec::Text(s) => {
             let shaped = text.shape(font, size, s);
             let width = non_negative(shaped.width);
-            Some(ListMarker::Text(TextFragment {
+            Some(ListMarker::Text(Box::new(TextFragment {
                 node: node?,
                 text: s.as_str().into(),
                 font,
@@ -231,7 +233,8 @@ pub(crate) fn place_marker<T: TextSystem>(
                 emphasis: None,
                 selection: None,
                 find: Vec::new(),
-            }))
+                custom: None,
+            })))
         }
     }
 }

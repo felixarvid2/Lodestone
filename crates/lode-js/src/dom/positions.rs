@@ -55,7 +55,10 @@ pub(super) fn access(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
                 *reference = id(1)?;
                 *before = args.get(2).is_some_and(JsValue::to_boolean);
             }
-            Position::Range(points) => *points = [(id(1)?, offset(2)?), (id(3)?, offset(4)?)],
+            Position::Range(points) => {
+                *points = [(id(1)?, offset(2)?), (id(3)?, offset(4)?)];
+                doc.highlight_changed(&h.handle);
+            }
         }
         return Ok(JsValue::undefined());
     }
@@ -123,5 +126,43 @@ pub(super) fn selection(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsRes
         .and_then(JsValue::as_object)
         .and_then(|o| o.downcast_ref::<Handle>().map(|h| h.handle.clone()));
     s.doc_mut()?.select_position(handle);
+    Ok(JsValue::undefined())
+}
+
+pub(super) fn highlights(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    use lode_dom::positions::HighlightRange;
+    let (_, s) = this_wrapper(args.first().ok_or_else(illegal)?)?;
+    let rows = args[1..].chunks_exact(6);
+    if rows.len() > 256 {
+        return Err(s.exc("QuotaExceededError", "Highlight budget"));
+    }
+    let mut list = Vec::new();
+    for row in rows {
+        let name = row[0]
+            .as_string()
+            .ok_or_else(illegal)?
+            .to_std_string_lossy();
+        if name.len() > 128 {
+            return Err(s.exc("QuotaExceededError", "Highlight name"));
+        }
+        let range = if row[1].is_null() {
+            let end = |i: usize| -> JsResult<_> {
+                Ok((
+                    arg_node(&s, &row[i], "boundary")?,
+                    row[i + 1].as_number().ok_or_else(illegal)? as usize,
+                ))
+            };
+            HighlightRange::Fixed([end(2)?, end(4)?])
+        } else {
+            let obj = row[1].as_object().ok_or_else(illegal)?;
+            let h = obj.downcast_ref::<Handle>().ok_or_else(illegal)?;
+            if !Rc::ptr_eq(&h.shared, &s) {
+                continue;
+            }
+            HighlightRange::Live(h.handle.clone())
+        };
+        list.push((std::sync::Arc::from(name), range));
+    }
+    s.doc_mut()?.replace_highlights(list);
     Ok(JsValue::undefined())
 }

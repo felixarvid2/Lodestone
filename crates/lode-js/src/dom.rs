@@ -98,12 +98,14 @@ pub mod fetch;
 mod forms;
 mod geometry;
 mod idle;
+mod image;
 mod inline_style;
 mod interfaces;
 mod layers;
 pub mod lazy;
 mod lookup;
 mod markup;
+mod matrix;
 mod media;
 pub mod navigation;
 mod node;
@@ -113,6 +115,7 @@ mod touch;
 pub use touch::TouchPoint;
 mod positions;
 mod reflection;
+mod reporting;
 mod scripts;
 mod sheets;
 pub mod storage;
@@ -229,6 +232,7 @@ struct Protos {
     element: JsObject,
     svg_element: JsObject,
     html_element: JsObject,
+    extra_html: HashMap<&'static str, JsObject>,
     input: JsObject,
     textarea: JsObject,
     select: JsObject,
@@ -540,7 +544,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "canvas" => &p.canvas,
                 "iframe" => &p.iframe,
                 "template" => &p.template,
-                _ => &p.html_element,
+                tag => p.extra_html.get(tag).unwrap_or(&p.html_element),
             },
             Some(NodeData::Element(e)) if e.namespace == Namespace::Svg => &p.svg_element,
             Some(NodeData::Element(_)) => &p.element,
@@ -678,13 +682,16 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     // Before any page script: the lazy bindings' primordials are captured here.
+    matrix::install(ctx)?;
     let lazy = lazy::Lazy::new(ctx)?;
     media::install(ctx)?;
     geometry::install(ctx)?;
     forms::install(ctx)?;
     platform::install(ctx)?;
+    reporting::install(ctx)?;
     touch::install(ctx)?;
     web::install_context(ctx)?;
+    fetch::install_signals(ctx)?;
     sheets::install(ctx, &lazy, &protos)?;
     custom::install(ctx)?;
     markup::xml::install(ctx)?;

@@ -1420,7 +1420,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
             self.flow_content(b, &mut state, y);
-            self.end_block(b, state, y)
+            self.finish_and_position(b, state, y)
         };
         if matches!(flow, Flow::Normal)
             && let Some(leaf) = crate::block_cache::own_frame(self, b)
@@ -1499,6 +1499,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             top_set,
             outer,
         })
+    }
+
+    /// Keep positioning temporaries out of the recursive in-flow path. Conversely,
+    /// end_block must unwind before we recurse into positioned descendants so the
+    /// frames used to construct a LayoutBox are never retained at each level.
+    #[inline(never)]
+    fn finish_and_position<'b>(
+        &self,
+        b: &'b BoxNode,
+        state: Box<BlockState<'b>>,
+        y: f32,
+    ) -> Box<BlockResult<'b>> {
+        let (claims, takes_fixed) = (state.g.claims, state.g.takes_fixed);
+        let mut result = self.end_block(b, state, y);
+        if claims && !result.abs.is_empty() {
+            let cb = result.layout.dimensions.padding_box();
+            result.abs = self.claim(
+                std::mem::take(&mut result.abs),
+                cb,
+                &mut result.layout.children,
+                takes_fixed,
+            );
+        }
+        result
     }
 
     /// Closes the block `b` laid out into `state` (see [`Self::begin_block`]).
@@ -2383,7 +2407,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let border_y = finite(y + top_set.resolve());
             let dims = dimensions(g, border_y, 0.0);
             let margin_out = st.pending.join(g.mb);
-            return self.finish(b, dims, st, g, (margin_out, true));
+            return self.finish(b, dims, st, (margin_out, true));
         }
 
         let content_y = match st.content_y {
@@ -2464,27 +2488,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let border_y = finite(content_y - g.bt - g.pt);
         let dims = dimensions(g, border_y, non_negative(height));
-        self.finish(b, dims, st, g, (margin_out, false))
+        self.finish(b, dims, st, (margin_out, false))
     }
 
-    /// Builds the result of [`Self::layout_block`]: the marker, the claimed out-of-flow boxes and
-    /// the box itself. Out of line so the box under construction does not enlarge the frames of
+    /// Build the box and marker, retaining pending out-of-flow boxes for the
+    /// caller. Kept out of line so box construction does not enlarge the frames of
     /// the recursive block layout.
     #[inline(never)]
     fn finish<'b>(
         &self,
         b: &'b BoxNode,
         dims: Dimensions,
-        mut st: Flowed<'b>,
-        g: &Geometry,
+        st: Flowed<'b>,
         (margin_out, collapsed_through): (CollapsedMargin, bool),
     ) -> BlockResult<'b> {
         let marker = self.marker(b, &dims, st.first_baseline);
-        let abs = if g.claims {
-            self.claim(st.abs, dims.padding_box(), &mut st.children, g.takes_fixed)
-        } else {
-            st.abs
-        };
+        let abs = st.abs;
         BlockResult {
             layout: LayoutBox {
                 kind: b.kind,
@@ -2535,9 +2554,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     height: finite(b.unwrap_or(cb.y + cb.height) - top),
                 }
             };
-            if let Some((laid_out, more)) = self.resolve_abs(p, cb) {
-                children.push(laid_out);
-                work.extend(more);
+            if let Some(result) = self.resolve_abs(p, cb) {
+                children.push(result.layout);
+                work.extend(result.abs);
             }
         }
         rest
@@ -2555,7 +2574,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         &self,
         p: PendingAbs<'b>,
         cb: Rect,
-    ) -> Option<(LayoutBox, Vec<PendingAbs<'b>>)> {
+    ) -> Option<Box<BlockResult<'b>>> {
         if self.abs_count.get() >= MAX_ABS_BOXES {
             return None;
         }
@@ -2582,7 +2601,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         }
-        Some((r.layout, r.abs))
+        Some(r)
     }
 
     /// The used horizontal geometry, the known top (if any) and the vertical placement of the

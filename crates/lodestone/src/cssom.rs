@@ -609,6 +609,17 @@ impl LayoutHost for PageLease {
         slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |_| ());
         Ok(vec![])
     }
+    fn image_status(
+        &mut self,
+        doc: &mut Document,
+        id: NodeId,
+    ) -> Result<Option<(String, u32, u32, bool)>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.page.images.script_status(id)))
+    }
     fn canvas_image(
         &mut self,
         doc: &mut Document,

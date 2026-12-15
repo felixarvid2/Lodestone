@@ -44,6 +44,15 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     Ok(JsArray::from_iter(list, ctx).into())
 }
 
+fn page_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = args[0].as_string().ok_or_else(illegal)?;
+    if s.len() > 262144 {
+        return Err(quota(ctx));
+    }
+    let (d, r) = lode_css::page_parts(&s.to_std_string_lossy());
+    Ok(JsArray::from_iter([JsString::from(d).into(), JsString::from(r).into()], ctx).into())
+}
+
 fn adopt(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, shared) = this_document(args.first().ok_or_else(illegal)?)?;
     let list = JsArray::from_object(
@@ -103,7 +112,7 @@ fn set_link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsV
 /// never calls into the binding.
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("sheets.js"),
-    hooks: &[split, adopt, link_text, set_link_text],
+    hooks: &[split, adopt, link_text, set_link_text, page_parts],
 };
 
 pub(super) fn install(
@@ -123,6 +132,12 @@ pub(super) fn install(
             (link, "disabled", true),
             (doc, "styleSheets", true),
             (doc, "adoptedStyleSheets", true),
+            (&global, "CSSGroupingRule", false),
+            (&global, "CSSSupportsRule", false),
+            (&global, "CSSLayerBlockRule", false),
+            (&global, "CSSLayerStatementRule", false),
+            (&global, "CSSContainerRule", false),
+            (&global, "CSSPageRule", false),
             (&global, "CSSRule", false),
             (&global, "CSSRuleList", false),
             (&global, "StyleSheetList", false),
