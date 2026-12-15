@@ -1420,22 +1420,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
             self.flow_content(b, &mut state, y);
-            // Resolve nested positioned descendants after the large construction
-            // frames in end_block/close_block/finish have unwound. A chain of
-            // absolute boxes otherwise retains one LayoutBox per level on the
-            // thread stack, including its optional text marker.
-            let (claims, takes_fixed) = (state.g.claims, state.g.takes_fixed);
-            let mut result = self.end_block(b, state, y);
-            if claims && !result.abs.is_empty() {
-                let cb = result.layout.dimensions.padding_box();
-                result.abs = self.claim(
-                    std::mem::take(&mut result.abs),
-                    cb,
-                    &mut result.layout.children,
-                    takes_fixed,
-                );
-            }
-            result
+            self.finish_and_position(b, state, y)
         };
         if matches!(flow, Flow::Normal)
             && let Some(leaf) = crate::block_cache::own_frame(self, b)
@@ -1514,6 +1499,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             top_set,
             outer,
         })
+    }
+
+    /// Keep positioning temporaries out of the recursive in-flow path. Conversely,
+    /// end_block must unwind before we recurse into positioned descendants so the
+    /// frames used to construct a LayoutBox are never retained at each level.
+    #[inline(never)]
+    fn finish_and_position<'b>(
+        &self,
+        b: &'b BoxNode,
+        state: Box<BlockState<'b>>,
+        y: f32,
+    ) -> Box<BlockResult<'b>> {
+        let (claims, takes_fixed) = (state.g.claims, state.g.takes_fixed);
+        let mut result = self.end_block(b, state, y);
+        if claims && !result.abs.is_empty() {
+            let cb = result.layout.dimensions.padding_box();
+            result.abs = self.claim(
+                std::mem::take(&mut result.abs),
+                cb,
+                &mut result.layout.children,
+                takes_fixed,
+            );
+        }
+        result
     }
 
     /// Closes the block `b` laid out into `state` (see [`Self::begin_block`]).
@@ -2528,9 +2537,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     height: finite(b.unwrap_or(cb.y + cb.height) - top),
                 }
             };
-            if let Some((laid_out, more)) = self.resolve_abs(p, cb) {
-                children.push(laid_out);
-                work.extend(more);
+            if let Some(result) = self.resolve_abs(p, cb) {
+                children.push(result.layout);
+                work.extend(result.abs);
             }
         }
         rest
@@ -2548,7 +2557,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         &self,
         p: PendingAbs<'b>,
         cb: Rect,
-    ) -> Option<(LayoutBox, Vec<PendingAbs<'b>>)> {
+    ) -> Option<Box<BlockResult<'b>>> {
         if self.abs_count.get() >= MAX_ABS_BOXES {
             return None;
         }
@@ -2575,7 +2584,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         }
-        Some((r.layout, r.abs))
+        Some(r)
     }
 
     /// The used horizontal geometry, the known top (if any) and the vertical placement of the

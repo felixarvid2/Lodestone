@@ -894,10 +894,10 @@ collapsed whitespace.
 
 ### What does not exist
 
-XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
+Synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows communicate by message passing), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
-option of `addEventListener`, `SubmitEvent`, touch events, writable `Attr` objects,
+option of `addEventListener`, `SubmitEvent`, writable `Attr` objects,
 named property access on general HTML collections outside forms and options, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).

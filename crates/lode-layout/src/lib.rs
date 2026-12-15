@@ -670,7 +670,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             // A positioned root element is laid out against the initial containing block like
             // any other out-of-flow box (CSS 2.1 §10.1).
             match engine.resolve_abs(block::PendingAbs::new(&root_box, 0.0, 0.0), icb) {
-                Some((b, rest)) => (b, rest),
+                Some(result) => (result.layout, result.abs),
                 None => return None,
             }
         } else {
