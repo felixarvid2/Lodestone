@@ -425,6 +425,20 @@ Second run: total min 152.05 ms, median 167.16 ms (layout 114.98 / 122.77, style
 Layout dominates (about three quarters of the total); raster is cheap because only the viewport
 is drawn.
 
+### Script context startup
+
+`cargo test --release -p lodestone --test script_startup -- --ignored --nocapture` loads a page with
+one `<script>console.log(1)</script>` and a page with 16 `srcdoc` frames holding the same script (17
+script contexts), `LODE_MEASURE_RUNS` times each (default 5) after one warm-up load, and prints the
+median and minimum wall time of each. The loads are the functions `measured_startup_single` and
+`measured_startup_frames`, so callgrind can select one of them
+(`valgrind --tool=callgrind --collect-atstart=no --toggle-collect='*measured_startup_frames*'`, with
+`LODE_MEASURE_RUNS=1`; `measured_startup_single` also runs for the warm-up, so its count covers two
+loads). Baseline (2026-12-15), the effect of lazy bindings and what the cost consists of: "Context
+startup with the DOM bindings" in `docs/design/JS_GATE.md`. `crates/lode-js/tests/lazy_bindings.rs`
+checks that lazily installed bindings have the surface of an eager install and never call page
+code while they install. No test asserts on these timings.
+
 ### Plain text block reuse
 
 `cargo test -p lode-layout --lib block_reuse` checks the cache limit, stale entries,

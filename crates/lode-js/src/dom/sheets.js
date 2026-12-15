@@ -3,23 +3,27 @@
 // (post-redirect) result is origin-clean, and null otherwise (SecurityError).
 // A mutation of a clean link sheet hands the new text to the core (setLinkText),
 // which checks the sheet is still clean and applies it at the next rendering update.
-(function (split, adopt, linkText, setLinkText) {
+// Installed lazily (lazy.rs): until the function returns, read built-ins only
+// from the primordials record `P`, define on shared objects only through
+// `share`, use descriptors without prototype and index own elements instead
+// of iterating.
+(function (P, share, split, adopt, linkText, setLinkText) {
     "use strict";
-    const states=new WeakMap(), links=new WeakMap(), lists=new WeakMap(), adopted=new WeakMap();
-    const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
-    const define=Object.defineProperty, create=Object.create, from=Array.from, str=String;
-    const Exception=DOMException, Invalid=TypeError, ProxyCtor=Proxy, token={};
+    const states=new P.WeakMap(), links=new P.WeakMap(), lists=new P.WeakMap(), adopted=new P.WeakMap();
+    const get=P.weakMapGet, set=P.weakMapSet;
+    const define=P.defineProperty, from=P.arrayFrom, str=P.String;
+    const Exception=P.DOMException, Invalid=P.TypeError, ProxyCtor=P.Proxy, token={};
     const fail=name=>{throw new Exception(name,name);};
     const state=o=>{const s=get(states,o);if(!s)throw new Invalid("Illegal invocation");return s;};
-    const prop=(o,k,get,set)=>define(o,k,{get,set,enumerable:true,configurable:true});
-    const expose=(k,value)=>define(window,k,{value,writable:true,configurable:true});
+    const prop=(o,k,get,set)=>share(o,k,{__proto__:null,get,set,enumerable:true,configurable:true});
+    const expose=(k,value)=>share(P.global,k,{__proto__:null,value,writable:true,configurable:true});
     const text=items=>items.map(r=>r.cssText).join("\n");
     const cap=s=>{if(s.length>262144)fail("QuotaExceededError");return s;};
     class CSSRuleList {
         constructor(t){if(t!==token)throw new Invalid("Illegal constructor");}
         get length(){return state(this).items().length;}
         item(i){return state(this).items()[i>>>0]??null;}
-        [Symbol.iterator](){return state(this).items()[Symbol.iterator]();}
+        [P.iterator](){return state(this).items()[Symbol.iterator]();}
     }
     class StyleSheetList extends CSSRuleList {}
     function list(Class,items){
@@ -164,8 +168,10 @@
         insertRule(rule,i=0){return insert(state(this).sheet,this,rule,i);}
         deleteRule(i){remove(state(this).sheet,this,i);}
     }
-    const classes=new Map([["",[CSSStyleRule,1]],["media",[CSSMediaRule,4]],["import",[CSSImportRule,3]],
-        ["font-face",[CSSFontFaceRule,5]],["keyframes",[CSSKeyframesRule,7]]]);
+    const classes=new P.Map();
+    P.mapSet(classes,"",[CSSStyleRule,1]);P.mapSet(classes,"media",[CSSMediaRule,4]);
+    P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
+    P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
     function parse(css,s,parent,depth,strict){
         if(depth>16)fail("QuotaExceededError");
         const parts=split(cap(css)),out=[];
@@ -249,22 +255,26 @@
             try{change(s);}catch(e){s.rules=old;throw e;}
         }
     }
-    for(const K of [CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
-                    CSSImportRule,CSSFontFaceRule,CSSKeyframesRule,MediaList])expose(K.name,K);
-    for(const [k,value] of Object.entries({STYLE_RULE:1,IMPORT_RULE:3,MEDIA_RULE:4,FONT_FACE_RULE:5,KEYFRAMES_RULE:7}))
-        define(CSSRule,k,{value,enumerable:true});
+    const exposed=[CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
+                    CSSImportRule,CSSFontFaceRule,CSSKeyframesRule,MediaList];
+    for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
+    const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7];
+    for(let i=0;i<kinds.length;i+=2)
+        define(CSSRule,kinds[i],{__proto__:null,value:kinds[i+1],enumerable:true});
     function linked(node){
         const external=node instanceof HTMLLinkElement;
         if(!node.isConnected || (external && !/(^|\s)stylesheet(\s|$)/i.test(node.rel)))return null;
         if(!get(links,node))set(links,node,new CSSStyleSheet(token,node,external));
         return get(links,node);
     }
-    for(const p of [HTMLStyleElement.prototype,HTMLLinkElement.prototype]){
+    const owners=[P.HTMLStyleElementPrototype,P.HTMLLinkElementPrototype];
+    for(let i=0;i<2;i++){
+        const p=owners[i];
         prop(p,"sheet",function(){return linked(this);});
         prop(p,"disabled",function(){return this.hasAttribute("disabled");},
             function(v){this.toggleAttribute("disabled",!!v);});
     }
-    prop(Document.prototype,"styleSheets",function(){
+    prop(P.DocumentPrototype,"styleSheets",function(){
         if(!get(lists,this))set(lists,this,list(StyleSheetList,()=>
             from(this.querySelectorAll("style,link")).map(linked).filter(Boolean)));
         return get(lists,this);
@@ -282,7 +292,7 @@
         }});
         set(adopted,doc,proxy);
     }
-    prop(Document.prototype,"adoptedStyleSheets",function(){
+    prop(P.DocumentPrototype,"adoptedStyleSheets",function(){
         if(!get(adopted,this))assign(this,[]);
         return get(adopted,this);
     },function(v){assign(this,v);});
