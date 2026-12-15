@@ -259,6 +259,7 @@ impl Engine {
             frame_turn: 0,
             hidden: false,
             max_touch: 0,
+            online: true,
             touches: Default::default(),
             touch_mouse: false,
             local_storage: self.storage.clone(),
@@ -1536,6 +1537,7 @@ pub struct View {
     frame_turn: u64,
     hidden: bool,
     max_touch: u8,
+    online: bool,
     touches: touch::Contacts,
     touch_mouse: bool,
     /// The page's and its frames' windows as script sees them (see the `windows` module).
@@ -1804,7 +1806,8 @@ impl View {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
         let crossed = self.refresh_boundaries();
-        if self.post_layout_scripts() || crossed {
+        let images_fired = self.fire_image_events();
+        if self.post_layout_scripts() || crossed || images_fired {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
             // writes now and sample again on the next pump, never recursively.
             self.flush_rendering(true);
@@ -1865,6 +1868,7 @@ impl View {
         let mut run = frame_script::FrameRun::new(self.frame_turn, oldest);
         run.hidden = self.hidden;
         run.max_touch = self.max_touch;
+        run.online = self.online;
         page.subframes.run_scripts(now, &mut run);
         if run.skipped {
             run.next_wakeup = Some(now);
@@ -2329,6 +2333,15 @@ impl View {
         }
         self.queue_blocked_images();
         self.invalidate_frame();
+    }
+
+    /// Connectivity is an embedder hint. It does not change Fetch policy.
+    pub fn set_online(&mut self, online: bool) {
+        if self.online != online {
+            self.online = online;
+            self.run_in_page(|host, doc| host.update_online(doc, online));
+            self.wake();
+        }
     }
 
     /// Change visibility without starting a navigation or changing focus.
@@ -3453,6 +3466,7 @@ impl View {
             Some(host) => {
                 host.set_viewport(self.viewport.style_viewport());
                 host.configure_view(self.hidden, self.max_touch);
+                host.online = self.online;
                 host.charset = encoding.name();
                 host.windows = window.as_ref().map(windows::WindowHandle::context);
                 host.loader = script_loader::Loader::new(

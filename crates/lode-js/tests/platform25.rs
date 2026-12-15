@@ -1,0 +1,116 @@
+use lode_js::{JsContext, Limits, Value};
+use std::{cell::RefCell, rc::Rc};
+fn check(src: &'static str) {
+    std::thread::Builder::new().stack_size(128<<20).spawn(move||{
+        let d=lode_html::parse_document("<!doctype html><body><main><p id=a>one</p><p id=b>two</p></main>").document;
+        let mut c=JsContext::new(Limits::default());
+        c.set_secure_context(true);
+        c.attach_document(Rc::new(RefCell::new(d))).unwrap();
+        let prelude="const d=document, m=d.querySelector('main'),a=m.firstChild,b=m.lastChild; function ok(v,k){if(!v)throw Error(k)} function throws(name,fn){try{fn()}catch(e){if(e.name===name)return;throw e;}throw Error('missing '+name)}";
+        let code=format!("{prelude}\nglobalThis.result='pending'; (async()=>{{{src}}})().then(()=>result='ok',e=>result=e.name+' '+e.message);true");
+        assert_eq!(c.eval(&code),Ok(Value::Bool(true)));
+        assert_eq!(c.eval("result"),Ok(Value::String("ok".into())));
+    }).unwrap().join().unwrap();
+}
+#[test]
+fn table_rows_in_sections_are_live() {
+    check(
+        r#"
+ const t=d.createElement('table');m.append(t);
+ const rows=t.rows, body=t.createTBody(), mid=t.insertRow(), cells=mid.cells;
+ ok(t instanceof HTMLTableElement&&mid instanceof HTMLTableRowElement,'prototypes');
+ const c=mid.insertCell();mid.insertCell(0);
+ c.rowSpan=0;c.colSpan=9999;c.abbr='name';c.headers='head';c.scope='COL';
+ ok(c.cellIndex===1&&c.rowSpan===0&&c.colSpan===1000&&c.scope==='col','cell');
+ const end=t.createTFoot().insertRow(),first=t.createTHead().insertRow();
+ ok(rows.length===3&&rows[0]===first&&rows[1]===mid&&end.rowIndex===2&&end.sectionRowIndex===0,'rows');
+ ok(t.createCaption()===t.caption&&mid.parentElement===body,'caption');
+ mid.deleteCell(-1);t.deleteRow(-1);t.deleteTHead();t.deleteTFoot();t.deleteCaption();
+ ok(cells.length===1&&rows.length===1&&t.caption===null,'delete');
+ throws('IndexSizeError',()=>t.insertRow(2));throws('IndexSizeError',()=>body.deleteRow(-2));
+"#,
+    );
+}
+#[test]
+fn select_and_option_lists() {
+    check(
+        r#"
+ m.innerHTML='<form><select name=pet><optgroup label=Pets><option id=cat>Cat</option></optgroup></select><datalist></datalist></form>';
+ const f=d.forms[0],s=f.pet,l=s.options, selected=s.selectedOptions;
+ ok(l instanceof HTMLOptionsCollection&&s[0]===l.cat&&s.namedItem("cat")===s.item(0),"option lookup");
+ const o=new Option("Dog","d",true,true);s.add(o,0);
+ ok(o.index===0&&o.text==="Dog"&&o.label==="Dog"&&o.form===f&&o.defaultSelected,"new option");
+ l.selectedIndex=1;ok(selected.length===1&&selected[0]===l.cat&&s.value==="Cat","select");
+ s.multiple=true;s.size=4;l[0]=new Option("Fish");s[3]=new Option("X");
+ ok(l.length===4&&l[0].text==="Fish"&&s.size===4&&s[3].index===3,"assign");
+ l.remove(1);l.length=1;s.length=2;ok(l.length===2&&s.type==="select-multiple","length");
+ throws("QuotaExceededError",()=>l.length=10001);
+ const data=d.querySelector("datalist");data.append(o);ok(data.options[0]===o,"datalist");
+"#,
+    );
+}
+#[test]
+fn form_controls_and_output() {
+    check(
+        r#"
+ const forms=d.forms,anchors=d.anchors;
+ m.innerHTML='<form id=f><input name=username><input type=radio name=g value=a checked><input name=g value=b type=radio><output name=result for="a b">first</output><input name=submit></form><embed><a name=x></a>';
+ const f=forms[0],controls=f.elements;
+ ok(controls instanceof HTMLFormControlsCollection&&f.username===f[0]&&typeof f.submit==="function","controls");
+ const radios=controls.namedItem("g");
+ ok(radios instanceof RadioNodeList&&radios.value==="a","radios");
+ radios.value="b";ok(f.g.value==="b"&&controls.g[1].checked,"value"); f[1].remove();
+ ok(radios.length===1&&f.g===radios[0],"live");
+ const out=f.result;out.value="next";out.htmlFor.add("c");
+ ok(out.defaultValue==="first"&&out.value==="next"&&out.form===f&&out.getAttribute("for")==="a b c","output");
+ ok(d.embeds===d.plugins&&anchors[0].getAttribute("name")==="x"&&forms===d.forms,"document");
+"#,
+    );
+}
+#[test]
+fn no_media_playback() {
+    check(
+        r#"
+ const v=d.createElement("video"),x=new Audio("a.mp3");
+ ok(x instanceof HTMLAudioElement&&v instanceof HTMLMediaElement&&x.paused&&v.videoWidth===0&&x.canPlayType("")==="","media");
+ v.volume=.5;v.currentTime=12;v.muted=true;v.controls=true;v.crossOrigin="anonymous";
+ ok(v.volume===.5&&v.currentTime===12&&v.muted&&!v.defaultMuted&&v.hasAttribute("controls"),"state");
+ throws("IndexSizeError",()=>v.volume=2);
+ let e;v.onerror=()=>e=v.error;v.load();ok(e instanceof MediaError&&e.code===4,"error");
+ ok(await x.play().catch(e=>e.name)==="NotSupportedError","play");
+"#,
+    );
+}
+#[test]
+fn lock_queue_and_signal_composition() {
+    check(
+        r#"
+ const locks=navigator.locks,log=[];
+ let done;
+ const a=locks.request("x", {mode:"shared"},l=>new Promise(r=>{log.push(l.mode);done=r}));
+ const b=locks.request("x",{mode:"shared"},l=>log.push("shared2"));
+ const exclusive=locks.request("x",l=>log.push(l.name));
+ const abort=new AbortController();
+ const queued=locks.request("x",{signal:abort.signal},()=>{}).catch(e=>e.name);
+ const all=AbortSignal.any([abort.signal,new AbortController().signal]);
+ abort.abort("stop");ok(all.reason==="stop"&&await queued==="AbortError","abort");
+ ok((await locks.query()).pending.length===1,"pending");
+ ok(await locks.request("x",{ifAvailable:true},l=>l)===null,"busy");
+ done(); await Promise.all([a,b,exclusive]);ok(log.join()==="shared,shared2,x","order");
+ const old=locks.request("x",()=>new Promise(()=>{})).catch(e=>e.name);
+ await locks.request("x",{steal:true},l=>ok(l instanceof Lock,"steal"));
+ ok(await old==="AbortError"&&(await locks.query()).held.length===0,"released");
+"#,
+    );
+}
+#[test]
+fn storage_and_orientation_without_grants() {
+    check(
+        r#"
+ ok(navigator.languages.join()==="en-US,en"&&navigator.hardwareConcurrency===2,"fixed");
+ ok(await navigator.storage.persist()===false&&await navigator.storage.persisted()===false,"persistence");
+ ok(await navigator.storage.estimate().catch(e=>e.name)==="SecurityError","unavailable");
+ ok(await screen.orientation.lock("landscape").catch(e=>e.name)==="NotSupportedError","rotation");
+"#,
+    );
+}

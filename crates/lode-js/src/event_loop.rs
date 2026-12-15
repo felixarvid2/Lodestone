@@ -36,8 +36,7 @@
 //! - **Unhandled rejections**: Boa's `HostPromiseRejectionTracker` hook records promises that are
 //!   rejected without a handler and drops them when a handler is added. At the end of every task
 //!   (after its microtask checkpoint) the ones still unhandled are turned into messages for
-//!   [`EventLoop::take_unhandled_rejections`] and forgotten (no `rejectionhandled` event, no
-//!   `unhandledrejection` event: there are no events yet).
+//!   [`EventLoop::take_unhandled_rejections`]. Page events retain a bounded set for late handlers.
 //! - The **clock is the caller's**: [`EventLoop::set_time`] moves it (never backwards); timers are
 //!   due when their time is `<=` the clock. Nothing here sleeps, so tests run instantly and a host
 //!   decides how to map real time onto it. The task *deadline* ([`Limits::deadline`]) is wall-clock
@@ -286,6 +285,9 @@ const MAX_TRACKED_REJECTIONS: usize = 128;
 #[derive(Default)]
 pub(crate) struct Rejections {
     tracked: Option<RefCell<Vec<JsObject<Promise>>>>,
+    reported: RefCell<Vec<JsObject<Promise>>>,
+    handled: RefCell<Vec<JsObject<Promise>>>,
+    visible: RefCell<Vec<JsObject<Promise>>>,
 }
 
 /// Script compilation policy of a page. An already authorized event
@@ -361,7 +363,7 @@ impl HostHooks for Rejections {
         &self,
         promise: &JsObject<Promise>,
         operation: OperationType,
-        _: &mut Context,
+        ctx: &mut Context,
     ) {
         let Some(tracked) = &self.tracked else { return };
         let mut tracked = tracked.borrow_mut();
@@ -369,9 +371,27 @@ impl HostHooks for Rejections {
             OperationType::Reject => {
                 if tracked.len() < MAX_TRACKED_REJECTIONS {
                     tracked.push(promise.clone());
+                    // Unknown and muted origins never expose the promise or its reason.
+                    if ctx
+                        .get_data::<CurrentLocation>()
+                        .is_some_and(|l| l.0.borrow().as_ref().is_some_and(|s| !s.muted))
+                    {
+                        self.visible.borrow_mut().push(promise.clone());
+                    }
                 }
             }
-            OperationType::Handle => tracked.retain(|p| p != promise),
+            OperationType::Handle => {
+                tracked.retain(|p| p != promise);
+                self.visible.borrow_mut().retain(|p| p != promise);
+                let mut reported = self.reported.borrow_mut();
+                if let Some(i) = reported.iter().position(|p| p == promise) {
+                    let p = reported.remove(i);
+                    let mut handled = self.handled.borrow_mut();
+                    if handled.len() < MAX_TRACKED_REJECTIONS {
+                        handled.push(p)
+                    }
+                }
+            }
         }
     }
 }
@@ -380,7 +400,17 @@ impl Rejections {
     pub(crate) fn tracking() -> Self {
         Self {
             tracked: Some(RefCell::default()),
+            ..Default::default()
         }
+    }
+
+    pub(crate) fn notifications(&self) -> (Vec<JsObject<Promise>>, Vec<JsObject<Promise>>) {
+        let new = self.visible.take();
+        let mut reported = self.reported.borrow_mut();
+        let drop_count = (reported.len() + new.len()).saturating_sub(MAX_TRACKED_REJECTIONS);
+        reported.drain(..drop_count);
+        reported.extend(new.iter().cloned());
+        (new, self.handled.take())
     }
 
     /// The promises still unhandled, taken (the list is empty afterwards).
@@ -411,6 +441,7 @@ pub(crate) struct CurrentLocation(pub(crate) Rc<RefCell<Option<ScriptLocation>>>
 type FrameCallback = (u32, JsObject, Option<ScriptLocation>);
 
 struct Timer {
+    priority: Option<u8>,
     location: Option<ScriptLocation>,
     callback: JsObject,
     args: Vec<JsValue>,
@@ -527,6 +558,7 @@ fn set_timer(args: &[JsValue], ctx: &mut Context, repeat: bool) -> JsResult<JsVa
     st.next_id.set(next);
     let level = st.nesting.get() + 1;
     let mut timer = Timer {
+        priority: None,
         location: st.location.borrow().clone(),
         callback,
         args: extra,
@@ -544,6 +576,55 @@ fn set_timer(args: &[JsValue], ctx: &mut Context, repeat: bool) -> JsResult<JsVa
     Ok(JsValue::from(id))
 }
 
+/// Private scheduler hook. Use one timer for each callback to retain its script
+/// location, clock, deadline and microtask checkpoint. Timer IDs are not exported.
+pub(crate) fn scheduled(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let st = state(ctx)?;
+    let value = args.first().cloned().unwrap_or_default();
+    let priority = args.get(1).and_then(JsValue::as_number).unwrap_or(-1.) as i32;
+    if value.is_callable() {
+        if st
+            .timers
+            .borrow()
+            .values()
+            .filter(|t| t.priority.is_some())
+            .count()
+            >= 256
+        {
+            return Err(range_error("too many scheduled tasks"));
+        }
+        let id = set_timer(
+            &[value, args.get(2).cloned().unwrap_or_default()],
+            ctx,
+            false,
+        )?;
+        if let Some(t) = st
+            .timers
+            .borrow_mut()
+            .get_mut(&(id.as_number().unwrap() as u32))
+        {
+            t.priority = Some(priority as u8)
+        }
+        return Ok(id);
+    }
+    let id = value.to_u32(ctx)?;
+    if let Some(t) = st
+        .timers
+        .borrow_mut()
+        .get_mut(&id)
+        .filter(|t| t.priority.is_some())
+    {
+        if priority >= 0 {
+            t.priority = Some(priority as u8);
+            return Ok(JsValue::undefined());
+        }
+        t.priority = None;
+    } else {
+        return Ok(JsValue::undefined());
+    }
+    clear_timer(args, ctx)
+}
+
 fn clear_timer(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let st = state(ctx)?;
     let Some(v) = args.first() else {
@@ -551,6 +632,11 @@ fn clear_timer(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     };
     let id = v.to_i32(ctx)?;
     if let Ok(id) = u32::try_from(id)
+        && !st
+            .timers
+            .borrow()
+            .get(&id)
+            .is_some_and(|t| t.priority.is_some())
         && let Some(t) = st.timers.borrow_mut().remove(&id)
         && t.scheduled
     {
@@ -1006,6 +1092,36 @@ impl EventLoop {
         }
     }
 
+    /// A busy task queue must still leave a turn for a due rendering update.
+    pub fn has_scheduler_work(&self) -> bool {
+        self.state
+            .timers
+            .borrow()
+            .values()
+            .any(|t| t.priority.is_some())
+    }
+    fn pop_next(&mut self) -> Option<Task> {
+        // Keep script and ordinary timer slots in place. Among runnable
+        // scheduler jobs choose the first task of the highest priority.
+        let timers = self.state.timers.borrow();
+        let rank = |task: &Task| match task {
+            Task::Timer(id) => timers.get(id).and_then(|t| t.priority),
+            _ => None,
+        };
+        let first = self.tasks.front()?;
+        if rank(first).is_none() {
+            return self.tasks.pop_front();
+        }
+        let i = self
+            .tasks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| rank(t).map(|p| (i, p)))
+            .min_by_key(|&(_, p)| p)?
+            .0;
+        self.tasks.remove(i)
+    }
+
     /// Runs the next task, if any, and returns its report. Due timers are queued behind the tasks
     /// that are already waiting. `None` when nothing is due (or the context is poisoned). The
     /// microtask checkpoint has run when this returns.
@@ -1015,7 +1131,7 @@ impl EventLoop {
         }
         self.promote_due_timers();
         let report = loop {
-            let task = self.tasks.pop_front()?;
+            let task = self.pop_next()?;
             match task {
                 Task::Script(src) => {
                     self.state.nesting.set(0);

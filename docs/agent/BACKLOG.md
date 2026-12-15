@@ -2340,6 +2340,10 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
+- [ ] (claude session) Add incremental script-fetch body delivery for EventSource. The current
+  completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
+  checks before exposing any bytes. Include cancellation on teardown and bounded backpressure.
+  Then enable the EventSource binding and local-server tests described in part 25.
 - [ ] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
   through all subresource loaders. Keep detailed cross-origin timings and sizes zero until
   every hop is accounted for. Provide the missing phase timestamps and byte counts.
@@ -3108,7 +3112,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
 `docs/design/JS_GATE.md`) also follows that section's install-time rules and extends
 `lode-js/tests/lazy_bindings.rs`. A new dependency must pass `cargo deny` and be named in the PR.
 
-- [ ] (claimed: claude) Table APIs: `HTMLTableElement` (`caption`, `tHead`, `tFoot`, `tBodies`,
+- [x] (claimed: claude) Table APIs: `HTMLTableElement` (`caption`, `tHead`, `tFoot`, `tBodies`,
   `rows`, `createCaption`/`deleteCaption`, `createTHead`/`deleteTHead`, `createTFoot`/
   `deleteTFoot`, `createTBody`, `insertRow`/`deleteRow` with `-1` and `IndexSizeError`),
   `HTMLTableSectionElement` (`rows`, `insertRow`, `deleteRow`), `HTMLTableRowElement` (`cells`,
@@ -3116,27 +3120,27 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   (`cellIndex`, `colSpan`/`rowSpan` clamped as the spec says, `headers`, `scope`, `abbr`). Live
   collections in tree order across sections. Tests in `lode-js` and a pixel test of a table built
   by script.
-- [ ] (claimed: claude) Select and option APIs: `HTMLSelectElement` (`options` as an
+- [x] (claimed: claude) Select and option APIs: `HTMLSelectElement` (`options` as an
   `HTMLOptionsCollection` with `add(before)`, `remove`, `length` setter (capped), indexed setter and
   `selectedIndex`), `selectedIndex`, `selectedOptions`, `value`, `type`, `multiple`, `size`,
   `item`/`namedItem`, `new Option(text, value, defaultSelected, selected)`,
   `HTMLOptionElement` (`index`, `text`, `label`, `selected`, `defaultSelected`, `form`),
   `HTMLOptGroupElement` and `HTMLDataListElement.options`. Selection changes repaint the control
   and fire no events unless the user changed it. Tests through `lode-js` and `lodestone`.
-- [ ] (claimed: claude) Form and document collections: `form.elements` as an
+- [x] (claimed: claude) Form and document collections: `form.elements` as an
   `HTMLFormControlsCollection` whose `namedItem` returns a `RadioNodeList` (with `value` get and
   set) for repeated names, named and indexed access on the form (`form.username`, `form[0]`,
   shadowed by real properties as the spec says), `form.length`, `document.forms`, `images`,
   `links`, `anchors`, `embeds`, `plugins` and `scripts` as live collections, and
   `HTMLOutputElement` (`value`, `defaultValue`, `htmlFor`, `form`, `name`, `type`). Tests in
   `lode-js`.
-- [ ] (claimed: claude) The image element from script: `new Image(width, height)`, `complete`,
+- [x] (claimed: claude) The image element from script: `new Image(width, height)`, `complete`,
   `naturalWidth`/`naturalHeight`, `currentSrc` (the candidate the core chose from `srcset` and
   `sizes`), `decode()` (resolves once decoded, rejects with `EncodingError` on a broken image or
   when `src` changes first), and reflection of `srcset`, `sizes`, `loading`, `decoding`,
   `crossOrigin`, `referrerPolicy` and `useMap`. `load` and `error` fire once per load, after the
   core's decode. No change to how the core fetches or taints images. Tests through `lodestone`.
-- [ ] (claimed: claude) Media elements without playback: `HTMLMediaElement`,
+- [x] (claimed: claude) Media elements without playback: `HTMLMediaElement`,
   `HTMLVideoElement` (`videoWidth`/`videoHeight` 0, `poster`) and `HTMLAudioElement`
   (`new Audio(src)`) with reflection of `src`, `controls`, `autoplay`, `loop`, `muted`,
   `defaultMuted`, `preload`, `crossOrigin`, `volume` (`IndexSizeError` outside 0 to 1),
@@ -3144,7 +3148,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `play()` rejects with `NotSupportedError`; `load()` sets `error` to a `MediaError` with code 4
   and fires `error` on the element. Nothing is fetched. `<video>` keeps its placeholder box (300×150
   or the poster size when the poster is already an image). Tests in `lode-js`.
-- [ ] (claimed: claude) Error reporting: `reportError(e)`, `ErrorEvent` dispatched on `window` for
+- [x] (claimed: claude) Error reporting: `reportError(e)`, `ErrorEvent` dispatched on `window` for
   uncaught exceptions in scripts, timers, event listeners and microtasks (`message`, `filename`,
   `lineno`, `colno`, `error`), the five-argument `onerror` handler where `return true` cancels, and
   `unhandledrejection`/`rejectionhandled` with `PromiseRejectionEvent` if they are not there yet.
@@ -3206,12 +3210,12 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `FormData` and multipart form submission if they are not there yet, and `showPicker()` for file,
   date, time and color inputs (`NotAllowedError` without activation, `NotSupportedError` without a
   host). Caps on file count and total bytes. Tests through `lodestone`.
-- [ ] (claimed: claude) Web Locks inside one page: `navigator.locks.request(name, options,
+- [x] (claimed: claude) Web Locks inside one page: `navigator.locks.request(name, options,
   callback)` with `exclusive` and `shared` modes, `ifAvailable`, `steal`, `signal` (`AbortError`),
   the lock held until the callback's promise settles, `navigator.locks.query()` and `LockManager`,
   `Lock`. Scoped to the page's context (no sharing between frames or views); everything is released
   on teardown. Caps on held and pending requests and name length. Tests in `lode-js`.
-- [ ] (claimed: claude) Storage, connection and screen: `navigator.storage` (`estimate` from the
+- [x] (claimed: claude) Storage, connection and screen: `navigator.storage` (`estimate` from the
   storage cores' usage and quotas, `persist`/`persisted` resolving `false`), `navigator.onLine`
   with `online`/`offline` events from a host call, `navigator.hardwareConcurrency` and
   `navigator.languages` (fixed values, documented as anti-fingerprinting), and `window.screen`
@@ -3226,7 +3230,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   its own `getContext` throws `InvalidStateError`). Taint follows the sources drawn. The same size
   and memory caps as canvas. `canvas.js` is lazy: follow its rules. Pixel tests through
   `lodestone`.
-- [ ] (claimed: claude) Abort and scheduling utilities: `AbortSignal.any`,
+- [x] (claimed: claude) Abort and scheduling utilities: `AbortSignal.any`,
   `AbortSignal.abort(reason)`, `throwIfAborted` (where missing), and the prioritized task
   scheduling API: `scheduler.postTask` (`priority` `user-blocking`/`user-visible`/`background`,
   `delay`, `signal`), `TaskController` and `TaskSignal` with `setPriority` and `prioritychange`,

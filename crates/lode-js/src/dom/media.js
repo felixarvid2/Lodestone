@@ -63,10 +63,41 @@
         define(globalThis, name, {__proto__:null,get: () => size(index), enumerable:true, configurable:true});
     }
 
+    const round=Math.round, max=Math.max, EventCtor=Event, Exception=DOMException;
+    function coarse(i){return max(100,round(size(i)/100)*100)}
+    function landscape(){return coarse(0)>coarse(1)}
+    let changeHandler=null, last=null;
+    class ScreenOrientation extends EventTarget{
+        get angle(){return landscape()?90:0}
+        get type(){return landscape()?"landscape-primary":"portrait-primary"}
+        async lock(){throw new Exception("Unavailable","NotSupportedError")}
+        unlock(){}
+        get onchange(){return changeHandler}
+        set onchange(v){
+            if(changeHandler)remove(this,"change",changeHandler);
+            changeHandler=typeof v==="function"?v:null;
+            if(changeHandler)listen(this,"change",changeHandler);
+        }
+    }
+    const orientation=new ScreenOrientation();
+    class Screen{
+        get width(){return coarse(0)}
+        get height(){return coarse(1)}
+        get availWidth(){return coarse(0)}
+        get availHeight(){return coarse(1)}
+        get colorDepth(){return 24}
+        get pixelDepth(){return 24}
+        get orientation(){if(last===null)last=landscape();return orientation}
+    }
+    const screen=new Screen();
+    define(globalThis,"screen",{__proto__:null,get:()=>screen,configurable:true});
+    define(globalThis,"Screen",{__proto__:null,value:Screen,configurable:true,writable:true});
+    define(globalThis,"ScreenOrientation",{__proto__:null,value:ScreenOrientation,configurable:true,writable:true});
     // Only the host can supply a batch. Calling the driver from script is a no-op.
     return function () {
         const batch = changes();
         if (!batch) return;
+        if(last!==null&&last!==landscape()){last=landscape();dispatch(orientation,new EventCtor('change'))}
         for (let i = 0; i < batch.length; i += 3) {
             const list = batch[i], event = batch[i+2];
             setPrototype(event, MediaQueryListEvent.prototype);

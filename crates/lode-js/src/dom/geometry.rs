@@ -96,7 +96,8 @@ fn validate(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
 impl crate::JsContext {
     /// Whether a layout update has any observer targets to sample.
     pub fn observes_layout(&self) -> bool {
-        self.pending_fonts()
+        self.pending_images()
+            || self.pending_fonts()
             || self
                 .ctx
                 .get_data::<Delivery>()
@@ -106,7 +107,8 @@ impl crate::JsContext {
     /// The one-shot gate only opens after layout. The usual eval deadline
     /// and microtask checkpoint cover all samples and callbacks together.
     pub fn deliver_layout(&mut self) -> Result<bool, crate::JsError> {
-        let fonts = self.deliver_fonts()?;
+        let images = self.deliver_images()?;
+        let fonts = self.deliver_fonts()? || images;
         if let Some(d) = self.ctx.get_data::<Delivery>().filter(|d| d.active.get()) {
             d.ready.set(true);
             let result = self.eval("__lodeLayoutObservers()");

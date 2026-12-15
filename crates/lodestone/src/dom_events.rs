@@ -571,6 +571,28 @@ impl View {
         )
     }
 
+    pub(crate) fn fire_image_events(&mut self) -> bool {
+        let Some(p) = self.page.as_mut().filter(|p| p.script.is_some()) else {
+            return false;
+        };
+        let events = p.images.take_events(&p.document);
+        if events.is_empty() {
+            return false;
+        }
+        self.run_in_page(|host, doc| {
+            for (id, ok) in events {
+                if doc.is_element(id, "img") {
+                    host.dispatch(
+                        doc,
+                        HostTarget::Node(id),
+                        &HostEvent::new(if ok { "load" } else { "error" }, false, false),
+                    );
+                }
+            }
+        });
+        true
+    }
+
     /// `load` at `window`, once per page, right before `LoadFinished`.
     pub(crate) fn dom_fire_load(&mut self) {
         let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) else {
@@ -579,6 +601,7 @@ impl View {
         if std::mem::replace(&mut host.load_fired, true) {
             return;
         }
+        self.fire_image_events();
         self.run_in_page(|host, doc| host.set_ready(doc, lode_js::dom::ReadyState::Complete));
         self.dom_dispatch(HostTarget::Window, &HostEvent::new("load", false, false));
         self.dom_dispatch(

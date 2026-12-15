@@ -1596,3 +1596,88 @@ fn highlight_registry_checks_limits_without_losing_the_previous_state() {
         );
     })
 }
+
+#[test]
+fn scripted_table_and_live_options_reach_layout() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<body><style>table{border-spacing:0}td{background:red;width:48px;height:20px}</style>
+        <script>
+        const t=document.createElement("table");document.body.append(t);t.insertRow().insertCell();
+        const s=document.createElement("select");document.body.append(s);
+        let changes=0;s.onchange=()=>changes++;
+        s.add(new Option("old","a"));s.add(new Option("new","b"));s.selectedIndex=1;
+        console.log(s.options[1].selected,s.value,changes);
+        </script>"#,
+        );
+        assert_eq!(messages(&events), ["true b 0"]);
+        assert_eq!(px(&v.render(), 12, 10), RED);
+    })
+}
+
+#[test]
+fn image_completion_follows_the_core_and_source_changes() {
+    big_stack(|| {
+        let (mut v, mut ev) = load(
+            true,
+            r#"<body><script>
+        const img=new Image(20,30);
+        const good="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+        img.onload=()=>console.log("loaded",img.currentSrc===good,img.complete,img.naturalWidth,img.naturalHeight);
+        img.onerror=()=>console.log("broken");
+        img.srcset=good+" 1x";img.src="bad.png";document.body.append(img);
+        img.decode().then(()=>console.log("decoded"),e=>console.log(e.name));
+        </script>"#,
+        );
+        ev.extend(settle(&mut v));
+        assert_eq!(messages(&ev), ["loaded true true 1 1", "decoded"]);
+        v.evaluate_script("img.decode().catch(e=>console.log(e.name)); img.srcset='';img.src='data:image/gif;base64,AAAA'");
+        let mut ev = settle(&mut v);
+        ev.extend(settle(&mut v));
+        let m = messages(&ev);
+        assert_eq!(m.iter().filter(|x| *x == "broken").count(), 1, "{m:?}");
+        assert!(m.iter().any(|x| x == "EncodingError"), "{m:?}");
+    })
+}
+
+#[test]
+fn video_placeholder_uses_no_network() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<video src="https://blocked.test/a" style="background:red;display:block"></video>"#,
+        );
+        assert_eq!(px(&v.render(), 125, 145), RED);
+        assert_ne!(px(&v.render(), 125, 155), RED);
+        assert_eq!(v.image_stats().urls, 0);
+    })
+}
+
+#[test]
+fn connectivity_and_rounded_screen_follow_the_view() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<script>
+        navigator.storage.estimate().catch(e=>console.log(e.name));
+        console.log(navigator.onLine,screen.width,screen.height,screen.orientation.type);
+        screen.orientation.onchange=()=>console.log(screen.orientation.type,screen.width);
+        onoffline=()=>console.log("offline",navigator.onLine);ononline=()=>console.log("online");
+        </script>"#,
+        );
+        assert!(messages(&ev).contains(&"SecurityError".into()), "{ev:?}");
+        v.set_online(false);
+        v.set_online(false);
+        v.set_online(true);
+        v.resize(ViewConfig {
+            width: 534,
+            height: 222,
+            scale_factor: 1.,
+        });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["offline false", "online", "landscape-primary 500"]
+        );
+    })
+}

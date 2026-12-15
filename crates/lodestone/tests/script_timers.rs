@@ -848,3 +848,60 @@ fn timer_and_animation_errors_are_reported_before_the_next_callback() {
         );
     });
 }
+
+#[test]
+fn explicit_errors_and_late_promise_handlers_use_the_window() {
+    big_stack(|| {
+        let mut v = view(true);
+        v.load_html(
+            r#"<script>
+        window.onerror=(message,url,line,column,error)=>{
+            console.log("reported",error===problem);reportError("nested");return true
+        };
+        const problem=new Error("one");reportError(problem);
+        onunhandledrejection=e=>{console.log("lost",e instanceof PromiseRejectionEvent,e.promise===late,e.reason);e.preventDefault()};
+        onrejectionhandled=e=>console.log("handled",e.promise===late,e.reason);
+        const late=Promise.reject("reason");
+        setTimeout(()=>late.catch(()=>{}),0);
+        </script>"#,url(),
+        );
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        assert_eq!(
+            console(&events),
+            [
+                "reported true",
+                "lost true true reason",
+                "handled true reason"
+            ],
+            "{events:?}"
+        );
+        assert!(!errors(&events).iter().any(|e| e.contains("reason")));
+    })
+}
+
+#[test]
+fn post_task_reorders_only_scheduler_jobs_and_honors_abort() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<script>
+            const c=new TaskController({priority:'background'}),d=new AbortController();
+            scheduler.postTask(()=>console.log('later'),{delay:12});
+            scheduler.postTask(()=>console.log('low'),{priority:'background'});
+            scheduler.postTask(()=>console.log('first'),{signal:c.signal});
+            scheduler.postTask(()=>console.log('second'),{priority:'user-blocking'});
+            scheduler.postTask(()=>console.log('never'),{signal:d.signal}).catch(e=>console.log(e));
+            c.setPriority('user-blocking');d.abort('stop');
+            scheduler.yield().then(()=>console.log('yield'));
+        </script>"#,
+        );
+        let now = Instant::now();
+        v.pump(now);
+        assert_eq!(
+            console(&v.drain_events()),
+            ["first", "second", "yield", "low"]
+        );
+        v.pump(now + ms(12));
+        assert_eq!(console(&v.drain_events()), ["later"]);
+    })
+}

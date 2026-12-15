@@ -217,7 +217,10 @@ impl JsContext {
             return Some(Err(error));
         }
         let state = self.ctx.get_data::<State>()?;
-        if state.active.borrow().is_empty() {
+        if state.active.borrow().is_empty()
+            && old.width == current.width
+            && old.height == current.height
+        {
             return Some(Ok(Value::Undefined));
         }
         state.dispatching.set(true);

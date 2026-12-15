@@ -111,8 +111,13 @@ fn too_many() -> boa_engine::JsError {
 // reading its class: conversion can run script that changes the attribute.
 fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, shared) = this_element(this)?;
-    let op = arg_string(args, 0, ctx)?;
-    let args = &args[1..];
+    let attr = if args.first().is_some_and(JsValue::to_boolean) {
+        "for"
+    } else {
+        "class"
+    };
+    let op = arg_string(args, 1, ctx)?;
+    let args = &args[2..];
     let needed = match op.as_str() {
         "add" | "remove" => args.len(),
         "toggle" | "contains" => 1,
@@ -156,7 +161,7 @@ fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     }
     let value = read(&shared, id, |doc| {
         doc.element(id)
-            .and_then(|e| e.attr("class"))
+            .and_then(|e| e.attr(attr))
             .map(str::to_owned)
     })?;
     let mut seen = HashSet::new();
@@ -234,7 +239,7 @@ fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
         return Err(too_many());
     }
     if value.is_some() || !names.is_empty() {
-        node::set_named_attribute(&shared, id, "class", &names.join(" "))?;
+        node::set_named_attribute(&shared, id, attr, &names.join(" "))?;
     }
     Ok(result)
 }

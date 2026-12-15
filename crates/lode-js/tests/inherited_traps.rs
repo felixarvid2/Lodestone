@@ -129,6 +129,12 @@ const RESTORE: &str = r#"
 const EXERCISE: &str = r#"(() => {
     const out = [];
     const cases = [
+        ["form collections", () => {
+            const f=document.createElement("form");
+            f.innerHTML="<select name=pet><option>A</option></select><output for='a b'></output>";
+            const l=f.elements;
+            return [f.pet===l[0],l.namedItem("pet").options[0].text,l[1].htmlFor[0]].join();
+        }],
         ["TouchEvent", () => {
             const point = new Touch({identifier: 4, target: document.body});
             const event = new TouchEvent("touchstart", {touches: [point], ctrlKey: true});

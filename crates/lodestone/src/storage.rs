@@ -253,6 +253,23 @@ impl PageStorage {
 }
 
 impl StorageHost for PageStorage {
+    fn estimate(&self) -> Result<(usize, usize), StorageError> {
+        let local = self.local.with(&self.origin, |v| Ok(v.units * 2))?;
+        let session = self.session.with(&self.origin, |v| Ok(v.units * 2))?;
+        let indexed = self
+            .local
+            .indexed
+            .try_borrow()
+            .map_err(|_| StorageError::Unavailable)?
+            .get(&self.origin)
+            .map_or(0, |db| db.usage());
+        Ok((
+            local + session + indexed,
+            self.local.limit * 2
+                + self.session.limit * 2
+                + (self.local.limit * 2).min(2 * 1024 * 1024),
+        ))
+    }
     fn databases(&self) -> Result<Rc<lode_js::dom::storage::DatabaseArea>, StorageError> {
         if !self.allowed() {
             return Err(StorageError::Unavailable);
