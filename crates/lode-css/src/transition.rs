@@ -49,10 +49,11 @@
 //!
 //! # Known deviations
 //!
-//! - The after-change value of an inherited property is what the element inherits from its
-//!   parent's *animated* style, not from the parent's after-change style: a child with its own
-//!   transition on `color` under a parent whose `color` transitions restarts its transition
-//!   every frame (it follows the parent with a lag), see [`Transitions::after_style`].
+//! - An element that inherits a property from an animated parent takes the parent's
+//!   after-change value as its own (the cascade passes the after-change values of animated
+//!   inherited properties down to the children that inherit them); a property that is not
+//!   inherited but declared `inherit` takes the parent's animated value as its after-change
+//!   value, and so does a value that depends on an animated one (`currentcolor`, `em`).
 //! - `currentcolor` in `box-shadow` resolves against the element's own colour when it starts.
 //! - Iframe documents do not run transitions.
 //!
@@ -2343,6 +2344,113 @@ mod tests {
                 Some(&AnimValue::Color(Color::BLACK))
             );
         }
+    }
+
+    /// A child transitioning `color`, which it inherits through an element without a
+    /// transition from a parent whose `color` transitions, transitions to the parent's
+    /// after-change colour: it is not cancelled and restarted toward the parent's animated
+    /// colour every frame, and it keeps pace with the parent.
+    #[test]
+    fn an_inherited_property_transitions_to_the_parents_after_change_value() {
+        use lode_dom::Attribute;
+        let mut doc = Document::new();
+        let root = doc.root();
+        let add = |d: &mut Document, parent: NodeId, name: &str, class: &str| {
+            let n = d.create_element(name, vec![Attribute::new("class", class)]);
+            d.append_child(parent, n).unwrap();
+            n
+        };
+        let html = add(&mut doc, root, "html", "");
+        let body = add(&mut doc, html, "body", "");
+        let div = add(&mut doc, body, "div", "p");
+        let span = add(&mut doc, div, "span", "");
+        let em = add(&mut doc, span, "em", "");
+        let sheet = crate::parse_stylesheet(
+            ".p { color: rgb(255, 0, 0); transition: color 1s linear } .blue { color: rgb(0, 0, \
+             255) } em { transition: color 1s linear }",
+            crate::Origin::Author,
+        );
+        let sheets = [crate::user_agent_stylesheet(), &sheet];
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let mut tr = Transitions::new();
+        let style = |doc: &Document, tr: &Transitions, old: Option<&mut StyledDocument>| {
+            let mut s = crate::compute_styles_animated(
+                doc,
+                &sheets,
+                vp,
+                &crate::ContainerSizes::default(),
+                &crate::NoFontMetrics,
+                tr.overrides(),
+            );
+            if let Some(old) = old {
+                s.keep_before_change(old);
+            }
+            s
+        };
+        let t0 = Instant::now();
+        let mut styles = style(&doc, &tr, None);
+        tr.after_style(&doc, &mut styles, Some(t0));
+        doc.set_attribute(div, "class", "p blue");
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        let changed = tr.after_style(&doc, &mut next, Some(t0));
+        assert_eq!(changed, [div, em]);
+        assert_eq!(tr.running(), 2);
+        let frame = |tr: &mut Transitions, styles: &mut StyledDocument, at: Instant| {
+            tr.tick(at);
+            let mut next = style(&doc, tr, Some(styles));
+            let changed = tr.after_style(&doc, &mut next, Some(at));
+            *styles = next;
+            changed
+        };
+        styles = next;
+        let blue = AnimValue::Color(Color {
+            r: 0,
+            g: 0,
+            b: 255,
+            a: 255,
+        });
+        for ms in [0u64, 100, 250, 500] {
+            let at = t0 + std::time::Duration::from_millis(ms);
+            assert_eq!(
+                frame(&mut tr, &mut styles, at),
+                [] as [NodeId; 0],
+                "{ms} ms"
+            );
+            // The after-change colour of the child is the parent's.
+            assert_eq!(styles.anim_base(em, Prop::Color), Some(&blue), "{ms} ms");
+            assert_eq!(styles.anim_base(span, Prop::Color), Some(&blue), "{ms} ms");
+            assert_eq!(
+                styles.get(em).unwrap().color,
+                styles.get(div).unwrap().color,
+                "{ms} ms"
+            );
+        }
+        let half = styles.get(em).unwrap().color;
+        assert!(
+            half.r.abs_diff(128) <= 2 && half.b.abs_diff(128) <= 2,
+            "{half:?}"
+        );
+        assert!(
+            !tr.take_events()
+                .iter()
+                .any(|e| e.kind == TransitionEventKind::Cancel)
+        );
+        // At the end both are blue and nothing runs.
+        frame(
+            &mut tr,
+            &mut styles,
+            t0 + std::time::Duration::from_millis(1000),
+        );
+        assert_eq!(tr.running(), 0);
+        assert_eq!(
+            styles.get(em).unwrap().color,
+            styles.get(div).unwrap().color
+        );
+        assert_eq!(styles.anim_base(em, Prop::Color), None);
     }
 
     #[test]

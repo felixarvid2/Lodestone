@@ -443,6 +443,11 @@ pub(crate) struct Extra {
     raw_border_width: [f32; 4],
     /// `line-height: <number>` factor, inherited as a number.
     line_height_factor: Option<f32>,
+    /// The after-change values (see `transition.rs`) of the inherited properties whose computed
+    /// values are animated, on the element or on the ancestor it inherits them from: what a
+    /// child that inherits one transitions to (CSS Transitions 1 §3: the after-change style
+    /// inherits from the parent's after-change style). `None` without animated ancestors.
+    anim_inherit: Option<Arc<Vec<(Prop, crate::AnimValue)>>>,
 }
 
 fn initial_extra() -> Extra {
@@ -451,6 +456,7 @@ fn initial_extra() -> Extra {
         raw_border_width: [MEDIUM_BORDER_WIDTH; 4],
         line_height_factor: None,
         relative: Default::default(),
+        anim_inherit: None,
     }
 }
 
@@ -3473,7 +3479,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             _ => None,
         };
-        let (cascaded, mut style, extra, vars, result_id, share_source) = match shared {
+        let parent_anim = pextra.anim_inherit.clone();
+        let (cascaded, mut style, mut extra, vars, result_id, share_source) = match shared {
             Some(i) => {
                 *share_hits += 1;
                 // Most recently used first.
@@ -3574,18 +3581,41 @@ impl<'a, 'o> Pass<'a, 'o> {
                 out.set_before_change(el, prev);
             }
         }
-        match animated {
-            Some(values) => {
-                let base = values
+        if animated.is_none() && parent_anim.is_none() {
+            out.clear_anim_base(el);
+        } else {
+            // The after-change values the animated ones replace: of the properties this element
+            // inherits from an animated parent, the parent's after-change value (a shared style
+            // came from an element with the same parent and declarations, so its extra says
+            // the same), else the computed value before the animated one is written.
+            let mut base: Vec<(Prop, crate::AnimValue)> = match (&cascaded, &parent_anim) {
+                (Some(c), Some(pa)) => pa
                     .iter()
-                    .filter_map(|(p, _)| crate::transition::read(&style, *p).map(|v| (*p, v)))
-                    .collect();
-                for (p, v) in values {
-                    crate::transition::write(&mut style, *p, v);
+                    .filter(|(p, _)| matches!(act(c, *p), Act::Inherit))
+                    .cloned()
+                    .collect(),
+                (None, _) => extra.anim_inherit.as_deref().cloned().unwrap_or_default(),
+                (Some(_), None) => Vec::new(),
+            };
+            for (p, v) in animated.into_iter().flatten() {
+                if !base.iter().any(|(q, _)| q == p)
+                    && let Some(b) = crate::transition::read(&style, *p)
+                {
+                    base.push((*p, b));
                 }
+                crate::transition::write(&mut style, *p, v);
+            }
+            let down: Vec<_> = base
+                .iter()
+                .filter(|(p, _)| p.is_inherited())
+                .cloned()
+                .collect();
+            extra.anim_inherit = (!down.is_empty()).then(|| Arc::new(down));
+            if base.is_empty() {
+                out.clear_anim_base(el);
+            } else {
                 out.set_anim_base(el, base);
             }
-            None => out.clear_anim_base(el),
         }
         // The element is a query container for its pseudo-elements and descendants.
         cq.push(path.len() - 1, el, &style);
