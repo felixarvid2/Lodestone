@@ -1337,7 +1337,7 @@ pub fn is_read_write(doc: &Document, node: NodeId) -> bool {
                 None
             }
         })
-        .unwrap_or(false)
+        .unwrap_or(doc.design_mode)
 }
 
 /// `:required` (`required == true`) or `:optional` (`false`): the `required` attribute applies

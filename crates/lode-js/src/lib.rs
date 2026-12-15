@@ -422,7 +422,9 @@ impl JsContext {
             return Ok(true);
         }
         let run = format!("{}()", dom::host::HOST_ENTRY);
+        dom::permissions::trusted_dispatch(&self.ctx, Some(event));
         let result = self.eval(&run);
+        dom::permissions::trusted_dispatch(&self.ctx, None);
         self.sweep_wrappers();
         match result? {
             Value::Bool(b) => Ok(b),

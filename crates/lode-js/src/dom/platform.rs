@@ -51,6 +51,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             super::positions::create,
             super::positions::access,
             super::positions::rects,
+            super::positions::selection,
         ],
     )?;
     super::idle::install(ctx)?;

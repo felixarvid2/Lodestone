@@ -115,3 +115,13 @@ pub(super) fn rects(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     )
     .into())
 }
+
+pub(super) fn selection(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (_, s) = this_wrapper(args.first().ok_or_else(illegal)?)?;
+    let handle = args
+        .get(1)
+        .and_then(JsValue::as_object)
+        .and_then(|o| o.downcast_ref::<Handle>().map(|h| h.handle.clone()));
+    s.doc_mut()?.select_position(handle);
+    Ok(JsValue::undefined())
+}

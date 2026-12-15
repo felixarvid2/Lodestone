@@ -755,6 +755,28 @@ FormData retains files and form entry lists use the filename for text encodings.
 The navigation host still disallows multipart submissions. `formStateRestoreCallback`
 has no session-history integration.
 
+### Editing, data transfer and host permissions
+
+With scripting enabled, the top document edits contenteditable hosts and designMode using
+the live selection. Click, drag, Shift, arrows, Home and End work on rendered text and logical
+lines. The caret and selection are painted. Backspace, Delete, Enter and inserted text run
+cancelable beforeinput followed by input on success. execCommand supports insertText, delete,
+forwardDelete, insertParagraph and selectAll. It returns false for other commands. Paragraph
+splitting is basic, with a newline for plaintext-only. There is no rich text toolbar, IME or undo.
+
+Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Meta+V. Copy, cut
+and paste use string DataTransfer items. CopyRequested remains the host output. Within the page
+a primary pointer drag starts at four CSS pixels. Cancel dragover to accept a drop. Only dragstart
+can set the strings and only drop can read them after that. setDragImage is accepted without
+painting. Files and drags between applications, pages or frames are unsupported.
+
+Set View::set_permission_handler before loading to handle WebPermission events synchronously.
+Check the supplied origin and WebRequest and return WebDecision. The same request appears in
+the event queue. Without a handler, permission queries return denied and clipboard promises reject.
+Clipboard access is plain text. A read needs an explicit Text reply. Fullscreen needs Grant,
+uses the top layer and exits on Escape or exitFullscreen. A second top layer prevents entry.
+The host manages the OS window. PermissionStatus is a snapshot.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

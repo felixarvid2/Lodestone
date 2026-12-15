@@ -36,7 +36,7 @@
     function pop(el,open,source=null){
         const kind=mode(el);
         if(!kind)invalid("NotSupportedError");
-        if(!el.isConnected||el.ownerDocument!==page||layer(el)===1)invalid();
+        if(!el.isConnected||el.ownerDocument!==page||layer(el)===1||layer(el)===5)invalid();
         if(get(busy,el)||open===(layer(el)>1))return layer(el)>1;
         save(busy,el,true);
         try{
@@ -133,6 +133,7 @@
                 const el=list[i], kind=layer(el);
                 if(kind===2){pop(el,false,get(sources,el));return false}
                 if(kind===1){close(el,undefined,true);return false}
+                if(kind===5){page.exitFullscreen();return false}
             }
         }
         return true;

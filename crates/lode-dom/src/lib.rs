@@ -300,6 +300,9 @@ impl std::error::Error for DomError {}
 #[non_exhaustive]
 pub enum Mutation {
     /// Script changed font set membership or requested a font.
+    Editing {
+        node: NodeId,
+    },
     Fonts {
         node: NodeId,
     },
@@ -381,6 +384,8 @@ pub struct Document {
     pins: HashMap<NodeId, u32>,
     canvases: HashMap<NodeId, canvas::Canvas>,
     validation: validation::Registry,
+    edit_range: Option<positions::PositionHandle>,
+    design_mode: bool,
     canvas_epochs: HashMap<NodeId, u32>,
     layers: Vec<(NodeId, Layer)>,
     custom: Option<Box<custom::Registry>>,
@@ -421,6 +426,8 @@ impl Document {
             pins: HashMap::new(),
             canvases: HashMap::new(),
             validation: Default::default(),
+            edit_range: None,
+            design_mode: false,
             canvas_epochs: HashMap::new(),
             layers: vec![],
             custom: None,

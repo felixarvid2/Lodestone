@@ -73,6 +73,16 @@ impl PartialEq for MessageEventInit {
 /// The host's side: the window tree as one context may see it, and the outbox.
 pub trait WindowsHost {
     /// Reserve one page-wide simple dialog slot.
+    fn permission(
+        &self,
+        _request: super::permissions::Request,
+        _emit: &dyn Fn(String),
+    ) -> super::permissions::Decision {
+        super::permissions::Decision::Deny
+    }
+    fn has_permission_handler(&self) -> bool {
+        false
+    }
     fn reserve_dialog(&self) -> bool {
         false
     }

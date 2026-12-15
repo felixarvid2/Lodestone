@@ -554,3 +554,21 @@ fn modal_permission_is_inherited_and_budget_is_page_wide() {
         assert!(dialogs[4..].iter().all(|e| e.1 == "allowed"));
     });
 }
+
+#[test]
+fn permission_fullscreen_requires_delegation_on_each_iframe() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe srcdoc="<script>console.log('no',document.fullscreenEnabled)</script>"></iframe>
+        <iframe allowfullscreen srcdoc="<script>console.log('yes',document.fullscreenEnabled)</script>"></iframe>
+        <iframe sandbox="allow-scripts" allowfullscreen srcdoc="<script>console.log('opaque',document.fullscreenEnabled)</script>"></iframe>"#,
+        );
+        let mut v = view(mock, LoadMode::Deferred);
+        v.set_permission_handler(|_| lodestone::WebDecision::Grant);
+        let events = settle(&mut v);
+        let logs = console(&events);
+        for s in ["no false", "yes true", "opaque false"] {
+            assert!(logs.contains(&s), "{events:?}")
+        }
+    });
+}

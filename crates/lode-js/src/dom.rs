@@ -86,6 +86,8 @@ mod dialogs;
 mod document;
 mod errors;
 pub mod fonts;
+pub mod interaction;
+pub mod permissions;
 pub use document::ReadyState;
 mod event_handlers;
 mod event_types;
@@ -674,5 +676,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     layers::install(ctx)?;
     canvas::install(ctx)?;
     fonts::install(ctx)?;
+    interaction::install(ctx)?;
+    permissions::install(ctx)?;
     Ok(shared)
 }
