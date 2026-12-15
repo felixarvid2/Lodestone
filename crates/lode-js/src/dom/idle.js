@@ -26,7 +26,7 @@
         return next;
     }
     function cancelIdleCallback(id){del(queue,+id);gate(size(queue)>0)}
-    define(globalThis,"__lodeIdle",{value:function(){
+    define(globalThis,"__lodeIdle",{__proto__:null,value:function(){
         if(!gate())return false;
         const batch=[];
         each(queue,(_,id)=>{batch[batch.length]=id});
@@ -46,10 +46,10 @@
         return ran;
     }});
     for(const f of [requestIdleCallback,cancelIdleCallback,IdleDeadline])
-        define(globalThis,f.name,{value:f,writable:true,configurable:true});
+        define(globalThis,f.name,{__proto__:null,value:f,writable:true,configurable:true});
     const page=document;
     for(const name of ["elementFromPoint","elementsFromPoint"])
-        define(Document.prototype,name,{configurable:true,writable:true,value:function(x,y){
+        define(Document.prototype,name,{__proto__:null,configurable:true,writable:true,value:function(x,y){
             const result=this===page?hits(+x,+y):[];
             return name==="elementFromPoint"?(result[0]??null):result;
         }});

@@ -9,8 +9,8 @@
     const data=getter(C,"data"), slice=bind(String.prototype.slice), str=String;
     const Exception=DOMException, Invalid=TypeError, min=Math.min;
     const get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
-    function method(p,k,value){def(p,k,{value,writable:true,configurable:true,enumerable:true});}
-    function prop(p,k,get,set){def(p,k,{get,set,configurable:true,enumerable:true});}
+    function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true,enumerable:true});}
+    function prop(p,k,get,set){def(p,k,{__proto__:null,get,set,configurable:true,enumerable:true});}
     function root(n){let p;while ((p=parent(n))) n=p;return n;}
     const keys=new WeakMap();
     let serial=0;
@@ -33,7 +33,7 @@
     }
     const positions={DISCONNECTED:1,PRECEDING:2,FOLLOWING:4,CONTAINS:8,CONTAINED_BY:16,IMPLEMENTATION_SPECIFIC:32};
     for(const k of Object.keys(positions))for(const p of [N,Node])
-        def(p,"DOCUMENT_POSITION_"+k,{value:positions[k],enumerable:true});
+        def(p,"DOCUMENT_POSITION_"+k,{__proto__:null,value:positions[k],enumerable:true});
     method(N,"compareDocumentPosition",compare);
     method(N,"getRootNode",function(){return root(this);});
     prop(N,"isConnected",function(){return type(root(this))===9;});
@@ -93,7 +93,7 @@
         SHOW_ELEMENT:1,SHOW_ATTRIBUTE:2,SHOW_TEXT:4,SHOW_CDATA_SECTION:8,SHOW_ENTITY_REFERENCE:16,
         SHOW_ENTITY:32,SHOW_PROCESSING_INSTRUCTION:64,SHOW_COMMENT:128,SHOW_DOCUMENT:256,
         SHOW_DOCUMENT_TYPE:512,SHOW_DOCUMENT_FRAGMENT:1024,SHOW_NOTATION:2048}))
-        def(NodeFilter,k,{value:v,enumerable:true});
+        def(NodeFilter,k,{__proto__:null,value:v,enumerable:true});
     const states=new WeakMap(),token={};
     function state(obj){const s=get(states,obj);if(!s)throw new Invalid("Illegal invocation");return s;}
     function accept(s,n){

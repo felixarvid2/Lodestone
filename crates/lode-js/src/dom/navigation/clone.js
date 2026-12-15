@@ -59,8 +59,8 @@
         if(tag==="Map")for(let i=0;i<a.length;i+=2)put(o,a[i],a[i+1]);
         if(tag==="Set")for(let i=0;i<a.length;i++)add(o,a[i]);
         if(tag==="Error"){
-            if(a[2])define(o,"cause",{value:a[3],writable:true,configurable:true});
-            if(a[0]===7)define(o,"errors",{value:a[4],writable:true,configurable:true});
+            if(a[2])define(o,"cause",{__proto__:null,value:a[3],writable:true,configurable:true});
+            if(a[0]===7)define(o,"errors",{__proto__:null,value:a[4],writable:true,configurable:true});
         }
     };
 })

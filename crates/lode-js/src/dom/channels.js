@@ -15,21 +15,21 @@
         constructor(){
             const a=new MessagePort(key),b=new MessagePort(key);
             op("open",a,b);
-            def(this,"port1",{value:a,enumerable:true});def(this,"port2",{value:b,enumerable:true});
+            def(this,"port1",{__proto__:null,value:a,enumerable:true});def(this,"port2",{__proto__:null,value:b,enumerable:true});
         }
     }
     class BroadcastChannel extends EventTarget{
         constructor(name){
             super();name=str(name);
             op("broadcast",this,name);
-            def(this,"name",{value:name,enumerable:true});
+            def(this,"name",{__proto__:null,value:name,enumerable:true});
         }
         postMessage(value){op("publish",this,value)}
         close(){op("close",this)}
     }
     for(const c of [MessagePort,BroadcastChannel]){
         for(const name of ["message","messageerror"]){
-            def(c.prototype,"on"+name,{configurable:true,enumerable:true,
+            def(c.prototype,"on"+name,{__proto__:null,configurable:true,enumerable:true,
                 get(){return handlers.get(this)?.[name]??null},
                 set(fn){
                     let state=handlers.get(this);
@@ -45,6 +45,6 @@
         }
     }
     for(const c of [MessagePort,MessageChannel,BroadcastChannel])
-        def(globalThis,c.name,{value:c,writable:true,configurable:true});
+        def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
     return MessagePort.prototype;
 })

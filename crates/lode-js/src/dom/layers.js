@@ -9,8 +9,8 @@
     const get=bind(WeakMap.prototype.get),save=bind(WeakMap.prototype.set);
     const Exception=DOMException, returns=new WeakMap(), previous=new WeakMap(), sources=new WeakMap();
     const busy=new WeakMap(), page=document;
-    function method(p,k,value){def(p,k,{value,writable:true,configurable:true})}
-    function prop(p,k,get,set){def(p,k,{get,set,configurable:true,enumerable:true})}
+    function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true})}
+    function prop(p,k,get,set){def(p,k,{__proto__:null,get,set,configurable:true,enumerable:true})}
     function invalid(name="InvalidStateError"){throw new Exception("Invalid top layer state",name)}
     const mode=el=>{
         const v=attr(el,"popover")?.toLowerCase();
@@ -19,9 +19,9 @@
     };
     function fire(el,type,open,source=null){
         const e=new E(type,{cancelable:type==="beforetoggle"&&open});
-        def(e,"oldState",{value:open?"closed":"open"});
-        def(e,"newState",{value:open?"open":"closed"});
-        def(e,"source",{value:source});
+        def(e,"oldState",{__proto__:null,value:open?"closed":"open"});
+        def(e,"newState",{__proto__:null,value:open?"open":"closed"});
+        def(e,"source",{__proto__:null,value:source});
         return send(el,e);
     }
     function dismiss(target,source){
@@ -124,7 +124,7 @@
         if(this.disabled||layer(this,4)||!send(this,new ME("click",{bubbles:true,cancelable:true})))return;
         if(!activate(this)&&this.form&&this.type==="submit")this.form.requestSubmit(this);
     });
-    def(globalThis,"__lodeLayerDefault",{value:function(target,e){
+    def(globalThis,"__lodeLayerDefault",{__proto__:null,value:function(target,e){
         if(e.type==="submit")return !submit(target,e.submitter);
         if(e.type==="click"&&target.nodeType===1)return !activate(target);
         if(e.type==="keydown"&&e.key==="Escape"){

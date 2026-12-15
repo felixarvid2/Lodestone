@@ -28,7 +28,7 @@
     class StyleSheetList extends CSSRuleList {}
     function list(Class,items){
         const target=new Class(token);
-        const obj=new ProxyCtor(target,{get(t,k,r){
+        const obj=new ProxyCtor(target,{__proto__:null,get(t,k,r){
             if(typeof k==="string" && str(k>>>0)===k)return items()[k>>>0];
             return Reflect.get(t,k,r);
         }});
@@ -116,7 +116,7 @@
             try{change(s.sheet);}catch(e){style.cssText=old;throw e;}
             return result;
         }
-        s.style=new ProxyCtor(style,{
+        s.style=new ProxyCtor(style,{__proto__:null,
             get(t,k){
                 if(k==="parentRule")return rule;
                 const v=t[k];
@@ -283,7 +283,7 @@
         const arr=[];
         for(const v of values){if(arr.length>=64)fail("QuotaExceededError");arr.push(v);}
         sync(doc,arr);
-        const proxy=new ProxyCtor(arr,{set(t,k,v){
+        const proxy=new ProxyCtor(arr,{__proto__:null,set(t,k,v){
             const next=t.slice();
             if(k==="length" && v>64 || typeof k==="string" && str(k>>>0)===k && (k>>>0)>=64)fail("QuotaExceededError");
             next[k]=v;

@@ -88,5 +88,5 @@
         clearMeasures(name) { select("measure", name, true); }
     };
     for (const key of Object.keys(methods))
-        define(performance, { [key]: {value: methods[key], configurable: true, writable: true} });
+        define(performance, { [key]: {__proto__: null, value: methods[key], configurable: true, writable: true} });
 })(performance);

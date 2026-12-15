@@ -14,8 +14,8 @@
     const input = HTMLInputElement.prototype, area = HTMLTextAreaElement.prototype;
     const select = HTMLSelectElement.prototype, option = HTMLOptionElement.prototype;
     const button = HTMLButtonElement.prototype, form = HTMLFormElement.prototype;
-    function prop(p, name, get, set) { define(p,name,{get,set,configurable:true,enumerable:true}); }
-    function method(p, name, value) { define(p,name,{value,configurable:true,writable:true}); }
+    function prop(p, name, get, set) { define(p,name,{__proto__:null,get,set,configurable:true,enumerable:true}); }
+    function method(p, name, value) { define(p,name,{__proto__:null,value,configurable:true,writable:true}); }
     function reflected(p, name, bool = false) {
         const attr = lower(name);
         prop(p, name, function () { return bool ? has(this,attr) : get(this,attr) ?? ""; },

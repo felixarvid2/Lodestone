@@ -1871,6 +1871,14 @@ on the documents that scripts can create and modify.
   calls. Iterators and `NodeList.forEach` walk a snapshot of at most one wrapper per node.
 - Not bounded: the total number of wrappers script can create over time (bounded per moment by the
   document size and reclaimed by the collector), and the Boa heap.
+- JavaScript shims: `Proxy` handlers, property descriptors and check-gating lookup tables that the
+  shims hand to the engine have no prototype, so properties a page puts on `Object.prototype` are
+  never called as traps with an internal target (the `adoptedStyleSheets` array, a rule's style
+  declaration, a storage object, the native object behind an `HTMLCollection` or `NodeList`) and do not change what a shim defines (for example a writable
+  `ImageData.data`) or let a canvas setter skip its validation (`tests/inherited_traps.rs`; rules in
+  [design/JS_BINDINGS.md](design/JS_BINDINGS.md)). Not covered: shims still read built-ins such as
+  `Reflect.get` and `Function.prototype.bind` when page code calls them (only lazy installs read
+  nothing replaceable, see [design/JS_GATE.md](design/JS_GATE.md)).
 
 ### Scripting in `lodestone` (`lodestone::script`, `lode-html` script hook, D16)
 

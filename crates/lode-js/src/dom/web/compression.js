@@ -16,5 +16,5 @@
         constructor(format){super(transformer(format,true),{},{highWaterMark:1})}
     }
     for(const c of [CompressionStream,DecompressionStream])
-        Object.defineProperty(globalThis,c.name,{value:c,writable:true,configurable:true});
+        Object.defineProperty(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
 })

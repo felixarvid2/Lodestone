@@ -24,8 +24,8 @@
             else {width=a>>>0;height=b>>>0}
             dimensions(width,height);
             if(!Number.isInteger(height)||data&&data.length!==width*height*4)fail("IndexSizeError");
-            def(this,"width",{value:width});def(this,"height",{value:height});
-            def(this,"data",{value:data??new Clamped(width*height*4)});
+            def(this,"width",{__proto__:null,value:width});def(this,"height",{__proto__:null,value:height});
+            def(this,"data",{__proto__:null,value:data??new Clamped(width*height*4)});
         }
     }
     function defaults(){
@@ -192,7 +192,7 @@
             pixels(this.canvas,x|0,y|0,data.width,data.height,data.data);
         }
     }
-    const options={lineCap:["butt","round","square"],lineJoin:["miter","bevel","round"],
+    const options={__proto__:null,lineCap:["butt","round","square"],lineJoin:["miter","bevel","round"],
         globalCompositeOperation:["source-over"],textAlign:["start","end","left","right","center"],
         textBaseline:["top","middle","bottom","alphabetic","hanging","ideographic"]};
     const plain=["fillStyle","strokeStyle","font","globalAlpha","lineWidth","miterLimit","lineDashOffset"];

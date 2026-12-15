@@ -8,8 +8,8 @@
     const focus=bind(HTMLElement.prototype.focus), EventCtor=Event;
     const slots=new WeakMap(), hosts=new WeakMap(), controls=[], key={};
     const flags=["valueMissing","typeMismatch","patternMismatch","tooLong","tooShort","rangeUnderflow","rangeOverflow","stepMismatch","badInput","customError"];
-    function prop(p,k,read,write){def(p,k,{get:read,set:write,configurable:true,enumerable:true})}
-    function method(p,k,value){def(p,k,{value,writable:true,configurable:true})}
+    function prop(p,k,read,write){def(p,k,{__proto__:null,get:read,set:write,configurable:true,enumerable:true})}
+    function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true})}
     function fail(name){throw new E(name,name)}
     const cache=new WeakMap();
     class ValidityState{
@@ -89,7 +89,7 @@
         clear(){for(const k of this)this.delete(k)}
     }
     class ElementInternals{
-        constructor(t,el){if(t!==key)throw new TypeError();set(slots,this,el);def(this,"states",{value:new CustomStateSet(key,el)})}
+        constructor(t,el){if(t!==key)throw new TypeError();set(slots,this,el);def(this,"states",{__proto__:null,value:new CustomStateSet(key,el)})}
         get form(){return owner(host(this))}
         get labels(){return collection(host(this),2)}
         get validity(){return validity(host(this))}
@@ -117,11 +117,11 @@
         const h=get(hosts,this);if(!h||h.internals)fail("NotSupportedError");
         return h.internals=new ElementInternals(key,this);
     });
-    def(globalThis,"__lodeFormEntries",{value:function(el){
+    def(globalThis,"__lodeFormEntries",{__proto__:null,value:function(el){
         const h=get(hosts,el);if(!h?.associated)return null;
         return op(el,8)?[]:h.items.map(([k,v])=>[k||attr(el,"name"),v]);
     }});
-    for(const K of [ElementInternals,CustomStateSet,ValidityState])def(globalThis,K.name,{value:K,configurable:true,writable:true});
+    for(const K of [ElementInternals,CustomStateSet,ValidityState])def(globalThis,K.name,{__proto__:null,value:K,configurable:true,writable:true});
     return {
         host(o){const el=get(slots,o);if(!el)throw new TypeError("Expected ElementInternals");return el},
         init(el,associated){

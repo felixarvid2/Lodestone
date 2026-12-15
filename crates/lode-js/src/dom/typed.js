@@ -61,7 +61,7 @@
         max(...v){return new CSSMathMax(this,...v)}
     }
     class CSSUnitValue extends CSSNumericValue{
-        constructor(value,unit){super(token);def(this,"unit",{value:spec(unit).unit});this.value=value}
+        constructor(value,unit){super(token);def(this,"unit",{__proto__:null,value:spec(unit).unit});this.value=value}
         get value(){return slots.get(this)}
         set value(v){slots.set(this,finite(v))}
         toString(){return str(this.value)+(this.unit==="percent"?"%":this.unit==="number"?"":this.unit)}
@@ -94,7 +94,7 @@
             const size=1+a.reduce((n,x)=>n+(x instanceof CSSMathValue?slots.get(x):1),0);
             if(!Number.isFinite(size)||size>128)limit();
             slots.set(this,size);
-            def(this,"operator",{value:op});def(this,"values",{value:Object.freeze(a)});
+            def(this,"operator",{__proto__:null,value:op});def(this,"values",{__proto__:null,value:Object.freeze(a)});
         }
         toString(){
             const a=this.values,op=this.operator;
@@ -158,17 +158,17 @@
         delete(k){decl.get(this).removeProperty(k)}
         clear(){decl.get(this).cssText=""}
     }
-    def(Element.prototype,"attributeStyleMap",{configurable:true,get(){
+    def(Element.prototype,"attributeStyleMap",{__proto__:null,configurable:true,get(){
         if(!inline.has(this))inline.set(this,new StylePropertyMap(token,this.style));
         return inline.get(this);
     }});
-    def(Element.prototype,"computedStyleMap",{configurable:true,writable:true,value:function(){
+    def(Element.prototype,"computedStyleMap",{__proto__:null,configurable:true,writable:true,value:function(){
         if(!computed.has(this))computed.set(this,new StylePropertyMapReadOnly(token,getComputed(this)));
         return computed.get(this);
     }});
     for(const {unit} of units.values())css[unit]=x=>new CSSUnitValue(x,unit);
-    if(!globalThis.CSS)def(globalThis,"CSS",{value:css,configurable:true,writable:true});
+    if(!globalThis.CSS)def(globalThis,"CSS",{__proto__:null,value:css,configurable:true,writable:true});
     for(const c of [CSSStyleValue,CSSKeywordValue,CSSNumericValue,CSSUnitValue,CSSMathValue,CSSMathSum,CSSMathProduct,
         CSSMathNegate,CSSMathInvert,CSSMathMin,CSSMathMax,CSSMathClamp,StylePropertyMap,StylePropertyMapReadOnly])
-        def(globalThis,c.name,{value:c,writable:true,configurable:true});
+        def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
 })
