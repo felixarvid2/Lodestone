@@ -1671,7 +1671,7 @@ fn measure_one_edit_in_a_page_with_lists_and_floats() {
     let mut html = String::from(
         "<style>section{margin:8px;padding:4px}.in{list-style-position:inside}\
          .bfc{display:flow-root}.clip{overflow:hidden}\
-         .f{float:left;width:60px;height:40px;margin:0 8px 4px 0;background:#ddd}</style>",
+         .f{float:left;width:60px;height:40px;margin:0 8px 4px 0;background-color:#ddd}</style>",
     );
     for s in 0..100 {
         html.push_str(&format!(
