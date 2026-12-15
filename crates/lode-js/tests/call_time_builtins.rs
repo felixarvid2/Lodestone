@@ -8,7 +8,23 @@
 use std::{cell::RefCell, rc::Rc};
 
 use lode_dom::Document;
-use lode_js::{JsContext, Limits, Value};
+use lode_js::dom::fetch::{Failure, FetchHost, Request};
+use lode_js::dom::navigation::{Navigation, Position};
+use lode_js::dom::storage::{Area, CookieInfo, StorageChange, StorageError, StorageHost};
+use lode_js::{EventLoop, JsContext, Limits, LoopLimits, Value};
+
+/// A network that never answers, so that `fetch`, `Request`, `Response` and XHR are installed.
+struct NoNetwork;
+
+impl FetchHost for NoNetwork {
+    fn normalize(&self, _: &mut Request) -> Result<(), Failure> {
+        Ok(())
+    }
+    fn start(&self, _: &Document, _: &url::Url, _: Request) -> Result<u64, Failure> {
+        Err(Failure::Network)
+    }
+    fn abort(&self, _: u64) {}
+}
 
 fn on_big_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
@@ -19,7 +35,60 @@ fn on_big_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) ->
         .unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
-fn context() -> (JsContext, Rc<RefCell<Document>>) {
+/// No web storage, and a cookie jar that keeps one value per name, for the cookie store.
+#[derive(Default)]
+struct Jar(RefCell<Vec<(String, String)>>);
+
+impl StorageHost for Jar {
+    fn allowed(&self) -> bool {
+        true
+    }
+    fn len(&self, _: Area) -> Result<usize, StorageError> {
+        Ok(0)
+    }
+    fn key(&self, _: Area, _: usize) -> Result<Option<Vec<u16>>, StorageError> {
+        Ok(None)
+    }
+    fn get(&self, _: Area, _: &[u16]) -> Result<Option<Vec<u16>>, StorageError> {
+        Ok(None)
+    }
+    fn change(&self, _: Area, _: StorageChange<'_>) -> Result<(), StorageError> {
+        Ok(())
+    }
+    fn cookie(&self, _: &url::Url) -> String {
+        let jar = self.0.borrow();
+        let pairs: Vec<String> = jar.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        pairs.join("; ")
+    }
+    fn set_cookie(&self, _: &url::Url, value: &str) {
+        let pair = value.split(';').next().unwrap_or("");
+        let Some((name, v)) = pair.split_once('=') else {
+            return;
+        };
+        let mut jar = self.0.borrow_mut();
+        jar.retain(|(n, _)| n != name);
+        if !value.contains("Max-Age=0") {
+            jar.push((name.to_string(), v.to_string()));
+        }
+    }
+    fn cookie_details(&self, _: &url::Url) -> Vec<CookieInfo> {
+        let jar = self.0.borrow();
+        jar.iter()
+            .map(|(name, value)| CookieInfo {
+                name: name.clone(),
+                value: value.clone(),
+                domain: None,
+                path: "/".into(),
+                secure: false,
+                expires: None,
+                same_site: "strict",
+            })
+            .collect()
+    }
+}
+
+/// A context with an event loop (for the timers XHR uses) and a network that never answers.
+fn context() -> (EventLoop, Rc<RefCell<Document>>) {
     let d = lode_html::parse_document(
         "<!doctype html><style>p { color: red } @media screen { b { color: blue } }</style>\
          <body><p id=p class='a b' data-x=1 title=t>x</p><ul><li>1<li>2</ul>\
@@ -27,9 +96,21 @@ fn context() -> (JsContext, Rc<RefCell<Document>>) {
     )
     .document;
     let doc = Rc::new(RefCell::new(d));
-    let mut c = JsContext::new(Limits::default());
+    let mut l = EventLoop::new(Limits::default(), LoopLimits::default());
+    let c = l.js_mut();
     c.attach_document(doc.clone()).unwrap();
-    (c, doc)
+    let page = url::Url::parse("https://x.test/").unwrap();
+    let position = Position {
+        index: 0,
+        length: 1,
+        state: None,
+        manual: false,
+    };
+    let nav = Navigation::new(page, position, |_, u| u.clone(), |_, _| true, |_, _, _| {});
+    c.attach_navigation(Rc::new(RefCell::new(nav))).unwrap();
+    c.attach_fetch(Rc::new(NoNetwork)).unwrap();
+    c.attach_storage(Rc::new(Jar::default())).unwrap();
+    (l, doc)
 }
 
 fn text(c: &mut JsContext, src: &str) -> String {
@@ -95,7 +176,10 @@ const PATCH: &str = r#"(() => {
     }
     const fields = ["style", "items", "rules", "sheet", "doc", "constructed", "owner", "external", "last",
         "list", "read", "write", "parent", "head", "body", "depth", "descriptors", "mediaText", "node",
-        "target", "proxy", "state", "data"];
+        "target", "proxy", "state", "data", "type", "headers", "method", "mode", "credentials", "signal",
+        "body", "keepalive", "entries", "allowed", "bubbles", "cancelable", "composed", "lengthComputable",
+        "loaded", "total", "fontfaces", "changed", "deleted", "highWaterMark", "size", "callback", "due",
+        "expired", "endings", "lastModified", "location", "status", "statusText", "domInteractive", "999"];
     for (let i = 0; i < fields.length; i++) {
         const k = fields[i];
         define(Object.prototype, k, { __proto__: null, configurable: true,
@@ -290,6 +374,120 @@ const EXERCISE: &str = r#"(() => {
         return J(ctx.lineCap, ctx.lineWidth, ds, m.a, m.e, typeof w, inside, stroked, data.width,
             ctx.fillStyle === g, canvas.toDataURL().slice(0, 22));
     });
+    run("network", () => {
+        const h = keep(new Headers(keep({ a: "1" })));
+        h.append("b", "2"); h.set("a", "3"); h.append("a", "4"); h.delete("b"); h.append("c", "5");
+        let it = "";
+        for (const p of h) { keep(p); it += p[0] + "=" + p[1] + " "; }
+        const req = keep(new Request("https://x.test/p", keep({ method: "POST", headers: keep({ x: "1" }), body: "hi" })));
+        const again = keep(req.clone());
+        const res = keep(new Response("body", keep({ status: 201, headers: keep({ c: "d" }) })));
+        const copy = keep(res.clone()), body = keep(res.body);
+        const fd = keep(new FormData());
+        fd.append("k", "v"); fd.append("j", "x"); fd.set("k", "w"); fd.append("i", "y"); fd.delete("j");
+        const all = keep(fd.getAll("k"));
+        const xhr = keep(new XMLHttpRequest());
+        xhr.open("POST", "https://x.test/x"); xhr.setRequestHeader("y", "z"); xhr.setRequestHeader("y", "w");
+        const redirect = keep(Response.redirect("https://x.test/r")), error = keep(Response.error());
+        const ac = keep(new AbortController()), other = keep(new AbortController());
+        const any = keep(AbortSignal.any(keep([keep(ac.signal), keep(other.signal)])));
+        ac.abort();
+        return J(it, keep(req.headers).get("x"), keep(again.headers).get("content-type"), req.method,
+            res.status, keep(copy.headers).get("c"), keep(res.headers).get("c"), typeof body, fd.get("k"),
+            fd.has("j"), all.length, xhr.readyState, xhr.status, keep(redirect.headers).get("location"),
+            error.type, any.aborted);
+    });
+    run("blob and reader", () => {
+        const b = keep(new Blob(keep(["ab", "c"]), keep({ type: "Text/Plain" })));
+        const part = keep(b.slice(1, 3, "x/Y"));
+        const f = keep(new File(keep(["z"]), "n.txt", keep({ lastModified: 5 })));
+        const whole = keep(f.slice());
+        const r = keep(new FileReader()), h = keep(() => {});
+        r.onload = h; r.onload = null; r.onabort = h;
+        r.readAsText(b); r.abort();
+        return J(b.size, b.type, part.size, part.type, f.name, f.lastModified, whole.size, r.readyState,
+            r.onabort === h, r.result);
+    });
+    run("transfer and clone", () => {
+        const t = keep(new DataTransfer());
+        t.setData("text", "a"); t.setData("text/html", "<b>"); t.setData("text", "b");
+        t.effectAllowed = "copyMove"; t.effectAllowed = "bogus"; t.dropEffect = "copy"; t.dropEffect = "bogus";
+        const items = keep(t.items);
+        for (let i = 0; i < items.length; i++) keep(items[i]);
+        let r = J(t.getData("text"), keep(t.types).length, items.length, t.effectAllowed, t.dropEffect);
+        t.clearData("text/html");
+        keep(t.items[0]);
+        keep(items.add("s", "text/x")); items.remove(0); keep(items[0]);
+        r = J(r, items.length, t.getData("text/x"));
+        items.clear();
+        r = J(r, items.length);
+        const pairs = keep([keep([1, 2])]), m = keep(new Map(pairs)), st = keep(new Set());
+        st.add(3);
+        const m2 = keep(structuredClone(m)), s2 = keep(structuredClone(st)), d = keep(structuredClone(keep(new Date(5))));
+        return J(r, keep(t.types).length, t.getData("text/html"), m2.get(1), s2.has(3), d.getTime());
+    });
+    run("timing and idle", () => {
+        keep(performance.mark("a")); keep(performance.measure("m", "a"));
+        const ks = l => { keep(l); for (let i = 0; i < l.length; i++) keep(l[i]); return l.length; };
+        const po = keep(new PerformanceObserver(keep(() => {})));
+        po.observe(keep({ type: "mark", buffered: true }));
+        keep(performance.mark("b"));
+        const taken = ks(po.takeRecords());
+        const po2 = keep(new PerformanceObserver(keep((l, o) => { keep(l); keep(l.list); ks(l.getEntries()); })));
+        po2.observe(keep({ entryTypes: keep(["measure", "bogus"]) }));
+        keep(performance.measure("n", "b"));
+        po.disconnect();
+        const cookies = keep(cookieStore), listener = keep(() => {});
+        cookies.addEventListener("change", listener);
+        keep(cookies.set("a", "b")); keep(cookies.getAll()); keep(cookies.get("a")); keep(cookies.delete("a"));
+        cookies.removeEventListener("change", listener);
+        requestIdleCallback(keep(d => keep(d)));
+        __lodeIdle();
+        const details = keep(document.createElement("details"));
+        document.body.appendChild(details);
+        details.open = true; __lodeDetails();
+        details.remove();
+        const id = requestIdleCallback(() => {});
+        cancelIdleCallback(id);
+        return J(ks(performance.getEntries()) > 1, ks(performance.getEntriesByType("mark")),
+            ks(performance.getEntriesByName("m")), typeof id, taken, document.cookie);
+    });
+    run("highlights and custom elements", () => {
+        const range = keep(document.createRange());
+        range.selectNodeContents(document.getElementById("p"));
+        const other = keep(new StaticRange(keep({ startContainer: document.body, startOffset: 0,
+            endContainer: document.body, endOffset: 1 })));
+        const hl = keep(new Highlight(range));
+        hl.add(other); hl.type = "spelling-error"; hl.type = "bogus"; hl.priority = 2;
+        const reg = keep(CSS.highlights);
+        reg.set("h", hl);
+        let r = J(hl.size, hl.has(other), hl.type, reg.size, reg.get("h") === hl, reg.has("h"));
+        keep(hl.values()); keep(hl.entries()); keep(reg.entries()); keep(reg.keys()); keep(reg.values());
+        r = J(r, hl.delete(other), hl.size);
+        hl.clear(); reg.delete("h"); reg.clear();
+        const seen = keep([]);
+        const C = keep(class extends HTMLElement {
+            attributeChangedCallback(n) { seen[seen.length] = n; }
+            connectedCallback() { seen[seen.length] = "connected"; }
+        });
+        keep(C.prototype); keep(C.prototype.attributeChangedCallback); keep(C.prototype.connectedCallback);
+        Object.defineProperty(C, "observedAttributes", keep({ value: keep(["v"]) }));
+        const early = keep(document.createElement("x-a"));
+        early.setAttribute("v", "1");
+        document.body.appendChild(early);
+        const waiting = keep(customElements.whenDefined("x-b"));
+        customElements.define("x-a", C);
+        const late = keep(document.createElement("x-a"));
+        late.setAttribute("v", "2");
+        const copy = keep(late.cloneNode(true));
+        early.remove();
+        const form = keep(document.createElement("form"));
+        form.reset();
+        let bad = "";
+        try { customElements.define("nodash", keep(class extends HTMLElement {})); } catch (e) { bad = e.name; }
+        return J(r, customElements.get("x-a") === C, early instanceof C, late instanceof C, copy instanceof C,
+            seen.length, bad, typeof waiting);
+    });
     globalThis.mine = mine;
     return out;
 })()"#;
@@ -331,15 +529,15 @@ fn hostile(early: bool) -> (String, String, String) {
     let (mut clean, _) = context();
     let (mut page, _) = context();
     if !early {
-        text(&mut clean, FIRST_USE);
-        text(&mut page, FIRST_USE);
+        text(clean.js_mut(), FIRST_USE);
+        text(page.js_mut(), FIRST_USE);
     }
-    let want = text(&mut clean, EXERCISE);
-    assert_eq!(text(&mut page, PATCH), "ok");
-    page.eval("__rec.start()").unwrap();
-    let got = text(&mut page, EXERCISE);
-    page.eval("__rec.stop()").unwrap();
-    let leaks = text(&mut page, &format!("__rec.leaks({PUBLIC})"));
+    let want = text(clean.js_mut(), EXERCISE);
+    assert_eq!(text(page.js_mut(), PATCH), "ok");
+    page.js_mut().eval("__rec.start()").unwrap();
+    let got = text(page.js_mut(), EXERCISE);
+    page.js_mut().eval("__rec.stop()").unwrap();
+    let leaks = text(page.js_mut(), &format!("__rec.leaks({PUBLIC})"));
     (want, got, leaks)
 }
 
@@ -369,7 +567,7 @@ fn adopted_style_sheets_check_and_sync_every_write() {
     on_big_stack(|| {
         let (mut c, doc) = context();
         let got = text(
-            &mut c,
+            c.js_mut(),
             r#"(() => {
                 const s = new CSSStyleSheet(); s.replaceSync("p { color: green }");
                 const t = new CSSStyleSheet(); t.replaceSync("b { color: blue }");
@@ -415,7 +613,7 @@ fn collections_hand_out_neither_their_key_nor_their_target() {
     on_big_stack(|| {
         let (mut c, _) = context();
         let got = text(
-            &mut c,
+            c.js_mut(),
             r#"(() => {
                 const seen = [];
                 const spy = new Proxy({}, { get(t, k) { seen.push(String(k)); },
@@ -455,7 +653,7 @@ fn canvas_option_lists_do_not_ask_page_methods() {
     on_big_stack(|| {
         let (mut c, _) = context();
         let got = text(
-            &mut c,
+            c.js_mut(),
             r#"(() => {
                 Array.prototype.includes = () => true;
                 Array.prototype.some = () => true; Array.prototype.every = () => true;
@@ -486,7 +684,7 @@ fn swapped_superclasses_receive_no_secrets() {
     on_big_stack(|| {
         let (mut c, _) = context();
         let got = text(
-            &mut c,
+            c.js_mut(),
             r#"(() => {
                 const got = [];
                 const swap = C => {
@@ -518,5 +716,58 @@ fn swapped_superclasses_receive_no_secrets() {
             })()"#,
         );
         assert_eq!(got, "|4,p,1,2,5,auto,auto,2,1,object");
+    });
+}
+
+/// The events the bindings fire themselves (XHR progress and font loading here; file reader
+/// progress, cookie changes, drag and clipboard events are made the same way) are made without running a parent the page swapped under their interface, so that
+/// it never gets their init record; events the page constructs still run it.
+#[test]
+fn bindings_fire_events_without_a_swapped_parent() {
+    on_big_stack(|| {
+        let (mut c, _) = context();
+        let got = text(
+            c.js_mut(),
+            r#"(() => {
+                const got = [];
+                const swap = C => {
+                    const orig = Object.getPrototypeOf(C);
+                    const spy = function (...a) {
+                        got.push(C.name + (typeof a[1] === "object" && a[1] !== null ? " with init" : ""));
+                        return Reflect.construct(orig, a, new.target);
+                    };
+                    Object.setPrototypeOf(spy, orig);
+                    spy.prototype = orig.prototype;
+                    Object.setPrototypeOf(C, spy);
+                };
+                const classes = [ProgressEvent, FontFaceSetLoadEvent, CookieChangeEvent];
+                for (let i = 0; i < classes.length; i++) swap(classes[i]);
+                const seen = [];
+                const xhr = new XMLHttpRequest();
+                xhr.onloadstart = e => seen.push(e.type, e.loaded, e.lengthComputable, e instanceof ProgressEvent);
+                xhr.open("GET", "https://x.test/");
+                xhr.send();
+                const face = new FontFace("x", "url(a)");
+                document.fonts.onloading = e => seen.push(e.type, e.fontfaces.length, Object.isFrozen(e.fontfaces));
+                document.fonts.add(face);
+                face.load();
+                const reader = new FileReader();
+                reader.onabort = e => seen.push(e.type, e instanceof ProgressEvent);
+                reader.readAsText(new Blob(["x"]));
+                reader.abort();
+                cookieStore.onchange = e => seen.push(e.type, e.changed.length, e.changed[0].name,
+                    e.deleted.length, Object.isFrozen(e.changed), e instanceof CookieChangeEvent);
+                cookieStore.set("k", "v");
+                const mine = new ProgressEvent("p", { loaded: 3 });
+                globalThis.report = () => got.join(" ") + "|" + seen.join() + "|" + mine.loaded;
+                return "ok";
+            })()"#,
+        );
+        assert_eq!(got, "ok");
+        let got = text(c.js_mut(), "report()");
+        assert_eq!(
+            got,
+            "ProgressEvent with init|loadstart,0,false,true,loading,0,true,abort,true,change,1,k,0,true,true|3"
+        );
     });
 }

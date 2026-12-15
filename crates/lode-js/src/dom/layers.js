@@ -23,6 +23,17 @@
             def(this,"newState",{__proto__:null,value:str(init?.newState??"")});
             def(this,"source",{__proto__:null,value:init?.source??null})}
     }
+    // The toggle events the bindings fire are made by the original Event constructor, so that a
+    // parent the page swaps under ToggleEvent never runs and never gets the init record.
+    const construct=Reflect.construct;
+    function toggleEvent(type,init){
+        const e=construct(E,[type,init],ToggleEvent);
+        setProto(e,ToggleEvent.prototype);
+        def(e,"oldState",{__proto__:null,value:init.oldState});
+        def(e,"newState",{__proto__:null,value:init.newState});
+        def(e,"source",{__proto__:null,value:init.source??null});
+        return e;
+    }
     def(globalThis,"SubmitEvent",{__proto__:null,value:SubmitEvent,configurable:true,writable:true});
     def(globalThis,"ToggleEvent",{__proto__:null,value:ToggleEvent,configurable:true,writable:true});
     def(globalThis,"__lodeSubmitEvent",{__proto__:null,value:e=>setProto(e,SubmitEvent.prototype)});
@@ -30,7 +41,7 @@
     def(globalThis,"__lodeDetails",{__proto__:null,value:function(){
         const batch=layer(8);
         for(let i=0;i<batch.length;i+=3)
-            send(batch[i],new ToggleEvent("toggle",{__proto__:null,
+            send(batch[i],toggleEvent("toggle",{__proto__:null,
                 oldState:batch[i+1]?"open":"closed",newState:batch[i+2]?"open":"closed"}));
     }});
     const mode=el=>{
@@ -39,7 +50,7 @@
         return v==="manual"||v==="hint"?v:"auto";
     };
     function fire(el,type,open,source=null){
-        const e=new ToggleEvent(type,{__proto__:null,cancelable:type==="beforetoggle"&&open,
+        const e=toggleEvent(type,{__proto__:null,cancelable:type==="beforetoggle"&&open,
             oldState:open?"closed":"open",newState:open?"open":"closed",source});
         return send(el,e);
     }
@@ -106,7 +117,7 @@
         try{finish(el,value,request)}finally{save(busy,el,false)}
     }
     function finish(el,value,request){
-        if(request&&!send(el,new E("cancel",{cancelable:true})))return;
+        if(request&&!send(el,new E("cancel",{__proto__:null,cancelable:true})))return;
         if(!el.open)return;
         fire(el,"beforetoggle",false);
         if(value!==undefined)el.returnValue=value;
@@ -178,7 +189,7 @@
         return true;
     }
     method(H,"click",function(){
-        if(this.disabled||layer(this,4)||!send(this,new ME("click",{bubbles:true,cancelable:true})))return;
+        if(this.disabled||layer(this,4)||!send(this,new ME("click",{__proto__:null,bubbles:true,cancelable:true})))return;
         if(activate(this))return;
         if(this.form&&this.type==="submit")this.form.requestSubmit(this);
         else if(this.form&&this.type==="reset")this.form.reset();

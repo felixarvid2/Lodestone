@@ -3,28 +3,56 @@
     "use strict";
     const def=Object.defineProperty,str=String, queue=globalThis.queueMicrotask??(f=>Promise.resolve().then(f)),doc=document;
     const write=Function.call.bind(Object.getOwnPropertyDescriptor(Document.prototype,"cookie").set);
+    // The snapshot, the last list kept for change events and the lists built from them are
+    // internal: read and written by index, never handed to a method the page can replace.
+    const bare=Object.setPrototypeOf, freeze=Object.freeze, construct=Reflect.construct, EventCtor=Event;
+    const dispatch=Function.call.bind(EventTarget.prototype.dispatchEvent);
+    const arrayFrom=Array.from, apply=Reflect.apply, listen=EventTarget.prototype.addEventListener;
+    // Cookie records as the page gets them: ordinary objects, one per call.
+    const record=(c,value)=>({name:c.name,value,domain:c.domain,path:c.path,secure:c.secure,
+        expires:c.expires,sameSite:c.sameSite,partitioned:false});
     function list(url,watch=false){
-        return snapshot(url,watch).map(([name,value,domain,path,secure,expires,sameSite])=>
-            ({name,value,domain,path,secure,expires,sameSite,partitioned:false}));
+        const raw=snapshot(url,watch),out=bare([],null);
+        for(let i=0;i<raw.length;i++){
+            const c=raw[i];
+            out[i]={__proto__:null,name:c[0],value:c[1],domain:c[2],path:c[3],secure:c[4],expires:c[5],sameSite:c[6]};
+        }
+        return out;
     }
-    class CookieChangeEvent extends Event{
+    const pub=(items,deleted)=>{
+        const out=[];
+        for(let i=0;i<items.length;i++)def(out,i,{__proto__:null,value:record(items[i],deleted?undefined:items[i].value),
+            writable:true,enumerable:true,configurable:true});
+        return out;
+    };
+    class CookieChangeEvent extends EventCtor{
         constructor(type,init={}){
             super(type,init);
-            for(const k of ["changed","deleted"])def(this,k,{__proto__:null,value:Object.freeze(Array.from(init[k]??[]))});
+            for(const k of ["changed","deleted"])def(this,k,{__proto__:null,value:freeze(arrayFrom(init[k]??[]))});
         }
     }
+    // Made by the original Event constructor, so that a parent the page swaps never runs.
+    function changeEvent(changed,deleted){
+        const event=construct(EventCtor,["change"],CookieChangeEvent);
+        def(event,"changed",{__proto__:null,value:freeze(changed)});
+        def(event,"deleted",{__proto__:null,value:freeze(deleted)});
+        return event;
+    }
     const same=(a,b)=>a.name===b.name&&a.domain===b.domain&&a.path===b.path;
+    const equal=(a,b)=>same(a,b)&&a.value===b.value&&a.secure===b.secure&&a.expires===b.expires&&a.sameSite===b.sameSite;
+    const any=(items,f)=>{for(let i=0;i<items.length;i++)if(f(items[i]))return true;return false};
     let last=null,onchange=null;
     function observe(){if(!last)last=list(undefined,true)}
     function notify(){
         if(!last)return;
         const now=list(undefined,true),before=last;
         last=now;
-        const changed=now.filter(a=>!before.some(b=>same(a,b)&&a.value===b.value&&a.secure===b.secure&&a.expires===b.expires&&a.sameSite===b.sameSite));
-        const deleted=before.filter(a=>!now.some(b=>same(a,b))).map(v=>({...v,value:undefined}));
+        const changed=bare([],null),deleted=bare([],null);
+        for(let i=0;i<now.length;i++)if(!any(before,b=>equal(now[i],b)))changed[changed.length]=now[i];
+        for(let i=0;i<before.length;i++)if(!any(now,b=>same(before[i],b)))deleted[deleted.length]=before[i];
         if(changed.length||deleted.length){
-            const event=new CookieChangeEvent("change",{changed:changed.map(c=>({...c})),deleted});
-            queue(()=>store.dispatchEvent(event));
+            const event=changeEvent(pub(changed,false),pub(deleted,true));
+            queue(()=>dispatch(store,event));
         }
     }
     function options(o){return typeof o==="string"?{name:o}:o??{}}
@@ -41,7 +69,7 @@
             text+="; Domain="+domain;
         }
         const sameSite=str(o.sameSite??"strict").toLowerCase();
-        if(!["none","lax","strict"].includes(sameSite))throw new TypeError("Invalid SameSite");
+        if(sameSite!=="none"&&sameSite!=="lax"&&sameSite!=="strict")throw new TypeError("Invalid SameSite");
         text+="; SameSite="+sameSite;
         if(o.secure??(location.protocol==="https:"))text+="; Secure";
         if(remove)text+="; Max-Age=0";
@@ -51,7 +79,7 @@
         notify();
     }
     class CookieStore extends EventTarget{
-        addEventListener(type,...args){if(type==="change")observe();super.addEventListener(type,...args)}
+        addEventListener(type){if(type==="change")observe();return apply(listen,this,arguments)}
         get onchange(){return onchange}
         set onchange(v){
             if(onchange)this.removeEventListener("change",onchange);
@@ -60,8 +88,10 @@
         }
         async getAll(input){
             const o=options(input),url=o.url===undefined?undefined:str(o.url);
-            const items=list(url);
-            return o.name===undefined?items:items.filter(c=>c.name===str(o.name));
+            const items=list(url),out=[],name=o.name===undefined?undefined:str(o.name);
+            for(let i=0;i<items.length;i++)if(name===undefined||items[i].name===name)
+                def(out,out.length,{__proto__:null,value:record(items[i],items[i].value),writable:true,enumerable:true,configurable:true});
+            return out;
         }
         async get(input){return (await this.getAll(input))[0]??null}
         async set(input,value){change(typeof input==="string"?{name:input,value}:input,false)}
