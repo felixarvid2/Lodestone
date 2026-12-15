@@ -2803,3 +2803,56 @@ fn content_visibility_find_respects_boundaries_and_revalidates_the_target() {
         assert_eq!(messages(&settle(&mut v)), ["detached"]);
     });
 }
+
+#[test]
+fn detached_images_select_and_decode_before_insertion_and_keep_their_load() {
+    big_stack(|| {
+        let (mut v, mut events) = load(
+            true,
+            r#"<body><script>
+          const good="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+          const img=new Image(30,20);
+          img.onload=()=>console.log("load",img.isConnected,img.currentSrc===good,img.width,img.naturalWidth);
+          img.onerror=()=>console.log("broken");
+          img.srcset=good+" 1x";img.src="bogus.png";
+          img.decode().then(()=>console.log("decode",img.isConnected,img.complete),e=>console.log(e.name));
+        </script>"#,
+        );
+        for _ in 0..3 {
+            events.extend(settle(&mut v));
+        }
+        let lines = messages(&events);
+        assert_eq!(lines, ["load false true 30 1", "decode false true"]);
+        assert!(v.evaluate_script("document.body.append(img);console.log(document.images.length,img.currentSrc===good,img.complete)"));
+        let mut events = settle(&mut v);
+        events.extend(settle(&mut v));
+        assert_eq!(messages(&events), ["1 true true"]);
+    });
+}
+
+#[test]
+fn detached_images_obey_csp_and_reject_a_replaced_decode() {
+    big_stack(|| {
+        let (mut v, mut events) = load(
+            true,
+            r#"<meta http-equiv=Content-Security-Policy content="img-src 'none'"><script>
+           const d=document.createElement("img");
+           d.onerror=()=>console.log("error",d.complete,d.naturalWidth);
+           d.onload=()=>console.log("unexpected");
+           d.src="about:blank";
+           d.decode().catch(e=>console.log("old",e.name));
+           d.src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+           d.decode().catch(e=>console.log("new",e.name));
+        </script>"#,
+        );
+        for _ in 0..3 {
+            events.extend(settle(&mut v));
+        }
+        let mut out = messages(&events);
+        out.sort();
+        assert_eq!(
+            out,
+            ["error true 0", "new EncodingError", "old EncodingError"]
+        );
+    });
+}

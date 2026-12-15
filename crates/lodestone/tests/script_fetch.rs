@@ -1899,3 +1899,87 @@ fn local_csp_reports_keep_redirect_paths_and_muted_script_text_private() {
         assert_eq!(mock.calls().len(), 3);
     });
 }
+
+#[test]
+fn detached_images_retire_a_replaced_fetch_and_resolve_only_the_new_decode() {
+    big_stack(|| {
+        let fetcher = Arc::new(Blocked::default());
+        let mut v = view(fetcher.clone(), None);
+        assert!(v.evaluate_script(
+            r#"
+            const img=new Image();
+            img.onload=()=>console.log("loaded",img.naturalWidth);
+            img.onerror=()=>console.log("unexpected error");
+            img.src="/slow.gif";
+            img.decode().then(()=>console.log("stale"),e=>console.log(e.name));
+        "#
+        ));
+        v.pump(Instant::now());
+        wait_flag(&fetcher.entered);
+        assert_eq!(v.image_stats().pending, 1);
+        assert!(v.evaluate_script(
+            r#"
+            img.src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+            img.decode().then(()=>console.log("current",img.isConnected,img.complete));
+        "#
+        ));
+        v.pump(Instant::now());
+        wait_flag(&fetcher.cancelled);
+        let mut lines = wait(&mut v, 3);
+        lines.sort();
+        assert_eq!(lines, ["EncodingError", "current false true", "loaded 1"]);
+        assert_eq!(v.image_stats().pending, 0);
+        v.pump(Instant::now());
+        assert!(messages(&mut v).is_empty());
+    });
+}
+
+#[test]
+fn detached_images_keep_shared_requests_live_and_cancel_on_navigation() {
+    big_stack(|| {
+        let fetcher = Arc::new(Blocked::default());
+        let mut v = view(fetcher.clone(), None);
+        assert!(v.evaluate_script("const a=new Image(), b=new Image();a.src=b.src='/shared';"));
+        v.pump(Instant::now());
+        wait_flag(&fetcher.entered);
+        assert!(v.evaluate_script("a.removeAttribute('src');document.body.append(b);"));
+        v.pump(Instant::now());
+        assert_eq!(v.image_stats().pending, 1);
+        assert!(!fetcher.cancelled.load(Ordering::SeqCst));
+        v.load_html(
+            "<!doctype html><body>new page",
+            Url::parse("https://a.test/two").unwrap(),
+        );
+        wait_flag(&fetcher.cancelled);
+        v.pump(Instant::now());
+        assert!(messages(&mut v).is_empty());
+        assert_eq!(v.image_stats().pending, 0);
+    });
+}
+
+#[test]
+fn detached_images_keep_the_loaders_origin_and_canvas_taint_decisions() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            PAGE,
+            200,
+            &[("Content-Type", "text/html")],
+            br#"<!doctype html><script>
+            const img=new Image();
+            img.src="https://b.test/image.svg";
+            img.decode().then(()=>{
+                const ctx=document.createElement("canvas").getContext("2d");
+                ctx.drawImage(img,0,0);
+                try {ctx.getImageData(0,0,1,1);console.log("unexpected pixel access")}
+                catch(e){console.log(e.name,img.isConnected,img.naturalHeight)}
+            },e=>console.log(e.name));
+        </script>"#,
+        );
+        mock.respond("https://b.test/image.svg",200,&[("Content-Type","image/svg+xml")],
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"><rect width="3" height="2" fill="red"/></svg>"#);
+        let mut v = view(mock.clone(), None);
+        assert_eq!(wait(&mut v, 1), ["SecurityError false 2"]);
+        assert_eq!(mock.calls().len(), 2);
+    });
+}

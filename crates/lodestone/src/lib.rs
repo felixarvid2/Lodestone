@@ -2647,7 +2647,8 @@ impl View {
 
     /// What loading the current page's `<img>` images did (all zero without a page): how many
     /// elements, distinct URLs, successful decodes and failures, and the decoded bytes held. A
-    /// URL used by several `<img>` elements counts once.
+    /// URL shared by several `<img>` elements counts once. Replacing an exclusively detached
+    /// request does not refund the abandoned attempt.
     pub fn image_stats(&self) -> ImageStats {
         self.page
             .as_ref()
@@ -3974,6 +3975,9 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             env.invalidate_frame(page);
         }
     }
+    if !page.document.has_pending_mutations() && page.images.lost_detached_image(&page.document) {
+        page.images.sync(&page.document);
+    }
     if page.document.has_pending_mutations() {
         let batch = page.document.take_mutations();
         if let Some(reports) = &page.style_reports {
@@ -3996,6 +4000,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         // page shows; the layout that follows is already requested by the dirty bits.
         if base_changed
             || images::affects(&batch)
+            || page.images.lost_detached_image(&page.document)
             || batch.records.iter().any(|m| {
                 let d = &page.document;
                 let el = match m {
