@@ -241,3 +241,26 @@ throws("QuotaExceededError",()=>d.ariaNotify("x".repeat(1025)));
 ok(navigator.getGamepads().length===0,"no host");"###,
     );
 }
+#[test]
+fn xpath_expanded_names_attributes_functions_and_order() {
+    check(
+        r###"
+ const xml=new DOMParser().parseFromString('<root xmlns:x="urn:example"><?alpha v?><?beta t?><item/><x:item first="a" x:second="b"/></root>',"application/xml");
+ const root=xml.documentElement,resolve=xml.createNSResolver(root),get=(q,t=0)=>xml.evaluate(q,xml,resolve,t);
+ ok(get("name(//processing-instruction('beta'))").stringValue==="beta","processing instruction target");
+ ok(get("count(//item)").numberValue===1&&get("count(//x:item)").numberValue===1,"expanded names");
+ ok(get("count(//x:*)").numberValue===1&&get("count(//@*)").numberValue===2,"wildcards");
+ ok(get("string(//@x:second)").stringValue==="b"&&get("local-name(//@x:second)").stringValue==="second","attribute lookup");
+ ok(get("namespace-uri(//@x:second)").stringValue==="urn:example","attribute namespace");
+ const attrs=get("//@x:second|//@first",7);ok(attrs.snapshotItem(0).name==="first"&&attrs.snapshotItem(1).name==="x:second","attribute order");
+ ok(xml.evaluate("count(//x:item)",xml,xml.createNSResolver(xml)).numberValue===1,"document resolver");
+ throws("NamespaceError",()=>get("//unknown:item"));throws("SyntaxError",()=>xml.createExpression("unknown()"));
+ throws("SyntaxError",()=>xml.createExpression("count()"));
+ ok(Number.isNaN(get("number('0x10')").numberValue),"decimal syntax");
+ ok(d.evaluate("count(id('b a a'))",d).numberValue===2,"multiple IDs");
+ ok(d.evaluate("string-length('😀')",d).numberValue===1,"Unicode scalar");
+ ok(d.evaluate("substring('😀🧭x',2,1)",d).stringValue==="🧭","scalar substring");
+ ok(d.evaluate("translate('😀aa','😀a','b')",d).stringValue==="b","scalar translation");
+"###,
+    );
+}
