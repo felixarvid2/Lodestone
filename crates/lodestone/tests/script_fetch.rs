@@ -1395,3 +1395,35 @@ fn svg_draw_image_preserves_the_loader_origin_decision() {
         assert_eq!(result, ["255,SecurityError,255"]);
     })
 }
+
+#[test]
+fn secure_context_and_response_compression_streams() {
+    big_stack(|| {
+        let (mut v, _) =
+            setup("<script>console.log(isSecureContext,typeof crypto.subtle)</script>");
+        assert_eq!(wait(&mut v, 1), ["true object"]);
+        assert!(v.evaluate_script(
+            r#"
+ (async()=>{
+ const body=new Response('compressed body').body
+    .pipeThrough(new CompressionStream("gzip")).pipeThrough(new DecompressionStream("gzip"));
+ let text="";for await(const chunk of body)text+=new TextDecoder().decode(chunk);
+ console.log(text);
+ })().catch(e=>console.log(e.message));
+ "#
+        ));
+        assert_eq!(wait(&mut v, 1), ["compressed body"]);
+        let m = Arc::new(MockFetcher::new());
+        let url = "http://untrusted.test/path";
+        m.respond(
+            url,
+            200,
+            &[("Content-Type", "text/html")],
+            b"<script>console.log(isSecureContext,typeof crypto.subtle)</script>",
+        );
+        m.respond(PAGE, 200, &[("Content-Type", "text/html")], b"<body>");
+        let mut insecure = view(m, None);
+        insecure.load_url(url);
+        assert_eq!(wait(&mut insecure, 1), ["false undefined"]);
+    })
+}

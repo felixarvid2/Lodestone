@@ -279,6 +279,27 @@ impl crate::View {
     }
 }
 impl WindowsHost for ContextWindows {
+    fn secure_context(&self) -> bool {
+        let t = self.tree.borrow();
+        let mut id = self.own;
+        // Include every ancestor, using the core's effective origin even for
+        // inherited documents. Detached and opaque contexts fail closed.
+        loop {
+            let Some(w) = t.windows.get(&id) else {
+                return false;
+            };
+            if w.origin.is_opaque()
+                || !url::Url::parse(&w.origin.ascii_serialization())
+                    .is_ok_and(|url| lode_net::policy::is_potentially_trustworthy(&url))
+            {
+                return false;
+            }
+            let Some(parent) = w.parent else {
+                return t.top == Some(id);
+            };
+            id = parent;
+        }
+    }
     fn open_ports(&self, name: Option<String>) -> Option<(u64, u64)> {
         let mut t = self.tree.borrow_mut();
         let broadcast = name.is_some();

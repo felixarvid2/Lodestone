@@ -861,6 +861,7 @@ impl ScriptHost {
             el.js_mut().set_font_registry(self.fonts.clone());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             if let Some(windows) = self.windows.clone() {
+                el.js_mut().set_secure_context(windows.secure_context());
                 let out = self.out.clone();
                 el.js_mut().set_permission_handler(
                     self.fullscreen && windows.has_permission_handler(),

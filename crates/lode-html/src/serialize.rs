@@ -63,7 +63,7 @@ fn serialize_children(doc: &Document, parent: NodeId) -> String {
             NodeData::Element(e) => {
                 // Foreign elements are dumped with their namespace prefix.
                 match e.namespace {
-                    Namespace::Html => {
+                    Namespace::Html | Namespace::Xml => {
                         let _ = write!(out, "| {indent}<{}>", e.name);
                     }
                     Namespace::Svg => {

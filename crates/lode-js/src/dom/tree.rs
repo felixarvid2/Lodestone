@@ -474,7 +474,10 @@ fn valid_element_name(name: &str) -> Result<(), &'static str> {
 }
 
 /// Creates a node with `make` after the cap check and wraps it.
-fn create(shared: &Rc<Shared>, make: impl FnOnce(&mut Document) -> NodeId) -> JsResult<JsValue> {
+pub(super) fn create(
+    shared: &Rc<Shared>,
+    make: impl FnOnce(&mut Document) -> NodeId,
+) -> JsResult<JsValue> {
     let id = {
         let mut doc = shared.doc_mut()?;
         check_node_cap(shared, &doc)?;
@@ -487,6 +490,11 @@ fn create_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     let (_, shared) = this_document(this)?;
     let name = arg_string_required(args, 0, ctx, "createElement")?;
     valid_element_name(&name).map_err(|m| invalid_character(&shared, m))?;
+    if shared.xml.get().is_some() {
+        return create(&shared, |d| {
+            d.create_element_in(&name, lode_dom::Namespace::Xml, vec![])
+        });
+    }
     // An HTML document lower-cases the name of an HTML element.
     let lower = name.to_ascii_lowercase();
     create(&shared, |d| {

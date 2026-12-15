@@ -291,7 +291,7 @@ fn dom_parser_rejects_bad_receivers_types_and_oversized_input() {
             "DOMParser()",
             "DOMParser.prototype.parseFromString.call({}, '', 'text/html')",
             "new DOMParser().parseFromString('')",
-            "new DOMParser().parseFromString('<x/>', 'text/xml')",
+            "new DOMParser().parseFromString('<x/>', 'application/unsupported')",
         ] {
             exception(c, src, "TypeError");
         }

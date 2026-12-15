@@ -1,0 +1,168 @@
+use lode_js::{JsContext, Limits, Value};
+use std::{cell::RefCell, rc::Rc};
+fn check(src: &'static str) {
+    std::thread::Builder::new().stack_size(128<<20).spawn(move||{
+        let d=lode_html::parse_document("<!doctype html><body><main><p id=a>one</p><p id=b>two</p></main>").document;
+        let mut c=JsContext::new(Limits::default());
+        c.set_secure_context(true);
+        c.attach_document(Rc::new(RefCell::new(d))).unwrap();
+        let prelude="const d=document, m=d.querySelector('main'),a=m.firstChild,b=m.lastChild; function ok(v,k){if(!v)throw Error(k)} function throws(name,fn){try{fn()}catch(e){if(e.name===name)return;throw e;}throw Error('missing '+name)}";
+        let code=format!("{prelude}\nglobalThis.result='pending'; (async()=>{{{src}}})().then(()=>result='ok',e=>result=e.name+' '+e.message);true");
+        assert_eq!(c.eval(&code),Ok(Value::Bool(true)));
+        assert_eq!(c.eval("result"),Ok(Value::String("ok".into())));
+    }).unwrap().join().unwrap();
+}
+#[test]
+fn compression_roundtrips_and_rejects_truncation_trailing_garbage_and_bombs() {
+    check(
+        r#"
+ const text=new TextEncoder().encode("small payload");
+ async function run(t,chunk) {
+   const r=new ReadableStream({start(c){c.enqueue(chunk.subarray(0,2));c.enqueue(chunk.subarray(2));c.close()}});
+   let out=[];
+   for await (const part of r.pipeThrough(t))out.push(...part);
+   return new Uint8Array(out);
+ }
+ for(const fmt of ["gzip","deflate","deflate-raw"]){
+   const c=await run(new CompressionStream(fmt),text);
+   let v=await run(new DecompressionStream(fmt),c);
+   ok(v.join()==text.join(),fmt);
+   for(const bad of [c.slice(0,-1),new Uint8Array([...c,1])]){
+     let failed=false;
+     try {await run(new DecompressionStream(fmt),bad)}catch(e){failed=e instanceof TypeError}
+     ok(failed,"bad "+fmt);
+   }
+ }
+ const bomb=await run(new CompressionStream("gzip"),new Uint8Array(100000));
+ try {await run(new DecompressionStream("gzip"),bomb);throw Error("bomb accepted")}
+ catch(e){ok(e instanceof TypeError,"bomb limit")}
+ throws("TypeError",()=>new CompressionStream("br"));
+ "#,
+    );
+}
+#[test]
+fn web_crypto_vectors_and_key_usage() {
+    check(
+        r#"
+ const s=crypto.subtle,enc=t=>new TextEncoder().encode(t);
+ const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join("");
+ async function denies(n,p){let error;try{await p}catch(e){error=e.name}ok(error===n,"expected "+n+" got "+error)}
+ ok(isSecureContext&&s instanceof SubtleCrypto,"secure");
+ ok(hex(await s.digest("SHA-256",enc("abc")))==="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","sha256");
+ for(const [name,n] of [["SHA-1",20],["SHA-384",48],["SHA-512",64]])ok((await s.digest(name,enc("abc"))).byteLength===n,name);
+ await denies("NotSupportedError",s.digest("MD5",enc("a")));
+ const ha={name:"HMAC",hash:"SHA-256"};
+ const k=await s.importKey("raw",new Uint8Array(20).fill(11),ha,true,["sign","verify"]);
+ const sig=await s.sign("hmac",k,enc("Hi There"));
+ ok(hex(sig)==="b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7","rfc4231");
+ const jwk=await s.exportKey("jwk",k);
+ const verifier=await s.importKey("jwk",jwk,ha,false,["verify"]);
+ ok(await s.verify("HMAC",verifier,sig,enc("Hi There")),"verify");
+ ok(!await s.verify("HMAC",verifier,sig,enc("wrong")),"mismatch");
+ await denies("InvalidAccessError",s.exportKey("raw",verifier));
+ await denies("InvalidAccessError",s.sign("HMAC",verifier,enc("x")));
+ const aes={name:"AES-GCM",iv:new Uint8Array(12),tagLength:128};
+ const ak=await s.importKey("raw",new Uint8Array(16),aes,false,["encrypt","decrypt"]);
+ const ct=await s.encrypt(aes,ak,new Uint8Array(16));
+ ok(hex(ct)==="0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf","gcm");
+ ok(hex(await s.decrypt(aes,ak,ct))==="0".repeat(32),"decrypt");
+ await denies("OperationError",s.decrypt({...aes,additionalData:enc("tag")},ak,ct));
+ new Uint8Array(ct)[0]^=1;await denies("OperationError",s.decrypt(aes,ak,ct));
+ const base=await s.importKey("raw",enc("password"),"PBKDF2",false,["deriveBits","deriveKey"]);
+ const params={name:"PBKDF2",hash:"SHA-1",iterations:2,salt:enc("salt")};
+ ok(hex(await s.deriveBits(params,base,160))==="ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957","rfc6070");
+ const derived=await s.deriveKey(params,base,{name:"AES-GCM",length:128},false,["encrypt"]);
+ ok(derived instanceof CryptoKey&&!derived.extractable&&derived.algorithm.length===128,"derive");
+ await denies("InvalidAccessError",s.exportKey("raw",derived));
+ await denies("OperationError",s.deriveBits({...params,iterations:100001},base,128));
+ ok((await s.generateKey(ha,true,["sign"])).algorithm.length===512,"generate");
+ "#,
+    );
+}
+
+#[test]
+fn urlpattern_components_modifiers_and_limits() {
+    check(
+        r###"
+ // Adapted from WPT urlpattern/resources/urlpatterntestdata.json.
+ const cases=[[0,[{"pathname":"/foo/bar"}],[{"pathname":"/foo/bar"}],{"pathname":{"input":"/foo/bar","groups":{}}}],[1,[{"pathname":"/foo/bar"}],[{"pathname":"/foo/ba"}],null],[32,[{"pathname":"/foo/:bar"}],[{"pathname":"/foo/bar/"}],null],[34,[{"pathname":"/foo/(.*)"}],[{"pathname":"/foo/bar"}],{"pathname":{"input":"/foo/bar","groups":{"0":"bar"}}}],[36,[{"pathname":"/foo/(.*)"}],[{"pathname":"/foo/bar/baz"}],{"pathname":{"input":"/foo/bar/baz","groups":{"0":"bar/baz"}}}],[38,[{"pathname":"/foo/(.*)"}],[{"pathname":"/foo/"}],{"pathname":{"input":"/foo/","groups":{"0":""}}}],[40,[{"pathname":"/foo/(.*)"}],[{"pathname":"/foo"}],null],[42,[{"pathname":"/foo/:bar(.*)"}],[{"pathname":"/foo/bar"}],{"pathname":{"input":"/foo/bar","groups":{"bar":"bar"}}}],[44,[{"pathname":"/foo/:bar(.*)"}],[{"pathname":"/foo/"}],{"pathname":{"input":"/foo/","groups":{"bar":""}}}],[46,[{"pathname":"/foo/:bar?"}],[{"pathname":"/foo/bar"}],{"pathname":{"input":"/foo/bar","groups":{"bar":"bar"}}}],[48,[{"pathname":"/foo/:bar?"}],[{"pathname":"/foo/"}],null],[50,[{"pathname":"/foo/:bar?"}],[{"pathname":"/foo/bar/baz"}],null],[52,[{"pathname":"/foo/:bar+"}],[{"pathname":"/foo/bar/baz"}],{"pathname":{"input":"/foo/bar/baz","groups":{"bar":"bar/baz"}}}],[54,[{"pathname":"/foo/:bar+"}],[{"pathname":"/foo/"}],null],[56,[{"pathname":"/foo/:bar*"}],[{"pathname":"/foo/bar"}],{"pathname":{"input":"/foo/bar","groups":{"bar":"bar"}}}],[58,[{"pathname":"/foo/:bar*"}],[{"pathname":"/foo"}],{"pathname":{"input":"/foo","groups":{"bar":null}}}],[60,[{"pathname":"/foo/:bar*"}],[{"pathname":"/foobar"}],null],[62,[{"pathname":"/foo/*?"}],[{"pathname":"/foo/bar"}],{"pathname":{"input":"/foo/bar","groups":{"0":"bar"}}}],[64,[{"pathname":"/foo/*?"}],[{"pathname":"/foo/bar/baz"}],{"pathname":{"input":"/foo/bar/baz","groups":{"0":"bar/baz"}}}],[66,[{"pathname":"/foo/*?"}],[{"pathname":"/foo"}],{"pathname":{"input":"/foo","groups":{"0":null}}}],[108,[{"pathname":"/foo{/bar}+"}],[{"pathname":"/foo"}],null],[220,["https://example.com#foo"],["https://example.com/#foo"],{"protocol":{"input":"https","groups":{}},"hostname":{"input":"example.com","groups":{}},"pathname":{"input":"/","groups":{}},"hash":{"input":"foo","groups":{}}}],[226,["https://example.com/*\\?foo"],["https://example.com/?foo"],{"protocol":{"input":"https","groups":{}},"hostname":{"input":"example.com","groups":{}},"pathname":{"input":"/","groups":{"0":""}},"search":{"input":"foo","groups":{}}}],[228,["https://example.com/:name\\?foo"],["https://example.com/bar?foo"],{"protocol":{"input":"https","groups":{}},"hostname":{"input":"example.com","groups":{}},"pathname":{"input":"/bar","groups":{"name":"bar"}},"search":{"input":"foo","groups":{}}}],[360,["https://www.example.com/*"],["https://www.example.com/example"],{"protocol":{"input":"https","groups":{}},"hostname":{"input":"www.example.com","groups":{}},"pathname":{"input":"/example","groups":{"0":"example"}}}]];
+ for(const [i,args,inputs,want] of cases){
+    let p=new URLPattern(...args);
+    let r=p.exec(...inputs);ok(!!r===!!want,"case "+i);
+    if(want)for(const [k,v] of Object.entries(want)){
+        ok(r[k].input===v.input,"input "+i+" "+k);
+        for(const [g,t] of Object.entries(v.groups))ok((r[k].groups[g]??null)===t,"group "+i+" "+g);
+    }
+ }
+ let p=new URLPattern("https://:sub.example.com/items/:id(\\d+)/*",{ignoreCase:true});
+ let r=p.exec("https://news.example.com/ITEMS/21/a/b");
+ ok(p.hasRegExpGroups&&r.hostname.groups.sub==="news"&&r.pathname.groups.id==="21"&&r.pathname.groups[0]==="a/b","all");
+ ok(!p.test("https://news.example.com/items/a/a"),"digits");
+ ok(new URLPattern("page/:id","https://example.org/a/").test("https://example.org/a/page/x"),"relative");
+ throws("TypeError",()=>new URLPattern({pathname:"/:a/:a"}));
+ throws("TypeError",()=>new URLPattern({pathname:"x".repeat(4097)}));
+ throws("TypeError",()=>new URLPattern({pathname:"(a{99999999})"}));
+ "###,
+    );
+}
+#[test]
+fn xml_is_inert_and_preserves_qualified_names() {
+    check(
+        r###"
+ const p=new DOMParser(),s=new XMLSerializer();
+ const x=p.parseFromString('<p:Catalog xmlns:p="urn:one" xmlns:q="urn:two"><Item q:X="&amp;">a&lt;b</Item></p:Catalog>',"text/xml");
+ ok(x instanceof XMLDocument&&x instanceof Document&&x.contentType==="text/xml","doc");
+ const root=x.documentElement;
+ ok(root.nodeName==="p:Catalog"&&root.prefix==="p"&&root.localName==="Catalog"&&root.namespaceURI==="urn:one","prefix");
+ ok(root.firstChild.getAttributeNS("urn:two","X")==="&","attr");
+ ok(s.serializeToString(x)==='<p:Catalog xmlns:p="urn:one" xmlns:q="urn:two"><Item q:X="&amp;">a&lt;b</Item></p:Catalog>',s.serializeToString(x));
+ for(const type of ["application/xml","application/xhtml+xml","image/svg+xml"]){
+    for(const text of ['<a>','<!DOCTYPE r SYSTEM "https://a.test/dtd"><r/>','<!DOCTYPE r [<!ENTITY x SYSTEM "file:///x">]><r>&x;</r>','<r>'.repeat(129)+'</r>'.repeat(129)])
+       ok(p.parseFromString(text,type).documentElement.localName==="parsererror","reject "+type);
+ }
+ const z=d.implementation.createDocument("urn:x","p:Root");
+ z.documentElement.append(z.createElement("MyTag"));
+ ok(s.serializeToString(z)==='<p:Root xmlns:p="urn:x"><MyTag></MyTag></p:Root>',s.serializeToString(z));
+ ok(s.serializeToString(m)==='<main><p id="a">one</p><p id="b">two</p></main>',"HTML");
+ "###,
+    );
+}
+#[test]
+fn aria_nullable_idrefs_tree_scope_and_defaults() {
+    check(
+        r#"
+ ok(m.ariaLabel===null&&m.role===null,"null");
+ m.ariaLabel="sample";m.ariaHidden=false;m.role="status";m.ariaRowIndexText=3;
+ ok(m.getAttribute("aria-label")==="sample"&&m.ariaHidden==="false"&&m.getAttribute("aria-rowindextext")==="3","reflect");
+ m.ariaLabel=null;ok(!m.hasAttribute("aria-label"),"clear");
+ m.setAttribute("aria-labelledby","b missing a");
+ ok(m.ariaLabelledByElements[0]===b&&m.ariaLabelledByElements[1]===a&&Object.isFrozen(m.ariaLabelledByElements),"ids");
+ m.ariaControlsElements=[a,b];ok(m.getAttribute("aria-controls")==="","explicit");
+ b.remove();ok(m.ariaControlsElements.length===1,"scope");
+ m.append(b);m.ariaActiveDescendantElement=b;
+ ok(m.ariaActiveDescendantElement===b,"single");
+ m.ariaControlsElements=null;ok(m.ariaControlsElements===null,"remove");
+ class Status extends HTMLElement{constructor(){super();this.i=this.attachInternals();this.i.role="status";this.i.ariaLabel="default"}}
+ customElements.define("x-status",Status);
+ const el=d.createElement("x-status");m.append(el);
+ ok(el.role===null&&el.i.role==="status"&&el.i.ariaLabel==="default","defaults");
+ "#,
+    );
+}
+#[test]
+fn typed_om_converts_absolute_units_and_rejects_bad_values() {
+    check(
+        r#"
+ ok(CSS.in(1).to("px").value===96,"length");
+ ok(CSS.s(2).sub(CSS.ms(50)).to("ms").value===1950,"time");
+ ok(CSS.turn(.5).to("deg").value===180,"angle");
+ ok(CSS.px(8).mul(2).div(4).to("px").value===4,"product");
+ ok(CSS.px(8).add(CSS.in(1)).toSum("px").values[0].value===104,"sum");
+ ok(new CSSMathClamp(CSS.px(1),CSS.px(5),CSS.px(3)).to("px").value===3,"clamp");
+ ok(CSSStyleValue.parse("width","55%").unit==="percent","percent");
+ throws("TypeError",()=>CSS.em(1).to("px"));
+ throws("TypeError",()=>a.attributeStyleMap.set("width","nonexistent"));
+ throws("SyntaxError",()=>CSSStyleValue.parse("color","red; display:none"));
+ "#,
+    );
+}

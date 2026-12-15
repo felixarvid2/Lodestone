@@ -340,7 +340,9 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     });
     getter(b, "documentElement", |this, _, _| {
         let (id, shared) = this_document(this)?;
-        let el = read(&shared, id, Document::document_element)?;
+        let el = read(&shared, id, |doc| {
+            doc.children(id).find(|&n| doc.element(n).is_some())
+        })?;
         wrap_opt(&shared, el)
     });
     getter(b, "head", |this, _, _| {

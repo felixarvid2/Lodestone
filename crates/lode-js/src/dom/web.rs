@@ -6,7 +6,29 @@ pub(super) fn data_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     Ok(JsString::from(BASE64_STANDARD.encode(b)).into())
 }
 mod crypto;
+mod subtle;
+struct Secure(bool);
+impl crate::JsContext {
+    /// Set from trusted window ancestry before the document is installed.
+    pub fn set_secure_context(&mut self, secure: bool) {
+        self.ctx.insert_data(Secure(secure));
+    }
+}
+pub(super) fn install_context(ctx: &mut Context) -> JsResult<()> {
+    let secure = ctx.get_data::<Secure>().is_some_and(|s| s.0);
+    ctx.register_global_property(
+        js_string!("isSecureContext"),
+        secure,
+        boa_engine::property::Attribute::empty(),
+    )?;
+    if secure {
+        subtle::install(ctx)?
+    }
+    Ok(())
+}
+mod compression;
 mod encoding;
+mod pattern;
 mod url;
 
 use base64::{
@@ -136,7 +158,9 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     crypto::install(ctx)?;
     encoding::install(ctx)?;
     url::install(ctx)?;
+    super::platform::factory(ctx, include_str!("web/pattern.js"), &[pattern::groups])?;
     blob::install(ctx)?;
     super::platform::factory(ctx, include_str!("web/streams.js"), &[])?;
+    compression::install(ctx)?;
     Ok(())
 }

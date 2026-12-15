@@ -4,6 +4,7 @@
 
 mod parser;
 mod serialize;
+pub(super) mod xml;
 pub(super) use parser::{inert, install_parser};
 
 use boa_engine::{Context, JsResult, JsString, JsValue};
