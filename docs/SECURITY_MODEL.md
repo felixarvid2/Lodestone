@@ -2034,6 +2034,27 @@ these facts:
   the native stack. Enable it only for trusted pages until the sandboxed renderer (D12, phase F).
   The view must run on a thread with a **64 MiB or larger stack** (`lode-shell
   --enable-javascript` reserves 256 MiB for the view thread in both window and PNG modes).
+- **Engine panics stay inside the page.** Boa 0.22 has bugs a page can reach that panic in
+  Rust. The known one is in the property inline cache: an entry for a property found on a
+  prototype is keyed on the receiver's shape only, so after the prototype's layout changes
+  (an accessor redefined as a data property) the cached slot is stale and can be out of bounds
+  (`vm/opcode/get/property.rs`). A page reaches it with its own accessor (`Object.create(p)`, a
+  cached read, then `Object.defineProperty(p, ...)` on a prototype with enough properties), or
+  through the global object when it is a prototype (`Object.create(window)`) and a lazy binding
+  redefines its placeholders at the checkpoint (see "Lazy bindings" in
+  [design/JS_GATE.md](design/JS_GATE.md)). The workspace does not abort on panic, so the view
+  catches them: every entry into a document's context (`View::run_in_page`, which covers
+  scripts, tasks, timers, microtask checkpoints, animation frames, events, fetch and
+  observer delivery and idle callbacks after the parse; the parser's script hook and the end of
+  the parse; a frame's runs and delivered events) goes through `ScriptHost::guarded`, which
+  catches the unwind, drops the context without calling it again, ends scripting for that
+  document (an error event "internal engine error") and returns. The document and layout
+  leases are given back by their guards while the panic unwinds, so the view keeps pumping and
+  rendering; other frames' contexts are not touched. `crates/lodestone/tests/engine_panic.rs`
+  panics in a page timer, during the parse and in a frame (each fails with the panic when the
+  guard is removed). This is defence in depth, not a boundary: the panic hook still prints, a
+  panic that leaves shared state (the GC heap of the thread) broken may still misbehave later,
+  and an abort (allocation failure, stack overflow) is not caught.
 - **Classic scripts.** The top-level HTML parser can run inline scripts. HTTP(S) pages with
   a fetcher can load external scripts. Data blocks, XHTML, SVG scripts, templates,
   iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares

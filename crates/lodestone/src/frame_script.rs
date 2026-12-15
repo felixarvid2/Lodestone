@@ -369,6 +369,28 @@ impl FrameScript {
         now: Instant,
         viewport: lode_css::Viewport,
     ) -> OneRun {
+        // A panic inside the frame's context ends scripting for this frame only (see
+        // `ScriptHost::guarded`); the lease is given back while it unwinds.
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_unguarded(doc, now, viewport)
+        }));
+        run.unwrap_or_else(|_| {
+            self.host.poison_after_panic();
+            OneRun {
+                mutated: true,
+                loaded: false,
+                next_wakeup: None,
+                events: self.host.take_events(),
+            }
+        })
+    }
+
+    fn run_unguarded(
+        &mut self,
+        doc: &mut Document,
+        now: Instant,
+        viewport: lode_css::Viewport,
+    ) -> OneRun {
         self.host.set_viewport(viewport);
         let lease = Lease::new(self.host.layout_slot(), &self.sheets);
         if !self.started {
@@ -440,11 +462,15 @@ impl FrameScript {
         {
             return Delivery::Gone;
         }
-        let lease = Lease::new(self.host.layout_slot(), &self.sheets);
-        let allowed = self.host.dispatch(doc, target, event);
-        drop(lease);
+        let sheets = &self.sheets;
+        let allowed = self.host.guarded(|host| {
+            let lease = Lease::new(host.layout_slot(), sheets);
+            let allowed = host.dispatch(doc, target, event);
+            drop(lease);
+            allowed
+        });
         Delivery::Done {
-            allowed,
+            allowed: allowed.unwrap_or(true),
             mutated: take_mutated(doc) || self.sheets_dirty(),
             events: self.host.take_events(),
         }

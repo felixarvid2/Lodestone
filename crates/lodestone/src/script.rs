@@ -1100,6 +1100,35 @@ impl ScriptHost {
         }
     }
 
+    /// Runs `f`, which may enter the document's JavaScript context, and stops a panic in it from
+    /// unwinding further. Boa 0.22 has engine bugs a page can reach (a stale inline-cache slot
+    /// indexed out of bounds, see "Lazy bindings" in `docs/design/JS_GATE.md`); the embedder must
+    /// not go down with the page. On a panic the context is poisoned the way a deadline poisons
+    /// it: it is dropped and never called again, scripting ends for this document, and an error
+    /// is reported. Leases taken inside `f` (the document cell, the layout slot) are given back
+    /// by their guards while the panic unwinds.
+    pub(crate) fn guarded<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                self.poison_after_panic();
+                None
+            }
+        }
+    }
+
+    /// Ends scripting after a panic inside the context: see [`ScriptHost::guarded`].
+    pub(crate) fn poison_after_panic(&mut self) {
+        self.disabled = true;
+        if let Some(el) = self.el.take() {
+            // The engine's state is broken: if dropping it panics too, leak it instead.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(el)));
+        }
+        self.out.error(
+            "script stopped: internal engine error; scripting is disabled for this page".into(),
+        );
+    }
+
     /// Ends scripting when the page has used up its script time.
     fn check_budget(&mut self) {
         if !self.disabled && self.spent > MAX_PAGE_SCRIPT_TIME {
