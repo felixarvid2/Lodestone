@@ -49,7 +49,7 @@
             usages[usages.length]=v;
         }
         if(!usages.length)fail("SyntaxError");
-        return {algorithm,extractable:!!ext,usages:freeze(usages)};
+        return {__proto__:null,algorithm,extractable:!!ext,usages:freeze(usages)};
     }
     function wrap(meta,handle){
         const a=meta.algorithm,bits=op("size","",handle)*8;
@@ -58,7 +58,7 @@
         if(a.name!=="PBKDF2")a.length=bits;
         freeze(a);
         const key=new CryptoKey(token);
-        set(slots,key,{...meta,handle});
+        set(slots,key,{__proto__:null,algorithm:meta.algorithm,extractable:meta.extractable,usages:meta.usages,handle});
         return key;
     }
     function mac(usage,a,key,data,sig){

@@ -1,25 +1,28 @@
 // Trusted bootstrap. Only observing an element keeps its observer alive.
 // The limits are shared across both APIs and count (observer,target) pairs.
-(function (metrics, validate, gate) {
+// Installed lazily (lazy.rs): until the function returns, read built-ins only from `K`
+// (captured by geometry.rs where this used to be installed, before any page script), define on
+// shared objects only through `share`, use descriptors without prototype and index own elements
+// instead of iterating. Returns the delivery function `__lodeLayoutObservers` calls.
+(function (P, share, K, metrics, validate, gate) {
     "use strict";
-    const bind = fn => Function.call.bind(fn);
-    const M = Map, active = new M(), observers = new WeakMap();
-    const get = bind(WeakMap.prototype.get), set = bind(WeakMap.prototype.set);
-    const each = bind(M.prototype.forEach), put = bind(M.prototype.set);
-    const remove = bind(M.prototype.delete), clear = bind(M.prototype.clear);
-    const has = bind(M.prototype.has), size = bind(Object.getOwnPropertyDescriptor(M.prototype, "size").get);
-    const call = bind(Function.prototype.call), define = Object.defineProperty;
-    const rect = bind(Element.prototype.getBoundingClientRect);
-    const parent = bind(Object.getOwnPropertyDescriptor(Node.prototype, "parentElement").get);
-    const contains = bind(Node.prototype.contains);
-    const Rect = DOMRectReadOnly, Exception = DOMException, Invalid = TypeError, Range = RangeError;
-    const freeze = Object.freeze, array = Array.isArray, number = Number, finite = Number.isFinite;
-    const sort = bind(Array.prototype.sort), join = bind(Array.prototype.join);
-    const min = Math.min, max = Math.max, round = Math.round;
-    const trim = bind(String.prototype.trim), split = bind(String.prototype.split);
-    const match = bind(RegExp.prototype.exec), stringify = String;
-    const now = globalThis.performance?.now?.bind(globalThis.performance) ?? (() => 0);
-    const ratio = Object.getOwnPropertyDescriptor(globalThis, "devicePixelRatio").get;
+    const M = K.Map, active = new M(), observers = new K.WeakMap();
+    const get = K.weakMapGet, set = K.weakMapSet;
+    const each = K.mapForEach, put = K.mapSet;
+    const remove = K.mapDelete, clear = K.mapClear;
+    const has = K.mapHas, size = K.mapSize;
+    const call = K.call, define = K.defineProperty;
+    const rect = K.rect;
+    const parent = K.parent;
+    const contains = K.contains;
+    const Rect = K.DOMRectReadOnly, Exception = K.DOMException, Invalid = K.TypeError, Range = K.RangeError;
+    const freeze = K.freeze, array = K.isArray, number = K.Number, finite = K.isFinite;
+    const sort = K.sort, join = K.join;
+    const min = K.min, max = K.max, round = K.round;
+    const trim = K.trim, split = K.split;
+    const match = K.exec, stringify = K.String;
+    const now = K.now;
+    const ratio = K.ratio;
     let targets = 0;
     function state(observer) {
         const s = get(observers, observer);
@@ -119,10 +122,12 @@
         observe(target) { observe(this, target); }
         takeRecords() { return take(state(this)); }
     }
-    for (const C of [ResizeObserver, IntersectionObserver]) {
+    const classes = [ResizeObserver, IntersectionObserver], names = ["ResizeObserver", "IntersectionObserver"];
+    for (let i = 0; i < classes.length; i++) {
+        const C = classes[i];
         define(C.prototype, "unobserve", {__proto__:null,value: unobserve, configurable: true, writable: true});
         define(C.prototype, "disconnect", {__proto__:null,value: disconnect, configurable: true, writable: true});
-        define(globalThis, C.name, {__proto__:null,value: C, configurable: true, writable: true});
+        share(K.global, names[i], {__proto__:null,value: C, configurable: true, writable: true});
     }
     const boxSize = (inlineSize, blockSize) => freeze([freeze({inlineSize, blockSize})]);
     function resize(target, record) {

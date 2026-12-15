@@ -7,12 +7,18 @@
     const slots=new WeakMap(), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
     const put=(o,k,v)=>def(o,k,{__proto__:null,value:v,enumerable:true,configurable:true});
     const mode=t=>get(slots,t);
-    const mime=k=>{k=str(k).toLowerCase();return k==="text"?"text/plain":k==="url"?"text/uri-list":k};
-    const effects=["none","copy","link","move"];
-    const allowed=["none","copy","link","move","copyLink","copyMove","linkMove","all","uninitialized"];
-    const permits=(s,k)=>s==="all"||s==="uninitialized"||s.toLowerCase().includes(k);
-    const bare=Object.setPrototypeOf,freeze=Object.freeze,includes=bind(Array.prototype.includes),FileCtor=File;
+    const mime=k=>{k=lower(str(k));return k==="text"?"text/plain":k==="url"?"text/uri-list":k};
+    // The drag data store, its entries and files and these tables are internal: prototype-less and
+    // read by index, never handed to a method the page can replace.
+    const bare=Object.setPrototypeOf, freeze=Object.freeze, construct=Reflect.construct, FileCtor=File;
+    const lower=bind(String.prototype.toLowerCase), contains=bind(String.prototype.includes);
+    const table=(...v)=>{const t=bare([],null);for(let i=0;i<v.length;i++)t[i]=v[i];return t};
+    const effects=table("none","copy","link","move");
+    const allowed=table("none","copy","link","move","copyLink","copyMove","linkMove","all","uninitialized");
+    const among=(t,v)=>{for(let i=0;i<t.length;i++)if(t[i]===v)return true;return false};
+    const permits=(s,k)=>s==="all"||s==="uninitialized"||contains(lower(s),k);
     const empty=()=>({__proto__:null,entries:bare([],null),files:bare([],null),allowed:"uninitialized"});
+    const position=(a,k)=>{for(let i=0;i<a.length;i++)if(a[i].type===k)return i;return -1};
     class DataTransferItem{
         constructor(t,k,index=-1){put(this,"kind",index<0?"string":"file");put(this,"type",k);set(slots,this,{__proto__:null,t,k,index})}
         getAsFile(){
@@ -20,14 +26,14 @@
             return h.index>=0&&s.access==="read"?s.store.files[h.index]?.file??null:null;
         }
         getAsString(cb){
-            const {t,k}=mode(this),s=mode(t);
-            if(mode(this).index>=0||!cb||!s||s.access==="protected"||s.access==="closed")return;
+            const own=mode(this),t=own.t,k=own.k,s=mode(t);
+            if(own.index>=0||!cb||!s||s.access==="protected"||s.access==="closed")return;
             const v=t.getData(k);
             queueMicrotask(()=>cb(v));
         }
     }
     function sync(t){
-        const {store,list,access}=mode(t);
+        const s=mode(t),store=s.store,list=s.list,access=s.access;
         for(let i=0;i<list.length;i++)delete list[i];
         let count=0;
         if(access!=="closed")for(let i=0;i<store.entries.length;i++)put(list,count++,new DataTransferItem(t,store.entries[i].type));
@@ -40,7 +46,7 @@
             const t=mode(this);if(mode(t).access!=="write")return null;
             if(type===undefined)throw new TypeError("Only strings supported");
             type=mime(type);
-            if(t.types.includes(type))throw new E("Duplicate type","NotSupportedError");
+            if(position(mode(t).store.entries,type)>=0)throw new E("Duplicate type","NotSupportedError");
             t.setData(type,data);return this[this.length-1];
         }
         remove(i){
@@ -72,32 +78,40 @@
             k=mime(k);
             const s=mode(this);
             if(s.access!=="write"&&s.access!=="read")return "";
-            const a=s.store.entries;
-            for(let i=0;i<a.length;i++)if(a[i].type===k)return a[i].value;
-            return "";
+            const i=position(s.store.entries,k);
+            return i<0?"":s.store.entries[i].value;
         }
         setData(k,v){
             k=mime(k);v=str(v);
             const s=mode(this);if(s.access!=="write")return;
-            const a=s.store.entries;
-            let i=-1,total=v.length;
-            for(let j=0;j<a.length;j++)if(a[j].type===k)i=j;else total+=a[j].value.length;
-            if((i<0&&a.length>=64)||k.length>256||total>524288)
+            const a=s.store.entries,i=position(a,k);
+            let n=v.length;
+            for(let j=0;j<a.length;j++)if(j!==i)n+=a[j].value.length;
+            if((i<0&&a.length>=64)||k.length>256||n>524288)
                 throw new E("Transfer limit","QuotaExceededError");
             a[i<0?a.length:i]={__proto__:null,type:k,value:v};sync(this);
         }
         clearData(k){
             const s=mode(this);if(s.access!=="write")return;
             k=k===undefined?undefined:mime(k);
-            const a=s.store.entries,b=bare([],null);
-            if(k!==undefined)for(let i=0;i<a.length;i++)if(a[i].type!==k)b[b.length]=a[i];
-            s.store.entries=b;sync(this);
+            const a=s.store.entries,kept=bare([],null);
+            if(k!==undefined)for(let i=0;i<a.length;i++)if(a[i].type!==k)kept[kept.length]=a[i];
+            s.store.entries=kept;sync(this);
         }
         get effectAllowed(){return mode(this).store.allowed}
-        set effectAllowed(v){const s=mode(this);if(s.access==="write"&&includes(allowed,v))s.store.allowed=v}
+        set effectAllowed(v){const s=mode(this);if(s.access==="write"&&among(allowed,v))s.store.allowed=v}
         get dropEffect(){return mode(this).effect}
-        set dropEffect(v){if(includes(effects,v))mode(this).effect=v}
+        set dropEffect(v){if(among(effects,v))mode(this).effect=v}
         setDragImage(){}
+    }
+    const MouseCtor=MouseEvent, EventCtor=Event;
+    // The events the bindings fire are made by the original parent constructor, with a
+    // prototype-less init, so that a parent the page swaps never runs.
+    function make(Parent,Derived,key,type,init){
+        const event=construct(Parent,[type,init],Derived);
+        bare(event,Derived.prototype);
+        put(event,key,init[key]);
+        return event;
     }
     class DragEvent extends MouseEvent{
         constructor(type,init={}){
@@ -122,12 +136,12 @@
     function event(el,name,x,y,other){
         const t=new DataTransfer(),s=mode(t);
         s.store=drag;s.access=name==="dragstart"?"write":name==="drop"?"read":"protected";
-        if(name==="dragover"||name==="dragenter"){
-            for(let i=1;i<effects.length;i++)if(permits(drag.allowed,effects[i])){s.effect=effects[i];break}
-        }else s.effect=effect;
+        let chosen="none";
+        for(let i=1;i<effects.length;i++)if(permits(drag.allowed,effects[i])){chosen=effects[i];break}
+        s.effect=name==="dragover"||name==="dragenter"?chosen:effect;
         sync(t);
         try{
-            const ok=dispatch(el,new DragEvent(name,{__proto__:null,bubbles:true,cancelable:name!=="dragend"&&name!=="dragleave",
+            const ok=dispatch(el,make(MouseCtor,DragEvent,"dataTransfer",name,{__proto__:null,bubbles:true,cancelable:name!=="dragend"&&name!=="dragleave",
                 clientX:x,clientY:y,relatedTarget:other??null,dataTransfer:t}));
             if(name==="dragover")effect=!ok&&permits(drag.allowed,s.effect)?s.effect:"none";
             return ok;
@@ -168,8 +182,8 @@
             const paste=cmd==="clipboardPaste",t=new DataTransfer(),s=mode(t);
             if(paste){t.setData("text",data);s.access="read"}
             try{
-                const ok=dispatch(el??document.body??document,new ClipboardEvent(paste?"paste":cmd,
-                    {__proto__:null,bubbles:true,cancelable:true,clipboardData:t}));
+                const ok=dispatch(el??document.body??document,make(EventCtor,ClipboardEvent,"clipboardData",
+                    paste?"paste":cmd,{__proto__:null,bubbles:true,cancelable:true,clipboardData:t}));
                 if(!ok)return t.getData("text");
             }finally{s.access="closed";sync(t)}
             return;

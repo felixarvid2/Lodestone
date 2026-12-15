@@ -1,9 +1,10 @@
-(function(match){
+// Installed lazily (lazy.rs): until the function returns, read built-ins only from the
+// primordials record `P`, define on shared objects only through `share`, use descriptors without
+// prototype and index own elements instead of iterating.
+(function(P,share,match){
     "use strict";
-    // Private collections are used only through methods taken before any page script.
-    const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
-    const URLCtor=URL,keys=["protocol","username","password","hostname","port","pathname","search","hash"];
-    const slots=new WeakMap(),def=Object.defineProperty,str=String,bare=Object.setPrototypeOf;
+    const URLCtor=P.URL,keys=["protocol","username","password","hostname","port","pathname","search","hash"];
+    const slots=new P.WeakMap(),def=P.defineProperty,str=P.String,wget=P.weakMapGet,wset=P.weakMapSet,bare=P.setPrototypeOf;
     const bad=()=>{throw new TypeError("Invalid URLPattern")};
     const limit=v=>{v=str(v);if(v.length>8192)bad();return v};
     const esc=s=>s.replace(/[\\^$.*+?()[\]{}|]/g,"\\$&");
@@ -151,14 +152,14 @@
                 state[k]=compile(values[k],k,ic);
                 if(state[k].custom)state.hasRegExpGroups=true;
             }
-            weakSet(slots,this,state);
+            wset(slots,this,state);
         }
-        get hasRegExpGroups(){return weakGet(slots,this).hasRegExpGroups}
+        get hasRegExpGroups(){return wget(slots,this).hasRegExpGroups}
         test(input={},base){return exec(this,input,base)!==null}
         exec(input={},base){return exec(this,input,base)}
     }
     function exec(self,input,base){
-        const s=weakGet(slots,self);
+        const s=wget(slots,self);
         if(!s||typeof input!=="string"&&base!==undefined)bad();
         let data;
         try{data=parts(input,base,false)}catch{return null}
@@ -172,6 +173,7 @@
         }
         return result;
     }
-    for(const k of keys)def(URLPattern.prototype,k,{__proto__:null,get(){return weakGet(slots,this).values[k]},enumerable:true});
-    def(globalThis,"URLPattern",{__proto__:null,value:URLPattern,writable:true,configurable:true});
+    const field=k=>def(URLPattern.prototype,k,{__proto__:null,get(){return wget(slots,this).values[k]},enumerable:true});
+    for(let i=0;i<keys.length;i++)field(keys[i]);
+    share(P.global,"URLPattern",{__proto__:null,value:URLPattern,writable:true,configurable:true});
 })

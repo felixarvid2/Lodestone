@@ -16,14 +16,20 @@
     const timer = setTimeout, clear = clearTimeout, now = performance.now, min = Math.min;
     const slots = new WeakMap();
     const isSafe = Number.isSafeInteger, digits = bind(RegExp.prototype.test);
-    const ProgressEvent=globalThis.ProgressEvent;
+    // The request and response are internal: read them with the getters of the shim's classes,
+    // taken here, never with the page's.
+    const field = (C, k) => bind(Object.getOwnPropertyDescriptor(C.prototype, k).get);
+    const requestHeaders = field(Request, "headers"), requestMethod = field(Request, "method");
+    const responseHeaders = field(Response, "headers"), responseStatus = field(Response, "status");
+    const responseStatusText = field(Response, "statusText"), responseUrl = field(Response, "url");
+    const progress = globalThis.__lodeProgressEvent;
     function state(xhr) {
         const s=get(slots,xhr);
         if (!s) throw new Invalid("Illegal invocation");
         return s;
     }
     function fire(xhr,type,loaded=0,total=0) {
-        dispatch(xhr,new ProgressEvent(type,{loaded,total,lengthComputable:total>0}));
+        dispatch(xhr,progress(type,loaded,total));
     }
     function transition(xhr,s,n) {
         s.ready=n;
@@ -68,13 +74,13 @@
     async function send(xhr,s,active,body) {
         let response, result, total=0;
         try {
-            response=await fetch(s.request,{body,credentials:s.credentials?"include":"same-origin",
+            response=await fetch(s.request,{__proto__:null,body,credentials:s.credentials?"include":"same-origin",
                 signal:signal(active.controller)});
             if (s.active!==active) return;
             s.incoming=response;
             transition(xhr,s,2);
             if (s.active!==active) return;
-            const size=header(response.headers,"content-length");
+            const size=header(responseHeaders(response),"content-length");
             if (size!==null && digits(/^[0-9]+$/,size) && isSafe(+size)) total=+size;
             result=readXHR(response);
         } catch (_) {
@@ -82,7 +88,7 @@
             return;
         }
         if (s.active!==active) return;
-        const {text,loaded}=result;
+        const text=result.text,loaded=result.loaded;
         s.text=text;
         // The host delivers one bounded buffer, never partial network data.
         if (loaded) {
@@ -103,14 +109,14 @@
     class XMLHttpRequest extends EventTarget {
         constructor() {
             super();
-            set(slots,this,{ready:0,active:null,request:null,type:"",timeout:0,credentials:false,
-                text:"",json:null,incoming:null,handlers:Object.create(null)});
+            set(slots,this,{__proto__:null,ready:0,active:null,request:null,type:"",timeout:0,credentials:false,
+                text:"",json:null,incoming:null,handlers:{__proto__:null}});
         }
         open(method,url,async=true) {
             if (arguments.length<2) throw new Invalid("Expected method and URL");
             if (!async) throw new Exception("Synchronous XHR is disabled","NotSupportedError");
             const s=state(this);
-            const req=new Request(str(url),{method:str(method)});
+            const req=new Request(str(url),{__proto__:null,method:str(method)});
             stop(s);
             reset(s);
             s.request=req;
@@ -120,13 +126,13 @@
             const s=state(this);
             opened(s);
             if (arguments.length<2) throw new Invalid("Expected name and value");
-            append(s.request.headers,name,value);
+            append(requestHeaders(s.request),name,value);
         }
         send(data=null) {
             const s=state(this);
             opened(s);
-            const method=s.request.method;
-            const active={controller:new Controller(),start:now(),timer:undefined};
+            const method=requestMethod(s.request);
+            const active={__proto__:null,controller:new Controller(),start:now(),timer:undefined};
             s.active=active;
             try {arm(this,s)} catch(e) {stop(s);throw e}
             fire(this,"loadstart");
@@ -138,9 +144,9 @@
             if (s.ready===4) {s.ready=0;reset(s);}
         }
         get readyState() {return state(this).ready}
-        get status() {return state(this).incoming?.status ?? 0}
-        get statusText() {return state(this).incoming?.statusText ?? ""}
-        get responseURL() {return state(this).incoming?.url ?? ""}
+        get status() {const r=state(this).incoming;return r?responseStatus(r):0}
+        get statusText() {const r=state(this).incoming;return r?responseStatusText(r):""}
+        get responseURL() {const r=state(this).incoming;return r?responseUrl(r):""}
         get responseType() {return state(this).type}
         set responseType(value) {
             const s=state(this);
@@ -174,12 +180,12 @@
         getResponseHeader(name) {
             const r=state(this).incoming;
             if (!r) return null;
-            try {return header(r.headers,name)} catch (_) {return null}
+            try {return header(responseHeaders(r),name)} catch (_) {return null}
         }
         getAllResponseHeaders() {
             const r=state(this).incoming;
             let text="";
-            if (r) each(r.headers,(v,k)=>{text+=k+": "+v+"\r\n"});
+            if (r) each(responseHeaders(r),(v,k)=>{text+=k+": "+v+"\r\n"});
             return text;
         }
     }

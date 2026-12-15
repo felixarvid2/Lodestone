@@ -2,7 +2,7 @@
 //! origin. Only owned clone graphs survive a document, never JS objects.
 //! An optimistic revision check prevents stale snapshots overwriting data.
 use super::{access, error, events, illegal};
-use crate::dom::{navigation::HistoryState, platform};
+use crate::dom::{lazy, navigation::HistoryState};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
 use std::{
     cell::{Cell, RefCell},
@@ -145,7 +145,39 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     );
     Ok((revision as f64).into())
 }
-pub(in crate::dom) fn install(ctx: &mut Context) -> JsResult<()> {
-    platform::factory(ctx, include_str!("indexed.js"), &[op])?;
+/// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
+/// never calls into the binding (`op` answers synchronously).
+pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("indexed.js"),
+    hooks: &[op],
+};
+
+pub(in crate::dom) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
+    let global = ctx.global_object();
+    let surface: Vec<_> = [
+        "IDBKeyRange",
+        "IDBFactory",
+        "IDBVersionChangeEvent",
+        "IDBDatabase",
+        "IDBTransaction",
+        "IDBObjectStore",
+        "IDBIndex",
+        "IDBRequest",
+        "IDBOpenDBRequest",
+        "IDBCursor",
+        "IDBCursorWithValue",
+        "indexedDB",
+    ]
+    .into_iter()
+    .map(|k| {
+        let flags = if k == "indexedDB" {
+            lazy::READ_ONLY
+        } else {
+            lazy::HIDDEN
+        };
+        (&global, k, flags)
+    })
+    .collect();
+    lazy.defer(ctx, &BINDING, &surface)?;
     Ok(())
 }

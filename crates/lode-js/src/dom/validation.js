@@ -40,7 +40,7 @@
                 if(interactive)op(c,9);
                 if(!op(c,0))continue;
                 valid=false;
-                if(dispatch(c,new EventCtor("invalid",{cancelable:true}))&&!first)first=c;
+                if(dispatch(c,new EventCtor("invalid",{__proto__:null,cancelable:true}))&&!first)first=c;
             }
             if(first&&report){op(first,4);focus(first)}
             return valid;

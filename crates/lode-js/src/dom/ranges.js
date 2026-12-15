@@ -295,11 +295,25 @@
     const fixed=new WeakMap(), groups=new WeakMap(), registry=new Map();
     const push=bind(Array.prototype.push), apply=Reflect.apply, sort=bind(Array.prototype.sort);
     const eachMap=bind(Map.prototype.forEach), eachSet=bind(Set.prototype.forEach);
+    // The highlight groups' range sets, the registry and the rows built for the painter are
+    // internal: used only through methods taken here, prototype-less and written by index.
+    const SetCtor=Set, setHas=bind(Set.prototype.has), setAdd=bind(Set.prototype.add);
+    const setDelete=bind(Set.prototype.delete), setClear=bind(Set.prototype.clear);
+    const setSize=bind(Object.getOwnPropertyDescriptor(Set.prototype,"size").get);
+    const setValues=bind(Set.prototype.values), setEntries=bind(Set.prototype.entries);
+    const mapGet=bind(Map.prototype.get), mapHas=bind(Map.prototype.has), mapSet=bind(Map.prototype.set);
+    const mapDelete=bind(Map.prototype.delete), mapClear=bind(Map.prototype.clear);
+    const mapSize=bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get);
+    const mapEntries=bind(Map.prototype.entries), mapKeys=bind(Map.prototype.keys), mapValues=bind(Map.prototype.values);
+    const setPrototype=Object.setPrototypeOf, bareList=()=>setPrototype([],null), toStr=String;
+    const add=(a,v)=>{a[a.length]=v};
+    const highlightTypes=Object.setPrototypeOf(["highlight","spelling-error","grammar-error"],null);
     function group(h){const s=get(groups,h);if(!s)throw new Invalid("Highlight expected");return s}
     function quota(){fail("QuotaExceededError")}
     function refresh(){
-        const rows=[document],order=[];
-        eachMap(registry,(h,key)=>push(order,{key,group:group(h)}));
+        const rows=bareList(),order=bareList();
+        add(rows,document);
+        eachMap(registry,(h,key)=>add(order,{__proto__:null,key,group:group(h)}));
         sort(order,(a,b)=>a.group.priority-b.group.priority);
         for(let i=0;i<order.length;i++){
             const item=order[i];
@@ -307,8 +321,11 @@
                 const points=get(fixed,r);
                 if(points){
                     if(owner(points.a)!==document||owner(points.b)!==document)return;
-                    push(rows,item.key,null,points.a,points.x,points.b,points.y);
-                }else if(state(r).doc===document)push(rows,item.key,state(r).handle,null,null,null,null);
+                    add(rows,item.key);add(rows,null);add(rows,points.a);add(rows,points.x);add(rows,points.b);add(rows,points.y);
+                }else if(state(r).doc===document){
+                    add(rows,item.key);add(rows,state(r).handle);
+                    for(let i=0;i<4;i++)add(rows,null);
+                }
             });
         }
         apply(paintHighlights,null,rows);
@@ -319,7 +336,7 @@
             const a=o.startContainer,b=o.endContainer,x=o.startOffset>>>0,y=o.endOffset>>>0;
             root(a);root(b);
             if(a.nodeType===10||b.nodeType===10)fail("InvalidNodeTypeError");
-            set(fixed,this,{a,x,b,y});
+            set(fixed,this,{__proto__:null,a,x,b,y});
         }
         get startContainer(){return get(fixed,this).a}
         get endContainer(){return get(fixed,this).b}
@@ -331,51 +348,54 @@
     class Highlight extends EventTarget{
         constructor(...args){
             super();
-            const ranges=new Set();
-            for(const r of args){checkRange(r);ranges.add(r);if(ranges.size>64)quota();}
-            set(groups,this,{ranges,priority:0,type:"highlight"});
+            const ranges=new SetCtor();
+            for(let i=0;i<args.length;i++){const r=args[i];checkRange(r);setAdd(ranges,r);if(setSize(ranges)>64)quota();}
+            set(groups,this,{__proto__:null,ranges,priority:0,type:"highlight"});
         }
         get priority(){return group(this).priority}
         set priority(n){group(this).priority=n|0;refresh()}
         get type(){return group(this).type}
-        set type(t){t=String(t);if(["highlight","spelling-error","grammar-error"].includes(t))group(this).type=t}
-        get size(){return group(this).ranges.size}
-        has(r){return group(this).ranges.has(r)}
+        set type(t){
+            t=toStr(t);
+            for(let i=0;i<highlightTypes.length;i++)if(highlightTypes[i]===t)group(this).type=t;
+        }
+        get size(){return setSize(group(this).ranges)}
+        has(r){return setHas(group(this).ranges,r)}
         add(r){
             checkRange(r);
             const s=group(this).ranges;
-            if(s.has(r))return this;
-            if(s.size>=64)quota();
-            s.add(r);
-            try{refresh()}catch(e){s.delete(r);throw e}
+            if(setHas(s,r))return this;
+            if(setSize(s)>=64)quota();
+            setAdd(s,r);
+            try{refresh()}catch(e){setDelete(s,r);throw e}
             return this;
         }
-        delete(r){if(!group(this).ranges.delete(r))return false;refresh();return true}
-        clear(){group(this).ranges.clear();refresh()}
+        delete(r){if(!setDelete(group(this).ranges,r))return false;refresh();return true}
+        clear(){setClear(group(this).ranges);refresh()}
         keys(){return this.values()}
-        values(){return group(this).ranges.values()}
-        entries(){return group(this).ranges.entries()}
+        values(){return setValues(group(this).ranges)}
+        entries(){return setEntries(group(this).ranges)}
         [Symbol.iterator](){return this.values()}
         forEach(fn,arg){eachSet(group(this).ranges,r=>apply(fn,arg,[r,r,this]))}
     }
     class HighlightRegistry{
         constructor(t){if(t!==token)throw new Invalid("Illegal constructor")}
-        get size(){return registry.size}
-        get(k){return registry.get(String(k))}
-        has(k){return registry.has(String(k))}
+        get size(){return mapSize(registry)}
+        get(k){return mapGet(registry,toStr(k))}
+        has(k){return mapHas(registry,toStr(k))}
         set(k,h){
-            k=String(k);group(h);
-            const old=registry.get(k);
-            if((!old&&registry.size>=32)||k.length>128)quota();
-            registry.set(k,h);
-            try{refresh()}catch(e){if(old)registry.set(k,old);else registry.delete(k);throw e}
+            k=toStr(k);group(h);
+            const old=mapGet(registry,k);
+            if((!old&&mapSize(registry)>=32)||k.length>128)quota();
+            mapSet(registry,k,h);
+            try{refresh()}catch(e){if(old)mapSet(registry,k,old);else mapDelete(registry,k);throw e}
             return this;
         }
-        delete(k){if(!registry.delete(String(k)))return false;refresh();return true}
-        clear(){registry.clear();refresh()}
-        entries(){return registry.entries()}
-        keys(){return registry.keys()}
-        values(){return registry.values()}
+        delete(k){if(!mapDelete(registry,toStr(k)))return false;refresh();return true}
+        clear(){mapClear(registry);refresh()}
+        entries(){return mapEntries(registry)}
+        keys(){return mapKeys(registry)}
+        values(){return mapValues(registry)}
         [Symbol.iterator](){return this.entries()}
         forEach(fn,arg){eachMap(registry,(h,k)=>apply(fn,arg,[h,k,this]))}
     }

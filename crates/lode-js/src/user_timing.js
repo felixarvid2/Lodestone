@@ -5,7 +5,7 @@
     const now = performance.now, string = String, number = Number, finite = Number.isFinite;
     const clone = structuredClone, freeze = Object.freeze, define = Object.defineProperties;
     const Exception = DOMException, Invalid = TypeError;
-    const push = Function.call.bind(Array.prototype.push);
+    const push = Function.call.bind(Array.prototype.push), defineOne = Object.defineProperty;
     const sort = Function.call.bind(Array.prototype.sort);
     const entries = Object.create(null);
     entries.length = 0;
@@ -71,7 +71,9 @@
         for (let i = 0; i < entries.length; ++i) {
             const e = entries[i];
             if ((name === undefined || name === e.name) && (type === undefined || type === e.entryType)) {
-                if (!clear) push(result, e);
+                // Defined, not pushed, so that no index setter on Array.prototype sees the list.
+                if (!clear) defineOne(result, result.length, {__proto__: null, value: e, writable: true,
+                    enumerable: true, configurable: true});
             } else if (clear) entries[keep++] = e;
         }
         if (clear) {

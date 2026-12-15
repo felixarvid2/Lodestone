@@ -13,6 +13,7 @@
     const remove = bind(EventTarget.prototype.removeEventListener);
     const Exception = DOMException, EventCtor = Event, timer = globalThis.setTimeout;
     const typeError = TypeError, rangeError = RangeError, finite = Number.isFinite;
+    const bare = Object.setPrototypeOf;
     function state(signal) {
         const s = get(signals, signal);
         if (!s) throw new typeError("Expected an AbortSignal");
@@ -29,7 +30,7 @@
         constructor(token) {
             if (token !== key) throw new typeError("Illegal constructor");
             super();
-            set(signals, this, {reason: undefined, handler: null});
+            set(signals, this, {__proto__: null, reason: undefined, handler: null});
         }
         get aborted() { return state(this).reason !== undefined; }
         get reason() { return state(this).reason; }
@@ -45,7 +46,8 @@
             if (s.handler) listen(this, "abort", s.handler);
         }
         static any(iterable) {
-            const signal=new AbortSignal(key), sources=[];
+            // The sources are internal: prototype-less, so that no index setter sees them.
+            const signal=new AbortSignal(key), sources=bare([],null);
             for(const source of iterable){
                 if(sources.length>=128)throw new Exception("Signal limit","QuotaExceededError");
                 const reason=state(source).reason;

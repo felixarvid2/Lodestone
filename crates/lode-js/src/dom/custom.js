@@ -17,9 +17,9 @@
     const reserved=["annotation-xml","color-profile","font-face","font-face-src","font-face-uri",
         "font-face-format","font-face-name","missing-glyph"];
     const validChars=/^[a-z][-.0-9_a-z\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c-\u200d\u203f-\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}]*$/u;
-    const callbacks=["connectedCallback","disconnectedCallback","adoptedCallback","attributeChangedCallback",
-        "formAssociatedCallback","formResetCallback","formDisabledCallback","formStateRestoreCallback"];
-    function valid(name){return name.includes("-") && validChars.test(name) && !includes(reserved,name)}
+    // validChars is internal: matched with the original exec, never the page's test.
+    const exec=bind(RegExp.prototype.exec), contains=bind(String.prototype.includes);
+    function valid(name){return contains(name,"-") && exec(validChars,name)!==null && !includes(reserved,name)}
     const limit=()=>new Exception("Custom element limit","QuotaExceededError");
     const duplicate=()=>new Exception("Unsupported or duplicate definition","NotSupportedError");
     let depth=0, building=null, defining=false;
@@ -145,6 +145,8 @@
     });
 
     const token={};
+    const callbacks=setProto(["connectedCallback","disconnectedCallback","adoptedCallback","attributeChangedCallback",
+        "formAssociatedCallback","formResetCallback","formDisabledCallback","formStateRestoreCallback"],null);
     class CustomElementRegistry{
         constructor(t){if(t!==token)throw new Type("Illegal constructor")}
         define(name,ctor,options={}){
