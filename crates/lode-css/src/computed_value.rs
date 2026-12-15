@@ -765,6 +765,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("content", |s, _| text::content(s)),
+    ("content-visibility", |s, _| {
+        match s.content_visibility {
+            crate::ContentVisibility::Visible => "visible",
+            crate::ContentVisibility::Hidden => "hidden",
+            crate::ContentVisibility::Auto => "auto",
+        }
+        .into()
+    }),
     ("counter-increment", |s, _| {
         text::counters(&s.counter_increment)
     }),

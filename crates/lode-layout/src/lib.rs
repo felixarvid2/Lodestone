@@ -116,7 +116,9 @@ pub use scroll::{
     ScrollContainer, ScrollFrame, apply_scroll, overflow_area, scroll_containers, scroll_frames,
     scrollable_area,
 };
-pub use sticky::{apply_sticky, has_sticky};
+pub use sticky::{
+    apply_sticky, has_sticky, has_viewport_effects, skips_auto_contents, viewport_for_paint,
+};
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};
 pub use cache::{LayoutCache, MAX_CACHE_BYTES};

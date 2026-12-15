@@ -725,7 +725,7 @@ impl Page {
         let scrolled = (!self.offsets.is_empty())
             .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
-        if self.has_sticky {
+        if self.has_viewport_effects {
             let at = lode_layout::Point {
                 x: 0.0,
                 y: scroll_y,

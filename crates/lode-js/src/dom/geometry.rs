@@ -28,7 +28,12 @@ fn metrics(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         .chain(g.offset)
         .chain(g.content)
         .map(|n| JsValue::from(f64::from(n)))
-        .chain([parent, g.clips[0].into(), g.clips[1].into()]);
+        .chain([
+            parent,
+            g.clips[0].into(),
+            g.clips[1].into(),
+            g.auto_skipped.into(),
+        ]);
     Ok(JsArray::from_iter(values, ctx).into())
 }
 

@@ -31,6 +31,100 @@ use crate::{
     NavigationId, NavigationRequest, Origin, Source, Url, View, ViewEvent,
 };
 
+/// Bounded, case-insensitive search over the text of one inline flow at a
+/// time. KMP retains only the prefix table and the origins of the last
+/// needle-length characters. A match can span text nodes, comments and inline
+/// markup, but never a block, a hard break or a non-searchable subtree.
+fn first_text_match(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    query: &str,
+) -> Option<NodeId> {
+    use lode_css::{ContentVisibility, Display};
+    use lode_dom::NodeData;
+
+    let needle: Vec<_> = query.chars().flat_map(char::to_lowercase).collect();
+    if needle.is_empty() {
+        return None;
+    }
+    let mut prefix = vec![0; needle.len()];
+    let mut matched = 0;
+    for i in 1..needle.len() {
+        while matched > 0 && needle[i] != needle[matched] {
+            matched = prefix[matched - 1]
+        }
+        if needle[i] == needle[matched] {
+            matched += 1
+        }
+        prefix[i] = matched;
+    }
+    let mut origins = vec![doc.root(); needle.len()];
+    let mut at = 0;
+    matched = 0;
+    let mut remaining = 1usize << 20;
+    // At most a next sibling and a boundary per level. Do not recurse into
+    // untrusted markup or allocate a list proportional to a wide sibling set.
+    let mut stack = vec![(doc.root(), false)];
+    while let Some((id, exit)) = stack.pop() {
+        if exit {
+            matched = 0;
+            continue;
+        }
+        let node = doc.get(id)?;
+        if let Some(next) = node.next_sibling() {
+            stack.push((next, false))
+        }
+        match node.data() {
+            NodeData::Text(text) => {
+                remaining = remaining.checked_sub(text.len())?;
+                for c in text.chars().flat_map(char::to_lowercase) {
+                    origins[at] = id;
+                    at = (at + 1) % needle.len();
+                    while matched > 0 && needle[matched] != c {
+                        matched = prefix[matched - 1]
+                    }
+                    if needle[matched] == c {
+                        matched += 1
+                    }
+                    if matched == needle.len() {
+                        return Some(origins[at]);
+                    }
+                }
+            }
+            NodeData::Element(el) => {
+                let hidden = el.attr("hidden");
+                let until = hidden.is_some_and(|s| s.eq_ignore_ascii_case("until-found"));
+                let style = styles.get(id);
+                if matches!(
+                    el.name.as_str(),
+                    "script" | "style" | "head" | "template" | "br"
+                ) || hidden.is_some() && !until
+                    || style.is_some_and(|s| {
+                        s.display == Display::None
+                            || !until && s.content_visibility == ContentVisibility::Hidden
+                    })
+                {
+                    matched = 0;
+                    continue;
+                }
+                if until
+                    || doc.is_details(id)
+                    || style
+                        .is_some_and(|s| !matches!(s.display, Display::Inline | Display::Contents))
+                {
+                    matched = 0;
+                    stack.push((id, true))
+                }
+            }
+            _ => {}
+        }
+        if let Some(child) = node.first_child() {
+            stack.push((child, false))
+        }
+    }
+    None
+}
+
 /// Both URLs are equal when their fragments are ignored.
 fn same_except_fragment(a: &Url, b: &Url) -> bool {
     let (mut a, mut b) = (a.clone(), b.clone());
@@ -250,7 +344,7 @@ impl View {
         self.scroll_y = if y.is_finite() { y } else { 0.0 };
         self.clamp_scroll();
         let scroll_y = self.scroll_y;
-        if let Some(page) = self.page.as_mut().filter(|p| p.has_sticky) {
+        if let Some(page) = self.page.as_mut().filter(|p| p.has_viewport_effects) {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
@@ -369,26 +463,7 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return false;
         };
-        let d = &page.document;
-        let needle = query.to_lowercase();
-        let mut remaining = 1usize << 20;
-        let Some(target) = d.descendants(d.root()).take_while(|&n|{
-            if let lode_dom::NodeData::Text(t)=d.data(n){
-                let Some(left)=remaining.checked_sub(t.len()) else{return false};
-                remaining=left;
-            }
-            true
-        }).find(|&n| {
-            matches!(d.data(n),lode_dom::NodeData::Text(t) if t.to_lowercase().contains(&needle))
-                && !d.in_template_contents(n)
-                && !d.ancestors(n).any(|a| {
-                    d.element(a).is_some_and(|e| {
-                        matches!(e.name.as_str(), "script" | "style" | "head")
-                            || e.attr("hidden")
-                                .is_some_and(|s| !s.eq_ignore_ascii_case("until-found"))
-                    })
-                })
-        }) else {
+        let Some(target) = first_text_match(&page.document, &page.styles, query) else {
             return false;
         };
         self.reveal_until_found(target);

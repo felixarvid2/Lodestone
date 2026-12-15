@@ -129,9 +129,35 @@ fn is_sticky(b: &LayoutBox) -> bool {
 
 /// Whether the tree has a `position: sticky` box that [`apply_sticky`] can move.
 pub fn has_sticky(tree: &LayoutTree) -> bool {
+    any_box(tree, is_sticky)
+}
+
+/// Whether scrolling the viewport can move boxes or change which subtrees paint.
+pub fn has_viewport_effects(tree: &LayoutTree) -> bool {
+    any_box(tree, |b| is_sticky(b) || is_auto(b))
+}
+
+fn is_auto(b: &LayoutBox) -> bool {
+    b.node.is_some() && b.style.content_visibility == lode_css::ContentVisibility::Auto
+}
+
+/// The same prepaint window for the paint tree and checkVisibility. Use one
+/// viewport of overscan on every edge to avoid toggling at the scroll boundary.
+pub fn skips_auto_contents(b: &LayoutBox, frame: Point, viewport: Rect) -> bool {
+    if !is_auto(b) || b.style.position == Position::Fixed {
+        return false;
+    }
+    let r = placed(b, frame).border_box();
+    r.y + r.height < viewport.y - viewport.height
+        || r.y > viewport.y + 2.0 * viewport.height
+        || r.x + r.width < viewport.x - viewport.width
+        || r.x > viewport.x + 2.0 * viewport.width
+}
+
+fn any_box(tree: &LayoutTree, matches: impl Fn(&LayoutBox) -> bool) -> bool {
     let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
     while let Some(b) = stack.pop() {
-        if is_sticky(b) {
+        if matches(b) {
             return true;
         }
         stack.extend(b.children.iter());
@@ -157,6 +183,17 @@ fn is_scroll_container(b: &LayoutBox) -> bool {
 /// A copy of `tree` with every sticky box moved for the viewport scrolled to `scroll` (CSS px;
 /// non-finite components count as 0). The document height is unchanged.
 pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
+    project(tree, scroll, false)
+}
+
+/// Project after scroll container offsets. Keep the original layout for geometry,
+/// document sizing, fragment lookup and search. Only paint and hit tests see
+/// the copy with skipped contents removed.
+pub fn viewport_for_paint(tree: &LayoutTree, scroll: Point) -> LayoutTree {
+    project(tree, scroll, true)
+}
+
+fn project(tree: &LayoutTree, scroll: Point, paint: bool) -> LayoutTree {
     let mut out = tree.clone();
     let viewport = Rect {
         x: finite(scroll.x),
@@ -185,6 +222,13 @@ pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
                 b.dimensions.content.x = finite(b.dimensions.content.x + dx);
                 b.dimensions.content.y = finite(b.dimensions.content.y + dy);
             }
+        }
+        if paint && skips_auto_contents(b, frame, viewport) {
+            b.children.clear();
+            b.lines = Default::default();
+            b.replaced = None;
+            b.marker = None;
+            continue;
         }
         let content = placed(b, frame).content;
         let own = content_origin(b, frame);
