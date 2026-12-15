@@ -1239,6 +1239,24 @@ fn a_pipe_can_abort_while_waiting_for_the_first_source_chunk() {
 }
 
 #[test]
+fn formdata_uses_file_bytes_and_preserves_entry_order_on_replacement() {
+    big_stack(|| {
+        let (mut v, _) = setup("<form></form>");
+        let result = run(
+            &mut v,
+            r#"
+          const f=new FormData(),big=new File([new Uint8Array(1048576)],"data");
+          Object.defineProperty(big,"size",{value:0});
+          try{f.append("x",big)}catch(e){console.log(e.name)}
+          f.append("a","1");f.append("b","2");f.append("a","3");
+          f.set("a","4");console.log(Array.from(f).join("|"));f.delete("b");
+          console.log(Array.from(f).join("|"));
+        "#,
+        );
+        assert_eq!(result, ["TypeError", "a,4|b,2", "a,4"]);
+    });
+}
+#[test]
 fn internals_supply_text_file_and_entry_list_values() {
     big_stack(|| {
         let (mut v, _) = setup(r#"<form><x-amount name=amt></x-amount></form>"#);

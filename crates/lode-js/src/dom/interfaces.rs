@@ -91,6 +91,26 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         super::reflection::html_members(b);
     })?;
     let mut extra_html = std::collections::HashMap::new();
+    extra_html.insert(
+        "a",
+        define(
+            ctx,
+            "HTMLAnchorElement",
+            Some(&html_element),
+            super::scripts::anchor_members,
+        )?
+        .proto,
+    );
+    extra_html.insert(
+        "area",
+        define(
+            ctx,
+            "HTMLAreaElement",
+            Some(&html_element),
+            super::scripts::area_members,
+        )?
+        .proto,
+    );
     for (tags, name) in [
         ("table", "HTMLTableElement"),
         ("caption", "HTMLTableCaptionElement"),

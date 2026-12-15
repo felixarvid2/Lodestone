@@ -3,13 +3,17 @@
 use super::{HostEvent, HostEventKind, events::shared_of, this_element, wrap_opt};
 use boa_engine::{Context, JsResult, JsString, JsValue};
 use lode_dom::Layer;
-use std::cell::Cell;
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Query(String),
     ReadClipboard,
     WriteClipboard(String),
+    WriteClipboardPng(Vec<u8>),
     Fullscreen,
     LeaveFullscreen,
     PointerLock,
@@ -54,6 +58,7 @@ pub enum Decision {
     Prompt,
     Grant,
     Text(String),
+    ClipboardPng(Vec<u8>),
     /// Fixed point degrees (10^-7) and a radius in millimetres.
     Location {
         latitude_e7: i32,
@@ -76,7 +81,8 @@ pub struct PickedFile {
 struct Access {
     request: Box<dyn Fn(Request) -> Decision>,
     fullscreen: bool,
-    input: Cell<bool>,
+    activated: Cell<bool>,
+    input: Cell<Option<Instant>>,
     remaining: Cell<usize>,
 }
 impl crate::JsContext {
@@ -88,28 +94,43 @@ impl crate::JsContext {
         self.ctx.insert_data(Access {
             request: Box::new(request),
             fullscreen,
-            input: Cell::new(false),
+            input: Cell::new(None),
+            activated: Cell::new(false),
             remaining: Cell::new(128),
         });
     }
 }
-pub(crate) fn trusted_dispatch(ctx: &Context, event: Option<&HostEvent>) {
-    if let Some(h) = ctx.get_data::<Access>() {
-        h.input.set(event.is_some_and(|e| match e.kind {
-            HostEventKind::Mouse => {
-                matches!(e.type_.as_str(), "mousedown" | "click") && e.button == 0
-            }
+// Grant once per physical gesture. Compatibility mousedown and click must
+// never refresh a grant consumed by an earlier pointerdown handler.
+pub(crate) fn trusted_dispatch(ctx: &Context, e: &HostEvent) {
+    if let Some(h) = ctx.get_data::<Access>()
+        && match e.kind {
             HostEventKind::Pointer => e.type_ == "pointerdown" && e.button == 0,
             HostEventKind::Keyboard => {
                 e.type_ == "keydown" && e.key != "Escape" && !e.ctrl && !e.alt && !e.meta
             }
             _ => false,
-        }))
+        }
+    {
+        h.activated.set(true);
+        h.input.set(Some(Instant::now()));
     }
 }
+fn active(a: &Access) -> bool {
+    a.input
+        .get()
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+}
 pub(super) fn activate(ctx: &Context) -> bool {
-    ctx.get_data::<Access>()
-        .is_some_and(|a| a.input.replace(false))
+    ctx.get_data::<Access>().is_some_and(|a| {
+        let fresh = active(a);
+        a.input.set(None);
+        fresh
+    })
+}
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+fn png(bytes: &[u8]) -> bool {
+    bytes.len() <= 1048576 && bytes.starts_with(PNG)
 }
 pub(super) fn request(ctx: &Context, r: Request) -> Decision {
     let Some(h) = ctx.get_data::<Access>() else {
@@ -135,6 +156,11 @@ fn permission(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     };
     let enabled = ctx.get_data::<Access>().is_some_and(|h| h.fullscreen);
     match string(0).as_str() {
+        "active" => Ok(ctx.get_data::<Access>().is_some_and(active).into()),
+        "ever" => Ok(ctx
+            .get_data::<Access>()
+            .is_some_and(|h| h.activated.get())
+            .into()),
         "enabled" => Ok(enabled.into()),
         "query" => {
             let name = string(1);
@@ -145,15 +171,15 @@ fn permission(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
             };
             Ok(JsString::from(state).into())
         }
-        "read" => Ok(match request(ctx, Request::ReadClipboard) {
+        "read" | "item" => Ok(match request(ctx, Request::ReadClipboard) {
             Decision::Text(v) if v.len() <= 65536 => JsString::from(v).into(),
+            Decision::ClipboardPng(bytes) if string(0) == "item" && png(&bytes) => {
+                boa_engine::object::builtins::JsUint8Array::from_iter(bytes, ctx)?.into()
+            }
             _ => JsValue::null(),
         }),
         "write" => {
-            if !ctx
-                .get_data::<Access>()
-                .is_some_and(|a| a.input.replace(false))
-            {
+            if !activate(ctx) {
                 return Ok(false.into());
             }
             let text = string(1);
@@ -161,16 +187,25 @@ fn permission(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                 && request(ctx, Request::WriteClipboard(text)) == Decision::Grant)
                 .into())
         }
+        "png" => {
+            if !activate(ctx) {
+                return Ok(false.into());
+            }
+            let Some(v) = args.get(1) else {
+                return Ok(false.into());
+            };
+            let bytes = super::web::byte_source(v, ctx)?;
+            Ok(
+                (png(&bytes) && request(ctx, Request::WriteClipboardPng(bytes)) == Decision::Grant)
+                    .into(),
+            )
+        }
         "enter" => {
             let Some(v) = args.get(1) else {
                 return Ok(false.into());
             };
             let (id, s) = this_element(v)?;
-            if !enabled
-                || !ctx
-                    .get_data::<Access>()
-                    .is_some_and(|h| h.input.replace(false))
-            {
+            if !enabled || !activate(ctx) {
                 return Ok(false.into());
             }
             {

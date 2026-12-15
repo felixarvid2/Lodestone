@@ -130,6 +130,7 @@
         const a=take();if(!a)return;
         // Never iterate a host record through a page-replaceable iterator.
         const cmd=a[0],el=a[1],n=a[2],data=a[3],x=a[4],y=a[5],extend=a[6];
+        if(cmd==="externalDrop")return transfer(cmd,el,n,data,x,y,a[7]);
         if(["copy","cut","clipboardPaste","dragstart","drag","drop","dragend"].includes(cmd))
             {
                 const result=transfer(cmd,el,n,data,x,y);

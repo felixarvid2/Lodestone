@@ -2,10 +2,20 @@
     "use strict";
     const def=Object.defineProperty,str=String;
     const method=(p,k,v)=>def(p,k,{__proto__:null,value:v,configurable:true,writable:true});
+    const parser=new DOMParser(),parse=Function.call.bind(DOMParser.prototype.parseFromString);
+    method(Document,"parseHTMLUnsafe",function(input){
+        if(!arguments.length)throw new TypeError("Expected markup");
+        return parse(parser,input,"text/html");
+    });
     class XMLSerializer{
         serializeToString(node){return op("serialize",node)}
     }
     method(globalThis,"XMLSerializer",XMLSerializer);
+    const doc=Document.prototype,getter=k=>Object.getOwnPropertyDescriptor(doc,k).get;
+    for(const name of ["charset","inputEncoding"])def(doc,name,{__proto__:null,get:getter("characterSet"),configurable:true,enumerable:true});
+    def(doc,"documentURI",{__proto__:null,get:getter("URL"),enumerable:true,configurable:true});
+    def(doc,"dir",{__proto__:null,configurable:true,enumerable:true,
+        get(){return this.documentElement?.dir??""},set(value){const root=this.documentElement;if(root)root.dir=value}});
     const create=(d,ns,name)=>op("create",d,str(ns??""),str(name));
     const implementation=Object.freeze({
         createDocument(ns,name,doctype=null){

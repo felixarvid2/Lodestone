@@ -162,22 +162,35 @@
     iterable(Headers.prototype,headerData,"Headers");
 
     const customEntries=globalThis.__lodeFormEntries,FileCtor=File;
+    const fileName=bind(Object.getOwnPropertyDescriptor(FileCtor.prototype,"name").get);
+    const blobSize=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"size").get);
+    function field(v){
+        if(v!==null&&typeof v==="object"){
+            try{fileName(v);return v}catch{}
+            let blob=false;
+            try{blobSize(v);blob=true}catch{}
+            if(blob)throw new Type("Expected a File");
+        }
+        return bounded(str(v),1048576);
+    }
     function formEdit(form, name, value, mode) {
         const data = required(formData,form);
         name = bounded(str(name),1048576);
-        if (mode !== "delete" && value instanceof BlobCtor && !(value instanceof FileCtor)) throw new Type("Binary uploads are not supported");
-        if (mode !== "delete" && !(value instanceof FileCtor)) value = bounded(str(value),1048576);
-        const list = slice(data.list);
-        let pos = list.length;
-        if (mode !== "append") {
-            for (let i = list.length-1; i >= 0; --i) {
-                if (list[i][0] === name) {pos = i; splice(list,i,1);}
-            }
+        const pair=mode==="delete"?null:bare([name,field(value)],null);
+        const list=bare([],null),previous=data.list;
+        let size=0,placed=false;
+        function add(p){
+            const v=p[1];
+            size+=p[0].length+(typeof v==="string"?v.length:blobSize(v));
+            if(list.length>=1024||size>1048576)throw new Type("FormData limit");
+            list[list.length]=p;
         }
-        if (mode !== "delete") splice(list,pos,0,[name,value]);
-        let size = 0;
-        for (let i = 0; i < list.length; ++i) size += list[i][0].length + (list[i][1] instanceof FileCtor?list[i][1].size:list[i][1].length);
-        if (list.length > 1024 || size > 1048576) throw new Type("FormData limit");
+        for(let i=0;i<previous.length;i++){
+            const item=previous[i];
+            if(mode==="append"||item[0]!==name)add(item);
+            else if(pair&&!placed){add(pair);placed=true}
+        }
+        if(pair&&!placed)add(pair);
         data.list = list;
     }
     const bare=Object.setPrototypeOf, dispatchForm=bind(EventTarget.prototype.dispatchEvent);
@@ -228,7 +241,7 @@
     }
     class FormData {
         constructor(form=undefined,submitter=null){
-            const data={__proto__:null,list:[]};
+            const data={__proto__:null,list:bare([],null)};
             set(formData,this,data);
             if(form===undefined)return;
             if(!(form instanceof FormCtor))throw new Type("Expected a form");
@@ -390,7 +403,7 @@
             if(s.stream)return s.stream;
             if(s.body===null)return null;
             // Only already filtered, complete responses reach this point.
-            s.stream=new Stream({
+            s.stream=new Stream({__proto__:null,type:"bytes",
                 start(c){s.controller=c},
                 async pull(c){
                     const body=consume(s,true);
@@ -399,7 +412,7 @@
                     c.close();
                 },
                 cancel(){s.used=true;s.body=null}
-            },{highWaterMark:0});
+            },{__proto__:null,highWaterMark:0});
             return s.stream;
         }
         clone(){
@@ -510,7 +523,7 @@
         const out=bare([],null);
         for(let i=0;i<data.list.length;i++){
             const item=data.list[i],v=item[1];
-            out[i]=bare([item[0],v instanceof FileCtor?v.name:v],null);
+            out[i]=bare([item[0],typeof v==="string"?v:fileName(v)],null);
         }
         return stringify(out);
     }});

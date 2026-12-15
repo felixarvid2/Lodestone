@@ -756,3 +756,22 @@ fn hit_text_and_modify_selection_across_wrapped_lines() {
         );
     });
 }
+
+#[test]
+fn visibility_options_see_ancestor_opacity_and_live_layout() {
+    big_stack(|| {
+        let (mut v, _) = load("<div style='opacity:0'><p style='visibility:hidden'>text</p></div>");
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+ const p=document.querySelector("p");console.log(p.checkVisibility(),p.checkVisibility({opacityProperty:true}),p.checkVisibility({checkVisibilityCSS:true}));
+ p.parentElement.style.opacity="1";p.style.visibility="visible";
+ console.log(p.checkVisibility({checkOpacity:true,visibilityProperty:true}));
+ p.style.display="none";console.log(p.checkVisibility());
+ "#
+            ),
+            ["true false false", "true", "false"]
+        );
+    });
+}

@@ -7,7 +7,7 @@ use lode_dom::{Document, ElementData, Namespace, NodeData, NodeId};
 
 use super::MAX_FRAGMENT_BYTES;
 
-struct Output(String);
+struct Output(String, bool);
 
 impl Write for Output {
     fn write_str(&mut self, s: &str) -> fmt::Result {
@@ -29,6 +29,7 @@ impl Output {
         for (i, c) in s.char_indices() {
             let entity = match c {
                 '&' => "&amp;",
+                '\u{a0}' if self.1 => "&#160;",
                 '\u{a0}' => "&nbsp;",
                 '"' if attribute => "&quot;",
                 '<' => "&lt;",
@@ -42,8 +43,19 @@ impl Output {
         self.write_str(&s[start..])
     }
 
-    fn start_tag(&mut self, element: &ElementData) -> fmt::Result {
+    fn start_tag(&mut self, element: &ElementData, declare: bool) -> fmt::Result {
         write!(self, "<{}", element.name)?;
+        if declare && element.attr("xmlns").is_none() {
+            let ns = match element.namespace {
+                Namespace::Html => "http://www.w3.org/1999/xhtml",
+                Namespace::Svg => "http://www.w3.org/2000/svg",
+                Namespace::MathMl => "http://www.w3.org/1998/Math/MathML",
+                _ => "",
+            };
+            if !ns.is_empty() {
+                write!(self, " xmlns=\"{ns}\"")?
+            }
+        }
         for attr in &element.attrs {
             self.write_char(' ')?;
             if let Some(prefix) = &attr.prefix {
@@ -52,6 +64,9 @@ impl Output {
             write!(self, "{}=\"", attr.name)?;
             self.escape(&attr.value, true)?;
             self.write_char('"')?;
+        }
+        if self.1 && void(element) {
+            self.write_str(" /")?
         }
         self.write_char('>')
     }
@@ -119,12 +134,22 @@ pub(super) fn serialize(
     outer: bool,
     scripting: bool,
 ) -> Result<String, fmt::Error> {
+    write_tree(doc, id, outer, scripting, false)
+}
+
+pub(super) fn write_tree(
+    doc: &Document,
+    id: NodeId,
+    outer: bool,
+    scripting: bool,
+    xml: bool,
+) -> Result<String, fmt::Error> {
     enum Step<'a> {
         Node(NodeId),
         Siblings(NodeId),
         Close(&'a str),
     }
-    let mut out = Output(String::new());
+    let mut out = Output(String::new(), xml);
     let mut stack = Vec::new();
     if outer {
         stack.push(Step::Node(id));
@@ -149,7 +174,12 @@ pub(super) fn serialize(
         };
         match doc.data(n) {
             NodeData::Element(e) => {
-                out.start_tag(e)?;
+                let declare = xml
+                    && doc
+                        .node(n)
+                        .parent()
+                        .is_none_or(|p| doc.element(p).is_none_or(|a| a.namespace != e.namespace));
+                out.start_tag(e, declare)?;
                 if void(e) {
                     continue;
                 }
@@ -158,7 +188,7 @@ pub(super) fn serialize(
                     stack.push(Step::Siblings(child));
                 }
             }
-            NodeData::Text(s) if raw_text(doc, n, scripting) => out.write_str(s)?,
+            NodeData::Text(s) if !xml && raw_text(doc, n, scripting) => out.write_str(s)?,
             NodeData::Text(s) => out.escape(s, false)?,
             NodeData::Comment(s) => write!(out, "<!--{s}-->")?,
             NodeData::ProcessingInstruction { target, data } => {

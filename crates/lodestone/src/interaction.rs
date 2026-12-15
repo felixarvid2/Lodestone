@@ -268,6 +268,44 @@ impl View {
         self.pointer.drag_canceled = cancel;
         true
     }
+    /// Deliver only data chosen by the host. A drop requires a canceled dragover.
+    /// No path, URL dereference, implicit navigation or child-frame delivery.
+    pub fn drop_external(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        files: Vec<crate::PickedFile>,
+    ) -> bool {
+        if text.len() > 524288
+            || files.len() > 32
+            || (text.is_empty() && files.is_empty())
+            || self.pointer.drag.is_some()
+            || !x.is_finite()
+            || !y.is_finite()
+            || self.over_scrollbar(x, y)
+        {
+            return false;
+        }
+        let Some((path, node, _)) = self.pointer_target(x, y).and_then(|t| t.dom_target(x, y))
+        else {
+            return false;
+        };
+        if !path.is_empty() {
+            return false;
+        }
+        matches!(
+            self.script_action(Action {
+                kind: "externalDrop",
+                target: Some(node),
+                point: (x.into(), y.into()),
+                text: text.into(),
+                files,
+                ..Default::default()
+            }),
+            Some(Value::Bool(true))
+        )
+    }
     fn clipboard(&mut self, kind: &'static str, data: &str) -> bool {
         let Some(p) = self.page.as_ref().filter(|p| p.script.is_some()) else {
             return false;
