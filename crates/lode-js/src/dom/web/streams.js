@@ -1,7 +1,7 @@
 // Default and byte streams. Queue storage limits are independent of
 // the strategy's advisory desiredSize, including for a zero size() result.
 // Installed lazily (lazy.rs), with compression.js: until the function returns, read built-ins
-// only from `C` (captured by web.rs before any page script), define on shared objects only
+// only from `record` and `C` (captured before any page script), define on shared objects only
 // through `share`, use descriptors without prototype and index own elements instead of iterating.
 // Returns, for trusted code (fetch, compression.js), the stream classes, `locked` and the
 // transform controller's `enqueue`.
@@ -11,8 +11,8 @@
     const get=C.weakMapGet,set=C.weakMapSet,slots=new C.WeakMap();
     const define=C.defineProperty, resolve=C.resolve, reject=C.reject;
     const view=C.isView,AB=C.ArrayBuffer, finite=C.isFinite, max=C.max;
-    const backing=C.typedBuffer, dataBacking=C.dataViewBuffer;
-    const byteLength=C.byteLength;
+    const backing=record.typedBuffer, dataBacking=record.dataViewBuffer;
+    const byteLength=record.byteLength;
     const bare=C.setPrototypeOf,makeObject=C.create,Range=C.RangeError;
     const shift=C.arrayShift,call=C.call,then=C.promiseThen;
     const token={__proto__:null}, noop=()=>{}, err=()=>new Type("Invalid stream state");
@@ -133,9 +133,9 @@
     // Charge complete backing stores, including views into a much larger buffer.
     const cap=2097152, min=C.min, integer=C.isSafeInteger;
     const typeOf=C.typedTag;
-    const offsetOf=C.typedOffset,len=C.typedLength;
-    const viewOffset=C.dataViewOffset,viewLen=C.dataViewLength;
-    const writeBytes=C.typedSet,DV=C.DataView;
+    const offsetOf=record.typedOffset,len=record.typedLength;
+    const viewOffset=record.dataViewOffset,viewLen=record.dataViewLength;
+    const writeBytes=record.typedSet,DV=C.DataView;
     const kinds=C.typedKinds;
     function describe(v){
         if(!view(v))throw err();

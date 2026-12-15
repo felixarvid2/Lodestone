@@ -6,6 +6,7 @@
     "use strict";
     const O = Object, F = Function.prototype, R = Reflect;
     const uncurry = F.bind.call(F.bind, F.call);
+    const desc = O.getOwnPropertyDescriptor, typed = O.getPrototypeOf(Uint8Array.prototype);
     const record = {
         __proto__: null,
         uncurry,
@@ -44,7 +45,15 @@
         WeakMap,
         weakMapGet: uncurry(WeakMap.prototype.get),
         weakMapSet: uncurry(WeakMap.prototype.set),
-        Uint8ClampedArray,
+        Uint8Array, Uint8ClampedArray,
+        typedBuffer: uncurry(desc(typed, "buffer").get),
+        dataViewBuffer: uncurry(desc(DataView.prototype, "buffer").get),
+        byteLength: uncurry(desc(ArrayBuffer.prototype, "byteLength").get),
+        typedOffset: uncurry(desc(typed, "byteOffset").get),
+        typedLength: uncurry(desc(typed, "byteLength").get),
+        dataViewOffset: uncurry(desc(DataView.prototype, "byteOffset").get),
+        dataViewLength: uncurry(desc(DataView.prototype, "byteLength").get),
+        typedSet: uncurry(typed.set),
         Map,
         mapGet: uncurry(Map.prototype.get),
         mapSet: uncurry(Map.prototype.set),

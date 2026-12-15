@@ -1776,7 +1776,10 @@ with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path 
 16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
 depth 8. Multi-entry indexes allow 128 values per record. Ordered scans stop at 4096 entries.
 A realm queues 64 operations or transactions. A transaction queues 256 requests at once and
-allows 2048 requests in total including cursor steps.
+allows 2048 requests in total including cursor steps. Binary keys are charged for the actual
+view span before copying, even when the page shadows buffer properties. Schema limits are
+checked again after reading options and converting names. Mutators check the receiver brand.
+Only cloned keys and values leave the transaction, including in cursor reads.
 
 ### Paths, bitmaps and inline SVG
 
@@ -2136,19 +2139,19 @@ on the documents that scripts can create and modify.
   `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) and a
   superclass a page swaps under a derived interface never receive an internal object from the
   audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
-  fonts, SVG, patterns, validation, channels, the `IndexedDB` private maps, fetch, `Headers`,
+  fonts, SVG, patterns, validation, channels, `IndexedDB` requests, transaction snapshots,
+  keys and cursor state, fetch, `Headers`,
   `FormData`, `Request`, `Response`, XHR, abort signals, file reader, drag and clipboard data,
   blob, structured clone, cookie store, idle callbacks, user timing, the timeline's entry buffers,
   highlights, custom element definitions and Web Crypto key records): they call
   originals captured before any page script and loop by index over prototype-less internal arrays
-  and records (`tests/call_time_builtins.rs`; channels, `IndexedDB` and the cookie store are not
-  reachable from that test's context). The events these bindings fire themselves (progress, font
-  loading, cookie change, drag, clipboard, toggle and composition) are made by the original
+  and records. `tests/call_time_builtins.rs` includes a cookie jar and a database area. The
+  events these bindings fire themselves (progress, font loading, cookie change, version change,
+  drag, clipboard, toggle and composition) are made by the original
   parent constructor, and every init record they hand an event constructor has no prototype, so
   that a parent the page swaps under the interface never runs. Not yet audited: walk, the
-  `Range` and `Selection` part of ranges, media, URL and ARIA; the blob parts array that
-  structured clone and `Response.blob()` hand the `Blob` constructor (whose page iterator sees
-  it); `await` and `.then` on internal promises (fetch, XHR, file reader). The
+  `Range` and `Selection` part of ranges, media, URL and ARIA, plus `await` and `.then`
+  on internal promises (fetch, XHR, file reader). The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the
   painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not

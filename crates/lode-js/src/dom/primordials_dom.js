@@ -32,6 +32,14 @@
     record.trim = base.uncurry(String.prototype.trim);
     record.cut = base.uncurry(String.prototype.slice);
     record.sort = base.uncurry(Array.prototype.sort);
+    record.arrayPrototype = Array.prototype;
+    record.arrayPush = base.uncurry(Array.prototype.push);
+    record.arrayShift = base.uncurry(Array.prototype.shift);
+    record.isInteger = Number.isInteger;
+    record.isSafeInteger = Number.isSafeInteger;
+    record.mapClear = base.uncurry(Map.prototype.clear);
+    record.mapDelete = base.uncurry(Map.prototype.delete);
+    record.removeEventListener = base.uncurry(EventTarget.prototype.removeEventListener);
     record.isArray = Array.isArray;
     record.mathFloor = Math.floor;
     record.mathCeil = Math.ceil;
