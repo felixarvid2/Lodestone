@@ -186,11 +186,11 @@
     const proto=XMLHttpRequest.prototype;
     const names=["UNSENT","OPENED","HEADERS_RECEIVED","LOADING","DONE"];
     for(let i=0;i<names.length;++i) {
-        define(proto,names[i],{value:i,enumerable:true});
-        define(XMLHttpRequest,names[i],{value:i,enumerable:true});
+        define(proto,names[i],{__proto__:null,value:i,enumerable:true});
+        define(XMLHttpRequest,names[i],{__proto__:null,value:i,enumerable:true});
     }
     for (const type of ["readystatechange","loadstart","progress","load","error","abort","timeout","loadend"]) {
-        define(proto,"on"+type,{enumerable:true,configurable:true,
+        define(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
             get(){return state(this).handlers[type] ?? null},
             set(fn) {
                 const h=state(this).handlers;
@@ -200,5 +200,5 @@
             }
         });
     }
-    define(globalThis,"XMLHttpRequest",{value:XMLHttpRequest,configurable:true,writable:true});
+    define(globalThis,"XMLHttpRequest",{__proto__:null,value:XMLHttpRequest,configurable:true,writable:true});
 })(fetch, Request, AbortController);

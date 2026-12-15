@@ -5,7 +5,7 @@
     const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String, E=DOMException;
     const dispatch=bind(EventTarget.prototype.dispatchEvent), attr=bind(Element.prototype.getAttribute);
     const slots=new WeakMap(), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
-    const put=(o,k,v)=>def(o,k,{value:v,enumerable:true,configurable:true});
+    const put=(o,k,v)=>def(o,k,{__proto__:null,value:v,enumerable:true,configurable:true});
     const mode=t=>get(slots,t);
     const mime=k=>{k=str(k).toLowerCase();return k==="text"?"text/plain":k==="url"?"text/uri-list":k};
     const effects=["none","copy","link","move"];
@@ -96,8 +96,8 @@
         }
     }
     for(const c of [DataTransfer,DataTransferItem,DataTransferItemList,DragEvent,ClipboardEvent])
-        def(globalThis,c.name,{value:c,writable:true,configurable:true});
-    def(HTMLElement.prototype,"draggable",{configurable:true,get(){
+        def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
+    def(HTMLElement.prototype,"draggable",{__proto__:null,configurable:true,get(){
         const k=attr(this,"draggable")?.toLowerCase();
         if(k==="true"||k==="false")return k==="true";
         return this.localName==="img"||this.localName==="a"&&attr(this,"href")!==null;

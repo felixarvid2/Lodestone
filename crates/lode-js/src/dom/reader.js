@@ -70,9 +70,9 @@
         }
     }
     for(const [name,value] of [["EMPTY",0],["LOADING",1],["DONE",2]])
-        for(const target of [FileReader,FileReader.prototype])define(target,name,{value,enumerable:true});
+        for(const target of [FileReader,FileReader.prototype])define(target,name,{__proto__:null,value,enumerable:true});
     for(const type of ["loadstart","progress","load","error","abort","loadend"])
-        define(FileReader.prototype,"on"+type,{configurable:true,enumerable:true,
+        define(FileReader.prototype,"on"+type,{__proto__:null,configurable:true,enumerable:true,
             get(){return state(this).handlers[type]??null},
             set(fn){
                 const h=state(this).handlers;
@@ -81,5 +81,5 @@
                 if(h[type])this.addEventListener(type,fn);
             }
         });
-    for(const ctor of [FileReader,ProgressEvent])define(globalThis,ctor.name,{value:ctor,writable:true,configurable:true});
+    for(const ctor of [FileReader,ProgressEvent])define(globalThis,ctor.name,{__proto__:null,value:ctor,writable:true,configurable:true});
 })

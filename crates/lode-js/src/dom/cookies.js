@@ -10,7 +10,7 @@
     class CookieChangeEvent extends Event{
         constructor(type,init={}){
             super(type,init);
-            for(const k of ["changed","deleted"])def(this,k,{value:Object.freeze(Array.from(init[k]??[]))});
+            for(const k of ["changed","deleted"])def(this,k,{__proto__:null,value:Object.freeze(Array.from(init[k]??[]))});
         }
     }
     const same=(a,b)=>a.name===b.name&&a.domain===b.domain&&a.path===b.path;
@@ -68,7 +68,7 @@
         async delete(input){change(options(input),true)}
     }
     const store=new CookieStore();
-    def(globalThis,"cookieStore",{value:store,configurable:true});
-    def(globalThis,"__lodeCookieChange",{value:notify});
-    for(const c of [CookieStore,CookieChangeEvent])def(globalThis,c.name,{value:c,writable:true,configurable:true});
+    def(globalThis,"cookieStore",{__proto__:null,value:store,configurable:true});
+    def(globalThis,"__lodeCookieChange",{__proto__:null,value:notify});
+    for(const c of [CookieStore,CookieChangeEvent])def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
 })

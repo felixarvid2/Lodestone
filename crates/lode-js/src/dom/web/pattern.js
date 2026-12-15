@@ -167,6 +167,6 @@
         }
         return result;
     }
-    for(const k of keys)def(URLPattern.prototype,k,{get(){return slots.get(this).values[k]},enumerable:true});
-    def(globalThis,"URLPattern",{value:URLPattern,writable:true,configurable:true});
+    for(const k of keys)def(URLPattern.prototype,k,{__proto__:null,get(){return slots.get(this).values[k]},enumerable:true});
+    def(globalThis,"URLPattern",{__proto__:null,value:URLPattern,writable:true,configurable:true});
 })

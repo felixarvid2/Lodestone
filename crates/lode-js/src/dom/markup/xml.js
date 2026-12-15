@@ -1,7 +1,7 @@
 (function(op){
     "use strict";
     const def=Object.defineProperty,str=String;
-    const method=(p,k,v)=>def(p,k,{value:v,configurable:true,writable:true});
+    const method=(p,k,v)=>def(p,k,{__proto__:null,value:v,configurable:true,writable:true});
     class XMLSerializer{
         serializeToString(node){return op("serialize",node)}
     }
@@ -13,12 +13,12 @@
             const d=op("new");if(name)d.appendChild(create(d,ns,name));return d;
         }
     });
-    def(Document.prototype,"implementation",{value:implementation});
-    def(Document.prototype,"contentType",{get(){return op("mime",this)}});
+    def(Document.prototype,"implementation",{__proto__:null,value:implementation});
+    def(Document.prototype,"contentType",{__proto__:null,get(){return op("mime",this)}});
     method(Document.prototype,"createElementNS",function(ns,name){return create(this,ns,name)});
     const E=Element.prototype;
-    def(E,"namespaceURI",{get(){return op("uri",this)}});
-    def(E,"prefix",{get(){const v=this.nodeName,i=v.indexOf(":");return i<0?null:v.slice(0,i)}});
+    def(E,"namespaceURI",{__proto__:null,get(){return op("uri",this)}});
+    def(E,"prefix",{__proto__:null,get(){const v=this.nodeName,i=v.indexOf(":");return i<0?null:v.slice(0,i)}});
     method(E,"lookupNamespaceURI",function(prefix){return op("lookup",this,str(prefix??""))});
     method(E,"getAttributeNS",function(ns,local){
         if(!ns)return this.getAttribute(local);

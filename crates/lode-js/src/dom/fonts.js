@@ -47,12 +47,12 @@
         }
     }
     for(const name of ["family","weight","style","stretch","unicodeRange","display"])
-        def(FontFace.prototype,name,{get(){return slot(this)[name]},configurable:true});
+        def(FontFace.prototype,name,{__proto__:null,get(){return slot(this)[name]},configurable:true});
 
     class FontFaceSetLoadEvent extends Event {
         constructor(type,init={}){
             super(type,init);
-            def(this,"fontfaces",{value:Object.freeze(Array.from(init.fontfaces??[]))});
+            def(this,"fontfaces",{__proto__:null,value:Object.freeze(Array.from(init.fontfaces??[]))});
         }
     }
     let ready=deferred(),loading=false,settled=false;
@@ -162,14 +162,14 @@
     const set=new FontFaceSet(key);
     for(const type of ["loading","loadingdone","loadingerror"]){
         let handler=null;
-        def(FontFaceSet.prototype,"on"+type,{configurable:true,get(){return handler},set(value){
+        def(FontFaceSet.prototype,"on"+type,{__proto__:null,configurable:true,get(){return handler},set(value){
             if(handler)remove(this,type,handler);
             handler=typeof value==="function"?value:null;
             if(handler)listen(this,type,handler);
         }});
     }
-    def(document,"fonts",{get(){sync();return set},configurable:true});
+    def(document,"fonts",{__proto__:null,get(){sync();return set},configurable:true});
     for(const K of [FontFace,FontFaceSet,FontFaceSetLoadEvent])
-        def(globalThis,K.name,{value:K,writable:true,configurable:true});
-    def(globalThis,"__lodeFonts",{value:()=>sync(true)});
+        def(globalThis,K.name,{__proto__:null,value:K,writable:true,configurable:true});
+    def(globalThis,"__lodeFonts",{__proto__:null,value:()=>sync(true)});
 })

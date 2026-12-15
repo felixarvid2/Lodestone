@@ -29,9 +29,9 @@
         depth++;
         try{apply(d[key],el,args)}catch(e){report(e)}finally{depth--}
     }
-    function method(p,k,value){def(p,k,{value,writable:true,configurable:true,enumerable:true})}
-    def(E,"localName",{get(){return local(this,true)},configurable:true});
-    def(E,"tagName",{get(){return nodeName(this)},configurable:true});
+    function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true,enumerable:true})}
+    def(E,"localName",{__proto__:null,get(){return local(this,true)},configurable:true});
+    def(E,"tagName",{__proto__:null,get(){return nodeName(this)},configurable:true});
 
     // super() consumes the pending wrapper once. Direct new C() instead
     // allocates an HTML node of the name registered for new.target.
@@ -57,8 +57,8 @@
     for(const ctor of [HTMLInputElement,HTMLTextAreaElement,HTMLSelectElement,HTMLOptionElement,
         HTMLButtonElement,HTMLFormElement,HTMLTemplateElement,HTMLScriptElement,HTMLStyleElement,
         HTMLLinkElement,HTMLIFrameElement,HTMLDialogElement,HTMLCanvasElement])setProto(ctor,HTMLElement);
-    def(H.prototype,"constructor",{value:HTMLElement,configurable:true,writable:true});
-    def(globalThis,"HTMLElement",{value:HTMLElement,writable:true,configurable:true});
+    def(H.prototype,"constructor",{__proto__:null,value:HTMLElement,configurable:true,writable:true});
+    def(globalThis,"HTMLElement",{__proto__:null,value:HTMLElement,writable:true,configurable:true});
 
     function upgrade(el){
         if(!size(defs)||type(el)!==1||get(instances,el)!==undefined)return;
@@ -113,7 +113,7 @@
         }
         controls.sync(invoke);
     }
-    def(globalThis,"__lodeCustom",{value:deliver});
+    def(globalThis,"__lodeCustom",{__proto__:null,value:deliver});
     method(D,"createElement",function(name){
         const el=arguments.length?create(this,name):create(this);
         if(this===page)upgrade(el);
@@ -190,6 +190,6 @@
         }
         upgrade(root){upgradeTree(root)}
     }
-    def(globalThis,"CustomElementRegistry",{value:CustomElementRegistry,writable:true,configurable:true});
-    def(globalThis,"customElements",{value:new CustomElementRegistry(token),configurable:true});
+    def(globalThis,"CustomElementRegistry",{__proto__:null,value:CustomElementRegistry,writable:true,configurable:true});
+    def(globalThis,"customElements",{__proto__:null,value:new CustomElementRegistry(token),configurable:true});
 })

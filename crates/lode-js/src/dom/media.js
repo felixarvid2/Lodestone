@@ -57,10 +57,10 @@
     }
     for (const [name, value] of [["matchMedia", matchMedia], ["MediaQueryList", MediaQueryList],
         ["MediaQueryListEvent", MediaQueryListEvent]]) {
-        define(globalThis, name, {value, writable:true, configurable:true});
+        define(globalThis, name, {__proto__:null,value, writable:true, configurable:true});
     }
     for (const [name, index] of [["innerWidth", 0], ["innerHeight", 1], ["devicePixelRatio", 2]]) {
-        define(globalThis, name, {get: () => size(index), enumerable:true, configurable:true});
+        define(globalThis, name, {__proto__:null,get: () => size(index), enumerable:true, configurable:true});
     }
 
     // Only the host can supply a batch. Calling the driver from script is a no-op.

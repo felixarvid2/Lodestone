@@ -111,6 +111,6 @@
         async deriveBits(a,k,len){return derive(a,k,len)}
         async deriveKey(a,k,b,ext,u){const m=meta(b,ext,u,false);return derive(a,k,m.algorithm.length,m)}
     }
-    for(const c of [CryptoKey,SubtleCrypto])Object.defineProperty(globalThis,c.name,{value:c,writable:true,configurable:true});
-    Object.defineProperty(crypto,"subtle",{value:new SubtleCrypto(token),enumerable:true});
+    for(const c of [CryptoKey,SubtleCrypto])Object.defineProperty(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
+    Object.defineProperty(crypto,"subtle",{__proto__:null,value:new SubtleCrypto(token),enumerable:true});
 })
