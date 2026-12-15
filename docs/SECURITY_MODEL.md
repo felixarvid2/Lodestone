@@ -1811,6 +1811,17 @@ and ancestor style lookup), at most 16,384 spans, and at most 32 spans
 per shaped fragment. Excess spans are omitted. Only text paint properties
 are taken from these rules.
 
+### HTML collections and image events
+
+Table lists are pinned live views bounded by the DOM. An options length or indexed
+creation is limited to 10,000 options. Radio lists use the existing bounded form
+owner search. Output token lists use the same limits as classList.
+Up to 128 pending decode promises are retained per context. The image loader
+reports one terminal event per synchronized choice in batches of 128. Event
+tracking is bounded by the document's image nodes. No image bytes are exposed.
+Video posters can reuse an already decoded image with matching request mode.
+Media source and poster properties never start a request.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

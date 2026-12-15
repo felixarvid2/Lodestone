@@ -98,6 +98,7 @@ pub mod fetch;
 mod forms;
 mod geometry;
 mod idle;
+mod image;
 mod inline_style;
 mod interfaces;
 mod layers;
@@ -229,6 +230,7 @@ struct Protos {
     element: JsObject,
     svg_element: JsObject,
     html_element: JsObject,
+    extra_html: HashMap<&'static str, JsObject>,
     input: JsObject,
     textarea: JsObject,
     select: JsObject,
@@ -540,7 +542,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "canvas" => &p.canvas,
                 "iframe" => &p.iframe,
                 "template" => &p.template,
-                _ => &p.html_element,
+                tag => p.extra_html.get(tag).unwrap_or(&p.html_element),
             },
             Some(NodeData::Element(e)) if e.namespace == Namespace::Svg => &p.svg_element,
             Some(NodeData::Element(_)) => &p.element,

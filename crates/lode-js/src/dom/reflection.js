@@ -23,19 +23,21 @@
         if (!node) throw new OwnerError("Expected a DOMTokenList");
         return node;
     }
-    const items = list => apply(tokens, owner(list), ["list"]);
+    const forLists=new WeakMap(), isFor=new WeakMap();
+    const tokenAttribute = list=>find(isFor,list)?"for":"class";
+    const items = list => apply(tokens, owner(list), [find(isFor,list),"list"]);
     class DOMTokenList {
         constructor() { throw new OwnerError("Illegal constructor"); }
-        get length() { return apply(tokens, owner(this), ["length"]); }
-        get value() { return get(owner(this), "class") ?? ""; }
-        set value(v) { set(owner(this), "class", v); }
-        toString() { return get(owner(this), "class") ?? ""; }
-        item(...args) { return apply(tokens, owner(this), ["item", ...args]); }
-        contains(...args) { return apply(tokens, owner(this), ["contains", ...args]); }
-        toggle(...args) { return apply(tokens, owner(this), ["toggle", ...args]); }
-        replace(...args) { return apply(tokens, owner(this), ["replace", ...args]); }
-        add(...args) { apply(tokens, owner(this), ["add", ...args]); }
-        remove(...args) { apply(tokens, owner(this), ["remove", ...args]); }
+        get length() { return apply(tokens, owner(this), [find(isFor,this),"length"]); }
+        get value() { return get(owner(this), tokenAttribute(this)) ?? ""; }
+        set value(v) { set(owner(this), tokenAttribute(this), v); }
+        toString() { return get(owner(this), tokenAttribute(this)) ?? ""; }
+        item(...args) { return apply(tokens, owner(this), [find(isFor,this),"item", ...args]); }
+        contains(...args) { return apply(tokens, owner(this), [find(isFor,this),"contains", ...args]); }
+        toggle(...args) { return apply(tokens, owner(this), [find(isFor,this),"toggle", ...args]); }
+        replace(...args) { return apply(tokens, owner(this), [find(isFor,this),"replace", ...args]); }
+        add(...args) { apply(tokens, owner(this), [find(isFor,this),"add", ...args]); }
+        remove(...args) { apply(tokens, owner(this), [find(isFor,this),"remove", ...args]); }
         supports() { throw new OwnerError("No supported tokens for class"); }
         keys() { return arrayKeys(items(this)); }
         values() { return arrayValues(items(this)); }
@@ -48,12 +50,13 @@
     }
     define(DOMTokenList.prototype, Symbol.iterator, {__proto__:null,value:DOMTokenList.prototype.values, configurable:true, writable:true});
     const create = Object.create;
-    function classList() {
-        get(this, "class"); // Check the receiver, even on a cache hit.
-        let list = find(lists, this);
+    function classList() {return makeList(this,false)}
+    function makeList(node,output) {
+        const cache=output?forLists:lists;
+        get(node, "class"); // Check the receiver, even on a cache hit.
+        let list = find(cache, node);
         if (list) return list;
-        const node = this;
-        const at = k => apply(tokens, node, ["item", k]);
+        const at = k => apply(tokens, node, [output,"item", k]);
         list = new ProxyCtor(create(DOMTokenList.prototype), {__proto__:null,
             get(t,k,r) { return isIndex(k) ? at(k) ?? undefined : fallback(t,k,r); },
             has(t,k) { return isIndex(k) ? at(k) !== null : has(t,k); },
@@ -69,7 +72,7 @@
             }
         });
         save(owners, list, node);
-        save(lists, node, list);
+        save(cache, node, list); save(isFor,list,output);
         return list;
     }
     class DOMStringMap {
@@ -137,6 +140,7 @@
         save(maps,node,data);
         return data;
     }
+    define(HTMLOutputElement.prototype,"htmlFor",{__proto__:null,get(){return makeList(this,true)},set(v){set(this,"for",v)},configurable:true,enumerable:true});
     define(Element.prototype, "classList", {__proto__:null,get:classList, set(v){set(this,"class",v)}, configurable:true, enumerable:true});
     define(HTMLElement.prototype, "dataset", {__proto__:null,get:dataset, configurable:true, enumerable:true});
     define(globalThis, "DOMTokenList", {__proto__:null,value:DOMTokenList, writable:true, configurable:true});

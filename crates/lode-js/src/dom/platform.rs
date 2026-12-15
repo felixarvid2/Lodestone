@@ -67,6 +67,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             super::positions::highlights,
         ],
     )?;
+    factory(
+        ctx,
+        include_str!("elements.js"),
+        &[super::forms::collection, super::forms::owner],
+    )?;
+    super::image::install(ctx)?;
     super::idle::install(ctx)?;
     factory(ctx, include_str!("reader.js"), &[super::web::data_url])?;
     Ok(())
