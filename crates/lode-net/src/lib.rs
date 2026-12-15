@@ -31,6 +31,7 @@
 //! document navigation when the embedder supplies a [`Fetcher`]; `lode-shell --allow-network`
 //! supplies an `HttpFetcher`. Images and stylesheets over the network are not loaded yet.
 
+pub mod blob;
 pub mod body;
 mod cache;
 /// The network default, also exposed by the page's Navigator.
