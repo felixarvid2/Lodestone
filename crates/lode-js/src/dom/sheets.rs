@@ -81,7 +81,29 @@ fn link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue
     Ok(text.map_or_else(JsValue::null, |t| JsString::from(t).into()))
 }
 
+/// Gives a clean `<link>` sheet new text after a CSSOM mutation; `false` when the core refuses.
+fn set_link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
+    let text = args
+        .get(1)
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if text.len() > 262144 {
+        return Ok(false.into());
+    }
+    let text = text.to_std_string_lossy();
+    let taken = super::cssom::query(&shared, |host, doc| {
+        host.set_link_sheet_text(doc, id, &text)
+    })
+    .unwrap_or(false);
+    Ok(taken.into())
+}
+
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    super::platform::factory(ctx, include_str!("sheets.js"), &[split, adopt, link_text])?;
+    super::platform::factory(
+        ctx,
+        include_str!("sheets.js"),
+        &[split, adopt, link_text, set_link_text],
+    )?;
     Ok(())
 }

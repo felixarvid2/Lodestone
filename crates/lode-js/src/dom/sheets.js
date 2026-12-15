@@ -1,8 +1,9 @@
 // External response bytes reach this module only through linkText, which
 // returns the text of a <link> sheet when the core attests that its final
 // (post-redirect) result is origin-clean, and null otherwise (SecurityError).
-// Clean link sheets are read-only here: mutations throw NotSupportedError.
-(function (split, adopt, linkText) {
+// A mutation of a clean link sheet hands the new text to the core (setLinkText),
+// which checks the sheet is still clean and applies it at the next rendering update.
+(function (split, adopt, linkText, setLinkText) {
     "use strict";
     const states=new WeakMap(), links=new WeakMap(), lists=new WeakMap(), adopted=new WeakMap();
     const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
@@ -56,9 +57,11 @@
             if(arr && arr.includes(s.sheet))sync(s.doc,arr);
         }else{
             if(s.external){
-                // Recheck: the link may have changed to a sheet that is not clean.
-                if(linkText(s.owner)===null)fail("SecurityError");
-                fail("NotSupportedError");
+                // The core rechecks: the link may have changed to a sheet that is not clean.
+                const css=cap(text(s.rules));
+                if(!setLinkText(s.owner,css))fail("SecurityError");
+                s.last=css;
+                return;
             }
             const css=cap(text(s.rules));
             s.owner.textContent=css;

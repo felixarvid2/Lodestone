@@ -210,6 +210,28 @@ fn blob_images_render_in_img_and_css() {
         assert_eq!(wait(&mut v, 1), ["fetched"]);
         assert_eq!(pixel(&mut v, 10, 10), BLUE, "<img src=blob:>");
         assert_eq!(pixel(&mut v, 10, 60), BLUE, "background-image: url(blob:)");
+        // New uses: a fresh URL renders; the decoded URL once revoked, and a URL revoked
+        // before any use, do not. The image already showing keeps its picture.
+        assert!(v.evaluate_script(
+            r#"const add=(src,top)=>{const i=document.createElement("img");
+                i.setAttribute("src",src);
+                i.setAttribute("style","position:absolute;left:100px;top:"+top+"px");
+                document.body.append(i);};
+            const fresh=URL.createObjectURL(new Blob([bytes],{type:"image/png"}));
+            const early=URL.createObjectURL(new Blob([bytes],{type:"image/png"}));
+            URL.revokeObjectURL(early);
+            URL.revokeObjectURL(u);
+            add(fresh,0);add(u,60);add(early,120);"#
+        ));
+        wait(&mut v, 0);
+        assert_eq!(pixel(&mut v, 110, 10), BLUE, "a fresh URL");
+        assert_eq!(pixel(&mut v, 110, 70), WHITE, "revoked after its first use");
+        assert_eq!(pixel(&mut v, 110, 130), WHITE, "revoked before any use");
+        assert_eq!(
+            pixel(&mut v, 10, 10),
+            BLUE,
+            "the first image keeps its picture"
+        );
     })
 }
 
@@ -274,7 +296,9 @@ fn frames_have_their_own_stores_and_opaque_frames_none() {
 #[test]
 fn navigation_to_blob_urls_is_refused() {
     big_stack(|| {
-        let mut v = view(page("<p>page"), false);
+        let mock = page("<p>page");
+        mock.respond("https://a.test/other", 200, &[HTML], b"<p>other");
+        let mut v = view(mock, false);
         wait(&mut v, 0);
         assert!(v.evaluate_script(
             r#"const u=URL.createObjectURL(new Blob(["<p>x"],{type:"text/html"}));
@@ -284,6 +308,10 @@ fn navigation_to_blob_urls_is_refused() {
         assert_eq!(v.url().map(|u| u.as_str()), Some(PAGE));
         assert!(v.evaluate_script(r#"console.log(location.href)"#));
         assert_eq!(wait(&mut v, 1), [PAGE]);
+        // The control: the same navigation to an http(s) URL goes ahead.
+        assert!(v.evaluate_script(r#"location.href="/other""#));
+        wait(&mut v, 0);
+        assert_eq!(v.url().map(|u| u.as_str()), Some("https://a.test/other"));
     })
 }
 

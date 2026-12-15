@@ -787,7 +787,8 @@ documents is not consulted, by design).
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
-  `blob:`, other `about:`) is blocked.
+  `blob:`, other `about:`) is blocked. The image loader alone resolves `blob:` URLs, in the
+  document's own store, without `check_request` (see `blob:` URLs below).
 - Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
   count, so `http://host:25/` is blocked).
 - Non-canonical URLs: a URL whose serialization parses to a different URL (the `url` crate is
@@ -1473,10 +1474,16 @@ CSSOM reads of a `<link>` sheet go through `LayoutHost::link_sheet_text`, which
 returns the text only for an arrived, clean entry, and only when the document's
 real origin is that of its URL (a sandboxed, opaque document reads none). Every
 other case (pending, failed, blocked, CORS rejected, cross-origin without CORS, a
-host without the query, such as the parse-time host) throws `SecurityError` on
+host without the query, such as the parse-time host and the hosts of frame
+documents, so link sheets in frames are never readable) throws `SecurityError` on
 `cssRules`, `insertRule` and `deleteRule`, and on edits through rule objects
-taken earlier, rechecked at each mutation. Clean link sheets are read-only for
-now (`NotSupportedError`). `CSSImportRule.styleSheet` is always `null`, so an
+taken earlier. A mutation of a clean link sheet hands the sheet's new text to
+the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
+is readable as above and caps the text at 256 KiB
+(`stylesheets::MAX_LINK_OVERRIDE_BYTES`); the text replaces the fetched text in
+the cascade while the link names the same URL and CORS mode, and is dropped when
+it names another. A refused mutation throws `SecurityError` and is rolled back
+in the CSSOM. `CSSImportRule.styleSheet` is always `null`, so an
 imported sheet's rules are never exposed, whatever its origin; `href` is the
 request URL, not the final URL. Inline and constructed rules are readable. The
 host checks a constructed sheet as a nonce-less inline

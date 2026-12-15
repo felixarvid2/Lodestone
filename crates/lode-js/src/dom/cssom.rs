@@ -134,6 +134,17 @@ pub trait LayoutHost {
     ) -> Result<Option<String>, LayoutError> {
         Ok(None)
     }
+    /// A CSSOM mutation of the `<link>` sheet of `node`: its new text, taken only when
+    /// [`LayoutHost::link_sheet_text`] would answer for it now (checked again by the host). The
+    /// next rendering update applies it. `false`: refused (`SecurityError`).
+    fn set_link_sheet_text(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+        _: &str,
+    ) -> Result<bool, LayoutError> {
+        Ok(false)
+    }
     /// The border box of `node` as `[x, y, width, height]` in CSS px relative to the viewport;
     /// all zeros for an element without a box.
     fn bounding_rect(&mut self, doc: &mut Document, node: NodeId) -> Result<[f64; 4], LayoutError>;

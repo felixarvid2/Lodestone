@@ -3381,7 +3381,7 @@ impl View {
         image_net.blobs = script
             .as_ref()
             .and_then(|h| h.fetch.as_ref())
-            .map(|f| f.blob_store());
+            .map(|f| (f.blob_store(), origin.clone()));
         let mut images = images::load_with_policy(
             &document,
             &url,

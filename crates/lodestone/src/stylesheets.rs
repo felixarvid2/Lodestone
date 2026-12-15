@@ -87,6 +87,8 @@ pub const MAX_SHEETS_PER_PAGE: usize = 256;
 /// ([`FetchMode::Inline`]), and how long the first paint of a page waits for the sheets that
 /// were pending at the build ([`FetchMode::Async`]), measured from the start of the build.
 pub const BLOCKING_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest text a CSSOM mutation of a `<link>` sheet may give the sheet (the CSSOM's own cap).
+pub const MAX_LINK_OVERRIDE_BYTES: usize = 256 * 1024;
 
 /// What loading the external stylesheets of the current page did, see
 /// [`crate::View::stylesheet_stats`].
@@ -203,6 +205,10 @@ pub(crate) struct SheetCache {
     pending: HashSet<Key>,
     queue: VecDeque<QueuedFetch>,
     in_flight: usize,
+    /// Text that CSSOM mutations gave origin-clean `<link>` sheets, by element, with the key
+    /// of the sheet it replaces: used only while the element still names that key and the
+    /// fetched sheet is clean.
+    overrides: HashMap<NodeId, (Key, Arc<str>)>,
 }
 
 impl std::fmt::Debug for SheetCache {
@@ -235,6 +241,7 @@ impl SheetCache {
             pending: HashSet::new(),
             queue: VecDeque::new(),
             in_flight: 0,
+            overrides: HashMap::new(),
         }
     }
 
@@ -397,6 +404,7 @@ pub(crate) fn author_sheets(
         deadline,
         stats: StylesheetStats::default(),
         pending_uses: 0,
+        link_text: None,
     };
     let base = services.base_url;
     // The loader is used by both callbacks, one after the other, never at the same time.
@@ -444,6 +452,9 @@ struct Loader<'a, 'b> {
     stats: StylesheetStats,
     /// Uses (links and imports) of sheets that are pending, counted against the page cap.
     pending_uses: usize,
+    /// The replacement text of the `<link>` sheet being loaded (level 0 only), see
+    /// [`SheetCache::set_link_text`].
+    link_text: Option<Arc<str>>,
 }
 
 /// Whether the `rel` value has the `stylesheet` token and not `alternate`.
@@ -488,24 +499,6 @@ fn link_key(el: &lode_dom::ElementData, base: &Url) -> Option<Key> {
 }
 
 impl SheetCache {
-    /// The loaded sheet of the stylesheet `<link>` `node` as the cache holds it now, `None` when
-    /// it is not a usable stylesheet link or its sheet is pending, failed or blocked.
-    pub(crate) fn link_sheet(
-        &self,
-        document: &Document,
-        node: NodeId,
-        base: &Url,
-    ) -> Option<Arc<LoadedSheet>> {
-        let el = document.element(node)?;
-        if el.attr("disabled").is_some() {
-            return None;
-        }
-        match self.results.get(&link_key(el, base)?)? {
-            Fetched::Text(sheet) => Some(sheet.clone()),
-            _ => None,
-        }
-    }
-
     /// The text of the stylesheet `<link>` `node` if script in a document of origin `origin`
     /// may read it (CSSOM): the sheet has arrived, is origin-clean ([`LoadedSheet::clean`]) and
     /// `origin` is the origin of the document URL (so an opaque, sandboxed document reads none).
@@ -519,8 +512,51 @@ impl SheetCache {
         if origin.is_opaque() || *origin != lode_net::Origin::of(&self.document_url) {
             return None;
         }
-        let sheet = self.link_sheet(document, node, base)?;
-        sheet.clean.then(|| sheet.text.clone())
+        let el = document.element(node)?;
+        if el.attr("disabled").is_some() {
+            return None;
+        }
+        let key = link_key(el, base)?;
+        self.clean_text(node, &key)
+    }
+
+    /// The text of the sheet of `key` for the link `node` when that sheet arrived and is clean:
+    /// the CSSOM's replacement text if it made one for this key, else the fetched text.
+    fn clean_text(&self, node: NodeId, key: &Key) -> Option<Arc<str>> {
+        match self.results.get(key)? {
+            Fetched::Text(sheet) if sheet.clean => Some(
+                self.overrides
+                    .get(&node)
+                    .filter(|(k, _)| k == key)
+                    .map_or_else(|| sheet.text.clone(), |(_, t)| t.clone()),
+            ),
+            _ => None,
+        }
+    }
+
+    /// A CSSOM mutation of the `<link>` sheet of `node`: replaces its text with `text` if script
+    /// in a document of origin `origin` may read it ([`SheetCache::readable_link_text`], checked
+    /// again now) and `text` is at most [`MAX_LINK_OVERRIDE_BYTES`]. The caller collects the
+    /// sheets again. Returns whether the text was taken.
+    pub(crate) fn set_link_text(
+        &mut self,
+        document: &Document,
+        node: NodeId,
+        (base, origin): (&Url, &lode_net::Origin),
+        text: &str,
+    ) -> bool {
+        if text.len() > MAX_LINK_OVERRIDE_BYTES
+            || self
+                .readable_link_text(document, node, base, origin)
+                .is_none()
+        {
+            return false;
+        }
+        let Some(key) = document.element(node).and_then(|el| link_key(el, base)) else {
+            return false;
+        };
+        self.overrides.insert(node, (key, Arc::from(text)));
+        true
     }
 
     /// The loaded sheet for `url` fetched in mode `cors` (links and imports), for tests.
@@ -546,6 +582,22 @@ impl Loader<'_, '_> {
             return Vec::new();
         };
         self.stats.links += 1;
+        // A CSSOM mutation's text replaces the fetched text of a clean sheet of the same key;
+        // it is dropped once the link names another sheet.
+        if self
+            .cache
+            .overrides
+            .get(&node)
+            .is_some_and(|(k, _)| *k != (url.clone(), cors))
+        {
+            self.cache.overrides.remove(&node);
+        }
+        self.link_text = self
+            .cache
+            .overrides
+            .get(&node)
+            .filter(|(k, _)| *k == (url.clone(), cors))
+            .and_then(|_| self.cache.clean_text(node, &(url.clone(), cors)));
         let gates = vec![MediaCondition::parse(el.attr("media").unwrap_or(""))];
         let referrer = NavReferrer {
             source: self.services.document_url.clone(),
@@ -560,6 +612,7 @@ impl Loader<'_, '_> {
             cors,
             &mut out,
         );
+        self.link_text = None;
         out
     }
 
@@ -619,8 +672,11 @@ impl Loader<'_, '_> {
         // `url()` and `@import` in the sheet resolve against the sheet's location: the URL of
         // its response, after redirects (CSSOM, "location").
         let base = &loaded.final_url;
-        let sheet =
-            lode_css::parse_stylesheet_with_base(&loaded.text, Origin::Author, gates, Some(base));
+        let text = match self.link_text.take() {
+            Some(t) if depth == 0 && loaded.clean => t,
+            _ => loaded.text.clone(),
+        };
+        let sheet = lode_css::parse_stylesheet_with_base(&text, Origin::Author, gates, Some(base));
         stack.push(url.clone());
         for import in sheet.imports() {
             let Some(target) = resolve(base, &import.href) else {

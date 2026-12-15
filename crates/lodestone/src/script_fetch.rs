@@ -222,7 +222,8 @@ impl ScriptFetch {
     /// Preserve a completion at the task budget boundary. Do not busy-poll
     /// inflight requests: the worker wakes the embedder on arrival.
     pub(crate) fn has_ready(&self) -> bool {
-        if !self.ready.borrow().is_empty() {
+        // A queued `blob:` fetch is ready, but stays unresolved until `next` delivers it.
+        if !self.ready.borrow().is_empty() || !self.blob_queue.borrow().is_empty() {
             return true;
         }
         if let Some(item) = self.next() {

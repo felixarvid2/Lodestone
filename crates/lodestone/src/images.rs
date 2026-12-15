@@ -10,6 +10,10 @@
 //! - the embedder's [`ResourcePolicy`] decides next (every scheme; a block queues
 //!   [`crate::ViewEvent::ResourceBlocked`], and for `http(s)` every redirect hop is asked too);
 //! - `data:` URLs go through `lode_net::data_url`, synchronously;
+//! - `blob:` URLs (refused by `check_request`) resolve synchronously in the document's own
+//!   `blob:` URL store (`lode_net::blob`), for the document's origin and only while live: a new
+//!   use of a revoked URL fails even when an earlier use decoded it. Without a store (frame
+//!   documents, no scripting) they are broken images; a `blob:` image taints a canvas;
 //! - `file:` URLs are read with `lode_net::file::read_file` when [`crate::EngineConfig`] allows
 //!   `file:` URLs, synchronously, so a document the embedder gave a `file:` base URL cannot read
 //!   files through its images when file access is off;
@@ -117,7 +121,8 @@ pub(crate) struct ImageNet {
     pub(crate) top_url: Option<Url>,
     /// The document's `blob:` URL store (see `lode_net::blob`): `blob:` images and CSS images
     /// of the document resolve in it, synchronously. `None`: `blob:` images fail.
-    pub(crate) blobs: Option<lode_net::blob::SharedBlobStore>,
+    /// The store comes with the document's real origin, the requester of every lookup.
+    pub(crate) blobs: Option<(lode_net::blob::SharedBlobStore, Origin)>,
 }
 
 /// A worker's answer for one image URL.
@@ -525,6 +530,11 @@ impl PageImages {
     ) -> Option<Arc<DecodedImage>> {
         let key = (url.clone(), cors);
         if let Some(known) = self.resources.get(&key) {
+            // A new use of a `blob:` URL needs the URL to be live now: a revoked one fails even
+            // though an earlier use decoded it (images showing it already keep it).
+            if url.scheme() == "blob" && self.blob_entry(url).is_none() {
+                return None;
+            }
             return known.clone();
         }
         if self.loading.contains(&key) {
@@ -550,6 +560,12 @@ impl PageImages {
         }
         self.refresh_counts();
         loaded
+    }
+
+    /// The live entry of a `blob:` URL in the document's store, for the document's origin.
+    fn blob_entry(&self, url: &Url) -> Option<lode_net::blob::BlobEntry> {
+        let (store, origin) = self.net.as_ref()?.blobs.as_ref()?;
+        store.lock().ok()?.resolve(url, origin)
     }
 
     /// A `data:`, `file:` or `blob:` image, loaded and decoded now.
@@ -582,8 +598,7 @@ impl PageImages {
         let bytes = match url.scheme() {
             // The store answers only for the document URL's origin, and only for live URLs.
             "blob" => {
-                let store = self.net.as_ref()?.blobs.as_ref()?.lock().ok()?;
-                let entry = store.resolve(url, &Origin::of(&self.document_url))?;
+                let entry = self.blob_entry(url)?;
                 if entry.bytes.len() as u64 > limits::MAX_IMAGE_BYTES {
                     return None;
                 }
