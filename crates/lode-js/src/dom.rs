@@ -684,6 +684,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     // Before any page script: the lazy bindings' primordials are captured here.
+    platform::lifecycle(ctx)?;
     matrix::install(ctx)?;
     let lazy = lazy::Lazy::new(ctx)?;
     media::install(ctx)?;

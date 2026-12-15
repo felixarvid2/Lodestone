@@ -181,6 +181,8 @@ pub(crate) struct ScriptHost {
     pub(crate) hidden: bool,
     max_touch: u8,
     pub(crate) online: bool,
+    pub(crate) modified: Option<i64>,
+    pub(crate) window_name: String,
     ready: lode_js::dom::ReadyState,
     pub(crate) charset: &'static str,
     viewport: lode_css::Viewport,
@@ -341,6 +343,8 @@ impl ScriptHost {
             hidden: false,
             max_touch: 0,
             online: true,
+            modified: None,
+            window_name: String::new(),
             el: None,
             fonts: lode_js::dom::fonts::Registry::new(
                 crate::fonts::MAX_DECLARED_FACES,
@@ -909,6 +913,8 @@ impl ScriptHost {
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             el.configure_view(self.hidden, self.max_touch);
             el.js_mut().set_online(self.online);
+            el.js_mut()
+                .set_lifecycle(self.window_name.clone(), self.modified);
             if let Some(windows) = self.windows.clone() {
                 el.js_mut().set_secure_context(windows.secure_context());
                 let out = self.out.clone();

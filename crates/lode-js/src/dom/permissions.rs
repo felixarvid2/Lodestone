@@ -15,6 +15,8 @@ pub enum Request {
     PointerLock,
     LeavePointerLock,
     RequestNotifications,
+    /// Cancel keeps this document. Every other answer allows departure.
+    BeforeUnload,
     ShowNotification {
         id: u32,
         title: String,

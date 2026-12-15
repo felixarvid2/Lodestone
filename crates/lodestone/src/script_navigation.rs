@@ -231,6 +231,22 @@ impl View {
         }
     }
 
+    pub(crate) fn navigation_signal(&mut self, reason: &str) {
+        if self
+            .page
+            .as_ref()
+            .and_then(|p| p.script.as_ref())
+            .and_then(|s| s.el.as_ref())
+            .is_some()
+        {
+            self.script_action(lode_js::dom::interaction::Action {
+                kind: "navigation",
+                text: reason.into(),
+                ..Default::default()
+            });
+        }
+    }
+
     pub(crate) fn same_document_events(&mut self, old: Url, new: Url, traversal: bool) {
         let (Some(nav), Some(i)) = (self.script_navigation(), self.history_index) else {
             return;
@@ -241,6 +257,7 @@ impl View {
         if !self.dom_listening() {
             return;
         }
+        self.navigation_signal(if traversal { "traverse" } else { "fragment" });
         if traversal {
             self.dom_dispatch(
                 HostTarget::Window,

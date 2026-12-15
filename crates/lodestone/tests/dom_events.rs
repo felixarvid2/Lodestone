@@ -2025,3 +2025,31 @@ fn picker_denial_cancel_reset_and_caps() {
         assert_eq!(messages(&settle(&mut v)), ["1 true", "0 false"]);
     });
 }
+
+#[test]
+fn beforeunload_requires_activation_and_a_host_veto() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let body = r#"<!doctype html><button>ok</button><script>window.onbeforeunload=e=>{e.returnValue="stay"};</script>"#;
+        let mut v = hosted_page(body, |_| D::Cancel);
+        settle(&mut v);
+        v.load_html("<p>other", Url::parse("https://a.test/other").unwrap());
+        assert!(v.url().unwrap().as_str().ends_with("/other"));
+        let mut v = hosted_page(body, |_| D::Cancel);
+        settle(&mut v);
+        click_at(&mut v, 13., 14.);
+        v.load_html("<p>other", Url::parse("https://a.test/other").unwrap());
+        let ev = settle(&mut v);
+        assert!(
+            ev.iter().any(|e| matches!(
+                e,
+                ViewEvent::WebPermission {
+                    request: R::BeforeUnload,
+                    ..
+                }
+            )),
+            "{ev:?}"
+        );
+        assert_eq!(v.url(), Some(&url()));
+    });
+}
