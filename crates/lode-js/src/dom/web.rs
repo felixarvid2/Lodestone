@@ -216,7 +216,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
 /// into it.
 pub(super) static PATTERN: lazy::Binding = lazy::Binding {
     source: include_str!("web/pattern.js"),
-    hooks: &[pattern::groups],
+    hooks: &[pattern::groups, url::pattern_parts],
 };
 
 /// The streams and compression streams, installed lazily (see `lazy.rs`): Rust never calls into

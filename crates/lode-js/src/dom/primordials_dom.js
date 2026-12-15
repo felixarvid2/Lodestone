@@ -27,7 +27,6 @@
     record.Document = Document;
     record.page = document;
     record.create = Object.create;
-    record.indexString=base.uncurry(String.prototype.indexOf);
     record.lower = base.uncurry(String.prototype.toLowerCase);
     record.trim = base.uncurry(String.prototype.trim);
     record.cut = base.uncurry(String.prototype.slice);

@@ -150,6 +150,26 @@ fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<Url>> {
     Ok(parsed.ok())
 }
 
+/// Parse exactly as the URL constructor does, including the encoded size and
+/// pair limits. URLPattern needs the original components without exposing a
+/// temporary URL to accessors installed by page code.
+pub(super) fn pattern_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let parsed = parse(args, ctx)?.ok_or_else(|| type_error("Invalid URL"))?;
+    let data = Data::with_url(parsed)?;
+    let url = data.url.as_ref().ok_or_else(illegal)?;
+    let components = [
+        url.scheme(),
+        quirks::username(url),
+        quirks::password(url),
+        quirks::hostname(url),
+        quirks::port(url),
+        quirks::pathname(url),
+        url.query().unwrap_or_default(),
+        url.fragment().unwrap_or_default(),
+    ];
+    Ok(JsArray::from_iter(components.map(text), ctx).into())
+}
+
 fn make_url(url: Url, proto: JsObject, ctx: &Context) -> JsResult<JsValue> {
     let p = ctx
         .get_data::<Classes>()

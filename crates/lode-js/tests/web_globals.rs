@@ -176,3 +176,47 @@ fn clone_limits_are_shared_by_containers() {
         "QuotaExceededError,QuotaExceededError,DataCloneError",
     );
 }
+
+#[test]
+fn parameter_records_and_live_iteration_do_not_expose_work_arrays() {
+    check(
+        r#"
+        let calls=0;
+        function replaced(){calls++;throw Error("internal iterator")}
+        const iter=Symbol.iterator, entries=URLSearchParams.prototype.entries;
+        entries.prototype[iter]=replaced;
+        entries.prototype.next=replaced;
+        Object.defineProperty(Array.prototype,iter,{value:replaced});
+        Object.defineProperty(Array.prototype,"0",{set:replaced,configurable:true});
+        const p=new URLSearchParams({a:"1",b:"2",c:"3"});
+        let seen="";
+        p.forEach(function(v,k,obj){
+           if(this!==p||obj!==p)throw Error("receiver");
+           seen+=k+v;
+           if(k==="a"){p.delete("b");p.append("z","4")}
+        },p);
+        const keys=p.keys(),values=p.values();
+        const first=keys.next().value+values.next().value;
+        p.set("c","5");
+        seen+":"+first+":"+keys.next().value+values.next().value+":"+calls
+    "#,
+        "a1c3z4:a1:c5:0",
+    );
+}
+
+#[test]
+fn parameter_sequence_still_uses_and_closes_the_callers_iterators() {
+    check(
+        r#"
+        let outer=0,inner=0;
+        const invalid={
+            *[Symbol.iterator](){try{yield "1";yield "2";yield "3"}finally{inner++}}
+        };
+        const init={*[Symbol.iterator](){try{yield invalid}finally{outer++}}};
+        let error;
+        try{new URLSearchParams(init)}catch(e){error=e.name}
+        error+":"+outer+":"+inner
+    "#,
+        "TypeError:1:1",
+    );
+}

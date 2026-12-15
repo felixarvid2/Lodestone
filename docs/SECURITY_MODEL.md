@@ -2142,7 +2142,7 @@ on the documents that scripts can create and modify.
   superclass a page swaps under a derived interface never receive an internal object from the
   audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
   fonts, SVG, patterns, validation, channels, tree walking, ARIA, media, layout observers,
-  `IndexedDB` requests, transaction snapshots,
+  `URLSearchParams`, `URLPattern`, `IndexedDB` requests, transaction snapshots,
   keys and cursor state, fetch, `Headers`,
   `FormData`, `Request`, `Response`, XHR, abort signals, file reader, drag and clipboard data,
   blob, structured clone, cookie store, idle callbacks, user timing, the timeline's entry buffers,
@@ -2154,7 +2154,7 @@ on the documents that scripts can create and modify.
   drag, clipboard, toggle and composition) are made by the original
   parent constructor, and every init record they hand an event constructor has no prototype, so
   that a parent the page swaps under the interface never runs. Not yet audited: the
-  URL binding and `await` and `.then`
+  use of `await` and `.then`
   on internal promises (fetch, XHR, file reader). The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the
