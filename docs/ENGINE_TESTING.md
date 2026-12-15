@@ -418,8 +418,10 @@ median and minimum wall time of each. The loads are the functions `measured_star
 `measured_startup_frames`, so callgrind can select one of them
 (`valgrind --tool=callgrind --collect-atstart=no --toggle-collect='*measured_startup_frames*'`, with
 `LODE_MEASURE_RUNS=1`; `measured_startup_single` also runs for the warm-up, so its count covers two
-loads). Baseline (2026-12-15) and what the cost consists of: "Context startup with the DOM bindings"
-in `docs/design/JS_GATE.md`. No test asserts on these timings.
+loads). Baseline (2026-12-15), the effect of lazy bindings and what the cost consists of: "Context
+startup with the DOM bindings" in `docs/design/JS_GATE.md`. `crates/lode-js/tests/lazy_bindings.rs`
+checks that lazily installed bindings have the surface of an eager install and never call page
+code while they install. No test asserts on these timings.
 
 ### Plain text block reuse
 
