@@ -391,6 +391,7 @@ pub struct Document {
     design_mode: bool,
     canvas_epochs: HashMap<NodeId, u32>,
     layers: Vec<(NodeId, Layer)>,
+    details_toggles: Vec<(NodeId, bool)>,
     custom: Option<Box<custom::Registry>>,
     positions: positions::Positions,
     log: MutationLog,
@@ -434,6 +435,7 @@ impl Document {
             design_mode: false,
             canvas_epochs: HashMap::new(),
             layers: vec![],
+            details_toggles: vec![],
             custom: None,
             positions: Default::default(),
             log: MutationLog::default(),
@@ -838,6 +840,17 @@ impl Document {
         next: Option<NodeId>,
     ) {
         if let Mutation::Attribute { node, name } = &m
+            && name == "open"
+            && self.is_details(*node)
+            && self
+                .element(*node)
+                .is_some_and(|e| e.attr("open").is_some() != old.is_some())
+            && self.details_toggles.len() < 1024
+            && !self.details_toggles.iter().any(|(n, _)| n == node)
+        {
+            self.details_toggles.push((*node, old.is_some()));
+        }
+        if let Mutation::Attribute { node, name } = &m
             && let Some(kind) = self.layer(*node)
             && ((kind == Layer::Modal
                 && name == "open"
@@ -924,7 +937,36 @@ impl Document {
             e.set_attr(name, value);
             None
         };
+        let opened = name.eq_ignore_ascii_case("open") && old.is_none();
+        let regroup = name.eq_ignore_ascii_case("name");
         self.record_detail(change, old.as_deref(), None, None);
+        if (opened || regroup)
+            && self.is_details(id)
+            && let Some(group) = self
+                .element(id)
+                .filter(|e| e.attr("open").is_some())
+                .and_then(|e| e.attr("name"))
+                .filter(|s| !s.is_empty())
+        {
+            let root = self.ancestors(id).last().unwrap_or(id);
+            let others: Vec<_> = self
+                .descendants(root)
+                .filter(|&n| {
+                    n != id
+                        && self.is_details(n)
+                        && self.element(n).is_some_and(|e| {
+                            e.attr("open").is_some() && e.attr("name") == Some(group)
+                        })
+                })
+                .collect();
+            if regroup && !others.is_empty() {
+                self.remove_attribute(id, "open");
+            } else {
+                for n in others {
+                    self.remove_attribute(n, "open");
+                }
+            }
+        }
         true
     }
 

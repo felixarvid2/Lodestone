@@ -1112,6 +1112,21 @@ commit on blur or Enter. Script value assignments are silent. Focus moves
 deliver blur, focusout, focusin and focus in that order. Script focus reveals
 the control unless preventScroll is set. Autofocus runs once at page load.
 
+### Part 26 – submission, layers and associated elements
+
+requestSubmit validates and dispatches SubmitEvent. Editing a formdata list
+affects that submission through the usual navigation planner. submit() skips
+events. The submitter can override method, encoding, action and validation.
+formTarget reflects the attribute. The core still navigates only the current
+view and still refuses native multipart POST. JS Fetch has its own existing
+multipart support. Associated element state is restored on same-document
+history traversal. No persistent autofill database is involved.
+
+Modal dialogs and popovers use the existing painted top layer. Escape honors
+closedby. Hint popovers dismiss above their auto parent and manual ones stay
+open. Changes to open on details coalesce per checkpoint. Name groups use
+the same document mutation path for pointer, key and script changes.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

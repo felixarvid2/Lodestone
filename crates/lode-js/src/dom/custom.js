@@ -107,12 +107,13 @@
         const changes=take();
         if(depth>=12)return;
         for(let i=0;i<changes.length;i++){
-            const [el,key,args]=changes[i];
+            const el=changes[i][0],key=changes[i][1],args=changes[i][2];
             if(key==="connectedCallback"&&get(instances,el)===undefined)upgrade(el);
             else invoke(el,key,args);
         }
         controls.sync(invoke);
     }
+    def(globalThis,"__lodeFormHistory",{__proto__:null,value:(from,to,kind)=>controls.transition(from,to,kind,invoke)});
     def(globalThis,"__lodeCustom",{__proto__:null,value:deliver});
     method(D,"createElement",function(name){
         const el=arguments.length?create(this,name):create(this);
@@ -155,8 +156,8 @@
             try{
                 const proto=ctor.prototype;
                 if(!proto||typeof proto!=="object")throw new Type("Expected prototype");
-                d={name,ctor,proto,observed:[],associated:!!ctor.formAssociated};
-                for(const key of ["connectedCallback","disconnectedCallback","adoptedCallback","attributeChangedCallback","formAssociatedCallback","formResetCallback","formDisabledCallback"]){
+                d={__proto__:null,name,ctor,proto,observed:setProto([],null),associated:!!ctor.formAssociated};
+                for(const key of ["connectedCallback","disconnectedCallback","adoptedCallback","attributeChangedCallback","formAssociatedCallback","formResetCallback","formDisabledCallback","formStateRestoreCallback"]){
                     const callback=proto[key];
                     if(callback!==undefined&&typeof callback!=="function")throw new Type("Invalid callback");
                     d[key]=callback;

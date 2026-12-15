@@ -1639,6 +1639,29 @@ pub fn entry_list(
     Ok(out)
 }
 
+/// Apply the native entry-list limits and newline rules to formdata event edits.
+pub fn edited_entry_list(
+    mut entries: Vec<(String, String)>,
+    limit: usize,
+) -> Result<Vec<(String, String)>, EntryListError> {
+    if entries.len() > MAX_FORM_CONTROLS {
+        return Err(EntryListError::TooManyEntries);
+    }
+    let mut remaining = limit;
+    for (name, value) in &mut entries {
+        for part in [name, value] {
+            if part.len() > remaining {
+                return Err(EntryListError::TooLarge);
+            }
+            *part = normalize_newlines(part);
+            remaining = remaining
+                .checked_sub(part.len())
+                .ok_or(EntryListError::TooLarge)?;
+        }
+    }
+    Ok(entries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

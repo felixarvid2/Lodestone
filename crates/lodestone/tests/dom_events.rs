@@ -2198,3 +2198,52 @@ fn view_enter_and_leave_precede_move_at_each_boundary() {
         );
     });
 }
+
+#[test]
+fn details_group_toggle_coalesces_and_keyboard_activates() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<details name=g><summary id=s>a</summary></details><details name=g><summary>b</summary></details>
+ <script>
+ const [a,b]=document.querySelectorAll("details");
+ for(const el of [a,b])el.ontoggle=e=>console.log(el===a?"a":"b",e.oldState,e.newState);
+ a.open=true;a.open=false;a.open=true;b.open=true;
+ console.log(a.open,b.open,a instanceof HTMLDetailsElement);
+ document.querySelector("summary").focus();
+ </script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            ["false true true", "a closed closed", "b closed open"]
+        );
+        key(&mut v, Key::Enter);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["a closed open", "b open closed"]
+        );
+    });
+}
+
+#[test]
+fn dialog_closedby_and_hint_popover_dismissal() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<dialog closedby=none><div popover=auto></div><div popover=hint></div></dialog><script>
+ const d=document.querySelector("dialog"),[a,b]=d.querySelectorAll("div");
+ d.oncancel=()=>console.log("cancel");d.onclose=()=>console.log("close",d.returnValue);
+ d.showModal();a.showPopover();b.showPopover();
+ </script>"#,
+        );
+        key(&mut v, Key::Escape);
+        v.evaluate_script("console.log(a.matches(':popover-open'),b.matches(':popover-open'))");
+        key(&mut v, Key::Escape);
+        key(&mut v, Key::Escape);
+        v.evaluate_script("console.log(d.closedBy,d.open);d.requestClose('done')");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["true false", "none true", "cancel", "close done"]
+        );
+    });
+}

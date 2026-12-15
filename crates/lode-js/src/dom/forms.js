@@ -45,6 +45,15 @@
     for (const p of [input, select]) reflected(p,"multiple",true);
     reflected(button,"value");
     reflected(form,"name");
+    reflected(form,"target");
+    for(const p of [button,input]){
+        for(const k of ["formAction","formMethod","formEnctype","formTarget"])reflected(p,k);
+    }
+    const details=HTMLDetailsElement.prototype;
+    reflected(details,"open",true);
+    reflected(details,"name");
+    reflected(HTMLElement.prototype,"inert",true);
+    reflected(HTMLElement.prototype,"autofocus",true);
     prop(option,"defaultSelected",function () { return has(this,"selected"); },
         function (value) { toggle(this,"selected",!!value); });
     prop(area,"type",() => "textarea");
@@ -93,6 +102,7 @@
         try {
             if (dispatch(this,new E("reset",{bubbles:true,cancelable:true}))) {
                 reset(this);
+                __lodeCustom();
                 for(const n of collection(this,0)){
                     const initial=read(defaults,n);
                     if(initial!==undefined){forget(defaults,n);n.textContent=initial}

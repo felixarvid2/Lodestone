@@ -97,6 +97,7 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "unhandledrejection",
     "rejectionhandled",
     "invalid",
+    "formdata",
     "submit",
     "reset",
     "load",

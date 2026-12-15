@@ -2196,7 +2196,10 @@ impl View {
             doc: &mut page.document,
             keep: &mut page.editor_keep,
         });
-        if page.document.has_pending_mutations() || page.document.has_observations() {
+        if page.document.has_pending_mutations()
+            || page.document.has_observations()
+            || page.document.has_detail_toggles()
+        {
             self.wake();
         }
         Some(r)

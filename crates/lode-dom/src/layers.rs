@@ -67,3 +67,13 @@ impl Document {
         self.layers = layers;
     }
 }
+
+impl Document {
+    pub fn has_detail_toggles(&self) -> bool {
+        !self.details_toggles.is_empty()
+    }
+    /// One record per changed details, in order of its first transition.
+    pub fn take_detail_toggles(&mut self) -> Vec<(NodeId, bool)> {
+        std::mem::take(&mut self.details_toggles)
+    }
+}

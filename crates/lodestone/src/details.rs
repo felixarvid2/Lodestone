@@ -14,10 +14,10 @@
 //!   Enter and Space on it toggle.
 //! - **Exclusivity** ("ensure details exclusivity", HTML §4.11.1): `details` elements of one
 //!   document with the same non-empty `name` form a group; opening one closes the others, and at
-//!   load only the first open one of a group stays open. Done for the user's toggle and at load;
-//!   an `open` set through [`View::mutate`] does not close the others (not done).
+//!   load only the first open one of a group stays open. Later open and name attribute changes
+//!   go through Document, which queues coalesced toggle events for script.
 //!
-//! Not done: the `toggle` event, `::details-content`, `hidden=until-found`, find-in-page opening
+//! Not done: `::details-content`, `hidden=until-found`, find-in-page opening
 //! a closed `details`, animations. The default summary is generated content, so it is not
 //! focusable and has no Tab stop.
 
@@ -168,7 +168,6 @@ impl View {
             doc.remove_attribute(details, "open");
         } else {
             doc.set_attribute(details, "open", "");
-            close_others(doc, details);
         }
         self.state_changed();
     }
@@ -177,25 +176,6 @@ impl View {
 /// The `name` of a details element (`None` when absent or empty).
 fn group_name(doc: &Document, n: NodeId) -> Option<&str> {
     doc.element(n)?.attr("name").filter(|s| !s.is_empty())
-}
-
-/// Closes every other open `details` with the same `name` as `keep`.
-fn close_others(doc: &mut Document, keep: NodeId) {
-    let Some(name) = group_name(doc, keep).map(str::to_owned) else {
-        return;
-    };
-    let others: Vec<NodeId> = doc
-        .descendants(doc.root())
-        .filter(|&n| {
-            n != keep
-                && doc.is_details(n)
-                && doc.element(n).is_some_and(|e| e.attr("open").is_some())
-                && group_name(doc, n) == Some(name.as_str())
-        })
-        .collect();
-    for n in others {
-        doc.remove_attribute(n, "open");
-    }
 }
 
 /// At load: of each `name` group keeps only the first open `details` (tree order) open.

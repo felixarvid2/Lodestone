@@ -37,6 +37,33 @@ fn submitter(s: &Rc<Shared>, id: NodeId, v: Option<&JsValue>) -> JsResult<Option
 }
 
 fn schedule(shared: &Shared, id: NodeId, button: Option<NodeId>) -> JsResult<JsValue> {
+    schedule_entries(shared, id, button, None)
+}
+
+// Use the same queued navigation and security decisions after a formdata listener edits the list.
+pub(in crate::dom) fn edited(args: &[JsValue]) -> JsResult<JsValue> {
+    let (id, s) = form(&args[0])?;
+    let button = submitter(&s, id, args.get(2))?;
+    let data = args
+        .get(3)
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if data.len() > 8 << 20 {
+        return Err(s.exc("QuotaExceededError", "Form data limit"));
+    }
+    let entries: Vec<(String, String)> =
+        serde_json::from_str(&data.to_std_string_lossy()).map_err(|_| illegal())?;
+    if entries.len() > 1024 {
+        return Err(s.exc("QuotaExceededError", "Form data limit"));
+    }
+    schedule_entries(&s, id, button, Some(entries))
+}
+fn schedule_entries(
+    shared: &Shared,
+    id: NodeId,
+    button: Option<NodeId>,
+    entries: Option<Vec<(String, String)>>,
+) -> JsResult<JsValue> {
     if shared.navigation.borrow().is_none() {
         return Ok(JsValue::undefined());
     }
@@ -51,6 +78,7 @@ fn schedule(shared: &Shared, id: NodeId, button: Option<NodeId>) -> JsResult<JsV
         Request::Submit {
             form: id,
             submitter: button,
+            entries,
         },
     )
 }

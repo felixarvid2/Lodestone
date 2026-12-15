@@ -26,7 +26,22 @@ pub(super) fn needs_default(s: &Shared, target: &Recv, ty: &str) -> JsResult<boo
         _ => false,
     })
 }
+pub(crate) fn pending(ctx: &Context) -> bool {
+    ctx.get_data::<events::SharedHandle>()
+        .is_some_and(|s| s.0.doc().is_ok_and(|d| d.has_detail_toggles()))
+}
 fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if args.first().and_then(JsValue::as_number) == Some(8.) {
+        let s = events::shared_of(ctx)?;
+        let changes = s.doc_mut()?.take_detail_toggles();
+        let mut batch = vec![];
+        for (id, old) in changes {
+            if let Some(new) = s.doc()?.element(id).map(|e| e.attr("open").is_some()) {
+                batch.extend([wrap(&s, id)?, old.into(), new.into()]);
+            }
+        }
+        return Ok(JsArray::from_iter(batch, ctx).into());
+    }
     if args.is_empty() {
         let s = events::shared_of(ctx)?;
         let layers = s.doc()?.top_layer().to_vec();
@@ -38,6 +53,13 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     }
     let (id, s) = this_element(&args[0])?;
     if let Some(action) = args.get(1).and_then(JsValue::as_number) {
+        if action == 7. {
+            let path = events::build_path(&s, &Recv::Key(Tk::Node(id)), "formdata")?;
+            return Ok(events::any_listener(&s, &path, "formdata").into());
+        }
+        if action == 6. {
+            return super::navigation::form::edited(args);
+        }
         if action == 4. {
             return Ok(s.doc()?.inert(id).into());
         }

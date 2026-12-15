@@ -103,7 +103,7 @@ mod idle;
 mod image;
 mod inline_style;
 mod interfaces;
-mod layers;
+pub(crate) mod layers;
 pub mod lazy;
 mod lookup;
 mod markup;
@@ -247,6 +247,7 @@ struct Protos {
     script: JsObject,
     link: JsObject,
     style_element: JsObject,
+    details: JsObject,
     dialog: JsObject,
     canvas: JsObject,
     iframe: JsObject,
@@ -542,6 +543,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "script" => &p.script,
                 "link" => &p.link,
                 "style" => &p.style_element,
+                "details" => &p.details,
                 "dialog" => &p.dialog,
                 "canvas" => &p.canvas,
                 "iframe" => &p.iframe,

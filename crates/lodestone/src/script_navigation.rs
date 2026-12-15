@@ -89,7 +89,11 @@ impl ScriptNavigation {
                         Action::Load { entry, replace }
                     }
                     Request::Traverse(delta) => Action::Traverse(delta),
-                    Request::Submit { form, submitter } => Action::Submit {
+                    Request::Submit {
+                        form,
+                        submitter,
+                        entries,
+                    } => Action::Submit {
                         form,
                         // Snapshot successful controls and submitter overrides now.
                         plan: submit::plan(
@@ -98,6 +102,7 @@ impl ScriptNavigation {
                             &document_base(doc, source),
                             form,
                             submitter,
+                            entries,
                             policy(),
                         ),
                     },

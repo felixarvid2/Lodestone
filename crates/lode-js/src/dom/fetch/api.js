@@ -180,42 +180,69 @@
         if (list.length > 1024 || size > 1048576) throw new Type("FormData limit");
         data.list = list;
     }
-    class FormData {
-        constructor(form = undefined) {
-            set(formData,this,{list:[]});
-            if (form === undefined) return;
-            if (!(form instanceof HTMLFormElement)) throw new Type("Expected a form");
-            const controls=Array.from(form.elements);
-            for (let i = 0; i < controls.length; ++i) {
-                const c = controls[i], name = c.getAttribute("name");
-                const entries=customEntries?.(c);
-                if(entries){for(const [k,v] of entries)if(k)formEdit(this,k,v,"append");continue}
-                if(!["input","select","textarea"].includes(c.localName)||c.matches(":disabled"))continue;
-                const t = lower(c.getAttribute("type") || "text");
-                if (!name || c.hasAttribute("disabled") || token(/^(button|reset|submit|image)$/,t)) continue;
-                if(t==="file"){
-                    const files=c.files;
-                    if(!files?.length)formEdit(this,name,new FileCtor([],"",{__proto__:null,type:"application/octet-stream"}),"append");
-                    else for(let j=0;j<files.length;j++)formEdit(this,name,files[j],"append");
-                    continue;
+    const bare=Object.setPrototypeOf, dispatchForm=bind(EventTarget.prototype.dispatchEvent);
+    const constructing=new WeakSet(),activeForm=bind(WeakSet.prototype.has),beginForm=bind(WeakSet.prototype.add),endForm=bind(WeakSet.prototype.delete);
+    const FormCtor=HTMLFormElement,Exception=DOMException;
+    class FormDataEvent extends Event {
+        constructor(type,init){
+            super(type,init);
+            if(!get(formData,init?.formData))throw new Type("Expected formData");
+            bare(this,FormDataEvent.prototype);
+            define(this,"formData",{__proto__:null,value:init.formData,enumerable:true});
+        }
+    }
+    function populate(fd,form,submitter){
+        const controls=form.elements;
+        for(let i=0;i<controls.length;i++){
+            const c=controls[i],name=c.getAttribute("name");
+            const entries=customEntries?.(c);
+            if(entries){
+                for(let j=0;j<entries.length;j++){
+                    const pair=entries[j];if(pair[0])formEdit(fd,pair[0],pair[1],"append");
                 }
-                if ((t === "checkbox" || t === "radio") && !c.checked) continue;
-                if (c.localName === "select") {
-                    const opts = c.querySelectorAll("option");
-                    let chosen = false;
-                    for (let j = 0; j < opts.length; ++j) {
-                        if (opts[j].hasAttribute("selected") && !opts[j].hasAttribute("disabled")) {
-                            formEdit(this,name,opts[j].getAttribute("value") ?? opts[j].textContent,"append");
-                            chosen = true;
-                        }
-                    }
-                    if (!chosen && opts.length && !c.hasAttribute("multiple"))
-                        formEdit(this,name,opts[0].getAttribute("value") ?? opts[0].textContent,"append");
-                } else {
-                    const check = (t === "checkbox" || t === "radio") && !c.hasAttribute("value");
-                    formEdit(this,name,check ? "on" : c.value,"append");
-                }
+                continue;
             }
+            if(c.matches(":disabled")||c.hasAttribute("disabled"))continue;
+            if(c===submitter){
+                if(c.type==="image"){
+                    const prefix=name?name+".":"";
+                    formEdit(fd,prefix+"x","0","append");formEdit(fd,prefix+"y","0","append");
+                }else if(name)formEdit(fd,name,c.value,"append");
+                continue;
+            }
+            if(!name||!token(/^(input|select|textarea)$/,c.localName))continue;
+            const t=lower(c.getAttribute("type")||"text");
+            if(token(/^(button|reset|submit|image)$/,t))continue;
+            if(t==="file"){
+                const files=c.files;
+                if(!files?.length)formEdit(fd,name,new FileCtor([],"",{__proto__:null,type:"application/octet-stream"}),"append");
+                else for(let j=0;j<files.length;j++)formEdit(fd,name,files[j],"append");
+            }else if(c.localName==="select"){
+                const opts=c.selectedOptions;
+                for(let j=0;j<opts.length;j++)if(!opts[j].matches(":disabled"))formEdit(fd,name,opts[j].value,"append");
+            }else {
+                const check=t==="checkbox"||t==="radio";
+                if(!check||c.checked)formEdit(fd,name,check&&!c.hasAttribute("value")?"on":c.value,"append");
+            }
+        }
+    }
+    class FormData {
+        constructor(form=undefined,submitter=null){
+            const data={__proto__:null,list:[]};
+            set(formData,this,data);
+            if(form===undefined)return;
+            if(!(form instanceof FormCtor))throw new Type("Expected a form");
+            if(submitter!=null){
+                if(!(submitter instanceof HTMLButtonElement||submitter instanceof HTMLInputElement)||!token(/^(submit|image)$/,submitter.type))throw new Type("Expected a submitter");
+                if(submitter.form!==form)throw new Exception("Different form","NotFoundError");
+            }
+            if(activeForm(constructing,form))throw new Exception("Already constructing","InvalidStateError");
+            beginForm(constructing,form);
+            try{
+                populate(this,form,submitter);
+                data.initial=data.list;
+                dispatchForm(form,new FormDataEvent("formdata",{__proto__:null,bubbles:true,formData:this}));
+            }finally{endForm(constructing,form)}
         }
         append(k,v) {
             if (arguments.length!==2) throw new Type("Only string fields are supported");
@@ -477,7 +504,17 @@
             throw e;
         }
     }});
-    const api={Headers,FormData,Request,Response,fetch};
+    define(globalThis,"__lodeSubmitData",{__proto__:null,value:(form,button)=>{
+        const data=get(formData,new FormData(form,button));
+        if(data.initial===data.list)return null;
+        const out=bare([],null);
+        for(let i=0;i<data.list.length;i++){
+            const item=data.list[i],v=item[1];
+            out[i]=bare([item[0],v instanceof FileCtor?v.name:v],null);
+        }
+        return stringify(out);
+    }});
+    const api={Headers,FormData,FormDataEvent,Request,Response,fetch};
     for (const name of keys(api))
         define(globalThis,name,{__proto__:null,value:api[name],configurable:true,writable:true});
     return response => {

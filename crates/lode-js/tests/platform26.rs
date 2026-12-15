@@ -25,3 +25,24 @@ fn focus_reflection_and_silent_value_assignments() {
 "#,
     );
 }
+#[test]
+fn custom_control_participates_in_validation_and_reset() {
+    check(
+        r#"
+ let log=[];class Field extends HTMLElement{
+ static formAssociated=true;
+ constructor(){super();this.i=this.attachInternals()}
+ formAssociatedCallback(f){log.push(f.localName)}
+ formDisabledCallback(v){log.push(String(v))}
+ formResetCallback(){log.push('reset')}
+ }
+ customElements.define("x-field",Field);m.innerHTML="<form><label for=q>Quantity</label><x-field id=q name=amt></x-field></form>";
+ const f=m.firstChild,x=f.querySelector("x-field"),i=x.i;
+ ok(i.form===f&&f.elements[0]===x&&i.labels[0]===f.firstChild,"owner and labels");
+ i.setFormValue("10","ten");i.states.add("chosen");ok(x.matches(":state(chosen)"),"state");
+ i.setValidity({customError:true},"invalid");ok(!f.checkValidity()&&i.validationMessage==="invalid","invalid");
+ i.setValidity({});x.setAttribute("disabled","");x.removeAttribute("disabled");f.reset();
+ ok(i.willValidate&&i.checkValidity()&&log.join()==="form,true,false,reset","callbacks "+log.join());
+"#,
+    );
+}
