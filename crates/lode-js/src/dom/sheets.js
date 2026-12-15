@@ -299,8 +299,27 @@
     function linked(node){
         const external=node instanceof HTMLLinkElement;
         if(!node.isConnected || (external && P.regexpExec(/(^|\s)stylesheet(\s|$)/i,str(node.rel))===null))return null;
-        if(!get(links,node))set(links,node,new CSSStyleSheet(token,node,external));
+        if(!get(links,node)){
+            set(links,node,new CSSStyleSheet(token,node,external));
+            hold(node);
+        }
         return get(links,node);
+    }
+    // Element wrappers are weak (dom.rs, "Identity"): a style or link element the page no longer
+    // references would get a new wrapper after a collection, and with it a new sheet, so the
+    // sheet's rule objects and their styles would be lost. `held` keeps the wrapper of each
+    // connected owner with a sheet alive; owners that left the document are dropped from it once
+    // it has doubled since the last sweep.
+    const held=array();
+    let sweepAt=16;
+    function hold(node){
+        if(held.length>=sweepAt){
+            let n=0;
+            for(let i=0;i<held.length;i++)if(held[i].isConnected)held[n++]=held[i];
+            held.length=n;
+            sweepAt=n*2>16?n*2:16;
+        }
+        push(held,node);
     }
     const owners=[P.HTMLStyleElementPrototype,P.HTMLLinkElementPrototype];
     for(let i=0;i<2;i++){
