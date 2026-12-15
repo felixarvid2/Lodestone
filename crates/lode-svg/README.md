@@ -18,6 +18,6 @@ both, falling back to 300 by 150. Rendering happens at intrinsic size.
 
 The renderer has no external resource resolver. Script, event handlers, external href,
 imports, foreignObject, filters, masks, patterns, markers and animation are unsupported.
-The renderer does not handle inline SVG in an HTML tree or top-level SVG navigation.
+Inline SVG roots are snapshotted as bounded images. Links inside them are inert. Top-level SVG navigation is unsupported.
 See [the security model](../../docs/SECURITY_MODEL.md) for budgets and
 [the testing guide](../../docs/ENGINE_TESTING.md) for fuzzing.

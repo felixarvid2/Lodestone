@@ -362,8 +362,9 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 ### Lazy bindings
 
 `dom::lazy` installs a trusted binding on first use instead of when the document is attached. Two
-are lazy: `canvas.js` (`HTMLCanvasElement.prototype` `width`, `height`, `getContext`, `toDataURL`;
-the `CanvasRenderingContext2D`, `ImageData` and `CanvasGradient` globals) and `sheets.js` (the
+are lazy: `canvas.js` (`HTMLCanvasElement.prototype` `width`, `height`, `getContext`, `toDataURL`,
+`toBlob`; the `CanvasRenderingContext2D`, `ImageData`, `CanvasGradient`, `Path2D`, `CanvasPattern`,
+`ImageBitmap` and `createImageBitmap` globals) and `sheets.js` (the
 CSSOM sheet and rule classes and `MediaList`; `sheet` and `disabled` of `<style>` and `<link>`;
 `document.styleSheets` and `adoptedStyleSheets`). At the point of the install sequence where the
 binding used to be evaluated, each of these properties gets a configurable placeholder accessor
@@ -991,6 +992,23 @@ ranges, cursors and scoped transactions use the part 22 structured clone codec. 
 serialized in the realm's microtask queue. An abort rolls back schema and record edits.
 Concurrent writes from different realms use revision checks and the stale writer aborts.
 Cross-connection blocked/versionchange coordination and durable persistence are unsupported.
+
+### Canvas paths and inline vector images
+
+Path2D accepts path strings and transformed paths. The context supports point
+tests, stroke tests and transformed repeat, repeat-x, repeat-y and no-repeat
+patterns. createImageBitmap accepts an image, bitmap, canvas, ImageData or
+Blob, with cropping and nearest-neighbour scaling. toBlob exports PNG with
+a null result for empty or oversized exports. A tainted canvas rejects export.
+
+An inline SVG is one replaced box with intrinsic dimensions from the image
+renderer. In roots without graphic shapes, direct `use` references to HTML
+elements in this document retain the previous bounded box layout.
+Descendant edits refresh the image. Hit testing returns the outer
+svg, so links inside are inert. Attributes and inline style use the SVG image
+subset. SVGElement exposes dataset, style, a live SVGAnimatedString className
+and local getBBox for shapes (percentage fallback viewport 300 × 150).
+HTML script handling is unchanged.
 
 ### What does not exist
 

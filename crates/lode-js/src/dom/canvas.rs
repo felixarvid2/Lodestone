@@ -1,5 +1,6 @@
 //! The bitmap and its origin-clean bit stay in the DOM. Only checked read
 //! operations can copy pixels to script. No borrow is held across coercion.
+mod bitmap;
 mod draw;
 use super::{Shared, cssom::query, illegal, this_element};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -41,6 +42,13 @@ fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 }
 
 fn image(o: &JsValue, shared: &Rc<Shared>) -> JsResult<(Arc<DecodedImage>, bool)> {
+    if let Some(obj) = o.as_object()
+        && let Some(bitmap) = obj.downcast_ref::<bitmap::Bitmap>()
+    {
+        return bitmap
+            .source()
+            .ok_or_else(|| shared.exc("InvalidStateError", "Closed ImageBitmap"));
+    }
     let (id, s) = this_element(o)?;
     if !Rc::ptr_eq(shared, &s) {
         return Err(illegal());
@@ -74,6 +82,9 @@ fn paint(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     }
     let v: serde_json::Value =
         serde_json::from_str(&json.to_std_string_lossy()).map_err(|_| illegal())?;
+    if v["hit"].is_array() {
+        return Ok(draw::hit(&v).into());
+    }
     let mut path = None;
     if let Some(value) = v["text"].as_str() {
         if value.len() > 16384 {
@@ -120,14 +131,19 @@ fn pixels(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     }
     let n = |i: usize| args.get(i).and_then(JsValue::as_number).unwrap_or_default() as i32;
     let (w, h) = d.canvas_size(id);
-    let png = args.len() == 1;
+    let blob = args.len() == 2;
+    let png = args.len() == 1 || blob;
     let (x, y, ow, oh) = if png {
         (0, 0, w, h)
     } else {
         (n(1), n(2), n(3) as u32, n(4) as u32)
     };
     if png && (w == 0 || h == 0) {
-        return Ok(JsString::from("data:,").into());
+        return Ok(if blob {
+            JsValue::null()
+        } else {
+            JsString::from("data:,").into()
+        });
     }
     let len = size(ow, oh, &s)?;
     if let Some(value) = args.get(5) {
@@ -180,6 +196,12 @@ fn pixels(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     drop(d);
     if png {
         let data = lode_paint::encode_png_rgba(w, h, &bytes);
+        if blob {
+            if data.len() > 1 << 20 {
+                return Ok(JsValue::null());
+            }
+            return Ok(boa_engine::object::builtins::JsUint8Array::from_iter(data, ctx)?.into());
+        }
         return Ok(JsString::from(format!(
             "data:image/png;base64,{}",
             BASE64_STANDARD.encode(data)
@@ -196,11 +218,28 @@ fn index(i: usize, stride: u32, x: i32, y: i32, w: u32, h: u32) -> Option<usize>
     (px < w && py < h).then(|| (py as usize * w as usize + px as usize) * 4)
 }
 
+fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let doc = s.doc()?;
+    if !doc
+        .element(id)
+        .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
+    {
+        return Err(illegal());
+    }
+    let mut budget = 65536;
+    let bounds = lode_svg::inline::source(&doc, id, true, &mut budget)
+        .and_then(|xml| lode_svg::shape_bounds(&xml, (300., 150.)))
+        .unwrap_or_default();
+    drop(doc);
+    Ok(JsArray::from_iter(bounds.map(|v| JsValue::from(f64::from(v))), ctx).into())
+}
+
 /// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
 /// never calls into the binding.
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("canvas.js"),
-    hooks: &[meta, valid, paint, pixels],
+    hooks: &[meta, valid, paint, pixels, bitmap::path, bitmap::create],
 };
 
 pub(super) fn install(
@@ -208,6 +247,8 @@ pub(super) fn install(
     lazy: &super::lazy::Lazy,
     canvas: &JsObject,
 ) -> JsResult<()> {
+    super::platform::factory(ctx, include_str!("svg.js"), &[bbox])?;
+    bitmap::install(ctx);
     let global = ctx.global_object();
     lazy.defer(
         ctx,
@@ -217,9 +258,14 @@ pub(super) fn install(
             (canvas, "height", false),
             (canvas, "getContext", false),
             (canvas, "toDataURL", false),
+            (canvas, "toBlob", false),
             (&global, "CanvasRenderingContext2D", false),
             (&global, "ImageData", false),
             (&global, "CanvasGradient", false),
+            (&global, "Path2D", false),
+            (&global, "CanvasPattern", false),
+            (&global, "ImageBitmap", false),
+            (&global, "createImageBitmap", false),
         ],
     )
 }

@@ -85,6 +85,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         tree::child_node_members(b);
         cssom::element_members(b);
     })?;
+    let svg_element = define(ctx, "SVGElement", Some(&element), |_| {})?;
     let html_element = define(ctx, "HTMLElement", Some(&element), |b| {
         event_handlers::handler_members(b);
         super::reflection::html_members(b);
@@ -180,6 +181,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     Ok(Protos {
         node: node.proto,
         element: element.proto,
+        svg_element: svg_element.proto,
         html_element: html_element.proto,
         input: input.proto,
         textarea: textarea.proto,

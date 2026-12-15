@@ -4,13 +4,80 @@
 // from the primordials record `P`, define on shared objects only through
 // `expose`, use descriptors without prototype and index own elements instead
 // of iterating.
-(function(P,expose,meta,valid,paint,pixels){
+(function(P,expose,meta,valid,paint,pixels,svgPath,bitmap){
     "use strict";
     const def=P.defineProperty, stringify=P.stringify;
     const E=P.DOMException,T=P.TypeError, str=P.String, finite=P.isFinite, pi=P.PI;
     const get=P.weakMapGet,set=P.weakMapSet;
     const contexts=new P.WeakMap(),states=new P.WeakMap(),gradients=new P.WeakMap(),key={};
     const Clamped=P.Uint8ClampedArray, CP=P.HTMLCanvasElementPrototype;
+    const paths=new P.WeakMap(),patterns=new P.WeakMap(),bitmaps=new P.WeakMap(),BlobCtor=P.Blob;
+    const parse=P.parse,blobBuffer=P.blobArrayBuffer;
+    // Call time only: the fallback (a context without an event loop) reads `Promise` then.
+    const queue=P.queueMicrotask??(f=>Promise.resolve().then(f));
+    function matrix(t={}){
+        const m=[t.a??t.m11??1,t.b??t.m12??0,t.c??t.m21??0,t.d??t.m22??1,t.e??t.m41??0,t.f??t.m42??0].map(Number);
+        if(!m.every(finite))throw new T("Invalid matrix");return m;
+    }
+    function source(o){return get(bitmaps,o)?.[0]??o}
+    class ImageBitmap{
+        constructor(t,record){if(t!==key)throw new T("Illegal constructor");set(bitmaps,this,record)}
+        get width(){return get(bitmaps,this)[1]}
+        get height(){return get(bitmaps,this)[2]}
+        close(){
+            const r=get(bitmaps,this);bitmap("close",r[0]);r[1]=r[2]=0;
+        }
+    }
+    async function createImageBitmap(o,...args){
+        if(args.length>5||args.length===2||args.length===3)throw new T("Invalid crop");
+        const crop=args.length>=4,options=args[crop?4:0]??{};
+        const w=options.resizeWidth??0,h=options.resizeHeight??0;
+        if(options.resizeWidth!==undefined&&!(w>0)||options.resizeHeight!==undefined&&!(h>0))
+            throw new RangeError("Empty bitmap");
+        const more=[crop,...(crop?args.slice(0,4).map(Number):[0,0,0,0]),+w,+h];
+        let r;
+        if(o instanceof ImageData)r=bitmap("pixels",o.data,o.width,o.height,...more);
+        else if(o instanceof BlobCtor)r=bitmap("blob",await blobBuffer(o),o.type,null,...more);
+        else r=bitmap("image",source(o),null,null,...more);
+        return new ImageBitmap(key,r);
+    }
+    class CanvasPattern{
+        constructor(t,src,repeat){
+            if(t!==key)throw new T("Illegal constructor");
+            set(patterns,this,{src,repeat,matrix:matrix()});
+        }
+        setTransform(t){get(patterns,this).matrix=matrix(t)}
+    }
+    function mapped(list,m){
+        return list.map(([op,...coords])=>{
+            const v=[op];
+            for(let i=0;i<coords.length;i+=2)v.push(...point(m,coords[i],coords[i+1]));
+            return v;
+        });
+    }
+    function geometry(s,path){
+        if(!get(paths,path))return s.path;
+        return mapped(get(paths,path).path,s.d.matrix);
+    }
+    class Path2D{
+        constructor(input){
+            const s={path:[],d:defaults()};set(paths,this,s);
+            if(get(paths,input))this.addPath(input);
+            else if(input!==undefined&&str(input).trim())for(const [op,...coords] of parse(svgPath(str(input))))add(s,op,...coords);
+        }
+        addPath(p,t){
+            const s=get(paths,this),from=get(paths,p);
+            if(!from)throw new T("Expected Path2D");
+            if(from.path.length+s.path.length>8192)quota();
+            for(const [op,...coords] of mapped(from.path,matrix(t)))add(s,op,...coords);
+        }
+    }
+    function hit(s,op,args){
+        const p=get(paths,args[0])?args.shift():null;
+        const x=+args[0],y=+args[1];
+        if(!finite(x)||!finite(y))return false;
+        return draw(s,op,geometry(s,p),args[2]??"nonzero",{hit:[x,y]});
+    }
     function fail(name){throw new E(name,name)}
     const quota=()=>fail("QuotaExceededError");
     function dimensions(w,h){
@@ -34,6 +101,7 @@
             textAlign:"start",textBaseline:"alphabetic",matrix:[1,0,0,1,0,0],clips:[]};
     }
     function state(o){
+        if(get(paths,o))return get(paths,o);
         const s=get(states,o);if(!s)throw new T("Illegal invocation");
         const epoch=meta(s.el)[2];
         if(epoch!==s.epoch){s.epoch=epoch;s.d=defaults();s.stack=[];s.path=[];s.at=s.first=null}
@@ -80,7 +148,9 @@
     }
     function draw(s,op,path,rule,more={},source){
         const d=s.d,style=op==="stroke"?d.strokeStyle:d.fillStyle;
-        paint(s.el,stringify({op,path,rule,style:get(gradients,style)??style,matrix:d.matrix,clips:d.clips,
+        const pattern=(op==="fill"||op==="stroke")&&!more.hit?get(patterns,style):null;
+        if(pattern){source=pattern.src;more.pattern=pattern.matrix;more.repeat=pattern.repeat}
+        return paint(s.el,stringify({op,path,rule,style:pattern?null:get(gradients,style)??style,matrix:d.matrix,clips:d.clips,
             lineWidth:d.lineWidth,lineDashOffset:d.lineDashOffset,dash:d.dash,lineCap:d.lineCap,lineJoin:d.lineJoin,
             miterLimit:d.miterLimit,alpha:d.globalAlpha,...more}),source);
     }
@@ -138,12 +208,20 @@
             this.moveTo(x+a,y);this.arcTo(x+w,y,x+w,y+h,b);this.arcTo(x+w,y+h,x,y+h,c);
             this.arcTo(x,y+h,x,y,d);this.arcTo(x,y,x+w,y,a);this.closePath();
         }
-        fill(rule="nonzero"){const s=state(this);draw(s,"fill",s.path,rule)}
-        stroke(){const s=state(this);draw(s,"stroke",s.path)}
-        clip(rule="nonzero"){
+        fill(path,rule="nonzero"){const s=state(this);draw(s,"fill",geometry(s,path),typeof path==="string"?path:rule)}
+        stroke(path){const s=state(this);draw(s,"stroke",geometry(s,path))}
+        isPointInPath(...args){return hit(state(this),"fill",args)}
+        isPointInStroke(...args){return hit(state(this),"stroke",args)}
+        createPattern(o,repeat="repeat"){
+            repeat=repeat||"repeat";
+            if(!["repeat","repeat-x","repeat-y","no-repeat"].includes(repeat))fail("SyntaxError");
+            const [copy]=bitmap("image",source(o),null,null,false);
+            return new CanvasPattern(key,copy,repeat);
+        }
+        clip(path,rule="nonzero"){
             const s=state(this);
             if(s.d.clips.length>=32)quota();
-            s.d.clips=s.d.clips.concat([[s.path.slice(),rule]]);
+            s.d.clips=s.d.clips.concat([[geometry(s,path).slice(),typeof path==="string"?path:rule]]);
         }
         fillRect(x,y,w,h){rectangle(this,"fill",x,y,w,h)}
         strokeRect(x,y,w,h){rectangle(this,"stroke",x,y,w,h)}
@@ -178,7 +256,7 @@
         measureText(value){return text(state(this),value,0,0,"measure")}
         drawImage(image,...args){
             if(![2,4,8].includes(args.length))throw new T("Expected 3, 5 or 9 arguments");
-            draw(state(this),"image",[],null,{image:args.map(Number)},image);
+            draw(state(this),"image",[],null,{image:args.map(Number)},source(image));
         }
         createImageData(w,h){return w instanceof ImageData?new ImageData(w.width,w.height):new ImageData(Math.abs(w),Math.abs(h))}
         getImageData(x,y,w,h){
@@ -202,7 +280,7 @@
         def(CanvasRenderingContext2D.prototype,name,{__proto__:null,configurable:true,get(){return state(this).d[name]},set(value){
             if(options[name]){if(!options[name].includes(value))return}
             else if(name==="font"){value=str(value);if(value.length>1024||!/[\d]px\s+/i.test(value))return}
-            else if(name.endsWith("Style")){if(!get(gradients,value)&&!valid(value))return}
+            else if(name.endsWith("Style")){if(!get(gradients,value)&&!get(patterns,value)&&!valid(value))return}
             else {
                 value=+value;
                 if(!finite(value)||(name==="globalAlpha"?(value<0||value>1):name!=="lineDashOffset"&&value<=0))return;
@@ -221,8 +299,16 @@
         return get(contexts,this);
     },writable:true,configurable:true});
     expose(CP,"toDataURL",{__proto__:null,value:function(){return pixels(this)},writable:true,configurable:true});
-    const ctors=[CanvasRenderingContext2D,ImageData,CanvasGradient];
-    const names=["CanvasRenderingContext2D","ImageData","CanvasGradient"];
-    for(let i=0;i<3;i++)
+    expose(CP,"toBlob",{__proto__:null,configurable:true,writable:true,value:function(callback){
+        if(typeof callback!=="function")throw new T("Missing callback");
+        const data=pixels(this,true);
+        queue(()=>{let blob=null;if(data)try{blob=new BlobCtor([data],{type:"image/png"})}catch{}callback(blob)});
+    }});
+    const drawing=["moveTo","lineTo","closePath","quadraticCurveTo","bezierCurveTo","arc","arcTo","ellipse","rect","roundRect"];
+    for(let i=0;i<drawing.length;i++)
+        def(Path2D.prototype,drawing[i],{__proto__:null,value:CanvasRenderingContext2D.prototype[drawing[i]],writable:true,configurable:true});
+    const ctors=[CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap];
+    const names=["CanvasRenderingContext2D","ImageData","CanvasGradient","Path2D","CanvasPattern","ImageBitmap","createImageBitmap"];
+    for(let i=0;i<ctors.length;i++)
         expose(P.global,names[i],{__proto__:null,value:ctors[i],configurable:true,writable:true});
 })

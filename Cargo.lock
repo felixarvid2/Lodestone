@@ -1383,6 +1383,7 @@ dependencies = [
  "lode-html",
  "lode-image",
  "lode-paint",
+ "lode-svg",
  "lode-text",
  "regex-lite",
  "ring",
@@ -1444,6 +1445,7 @@ name = "lode-svg"
 version = "0.1.0"
 dependencies = [
  "lode-css",
+ "lode-dom",
  "lode-image",
  "lode-text",
  "roxmltree",

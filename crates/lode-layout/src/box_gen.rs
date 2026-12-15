@@ -549,10 +549,9 @@ impl Builder<'_> {
         // is a replaced element: no children, no `::before` / `::after`.
         let mark = self.check_mark(el);
         if mark.is_some()
-            || self
-                .doc
-                .element(el)
-                .is_some_and(|e| matches!(e.name.as_str(), "img" | "canvas"))
+            || self.doc.element(el).is_some_and(|e| {
+                matches!(e.name.as_str(), "img" | "canvas") || self.replaced_svg(el, e)
+            })
         {
             let entry = self.images.get(&el);
             if mark.is_none()
@@ -1353,6 +1352,7 @@ impl Builder<'_> {
             // A replaced element is an atomic inline.
             Display::Inline
                 if matches!(e.name.as_str(), "img" | "canvas")
+                    || self.replaced_svg(c, e)
                     || (e.namespace == lode_dom::Namespace::Html
                         && matches!(
                             e.name.as_str(),
@@ -1407,6 +1407,46 @@ impl Builder<'_> {
                 self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
             }
         }
+    }
+
+    /// A local use can name an HTML box outside the image. Keep the existing
+    /// bounded layout path for those references, which have no representation
+    /// in an isolated SVG image. Reuse the same first-id index as collect_use.
+    fn replaced_svg(&self, root: NodeId, e: &lode_dom::ElementData) -> bool {
+        if e.namespace != lode_dom::Namespace::Svg || e.name != "svg" {
+            return false;
+        }
+        let html_use = self.doc.children(root).any(|n| {
+            let Some(child) = self.doc.element(n) else {
+                return false;
+            };
+            child.name == "use"
+                && child.namespace == lode_dom::Namespace::Svg
+                && child
+                    .attr("href")
+                    .or_else(|| child.attr("xlink:href"))
+                    .and_then(|href| href.strip_prefix('#'))
+                    .filter(|id| !id.is_empty())
+                    .and_then(|id| self.element_by_id(id))
+                    .is_some_and(|id| self.doc.namespace(id) == lode_dom::Namespace::Html)
+        });
+        !html_use
+            || self.doc.descendants(root).any(|n| {
+                self.doc.element(n).is_some_and(|e| {
+                    e.namespace == lode_dom::Namespace::Svg
+                        && matches!(
+                            e.name.as_str(),
+                            "circle"
+                                | "ellipse"
+                                | "line"
+                                | "path"
+                                | "polygon"
+                                | "polyline"
+                                | "rect"
+                                | "text"
+                        )
+                })
+            })
     }
 
     /// Whether `node` is in the SVG namespace (the parent of an element in a text content or
@@ -3245,7 +3285,7 @@ fn svg_contents_hoists(name: &str, parent_is_svg: bool) -> bool {
 }
 
 /// SVG elements whose subtree is never rendered (the SVG rendering model): resource
-/// containers and metadata. The engine has no SVG renderer, so this is a box-tree filter:
+/// containers and metadata. This filters the non-replaced SVG box tree:
 /// these elements generate no box.
 fn svg_never_rendered(name: &str) -> bool {
     matches!(

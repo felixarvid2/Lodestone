@@ -48,6 +48,22 @@ pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
     Some(rules)
 }
 fn matches(n: N<'_>, s: &str) -> bool {
+    if let Some((tag, idx)) = s.split_once(":nth-of-type(") {
+        let Some(i) = idx
+            .strip_suffix(')')
+            .and_then(|x| x.parse::<usize>().ok())
+            .filter(|v| *v > 0 && *v <= 128)
+        else {
+            return false;
+        };
+        return n.has_tag_name(tag)
+            && n.prev_siblings()
+                .take(256)
+                .filter(|p| p.has_tag_name(tag))
+                .take(i + 1)
+                .count()
+                == i;
+    }
     let end = s.find(['.', '#']).unwrap_or(s.len());
     let tag = &s[..end];
     if tag != "*" && !tag.is_empty() && tag != n.tag_name().name() {
@@ -96,6 +112,11 @@ impl<'a> Style<'a> {
                 | "display"
                 | "visibility"
                 | "transform"
+                | "transform-box"
+                | "transform-origin"
+                | "vector-effect"
+                | "width"
+                | "height"
         ) {
             self.0.insert(k, v);
         }
@@ -109,7 +130,17 @@ impl<'a> Style<'a> {
     }
     pub fn cascade(&self, n: N<'a>, rules: &[Rule<'a>], budget: &mut usize) -> Option<Self> {
         let mut st = self.clone();
-        for k in ["opacity", "clip-path", "display", "transform"] {
+        for k in [
+            "opacity",
+            "clip-path",
+            "display",
+            "transform",
+            "transform-box",
+            "transform-origin",
+            "vector-effect",
+            "width",
+            "height",
+        ] {
             st.0.remove(k);
         }
         for a in n.attributes() {

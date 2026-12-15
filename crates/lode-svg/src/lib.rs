@@ -1,7 +1,36 @@
 //! An SVG **image** decoder. Its only inputs are bytes and image limits.
 //! There is no browsing context, script engine, resource callback or font
 //! lookup outside the bundled faces. Only local fragment links are followed.
+pub mod inline;
 mod path;
+
+/// Share the image path grammar with Path2D, including relative commands and arcs.
+pub fn path_data(d: &str, limit: usize) -> Option<tiny_skia::Path> {
+    if d.len() > 65536 {
+        return None;
+    }
+    path::parse(d, &mut limit.min(8192))
+}
+
+/// Bounds in a shape's local user coordinate space. This never resolves links.
+pub fn shape_bounds(source: &str, viewport: (f32, f32)) -> Option<[f32; 4]> {
+    if source.len() > 65536 {
+        return None;
+    }
+    let xml = roxmltree::Document::parse_with_options(
+        source,
+        roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 128,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let mut budget = 8192;
+    let path = shapes::shape(xml.root_element(), viewport, &mut budget)?;
+    let b = path.compute_tight_bounds()?;
+    Some([b.x(), b.y(), b.width(), b.height()])
+}
 mod shapes;
 mod style;
 use lode_image::{DecodedImage, ImageError, ImageLimits};
@@ -61,9 +90,9 @@ fn viewbox(n: N<'_>) -> Option<(f32, f32, f32, f32)> {
     };
     (w > 0. && h > 0.).then_some((x, y, w, h))
 }
-fn size(root: N<'_>) -> Option<(u32, u32)> {
+fn size(root: N<'_>, style: &Style<'_>) -> Option<(u32, u32)> {
     let vb = viewbox(root);
-    let absolute = |k| match root.attribute(k) {
+    let absolute = |k| match Some(style.get(k)).filter(|v| !v.is_empty()) {
         Some(v) if !v.trim().ends_with('%') && v.trim() != "auto" => length(v, 1.).map(Some),
         _ => Some(None),
     };
@@ -174,6 +203,64 @@ impl<'a> Scene<'a> {
     fn draw(&mut self, pix: &mut Pixmap, p: Path, style: &Style<'a>, sp: Space) -> Option<()> {
         self.work(&p, sp, (pix.width(), pix.height()))?;
         for key in ["fill", "stroke"] {
+            if key == "fill"
+                && let Some(&pattern) = fragment(style.get(key))
+                    .and_then(|k| self.ids.get(k))
+                    .filter(|n| {
+                        n.has_tag_name("pattern")
+                            && n.attribute("patternUnits") == Some("userSpaceOnUse")
+                    })
+            {
+                self.expansions = self.expansions.checked_sub(1)?;
+                self.visit(pattern)?;
+                let (w, h) = (
+                    attr(pattern, "width", sp.size.0),
+                    attr(pattern, "height", sp.size.1),
+                );
+                if w <= 0. || h <= 0. || w > MAX_SIDE as f32 || h > MAX_SIDE as f32 {
+                    continue;
+                }
+                let (iw, ih) = (w.ceil() as u32, h.ceil() as u32);
+                let area = u64::from(iw) * u64::from(ih);
+                if area > MAX_PIXELS {
+                    return None;
+                }
+                self.layers = self.layers.checked_sub(area * 4)?;
+                self.work = self.work.checked_sub(area)?;
+                let mut tile = Pixmap::new(iw, ih)?;
+                let content = Space {
+                    t: Transform::from_scale(iw as f32 / w, ih as f32 / h),
+                    depth: sp.depth + 1,
+                    ..sp
+                };
+                let base = Style::default().cascade(pattern, &self.rules, &mut self.bytes_left)?;
+                for child in pattern.children().filter(N::is_element) {
+                    self.node(&mut tile, child, &base, content, false)?;
+                }
+                let t = Transform::from_translate(
+                    attr(pattern, "x", sp.size.0),
+                    attr(pattern, "y", sp.size.1),
+                )
+                .pre_scale(w / iw as f32, h / ih as f32);
+                let shader = sk::Pattern::new(
+                    tile.as_ref(),
+                    sk::SpreadMode::Repeat,
+                    sk::FilterQuality::Nearest,
+                    style.opacity("fill-opacity"),
+                    t,
+                );
+                pix.fill_path(
+                    &p,
+                    &sk::Paint {
+                        shader,
+                        ..Default::default()
+                    },
+                    rule(style.get("fill-rule")),
+                    sp.t,
+                    None,
+                );
+                continue;
+            }
             let Some(shader) = style.shader(key, &p, self, sp.size) else {
                 continue;
             };
@@ -184,7 +271,17 @@ impl<'a> Scene<'a> {
             if key == "fill" {
                 pix.fill_path(&p, &paint, rule(style.get("fill-rule")), sp.t, None)
             } else if let Some(stroke) = style.stroke(&p) {
-                pix.stroke_path(&p, &paint, &stroke, sp.t, None)
+                if style.get("vector-effect") == "non-scaling-stroke" {
+                    pix.stroke_path(
+                        &p.clone().transform(sp.t)?,
+                        &paint,
+                        &stroke,
+                        Transform::identity(),
+                        None,
+                    );
+                } else {
+                    pix.stroke_path(&p, &paint, &stroke, sp.t, None)
+                }
             }
         }
         Some(())
@@ -243,13 +340,15 @@ impl<'a> Scene<'a> {
         if sp.depth > MAX_DEPTH {
             return None;
         }
-        if n.has_attribute("x") {
+        if s.get("display") != "contents" && n.has_attribute("x") {
             pen.0 = attr(n, "x", sp.size.0)
         }
         if n.has_attribute("y") {
             pen.1 = attr(n, "y", sp.size.1)
         }
-        pen.0 += attr(n, "dx", sp.size.0);
+        if s.get("display") != "contents" {
+            pen.0 += attr(n, "dx", sp.size.0);
+        }
         pen.1 += attr(n, "dy", sp.size.1);
         for child in n.children() {
             self.visit(child)?;
@@ -303,13 +402,44 @@ impl<'a> Scene<'a> {
         if s.get("display") == "none" || s.get("visibility") == "hidden" {
             return Some(());
         }
+        if s.get("display") == "contents" {
+            if sp.depth == 0 || !matches!(n.tag_name().name(), "svg" | "g" | "a" | "use") {
+                return Some(());
+            }
+            sp.depth += 1;
+            return self.content(pix, n, &s, sp, instance);
+        }
         let opacity = s.opacity("opacity");
         if opacity == 0. {
             return Some(());
         }
-        let Some(t) = path::transform(s.get("transform")) else {
-            return Some(());
+        let mut origin = (0., 0.);
+        let mut size = sp.size;
+        if matches!(s.get("transform-box"), "fill-box" | "stroke-box")
+            && let Some(p) = shapes::shape(n, size, &mut self.segments)
+        {
+            let b = p.bounds();
+            let stroke = if s.get("transform-box") == "stroke-box"
+                && s.get("vector-effect") != "non-scaling-stroke"
+            {
+                s.stroke(&p).map_or(0., |s| s.width)
+            } else {
+                0.
+            };
+            origin = (b.x() - stroke / 2., b.y() - stroke / 2.);
+            size = (b.width() + stroke, b.height() + stroke);
+        }
+        let mut pos = s.get("transform-origin").split_ascii_whitespace();
+        let mut offset = |base| match pos.next() {
+            Some("center") => base / 2.,
+            Some("right" | "bottom") => base,
+            Some(v) => length(v, base).unwrap_or_default(),
+            None => 0.,
         };
+        let (x, y) = (origin.0 + offset(size.0), origin.1 + offset(size.1));
+        let t = Transform::from_translate(x, y)
+            .pre_concat(path::sized_transform(s.get("transform"), size).unwrap_or_default())
+            .pre_translate(-x, -y);
         sp.t = sp.t.pre_concat(t);
         if sp.depth > 0 && n.has_tag_name("svg") {
             sp.t =
@@ -442,7 +572,12 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
     if !root.has_tag_name("svg") || !svg(root) {
         return Err(ImageError::UnsupportedFormat);
     }
-    let (width, height) = size(root).ok_or(ImageError::Empty)?;
+    let rules = style::rules(root).ok_or_else(invalid)?;
+    let mut budget = 8 * 1024 * 1024;
+    let outer = Style::default()
+        .cascade(root, &rules, &mut budget)
+        .ok_or_else(invalid)?;
+    let (width, height) = size(root, &outer).ok_or(ImageError::Empty)?;
     let pixels = u64::from(width) * u64::from(height);
     if width > limits.max_side.min(MAX_SIDE)
         || height > limits.max_side.min(MAX_SIDE)
@@ -465,7 +600,7 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
     }
     let mut scene = Scene {
         ids,
-        rules: style::rules(root).ok_or_else(invalid)?,
+        rules,
         visits: 16384,
         bytes_left: 8 * 1024 * 1024,
         segments: 65536,

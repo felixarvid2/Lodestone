@@ -36,7 +36,8 @@ fn text(c: &mut JsContext, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CanvasRenderingContext2D", "ImageData", "CanvasGradient", "CSSRule", "CSSRuleList",
+    const lazy = ["CanvasRenderingContext2D", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
+        "ImageBitmap", "CSSRule", "CSSRuleList",
         "StyleSheetList", "CSSStyleSheet", "CSSStyleRule", "CSSMediaRule", "CSSImportRule",
         "CSSFontFaceRule", "CSSKeyframesRule", "MediaList"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");

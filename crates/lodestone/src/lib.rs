@@ -2227,6 +2227,7 @@ impl View {
             // layout below uses what the choice gives; a new candidate shows when it arrives).
             page.images
                 .reselect(&page.document, self.viewport.style_viewport());
+            page.images.svg_sheets(&page.document, &page.author);
             // Viewport units resolve against the new size, so styles are recomputed first.
             // Values that depend on the viewport may have changed under a transition style:
             // those transitions start in this update, with their start values shown.
@@ -3488,6 +3489,7 @@ impl View {
             (Some(image_net), referrer_policy),
             self.image_seed.take(),
         );
+        images.svg_sheets(&document, &author);
         let image_doc = images.seeded.then(|| {
             document
                 .descendants(document.root())
@@ -3836,8 +3838,26 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         }
         // An inserted or removed subtree or a changed `src` may change which images the
         // page shows; the layout that follows is already requested by the dirty bits.
-        if base_changed || images::affects(&batch) {
+        if base_changed
+            || images::affects(&batch)
+            || batch.records.iter().any(|m| {
+                let d = &page.document;
+                let el = match m {
+                    lode_dom::Mutation::Attribute { node, .. } => d.element(*node),
+                    lode_dom::Mutation::Text { node } => d
+                        .get(*node)
+                        .and_then(|n| n.parent())
+                        .and_then(|p| d.element(p)),
+                    _ => None,
+                };
+                el.is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
+            })
+        {
+            let revision = page.images.inline_revision;
             page.images.sync(&page.document);
+            if revision != page.images.inline_revision {
+                page.dirty.relayout(&page.document);
+            }
         }
         let title = page.document.title();
         if title != page.title {
@@ -3882,6 +3902,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             sheet_mode,
         );
         page.author = loaded.sheets;
+        page.images.svg_sheets(&page.document, &page.author);
         page.sheet_stats = loaded.stats;
         blocked = loaded.newly_blocked;
         let rules = page.author.iter().any(|s| s.uses_pointer_state());
