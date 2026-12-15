@@ -2340,6 +2340,11 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
+- [ ] (claude session) Extend the page image loader to track detached Image objects created by
+  script. Its current sync pass discovers connected images only. Keep the candidate selection,
+  origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
+  Test decode before insertion, replacement of src while pending, and teardown.
+
 - [ ] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
   The core currently returns SubmissionBlocked::Multipart before building the entry list.
   Keep navigation checks, resubmission policy, byte limits, disabled controls and CSP in the

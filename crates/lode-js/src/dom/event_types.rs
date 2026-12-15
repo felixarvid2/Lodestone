@@ -405,6 +405,8 @@ pub(super) fn create_host_event(
         } else {
             st.key_code = if h.composing {
                 229
+            } else if h.location == 3 && (48..=57).contains(&code) {
+                code + 48
             } else if (97..=122).contains(&code) {
                 code - 32
             } else {

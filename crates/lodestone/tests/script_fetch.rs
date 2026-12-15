@@ -1071,6 +1071,26 @@ fn canvas_taint_follows_no_cors_redirects_and_copies() {
             result,
             ["10,SecurityError,SecurityError,10,SecurityError,SecurityError"]
         );
+        let offscreen = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const o=new OffscreenCanvas(2,2),g=o.getContext('2d');
+                g.drawImage(document.getElementById('b'),0,0);
+                try{await o.convertToBlob()}catch(e){console.log(e.name)}
+                const transferred=o.transferToImageBitmap();
+                console.log(g.getImageData(0,0,1,1).data[3]);
+                const target=document.createElement('canvas'),out=target.transferControlToOffscreen();
+                out.getContext('2d').drawImage(transferred,0,0);
+                try{target.toDataURL()}catch(e){console.log(e.name)}
+                try{await out.convertToBlob()}catch(e){console.log(e.name)}
+            })().catch(e=>console.log("unexpected",e.name));
+        "#,
+        );
+        assert_eq!(
+            offscreen,
+            ["SecurityError", "0", "SecurityError", "SecurityError"]
+        );
     });
 }
 
