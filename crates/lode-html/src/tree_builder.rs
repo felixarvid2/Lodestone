@@ -121,6 +121,7 @@ enum Entry {
 fn is_special(namespace: Namespace, name: &str) -> bool {
     match namespace {
         Namespace::Html => is_html_special(name),
+        Namespace::Xml => false,
         Namespace::MathMl => matches!(name, "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"),
         Namespace::Svg => {
             name.eq_ignore_ascii_case("foreignObject")

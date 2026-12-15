@@ -1664,6 +1664,32 @@ clone budget, for at most 16 MiB of charged payload in that queue. A pump delive
 messages. The window tree checks owner identity and target origins. A closed or replaced window
 cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers.
 
+### Stream compression, cryptography and structured values
+
+- CompressionStream and DecompressionStream allow 32 simultaneous codecs per realm.
+  Input per stream is at most 1024 chunks and 1 MiB. The native output sink enforces a
+  1 MiB decompressed ceiling and expansion up to 128 times the input received so far.
+  Encoded output allows another 4096 bytes for framing. The existing stream queue limits
+  still apply. Corruption, missing stream ends and excess data stop the stream.
+- Only a nonopaque origin with a complete chain of potentially trustworthy window origins
+  gets SubtleCrypto. The signal comes from the window tree and the existing network policy.
+  Key material stays in native opaque handles. A realm may hold 256 keys of up to 4096
+  bytes each (base64url JWK input up to 5462 characters). Each BufferSource is at most
+  1 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
+  output bytes and at most 200000 iterations summed across output blocks.
+- URLPattern allows 4096 UTF-16 units across pattern components. Individual URL inputs,
+  generated expressions and match components have a limit of 8192 units. Each expression
+  allows 32 captures, nesting 24 and a 64 KiB compiled size limit in regex-lite.
+- Script XML uses the 16 KiB markup input and 1 MiB serialization budgets. It accepts
+  4096 XML nodes, depth 128, 128 attributes per element including new namespace declarations,
+  1024-byte names and 4096-byte namespace URIs on creation. Up to 16 inert documents share
+  the parser registry. DTDs are disabled. The XML parser has no resolver or scripting hook.
+- ARIA references accept 256 targets or IDs per property. Detached ID lookup walks at most
+  8192 elements per ID. Internals defaults allow 4096 UTF-16 units per string.
+- Typed OM allows 32 numeric operands or conversion units, 128 math nodes per expression,
+  keywords of 4096 units, up to 256 list entries per operation and 65536 units of joined
+  input before inline declaration parsing. Normal inline style limits and CSP still apply.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

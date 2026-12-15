@@ -81,6 +81,20 @@ fn operation(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     Ok(result)
 }
 
+fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let arg = |i: usize| {
+        args.get(i)
+            .and_then(JsValue::as_string)
+            .filter(|s| s.len() <= MAX_ATTR_VALUE_BYTES)
+            .map(|s| s.to_std_string_lossy())
+            .ok_or_else(illegal)
+    };
+    let name = arg(0)?;
+    let value = arg(1)?;
+    Ok(InlineStyle::parse("")
+        .is_some_and(|mut s| s.set(&name, &value, ""))
+        .into())
+}
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     let factory = Script::parse(
         Source::from_bytes(include_str!("inline_style.js")),
@@ -93,5 +107,6 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         .as_callable()
         .ok_or_else(illegal)?
         .call(&JsValue::undefined(), &[api.into()], ctx)?;
+    super::platform::factory(ctx, include_str!("typed.js"), &[valid])?;
     Ok(())
 }

@@ -158,6 +158,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         tree::document_members(b);
         event_handlers::handler_members(b);
     })?;
+    let xml_document = define(ctx, "XMLDocument", Some(&document), |_| {})?;
     let fragment = define(ctx, "DocumentFragment", Some(&node), |b| {
         node::parent_members(b);
         lookup::fragment_members(b);
@@ -198,6 +199,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         text: text.proto,
         comment: comment.proto,
         document: document.proto,
+        xml_document: xml_document.proto,
         doctype: doctype.proto,
         fragment: fragment.proto,
         template: template.proto,

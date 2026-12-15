@@ -38,8 +38,9 @@ fn parse(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     };
     let page = events::shared_of(ctx)?;
     let input = super::markup(&page, input, false, ctx)?;
-    if mime.to_string(ctx)? != js_string!("text/html") {
-        return Err(type_error("parseFromString supports only text/html"));
+    let mime = mime.to_string(ctx)?.to_std_string_escaped();
+    if mime != "text/html" {
+        return super::xml::parse(ctx, &input, &mime);
     }
 
     let doc = lode_html::parse(&input);
@@ -49,6 +50,13 @@ fn parse(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 }
 
 pub(in crate::dom) fn inert(ctx: &mut Context, doc: Document) -> JsResult<JsValue> {
+    create_document(ctx, doc, None)
+}
+pub(super) fn create_document(
+    ctx: &mut Context,
+    doc: Document,
+    mime: Option<&'static str>,
+) -> JsResult<JsValue> {
     let page = events::shared_of(ctx)?;
     let root = doc.root();
     let registry = page.parsed.as_ref().ok_or_else(illegal)?;
@@ -57,6 +65,7 @@ pub(in crate::dom) fn inert(ctx: &mut Context, doc: Document) -> JsResult<JsValu
         return Err(page.exc("QuotaExceededError", "too many live DOMParser documents"));
     }
     let parsed = Shared::new(ctx, Rc::new(RefCell::new(doc)), page.protos.clone(), false);
+    parsed.xml.set(mime);
     let result = wrap(&parsed, root)?;
     registry.borrow_mut().push(Rc::downgrade(&parsed));
     Ok(result)
