@@ -307,3 +307,227 @@ fn replacement_text_of_removed_links_is_dropped() {
         assert_eq!(messages(&mut v), ["ok", "SecurityError"]);
     })
 }
+
+const HTML: (&str, &str) = ("Content-Type", "text/html");
+
+/// Logs `<tag> <id> <cssRules.length or error name>` for each id.
+const FRAME_PROBE: &str = r#"function probe(tag, ids){
+    for(const id of ids){
+        try{console.log(tag, id, document.getElementById(id).sheet.cssRules.length)}
+        catch(e){console.log(tag, id, e.name)}
+    }
+}
+/// Every handle a frame or the page might use to reach another document's sheets.
+function reach(tag, gets){
+    for(const get of gets){
+        try{console.log(tag, "leak", get())}catch(e){console.log(tag, "blocked")}
+    }
+}"#;
+
+fn frame_sheets() -> Arc<MockFetcher> {
+    let mock = sheets();
+    mock.respond(
+        "https://a.test/frame.css",
+        200,
+        &[CSS],
+        b"body{margin:0}div{width:50px;height:50px;background:red}",
+    )
+    .respond("https://b.test/own.css", 200, &[CSS], b"p{color:red}i{}");
+    mock
+}
+
+#[test]
+fn a_same_origin_frame_reads_and_edits_its_own_link_sheets() {
+    big_stack(|| {
+        let mock = frame_sheets();
+        mock.respond(
+            "https://a.test/frame",
+            200,
+            &[HTML],
+            format!(
+                r#"<link id=l rel=stylesheet href="/frame.css">
+                <link id=x rel=stylesheet href="https://b.test/x.css">
+                <link id=c rel=stylesheet crossorigin href="https://b.test/ok.css"><div></div>
+                <script>{FRAME_PROBE}
+                onload=()=>{{
+                    probe("frame", ["l","x","c"]);
+                    document.getElementById("l").sheet.insertRule("div{{background:blue}}",2);
+                    probe("frame", ["l"]);
+                    reach("frame", [()=>parent.document.styleSheets.length,
+                        ()=>top.document.getElementById("l").sheet.cssRules.length,
+                        ()=>frameElement.ownerDocument.styleSheets.length]);
+                }};
+                </script>"#
+            )
+            .as_bytes(),
+        );
+        // The page's link is at the same tree position as the frame's first link, and not clean.
+        let mut v = page_in(
+            r#"<link id=l rel=stylesheet href="https://b.test/x.css">
+            <style>body{margin:0}iframe{border:0;width:100px;height:100px;display:block}</style>
+            <iframe src="https://a.test/frame"></iframe>"#,
+            &mock,
+            true,
+        );
+        assert_eq!(
+            wait(&mut v, 8),
+            [
+                "frame l 2",
+                "frame x SecurityError",
+                "frame c 1",
+                "frame l 3",
+                "frame blocked",
+                "frame blocked",
+                "frame blocked",
+            ]
+        );
+        // The frame's edit applies to the frame's document.
+        assert_eq!(pixel(&mut v, 10, 10), [0, 0, 255, 255]);
+        // The page reads none of the frame's sheets, and its own link stays opaque.
+        assert!(v.evaluate_script(&format!(
+            r#"{FRAME_PROBE}
+            probe("page", ["l"]);
+            const f=document.querySelector("iframe");
+            reach("page", [()=>f.contentDocument.styleSheets.length,
+                ()=>f.contentWindow.document.getElementById("l").sheet.cssRules.length,
+                ()=>frames[0].document.styleSheets.length]);"#
+        )));
+        assert_eq!(
+            messages(&mut v),
+            [
+                "page l SecurityError",
+                "page blocked",
+                "page blocked",
+                "page blocked"
+            ]
+        );
+    })
+}
+
+#[test]
+fn page_and_frame_edits_of_the_same_sheet_stay_apart() {
+    big_stack(|| {
+        let mock = frame_sheets();
+        mock.respond(
+            "https://a.test/frame",
+            200,
+            &[HTML],
+            br#"<link id=l rel=stylesheet href="/same.css"><script>
+            const s=document.getElementById("l").sheet;
+            onmessage=e=>{
+                if(e.data==="edit"){s.insertRule("a{}",0);s.insertRule("b{}",0)}
+                console.log("frame", s.cssRules.length);
+            };
+            </script>"#,
+        );
+        let mut v = page_in(
+            r#"<link id=l rel=stylesheet href="/same.css"><iframe src="https://a.test/frame"></iframe>"#,
+            &mock,
+            true,
+        );
+        wait(&mut v, 0);
+        // The page edits its sheet: the frame's copy of the same URL keeps its two rules.
+        assert!(v.evaluate_script(
+            r#"const s=document.getElementById("l").sheet, w=document.querySelector("iframe").contentWindow;
+            s.insertRule("a{}",0);
+            console.log("page", s.cssRules.length);
+            w.postMessage("read","*");"#
+        ));
+        assert_eq!(wait(&mut v, 2), ["page 3", "frame 2"]);
+        // The frame edits its sheet: the page's keeps three.
+        assert!(v.evaluate_script(r#"w.postMessage("edit","*")"#));
+        assert_eq!(wait(&mut v, 1), ["frame 4"]);
+        assert!(v.evaluate_script(r#"console.log("page", s.cssRules.length)"#));
+        assert_eq!(messages(&mut v), ["page 3"]);
+    })
+}
+
+#[test]
+fn a_cross_origin_frame_reads_only_sheets_clean_for_its_own_origin() {
+    big_stack(|| {
+        let mock = frame_sheets();
+        // The page's clean sheet is cross-origin for the b.test frame, and the reverse.
+        mock.respond(
+            "https://b.test/frame",
+            200,
+            &[HTML],
+            format!(
+                r#"<link id=l rel=stylesheet href="https://a.test/same.css">
+                <link id=own rel=stylesheet href="/own.css">
+                <script>{FRAME_PROBE}
+                onload=()=>{{
+                    probe("frame", ["l","own"]);
+                    try{{document.getElementById("l").sheet.insertRule("a{{}}",0);console.log("inserted")}}
+                    catch(e){{console.log("frame insert", e.name)}}
+                    reach("frame", [()=>parent.document.styleSheets.length,
+                        ()=>top.document.getElementById("l").sheet.cssRules.length]);
+                }};
+                </script>"#
+            )
+            .as_bytes(),
+        );
+        let mut v = page_in(
+            r#"<link id=l rel=stylesheet href="/same.css"><link id=own rel=stylesheet href="https://b.test/own.css">
+            <iframe src="https://b.test/frame"></iframe>"#,
+            &mock,
+            true,
+        );
+        assert_eq!(
+            wait(&mut v, 5),
+            [
+                "frame l SecurityError",
+                "frame own 2",
+                "frame insert SecurityError",
+                "frame blocked",
+                "frame blocked",
+            ]
+        );
+        assert!(v.evaluate_script(&format!(r#"{FRAME_PROBE} probe("page", ["l","own"])"#)));
+        assert_eq!(messages(&mut v), ["page l 2", "page own SecurityError"]);
+    })
+}
+
+#[test]
+fn sandboxed_frames_read_link_sheets_only_with_allow_same_origin() {
+    big_stack(|| {
+        let mock = frame_sheets();
+        let frame = |tag: &str| {
+            format!(
+                r#"<link id=l rel=stylesheet href='https://a.test/same.css'><script>
+                onload=()=>{{
+                    const s=document.getElementById('l').sheet;
+                    for(const op of [()=>s.cssRules.length,()=>s.insertRule('a{{}}',0),()=>s.deleteRule(0)]){{
+                        try{{console.log('{tag}', op())}}catch(e){{console.log('{tag}', e.name)}}
+                    }}
+                }};
+                </script>"#
+            )
+        };
+        let mut v = page_in(
+            &format!(
+                r#"<iframe sandbox="allow-scripts" srcdoc="{}"></iframe>
+                <iframe sandbox="allow-scripts allow-same-origin" srcdoc="{}"></iframe>"#,
+                frame("opaque"),
+                frame("same-origin")
+            ),
+            &mock,
+            true,
+        );
+        assert_eq!(
+            sorted(wait(&mut v, 6)),
+            [
+                "opaque SecurityError",
+                "opaque SecurityError",
+                "opaque SecurityError",
+                "same-origin 0",
+                "same-origin 2",
+                "same-origin undefined",
+            ]
+        );
+    })
+}
+
+fn sorted(mut lines: Vec<String>) -> Vec<String> {
+    lines.sort_unstable();
+    lines
+}

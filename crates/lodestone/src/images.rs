@@ -12,8 +12,10 @@
 //! - `data:` URLs go through `lode_net::data_url`, synchronously;
 //! - `blob:` URLs (refused by `check_request`) resolve synchronously in the document's own
 //!   `blob:` URL store (`lode_net::blob`), for the document's origin and only while live: a new
-//!   use of a revoked URL fails even when an earlier use decoded it. Without a store (frame
-//!   documents, no scripting) they are broken images; a `blob:` image taints a canvas;
+//!   use of a revoked URL fails even when an earlier use decoded it. A frame document uses its
+//!   own store (that of its script Fetch host), never the page's. Without a store (no scripting)
+//!   they are broken images. A `blob:` image decoded from the document's own store is
+//!   origin-clean for a canvas of the same document, also after the URL is revoked;
 //! - `file:` URLs are read with `lode_net::file::read_file` when [`crate::EngineConfig`] allows
 //!   `file:` URLs, synchronously, so a document the embedder gave a `file:` base URL cannot read
 //!   files through its images when file access is off;
@@ -318,9 +320,21 @@ impl PageImages {
             .and_then(Option::as_ref)
             .is_some_and(|loaded| Arc::ptr_eq(loaded, image));
         let clean = same
-            && (c.url.scheme() == "data"
-                || (origin.same_origin(&Origin::of(&self.document_url))
-                    && self.clean.contains(&key)));
+            && match c.url.scheme() {
+                "data" => true,
+                // Only an image decoded from this document's own store (recorded in `clean`
+                // by `load_local`, after a lookup with the store's recorded origin), drawn by
+                // a document of that origin. A revocation after the decode does not change
+                // where the pixels came from.
+                "blob" => {
+                    self.blob_origin()
+                        .is_some_and(|o| !o.is_opaque() && origin.same_origin(o))
+                        && self.clean.contains(&key)
+                }
+                _ => {
+                    origin.same_origin(&Origin::of(&self.document_url)) && self.clean.contains(&key)
+                }
+            };
         Some((image.clone(), clean))
     }
 
@@ -567,6 +581,11 @@ impl PageImages {
         loaded
     }
 
+    /// The origin the document's `blob:` lookups are made with (its real origin).
+    fn blob_origin(&self) -> Option<&Origin> {
+        self.net.as_ref()?.blobs.as_ref().map(|(_, origin)| origin)
+    }
+
     /// The live entry of a `blob:` URL in the document's store, for the document's origin.
     fn blob_entry(&self, url: &Url) -> Option<lode_net::blob::BlobEntry> {
         let (store, origin) = self.net.as_ref()?.blobs.as_ref()?;
@@ -637,6 +656,11 @@ impl PageImages {
         .ok()?;
         self.stats.decoded += 1;
         self.stats.decoded_bytes += image.byte_len();
+        if blob {
+            // Resolved in the document's own store for its origin: same-origin pixels for a
+            // canvas of this document (see `canvas_source`).
+            self.clean.insert((url.clone(), cors));
+        }
         Some(Arc::new(image))
     }
 

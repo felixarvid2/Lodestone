@@ -1121,7 +1121,11 @@ faces are registered in a context of their own: they are never matched by anothe
 text, and the page's context only resolves their ids to paint the frame (191 live frame
 contexts at most; one more accepts no face). Caps: every frame document has its own declared-face
 cap (256) and request cap (1024), so the total work of a page is bounded by the 64-frame cap
-times those, and by the shared worker pool.
+times those, and by the shared worker pool. Every restyle of a frame document (after its
+script changed it, a CSSOM edit of one of its link sheets, a pointer or focus change, a
+resize) loads the images of inserted or changed `<img>` elements under the same rules (the
+frame's CSP, the embedder's policy, the frame's caps and its own `blob:` store); before, a
+frame loaded only the images present at its build.
 Frame scripts (`lodestone::frame_script`, decision D18). A frame document with scripting gets its
 own Boa context, event loop, module map and script loaders; no JavaScript object or value is
 shared between two contexts, and no context has a handle on another's document. Another window
@@ -1484,10 +1488,29 @@ CSSOM reads of a `<link>` sheet go through `LayoutHost::link_sheet_text`, which
 returns the text only for an arrived, clean entry, and only when the document's
 real origin is that of its URL (a sandboxed, opaque document reads none). Every
 other case (pending, failed, blocked, CORS rejected, cross-origin without CORS, a
-host without the query, such as the parse-time host and the hosts of frame
-documents, so link sheets in frames are never readable) throws `SecurityError` on
+host without the query, such as the parse-time host) throws `SecurityError` on
 `cssRules`, `insertRule` and `deleteRule`, and on edits through rule objects
-taken earlier. A mutation of a clean link sheet hands the sheet's new text to
+taken earlier.
+
+Frame documents answer the same queries with the same rules, for their own sheets only
+(`lodestone::frame_script::FrameLayout`). Each frame document keeps its own sheet cache
+(results, clean flags and replacement text), never shared with the page or another frame,
+even for the same URL. Clean is decided against the frame's document URL (the parent's for
+`srcdoc` and `about:blank`), and the reader must have the frame document's real origin, so a
+frame of `b.test` cannot read the page's `a.test` sheet through its own `<link>`, and a
+`sandbox` without `allow-same-origin` reads none. The host is in the frame context's layout
+slot only while that frame's own scripts run (a guard empties it, also on a panic). It holds
+only that frame's cache, base URL and origin, and reads the document the query passes in,
+which is the frame context's own. No handle reaches another document's sheets: other windows
+are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
+`contentWindow.document` give nothing), and a `NodeId` is looked up only in the caller's
+document. Every other layout query of a frame (geometry, computed style, hit testing,
+scrolling, canvas images, font rules) still throws `InvalidStateError`. A frame link sheet is
+readable only when its URL (and CORS mode) was fetched for the frame at its build: a frame
+starts no sheet fetch afterwards, so a link a frame script inserts with a new URL has no text
+(`SecurityError`). A mutation the host takes makes the frame
+collect its author sheets again from its cache, without network fetches. The caps below
+(per-sheet text, 256 links, 4 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
 the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
 is readable as above and caps the text at 256 KiB
 (`stylesheets::MAX_LINK_OVERRIDE_BYTES`); the text replaces the fetched text in
@@ -1544,7 +1567,8 @@ text and depth limits before detaching anything.
 Immutable blob data is limited to 4096 parts and 1 MiB per object with a
 16 MiB per-context total. Failed part conversion releases the partial allocation.
 Blob data stays in memory. There is no filesystem access or binary request
-upload path. The idle queue has 128 slots.
+upload path. The idle queue has 128 slots. Remaining frame
+time is rounded down to whole milliseconds.
 
 ### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`)
 
@@ -1554,6 +1578,11 @@ document. Rules:
 - One store per document, owned by the document's script Fetch host and shared with its
   image loader; it is dropped with the document (navigation, frame removal, view
   teardown). Same-origin frames have separate stores and cannot resolve each other's URLs.
+  A frame document's image loader uses the frame's own store (that of the frame's script
+  Fetch host) with the frame's real origin, never the page's: the page's URLs fail in a
+  frame, a frame's URLs fail in the page and in other frames, and a frame without a script
+  context (or a sandbox without `allow-same-origin`, which cannot create URLs) has none that
+  resolve.
 - Caps: 256 live URLs and 16 MiB of bytes per document (`MAX_BLOB_URLS`,
   `MAX_BLOB_URL_BYTES`; a blob registered twice counts twice), a type of at most 256
   printable ASCII bytes (otherwise empty). Over a cap, creation fails with
@@ -1574,13 +1603,20 @@ document. Rules:
 - `<img>` and CSS images: the image loader resolves `blob:` URLs in the document's store
   after the page's CSP (`img-src`) and the embedder's policy allow them; the URL policy
   (`check_request`) still refuses `blob:` for every other caller. CSP matches `blob:` only
-  through an explicit `blob:` scheme source, never through `*` or `'self'`. A `blob:`
-  image taints a canvas (fail closed).
+  through an explicit `blob:` scheme source, never through `*` or `'self'`. A frame's
+  images are checked against the frame's own CSP and the embedder's policy the same way.
+- Canvas: a `blob:` image is origin-clean for a canvas of the same document only when the
+  image loader decoded it from that document's own store, with the lookup made with the
+  store's recorded origin (the loader records this at the decode, not from the URL string),
+  and the drawing document's origin is that non-opaque origin. Revoking the URL after the
+  decode does not taint the image already decoded (its pixels came from the document's own
+  store); a new `<img>` of a revoked URL is broken, and drawing it throws `InvalidStateError`.
+  Every other image keeps the earlier rules (`data:` clean, `http(s)` clean only when
+  CORS-same-origin, everything else tainted). Frame documents have no canvas image host, so
+  drawing an `<img>` there throws `InvalidStateError` (fail closed).
 - Refused as unsupported: `<script src>`, module imports, stylesheets and `@import`,
   `@font-face`, frames and navigation of any window to a `blob:` URL (`check_request`
-  refuses the scheme for those destinations; the navigation rule is "refused entirely"),
-  and the image loader of frame documents (it has no store). Remaining frame
-time is rounded down to whole milliseconds.
+  refuses the scheme for those destinations; the navigation rule is "refused entirely").
 
 The registry allows 256 definitions, 256 outstanding names and 256 observed
 attribute names per definition. Names for registration are limited to 1024
@@ -1612,6 +1648,8 @@ counted by reference. Up to 1024 reads may be pending at once.
 Canvas backing storage is limited to the image decoder's maximum side and pixel count,
 with the pixel budget shared by the document. The DOM keeps taint alongside each bitmap.
 The core reports the origin status of the decoded image. Unknown provenance fails closed.
+A `blob:` image is clean only when decoded from the drawing document's own store (see
+"`blob:` URLs").
 No JavaScript drawing state can declare a bitmap origin-clean. Paths have at most 8,192
 commands, with 32 clips, 64 saved states and 256 stops or dash entries. Draw commands
 are capped at 1,048,576 UTF-16 units and text at 16,384 UTF-8 bytes.
