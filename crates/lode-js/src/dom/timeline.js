@@ -4,10 +4,13 @@
     "use strict";
     if(typeof performance==="undefined")return;
     const p=performance, def=Object.defineProperty, freeze=Object.freeze, str=String;
-    const now=p.now, mark=p.mark, measure=p.measure, user=p.getEntries;
+    const mark=p.mark, measure=p.measure, user=p.getEntries;
     const queue=queueMicrotask, observers=new Map(), E=Event;
     const supported=freeze(["mark","measure","navigation","paint","resource"]);
     let capacity=250,resources=[],full=false,navigation=null,paint=[],pending=false;
+    let loaded=false;
+    const milestones={domInteractive:0,domContentLoadedEventStart:0,domContentLoadedEventEnd:0,
+        domComplete:0,loadEventStart:0,loadEventEnd:0};
     const order=(a,b)=>a.startTime-b.startTime;
     class PerformanceEntry{
         toJSON(){return {...this}}
@@ -58,7 +61,7 @@
             if(!one)s.types.clear();
             for(const type of types)if(supported.includes(type))s.types.add(type);
             observers.set(this,s);
-            if(options.buffered)for(const e of entries())if(e.entryType===types[0])enqueue(s,e);
+            if(options.buffered)for(const e of entries())if(e.entryType===types[0]&&(e!==navigation||loaded))enqueue(s,e);
         }
         disconnect(){observers.delete(this)}
         takeRecords(){
@@ -77,9 +80,13 @@
             fetchStart:startTime,workerStart:0,domainLookupStart:0,domainLookupEnd:0,connectStart:0,connectEnd:0,
             secureConnectionStart:0,requestStart:status?startTime:0,responseStart:detail,redirectStart:0,redirectEnd:0,
             nextHopProtocol:"",transferSize:size,encodedBodySize:size,decodedBodySize:size,responseStatus:status,serverTiming:freeze([])};
-        if(nav)return make(PerformanceNavigationTiming,{...obj,type:"navigate",redirectCount:0,unloadEventStart:0,
-            unloadEventEnd:0,domInteractive:0,domContentLoadedEventStart:0,domContentLoadedEventEnd:0,
-            domComplete:0,loadEventStart:0,loadEventEnd:0});
+        if(nav){
+            const entry=Object.assign(new PerformanceNavigationTiming(),obj,
+                {type:"navigate",redirectCount:0,unloadEventStart:0,unloadEventEnd:0});
+            for(const k of Object.keys(milestones))def(entry,k,{enumerable:true,get(){drain();return milestones[k]}});
+            def(entry,"duration",{enumerable:true,get(){return this.loadEventEnd}});
+            return freeze(entry);
+        }
         return make(PerformanceResourceTiming,obj);
     }
     const target=new EventTarget();
@@ -88,15 +95,18 @@
     function drain(){
         if(!navigation){
             const url=typeof location==="undefined"?"about:blank":location.href;
-            navigation=record(url,"navigation",0,now(),0,0);emit(navigation);
+            navigation=record(url,"navigation",0,0,0,0);
         }
-        for(const [name,kind,size,status,start] of take()){
-            const end=now();
+        for(const [name,kind,size,status,start,end] of take()){
             if(kind==="paint"){
                 if(!paint.some(e=>e.name===name))paint.push(emit(make(PerformancePaintTiming,
                     {name,entryType:"paint",startTime:end,duration:0})));
-            }else if(kind==="load"){
-                navigation=make(PerformanceNavigationTiming,{...navigation,duration:end,domComplete:end,loadEventStart:end,loadEventEnd:end});
+            }else if(kind==="milestone"){
+                milestones[name]=end;
+                if(name==="loadEventEnd"&&!loaded){
+                    loaded=true;
+                    emit(navigation);
+                }
             }else{
                 const e=record(name,kind,Math.min(end,start),end,size,status);
                 emit(e);

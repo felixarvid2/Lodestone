@@ -2503,6 +2503,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [ ] (claude session) Add a bounded, revocable `blob:` URL store in the core before exposing
   `URL.createObjectURL` and `URL.revokeObjectURL`. Enforce origin, CSP and navigation policy,
   free entries on teardown and test revoked and foreign URLs.
+- [ ] (claude session) Make starting a script context cheaper. Each context parses the
+  bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
+  every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`
+  profile), which took 16 scripted frames from 10 s to 1.2 s, but the cost per context is
+  still there. Measure the release cost, then share the parsed bindings between contexts or
+  install rarely used ones on first use, without letting one context reach another's objects.
 
 ## Engine work, part 18 (Claude sessions)
 

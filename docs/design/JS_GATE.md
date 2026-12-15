@@ -783,7 +783,9 @@ PerformanceObserver reads User Timing, navigation, resource and paint entries on
 performance.now clock. It supports entryTypes or type with buffered delivery. A pump delivers
 completed network images, stylesheets, fonts, external classic scripts and Fetch responses.
 First paint is recorded by render, first contentful paint when the list includes text or an
-image. Navigation milestones are approximate. Unavailable network phases and sizes are zero.
+image. The navigation entry follows ready-state changes, DOMContentLoaded and load, and
+reaches observers after load dispatch. Times use the last pump clock, so several milestones
+can share a timestamp. Unavailable network phases and sizes are zero.
 Only a basic Fetch response exposes body length and status. Other origins stay redacted even
 when a response has Timing-Allow-Origin until the loaders carry a verified result through
 every hop.

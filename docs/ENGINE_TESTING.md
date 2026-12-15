@@ -69,7 +69,7 @@ Last updated: 2026-12-14
   `lode-html`, including fragment parsing and foreign content; see Robustness below)
 - Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
   (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
-- WPT CSS reftests (vendored subset, pass-count floor): **Implemented** (1000 tests, 846 pass; see
+- WPT CSS reftests (vendored subset, pass-count floor): **Implemented** (1000 tests with 864 passing, see
   WPT below)
 - CI workflow (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check):
   **Implemented**
@@ -285,11 +285,11 @@ compliance is claimed.
   (`maxDifference` and `totalPixels` upper bounds are honoured, lower bounds are not). Four worker
   threads, one engine each; a panic in the engine fails that test only.
 - Gate: `tests/wpt/expected-pass.txt` lists the passing tests. The test fails if a listed test
-  fails, or if fewer than `BASELINE` (846) pass; newly passing tests are printed. After a fix run
+  fails, or if fewer than `BASELINE` (864) pass; newly passing tests are printed. After a fix run
   `LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture` and raise `BASELINE`
   (never lower it). `LODE_WPT_VERBOSE=1` lists every failure with its pixel difference.
 - Run time: about 40 to 50 s in the debug profile on a loaded 4-core machine (slow tests are listed).
-- Result (2026-12-14): 846 of 1000 pass. History: 336 when the harness landed; 420 after XHTML
+- On 2026-12-15, 864 of 1000 pass. History: 336 when the harness landed; 420 after XHTML
   parsing and the table fixes (wave 35); 625 after wave 36, mostly from rounding font ascent,
   descent and line gap to whole px (boxes under `line-height: normal` text no longer sit at
   fractional positions, whose anti-aliased edges differed between test and reference). 636 after
@@ -310,7 +310,8 @@ compliance is claimed.
   (`aspect-ratio` on flex and grid items, `flex-basis: content` from a definite cross size, and a
   grid item's content-based minimum keeping its definite `width`). 846 with `:lang()` (the
   `css/selectors/selectors-4/lang-*` tests: the element's content language from the nearest
-  `lang` attribute, matched with RFC 4647 extended filtering).
+  `lang` attribute, matched with RFC 4647 extended filtering). SVG backgrounds and list markers
+  raised the baseline from 857 to 864.
 
   | Directory | Pass / total |
   |---|---|
@@ -324,22 +325,22 @@ compliance is claimed.
   | css/CSS2/floats-clear | 34 / 37 |
   | css/CSS2/generated-content | 34 / 37 |
   | css/CSS2/linebox | 35 / 37 |
-  | css/CSS2/lists | 32 / 37 |
+  | css/CSS2/lists | 33 / 37 |
   | css/CSS2/margin-padding-clear | 37 / 37 |
   | css/CSS2/normal-flow | 34 / 37 |
-  | css/CSS2/positioning | 33 / 37 |
-  | css/CSS2/stacking-context | 1 / 3 |
+  | css/CSS2/positioning | 34 / 37 |
+  | css/CSS2/stacking-context | 3 / 3 |
   | css/CSS2/tables | 37 / 37 |
   | css/CSS2/text | 32 / 37 |
   | css/CSS2/values | 18 / 24 |
-  | css/css-backgrounds | 19 / 37 |
+  | css/css-backgrounds | 25 / 37 |
   | css/css-cascade | 31 / 35 |
   | css/css-color | 35 / 37 |
-  | css/css-display | 23 / 37 |
+  | css/css-display | 33 / 37 |
   | css/css-flexbox | 33 / 37 |
-  | css/css-grid | 19 / 37 |
-  | css/css-position | 17 / 37 |
-  | css/css-sizing | 25 / 37 |
+  | css/css-grid | 36 / 37 |
+  | css/css-position | 22 / 37 |
+  | css/css-sizing | 27 / 37 |
   | css/css-text | 28 / 37 |
   | css/css-transforms | 26 / 37 |
   | css/css-values | 21 / 37 |

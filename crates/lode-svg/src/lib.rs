@@ -290,6 +290,15 @@ impl<'a> Scene<'a> {
         if !svg(n) {
             return Some(());
         }
+        // SVG 2 `8.6: a zero viewBox dimension disables rendering of
+        // this viewport, even if the outer CSS box has positive area.
+        if matches!(n.tag_name().name(), "svg" | "symbol")
+            && let Some(v) = n.attribute("viewBox").and_then(|s| path::numbers(s, 4))
+            && v.len() == 4
+            && (v[2] == 0. || v[3] == 0.)
+        {
+            return Some(());
+        }
         let s = parent.cascade(n, &self.rules, &mut self.bytes_left)?;
         if s.get("display") == "none" || s.get("visibility") == "hidden" {
             return Some(());

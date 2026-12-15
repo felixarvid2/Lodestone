@@ -114,3 +114,13 @@ fn malformed_recursive_and_over_budget_documents_are_bounded() {
         assert!(path::parse(d, &mut 10).is_none());
     }
 }
+
+#[test]
+fn zero_viewbox_does_not_paint_into_a_nonempty_viewport() {
+    for size in ["8 0", "0 8"] {
+        let i = image(&format!(
+            r#"<svg width="8" height="8" viewBox="0 0 {size}"><rect width="100%" height="100%"/></svg>"#
+        ));
+        assert!(i.rgba().iter().all(|b| *b == 0));
+    }
+}
