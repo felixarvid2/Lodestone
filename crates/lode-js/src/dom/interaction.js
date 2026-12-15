@@ -20,14 +20,7 @@
     def(doc,"designMode",{configurable:true,get(){return host()?"on":"off"},set(v){
         v=str(v).toLowerCase();if(v==="on"||v==="off")host(v==="on");
     }});
-    class InputEvent extends Event {
-        constructor(type,init={}){
-            super(type,init);Object.setPrototypeOf(this,new.target.prototype);
-            for(const [k,v] of [["inputType",init.inputType??""],["data",init.data??null],["isComposing",!!init.isComposing]])
-                def(this,k,{value:v,enumerable:true});
-        }
-    }
-    def(globalThis,"InputEvent",{value:InputEvent,writable:true,configurable:true});
+    const Input=InputEvent;
     function textNodes(root){
         const nodes=[],stack=[root];let seen=0;
         while(stack.length){
@@ -95,7 +88,7 @@
         }
         if(!input[cmd])return move(el,cmd,extend);
         const kind=input[cmd], data=cmd==="insertText"||cmd==="paste"?value:null;
-        const event=type=>new InputEvent(type,{bubbles:true,cancelable:type==="beforeinput",inputType:kind,data});
+        const event=type=>new Input(type,{bubbles:true,cancelable:type==="beforeinput",inputType:kind,data});
         editing=true;
         try{
             if(!dispatch(el,event("beforeinput"))||host(el)!==el||!s.rangeCount)return false;
