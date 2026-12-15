@@ -422,6 +422,9 @@ fn scrolled_auto_and_scroll_containers_follow_edits() {
     views[1].page.as_mut().unwrap().layout_cache = lode_layout::LayoutCache::new();
     let same = |views: &[View; 2], step: usize| {
         let [a, b] = views;
+        // Each against a layout from scratch, painted with its scroll offsets.
+        verify(a, step);
+        verify(b, step);
         let (pa, pb) = (a.page.as_ref().unwrap(), b.page.as_ref().unwrap());
         assert!(pa.layout == pb.layout, "after edit {step}: layouts differ");
         assert_eq!(pa.offsets, pb.offsets, "after edit {step}");

@@ -1513,7 +1513,9 @@ content, a `counter-reset` on the body, a marker style, a section moved to the e
 checked against a full layout, at least 4 containers reused on a quiet pass),
 `scrolled_auto_and_scroll_containers_follow_edits` (wheel and script scrolling between edits in
 two views, one without a layout cache; layout, offsets, scrollbars and display list compared,
-at least 6 containers reused) and `containers_with_their_own_pseudo_elements_follow_edits` (nine
+and each view checked against a layout from scratch, which fails when the check leaves out the
+scroll offsets; at least 6 containers reused; taking scroll containers below an entry's root
+too is not caught by the tests or by 600 fuzz iterations of seeds 1 to 3, but stays refused) and `containers_with_their_own_pseudo_elements_follow_edits` (nine
 edits; at least 12 boxes reused on a quiet pass). `lode-fuzz relayout` now draws lists in `div`
 and `section` containers sharing counters, `ol` with `start`, `reversed` and a `counter-reset`,
 items with `value` and `::marker` content, `overflow: scroll` and `overflow-x: auto` formatting
