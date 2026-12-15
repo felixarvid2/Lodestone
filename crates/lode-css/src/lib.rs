@@ -2514,6 +2514,7 @@ pub struct ComputedStyle {
     /// `vertical-align` (not inherited).
     pub vertical_align: VerticalAlign,
     pub list_style_type: ListStyleType,
+    pub list_style_image: Option<Arc<str>>,
     pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
@@ -2840,6 +2841,7 @@ impl Default for ComputedStyle {
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,
             list_style_type: ListStyleType::Disc,
+            list_style_image: None,
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
             background_image: Vec::new(),
@@ -2957,6 +2959,14 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// A single generated image. URL resolution is shared with background images.
+    pub fn content_image(&self) -> Option<&Arc<str>> {
+        if let Some([ContentItem::Image(url)]) = self.content.as_deref() {
+            Some(url)
+        } else {
+            None
+        }
+    }
     /// Whether this is a `grid-lanes` container whose grid axis is the inline axis (column
     /// lanes): `grid-lanes-direction: column`, or `normal` unless only `grid-template-rows` has
     /// tracks (`subgrid` counts as tracks).
@@ -3086,6 +3096,7 @@ impl ComputedStyle {
             empty_cells: parent.empty_cells,
             text_indent: parent.text_indent.clone(),
             list_style_type: parent.list_style_type.clone(),
+            list_style_image: parent.list_style_image.clone(),
             list_style_position: parent.list_style_position,
             quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),

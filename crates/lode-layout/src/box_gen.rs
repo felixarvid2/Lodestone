@@ -962,7 +962,9 @@ impl Builder<'_> {
         flush_anonymous(run, items, style, self.doc);
         // An `inline` pseudo-element is blockified (CSS Flexbox 1 §4): its own box is the item,
         // with its background, padding and flex properties.
-        if let Some(ps) = ps.filter(|ps| ps.display == Display::Inline) {
+        if let Some(ps) =
+            ps.filter(|ps| ps.display == Display::Inline && ps.content_image().is_none())
+        {
             let texts: Vec<Child> = out
                 .into_iter()
                 .filter(|c| matches!(c, Child::Inline(InlineItem::Text { .. })))
@@ -1066,7 +1068,19 @@ impl Builder<'_> {
         cs: &SharedStyle,
         ordinal: i32,
     ) -> Option<(MarkerSpec, Option<SharedStyle>)> {
-        let Some(ms) = self.styles.pseudo_shared(el, PseudoElement::Marker) else {
+        let pseudo = self.styles.pseudo_shared(el, PseudoElement::Marker);
+        let image = pseudo.and_then(|m| m.content_image()).or_else(|| {
+            pseudo
+                .is_none_or(|m| m.content.is_none())
+                .then_some(cs.list_style_image.as_ref())
+                .flatten()
+        });
+        if let Some(url) = image {
+            let mut style = boxed_clone(pseudo.unwrap_or(cs));
+            style.list_style_image = Some(url.clone());
+            return Some((MarkerSpec::Bullet(BulletShape::Disc), Some(style)));
+        }
+        let Some(ms) = pseudo else {
             return marker_spec(self.styles.counter_styles(), &cs.list_style_type, ordinal)
                 .map(|s| (s, None));
         };
@@ -1102,6 +1116,39 @@ impl Builder<'_> {
         let Some((spec, ms)) = marker else {
             return;
         };
+        if let Some(style) = ms.as_ref()
+            && let Some(url) = style.list_style_image.as_ref()
+            && matches!(spec, MarkerSpec::Bullet(_))
+        {
+            if cs.list_style_position == ListStylePosition::Inside {
+                let mut image = boxed_inherit(style);
+                image.content = Some(Arc::from([lode_css::ContentItem::Image(url.clone())]));
+                image.width = LengthPercentageAuto::Px(style.font_size);
+                image.height = LengthPercentageAuto::Px(style.font_size);
+                image.display = Display::InlineBlock;
+                let node = BoxNode {
+                    kind: BoxKind::InlineBlock,
+                    style: image,
+                    content: BoxContent::Inline(vec![]),
+                    first_line: None,
+                    node: None,
+                    order: self.order(el),
+                    abs: Vec::new(),
+                    extra: None,
+                    inline_relative: None,
+                };
+                insert_inside_marker(
+                    b,
+                    InlineItem::Atomic(Box::new(AtomicItem {
+                        node,
+                        wrap: cs.wraps(),
+                        intrinsic: Cell::new(None),
+                    })),
+                );
+                return;
+            }
+            b.style.list_style_image = Some(url.clone());
+        }
         if cs.list_style_position == ListStylePosition::Outside {
             b.extra = Some(Box::new(BoxExtra::Marker(spec, ms)));
             return;
@@ -2073,6 +2120,23 @@ impl Builder<'_> {
     ) {
         let Some(ps) = self.styles.pseudo_shared(el, which) else {
             return;
+        };
+        let sized;
+        let ps = if ps.content_image().is_some() {
+            let mut s = boxed_clone(ps);
+            if s.display == Display::Inline {
+                s.display = Display::InlineBlock
+            }
+            if matches!(s.width, LengthPercentageAuto::Auto) {
+                s.width = LengthPercentageAuto::Px(s.font_size)
+            }
+            if matches!(s.height, LengthPercentageAuto::Auto) {
+                s.height = LengthPercentageAuto::Px(s.font_size)
+            }
+            sized = s;
+            &sized
+        } else {
+            ps
         };
         let Some(items) = ps.content.as_ref() else {
             return;

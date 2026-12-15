@@ -100,6 +100,14 @@ pub fn fuzz_sniff(data: &[u8]) {
             ImageKind::Gif => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
             ImageKind::Webp => head.len() >= 14 && head.starts_with(b"RIFF"),
             ImageKind::Bmp => head.starts_with(b"BM"),
+            ImageKind::Svg => {
+                essence.as_deref() == Some("image/svg+xml")
+                    && head
+                        .strip_prefix(b"\xef\xbb\xbf")
+                        .unwrap_or(head)
+                        .trim_ascii_start()
+                        .starts_with(b"<")
+            }
             _ => true,
         };
         assert!(sig, "{kind:?} without its signature");

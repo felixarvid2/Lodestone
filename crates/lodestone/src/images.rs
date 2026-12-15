@@ -76,7 +76,7 @@ use lode_image::{DecodedImage, ImageLimits};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
-use lode_net::sniff::sniff_image;
+use lode_net::sniff::{ImageKind, sniff_image};
 use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy};
 
 use crate::crossorigin::CrossOrigin;
@@ -589,7 +589,18 @@ impl PageImages {
         if self.encoded_total > limits::MAX_SUBRESOURCE_TOTAL_BYTES {
             return None;
         }
-        let image = lode_image::decode(&bytes, &decode_limits(self.stats.decoded_bytes)).ok()?;
+        let limits = decode_limits(self.stats.decoded_bytes);
+        let image = if bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(&bytes)
+            .trim_ascii_start()
+            .starts_with(b"<")
+        {
+            lode_svg::decode(&bytes, &limits)
+        } else {
+            lode_image::decode(&bytes, &limits)
+        }
+        .ok()?;
         self.stats.decoded += 1;
         self.stats.decoded_bytes += image.byte_len();
         Some(Arc::new(image))
@@ -799,10 +810,12 @@ fn fetch_image(
     };
     let encoded = body.len() as u64;
     // Under `nosniff` the declared type must be the image type the signature shows.
-    if sniff_image(response.content_type(), response.nosniff(), &body).is_none() {
-        return (encoded, ImageOutcome::Failed);
-    }
-    match lode_image::decode(&body, decode) {
+    let decoded = match sniff_image(response.content_type(), response.nosniff(), &body) {
+        Some(ImageKind::Svg) => lode_svg::decode(&body, decode),
+        Some(_) => lode_image::decode(&body, decode),
+        None => return (encoded, ImageOutcome::Failed),
+    };
+    match decoded {
         Ok(image) => {
             // A successful CORS request has already passed lode-net's checks.
             // For no-cors require the entire redirected chain to be same-origin.

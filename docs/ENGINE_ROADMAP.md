@@ -26,7 +26,7 @@ Last updated: 2026-12-14
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`, clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
+| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: HTTP `Content-Type` charsets, `multipart/form-data`, clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. HTTP(S) classic script loading supports blocking, async and deferred execution. Remaining work includes modules, more DOM APIs and the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
@@ -563,7 +563,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `env()`, `attr()`, `url()` in other properties than `background-image` (`list-style-image`, `border-image-source`, `mask-image` and `content` are invalid or ignored), `@import ... layer()` / `supports()`.
+- Not supported: `env()`, `attr()`, `url()` in `border-image-source` and `mask-image`, `@import ... layer()` / `supports()`.
 - External stylesheets (phase 6 M3.6): **Implemented** (partial, see the deviations). `<link rel=stylesheet href>` (`rel`
   token matching is ASCII case-insensitive; `alternate`, `disabled` and a `type` other than empty or `text/css` are
   ignored) and `@import url(...)` / `@import "..."` (only before other rules, `@charset` allowed first, with a media
@@ -782,7 +782,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
-  U+25AA instead of shapes. `list-style-image` is not supported. The markers are the value of the
+  U+25AA instead of shapes. URL image markers use a one-em box. The markers are the value of the
   implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
   interact as in CSS Lists 3; the one non-unified part is that a `display: list-item` generated
@@ -2038,7 +2038,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   text (collapsed, 1000 chars), the `<img>` with its current `srcset` source and `alt`, the selection under the
   point (the field's own, or the document selection when the point is on it; 100 000 chars), whether the point
   is on an editable (not `readonly`, not disabled) text field, and the page URL. Not done: `<area>` (no image
-  maps), `contenteditable`, the menu itself, clipboard access.
+  maps) and the menu itself.
 - Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
   misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
@@ -2067,7 +2067,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   #1A73E8`). Enter on a focused link activates it like a click (Ctrl/Meta+Enter: new view). No
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
   `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
-  `rel=noopener`, drag and drop, touch, context menus. Event dispatch to scripts: see the scripting entries (J3).
+  `rel=noopener`, OS drags, touch, context menus. Event dispatch to scripts: see the scripting entries (J3).
   Downloads: **Implemented** (`crates/lodestone/src/download.rs`). A document response with `Content-Disposition:
   attachment` (HTML too; `inline` is ignored), or of a type the engine cannot render (the old `NotRenderable`
   case, images included until image documents land), and an `<a download>` link activated by click or Enter
@@ -2084,7 +2084,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
   the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
   text` (`all` is invalid). Offsets are chars of a node's rendered text. Selection inside form fields is separate
-  (form controls part 4, below) and exclusive with it. Not done: auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
+  (form controls part 4, below) and exclusive with it. Not done: auto-scroll while dragging, dragging to another window, list markers and generated content in the copy,
   paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
   Find in page: **Implemented** (partial, `crates/lodestone/src/find.rs`). `View::find(query, FindOptions)` ->
   `FindResult { matches, active }`, `find_next`, `find_previous` (wrap-around), `stop_finding`. Searches the
@@ -2179,7 +2179,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   repeating shader pattern (no tile cap); `space` paints tiles one by one, at most 10 000
   (`MAX_BACKGROUND_IMAGE_TILES`; a layer needing more paints only its first tile). A broken or unloaded image
   paints nothing for its layer; the other layers and the colour still paint. Not supported: `url()` in
-  `list-style-image`, `border-image-source`, `mask-image` and `content` (invalid, as before), image
+  `border-image-source` and `mask-image`, image
   sets, background images on inline elements' own fragments. `http(s)` background images load
   asynchronously with relayout on arrival (images part 2b).
   `object-fit`, `object-position`, `image-rendering` and images inserted or changed by DOM mutation
@@ -2322,9 +2322,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   re-request the final URL with GET and never re-submit. `<input type=reset>` / `<button type=reset>`
   clear the user state of the form's controls. A click on a `<label>` (`for` or the first labelable
   descendant) toggles a checkbox or radio, focuses a field or clicks a button. Not done:
-  `<input type=file>` (left out of the entry list) and `type=image`, `multipart/form-data`, the
-  constraint validation (`required` does not block),
-  `novalidate`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
+  `<input type=file>` (left out of the entry list) and `type=image`, `multipart/form-data`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
   form-element pointer (nearest ancestor `<form>` is the owner), radio groups across the `form`
   attribute.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Partial** (phase 7, D16). The D11 evaluation gate
@@ -2413,8 +2411,19 @@ Next, in order:
 1. Phase 7, JavaScript beyond M4. Continue improving Web API coverage and isolation.
 2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
    extend incremental relayout beyond plain text leaves to nested subtrees and moved boxes.
-3. The remaining phase 6 gaps: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`,
+3. The remaining phase 6 gaps: HTTP `Content-Type` charsets, `multipart/form-data`,
    clipboard and download handling in the shell.
 4. Ferrite integration (phase 8, D14) as an opt-in engine for static sites, once approved.
 5. Conformance: raise the WPT CSS pass count (weakest: `css-position`, `css-grid`, `css-sizing`,
    `selectors`, `css-transforms`) and add other WPT suites (DOM, HTML).
+
+
+### Web platform part 23
+
+- Pointer and mouse boundary transitions track the hit target after moves and layout.
+  Validation, invalid events and validation selectors use the same DOM state as submission.
+  Form-associated elements can contribute values and custom validity through ElementInternals.
+- The [script gate](design/JS_GATE.md) describes editing, in-page drag and drop,
+  clipboard, fullscreen, timing and messaging. Permission decisions belong to the host.
+- [SVG images](../crates/lode-svg/README.md) render in image elements, CSS backgrounds,
+  markers, generated content and canvas. Inline SVG and standalone SVG navigation are separate.

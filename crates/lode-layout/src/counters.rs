@@ -236,6 +236,7 @@ impl Counters {
                 break;
             }
             match item {
+                ContentItem::Image(_) => {}
                 ContentItem::Text(t) => {
                     push_capped(&mut out, t, None);
                 }

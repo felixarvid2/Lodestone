@@ -1479,6 +1479,11 @@ fn compute_element_into(
         Act::Value(Value::ListStyleType(v)) => v.clone(),
         Act::Value(_) => parent.list_style_type.clone(),
     };
+    s.list_style_image = match act(cascaded, Prop::ListStyleImage) {
+        Act::Initial => None,
+        Act::Value(Value::ListStyleImage(v)) => v.clone(),
+        _ => parent.list_style_image.clone(),
+    };
     s.list_style_position = match act(cascaded, Prop::ListStylePosition) {
         Act::Inherit => parent.list_style_position,
         Act::Initial => ComputedStyle::default().list_style_position,
@@ -2452,7 +2457,7 @@ const DYNAMIC_ITEM_COST: usize = 32;
 /// known at box generation.
 fn content_cost(i: &crate::ContentItem) -> usize {
     match i {
-        crate::ContentItem::Text(t) => t.len(),
+        crate::ContentItem::Text(t) | crate::ContentItem::Image(t) => t.len(),
         _ => DYNAMIC_ITEM_COST,
     }
 }

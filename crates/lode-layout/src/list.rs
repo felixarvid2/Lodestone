@@ -185,7 +185,11 @@ pub(crate) fn place_marker<T: TextSystem>(
     let size = used_font_size(text, font, style);
     match spec {
         MarkerSpec::Bullet(shape) => {
-            let d = size * 0.33;
+            let d = if style.list_style_image.is_some() {
+                size
+            } else {
+                size * 0.33
+            };
             let gap = size * 0.5;
             let cy = finite(baseline - size * 0.3);
             Some(ListMarker::Bullet {

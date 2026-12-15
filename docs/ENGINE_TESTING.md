@@ -179,7 +179,7 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 
 - Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
   `tests/reftests`; catches panics; flags inputs slower than 2 s):
-  `cargo run --release -p lode-fuzz -- <html|xhtml|css|style_attr|pipeline|restyle|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> --iterations 20000 --seed 1`
+  `cargo run --release -p lode-fuzz -- <html|xhtml|css|style_attr|pipeline|restyle|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> --iterations 20000 --seed 1`
   (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
   `fuzz/artifacts/<target>/` and the exit code is non-zero. `--replay FILE` (repeatable) runs saved
   inputs once each and prints the time per input, which separates a real slow input from a
@@ -209,6 +209,10 @@ CI also runs the matching libFuzzer target on nightly for 60 seconds.
 Image decoding has the `image_decode` target (`lode_fuzz::fuzz_image_decode`: PNG, JPEG, GIF and WebP
 under small limits, checking that a success matches the probed size and is premultiplied), seeded
 with 1x1 images and signature-prefixed noise. Both CI drivers include `image_decode`.
+The SVG target runs in `lode-fuzz all`. It generates paths with arcs, gradients and internal
+reuse, mutates XML and checks the pixel limits and premultiplied colours. Replay a seed with
+`cargo run --release -p lode-fuzz -- svg --iterations 20000 --seed 23` or run the standalone
+`cargo +nightly fuzz run svg` target in `fuzz/`.
 
 Networking targets (phase 6 M3.12), each with a structure-aware generator in `crates/lode-fuzz/src/generate.rs`
 (inputs use the length-prefixed byte format of `lode_fuzz::wire`, so any byte string is valid) and checks beyond

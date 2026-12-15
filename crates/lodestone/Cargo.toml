@@ -19,6 +19,7 @@ lode-layout.workspace = true
 lode-paint.workspace = true
 lode-net.workspace = true
 lode-image.workspace = true
+lode-svg.workspace = true
 lode-js.workspace = true
 url.workspace = true
 base64.workspace = true

@@ -32,6 +32,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("decode", fuzz_decode),
     ("data_url", fuzz_data_url),
     ("image_decode", fuzz_image_decode),
+    ("svg", fuzz_svg),
     ("woff2", fuzz_woff2),
     ("sniff", fuzz_sniff),
     ("redirects", fuzz_redirects),
@@ -713,6 +714,24 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64) {
     }
     let counters = view.debug_counters();
     (counters.reused_text_blocks, counters.reused_containers)
+}
+
+/// SVG images have no resource loader, script runtime or external font lookup.
+pub fn fuzz_svg(data: &[u8]) {
+    let limits = lode_image::ImageLimits {
+        max_encoded_bytes: 65536,
+        max_pixels: 65536,
+        max_side: 512,
+        max_alloc: 1024 * 1024,
+    };
+    if let Ok(img) = lode_svg::decode(data, &limits) {
+        let n = u64::from(img.width()) * u64::from(img.height());
+        assert!(n > 0 && n <= limits.max_pixels);
+        assert_eq!(img.rgba().len() as u64, n * 4);
+        for p in img.rgba().chunks_exact(4) {
+            assert!(p[..3].iter().all(|c| *c <= p[3]));
+        }
+    }
 }
 
 #[cfg(test)]

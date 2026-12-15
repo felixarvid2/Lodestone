@@ -893,3 +893,31 @@ fn a_mutated_page_looks_like_the_loaded_one() {
     });
     assert_eq!(v.render(), want);
 }
+
+#[test]
+fn svg_flows_through_image_background_marker_and_generated_content() {
+    let url=format!("data:image/svg+xml;base64,{}",base64(br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle fill="red" cx="6" cy="6" r="6"/></svg>"#));
+    let (v, f) = render_html(
+        &format!(
+            r#"
+        <style>
+          #bg {{height:12px;width:12px;background-image:url('{url}')}}
+          #gen::before {{content:url('{url}');width:12px;height:12px;display:block}}
+          li {{margin-left:24px;list-style-image:url('{url}');line-height:20px;font-size:12px}}
+        </style>
+        <img style="display:block" src="{url}"><div id=bg></div><div id=gen></div><li>x</li><li style="list-style-position:inside">y</li>"#
+        ),
+        90,
+        100,
+    );
+    assert_eq!(v.image_stats().decoded, 1);
+    for y in [6, 18, 30] {
+        assert_eq!(px(&f, 6, y), RED, "y={y}")
+    }
+    for (x, y) in [(0, 36), (24, 56)] {
+        assert!(
+            (y..y + 20).any(|j| (x..x + 20).any(|i| px(&f, i, j) == RED)),
+            "marker at {x},{y}"
+        );
+    }
+}

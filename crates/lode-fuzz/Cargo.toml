@@ -18,6 +18,7 @@ lode-js.workspace = true
 lode-css.workspace = true
 lode-net.workspace = true
 lode-image.workspace = true
+lode-svg.workspace = true
 lode-text.workspace = true
 lodestone.workspace = true
 

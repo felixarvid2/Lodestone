@@ -1,0 +1,278 @@
+//! An image-local presentation cascade. There is deliberately no resolver
+//! for imports, URLs outside this tree, fonts or CSS script callbacks.
+use crate::{N, length, path};
+use std::collections::HashMap;
+use tiny_skia::{self as sk, Point, Transform};
+
+#[derive(Default, Clone)]
+pub struct Style<'a>(HashMap<&'a str, &'a str>);
+pub struct Rule<'a> {
+    selector: &'a str,
+    body: &'a str,
+}
+pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
+    let mut rules = vec![];
+    let mut total = 0;
+    for n in root.descendants().filter(|n| n.has_tag_name("style")) {
+        let s = n.text().unwrap_or_default();
+        total += s.len();
+        if total > 65536 {
+            return None;
+        }
+        for rule in s.split('}') {
+            let Some((head, body)) = rule.split_once('{') else {
+                continue;
+            };
+            let head = head.rsplit(';').next().unwrap_or_default();
+            if body.len() > 4096 {
+                continue;
+            }
+            for selector in head.split(',').map(str::trim) {
+                if selector.len() > 128 || selector.is_empty() || selector.starts_with('@') {
+                    continue;
+                }
+                if rules.len() >= 128 {
+                    return None;
+                }
+                rules.push(Rule { selector, body });
+            }
+        }
+    }
+    rules.sort_by_key(|r| {
+        (
+            r.selector.contains('#'),
+            r.selector.contains('.'),
+            !r.selector.starts_with(['.', '#', '*']),
+        )
+    });
+    Some(rules)
+}
+fn matches(n: N<'_>, s: &str) -> bool {
+    let end = s.find(['.', '#']).unwrap_or(s.len());
+    let tag = &s[..end];
+    if tag != "*" && !tag.is_empty() && tag != n.tag_name().name() {
+        return false;
+    }
+    match s.as_bytes().get(end) {
+        Some(b'#') => n.attribute("id") == Some(&s[end + 1..]),
+        Some(b'.') => n
+            .attribute("class")
+            .is_some_and(|v| v.split_ascii_whitespace().any(|c| c == &s[end + 1..])),
+        _ => true,
+    }
+}
+impl<'a> Style<'a> {
+    pub fn get(&self, key: &str) -> &'a str {
+        self.0.get(key).copied().unwrap_or("")
+    }
+    fn insert(&mut self, k: &'a str, v: &'a str) {
+        if v.len() > 4096 || v == "inherit" {
+            return;
+        }
+        if matches!(
+            k,
+            "fill"
+                | "stroke"
+                | "fill-opacity"
+                | "stroke-opacity"
+                | "opacity"
+                | "color"
+                | "fill-rule"
+                | "clip-path"
+                | "clip-rule"
+                | "stroke-width"
+                | "stroke-linecap"
+                | "stroke-linejoin"
+                | "stroke-miterlimit"
+                | "stroke-dasharray"
+                | "stroke-dashoffset"
+                | "stop-color"
+                | "stop-opacity"
+                | "font-size"
+                | "font-family"
+                | "font-style"
+                | "font-weight"
+                | "text-anchor"
+                | "display"
+                | "visibility"
+                | "transform"
+        ) {
+            self.0.insert(k, v);
+        }
+    }
+    fn declarations(&mut self, s: &'a str) {
+        for d in s.split(';') {
+            if let Some((key, value)) = d.split_once(':') {
+                self.insert(key.trim(), value.trim())
+            }
+        }
+    }
+    pub fn cascade(&self, n: N<'a>, rules: &[Rule<'a>], budget: &mut usize) -> Option<Self> {
+        let mut st = self.clone();
+        for k in ["opacity", "clip-path", "display", "transform"] {
+            st.0.remove(k);
+        }
+        for a in n.attributes() {
+            st.insert(a.name(), a.value())
+        }
+        let class_cost = n.attribute("class").map_or(0, str::len);
+        for rule in rules {
+            *budget = budget.checked_sub(class_cost + rule.selector.len())?;
+            if matches(n, rule.selector) {
+                *budget = budget.checked_sub(rule.body.len())?;
+                st.declarations(rule.body)
+            }
+        }
+        if let Some(s) = n.attribute("style") {
+            st.declarations(s)
+        }
+        Some(st)
+    }
+    pub fn opacity(&self, k: &str) -> f32 {
+        length(self.get(k), 1.).unwrap_or(1.).clamp(0., 1.)
+    }
+    fn color(&self, text: &str, opacity: f32) -> Option<sk::Color> {
+        let text = if text.eq_ignore_ascii_case("currentColor") {
+            self.get("color")
+        } else {
+            text
+        };
+        let c = lode_css::canvas_color(if text.is_empty() { "black" } else { text })?;
+        Some(sk::Color::from_rgba8(
+            c.r,
+            c.g,
+            c.b,
+            (f32::from(c.a) * opacity).round() as u8,
+        ))
+    }
+    pub fn stroke(&self, p: &sk::Path) -> Option<sk::Stroke> {
+        let width = length(self.get("stroke-width"), 1.)
+            .unwrap_or(1.)
+            .min(1024.);
+        if width <= 0. {
+            return None;
+        }
+        let mut stroke = sk::Stroke {
+            width,
+            line_cap: match self.get("stroke-linecap") {
+                "round" => sk::LineCap::Round,
+                "square" => sk::LineCap::Square,
+                _ => sk::LineCap::Butt,
+            },
+            line_join: match self.get("stroke-linejoin") {
+                "bevel" => sk::LineJoin::Bevel,
+                "round" => sk::LineJoin::Round,
+                _ => sk::LineJoin::Miter,
+            },
+            miter_limit: length(self.get("stroke-miterlimit"), 1.)
+                .unwrap_or(4.)
+                .clamp(1., 64.),
+            ..Default::default()
+        };
+        if let Some(mut a) = path::numbers(self.get("stroke-dasharray"), 64)
+            && !a.is_empty()
+        {
+            if a.len() % 2 == 1 {
+                a.extend_from_within(..)
+            }
+            let step = a.iter().sum::<f32>();
+            let distance = p
+                .points()
+                .windows(2)
+                .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+                .sum::<f32>();
+            if step > 0. && distance / step * a.len() as f32 > 32768. {
+                return None;
+            }
+            let shift = length(self.get("stroke-dashoffset"), 1.).unwrap_or(0.);
+            stroke.dash = sk::StrokeDash::new(a, shift);
+        }
+        Some(stroke)
+    }
+    pub fn shader(
+        &self,
+        key: &str,
+        p: &sk::Path,
+        scene: &mut crate::Scene<'a>,
+        size: (f32, f32),
+    ) -> Option<sk::Shader<'static>> {
+        let text = self.get(key);
+        if text == "none" || key == "stroke" && text.is_empty() {
+            return None;
+        }
+        let alpha = self.opacity(if key == "stroke" {
+            "stroke-opacity"
+        } else {
+            "fill-opacity"
+        });
+        let Some(id) = crate::fragment(text) else {
+            return self.color(text, alpha).map(sk::Shader::SolidColor);
+        };
+        let g = *scene.ids.get(id)?;
+        let mut stops = Vec::new();
+        let mut offset: f32 = 0.;
+        let mut source = g;
+        for _ in 0..8 {
+            scene.visit(source)?;
+            for stop in source.children().filter(|n| n.has_tag_name("stop")) {
+                scene.visit(stop)?;
+                if stops.len() >= 128 {
+                    return None;
+                }
+                let style = self.cascade(stop, &scene.rules, &mut scene.bytes_left)?;
+                let color = style.color(
+                    style.get("stop-color"),
+                    alpha * style.opacity("stop-opacity"),
+                )?;
+                offset = length(stop.attribute("offset").unwrap_or("0"), 1.)?.clamp(offset, 1.);
+                stops.push(sk::GradientStop::new(offset, color));
+            }
+            if !stops.is_empty() {
+                break;
+            }
+            source = *scene.ids.get(crate::href(source)?)?;
+        }
+        let spread = match g.attribute("spreadMethod") {
+            Some("reflect") => sk::SpreadMode::Reflect,
+            Some("repeat") => sk::SpreadMode::Repeat,
+            _ => sk::SpreadMode::Pad,
+        };
+        let user = g.attribute("gradientUnits") == Some("userSpaceOnUse");
+        let (w, h) = if user { size } else { (1., 1.) };
+        let mut t = path::transform(g.attribute("gradientTransform").unwrap_or(""))?;
+        if !user {
+            t = Transform::from_bbox(p.bounds().to_non_zero_rect()?).pre_concat(t)
+        }
+        if !t.is_valid() {
+            return None;
+        }
+        let at = |key: &str, basis: f32, default: f32| {
+            g.attribute(key)
+                .and_then(|s| length(s, basis))
+                .unwrap_or(default)
+        };
+        match g.tag_name().name() {
+            "linearGradient" => sk::LinearGradient::new(
+                Point::from_xy(at("x1", w, 0.), at("y1", h, 0.)),
+                Point::from_xy(at("x2", w, w), at("y2", h, 0.)),
+                stops,
+                spread,
+                t,
+            ),
+            "radialGradient" => {
+                let x = at("cx", w, w * 0.5);
+                let y = at("cy", h, h * 0.5);
+                sk::RadialGradient::new(
+                    Point::from_xy(at("fx", w, x), at("fy", h, y)),
+                    0.,
+                    Point::from_xy(x, y),
+                    at("r", w, w * 0.5),
+                    stops,
+                    spread,
+                    t,
+                )
+            }
+            _ => None,
+        }
+    }
+}

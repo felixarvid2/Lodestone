@@ -125,8 +125,10 @@ fn content_values() {
 }
 
 #[test]
-fn invalid_content_in_marker_is_dropped_like_elsewhere() {
+fn image_content_and_invalid_lists_in_marker() {
     let m = marker("li::marker { content: url(a.png); color: red }").unwrap();
+    assert_eq!(m.content_image().map(AsRef::as_ref), Some("a.png"));
+    let m = marker("li::marker { content: url(a.png) url(b.png); color: red }").unwrap();
     assert_eq!(m.content, None);
     assert_eq!(m.color, Color::rgb(255, 0, 0));
 }

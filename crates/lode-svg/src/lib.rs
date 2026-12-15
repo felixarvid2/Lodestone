@@ -1,0 +1,483 @@
+//! An SVG **image** decoder. Its only inputs are bytes and image limits.
+//! There is no browsing context, script engine, resource callback or font
+//! lookup outside the bundled faces. Only local fragment links are followed.
+mod path;
+mod shapes;
+mod style;
+use lode_image::{DecodedImage, ImageError, ImageLimits};
+use roxmltree::{Document, ParsingOptions};
+use std::collections::HashMap;
+use style::Style;
+use tiny_skia::{self as sk, FillRule, Mask, Path, Pixmap, Transform};
+
+type N<'a> = roxmltree::Node<'a, 'a>;
+const MAX_SIDE: u32 = 4096;
+const MAX_PIXELS: u64 = 4 * 1024 * 1024;
+const MAX_INPUT: u64 = 1024 * 1024;
+const MAX_DEPTH: usize = 48;
+const MAX_ELEMENTS: usize = 4096;
+
+fn invalid() -> ImageError {
+    ImageError::Corrupt("Invalid or over-budget SVG image".into())
+}
+fn length(s: &str, base: f32) -> Option<f32> {
+    let s = s.trim();
+    let i = s
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%')
+        .len();
+    let k = match &s[i..] {
+        "" | "px" => 1.,
+        "%" => base / 100.,
+        "in" => 96.,
+        "cm" => 96. / 2.54,
+        "mm" => 96. / 25.4,
+        "pt" => 96. / 72.,
+        "pc" | "em" => 16.,
+        "ex" => 8.,
+        _ => return None,
+    };
+    let v = s[..i].parse::<f32>().ok()? * k;
+    (v.is_finite() && v.abs() <= 1e7).then_some(v)
+}
+fn attr(n: N<'_>, k: &str, base: f32) -> f32 {
+    n.attribute(k).and_then(|v| length(v, base)).unwrap_or(0.)
+}
+fn href<'a>(n: N<'a>) -> Option<&'a str> {
+    n.attribute("href")
+        .or_else(|| n.attribute(("http://www.w3.org/1999/xlink", "href")))?
+        .strip_prefix('#')
+}
+fn fragment(s: &str) -> Option<&str> {
+    s.strip_prefix("url(")?
+        .strip_suffix(')')?
+        .trim()
+        .trim_matches(['\'', '"'])
+        .strip_prefix('#')
+}
+fn viewbox(n: N<'_>) -> Option<(f32, f32, f32, f32)> {
+    let v = path::numbers(n.attribute("viewBox")?, 4)?;
+    let &[x, y, w, h] = v.as_slice() else {
+        return None;
+    };
+    (w > 0. && h > 0.).then_some((x, y, w, h))
+}
+fn size(root: N<'_>) -> Option<(u32, u32)> {
+    let vb = viewbox(root);
+    let absolute = |k| match root.attribute(k) {
+        Some(v) if !v.trim().ends_with('%') && v.trim() != "auto" => length(v, 1.).map(Some),
+        _ => Some(None),
+    };
+    let (a, b) = vb.map(|(_, _, w, h)| (w, h)).unwrap_or((300., 150.));
+    let (w, h) = match (absolute("width")?, absolute("height")?) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) if vb.is_some() => (w, w * b / a),
+        (None, Some(h)) if vb.is_some() => (h * a / b, h),
+        (w, h) => (w.unwrap_or(a), h.unwrap_or(b)),
+    };
+    if w <= 0. || h <= 0. {
+        return None;
+    }
+    Some((w.ceil() as u32, h.ceil() as u32))
+}
+
+#[derive(Clone, Copy)]
+struct Space {
+    t: Transform,
+    size: (f32, f32),
+    depth: usize,
+}
+impl Space {
+    fn view(mut self, n: N<'_>, (w, h): (f32, f32)) -> Self {
+        self.size = (w, h);
+        let Some((x, y, a, b)) = viewbox(n) else {
+            return self;
+        };
+        self.size = (a, b);
+        let (mut sx, mut sy) = (w / a, h / b);
+        let mut words = n
+            .attribute("preserveAspectRatio")
+            .unwrap_or("")
+            .split_ascii_whitespace();
+        let align = words.next().unwrap_or("xMidYMid");
+        if align != "none" {
+            sx = if words.next() == Some("slice") {
+                sx.max(sy)
+            } else {
+                sx.min(sy)
+            };
+            sy = sx;
+        }
+        let offset = |min, max, left| {
+            if align.contains(min) {
+                0.
+            } else if align.contains(max) {
+                left
+            } else {
+                left / 2.
+            }
+        };
+        self.t = self
+            .t
+            .pre_translate(
+                offset("xMin", "xMax", w - a * sx),
+                offset("YMin", "YMax", h - b * sy),
+            )
+            .pre_scale(sx, sy)
+            .pre_translate(-x, -y);
+        self
+    }
+    fn valid(&self) -> bool {
+        let t = self.t;
+        t.is_valid()
+            && t.tx.abs() <= 1e6
+            && t.ty.abs() <= 1e6
+            && [t.sx, t.sy, t.kx, t.ky].iter().all(|v| v.abs() <= 4096.)
+    }
+}
+
+struct Scene<'a> {
+    ids: HashMap<&'a str, N<'a>>,
+    rules: Vec<style::Rule<'a>>,
+    visits: usize,
+    bytes_left: usize,
+    segments: usize,
+    expansions: usize,
+    text_bytes: usize,
+    work: u64,
+    layers: u64,
+}
+impl<'a> Scene<'a> {
+    fn visit(&mut self, n: N<'_>) -> Option<()> {
+        self.visits = self.visits.checked_sub(1)?;
+        let cost = n.attributes().map(|a| a.value().len()).sum::<usize>();
+        self.bytes_left = self.bytes_left.checked_sub(cost)?;
+        if n.attributes().len() > 128 {
+            return None;
+        }
+        Some(())
+    }
+    fn work(&mut self, p: &Path, sp: Space, wh: (u32, u32)) -> Option<()> {
+        if !sp.valid()
+            || p.points()
+                .iter()
+                .any(|q| q.x.abs() > 1e6 || q.y.abs() > 1e6)
+        {
+            return None;
+        }
+        let rect = p.bounds().transform(sp.t)?;
+        let w = rect.width().ceil().min(wh.0 as f32) as u64;
+        let h = rect.height().ceil().min(wh.1 as f32) as u64;
+        let cost = w * h + (p.len() as u64) * (h + 1);
+        self.work = self.work.checked_sub(cost)?;
+        Some(())
+    }
+    fn draw(&mut self, pix: &mut Pixmap, p: Path, style: &Style<'a>, sp: Space) -> Option<()> {
+        self.work(&p, sp, (pix.width(), pix.height()))?;
+        for key in ["fill", "stroke"] {
+            let Some(shader) = style.shader(key, &p, self, sp.size) else {
+                continue;
+            };
+            let paint = sk::Paint {
+                shader,
+                ..Default::default()
+            };
+            if key == "fill" {
+                pix.fill_path(&p, &paint, rule(style.get("fill-rule")), sp.t, None)
+            } else if let Some(stroke) = style.stroke(&p) {
+                pix.stroke_path(&p, &paint, &stroke, sp.t, None)
+            }
+        }
+        Some(())
+    }
+    fn clip(&mut self, mask: &mut Mask, root: N<'a>, sp: Space) -> Option<()> {
+        self.visit(root)?;
+        if sp.depth > MAX_DEPTH {
+            return None;
+        }
+        let t =
+            sp.t.pre_concat(path::transform(root.attribute("transform").unwrap_or(""))?);
+        let here = Space {
+            t,
+            depth: sp.depth + 1,
+            ..sp
+        };
+        match root.tag_name().name() {
+            "clipPath" | "g" => {
+                for n in root.children().filter(N::is_element) {
+                    self.clip(mask, n, here)?
+                }
+            }
+            "use" => {
+                if let Some(n) = href(root).and_then(|id| self.ids.get(id)).copied() {
+                    self.expansions = self.expansions.checked_sub(1)?;
+                    self.clip(
+                        mask,
+                        n,
+                        Space {
+                            t: t.pre_translate(
+                                attr(root, "x", sp.size.0),
+                                attr(root, "y", sp.size.1),
+                            ),
+                            ..here
+                        },
+                    )?;
+                }
+            }
+            _ => {
+                if let Some(p) = shapes::shape(root, sp.size, &mut self.segments) {
+                    self.work(&p, here, (mask.width(), mask.height()))?;
+                    mask.fill_path(&p, rule(root.attribute("clip-rule").unwrap_or("")), true, t);
+                }
+            }
+        }
+        Some(())
+    }
+    fn text(
+        &mut self,
+        pix: &mut Pixmap,
+        n: N<'a>,
+        s: &Style<'a>,
+        sp: Space,
+        pen: &mut (f32, f32),
+    ) -> Option<()> {
+        if sp.depth > MAX_DEPTH {
+            return None;
+        }
+        if n.has_attribute("x") {
+            pen.0 = attr(n, "x", sp.size.0)
+        }
+        if n.has_attribute("y") {
+            pen.1 = attr(n, "y", sp.size.1)
+        }
+        pen.0 += attr(n, "dx", sp.size.0);
+        pen.1 += attr(n, "dy", sp.size.1);
+        for child in n.children() {
+            self.visit(child)?;
+            if child.has_tag_name("tspan") {
+                let st = s.cascade(child, &self.rules, &mut self.bytes_left)?;
+                self.text(
+                    pix,
+                    child,
+                    &st,
+                    Space {
+                        depth: sp.depth + 1,
+                        ..sp
+                    },
+                    pen,
+                )?;
+            } else if child.is_text() {
+                let text = child.text().unwrap_or("");
+                self.text_bytes = self.text_bytes.checked_sub(text.len())?;
+                if let Some(p) = shapes::text(text, s, pen, &mut self.segments) {
+                    self.draw(pix, p, s, sp)?
+                }
+            }
+        }
+        Some(())
+    }
+    fn node(
+        &mut self,
+        pix: &mut Pixmap,
+        n: N<'a>,
+        parent: &Style<'a>,
+        mut sp: Space,
+        instance: bool,
+    ) -> Option<()> {
+        self.visit(n)?;
+        if sp.depth > MAX_DEPTH {
+            return None;
+        }
+        if !svg(n) {
+            return Some(());
+        }
+        let s = parent.cascade(n, &self.rules, &mut self.bytes_left)?;
+        if s.get("display") == "none" || s.get("visibility") == "hidden" {
+            return Some(());
+        }
+        let opacity = s.opacity("opacity");
+        if opacity == 0. {
+            return Some(());
+        }
+        let Some(t) = path::transform(s.get("transform")) else {
+            return Some(());
+        };
+        sp.t = sp.t.pre_concat(t);
+        if sp.depth > 0 && n.has_tag_name("svg") {
+            sp.t =
+                sp.t.pre_translate(attr(n, "x", sp.size.0), attr(n, "y", sp.size.1));
+            let (w, h) = sp.size;
+            sp = sp.view(
+                n,
+                (
+                    n.attribute("width").and_then(|v| length(v, w)).unwrap_or(w),
+                    n.attribute("height")
+                        .and_then(|v| length(v, h))
+                        .unwrap_or(h),
+                ),
+            );
+        }
+        sp.depth += 1;
+        if !sp.valid() {
+            return Some(());
+        }
+        let clip = fragment(s.get("clip-path"))
+            .and_then(|id| self.ids.get(id))
+            .copied()
+            .filter(|n| n.has_tag_name("clipPath"));
+        if opacity == 1. && clip.is_none() {
+            return self.content(pix, n, &s, sp, instance);
+        }
+        let (w, h) = (pix.width(), pix.height());
+        let area = u64::from(w) * u64::from(h);
+        self.layers = self
+            .layers
+            .checked_sub(area * (4 + u64::from(clip.is_some())))?;
+        self.work = self.work.checked_sub(area)?;
+        let mut layer = Pixmap::new(w, h)?;
+        self.content(&mut layer, n, &s, sp, instance)?;
+        let mut mask = None;
+        if let Some(root) = clip {
+            let mut m = Mask::new(w, h)?;
+            self.clip(&mut m, root, sp)?;
+            mask = Some(m);
+        }
+        pix.draw_pixmap(
+            0,
+            0,
+            layer.as_ref(),
+            &sk::PixmapPaint {
+                opacity,
+                ..Default::default()
+            },
+            Transform::identity(),
+            mask.as_ref(),
+        );
+        Some(())
+    }
+    fn content(
+        &mut self,
+        pix: &mut Pixmap,
+        n: N<'a>,
+        s: &Style<'a>,
+        mut sp: Space,
+        instance: bool,
+    ) -> Option<()> {
+        match n.tag_name().name() {
+            "symbol" if !instance => {}
+            "svg" | "g" | "symbol" | "a" => {
+                for child in n.children().filter(N::is_element) {
+                    self.node(pix, child, s, sp, false)?
+                }
+            }
+            "use" => {
+                let Some(target) = href(n).and_then(|k| self.ids.get(k)).copied() else {
+                    return Some(());
+                };
+                self.expansions = self.expansions.checked_sub(1)?;
+                let (w, h) = sp.size;
+                sp.t = sp.t.pre_translate(attr(n, "x", w), attr(n, "y", h));
+                if target.has_tag_name("symbol") {
+                    sp = sp.view(
+                        target,
+                        (
+                            n.attribute("width").and_then(|v| length(v, w)).unwrap_or(w),
+                            n.attribute("height")
+                                .and_then(|v| length(v, h))
+                                .unwrap_or(h),
+                        ),
+                    );
+                }
+                self.node(pix, target, s, sp, true)?;
+            }
+            "text" => self.text(pix, n, s, sp, &mut (0., 0.))?,
+            _ => {
+                if let Some(p) = shapes::shape(n, sp.size, &mut self.segments) {
+                    self.draw(pix, p, s, sp)?
+                }
+            }
+        }
+        Some(())
+    }
+}
+fn rule(s: &str) -> FillRule {
+    if s == "evenodd" {
+        FillRule::EvenOdd
+    } else {
+        FillRule::Winding
+    }
+}
+fn svg(n: N<'_>) -> bool {
+    matches!(
+        n.tag_name().namespace(),
+        None | Some("http://www.w3.org/2000/svg")
+    )
+}
+
+/// Rasterize an independent SVG image to premultiplied RGBA8 at its intrinsic size.
+pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageError> {
+    let limit = limits.max_encoded_bytes.min(MAX_INPUT);
+    if bytes.len() as u64 > limit {
+        return Err(ImageError::EncodedTooLarge { limit });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    let doc = Document::parse_with_options(
+        text,
+        ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 8192,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| invalid())?;
+    let root = doc.root_element();
+    if !root.has_tag_name("svg") || !svg(root) {
+        return Err(ImageError::UnsupportedFormat);
+    }
+    let (width, height) = size(root).ok_or(ImageError::Empty)?;
+    let pixels = u64::from(width) * u64::from(height);
+    if width > limits.max_side.min(MAX_SIDE)
+        || height > limits.max_side.min(MAX_SIDE)
+        || pixels > limits.max_pixels.min(MAX_PIXELS)
+        || pixels * 4 > limits.max_alloc
+    {
+        return Err(ImageError::TooLarge { width, height });
+    }
+    let mut ids = HashMap::new();
+    for (i, n) in root.descendants().filter(N::is_element).enumerate() {
+        if i >= MAX_ELEMENTS
+            || n.ancestors().take(MAX_DEPTH + 1).count() > MAX_DEPTH
+            || n.attributes().len() > 128
+        {
+            return Err(invalid());
+        }
+        if let Some(id) = n.attribute("id").filter(|s| s.len() <= 1024) {
+            ids.entry(id).or_insert(n);
+        }
+    }
+    let mut scene = Scene {
+        ids,
+        rules: style::rules(root).ok_or_else(invalid)?,
+        visits: 16384,
+        bytes_left: 8 * 1024 * 1024,
+        segments: 65536,
+        expansions: 512,
+        text_bytes: 16384,
+        work: 64 * 1024 * 1024,
+        layers: (limits.max_alloc - pixels * 4).min(32 * 1024 * 1024),
+    };
+    let mut pix = Pixmap::new(width, height).ok_or_else(invalid)?;
+    let size = (width as f32, height as f32);
+    let sp = Space {
+        t: Transform::identity(),
+        size,
+        depth: 0,
+    }
+    .view(root, size);
+    scene
+        .node(&mut pix, root, &Style::default(), sp, false)
+        .ok_or_else(invalid)?;
+    DecodedImage::from_premultiplied(width, height, pix.take()).ok_or_else(invalid)
+}
+
+#[cfg(test)]
+mod tests;

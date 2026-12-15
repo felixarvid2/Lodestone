@@ -670,6 +670,11 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("list-style-image", |s, _| {
+        s.list_style_image
+            .as_ref()
+            .map_or_else(|| "none".into(), |u| format!("url({u:?})"))
+    }),
     ("list-style-type", |s, _| {
         list_style_type(&s.list_style_type)
     }),

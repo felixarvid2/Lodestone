@@ -761,7 +761,15 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
     let mut seen = std::collections::HashSet::new();
     let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
     while let Some(b) = stack.pop() {
-        for url in b.style.background_urls.iter().flatten() {
+        let marker = b.marker.as_ref().and(b.style.list_style_image.as_ref());
+        for url in b
+            .style
+            .background_urls
+            .iter()
+            .flatten()
+            .chain(marker)
+            .chain(b.style.content_image())
+        {
             if out.len() < max && seen.insert(std::sync::Arc::clone(url)) {
                 out.push(std::sync::Arc::clone(url));
             }

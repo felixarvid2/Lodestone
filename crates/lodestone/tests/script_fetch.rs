@@ -1332,3 +1332,37 @@ fn timeline_includes_sheet_script_and_user_marks() {
         assert_eq!(logs, ["2 link,script"]);
     })
 }
+
+#[test]
+fn svg_draw_image_preserves_the_loader_origin_decision() {
+    big_stack(|| {
+        let m = Arc::new(MockFetcher::new());
+        m.respond(PAGE,200,&[("Content-Type","text/html")],
+            br#"<img id=a src="/s"><img id=b src="https://b.test/s"><img id=c src="https://b.test/s" crossorigin>"#);
+        for url in ["https://a.test/s", "https://b.test/s"] {
+            m.respond(
+                url,
+                200,
+                &[("Content-Type", "image/svg+xml"), ORIGIN],
+                br#"<svg viewBox="0 0 4 4"><rect width="4" height="4" fill="red"/></svg>"#,
+            );
+        }
+        let mut v = view(m, None);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while v.pending_subresources() > 0 {
+            assert!(Instant::now() < deadline);
+            v.pump(Instant::now());
+        }
+        let result = run(
+            &mut v,
+            r#"
+            console.log(['a','b','c'].map(id=>{
+                const ctx=document.createElement('canvas').getContext('2d');
+                ctx.drawImage(document.getElementById(id),0,0);
+                try{return ctx.getImageData(1,1,1,1).data[0]}catch(e){return e.name}
+            }).join());
+        "#,
+        );
+        assert_eq!(result, ["255,SecurityError,255"]);
+    })
+}
