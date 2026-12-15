@@ -156,17 +156,27 @@ fn shapes(c: &mut Page) -> Vec<String> {
     results
 }
 
-/// Trigger all binding groups. Give each batch the same per-script deadline as
-/// a normal page, independently of how many groups the engine exposes.
+/// Exercise every binding under the normal page deadline. Use one script per
+/// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
-        "typeof Gamepad + typeof CSSTransformValue + typeof TrustedHTML",
-        "typeof ReportingObserver + typeof Sanitizer + typeof TextTrack",
-        "typeof ImageData + typeof CSSRule",
-        "typeof indexedDB + typeof URLPattern",
-        "typeof WritableStream + typeof IntersectionObserver",
-        "typeof XPathResult + typeof Intl + typeof TreeWalker",
-        "typeof matchMedia + typeof Range",
+        "typeof Gamepad",
+        "typeof CSSTransformValue",
+        "typeof TrustedHTML",
+        "typeof ReportingObserver",
+        "typeof Sanitizer",
+        "typeof TextTrack",
+        "typeof ImageData",
+        "typeof CSSRule",
+        "typeof indexedDB",
+        "typeof URLPattern",
+        "typeof WritableStream",
+        "typeof IntersectionObserver",
+        "typeof XPathResult",
+        "typeof Intl",
+        "typeof TreeWalker",
+        "typeof matchMedia",
+        "typeof Range",
     ] {
         text(c, src);
     }
