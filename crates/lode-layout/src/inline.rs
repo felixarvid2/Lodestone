@@ -2287,11 +2287,26 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
             }
         }
+        // `hanging-punctuation`: characters at the line's edges that stick out of the line box.
+        let (hang_start, hang_end) = if line_bidi || self.rtl || hanging > 0.0 {
+            (0.0, 0.0)
+        } else {
+            let used = pieces.iter().map(|p| p.width).sum::<f32>() + clone_start + clone_end;
+            hanging_widths(
+                self.block.hanging_punctuation,
+                para,
+                &pieces,
+                self.lines.is_empty(),
+                !carry,
+                used > avail + FIT_EPSILON,
+            )
+        };
+        let hang_out = finite(hang_start + hang_end);
         if align == TextAlign::Justify {
             justify(
                 &mut pieces,
                 para,
-                non_negative(avail - clone_start - clone_end),
+                non_negative(avail - clone_start - clone_end + hang_out),
             );
         }
         // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
@@ -2366,7 +2381,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         pieces.clear();
         self.line_spare = pieces;
         let content_width = non_negative(finite(
-            runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging,
+            runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging - hang_out,
         ));
         let slack = non_negative(avail - content_width);
         let shift = match align {
@@ -2388,7 +2403,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // Preserved spaces hanging at the end of a right-to-left line are at its left (L1 gives
         // them the paragraph level): they stick out past the start of the content.
         let hang_left = if self.rtl { hanging } else { 0.0 };
-        let mut pen = finite(line_x + shift - hang_left);
+        let mut pen = finite(line_x + shift - hang_left - hang_start);
         // Elements continuing from an earlier line add their start edge here
         // (`box-decoration-break: clone`; elements opened on this line get theirs from their
         // `Open` edge).
@@ -3241,6 +3256,184 @@ fn emergency_allowed(p: &Paragraph, offset: usize) -> bool {
         (Some(a), Some(b)) => breaks(a) || breaks(b),
         _ => false,
     }
+}
+
+/// Whether `c` hangs at the start of the first line under `hanging-punctuation: first`: an
+/// opening bracket (Ps), an initial quote (Pi) or an ASCII quote (CSS Text 3 §8.2.1). The
+/// general categories are listed for the common scripts, not looked up in full.
+fn is_opening_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '(' | '['
+            | '{'
+            | '"'
+            | '\''
+            | '\u{AB}'
+            | '\u{2018}'
+            | '\u{201B}'
+            | '\u{201C}'
+            | '\u{201F}'
+            | '\u{2039}'
+            | '\u{201A}'
+            | '\u{201E}'
+            | '\u{2329}'
+            | '\u{3008}'
+            | '\u{300A}'
+            | '\u{300C}'
+            | '\u{300E}'
+            | '\u{3010}'
+            | '\u{3014}'
+            | '\u{3016}'
+            | '\u{3018}'
+            | '\u{301A}'
+            | '\u{301D}'
+            | '\u{FF08}'
+            | '\u{FF3B}'
+            | '\u{FF5B}'
+            | '\u{FF5F}'
+            | '\u{FF62}'
+    )
+}
+
+/// Whether `c` hangs at the end of the last line under `hanging-punctuation: last`: a closing
+/// bracket (Pe), a final quote (Pf) or an ASCII quote.
+fn is_closing_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        ')' | ']'
+            | '}'
+            | '"'
+            | '\''
+            | '\u{BB}'
+            | '\u{2019}'
+            | '\u{201D}'
+            | '\u{203A}'
+            | '\u{232A}'
+            | '\u{3009}'
+            | '\u{300B}'
+            | '\u{300D}'
+            | '\u{300F}'
+            | '\u{3011}'
+            | '\u{3015}'
+            | '\u{3017}'
+            | '\u{3019}'
+            | '\u{301B}'
+            | '\u{301E}'
+            | '\u{301F}'
+            | '\u{FF09}'
+            | '\u{FF3D}'
+            | '\u{FF5D}'
+            | '\u{FF60}'
+            | '\u{FF63}'
+    )
+}
+
+/// Whether `c` is a stop or comma that `force-end` / `allow-end` hang (CSS Text 3 §8.2.1).
+fn is_stop_or_comma(c: char) -> bool {
+    matches!(
+        c,
+        ',' | '.'
+            | '\u{60C}'
+            | '\u{6D4}'
+            | '\u{3001}'
+            | '\u{3002}'
+            | '\u{FE50}'
+            | '\u{FE51}'
+            | '\u{FE52}'
+            | '\u{FE61}'
+            | '\u{FE63}'
+            | '\u{FF0C}'
+            | '\u{FF0E}'
+            | '\u{FF61}'
+            | '\u{FF64}'
+    )
+}
+
+/// The advance of the glyphs of the one character of piece `p` that starts at byte `at` of its
+/// text and is `len` bytes long, if that character has glyphs of its own (a cluster boundary
+/// on both sides) and they all have a glyph.
+fn char_advance(p: &Piece, at: usize, len: usize) -> Option<f32> {
+    let (lo, hi) = (u32::try_from(at).ok()?, u32::try_from(at + len).ok()?);
+    let mut width = 0.0f32;
+    let mut any = false;
+    for g in p.glyphs.iter() {
+        if g.cluster >= lo && g.cluster < hi {
+            width += g.x_advance;
+            any = true;
+        }
+    }
+    (any && width.is_finite() && width > 0.0).then_some(width)
+}
+
+/// The widths that `hanging-punctuation` takes out of a left-to-right line made of `pieces`:
+/// `(start, end)`, in px. A character hangs only when its glyphs sit directly at that edge of
+/// the line (nothing with width, such as an inline element's padding, between). `first_line`
+/// and `last_line` tell which lines the `first` and `last` values apply to; `overflows` is
+/// whether the line is wider than its box, which is when `allow-end` hangs a stop or comma.
+///
+/// Deviations: the hanging character still counts towards where a line breaks (only alignment,
+/// justification and the position of the line use the narrower content); `first` and `last`
+/// apply to the first and last line of the block, not of each element; right-to-left and bidi
+/// lines hang nothing.
+fn hanging_widths(
+    hp: lode_css::HangingPunctuation,
+    para: &str,
+    pieces: &[Piece],
+    first_line: bool,
+    last_line: bool,
+    overflows: bool,
+) -> (f32, f32) {
+    use lode_css::HangingEnd;
+    if !hp.first && !hp.last && hp.end == HangingEnd::None {
+        return (0.0, 0.0);
+    }
+    let mut start = 0.0;
+    if hp.first && first_line {
+        let lead = pieces
+            .iter()
+            .find(|p| p.edge == Edge::None || p.width != 0.0);
+        if let Some(p) = lead
+            && p.edge == Edge::None
+            && !p.hang
+            && p.level == 0
+            && let Some(c) = p.text.get(para).chars().next()
+            && is_opening_punctuation(c)
+        {
+            start = char_advance(p, 0, c.len_utf8()).unwrap_or(0.0);
+        }
+    }
+    let mut end = 0.0;
+    if (hp.last && last_line) || hp.end != HangingEnd::None {
+        let tail = pieces
+            .iter()
+            .rev()
+            .find(|p| p.edge == Edge::None || p.width != 0.0);
+        if let Some(p) = tail
+            && p.edge == Edge::None
+            && !p.hang
+            && p.level == 0
+            && let text = p.text.get(para)
+            && let Some(c) = text.chars().next_back()
+        {
+            let at = text.len() - c.len_utf8();
+            let hangs = if is_stop_or_comma(c) {
+                match hp.end {
+                    HangingEnd::Force => true,
+                    HangingEnd::Allow => overflows,
+                    HangingEnd::None => false,
+                }
+            } else {
+                hp.last && last_line && is_closing_punctuation(c)
+            };
+            // The same character cannot hang at both ends of a line.
+            let lone =
+                start > 0.0 && at == 0 && pieces.iter().filter(|q| q.width != 0.0).count() == 1;
+            if hangs && !lone {
+                end = char_advance(p, at, c.len_utf8()).unwrap_or(0.0);
+            }
+        }
+    }
+    (finite(start), finite(end))
 }
 
 /// Distributes the free space of a line `avail` px wide equally over its justification

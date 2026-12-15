@@ -1557,6 +1557,11 @@ fn compute_element_into(
         Act::Value(Value::TextDecorationSkipInk(v)) => *v,
         Act::Initial | Act::Value(_) => TextDecorationSkipInk::Auto,
     };
+    s.hanging_punctuation = match act(cascaded, Prop::HangingPunctuation) {
+        Act::Inherit => parent.hanging_punctuation,
+        Act::Value(Value::HangingPunctuation(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::HangingPunctuation::default(),
+    };
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
         TextDecoration {

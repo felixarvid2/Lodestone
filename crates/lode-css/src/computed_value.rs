@@ -811,6 +811,26 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("hanging-punctuation", |s, _| {
+        let h = s.hanging_punctuation;
+        let mut parts: Vec<&str> = Vec::new();
+        if h.first {
+            parts.push("first");
+        }
+        match h.end {
+            crate::HangingEnd::Force => parts.push("force-end"),
+            crate::HangingEnd::Allow => parts.push("allow-end"),
+            crate::HangingEnd::None => {}
+        }
+        if h.last {
+            parts.push("last");
+        }
+        if parts.is_empty() {
+            "none".into()
+        } else {
+            parts.join(" ")
+        }
+    }),
     ("text-indent", |s, _| lp(s.text_indent.clone())),
     ("text-overflow", |s, _| {
         match s.text_overflow {

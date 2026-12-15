@@ -502,6 +502,11 @@ note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped
 demo = "typography"
 
 [[category.feature]]
+name = "`hanging-punctuation`"
+status = "partial"
+note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quote, a closing one, and a stop or comma outside the line box (not counted in alignment or justification); line breaking still counts the hanging character; first and last line of the block only; none in right-to-left or bidi lines"
+
+[[category.feature]]
 name = "Bidirectional text (RTL)"
 status = "partial"
 note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end, `direction: rtl` in flex (row, row-reverse, justify-content, column cross-start, auto margins, gap, an out-of-flow child's static position), grid (column 1 is the rightmost, placement and justify-* mirror) and tables (column order, colspan, collapsed borders), `text-overflow: ellipsis` at the left end of RTL blocks; no vertical text, no `justify-content: left | right`"

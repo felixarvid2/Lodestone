@@ -109,6 +109,7 @@ pub(crate) enum Prop {
     TextDecorationStyle,
     TextDecorationThickness,
     TextDecorationSkipInk,
+    HangingPunctuation,
     Opacity,
     BorderTopLeftRadius,
     BorderTopRightRadius,
@@ -311,6 +312,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextDecorationStyle,
     Prop::TextDecorationThickness,
     Prop::TextDecorationSkipInk,
+    Prop::HangingPunctuation,
     Prop::Opacity,
     Prop::BorderTopLeftRadius,
     Prop::BorderTopRightRadius,
@@ -574,6 +576,7 @@ impl Prop {
                 | Prop::TextUnderlineOffset
                 | Prop::TextUnderlinePosition
                 | Prop::TextDecorationSkipInk
+                | Prop::HangingPunctuation
                 | Prop::TextEmphasisStyle
                 | Prop::TextEmphasisColor
                 | Prop::TextEmphasisPosition
@@ -723,6 +726,7 @@ pub(crate) enum Value {
     TextDecorationStyle(TextDecorationStyle),
     TextDecorationThickness(ThicknessValue),
     TextDecorationSkipInk(crate::TextDecorationSkipInk),
+    HangingPunctuation(crate::HangingPunctuation),
     /// `None` is `auto`.
     TextUnderlineOffset(Option<Lp>),
     TextUnderlinePosition(crate::TextUnderlinePosition),
@@ -1311,6 +1315,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-style" => vec![Prop::TextDecorationStyle],
         "text-decoration-thickness" => vec![Prop::TextDecorationThickness],
         "text-decoration-skip-ink" => vec![Prop::TextDecorationSkipInk],
+        "hanging-punctuation" => vec![Prop::HangingPunctuation],
         "text-underline-offset" => vec![Prop::TextUnderlineOffset],
         "text-underline-position" => vec![Prop::TextUnderlinePosition],
         "text-emphasis-style" => vec![Prop::TextEmphasisStyle],
@@ -3030,6 +3035,33 @@ fn parse_decoration_line(toks: &[Token]) -> Option<TextDecorationLine> {
     (!toks.is_empty()).then_some(line)
 }
 
+/// `hanging-punctuation` (CSS Text 3 §8.2.1): `none | [first || [force-end | allow-end] || last]`.
+/// Each keyword at most once; `force-end` and `allow-end` exclude each other.
+fn parse_hanging_punctuation(toks: &[Token]) -> Option<crate::HangingPunctuation> {
+    use crate::HangingEnd;
+    let mut v = crate::HangingPunctuation::default();
+    let mut end_seen = false;
+    let mut seen = 0usize;
+    for t in toks {
+        seen += 1;
+        match kw(t)?.as_str() {
+            "none" if toks.len() == 1 => return Some(v),
+            "first" if !v.first => v.first = true,
+            "last" if !v.last => v.last = true,
+            "force-end" if !end_seen => {
+                end_seen = true;
+                v.end = HangingEnd::Force;
+            }
+            "allow-end" if !end_seen => {
+                end_seen = true;
+                v.end = HangingEnd::Allow;
+            }
+            _ => return None,
+        }
+    }
+    (seen > 0).then_some(v)
+}
+
 /// A specified `text-decoration-thickness`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ThicknessValue {
@@ -4624,6 +4656,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 Value::TextDecorationSkipInk(v),
             );
         }
+        "hanging-punctuation" => spec(
+            out,
+            Prop::HangingPunctuation,
+            Value::HangingPunctuation(parse_hanging_punctuation(toks)?),
+        ),
         "text-underline-offset" => spec(
             out,
             Prop::TextUnderlineOffset,

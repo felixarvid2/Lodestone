@@ -7552,3 +7552,77 @@ fn stretch_robustness() {
     }
     assert!(matches!(s.height, LengthPercentageAuto::Auto));
 }
+
+// ---------- hanging-punctuation ----------
+
+#[test]
+fn hanging_punctuation_parses_and_inherits() {
+    use lode_css::{HangingEnd, HangingPunctuation as H};
+    let hp = |v: &str| one(&format!("hanging-punctuation: {v}")).hanging_punctuation;
+    assert_eq!(one("color: red").hanging_punctuation, H::default());
+    assert_eq!(hp("none"), H::default());
+    assert_eq!(
+        hp("first"),
+        H {
+            first: true,
+            ..H::default()
+        }
+    );
+    assert_eq!(
+        hp("LAST force-end FIRST"),
+        H {
+            first: true,
+            last: true,
+            end: HangingEnd::Force
+        }
+    );
+    assert_eq!(
+        hp("allow-end"),
+        H {
+            end: HangingEnd::Allow,
+            ..H::default()
+        }
+    );
+    // Invalid: repeated keywords, both end keywords, `none` with others, junk, empty.
+    for v in [
+        "",
+        "first first",
+        "last last",
+        "force-end allow-end",
+        "force-end force-end",
+        "none first",
+        "first none",
+        "auto",
+        "1px",
+        "first, last",
+    ] {
+        let s = one(&format!(
+            "hanging-punctuation: last; hanging-punctuation: {v}"
+        ));
+        assert!(s.hanging_punctuation.last, "{v:?}");
+        assert!(!s.hanging_punctuation.first, "{v:?}");
+    }
+    for v in ["initial", "inherit"] {
+        let s = one(&format!(
+            "hanging-punctuation: last; hanging-punctuation: {v}"
+        ));
+        assert_eq!(s.hanging_punctuation, H::default(), "{v}");
+    }
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "hanging-punctuation: first")],
+    );
+    let inner = el(&mut d, outer, "span", &[("style", "color: red")]);
+    let own = el(
+        &mut d,
+        outer,
+        "b",
+        &[("style", "hanging-punctuation: none")],
+    );
+    let s = styled_only_style(&d);
+    assert!(s.get(inner).unwrap().hanging_punctuation.first);
+    assert!(!s.get(own).unwrap().hanging_punctuation.first);
+}
