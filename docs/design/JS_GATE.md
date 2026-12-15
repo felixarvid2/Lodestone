@@ -877,6 +877,19 @@ can animate viewport and element offsets over 250 ms on the pump clock.
 Scroll changes are delivered after layout, followed by scrollend on the
 last change for each target.
 
+### Named highlights
+
+CSS.highlights is a map-like HighlightRegistry. Each Highlight is a
+set-like collection of Range or StaticRange objects. Live ranges use
+the existing DOM position updates. Static ranges retain their endpoints.
+Backgrounds, glyph colors, text shadows and decorations come from the
+normal selector and declaration cascade for `::highlight(name)`. Priority
+orders the layers, registration order breaks ties, and selection is
+painted last. The spelling-error and grammar-error types are exposed as
+metadata without a default platform squiggle. Text positions use the same
+shaped fragment boundaries as selection, including its limitations for
+collapsed whitespace.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

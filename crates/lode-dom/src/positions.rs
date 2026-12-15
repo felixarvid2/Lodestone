@@ -247,3 +247,42 @@ impl Document {
         Some(*points)
     }
 }
+
+#[derive(Debug, Clone)]
+pub enum HighlightRange {
+    Live(PositionHandle),
+    Fixed([(NodeId, usize); 2]),
+}
+
+impl Document {
+    pub fn replace_highlights(&mut self, marks: Vec<(Arc<str>, HighlightRange)>) {
+        self.highlights = marks;
+        self.record(crate::Mutation::Editing { node: self.root() });
+    }
+    pub fn highlight_changed(&mut self, h: &PositionHandle) {
+        if self
+            .highlights
+            .iter()
+            .any(|(_, r)| matches!(r,HighlightRange::Live(other) if Arc::ptr_eq(&other.0,&h.0)))
+        {
+            self.record(crate::Mutation::Editing { node: self.root() });
+        }
+    }
+    pub fn highlights(&self) -> impl Iterator<Item = (&str, [(NodeId, usize); 2])> + '_ {
+        self.highlights.iter().filter_map(|(name, r)| {
+            let points = match r {
+                HighlightRange::Fixed(points) => *points,
+                HighlightRange::Live(handle) => {
+                    let token = Arc::downgrade(&handle.0);
+                    let (_, Position::Range(points)) =
+                        self.positions.0.iter().find(|(t, _)| t.ptr_eq(&token))?
+                    else {
+                        return None;
+                    };
+                    *points
+                }
+            };
+            Some((name.as_ref(), points))
+        })
+    }
+}

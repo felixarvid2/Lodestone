@@ -1,6 +1,6 @@
 // The boundary points are in lode_dom. Snapshot the affected subtrees
 // before extracting so that live updates cannot change the traversal.
-(function (track, access, textRects, paintSelection) {
+(function (track, access, textRects, paintSelection, paintHighlights) {
     "use strict";
     const states=new WeakMap(), selections=new WeakMap(), token={};
     const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
@@ -250,4 +250,96 @@
     install(Document.prototype,"createRange",function(){return new Range(token,this);});
     install(Document.prototype,"getSelection",selection);
     install(window,"getSelection",selection.bind(document));
+    // The paint host gets position tokens or fixed boundary points, ordered
+    // by priority and then by registration order. Never hand a token to page JS.
+    const fixed=new WeakMap(), groups=new WeakMap(), registry=new Map();
+    const push=bind(Array.prototype.push), apply=Reflect.apply, sort=bind(Array.prototype.sort);
+    const eachMap=bind(Map.prototype.forEach), eachSet=bind(Set.prototype.forEach);
+    function group(h){const s=get(groups,h);if(!s)throw new Invalid("Highlight expected");return s}
+    function quota(){fail("QuotaExceededError")}
+    function refresh(){
+        const rows=[document],order=[];
+        eachMap(registry,(h,key)=>push(order,{key,group:group(h)}));
+        sort(order,(a,b)=>a.group.priority-b.group.priority);
+        for(let i=0;i<order.length;i++){
+            const item=order[i];
+            eachSet(item.group.ranges,r=>{
+                const points=get(fixed,r);
+                if(points){
+                    if(owner(points.a)!==document||owner(points.b)!==document)return;
+                    push(rows,item.key,null,points.a,points.x,points.b,points.y);
+                }else if(state(r).doc===document)push(rows,item.key,state(r).handle,null,null,null,null);
+            });
+        }
+        apply(paintHighlights,null,rows);
+    }
+    class StaticRange {
+        constructor(o){
+            if(!o||o.startOffset===undefined||o.endOffset===undefined)throw new Invalid("Missing endpoints");
+            const a=o.startContainer,b=o.endContainer,x=o.startOffset>>>0,y=o.endOffset>>>0;
+            root(a);root(b);
+            if(a.nodeType===10||b.nodeType===10)fail("InvalidNodeTypeError");
+            set(fixed,this,{a,x,b,y});
+        }
+        get startContainer(){return get(fixed,this).a}
+        get endContainer(){return get(fixed,this).b}
+        get startOffset(){return get(fixed,this).x}
+        get endOffset(){return get(fixed,this).y}
+        get collapsed(){const p=get(fixed,this);return p.a===p.b&&p.x===p.y}
+    }
+    function checkRange(r){if(!get(fixed,r)&&!get(states,r)?.handle)throw new Invalid("Range expected")}
+    class Highlight extends EventTarget{
+        constructor(...args){
+            super();
+            const ranges=new Set();
+            for(const r of args){checkRange(r);ranges.add(r);if(ranges.size>64)quota();}
+            set(groups,this,{ranges,priority:0,type:"highlight"});
+        }
+        get priority(){return group(this).priority}
+        set priority(n){group(this).priority=n|0;refresh()}
+        get type(){return group(this).type}
+        set type(t){t=String(t);if(["highlight","spelling-error","grammar-error"].includes(t))group(this).type=t}
+        get size(){return group(this).ranges.size}
+        has(r){return group(this).ranges.has(r)}
+        add(r){
+            checkRange(r);
+            const s=group(this).ranges;
+            if(s.has(r))return this;
+            if(s.size>=64)quota();
+            s.add(r);
+            try{refresh()}catch(e){s.delete(r);throw e}
+            return this;
+        }
+        delete(r){if(!group(this).ranges.delete(r))return false;refresh();return true}
+        clear(){group(this).ranges.clear();refresh()}
+        keys(){return this.values()}
+        values(){return group(this).ranges.values()}
+        entries(){return group(this).ranges.entries()}
+        [Symbol.iterator](){return this.values()}
+        forEach(fn,arg){eachSet(group(this).ranges,r=>apply(fn,arg,[r,r,this]))}
+    }
+    class HighlightRegistry{
+        constructor(t){if(t!==token)throw new Invalid("Illegal constructor")}
+        get size(){return registry.size}
+        get(k){return registry.get(String(k))}
+        has(k){return registry.has(String(k))}
+        set(k,h){
+            k=String(k);group(h);
+            const old=registry.get(k);
+            if((!old&&registry.size>=32)||k.length>128)quota();
+            registry.set(k,h);
+            try{refresh()}catch(e){if(old)registry.set(k,old);else registry.delete(k);throw e}
+            return this;
+        }
+        delete(k){if(!registry.delete(String(k)))return false;refresh();return true}
+        clear(){registry.clear();refresh()}
+        entries(){return registry.entries()}
+        keys(){return registry.keys()}
+        values(){return registry.values()}
+        [Symbol.iterator](){return this.entries()}
+        forEach(fn,arg){eachMap(registry,(h,k)=>apply(fn,arg,[h,k,this]))}
+    }
+    for(const ctor of [StaticRange,Highlight,HighlightRegistry])install(window,ctor.name,ctor);
+    if(!window.CSS)install(window,"CSS",{});
+    def(window.CSS,"highlights",{value:new HighlightRegistry(token),configurable:true,enumerable:true});
 })

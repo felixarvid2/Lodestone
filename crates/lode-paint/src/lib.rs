@@ -1919,6 +1919,12 @@ fn build_lists(
                 if f.visible && !f.find.is_empty() {
                     push_find_highlights(&mut out, f, line, at);
                 }
+                if f.visible
+                    && let Some(marks) = &f.custom
+                {
+                    highlight::paint(&mut out, f, marks, line, at);
+                    continue;
+                }
                 match f.selection {
                     Some(sel) if f.visible && !f.glyphs.is_empty() => {
                         push_selected_fragment(&mut out, f, &sel, line, at);
@@ -3145,6 +3151,8 @@ fn push_find_highlights(
         }
     }
 }
+
+mod highlight;
 
 fn push_selected_fragment(
     out: &mut ListBuilder,
@@ -7348,6 +7356,7 @@ mod tests {
             emphasis: None,
             selection: None,
             find: Vec::new(),
+            custom: None,
         }
     }
 

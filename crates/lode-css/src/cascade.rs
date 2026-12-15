@@ -122,6 +122,7 @@ pub(crate) struct RuleIndex<'a> {
     first_letter: Buckets<'a>,
     first_line: Buckets<'a>,
     selection: Buckets<'a>,
+    highlights: Vec<(std::sync::Arc<str>, Buckets<'a>)>,
     backdrop: Buckets<'a>,
     /// Whether any `::first-line` rule is indexed (most documents have none).
     pub(crate) has_first_line: bool,
@@ -286,6 +287,7 @@ impl<'a> RuleIndex<'a> {
             first_letter: Buckets::default(),
             first_line: Buckets::default(),
             selection: Buckets::default(),
+            highlights: vec![],
             backdrop: Buckets::default(),
             has_first_line: false,
             layer_keys: layer_keys(sheets, viewport),
@@ -324,6 +326,23 @@ impl<'a> RuleIndex<'a> {
                         Some(PseudoElement::Marker) => &mut ix.marker,
                         Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
                         Some(PseudoElement::Selection) => &mut ix.selection,
+                        Some(PseudoElement::Highlight(_)) => {
+                            let Some(name) = &sel.highlight_name else {
+                                continue;
+                            };
+                            let i = if let Some(i) =
+                                ix.highlights.iter().position(|(key, _)| key == name)
+                            {
+                                i
+                            } else {
+                                if ix.highlights.len() >= 32 {
+                                    continue;
+                                }
+                                ix.highlights.push((name.clone(), Buckets::default()));
+                                ix.highlights.len() - 1
+                            };
+                            &mut ix.highlights[i].1
+                        }
                         Some(PseudoElement::Backdrop) => &mut ix.backdrop,
                         Some(PseudoElement::FirstLine) => {
                             ix.has_first_line = true;
@@ -360,6 +379,7 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::FirstLetter) => &self.first_letter,
             Some(PseudoElement::FirstLine) => &self.first_line,
             Some(PseudoElement::Selection) => &self.selection,
+            Some(PseudoElement::Highlight(i)) => &self.highlights[i as usize].1,
             Some(PseudoElement::Backdrop) => &self.backdrop,
         };
         let Some(el) = path.last() else {
@@ -3873,6 +3893,73 @@ impl<'a, 'o> Pass<'a, 'o> {
                 spare.give(pc);
                 spare.give(allowed);
                 out.set_first_letter(el, ps, in_line, declared);
+            }
+        }
+        // A named highlight shares the normal cascade but cannot change layout.
+        for i in 0..index.highlights.len() {
+            if out.highlights.len() >= 4096 && !out.highlights.contains_key(&el) {
+                break;
+            }
+            let mut matched = index.matching_rules(
+                path,
+                filter,
+                &mut *budget,
+                scopes,
+                Some(PseudoElement::Highlight(i as u8)),
+            );
+            cq.filter(sheets, &mut matched, vp, rem);
+            if !matched.is_empty() {
+                let (mut pc, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &index.layer_keys,
+                    (&[], &[]),
+                    &VarEnv {
+                        vars: &vars,
+                        reg: &*registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                        cq: cq.units(vp),
+                        fonts,
+                    },
+                    &*hasher,
+                    &mut *var_budget,
+                    &mut *spare,
+                );
+                let mut allowed = spare.take();
+
+                for prop in [
+                    Prop::Color,
+                    Prop::BackgroundColor,
+                    Prop::TextDecorationLine,
+                    Prop::TextDecorationStyle,
+                    Prop::TextDecorationColor,
+                    Prop::TextDecorationThickness,
+                    Prop::TextShadow,
+                ] {
+                    allowed[prop as usize] = pc[prop as usize].take();
+                }
+                spare.give(pc);
+                let (ps, _) =
+                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                let has = |p: Prop| allowed[p as usize].is_some();
+                let mark = crate::HighlightStyle {
+                    color: has(Prop::Color).then_some(ps.color),
+                    background: has(Prop::BackgroundColor).then_some(ps.background_color),
+                    decoration: has(Prop::TextDecorationLine).then_some((
+                        ps.text_decoration_line,
+                        ps.text_decoration_color,
+                        ps.text_decoration_style,
+                        ps.text_decoration_thickness,
+                    )),
+                    shadows: has(Prop::TextShadow).then_some(ps.text_shadow),
+                };
+                spare.give(allowed);
+                out.highlights
+                    .entry(el)
+                    .or_default()
+                    .push((index.highlights[i].0.clone(), std::sync::Arc::new(mark)));
             }
         }
         // `::selection` (CSS Pseudo-Elements 4 §3.2): only `color` and `background-color` apply.

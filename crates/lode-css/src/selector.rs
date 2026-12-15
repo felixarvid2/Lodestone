@@ -388,6 +388,7 @@ pub(crate) struct Selector {
     /// The pseudo-element the selector ends in; such a selector matches generated boxes, not
     /// elements.
     pub pseudo_element: Option<PseudoElement>,
+    pub highlight_name: Option<std::sync::Arc<str>>,
     /// Feature hashes (see [`feature_hash`]) that some ancestor of a matching element must
     /// carry: tags, ids, classes and attribute names of the compounds left of the rightmost.
     /// Empty for selectors without combinators. At most [`MAX_ANCESTOR_HASHES`].
@@ -587,6 +588,26 @@ fn parse_compound(
 /// The supported pseudo-element at `toks[pos]` (a colon) and the number of tokens it takes:
 /// `::before`, `::after`, or the legacy `:before`, `:after`. Names are ASCII case-insensitive.
 fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize)> {
+    if let (Some(Token::Colon), Some(Token::Function(name))) =
+        (toks.get(pos + 1), toks.get(pos + 2))
+        && name.eq_ignore_ascii_case("highlight")
+    {
+        let start = skip_ws_at(toks, pos + 3);
+        let Token::Ident(id) = toks.get(start)? else {
+            return None;
+        };
+        if id.len() > 128
+            || matches!(
+                id.to_ascii_lowercase().as_str(),
+                "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+            )
+        {
+            return None;
+        }
+        let end = skip_ws_at(toks, start + 1);
+        return (toks.get(end) == Some(&Token::RParen))
+            .then_some((PseudoElement::Highlight(0), end + 1 - pos));
+    }
     let (name, len) = match (toks.get(pos + 1), toks.get(pos + 2)) {
         (Some(Token::Colon), Some(Token::Ident(n))) => (n, 3),
         (Some(Token::Ident(n)), _) => (n, 2),
@@ -1361,10 +1382,16 @@ fn parse_complex_counted(
     let mut nodes = 0usize;
     let (mut parts, mut pos) = parse_complex_parts(toks, 0, &mut nodes)?;
     let mut pseudo_element = None;
+    let mut highlight_name = None;
     if toks.get(pos) == Some(&Token::Colon) {
         let Some((pe, len)) = pseudo_element_at(toks, pos) else {
             return Err("unsupported pseudo-element".into());
         };
+        if matches!(pe, PseudoElement::Highlight(_))
+            && let Token::Ident(name) = &toks[skip_ws_at(toks, pos + 3)]
+        {
+            highlight_name = Some(std::sync::Arc::from(name.as_str()));
+        }
         pos += len;
         if pos < toks.len() {
             return Err("a pseudo-element must end the selector".into());
@@ -1439,6 +1466,7 @@ fn parse_complex_counted(
             parts,
             specificity,
             pseudo_element,
+            highlight_name,
             ancestor_hashes,
         },
         added,
@@ -1621,6 +1649,7 @@ impl NestParent {
             parts,
             specificity,
             pseudo_element: None,
+            highlight_name: None,
             ancestor_hashes: Vec::new(),
         }]
     }

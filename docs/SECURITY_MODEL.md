@@ -1750,6 +1750,19 @@ timer interval. At most 32 scrolling boxes can animate at once, with
 additional requests falling back to instant scroll. Up to 256 scrollend
 targets are tracked, using the existing 128-box scroll delivery batches.
 
+### Custom text highlights
+
+The registry holds up to 32 names of up to 128 UTF-8 bytes. Each Highlight
+accepts 64 distinct ranges and the document can register 256 range entries
+including repeats under other names. Live entries count toward the existing
+position budget. Invalid static endpoints do not produce paint commands.
+The cascade indexes at most 32 distinct highlight names and computes
+highlight declarations for up to 4,096 elements at a time. Painting has
+a two-million-step projection budget (boundary conversion, interval tests
+and ancestor style lookup), at most 16,384 spans, and at most 32 spans
+per shaped fragment. Excess spans are omitted. Only text paint properties
+are taken from these rules.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in
