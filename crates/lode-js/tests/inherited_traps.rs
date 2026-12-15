@@ -129,6 +129,11 @@ const RESTORE: &str = r#"
 const EXERCISE: &str = r#"(() => {
     const out = [];
     const cases = [
+        ["TouchEvent", () => {
+            const point = new Touch({identifier: 4, target: document.body});
+            const event = new TouchEvent("touchstart", {touches: [point], ctrlKey: true});
+            return [event.touches.item(0).identifier, event.ctrlKey, navigator.maxTouchPoints].join();
+        }],
         ["styleSheets", () => {
             const l = document.styleSheets;
             return [l.length, l[0] instanceof CSSStyleSheet, Object.keys(l).join(" "),

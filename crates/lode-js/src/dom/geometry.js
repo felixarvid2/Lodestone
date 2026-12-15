@@ -30,12 +30,33 @@
     for (const [name, i] of [["scrollX", 4], ["scrollY", 5], ["pageXOffset", 4], ["pageYOffset", 5]]) {
         property(window, name, () => metrics(null)[i]);
     }
+    class VisualViewport extends EventTarget {
+        get width(){return window.innerWidth}
+        get height(){return window.innerHeight}
+        get offsetLeft(){return 0}
+        get offsetTop(){return 0}
+        get pageLeft(){return metrics(null)[4]}
+        get pageTop(){return metrics(null)[5]}
+        get scale(){return 1}
+    }
+    const visual=new VisualViewport();
+    define(window,"VisualViewport",{__proto__:null,value:VisualViewport,writable:true,configurable:true});
+    define(window,"visualViewport",{__proto__:null,get:()=>visual,configurable:true});
+    for(const type of ["resize","scroll","scrollend"]){
+        let handler=null;
+        property(VisualViewport.prototype,"on"+type,()=>handler,fn=>{
+            if(handler)visual.removeEventListener(type,handler);
+            handler=typeof fn==="function"?fn:null;
+            if(handler)visual.addEventListener(type,fn);
+        });
+    }
     method(proto, "getClientRects", function () {
         const list = fragments(this);
         define(list, "item", {__proto__:null,value: i => list[i >>> 0] ?? null});
         return list;
     });
     function move(node, x, y, relative) {
+        const behavior=x?.behavior;
         if (x != null && typeof x === "object") {
             y = x.top;
             x = x.left;
@@ -44,7 +65,7 @@
         if (y !== undefined) y = number(y);
         const g = metrics(node);
         scroll(node, x === undefined ? g[4] : relative ? g[4]+x : x,
-                     y === undefined ? g[5] : relative ? g[5]+y : y);
+                     y === undefined ? g[5] : relative ? g[5]+y : y,behavior);
     }
     for (const obj of [proto, window]) {
         const to = function (x, y) { move(obj === window ? null : this, x, y, false); };
@@ -73,7 +94,8 @@
             const port = p === html ? {x: 0, y: 0} : rect(p);
             const r = rect(this);
             scroll(p, g[4] + delta(r.x-port.x-g[0], r.width, g[2], inline),
-                      g[5] + delta(r.y-port.y-g[1], r.height, g[3], block));
+                      g[5] + delta(r.y-port.y-g[1], r.height, g[3], block),options?.behavior);
         }
     });
+    return visual;
 })

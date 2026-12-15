@@ -736,6 +736,12 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("padding-left", |s, u| padding(s, u, 3)),
     ("padding-right", |s, u| padding(s, u, 1)),
     ("padding-top", |s, u| padding(s, u, 0)),
+    ("touch-action", |s, _| {
+        if s.touch_none { "none" } else { "auto" }.into()
+    }),
+    ("scroll-behavior", |s, _| {
+        if s.smooth_scroll { "smooth" } else { "auto" }.into()
+    }),
     ("pointer-events", |s, _| {
         match s.pointer_events {
             PointerEvents::Auto => "auto",

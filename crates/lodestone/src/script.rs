@@ -178,6 +178,8 @@ impl Drop for Lease<'_> {
 
 /// The script state of one page.
 pub(crate) struct ScriptHost {
+    pub(crate) hidden: bool,
+    max_touch: u8,
     ready: lode_js::dom::ReadyState,
     pub(crate) charset: &'static str,
     viewport: lode_css::Viewport,
@@ -335,6 +337,8 @@ impl ScriptHost {
             ready: lode_js::dom::ReadyState::Loading,
             charset: "UTF-8",
             viewport: lode_css::Viewport::default(),
+            hidden: false,
+            max_touch: 0,
             el: None,
             fonts: lode_js::dom::fonts::Registry::new(
                 crate::fonts::MAX_DECLARED_FACES,
@@ -847,6 +851,28 @@ impl ScriptHost {
     }
 
     /// Geometry is live as soon as the host resizes. Listener dispatch waits for a pump.
+    pub(crate) fn configure_view(&mut self, hidden: bool, max_touch: u8) {
+        self.hidden = hidden;
+        self.max_touch = max_touch;
+        if let Some(el) = self.el.as_mut() {
+            el.configure_view(hidden, max_touch);
+        }
+    }
+
+    pub(crate) fn update_visibility(&mut self, doc: &mut Document, hidden: bool, max_touch: u8) {
+        let changed = hidden != self.hidden;
+        if changed || self.max_touch != max_touch {
+            self.configure_view(hidden, max_touch);
+        }
+        if changed && self.el.is_some() {
+            self.dispatch(
+                doc,
+                lode_js::dom::HostTarget::Node(doc.root()),
+                &lode_js::dom::HostEvent::new("visibilitychange", true, false),
+            );
+        }
+    }
+
     pub(crate) fn set_viewport(&mut self, viewport: lode_css::Viewport) {
         self.viewport = viewport;
         if let Some(el) = self.el.as_mut() {
@@ -860,6 +886,7 @@ impl ScriptHost {
             let mut el = EventLoop::new(Limits::default(), LoopLimits::default());
             el.js_mut().set_font_registry(self.fonts.clone());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
+            el.configure_view(self.hidden, self.max_touch);
             if let Some(windows) = self.windows.clone() {
                 el.js_mut().set_secure_context(windows.secure_context());
                 let out = self.out.clone();

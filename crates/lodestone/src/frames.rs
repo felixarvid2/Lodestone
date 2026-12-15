@@ -1383,6 +1383,7 @@ impl FrameSet {
                 }
                 run.ran_one = true;
                 script.last_turn = run.turn;
+                script.update_visibility(&mut d.document, run);
                 let one = script.run(&mut d.document, now, viewport_of(d.size, d.dpr));
                 if one.loaded
                     && let Some(window) = &d.window

@@ -1010,6 +1010,22 @@ subset. SVGElement exposes dataset, style, a live SVGAnimatedString className
 and local getBBox for shapes (percentage fallback viewport 300 × 150).
 HTML script handling is unchanged.
 
+### View input and lifecycle
+
+Use `View::set_max_touch_points` and `View::send_touch` with TouchPhase
+Start, Move, End and Cancel. Contacts are bound to their starting element
+in the main document. Compatibility mouse events for taps follow the
+existing hit testing and default actions. Pinch zoom and touch input into
+frames are unsupported.
+
+`View::set_visible` updates document visibility. Frame documents pick up
+the new state on their next script turn. A hidden view retains pending
+animation callbacks for the next visible pump. visualViewport has scale
+one and no independent pan. CSS scroll-behavior and the JS behavior option
+can animate viewport and element offsets over 250 ms on the pump clock.
+Scroll changes are delivered after layout, followed by scrollend on the
+last change for each target.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

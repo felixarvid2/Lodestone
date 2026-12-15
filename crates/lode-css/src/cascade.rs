@@ -1343,6 +1343,16 @@ fn compute_element_into(
         Act::Value(Value::Appearance(v)) => *v,
         Act::Value(_) => crate::Appearance::None,
     };
+    s.touch_none = match act(cascaded, Prop::TouchAction) {
+        Act::Inherit => parent.touch_none,
+        Act::Value(Value::TouchNone(v)) => *v,
+        _ => false,
+    };
+    s.smooth_scroll = match act(cascaded, Prop::ScrollBehavior) {
+        Act::Inherit => parent.smooth_scroll,
+        Act::Value(Value::SmoothScroll(v)) => *v,
+        _ => false,
+    };
     s.pointer_events = match act(cascaded, Prop::PointerEvents) {
         Act::Inherit => parent.pointer_events,
         Act::Initial => PointerEvents::Auto,

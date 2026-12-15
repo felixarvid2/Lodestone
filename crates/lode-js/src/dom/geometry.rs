@@ -58,7 +58,17 @@ fn scroll(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
             .clamp(-1e30, 1e30) as f32
     };
     query(&shared, |host, doc| {
-        host.scroll_to(doc, node, [coord(1), coord(2)])
+        let behavior = match args
+            .get(3)
+            .and_then(JsValue::as_string)
+            .map(|s| s.to_std_string_lossy())
+            .as_deref()
+        {
+            Some("smooth") => Some(true),
+            Some("instant") => Some(false),
+            _ => None,
+        };
+        host.scroll_to(doc, node, [coord(1), coord(2)], behavior)
     })?;
     Ok(JsValue::undefined())
 }
@@ -110,6 +120,8 @@ impl crate::JsContext {
     }
 }
 
+pub(super) struct Visual(pub boa_engine::JsObject);
+
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(Delivery::default());
     let factory =
@@ -119,10 +131,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             .to_js_function(ctx.realm())
             .into()
     });
-    factory
-        .as_callable()
-        .ok_or_else(illegal)?
-        .call(&JsValue::undefined(), &hooks, ctx)?;
+    let visual =
+        factory
+            .as_callable()
+            .ok_or_else(illegal)?
+            .call(&JsValue::undefined(), &hooks, ctx)?;
+    ctx.insert_data(Visual(visual.as_object().ok_or_else(illegal)?));
     let factory = Script::parse(
         Source::from_bytes(include_str!("layout_observers.js")),
         None,

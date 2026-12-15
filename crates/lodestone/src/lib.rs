@@ -81,6 +81,9 @@ mod images;
 mod interaction;
 mod keyboard;
 mod pointer;
+mod smooth;
+mod touch;
+pub use touch::TouchPhase;
 mod referrer;
 mod refresh;
 mod responsive;
@@ -254,6 +257,10 @@ impl Engine {
             anim_now: None,
             windows: windows::WindowTree::new_tree(),
             frame_turn: 0,
+            hidden: false,
+            max_touch: 0,
+            touches: Default::default(),
+            touch_mouse: false,
             local_storage: self.storage.clone(),
             session_storage: self.storage.session(),
             fonts: Arc::clone(&self.fonts),
@@ -933,6 +940,7 @@ struct Page {
     /// position changes, so painting and hit testing see the same geometry.
     has_sticky: bool,
     /// The scroll containers of `layout` by element, see [`scroll`].
+    smooth: smooth::Scrolls,
     scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
     /// The scroll offset of each scrolled container (never zero, never past its maximum), kept
     /// across restyles and relayouts and dropped with the page on navigation.
@@ -1524,6 +1532,10 @@ pub struct View {
     anim_now: Option<Instant>,
     /// Counts the pumps that ran frame scripts (see `frame_script::FrameRun::turn`).
     frame_turn: u64,
+    hidden: bool,
+    max_touch: u8,
+    touches: touch::Contacts,
+    touch_mouse: bool,
     /// The page's and its frames' windows as script sees them (see the `windows` module).
     windows: windows::Tree,
     local_storage: Rc<storage::Partition>,
@@ -1772,6 +1784,7 @@ impl View {
         self.apply_frame_results();
         self.run_pending_navigations();
         let mut next_wakeup = self.refresh_tick(now);
+        self.animate_scroll(now);
         if let Some(wake) = self.script_tick(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
@@ -1809,6 +1822,10 @@ impl View {
             next_wakeup = Some(now);
         }
         self.collect_garbage();
+        if !self.hidden && self.page.as_ref().is_some_and(|p| p.smooth.active()) {
+            let wake = now + script_loop::FRAME_INTERVAL;
+            next_wakeup = Some(next_wakeup.map_or(wake, |w| w.min(wake)));
+        }
         // The first paint of a page waits for its pending sheets, but not past the deadline.
         if let Some(page) = &mut self.page
             && let Some(deadline) = page.render_block
@@ -1844,6 +1861,8 @@ impl View {
         }
         let oldest = page.subframes.oldest_script_turn().unwrap_or(0);
         let mut run = frame_script::FrameRun::new(self.frame_turn, oldest);
+        run.hidden = self.hidden;
+        run.max_touch = self.max_touch;
         page.subframes.run_scripts(now, &mut run);
         if run.skipped {
             run.next_wakeup = Some(now);
@@ -1925,7 +1944,7 @@ impl View {
                 self.run_in_page(|host, doc| {
                     let live = match target {
                         HostTarget::Node(id) => doc.get(id).is_some(),
-                        HostTarget::Window => true,
+                        HostTarget::Window | HostTarget::VisualViewport => true,
                     };
                     if live {
                         host.dispatch(doc, target, &event);
@@ -2288,7 +2307,24 @@ impl View {
         self.invalidate_frame();
     }
 
+    /// Change visibility without starting a navigation or changing focus.
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.hidden == visible {
+            self.hidden = !visible;
+            let max = self.max_touch;
+            self.run_in_page(|host, doc| {
+                host.update_visibility(doc, !visible, max);
+            });
+            self.wake();
+        }
+    }
+
     pub fn send_input(&mut self, event: InputEvent) {
+        if matches!(event, InputEvent::Wheel { .. } | InputEvent::WheelAt { .. })
+            && let Some(p) = self.page.as_mut()
+        {
+            p.smooth.cancel();
+        }
         match event {
             InputEvent::Text { text } => {
                 // A canceled `keydown` swallows the text of its key.
@@ -3299,6 +3335,7 @@ impl View {
         }
         self.page = Some(page);
         self.pointer.reset();
+        self.touches = Default::default();
         self.sel_input.reset();
         self.scroll_y = 0.0;
         self.events.push_back(ViewEvent::UrlChanged {
@@ -3391,6 +3428,7 @@ impl View {
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.set_viewport(self.viewport.style_viewport());
+                host.configure_view(self.hidden, self.max_touch);
                 host.charset = encoding.name();
                 host.windows = window.as_ref().map(windows::WindowHandle::context);
                 host.loader = script_loader::Loader::new(
@@ -3581,6 +3619,7 @@ impl View {
             hit_map: lode_paint::HitMap::default(),
             has_sticky,
             scrollers: Default::default(),
+            smooth: Default::default(),
             offsets: Default::default(),
             pointer_rules,
             frames_stale: false,
@@ -3622,6 +3661,7 @@ impl View {
             script_events,
         };
         if let Some(host) = &page.script {
+            page.smooth = std::mem::take(&mut host.initial_scroll.borrow_mut().smooth);
             page.offsets = std::mem::take(&mut host.initial_scroll.borrow_mut().offsets);
         }
         page.blocked_at_build = loaded.newly_blocked;

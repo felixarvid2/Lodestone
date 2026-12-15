@@ -446,6 +446,7 @@ struct LoopState {
     raf_running: RefCell<VecDeque<FrameCallback>>,
     next_raf_id: Cell<u32>,
     /// Nesting level of the task that is running (0 for scripts).
+    hidden: Cell<bool>,
     nesting: Cell<u32>,
     timers: RefCell<HashMap<u32, Timer>>,
     /// `(due, seq, id)` of the scheduled timers, earliest first.
@@ -529,7 +530,10 @@ fn set_timer(args: &[JsValue], ctx: &mut Context, repeat: bool) -> JsResult<JsVa
         location: st.location.borrow().clone(),
         callback,
         args: extra,
-        due: st.now.get() + clamp_delay(delay, level),
+        due: st
+            .now
+            .get()
+            .saturating_add(clamp_delay(delay, level).max(if st.hidden.get() { 1000 } else { 0 })),
         interval: repeat.then_some(delay),
         nesting: level,
         scheduled: false,
@@ -753,6 +757,7 @@ impl EventLoop {
             raf: RefCell::new(Vec::new()),
             raf_running: RefCell::new(VecDeque::new()),
             next_raf_id: Cell::new(1),
+            hidden: Cell::new(false),
             nesting: Cell::new(0),
             timers: RefCell::new(HashMap::new()),
             schedule: RefCell::new(BTreeSet::new()),
@@ -961,6 +966,22 @@ impl EventLoop {
         self.state.timers.borrow().len()
     }
 
+    /// Throttle future and already scheduled timers while the view is hidden.
+    pub fn configure_view(&mut self, hidden: bool, touches: u8) {
+        self.js.configure_view(hidden, touches);
+        if !self.state.hidden.replace(hidden) && hidden {
+            let mut queue = self.state.schedule.borrow_mut();
+            let floor = self.state.now.get().saturating_add(1000);
+            queue.clear();
+            for (&id, t) in self.state.timers.borrow_mut().iter_mut() {
+                if t.scheduled {
+                    t.due = t.due.max(floor);
+                    queue.insert((t.due, t.seq, id));
+                }
+            }
+        }
+    }
+
     /// The earliest time a scheduled timer is due.
     pub fn next_timer_due(&self) -> Option<u64> {
         self.state.schedule.borrow().first().map(|&(due, _, _)| due)
@@ -1120,7 +1141,11 @@ impl EventLoop {
             if let Some(t) = timers.get_mut(&id) {
                 t.nesting = nesting + 1;
                 let delay = clamp_delay(interval, t.nesting);
-                t.due = fired_at + delay;
+                t.due = fired_at.saturating_add(delay.max(if self.state.hidden.get() {
+                    1000
+                } else {
+                    0
+                }));
                 t.seq = st.new_seq();
                 st.schedule_timer(id, t);
             }

@@ -1389,3 +1389,127 @@ fn inline_svg_is_an_atomic_image_and_redraws() {
         assert_eq!(px(&v.render(), 25, 25), RED);
     })
 }
+
+#[test]
+fn touches_preserve_target_cancel_defaults_and_replay_only_taps() {
+    use lodestone::TouchPhase::*;
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<div id=d style="touch-action:none"></div><section style="height:1200px"></section>
+        <script>
+        console.log(navigator.maxTouchPoints);
+        const d=document.getElementById("d");
+        d.ontouchstart=e=>console.log(e instanceof TouchEvent,e.touches instanceof TouchList,e.changedTouches[0] instanceof Touch,
+            e.touches.length,e.targetTouches.length,e.changedTouches.item(0).identifier,e.isTrusted);
+        d.addEventListener("pointerdown",e=>console.log(e.pointerType,e.isPrimary));
+        d.addEventListener("touchend",e=>console.log("end",e.touches.length));
+        d.onclick=()=>console.log("clicked");
+        </script>"#,
+        );
+        assert_eq!(messages(&events), ["0"], "{events:?}");
+        v.set_max_touch_points(2);
+        v.evaluate_script("console.log(navigator.maxTouchPoints)");
+        v.send_touch(Start, 7, 10., 35.);
+        v.send_touch(End, 7, 10., 35.);
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            [
+                "2",
+                "touch true",
+                "true true true 1 1 7 true",
+                "end 0",
+                "clicked"
+            ],
+            "{events:?}"
+        );
+        v.send_touch(Start, 2, 25., 35.);
+        v.send_touch(Start, 3, 25., 35.);
+        v.send_touch(Start, 4, 25., 35.);
+        v.send_touch(Cancel, 3, 25., 35.);
+        v.send_touch(Move, 2, 25., 5.);
+        v.send_touch(End, 2, 25., 5.);
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            [
+                "touch true",
+                "true true true 1 1 2 true",
+                "touch false",
+                "true true true 2 2 3 true",
+                "end 0"
+            ]
+        );
+        assert_eq!(v.scroll_y(), 0.);
+        v.evaluate_script("d.addEventListener('touchstart',e=>e.preventDefault())");
+        v.send_touch(Start, 5, 25., 25.);
+        v.send_touch(End, 5, 25., 25.);
+        assert!(!messages(&settle(&mut v)).iter().any(|m| m == "clicked"));
+        v.send_touch(Start, 5, 25., 200.);
+        v.send_touch(Move, 5, 25., 100.);
+        v.send_touch(End, 5, 25., 100.);
+        assert!(v.scroll_y() > 0.);
+    })
+}
+
+#[test]
+fn hidden_view_pauses_frames_and_throttles_timers() {
+    big_stack(|| {
+        use std::time::{Duration, Instant};
+        let (mut v, _) = load(true, "<div></div>");
+        let now = Instant::now();
+        v.evaluate_script("document.addEventListener('visibilitychange',()=>console.log(document.visibilityState,document.hidden));requestAnimationFrame(()=>console.log('raf'));setTimeout(()=>console.log('timer'),1)");
+        v.set_visible(false);
+        v.set_visible(false);
+        v.pump(now);
+        v.pump(now + Duration::from_millis(450));
+        assert_eq!(messages(&v.drain_events()), ["hidden true"]);
+        v.pump(now + Duration::from_millis(1050));
+        assert_eq!(messages(&v.drain_events()), ["timer"]);
+        v.set_visible(true);
+        v.pump(now + Duration::from_millis(1100));
+        let events = v.drain_events();
+        assert_eq!(messages(&events), ["visible false", "raf"], "{events:?}");
+    })
+}
+
+#[test]
+fn visual_viewport_and_smooth_scrolling_finish_once() {
+    big_stack(|| {
+        use std::time::{Duration, Instant};
+        let (mut v, events) = load(
+            true,
+            r#"<style>html{scroll-behavior:smooth}</style><section style="height:1300px"></section>
+        <script>
+        const vv=visualViewport;
+        console.log(vv.width,vv.height,vv.scale,vv.offsetTop);
+        vv.onresize=()=>console.log("resized",vv.width);
+        vv.onscroll=()=>console.log("scroll");
+        document.addEventListener("scrollend",()=>console.log("end",vv.pageTop));
+        </script>"#,
+        );
+        assert_eq!(messages(&events), ["200 300 1 0"], "{events:?}");
+        v.resize(ViewConfig {
+            width: 240,
+            height: 300,
+            scale_factor: 1.,
+        });
+        v.evaluate_script("scrollTo(0,200)");
+        let now = Instant::now();
+        v.pump(now);
+        assert_eq!(v.scroll_y(), 0.);
+        v.pump(now + Duration::from_millis(125));
+        assert!((v.scroll_y() - 100.).abs() < 1.);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(v.scroll_y(), 200.);
+        let events = v.drain_events();
+        assert_eq!(
+            messages(&events),
+            ["resized 240", "scroll", "scroll", "end 200"],
+            "{events:?}"
+        );
+        v.evaluate_script("scrollBy({top:100,behavior:'instant'})");
+        assert_eq!(v.scroll_y(), 300.);
+    })
+}

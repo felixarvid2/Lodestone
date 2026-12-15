@@ -203,7 +203,12 @@ impl ScriptHost {
                 .timing
                 .last_frame
                 .is_none_or(|last| now >= last + FRAME_INTERVAL);
-            if !more_now && !el.is_poisoned() && frame_due && el.has_animation_callbacks() {
+            if !more_now
+                && !el.is_poisoned()
+                && frame_due
+                && !self.hidden
+                && el.has_animation_callbacks()
+            {
                 self.timing.last_frame = Some(now);
                 let budget = TICK_BUDGET.saturating_sub(start.elapsed());
                 for report in el.run_animation_frame_within(Some(budget)) {
@@ -222,7 +227,7 @@ impl ScriptHost {
             } else if let Some(due) = timer_due {
                 tick.next_wakeup = Some(origin + Duration::from_millis(due));
             }
-            if el.has_animation_callbacks() {
+            if !self.hidden && el.has_animation_callbacks() {
                 let frame_at = self
                     .timing
                     .last_frame
@@ -315,7 +320,16 @@ impl crate::View {
             }
         }
         let scrolled = viewport || !changed.is_empty();
-        if !scrolled && !host.el.as_ref().is_some_and(|el| el.js().observes_layout()) {
+        let ends = p.smooth.events(
+            viewport
+                .then_some(None)
+                .into_iter()
+                .chain(changed.iter().copied().map(Some)),
+        );
+        if !scrolled
+            && ends.is_empty()
+            && !host.el.as_ref().is_some_and(|el| el.js().observes_layout())
+        {
             return false;
         }
         self.run_in_page(|host, doc| {
@@ -324,6 +338,13 @@ impl crate::View {
                     doc,
                     HostTarget::Node(doc.root()),
                     &HostEvent::new("scroll", true, false),
+                );
+            }
+            if viewport {
+                host.dispatch(
+                    doc,
+                    HostTarget::VisualViewport,
+                    &HostEvent::new("scroll", false, false),
                 );
             }
             for node in changed {
@@ -335,7 +356,23 @@ impl crate::View {
                     );
                 }
             }
-            host.deliver_layout(doc) || scrolled
+            for node in ends.iter().copied() {
+                if node.is_none() {
+                    host.dispatch(
+                        doc,
+                        HostTarget::VisualViewport,
+                        &HostEvent::new("scrollend", false, false),
+                    );
+                }
+                if node.is_none_or(|n| doc.element(n).is_some()) {
+                    host.dispatch(
+                        doc,
+                        HostTarget::Node(node.unwrap_or_else(|| doc.root())),
+                        &HostEvent::new("scrollend", node.is_none(), false),
+                    );
+                }
+            }
+            host.deliver_layout(doc) || scrolled || !ends.is_empty()
         })
         .unwrap_or(false)
     }
