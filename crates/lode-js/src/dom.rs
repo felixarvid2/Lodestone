@@ -105,6 +105,7 @@ mod layers;
 pub mod lazy;
 mod lookup;
 mod markup;
+mod matrix;
 mod media;
 pub mod navigation;
 mod node;
@@ -681,6 +682,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     // Before any page script: the lazy bindings' primordials are captured here.
+    matrix::install(ctx)?;
     let lazy = lazy::Lazy::new(ctx)?;
     media::install(ctx)?;
     geometry::install(ctx)?;

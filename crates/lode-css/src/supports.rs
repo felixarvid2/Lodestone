@@ -154,6 +154,28 @@ fn supports_selector(toks: &[Token]) -> bool {
     !toks.is_empty() && parse_selector_list(toks).is_ok_and(|l| l.len() == 1)
 }
 
+/// CSS.supports uses the cascade's condition and declaration parsers.
+pub fn css_supports(condition: &str, value: Option<&str>) -> bool {
+    use crate::tokenizer::tokenize;
+    if condition.len() + value.map_or(0, str::len) > 16384 {
+        return false;
+    }
+    let mut tokens = tokenize(condition);
+    if let Some(value) = value {
+        if !matches!(&tokens[..], [Token::Ident(_)]) {
+            return false;
+        }
+        tokens.push(Token::Colon);
+        tokens.extend(tokenize(value));
+        return tokens.len() <= MAX_SUPPORTS_PRELUDE_TOKENS && supports_declaration(&tokens);
+    }
+    let t = trim_ws(&tokens);
+    t.len() <= MAX_SUPPORTS_PRELUDE_TOKENS
+        && (evaluate_supports(t).unwrap_or(false)
+            || (matches!(t,[Token::Ident(_),rest @ ..] if matches!(trim_ws(rest),[Token::Colon,..]))
+                && supports_declaration(t)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

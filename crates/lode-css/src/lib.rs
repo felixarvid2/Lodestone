@@ -19,7 +19,7 @@ mod computed_value;
 mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
-pub use rule_text::{RuleText, split_rule_text};
+pub use rule_text::{RuleText, page_parts, split_rule_text};
 mod container;
 mod content;
 mod counter_style;
@@ -105,7 +105,8 @@ pub use restyle::{
     restyle_with_fonts, roots_from_mutations,
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
-pub use transform::MAX_TRANSFORM_FUNCTIONS;
+pub use supports::css_supports;
+pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};

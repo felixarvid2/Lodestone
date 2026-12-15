@@ -1836,6 +1836,17 @@ IndexedDB. Hardware concurrency stays at 2, languages at en-US and en. The scree
 dimensions are the viewport rounded to 100 CSS pixels (minimum 100), depth 24.
 Connectivity is an explicit host hint and reveals no network probe.
 
+### Geometry, grouping rules and offscreen bitmaps
+
+A matrix holds 16 double-precision entries. Transform strings accept up to
+16,384 UTF-8 bytes and 32 functions with absolute lengths. CSS.supports
+takes up to 16,384 UTF-8 bytes and 4,096 tokens, CSS.escape up to 16,384
+UTF-16 units. Grouping and page rules share the existing sheet, rule and
+nesting budgets and origin checks. Offscreen surfaces use the same DOM
+bitmap and image budgets as canvas (16,384 per axis, 33,554,432 pixels).
+Only resizing or replacing the backing bitmap clears its taint. Transfers
+preserve taint on the returned image. PNG conversion checks readability.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in
