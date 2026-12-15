@@ -89,6 +89,9 @@ pub const MAX_SHEETS_PER_PAGE: usize = 256;
 pub const BLOCKING_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest text a CSSOM mutation of a `<link>` sheet may give the sheet (the CSSOM's own cap).
 pub const MAX_LINK_OVERRIDE_BYTES: usize = 256 * 1024;
+/// Most bytes of CSSOM replacement text held for the `<link>` sheets of one page together.
+/// At most [`MAX_SHEETS_PER_PAGE`] links have replacement text.
+pub const MAX_LINK_OVERRIDE_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
 /// What loading the external stylesheets of the current page did, see
 /// [`crate::View::stylesheet_stats`].
@@ -207,7 +210,8 @@ pub(crate) struct SheetCache {
     in_flight: usize,
     /// Text that CSSOM mutations gave origin-clean `<link>` sheets, by element, with the key
     /// of the sheet it replaces: used only while the element still names that key and the
-    /// fetched sheet is clean.
+    /// fetched sheet is clean. Pruned to the links of the last collection (a removed link loses
+    /// its text) and capped by [`MAX_SHEETS_PER_PAGE`] and [`MAX_LINK_OVERRIDE_TOTAL_BYTES`].
     overrides: HashMap<NodeId, (Key, Arc<str>)>,
 }
 
@@ -405,6 +409,7 @@ pub(crate) fn author_sheets(
         stats: StylesheetStats::default(),
         pending_uses: 0,
         link_text: None,
+        visited: HashSet::new(),
     };
     let base = services.base_url;
     // The loader is used by both callbacks, one after the other, never at the same time.
@@ -418,6 +423,12 @@ pub(crate) fn author_sheets(
     );
     append_constructed(&mut sheets, document, services.csp, Some(base));
     let mut loader = loader.into_inner();
+    // Replacement text survives only for the links this collection saw (connected ones).
+    let visited = std::mem::take(&mut loader.visited);
+    loader
+        .cache
+        .overrides
+        .retain(|node, _| visited.contains(node));
     loader.stats.bytes = loader.cache.bytes;
     loader.stats.pending = loader.cache.pending.len();
     PageSheets {
@@ -455,6 +466,8 @@ struct Loader<'a, 'b> {
     /// The replacement text of the `<link>` sheet being loaded (level 0 only), see
     /// [`SheetCache::set_link_text`].
     link_text: Option<Arc<str>>,
+    /// The `<link>` elements this collection looked at.
+    visited: HashSet<NodeId>,
 }
 
 /// Whether the `rel` value has the `stylesheet` token and not `alternate`.
@@ -479,6 +492,22 @@ fn resolve(base: &Url, reference: &str) -> Option<Url> {
     let mut url = lode_net::join_url(base, reference)?;
     url.set_fragment(None);
     Some(url)
+}
+
+/// Whether `node` is in the document's tree (its ancestors reach the root).
+fn connected(document: &Document, node: NodeId) -> bool {
+    if document.element(node).is_none() {
+        return false;
+    }
+    let root = document.root();
+    let mut current = Some(node);
+    while let Some(n) = current {
+        if n == root {
+            return true;
+        }
+        current = document.node(n).parent();
+    }
+    false
 }
 
 /// The cache key of a stylesheet `<link>` (`rel`, `type` and `href` checked, `disabled` not):
@@ -536,8 +565,10 @@ impl SheetCache {
 
     /// A CSSOM mutation of the `<link>` sheet of `node`: replaces its text with `text` if script
     /// in a document of origin `origin` may read it ([`SheetCache::readable_link_text`], checked
-    /// again now) and `text` is at most [`MAX_LINK_OVERRIDE_BYTES`]. The caller collects the
-    /// sheets again. Returns whether the text was taken.
+    /// again now), `node` is connected, and `text` is at most [`MAX_LINK_OVERRIDE_BYTES`] and
+    /// fits the page caps on replacement text. A removed link's sheet is refused: the CSSOM
+    /// keeps the sheet object, but its rules no longer apply to anything. The caller collects
+    /// the sheets again. Returns whether the text was taken.
     pub(crate) fn set_link_text(
         &mut self,
         document: &Document,
@@ -546,10 +577,16 @@ impl SheetCache {
         text: &str,
     ) -> bool {
         if text.len() > MAX_LINK_OVERRIDE_BYTES
+            || !connected(document, node)
             || self
                 .readable_link_text(document, node, base, origin)
                 .is_none()
         {
+            return false;
+        }
+        let others = self.overrides.iter().filter(|(n, _)| **n != node);
+        let (count, bytes) = others.fold((0, 0), |(c, b), (_, (_, t))| (c + 1, b + t.len()));
+        if count >= MAX_SHEETS_PER_PAGE || bytes + text.len() > MAX_LINK_OVERRIDE_TOTAL_BYTES {
             return false;
         }
         let Some(key) = document.element(node).and_then(|el| link_key(el, base)) else {
@@ -575,6 +612,7 @@ impl Loader<'_, '_> {
         let Some(el) = document.element(node) else {
             return Vec::new();
         };
+        self.visited.insert(node);
         if el.attr("disabled").is_some() {
             return Vec::new();
         }

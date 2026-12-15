@@ -1482,7 +1482,12 @@ the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
 is readable as above and caps the text at 256 KiB
 (`stylesheets::MAX_LINK_OVERRIDE_BYTES`); the text replaces the fetched text in
 the cascade while the link names the same URL and CORS mode, and is dropped when
-it names another. A refused mutation throws `SecurityError` and is rolled back
+it names another or is no longer in the document (each collection of the sheets
+keeps only the text of the links it saw). A page holds replacement text for at
+most 256 links and 4 MiB together (`MAX_LINK_OVERRIDE_TOTAL_BYTES`). A mutation
+of the sheet of a removed link is refused: the CSSOM keeps the sheet object, but
+its rules apply to nothing. Reads of that sheet still answer with the clean
+fetched text, which the document could read anyway. A refused mutation throws `SecurityError` and is rolled back
 in the CSSOM. `CSSImportRule.styleSheet` is always `null`, so an
 imported sheet's rules are never exposed, whatever its origin; `href` is the
 request URL, not the final URL. Inline and constructed rules are readable. The
