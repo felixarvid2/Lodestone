@@ -101,3 +101,91 @@ fn inert_parsing_and_xml_serialization_of_html() {
 "###,
     );
 }
+#[test]
+fn byte_stream_controller_and_readers() {
+    check(
+        r###"
+ let held;const stream=new ReadableStream({type:"bytes",pull(c){
+    const r=c.byobRequest;held=r;
+    ok(r instanceof ReadableStreamBYOBRequest&&c instanceof ReadableByteStreamController,"request");
+    r.view[0]=10;r.view[1]=20;r.respond(2);c.close();
+ }});
+ const reader=stream.getReader({mode:"byob"}),v=new Uint16Array(3);
+ const chunk=await reader.read(v);
+ ok(chunk.value instanceof Uint16Array&&chunk.value.length===1&&v.buffer.byteLength===0,"transfer read");
+ ok(held.view===null&&(await reader.read(new Uint8Array(2))).done,"eof");
+ reader.releaseLock();
+ const auto=new ReadableStream({type:"bytes",autoAllocateChunkSize:8,pull(c){
+   const r=c.byobRequest;r.view[0]=23;r.respondWithNewView(r.view.subarray(0,1));c.close()
+ }});
+ ok((await auto.getReader().read()).value[0]===23,"auto allocation");
+"###,
+    );
+}
+#[test]
+fn byte_streams_fill_views_clone_branches_and_limit_slow_consumers() {
+    check(
+        r###"
+ const source=new ReadableStream({type:"bytes",start(c){c.enqueue(Uint8Array.of(1,2,3,4,5));c.close()}});
+ const [one,two]=source.tee(),first=one.getReader({mode:"byob"}),second=two.getReader();
+ const val=(await first.read(new Uint8Array(2))).value;
+ val[0]=10;ok((await second.read()).value.join()==="1,2,3,4,5","independent");
+ const buf=new ArrayBuffer(16),tail=await first.read(new DataView(buf,4,3));
+ ok(tail.value.getUint8(0)===3&&tail.value.byteOffset===4&&tail.value.byteLength===3,"offset");
+ let i=0;
+ const split=new ReadableStream({type:"bytes",pull(c){
+    const req=c.byobRequest;req.view[0]=++i;req.respond(1);if(i===3)c.close();
+ }});
+ const reader=split.getReader({mode:"byob"});
+ ok((await reader.read(new Uint8Array(4),{min:3})).value.join()==="1,2,3","minimum");
+ throws("QuotaExceededError",()=>new ReadableStream({type:"bytes",autoAllocateChunkSize:2097153}));
+ const big=new ReadableStream({type:"bytes",pull(c){c.enqueue(new Uint8Array(1048576))}});
+ const [fast,slow]=big.tee(),r=fast.getReader();
+ await r.read();await r.read();await r.read();
+ try{await r.read();throw Error("unbounded")}catch(e){ok(e.name==="QuotaExceededError","slow branch "+e.name)}
+ try{await slow.getReader().read();throw Error("unbounded slow")}catch(e){ok(e.name==="QuotaExceededError","slow")}
+"###,
+    );
+}
+#[test]
+fn stream_from_async_iteration_pipe_options_and_cancellation() {
+    check(
+        r###"
+ let stopped=false;const it={i:0,next(){return {done:false,value:++this.i}},return(){stopped=true;return {done:true}},[Symbol.iterator](){return this}};
+ const src=ReadableStream.from(it);
+ for await(const n of src.values({preventCancel:true})){ok(n===1,"one");break}
+ ok(!stopped&&!src.locked,"released");
+ for await(const n of src){ok(n===2,"two");break}ok(stopped,"canceled");
+ let done=false,values="";
+ const sink=new WritableStream({write(n){values+=n},close(){done=true}});
+ await ReadableStream.from([Promise.resolve(1),2]).pipeTo(sink,{preventClose:true});
+ ok(!done&&values==="12"&&!sink.locked,"preventClose");await sink.close();
+ const ac=new AbortController();let canceled=false,aborted=false;
+ const s=new ReadableStream({cancel(){canceled=true}}),w=new WritableStream({abort(){aborted=true}});
+ const job=s.pipeTo(w,{signal:ac.signal,preventCancel:true,preventAbort:true});ac.abort("reason");
+ try{await job;throw Error("ignored")}catch(e){ok(e==="reason","reason")}
+ ok(!aborted&&!canceled&&!s.locked&&!w.locked,"abort flags");
+"###,
+    );
+}
+#[test]
+fn encoding_streams_keep_boundary_state_and_reject_bad_bytes() {
+    check(
+        r###"
+ const chars=ReadableStream.from(["\ud83d","\ude03","!"]).pipeThrough(new TextEncoderStream());
+ let result="";for await(const s of chars.pipeThrough(new TextDecoderStream("utf-8",{fatal:true})))result+=s;
+ ok(result==="😃!","surrogate split");
+ const decode=new TextDecoderStream("csShiftJIS",{ignoreBOM:true});
+ ok(decode.encoding==="shift_jis"&&decode.ignoreBOM,"decoder label");
+ const data=ReadableStream.from([Uint8Array.of(0x82),Uint8Array.of(0xa0)]).pipeThrough(decode);
+ ok((await data.getReader().read()).value==="あ","multibyte");
+ const fatal=ReadableStream.from([Uint8Array.of(0xc3)]).pipeThrough(new TextDecoderStream("utf-8",{fatal:true}));
+ try{await fatal.getReader().read();throw Error("expected error")}catch(e){ok(e.name==="TypeError",e.name)}
+ const byLabel=[["utf-16","utf-16le"],["unicodefffe","utf-16be"],["csiso2022jp","iso-2022-jp"],["windows-31j","shift_jis"],["gb2312","gbk"],["latin1","windows-1252"],["x-user-defined","x-user-defined"]];
+ for(const [label,name] of byLabel)ok(new TextDecoder(label).encoding===name,label);
+ const out=Uint8Array.of(42,42,42);let status=new TextEncoder().encodeInto("😀",out);
+ ok(!status.read&&!status.written&&out[0]===42,"partial scalar");
+ throws("RangeError",()=>new TextDecoder().decode(new Uint8Array(1048577)));
+"###,
+    );
+}

@@ -390,7 +390,7 @@
             if(s.stream)return s.stream;
             if(s.body===null)return null;
             // Only already filtered, complete responses reach this point.
-            s.stream=new Stream({
+            s.stream=new Stream({__proto__:null,type:"bytes",
                 start(c){s.controller=c},
                 async pull(c){
                     const body=consume(s,true);

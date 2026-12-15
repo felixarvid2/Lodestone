@@ -509,8 +509,10 @@ fn swapped_superclasses_receive_no_secrets() {
                 };
                 const classes = [CSSStyleRule, CSSImportRule, CSSFontFaceRule, CSSKeyframesRule, CSSMediaRule,
                     StyleSheetList, CSSKeywordValue, CSSNumericValue, CSSUnitValue, CSSMathValue, CSSMathSum,
-                    CSSMathNegate, StylePropertyMap];
+                    CSSMathNegate, StylePropertyMap, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream];
                 for (let i = 0; i < classes.length; i++) swap(classes[i]);
+                new TextEncoderStream();new TextDecoderStream();
+                new CompressionStream("gzip");new DecompressionStream("deflate");
                 const s = new CSSStyleSheet();
                 s.replaceSync("p { color: red } @media print { b { color: red } } @font-face { font-family: x } @keyframes k { from { top: 0 } }");
                 const r = [s.cssRules.length, s.cssRules[0].selectorText, document.styleSheets.length,

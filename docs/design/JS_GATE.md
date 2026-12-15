@@ -851,8 +851,7 @@ confirm returns false and prompt returns null. No native UI blocks the script.
 
 A modal dialog and its `::backdrop` use the top layer. Escape requests a
 cancelable close. A dialog form closes its ancestor without navigation.
-Auto popovers support nested invokers and light dismissal. The `hint` value
-uses manual behavior. Anchor positioning is unsupported. Toggle and close
+Auto popovers support nested invokers and light dismissal. Hint popovers can open above an auto popover. Anchor positioning is unsupported. Toggle and close
 events run synchronously in this implementation.
 
 ### Buffered streams
@@ -862,7 +861,7 @@ iteration and incremental text encoding and decoding. Transforms wait for
 read demand by default. `pipeTo` accepts an abort signal and releases its
 locks on cancellation, including while awaiting the first read. `Blob.stream()` and
 `Response.body` read immutable or buffered data. Network delivery remains
-a complete, filtered Fetch response. No BYOB reader or incremental transport.
+a complete, filtered Fetch response. Incremental network transport remains unsupported.
 
 ### Canvas 2D
 
@@ -1154,12 +1153,26 @@ opacity. The contentVisibilityAuto option has no effect until layout can skip
 auto subtrees. CSSOM offsets, scroll geometry and point queries continue to use
 the view's layout and hit-test providers.
 
+### Part 26 – encoding and readable byte streams
+
+Byte sources can supply a BYOB request, enqueue a view, or use automatic
+allocation for default readers. Blob and Response streams expose already
+buffered bytes. ReadableStream.from accepts iterables. Iterator cancellation,
+pipe propagation and abort signals honor the corresponding options. Each
+branch of a byte tee receives its own storage.
+
+TextDecoder uses the core label table, supports fatal decoding and BOM
+handling, and retains split sequences in streaming mode. TextEncoder.encodeInto
+writes complete scalars. TextEncoderStream joins surrogate pairs split across
+chunks. Text and compression transforms construct their internal transformer
+through captured bindings.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows communicate by message passing), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
-option of `addEventListener`, `SubmitEvent`, writable `Attr` objects,
+option of `addEventListener`, writable `Attr` objects,
 named property access on general HTML collections outside forms and options, `Object.keys` on collections,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).

@@ -1928,6 +1928,17 @@ The final request's already-filtered referrer is passed to the document.
 No navigation or additional network request is performed by link reflection.
 Setting document.domain always raises SecurityError.
 
+### Byte streams and text conversion
+
+Each readable byte stream has separate 2 MiB budgets for queued chunks
+and pending reads. Both queues are limited to 1,024 entries. A subview
+charges the full backing buffer. This includes caller-supplied buffers
+and automatic allocation. Transferring a buffer detaches the old view.
+Each tee branch has its own queue limits. Overflow errors the branches
+and cancels the source. Text decoding accepts at most 1 MiB per input.
+The decoder retains the encoding's incremental state across chunks.
+The encoding stream holds at most one trailing high surrogate.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in
