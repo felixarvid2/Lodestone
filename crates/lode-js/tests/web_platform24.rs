@@ -174,6 +174,26 @@ fn indexeddb_keys_ranges_and_origin_gate() {
  ok(r.includes([1,"a"])&&r.includes([2,"b"])&&!r.includes([3,"a"]),"array keys");
  ok(indexedDB.cmp(1,new Date(1))===-1&&indexedDB.cmp(new Uint8Array([0,5]),new Uint8Array([0,4]))===1,"order");
  throws("DataError",()=>IDBKeyRange.bound(5,2));
+ throws("DataError",()=>IDBKeyRange.only(new Array(1)));
+ throws("DataError",()=>IDBKeyRange.only(new Date(NaN)));
+ throws("TypeError",()=>IDBKeyRange.prototype.includes.call(indexedDB,"fake"));
+ throws("TypeError",()=>IDBDatabase.prototype.close.call(r));
+ throws("TypeError",()=>IDBFactory.prototype.cmp.call(r,1,2));
+ const bytes=new Uint8Array(8194);
+ bytes[1]=5;
+ const view=new DataView(bytes.buffer,1,8192);
+ Object.defineProperty(view,"byteLength",{value:0});
+ Object.defineProperty(bytes,"byteLength",{value:0});
+ const k=IDBKeyRange.only(view);
+ bytes[1]=10;
+ ok(k.lower.byteLength===8192&&new Uint8Array(k.lower)[0]===5,"private binary key");
+ throws("QuotaExceededError",()=>IDBKeyRange.only(bytes));
+ throws("QuotaExceededError",()=>IDBKeyRange.only([view,"a"]));
+ throws("QuotaExceededError",()=>IDBKeyRange.only(new Array(33)));
+ throws("DataError",()=>IDBKeyRange.only(Object.create(Date.prototype)));
+ const date=new Date(10);
+ date.valueOf=()=>{throw Error("date conversion")};
+ ok(IDBKeyRange.only(date).includes(new Date(10)),"date slots");
  throws("SecurityError",()=>indexedDB.open("blocked"));
  "#,
     );

@@ -43,9 +43,9 @@
     class PerformancePaintTiming extends PerformanceEntry{}
     class PerformanceObserverEntryList{
         constructor(list){this.list=list}
-        getEntries(){return this.list.slice().sort(order)}
-        getEntriesByType(type){return this.getEntries().filter(e=>e.entryType===str(type))}
-        getEntriesByName(name,type){return this.getEntries().filter(e=>e.name===str(name)&&(type===undefined||e.entryType===str(type)))}
+        getEntries(){return select(this.list,()=>true)}
+        getEntriesByType(type){return select(this.list,e=>e.entryType===str(type))}
+        getEntriesByName(name,type){return select(this.list,e=>e.name===str(name)&&(type===undefined||e.entryType===str(type)))}
     }
     function enqueue(s,e){
         if(!setHas(s.types,e.entryType)||s.list.length>=512)return;

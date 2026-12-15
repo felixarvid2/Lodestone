@@ -5,12 +5,17 @@
 //! `Object.prototype` and `Array.prototype`, sees only objects it could reach anyway, and the
 //! bindings keep working and keep their checks.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 use lode_dom::Document;
 use lode_js::dom::fetch::{Failure, FetchHost, Request};
 use lode_js::dom::navigation::{Navigation, Position};
-use lode_js::dom::storage::{Area, CookieInfo, StorageChange, StorageError, StorageHost};
+use lode_js::dom::storage::{
+    Area, CookieInfo, DatabaseArea, StorageChange, StorageError, StorageHost,
+};
 use lode_js::{EventLoop, JsContext, Limits, LoopLimits, Value};
 
 /// A network that never answers, so that `fetch`, `Request`, `Response` and XHR are installed.
@@ -35,11 +40,17 @@ fn on_big_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) ->
         .unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
-/// No web storage, and a cookie jar that keeps one value per name, for the cookie store.
+/// An in-memory database area, no web storage, and a cookie jar with one value per name.
 #[derive(Default)]
-struct Jar(RefCell<Vec<(String, String)>>);
+struct Jar(RefCell<Vec<(String, String)>>, OnceCell<Rc<DatabaseArea>>);
 
 impl StorageHost for Jar {
+    fn databases(&self) -> Result<Rc<DatabaseArea>, StorageError> {
+        Ok(self
+            .1
+            .get_or_init(|| Rc::new(DatabaseArea::new(65536)))
+            .clone())
+    }
     fn allowed(&self) -> bool {
         true
     }
@@ -154,7 +165,7 @@ const PATCH: &str = r#"(() => {
     const each = (obj, prefix, keys) => { for (let i = 0; i < keys.length; i++) wrap(obj, keys[i], prefix + keys[i]); };
     each(Array.prototype, "Array.prototype.", ["slice", "splice", "push", "pop", "shift", "unshift", "map",
         "join", "some", "every", "filter", "includes", "indexOf", "concat", "forEach", "values", "keys",
-        "entries", "find", "reduce"]);
+        "entries", "find", "reduce", "reverse", "sort", "findIndex"]);
     wrap(Array.prototype, Symbol.iterator, "Array.prototype[Symbol.iterator]");
     wrap(Array, "from", "Array.from");
     each(Function.prototype, "Function.prototype.", ["bind", "call", "apply"]);
@@ -162,7 +173,7 @@ const PATCH: &str = r#"(() => {
         "getOwnPropertyDescriptor", "getPrototypeOf", "setPrototypeOf", "construct"]);
     each(Object, "Object.", ["freeze", "keys", "defineProperty", "getOwnPropertyDescriptor", "create",
         "getPrototypeOf", "setPrototypeOf", "assign", "entries", "hasOwn"]);
-    each(Map.prototype, "Map.prototype.", ["get", "set", "has", "delete"]);
+    each(Map.prototype, "Map.prototype.", ["get", "set", "has", "delete", "clear"]);
     each(WeakMap.prototype, "WeakMap.prototype.", ["get", "set", "has", "delete"]);
     each(Set.prototype, "Set.prototype.", ["add", "has", "delete"]);
     each(RegExp.prototype, "RegExp.prototype.", ["test", "exec"]);
@@ -948,5 +959,68 @@ fn internal_signal_creation_and_validation_use_captured_intrinsics() {
         })()"###,
         );
         assert_eq!(result, "0|ok||true|true|stopped|now|0");
+    })
+}
+
+#[test]
+fn indexeddb_requests_transactions_and_snapshots_stay_private() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        let c = event_loop.js_mut();
+        assert_eq!(text(c, PATCH), "ok");
+        c.eval(r#"
+            globalThis.report="";globalThis.fired=0;
+            function unexpected(){fired++;throw Error("page hook")}
+            for(const C of [IDBOpenDBRequest,IDBRequest,IDBObjectStore,IDBIndex,IDBTransaction,
+                            IDBCursorWithValue,IDBDatabase,IDBVersionChangeEvent])
+                Object.setPrototypeOf(C,unexpected);
+            const b=new Uint8Array([0,7,9,1]),slice=new DataView(b.buffer,1,2);
+            for(const k of ["byteLength","buffer","byteOffset"])
+                Object.defineProperty(slice,k,{__proto__:null,get:unexpected});
+            const bound=IDBKeyRange.only([new Date(1000),slice]);
+            IDBKeyRange.prototype.includes=unexpected;
+            Date.prototype.valueOf=unexpected;
+            const value={id:[new Date(1000),slice],info:{title:"test"}};
+            const key=value.id;
+            __rec.start();
+            const open=indexedDB.open("private",2);
+            open.onupgradeneeded=e=>{
+                report+=e.oldVersion+"-"+e.newVersion+":"+(e instanceof IDBVersionChangeEvent);
+                const db=open.result,store=db.createObjectStore("records",{keyPath:"id"});
+                db.createObjectStore("tmp");db.deleteObjectStore("tmp");
+                store.createIndex("tmp","tmp");store.deleteIndex("tmp");
+                store.createIndex("titles","info.title",{unique:true});
+                store.add(value);
+            };
+            open.onerror=()=>report+=open.error.name;
+            open.onsuccess=()=>{
+                const db=open.result,t=db.transaction("records","readwrite"),s=t.objectStore("records");
+                report+=":"+db.objectStoreNames.item(0)+":"+s.indexNames.contains("titles");
+                s.index("titles").getAll("test").onsuccess=e=>report+=":"+e.target.result[0].info.title;
+                s.get(bound).onsuccess=e=>report+=":"+e.target.result.info.title;
+                const c=s.openCursor(bound);
+                c.onsuccess=()=>{
+                    const row=c.result;
+                    if(row){
+                        report+=":"+(row instanceof IDBCursorWithValue);
+                        row.delete();row.continue();
+                    }
+                };
+                t.oncomplete=()=>{
+                    const check=db.transaction("records");
+                    check.objectStore("records").count().onsuccess=e=>report+=":"+e.target.result;
+                    check.oncomplete=()=>{
+                        indexedDB.deleteDatabase("private").onsuccess=e=>{
+                            __rec.stop();report+=":"+e.oldVersion;
+                        };
+                    };
+                };
+            };
+            true"#).unwrap();
+        assert_eq!(text(c, "__rec.leaks([value,key,slice,b,bound])"), "");
+        assert_eq!(
+            text(c, "report+'|'+fired"),
+            "0-2:true:records:true:test:test:true:0:2|0"
+        );
     })
 }

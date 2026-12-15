@@ -2607,12 +2607,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   captured data methods, connectedness and iterator keys. Fetch clones and history no longer
   pass shared bytes through Blob input iteration. FormData uses private Blob and File data.
   Regression coverage in `call_time_builtins.rs`, `platform.rs`, `dom_events.rs` and `script_fetch.rs`.
-  Left: streams, `IndexedDB`, walk, `Range`/`Selection`, layout observers, media, URL, ARIA, the
-  `IndexedDB` version change event, internal transformers in compression and streams,
+  IndexedDB requests, queues, transactions, schema, key comparisons, ordered scans, cursors and
+  version change events now use captured operations and private records. The call-time test runs
+  a database upgrade, indexed read, cursor deletion and reopen of the snapshot, including with
+  the constructors reparented. The performance entry list also uses the captured sort.
+  Left: streams, walk, `Range`/`Selection`, layout observers, media, URL, ARIA,
+  internal transformers in compression and streams,
   `await`/`.then` on internal promises and the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
-  In particular `storage/indexed.js` passes request and transaction records to
-  `Object.assign`, `push`, `shift` and `Map` methods.
 
 ## Engine work, part 18 (Claude sessions)
 

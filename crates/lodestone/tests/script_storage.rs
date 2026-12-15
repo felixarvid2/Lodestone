@@ -704,3 +704,50 @@ fn estimate_counts_utf16_bytes_for_the_active_origin() {
         );
     })
 }
+
+#[test]
+fn indexeddb_rejects_reentrant_schema_overflow_and_borrowed_mutators() {
+    big_stack(|| {
+        let e = engine(StorageConfig::default());
+        let mut a = view(&e, pages(&[PAGE]));
+        a.load_url(PAGE);
+        let out = run(
+            &mut a,
+            r#"
+ const attempt=fn=>{try{fn();return 'accepted'}catch(e){return e.name}};
+ const q=indexedDB.open("schema");
+ q.onupgradeneeded=()=>{
+   const db=q.result,s=db.createObjectStore("items",{keyPath:"id"});
+   const ix=s.createIndex("name","name");
+   console.log(attempt(()=>IDBObjectStore.prototype.put.call(ix,{id:1})),
+               attempt(()=>IDBTransaction.prototype.abort.call(q)),
+               attempt(()=>IDBObjectStore.prototype.clear.call(q)));
+   for(let i=1;i<15;i++){db.createObjectStore("s"+i);s.createIndex("i"+i,"title")}
+   const stores=attempt(()=>db.createObjectStore("excess",{get keyPath(){db.createObjectStore("last");return null}}));
+   const indices=attempt(()=>s.createIndex("excess","x",{get unique(){s.createIndex("last","x");return false}}));
+   console.log(stores,indices,db.objectStoreNames.length,s.indexNames.length);
+   s.add({id:1,name:"one"});s.add({id:2,name:"two"});s.add({id:3,name:"three"});
+   s.delete(2);s.put({id:4,name:"four"});
+ };
+ q.onsuccess=()=>{
+    const tx=q.result.transaction("items","readwrite");
+    const s=tx.objectStore("items");
+    s.getAllKeys().onsuccess=e=>console.log(e.target.result.join(","));
+    s.clear();s.add({id:7,name:"seven"});
+    s.index("name").getKey("seven").onsuccess=e=>console.log(e.target.result);
+    tx.oncomplete=()=>console.log("committed");
+ };
+ "#,
+        );
+        assert_eq!(
+            out,
+            [
+                "TypeError TypeError TypeError",
+                "QuotaExceededError QuotaExceededError 16 16",
+                "1,3,4",
+                "7",
+                "committed"
+            ]
+        );
+    });
+}

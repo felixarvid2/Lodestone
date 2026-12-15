@@ -6,173 +6,271 @@
 // of iterating.
 (function(P,share,store){
     "use strict";
-    const def=P.defineProperty, str=P.String, clone=P.structuredClone, queue=P.queueMicrotask??(f=>Promise.resolve().then(f)),
-        E=P.DOMException, EventCtor=P.Event, Target=P.EventTarget, token={}, state=new P.WeakMap(),handlers=new P.WeakMap();
-    const dispatch=P.dispatchEvent, wget=P.weakMapGet, wset=P.weakMapSet;
-    const set=(o,s)=>wset(state,o,s), get=o=>wget(state,o)??fail("InvalidStateError");
+    const def=P.defineProperty, str=P.String, clone=P.structuredClone, queue=P.queueMicrotask??(async f=>{await 0;f()}),
+        E=P.DOMException, EventCtor=P.Event, Target=P.EventTarget, Type=P.TypeError,
+        state=new P.WeakMap(), handlers=new P.WeakMap(), ranges=new P.WeakMap();
+    const dispatch=P.dispatchEvent, wget=P.weakMapGet, wset=P.weakMapSet, own=P.hasOwn,
+        push=P.arrayPush, shift=P.arrayShift, list=()=>P.setPrototypeOf([],null);
+    function illegal(){throw new Type("Illegal invocation")}
+    // Never pass private records through a derived constructor. Even a class
+    // declared here can have its superclass replaced once it is published.
+    function make(kind,s,obj={}){
+        P.setPrototypeOf(obj,kind.prototype);
+        s.kind=kind;wset(state,obj,s);
+        return obj;
+    }
+    function get(o,kind){
+        const s=wget(state,o);
+        if(!s||s.kind!==kind)illegal();
+        return s;
+    }
+    const dbOf=o=>get(o,IDBDatabase), txOf=o=>get(o,IDBTransaction), storeOf=o=>get(o,IDBObjectStore);
+    function sourceOf(o){
+        const s=wget(state,o);
+        if(s?.kind!==IDBObjectStore&&s?.kind!==IDBIndex)illegal();
+        return s;
+    }
+    function reqOf(o){
+        const s=wget(state,o);
+        if(s?.kind!==IDBRequest&&s?.kind!==IDBOpenDBRequest)illegal();
+        return s;
+    }
+    function cursorOf(o){
+        const s=wget(state,o);
+        if(s?.kind!==IDBCursor&&s?.kind!==IDBCursorWithValue)illegal();
+        return s;
+    }
     function fail(name){throw new E("IndexedDB operation failed",name)}
     const quota=()=>fail("QuotaExceededError"),dataError=()=>fail("DataError");
     function nameOf(v){const s=str(v);if(s.length>256)quota();return s}
-    function names(a){
-        const list=a.map(x=>typeof x==="string"?x:x.name).sort();
-        def(list,"contains",{__proto__:null,value:n=>list.includes(str(n))});
-        def(list,"item",{__proto__:null,value:i=>list[i]??null});
-        return Object.freeze(list);
+    function find(a,test){
+        for(let i=0;i<a.length;i++)if(test(a[i]))return i;
+        return -1;
     }
-    function key(v,depth=0,budget={left:256,bytes:8192}){
+    const named=(a,n)=>find(a,x=>x.name===n);
+    function remove(a,i){
+        for(;i+1<a.length;i++)a[i]=a[i+1];
+        a.length--;
+    }
+    // Public results have the normal Array prototype, but no inherited
+    // setter, iterator or species constructor may see a work list.
+    function project(a,fn,n=a.length){
+        const out=list();
+        for(let i=0;i<n;i++)push(out,fn(a[i]));
+        return P.setPrototypeOf(out,P.arrayPrototype);
+    }
+    function names(a){
+        const result=project(a,x=>typeof x==="string"?x:x.name);
+        P.sort(result);
+        def(result,"contains",{__proto__:null,value:n=>{n=str(n);return find(result,x=>x===n)>=0}});
+        def(result,"item",{__proto__:null,value:i=>own(result,i)?result[i]:null});
+        return P.freeze(result);
+    }
+    function timestamp(v){
+        try{return P.dateTime(v)}catch{return undefined}
+    }
+    function binary(v,budget){
+        let buf,offset=0,len;
+        try{buf=v;len=P.byteLength(v)}
+        catch{
+            try{buf=P.typedBuffer(v);offset=P.typedOffset(v);len=P.typedLength(v)}
+            catch{
+                try{buf=P.dataViewBuffer(v);offset=P.dataViewOffset(v);len=P.dataViewLength(v)}
+                catch{dataError()}
+            }
+        }
+        if((budget.bytes-=len)<0)quota();
+        try{
+            const copy=new P.Uint8Array(len);
+            P.typedSet(copy,new P.Uint8Array(buf,offset,len));
+            return P.typedBuffer(copy);
+        }catch{dataError()}
+    }
+    function key(v,depth=0,budget={__proto__:null,left:256,bytes:8192}){
         if(--budget.left<0)quota();
         if(depth>8)dataError();
-        if(typeof v==="number"&&!Number.isNaN(v))return v;
+        if(typeof v==="number"&&v===v)return v;
         if(typeof v==="string"){if((budget.bytes-=v.length*2)<0)quota();return v}
-        if(v instanceof Date&&Number.isFinite(+v))return new Date(+v);
-        if(Array.isArray(v)){
-            if(v.length>32)quota();
-            return Array.from(v,x=>key(x,depth+1,budget));
+        if(!v||typeof v!=="object")dataError();
+        if(P.isArray(v)){
+            const n=v.length,a=list();
+            if(!P.isInteger(n)||n<0)dataError();
+            if(n>32)quota();
+            for(let i=0;i<n;i++){
+                if(!own(v,i))dataError();
+                push(a,key(v[i],depth+1,budget));
+            }
+            return a;
         }
-        if(ArrayBuffer.isView(v)||v instanceof ArrayBuffer){
-            if((budget.bytes-=v.byteLength)<0)quota();
-            return v instanceof ArrayBuffer?v.slice(0):v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength);
-        }
-        dataError();
+        const t=timestamp(v);
+        if(t===undefined)return binary(v,budget);
+        if(!P.isFinite(t))dataError();
+        return new P.Date(t);
     }
-    function rank(v){return typeof v==="number"?0:v instanceof Date?1:typeof v==="string"?2:Array.isArray(v)?4:3}
+    function rank(v){
+        return typeof v==="number"?0:typeof v==="string"?2:P.isArray(v)?4:timestamp(v)===undefined?3:1;
+    }
+    const order=(a,b)=>a<b?-1:a>b?1:0;
     function cmp(a,b){
         const x=rank(a),y=rank(b);
-        if(x!==y)return Math.sign(x-y);
-        if(x===3){a=new Uint8Array(a);b=new Uint8Array(b)}
+        if(x!==y)return order(x,y);
+        if(x===1)return order(P.dateTime(a),P.dateTime(b));
         if(x>=3){
-            for(let i=0;i<Math.min(a.length,b.length);i++){const d=cmp(a[i],b[i]);if(d)return d}
-            return Math.sign(a.length-b.length);
+            const n=x===3?P.byteLength(a):a.length,m=x===3?P.byteLength(b):b.length;
+            if(x===3){a=new P.Uint8Array(a);b=new P.Uint8Array(b)}
+            for(let i=0;i<n&&i<m;i++){const d=cmp(a[i],b[i]);if(d)return d}
+            return order(n,m);
         }
-        return a<b?-1:a>b?1:0;
+        return order(a,b);
     }
+    function bounds(l,u,lo,uo){
+        if(l!==undefined&&u!==undefined&&(cmp(l,u)>0||(!cmp(l,u)&&(lo||uo))))dataError();
+        return {__proto__:null,l,u,lo:!!lo,uo:!!uo};
+    }
+    function keyRange(l,u,lo,uo){
+        const o=P.create(IDBKeyRange.prototype);
+        wset(ranges,o,bounds(l,u,lo,uo));return o;
+    }
+    const rangeOf=o=>wget(ranges,o)??illegal();
     class IDBKeyRange{
-        constructor(t,l,u,lo,uo){
-            if(t!==token)throw new TypeError("Illegal constructor");
-            if(l!==undefined&&u!==undefined&&(cmp(l,u)>0||(!cmp(l,u)&&(lo||uo))))dataError();
-            set(this,{l,u,lo:!!lo,uo:!!uo});
-        }
-        get lower(){return clone(get(this).l)}
-        get upper(){return clone(get(this).u)}
-        get lowerOpen(){return get(this).lo}
-        get upperOpen(){return get(this).uo}
-        includes(value){
-            const s=get(this),v=key(value);
-            return (s.l===undefined||cmp(v,s.l)>=(s.lo?1:0))&&(s.u===undefined||cmp(v,s.u)<=(s.uo?-1:0));
-        }
-        static only(v){const k=key(v);return new IDBKeyRange(token,k,k,false,false)}
-        static bound(a,b,l=false,u=false){return new IDBKeyRange(token,key(a),key(b),l,u)}
-        static lowerBound(v,o=false){return new IDBKeyRange(token,key(v),undefined,o,true)}
-        static upperBound(v,o=false){return new IDBKeyRange(token,undefined,key(v),true,o)}
+        constructor(){illegal()}
+        get lower(){return clone(rangeOf(this).l)}
+        get upper(){return clone(rangeOf(this).u)}
+        get lowerOpen(){return rangeOf(this).lo}
+        get upperOpen(){return rangeOf(this).uo}
+        includes(value){return contains(rangeOf(this),key(value))}
+        static only(v){const k=key(v);return keyRange(k,k,false,false)}
+        static bound(a,b,l=false,u=false){return keyRange(key(a),key(b),l,u)}
+        static lowerBound(v,o=false){return keyRange(key(v),undefined,o,true)}
+        static upperBound(v,o=false){return keyRange(undefined,key(v),true,o)}
     }
-    const range=(q,all)=>q==null&&all?null:q instanceof IDBKeyRange?q:IDBKeyRange.only(q);
-    const contains=(r,k)=>!r||r.includes(k);
+    function range(q,all){
+        if(q==null&&all)return null;
+        const s=wget(ranges,q);if(s)return s;
+        const k=key(q);return bounds(k,k,false,false);
+    }
+    const contains=(s,v)=>!s||((s.l===undefined||cmp(v,s.l)>=(s.lo?1:0))&&(s.u===undefined||cmp(v,s.u)<=(s.uo?-1:0)));
     function path(p){
         if(p==null)return null;
-        if(Array.isArray(p)){
-            if(!p.length||p.length>16)fail("SyntaxError");
-            return p.map(s=>path(str(s)));
+        if(P.isArray(p)){
+            const n=p.length;
+            if(!P.isInteger(n)||n<1||n>16)fail("SyntaxError");
+            return project(p,s=>path(str(s)),n);
         }
         p=nameOf(p);
-        if(p&&!/^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*$/.test(p))fail("SyntaxError");
+        if(p&&!P.regexpExec(/^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*$/,p))fail("SyntaxError");
         return p;
     }
     function readPath(obj,p){
-        if(Array.isArray(p))return p.map(k=>readPath(obj,k));
+        if(P.isArray(p))return project(p,k=>readPath(obj,k));
         if(!p)return obj;
-        for(const k of p.split(".")){
-            if(obj==null||!Object.hasOwn(obj,k))return undefined;
+        for(let start=0;;){
+            const end=P.indexString(p,".",start),k=P.cut(p,start,end<0?p.length:end);
+            if(obj==null||!own(obj,k))return undefined;
             obj=obj[k];
+            if(end<0)return obj;
+            start=end+1;
         }
-        return obj;
     }
     function inject(obj,p,k){
-        const parts=p.split(".");
-        for(let i=0;i<parts.length;i++){
-            const name=parts[i];
+        for(let start=0;;){
+            const end=P.indexString(p,".",start),name=P.cut(p,start,end<0?p.length:end);
             if(!obj||typeof obj!=="object")dataError();
-            if(i===parts.length-1||!Object.hasOwn(obj,name))
-                def(obj,name,{__proto__:null,value:i===parts.length-1?k:{},configurable:true,enumerable:true,writable:true});
-            obj=obj[name];
+            if(end<0||!own(obj,name))
+                def(obj,name,{__proto__:null,value:end<0?k:{},configurable:true,enumerable:true,writable:true});
+            if(end<0)return;
+            obj=obj[name];start=end+1;
         }
     }
     function indexKeys(ix,v){
         const found=readPath(v,ix.keyPath);
-        const values=ix.multiEntry&&Array.isArray(found)?found:[found];
+        const values=ix.multiEntry&&P.isArray(found)?found:[found];
         if(values.length>128)quota();
-        const keys=[];
-        for(const x of values){
+        const keys=list();
+        for(let i=0;i<values.length;i++){
+            if(!own(values,i))continue;
             try{
-                const k=key(x);
-                if(!keys.some(y=>cmp(k,y)===0))keys.push(k);
+                const k=key(values[i]);
+                if(find(keys,y=>!cmp(k,y))<0)push(keys,k);
             }catch(e){if(e.name!=="DataError")throw e}
         }
         return keys;
     }
-    function event(target,name,cancelable=false){return dispatch(target,new EventCtor(name,{cancelable}))}
+    function event(target,name,cancelable=false){return dispatch(target,new EventCtor(name,{__proto__:null,cancelable}))}
     function handler(proto,type){
         def(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
             get(){return wget(handlers,this)?.[type]??null},
             set(v){
                 let h=wget(handlers,this);if(!h){h={__proto__:null};wset(handlers,this,h)}
-                if(h[type])this.removeEventListener(type,h[type]);
+                if(h[type])P.removeEventListener(this,type,h[type]);
                 h[type]=typeof v==="function"?v:null;
-                if(h[type])this.addEventListener(type,h[type]);
+                if(h[type])P.addEventListener(this,type,h[type]);
             }
         });
     }
     function attributes(proto,types){for(let i=0;i<types.length;i++)handler(proto,types[i])}
+    function versions(e,oldVersion,newVersion){
+        def(e,"oldVersion",{__proto__:null,value:oldVersion,enumerable:true});
+        def(e,"newVersion",{__proto__:null,value:newVersion,enumerable:true});
+        return e;
+    }
+    function versionEvent(type,oldVersion,newVersion=null){
+        const e=P.setPrototypeOf(new EventCtor(type,{__proto__:null}),IDBVersionChangeEvent.prototype);
+        return versions(e,oldVersion,newVersion);
+    }
     class IDBVersionChangeEvent extends EventCtor{
-        constructor(type,init={}){super(type,init);this.oldVersion=init.oldVersion??0;this.newVersion=init.newVersion??null}
+        constructor(type,init={}){super(type,init);versions(this,init.oldVersion??0,init.newVersion??null)}
     }
     class IDBRequest extends Target{
-        constructor(t,source,tx){
-            super();if(t!==token)throw new TypeError("Illegal constructor");
-            set(this,{source,tx,pending:true,error:null});
-        }
-        get source(){return get(this).source}
-        get transaction(){return get(this).tx}
-        get readyState(){return get(this).pending?"pending":"done"}
-        get result(){const s=get(this);if(s.pending)fail("InvalidStateError");return s.result}
-        get error(){const s=get(this);if(s.pending)fail("InvalidStateError");return s.error}
+        constructor(){illegal()}
+        get source(){return reqOf(this).source}
+        get transaction(){return reqOf(this).tx}
+        get readyState(){return reqOf(this).pending?"pending":"done"}
+        get result(){const s=reqOf(this);if(s.pending)fail("InvalidStateError");return s.result}
+        get error(){const s=reqOf(this);if(s.pending)fail("InvalidStateError");return s.error}
     }
     class IDBOpenDBRequest extends IDBRequest{}
     attributes(IDBRequest.prototype,["success","error"]);
     attributes(IDBOpenDBRequest.prototype,["upgradeneeded","blocked"]);
+    function makeRequest(kind,source,tx){
+        return make(kind,{__proto__:null,source,tx,pending:true,error:null},new Target());
+    }
     function finish(req,result,error=null){
-        Object.assign(get(req),{result,error,pending:false});
+        const s=reqOf(req);
+        s.result=result;s.error=error;s.pending=false;
         return event(req,error?"error":"success",!!error);
     }
-    const jobs=[];
-    function schedule(job){if(jobs.length>=64)quota();jobs.push(job);if(jobs.length===1)queue(job)}
-    function next(){jobs.shift();if(jobs.length)queue(jobs[0])}
+    const jobs=list();
+    function schedule(job){if(jobs.length>=64)quota();push(jobs,job);if(jobs.length===1)queue(job)}
+    function next(){shift(jobs);if(jobs.length)queue(jobs[0])}
     function check(tx,write=false){
-        const s=get(tx);
+        const s=txOf(tx);
         if(s.done||s.aborted||s.committing)fail("TransactionInactiveError");
         if(write&&s.mode==="readonly")fail("ReadOnlyError");
         return s;
     }
     function request(source,action,write=false,existing=null){
-        const tx=get(source).tx,s=check(tx,write);
+        const tx=sourceOf(source).tx,s=check(tx,write);
         if(s.pending.length>=256||++s.count>2048)quota();
-        const req=existing??new IDBRequest(token,source,tx);
-        get(req).pending=true;
-        s.pending.push({req,action});
+        const req=existing??makeRequest(IDBRequest,source,tx);
+        reqOf(req).pending=true;
+        push(s.pending,{__proto__:null,req,action});
         return req;
     }
     function abort(tx,error){
-        const t=get(tx);
-        t.done=true;t.error=error;t.rows?.clear();
-        for(const job of t.pending)finish(job.req,undefined,new E("Aborted","AbortError"));
-        t.pending=[];
+        const t=txOf(tx);
+        t.done=true;t.error=error;
+        if(t.rows)P.mapClear(t.rows);
+        for(let i=0;i<t.pending.length;i++)finish(t.pending[i].req,undefined,new E("Aborted","AbortError"));
+        t.pending=list();
         event(tx,"abort");
-        if(t.open){get(t.open).tx=null;get(t.db).closed=true;finish(t.open,undefined,error??new E("Aborted","AbortError"))}
+        if(t.open){reqOf(t.open).tx=null;dbOf(t.db).closed=true;finish(t.open,undefined,error??new E("Aborted","AbortError"))}
         next();
     }
     function pump(tx){
-        const t=get(tx);
+        const t=txOf(tx);
         if(t.aborted)return abort(tx,null);
-        const job=t.pending.shift();
+        const job=shift(t.pending);
         if(job){
             try{finish(job.req,job.action(job.req))}
             catch(e){
@@ -180,83 +278,103 @@
             }
             queue(()=>pump(tx));return;
         }
-        const db=get(t.db);
+        const db=dbOf(t.db);
         try{
             if(t.mode!=="readonly"){
-                const rows=[];
-                for(const s of t.schema)for(const r of t.rows.get(s.name)??[])rows.push([s.name,r.key,r.value]);
+                const rows=list();
+                for(let i=0;i<t.schema.length;i++){
+                    const name=t.schema[i].name,records=P.mapGet(t.rows,name);
+                    for(let j=0;j<records.length;j++){
+                        const r=records[j];push(rows,[name,r.key,r.value]);
+                    }
+                }
                 store("commit",db.name,t.revision,db.version,t.schema,rows);
                 db.schema=t.schema;
             }
         }catch(e){return abort(tx,e)}
-        t.done=true;t.rows.clear();
-        if(t.open){db.upgrade=null;get(t.open).tx=null}
+        t.done=true;P.mapClear(t.rows);
+        if(t.open){db.upgrade=null;reqOf(t.open).tx=null}
         event(tx,"complete");
         if(t.open)finish(t.open,t.db);
         next();
     }
     function snapshot(t,snap){
-        const [rev,version,schema,rows]=snap;
-        if(!t.open&&version!==t.db.version)fail("InvalidStateError");
-        t.revision=rev;t.schema=schema;t.rows=new Map();
-        for(const s of schema)t.rows.set(s.name,[]);
-        for(const [name,k,v] of rows)t.rows.get(name).push({key:k,value:v});
+        const schema=snap[2],rows=snap[3];
+        if(!t.open&&snap[1]!==dbOf(t.db).version)fail("InvalidStateError");
+        t.revision=snap[0];t.schema=P.setPrototypeOf(schema,null);t.rows=new P.Map();
+        for(let i=0;i<schema.length;i++){
+            P.setPrototypeOf(schema[i].indexes,null);
+            P.mapSet(t.rows,schema[i].name,list());
+        }
+        for(let i=0;i<rows.length;i++){
+            const r=rows[i];
+            push(P.mapGet(t.rows,r[0]),{__proto__:null,key:r[1],value:r[2]});
+        }
+    }
+    function transaction(db,scope,mode,open=null){
+        return make(IDBTransaction,{__proto__:null,db,scope,mode,open,schema:dbOf(db).schema,
+            pending:list(),count:0,error:null},new Target());
     }
     class IDBTransaction extends Target{
-        constructor(t,db,scope,mode,open=null){
-            super();if(t!==token)throw new TypeError();
-            set(this,{db,scope,mode,open,schema:get(db).schema,pending:[],count:0,error:null});
-        }
-        get db(){return get(this).db}
-        get mode(){return get(this).mode}
-        get error(){return get(this).error}
-        get objectStoreNames(){return names(get(this).scope)}
+        constructor(){illegal()}
+        get db(){return txOf(this).db}
+        get mode(){return txOf(this).mode}
+        get error(){return txOf(this).error}
+        get objectStoreNames(){return names(txOf(this).scope)}
         objectStore(name){
             const s=check(this);name=nameOf(name);
-            if(!s.scope.includes(name))fail("NotFoundError");
-            return new IDBObjectStore(token,this,name);
+            if(find(s.scope,x=>x===name)<0)fail("NotFoundError");
+            return objectStore(this,name);
         }
         abort(){check(this).aborted=true}
         commit(){check(this).committing=true}
     }
     attributes(IDBTransaction.prototype,["complete","abort","error"]);
     function schema(source){
-        const s=get(source),d=get(s.tx).schema.find(d=>d.name===s.name);
-        return d??fail("InvalidStateError");
+        const s=sourceOf(source),a=txOf(s.tx).schema,i=named(a,s.name);
+        if(i<0)fail("InvalidStateError");
+        return a[i];
     }
     function rowsOf(source){
-        const s=get(source);
-        return get(s.tx).rows.get(s.name)??fail("InvalidStateError");
+        const s=sourceOf(source);
+        return P.mapGet(txOf(s.tx).rows,s.name)??fail("InvalidStateError");
     }
     function indexOf(source){
-        const ix=get(source).index;
+        const ix=sourceOf(source).index;
         if(ix===undefined)return null;
-        return schema(source).indexes.find(i=>i.name===ix)??fail("InvalidStateError");
+        const a=schema(source).indexes,i=named(a,ix);
+        if(i<0)fail("InvalidStateError");
+        return a[i];
     }
+    const reverse=dir=>dir==="prev"||dir==="prevunique",unique=dir=>dir==="prevunique"||dir==="nextunique";
     function collect(source,filter,dir="next"){
-        const ix=indexOf(source),out=[];
-        for(const row of rowsOf(source)){
-            const keys=ix?indexKeys(ix,row.value):[row.key];
-            for(const k of keys)if(contains(filter,k)){
+        const ix=indexOf(source),out=list(),rows=rowsOf(source);
+        for(let i=0;i<rows.length;i++){
+            const row=rows[i],keys=ix?indexKeys(ix,row.value):[row.key];
+            for(let j=0;j<keys.length;j++)if(contains(filter,keys[j])){
                 if(out.length>=4096)quota();
-                out.push({key:k,primaryKey:row.key,value:row.value});
+                push(out,{__proto__:null,key:keys[j],primaryKey:row.key,value:row.value});
             }
         }
-        out.sort((a,b)=>cmp(a.key,b.key)||cmp(a.primaryKey,b.primaryKey));
-        if(dir.startsWith("prev"))out.reverse();
-        return dir.endsWith("unique")?out.filter((x,i)=>!i||cmp(x.key,out[i-1].key)!==0):out;
+        const sign=reverse(dir)?-1:1;
+        P.sort(out,(a,b)=>sign*(cmp(a.key,b.key)||cmp(a.primaryKey,b.primaryKey)));
+        if(!unique(dir))return out;
+        const seen=list();
+        for(let i=0;i<out.length;i++)if(!i||cmp(out[i].key,out[i-1].key))push(seen,out[i]);
+        return seen;
     }
     function read(source,q,field,count,single){
         const filter=range(q,!single);
-        if(count!==undefined&&(!Number.isInteger(count)||count<=0))throw new TypeError("Invalid count");
+        if(count!==undefined&&(!P.isInteger(count)||count<=0))throw new Type("Invalid count");
         return request(source,()=>{
             const rows=collect(source,filter);
             if(field==="count")return rows.length;
             if(single)return rows.length?clone(rows[0][field]):undefined;
-            return rows.slice(0,count??rows.length).map(x=>clone(x[field]));
+            return project(rows,x=>clone(x[field]),count<rows.length?count:rows.length);
         });
     }
     class IDBSource{
+        constructor(){illegal()}
         get(q){return read(this,q,"value",1,true)}
         getKey(q){return read(this,q,"primaryKey",1,true)}
         getAll(q,count){return read(this,q,"value",count,false)}
@@ -265,28 +383,30 @@
         openCursor(q,dir="next"){return cursor(this,q,dir,false)}
         openKeyCursor(q,dir="next"){return cursor(this,q,dir,true)}
     }
+    function makeIndex(source,index){
+        const s=storeOf(source);
+        return make(IDBIndex,{__proto__:null,source,index,name:s.name,tx:s.tx});
+    }
     class IDBIndex extends IDBSource{
-        constructor(t,source,index){
-            super();if(t!==token)throw new TypeError();
-            set(this,{...get(source),source,index});
-        }
-        get objectStore(){return get(this).source}
-        get name(){return get(this).index}
-        get keyPath(){return clone(indexOf(this).keyPath)}
-        get unique(){return indexOf(this).unique}
-        get multiEntry(){return indexOf(this).multiEntry}
+        get objectStore(){return get(this,IDBIndex).source}
+        get name(){return get(this,IDBIndex).index}
+        get keyPath(){get(this,IDBIndex);return clone(indexOf(this).keyPath)}
+        get unique(){get(this,IDBIndex);return indexOf(this).unique}
+        get multiEntry(){get(this,IDBIndex);return indexOf(this).multiEntry}
     }
     function validateUnique(index,rows,value,old){
         if(!index.unique)return;
         const keys=indexKeys(index,value);
-        for(const r of rows){
+        for(let i=0;i<rows.length;i++){
+            const r=rows[i];
             if(r===old)continue;
-            for(const candidate of indexKeys(index,r.value))
-                if(keys.some(k=>!cmp(candidate,k)))fail("ConstraintError");
+            const candidates=indexKeys(index,r.value);
+            for(let j=0;j<candidates.length;j++)
+                if(find(keys,k=>!cmp(candidates[j],k))>=0)fail("ConstraintError");
         }
     }
     function write(source,data,k,add,update){
-        check(get(source).tx,true);
+        check(storeOf(source).tx,true);
         const info=schema(source),p=info.keyPath;
         if(p!==null&&k!==undefined)dataError();
         const value=clone(data);
@@ -298,18 +418,18 @@
         return request(source,()=>{
             const d=schema(source),rows=rowsOf(source);
             if(k===undefined){
-                k=d.counter;if(k>Number.MAX_SAFE_INTEGER)fail("ConstraintError");
+                k=d.counter;if(k>9007199254740991)fail("ConstraintError");
                 if(p!==null)inject(value,p,k);
             }
-            const old=rows.find(r=>!cmp(r.key,k));
+            const i=find(rows,r=>!cmp(r.key,k)),old=i<0?null:rows[i];
             if(old&&add)fail("ConstraintError");
-            for(const ix of d.indexes)validateUnique(ix,rows,value,old);
+            for(let j=0;j<d.indexes.length;j++)validateUnique(d.indexes[j],rows,value,old);
             if(old)old.value=value;
             else{
                 if(rows.length>=512)quota();
-                rows.push({key:k,value});
+                push(rows,{__proto__:null,key:k,value});
             }
-            if(d.autoIncrement&&typeof k==="number"&&k>=d.counter)d.counter=Math.floor(k)+1;
+            if(d.autoIncrement&&typeof k==="number"&&k>=d.counter)d.counter=P.floor(k)+1;
             return clone(k);
         },true);
     }
@@ -318,60 +438,69 @@
         if(s.mode!=="versionchange")fail("InvalidStateError");
         return s;
     }
+    function objectStore(tx,name){
+        return make(IDBObjectStore,{__proto__:null,tx,name});
+    }
+    function erase(source,r){
+        storeOf(source);
+        return request(source,()=>{
+            const rows=rowsOf(source);
+            let n=0;
+            for(let i=0;i<rows.length;i++)if(!contains(r,rows[i].key))rows[n++]=rows[i];
+            rows.length=n;
+        },true);
+    }
     class IDBObjectStore extends IDBSource{
-        constructor(t,tx,name){super();if(t!==token)throw new TypeError();set(this,{tx,name})}
-        get name(){return get(this).name}
-        get transaction(){return get(this).tx}
-        get keyPath(){return clone(schema(this).keyPath)}
-        get indexNames(){return names(schema(this).indexes)}
-        get autoIncrement(){return schema(this).autoIncrement}
+        get name(){return storeOf(this).name}
+        get transaction(){return storeOf(this).tx}
+        get keyPath(){storeOf(this);return clone(schema(this).keyPath)}
+        get indexNames(){storeOf(this);return names(schema(this).indexes)}
+        get autoIncrement(){storeOf(this);return schema(this).autoIncrement}
         add(v,k){return write(this,v,k,true)}
         put(v,k){return write(this,v,k,false)}
-        clear(){return request(this,()=>{rowsOf(this).length=0},true)}
-        delete(q){
-            const r=range(q,false);
-            return request(this,()=>{
-                const rows=rowsOf(this);
-                for(let i=rows.length-1;i>=0;i--)if(contains(r,rows[i].key))rows.splice(i,1);
-            },true);
-        }
+        clear(){return erase(this,null)}
+        delete(q){return erase(this,range(q,false))}
         index(n){
-            check(this.transaction);n=nameOf(n);
-            if(!this.indexNames.contains(n))fail("NotFoundError");
-            return new IDBIndex(token,this,n);
+            check(storeOf(this).tx);n=nameOf(n);
+            if(named(schema(this).indexes,n)<0)fail("NotFoundError");
+            return makeIndex(this,n);
         }
         createIndex(name,k,options={}){
-            upgrade(this.transaction);name=nameOf(name);
+            const tx=storeOf(this).tx;
+            upgrade(tx);name=nameOf(name);
+            const keyPath=path(k),ix={__proto__:null,name,keyPath,unique:!!options.unique,multiEntry:!!options.multiEntry};
+            if(keyPath===null||P.isArray(keyPath)&&ix.multiEntry)fail("InvalidAccessError");
+            upgrade(tx);
             const indexes=schema(this).indexes;
             if(indexes.length>=16)quota();
-            if(this.indexNames.contains(name))fail("ConstraintError");
-            const keyPath=path(k),ix={name,keyPath,unique:!!options.unique,multiEntry:!!options.multiEntry};
-            if(keyPath===null||Array.isArray(keyPath)&&ix.multiEntry)fail("InvalidAccessError");
-            const seen=[];
-            for(const row of rowsOf(this)){validateUnique(ix,seen,row.value);seen.push(row)}
-            indexes.push(ix);return this.index(name);
+            if(named(indexes,name)>=0)fail("ConstraintError");
+            const seen=list(),rows=rowsOf(this);
+            for(let i=0;i<rows.length;i++){validateUnique(ix,seen,rows[i].value);push(seen,rows[i])}
+            push(indexes,ix);return makeIndex(this,name);
         }
         deleteIndex(name){
-            upgrade(this.transaction);const a=schema(this).indexes;
-            const i=a.findIndex(v=>v.name===str(name));if(i<0)fail("NotFoundError");a.splice(i,1);
+            name=str(name);upgrade(storeOf(this).tx);
+            const a=schema(this).indexes;
+            const i=named(a,name);if(i<0)fail("NotFoundError");remove(a,i);
         }
     }
     function cursor(source,q,dir,only){
-        if(!["next","nextunique","prev","prevunique"].includes(dir))throw new TypeError("Direction");
+        if(!reverse(dir)&&dir!=="next"&&dir!=="nextunique")throw new Type("Direction");
         const filter=range(q,true);
         return request(source,req=>{
-            const c=only?new IDBCursor(token):new IDBCursorWithValue(token);
-            set(c,{source,tx:get(source).tx,req,dir,filter,only});
+            const c=make(only?IDBCursor:IDBCursorWithValue,{__proto__:null,source,tx:sourceOf(source).tx,req,dir,filter,only});
             return advance(c,1);
         });
     }
     function advance(c,n,target){
-        const s=get(c),rev=s.dir.startsWith("prev")?-1:1;
+        const s=cursorOf(c),rev=reverse(s.dir)?-1:1;
         s.moving=false;
-        for(const item of collect(s.source,s.filter,s.dir)){
+        const rows=collect(s.source,s.filter,s.dir);
+        for(let i=0;i<rows.length;i++){
+            const item=rows[i];
             if(s.row){
                 const d=cmp(item.key,s.row.key);
-                if((d||(s.dir.endsWith("unique")?0:cmp(item.primaryKey,s.row.primaryKey)))*rev<=0)continue;
+                if((d||(unique(s.dir)?0:cmp(item.primaryKey,s.row.primaryKey)))*rev<=0)continue;
             }
             if(target!==undefined&&cmp(item.key,target)*rev<0)continue;
             if(--n===0){s.row=item;return c}
@@ -379,7 +508,7 @@
         s.row=null;return null;
     }
     function ready(c){
-        const s=get(c);check(s.tx);
+        const s=cursorOf(c);check(s.tx);
         if(!s.row||s.moving)fail("InvalidStateError");
         return s;
     }
@@ -387,78 +516,79 @@
         const s=ready(c);
         if(target!==undefined){
             target=key(target);
-            if(cmp(target,s.row.key)*(s.dir.startsWith("prev")?-1:1)<=0)dataError();
+            if(cmp(target,s.row.key)*(reverse(s.dir)?-1:1)<=0)dataError();
         }
         s.moving=true;
         request(s.source,()=>advance(c,n,target),false,s.req);
     }
     class IDBCursor{
-        constructor(t){if(t!==token)throw new TypeError()}
-        get source(){return get(this).source}
-        get request(){return get(this).req}
-        get direction(){return get(this).dir}
-        get key(){return clone(get(this).row?.key)}
-        get primaryKey(){return clone(get(this).row?.primaryKey)}
+        constructor(){illegal()}
+        get source(){return cursorOf(this).source}
+        get request(){return cursorOf(this).req}
+        get direction(){return cursorOf(this).dir}
+        get key(){return clone(cursorOf(this).row?.key)}
+        get primaryKey(){return clone(cursorOf(this).row?.primaryKey)}
         continue(k){move(this,1,k)}
-        advance(n){if(!Number.isInteger(n)||n<=0)throw new TypeError("Invalid count");move(this,n)}
+        advance(n){if(!P.isInteger(n)||n<=0)throw new Type("Invalid count");move(this,n)}
         update(v){
             const s=ready(this);if(s.only)fail("InvalidStateError");
-            const src=s.source.objectStore??s.source;
-            return write(src,v,src.keyPath===null?s.row.primaryKey:undefined,false,s.row.primaryKey);
+            const src=sourceOf(s.source).source??s.source;
+            return write(src,v,schema(src).keyPath===null?s.row.primaryKey:undefined,false,s.row.primaryKey);
         }
         delete(){
             const s=ready(this);if(s.only)fail("InvalidStateError");
-            return (s.source.objectStore??s.source).delete(s.row.primaryKey);
+            const k=s.row.primaryKey;
+            return erase(sourceOf(s.source).source??s.source,bounds(k,k,false,false));
         }
     }
-    class IDBCursorWithValue extends IDBCursor{get value(){return clone(get(this).row?.value)}}
+    class IDBCursorWithValue extends IDBCursor{get value(){return clone(get(this,IDBCursorWithValue).row?.value)}}
     class IDBDatabase extends Target{
-        constructor(t,name,version,schema){
-            super();if(t!==token)throw new TypeError();
-            set(this,{name,version,schema});
-        }
-        get name(){return get(this).name}
-        get version(){return get(this).version}
-        get objectStoreNames(){return names(get(this).schema)}
-        close(){get(this).closed=true}
+        constructor(){illegal()}
+        get name(){return dbOf(this).name}
+        get version(){return dbOf(this).version}
+        get objectStoreNames(){return names(dbOf(this).schema)}
+        close(){dbOf(this).closed=true}
         createObjectStore(name,options={}){
-            const tx=get(this).upgrade;
+            const tx=dbOf(this).upgrade;
             if(!tx)fail("InvalidStateError");
-            const t=upgrade(tx);
             name=nameOf(name);
-            if(this.objectStoreNames.contains(name))fail("ConstraintError");
-            if(t.schema.length>=16)quota();
             const p=path(options.keyPath),auto=!!options.autoIncrement;
-            if(auto&&(p===""||Array.isArray(p)))fail("InvalidAccessError");
-            t.schema.push({name,keyPath:p,autoIncrement:auto,counter:1,indexes:[]});
-            t.rows.set(name,[]);t.scope.push(name);
-            return tx.objectStore(name);
+            if(auto&&(p===""||P.isArray(p)))fail("InvalidAccessError");
+            const t=upgrade(tx);
+            if(named(t.schema,name)>=0)fail("ConstraintError");
+            if(t.schema.length>=16)quota();
+            push(t.schema,{__proto__:null,name,keyPath:p,autoIncrement:auto,counter:1,indexes:list()});
+            P.mapSet(t.rows,name,list());push(t.scope,name);
+            return objectStore(tx,name);
         }
         deleteObjectStore(name){
-            const tx=get(this).upgrade;
+            const tx=dbOf(this).upgrade;
             if(!tx)fail("InvalidStateError");
-            const t=upgrade(tx);name=nameOf(name);
-            const i=t.schema.findIndex(d=>d.name===name);
+            name=nameOf(name);const t=upgrade(tx);
+            const i=named(t.schema,name);
             if(i<0)fail("NotFoundError");
-            t.schema.splice(i,1);t.scope.splice(t.scope.indexOf(name),1);t.rows.delete(name);
+            remove(t.schema,i);remove(t.scope,find(t.scope,x=>x===name));P.mapDelete(t.rows,name);
         }
         transaction(scope,mode="readonly"){
-            const db=get(this);
+            const db=dbOf(this);
             if(db.closed||db.upgrade)fail("InvalidStateError");
-            if(mode!=="readonly"&&mode!=="readwrite")throw new TypeError("Mode");
-            const list=[];
-            for(const item of typeof scope==="string"?[scope]:scope){
+            if(mode!=="readonly"&&mode!=="readwrite")throw new Type("Mode");
+            const stores=list();
+            function include(item){
                 const name=nameOf(item);
-                if(!this.objectStoreNames.contains(name))fail("NotFoundError");
-                if(!list.includes(name))list.push(name);
+                if(named(db.schema,name)<0)fail("NotFoundError");
+                if(find(stores,x=>x===name)<0)push(stores,name);
             }
-            if(!list.length)fail("InvalidAccessError");
-            const tx=new IDBTransaction(token,this,list,mode);
+            // A caller-supplied sequence is the only iterable read here.
+            if(typeof scope==="string")include(scope);
+            else for(const item of scope)include(item);
+            if(!stores.length)fail("InvalidAccessError");
+            const tx=transaction(this,stores,mode);
             schedule(()=>{
                 try{
                     const snap=store("read",db.name);
                     if(!snap)fail("InvalidStateError");
-                    snapshot(get(tx),snap);
+                    snapshot(txOf(tx),snap);
                     pump(tx);
                 }catch(e){abort(tx,e)}
             });
@@ -469,41 +599,46 @@
     function open(name,version,remove){
         name=nameOf(name);
         store("list");
-        if(version!==undefined&&(!Number.isSafeInteger(version)||version<1))throw new TypeError("Version");
-        const req=new IDBOpenDBRequest(token,null,null);
+        if(version!==undefined&&(!P.isSafeInteger(version)||version<1))throw new Type("Version");
+        const req=makeRequest(IDBOpenDBRequest,null,null),r=reqOf(req);
         schedule(()=>{
             try{
                 if(remove){
                     const oldVersion=store("delete",name);
-                    Object.assign(get(req),{pending:false,result:undefined});
-                    dispatch(req,new IDBVersionChangeEvent("success",{oldVersion}));next();return;
+                    r.pending=false;r.result=undefined;
+                    dispatch(req,versionEvent("success",oldVersion));next();return;
                 }
                 const snap=store("read",name)??[0,0,[],[]];
                 const oldVersion=snap[1],v=version??(oldVersion||1);
                 if(v<oldVersion)fail("VersionError");
-                const db=new IDBDatabase(token,name,v,snap[2]);
+                const db=make(IDBDatabase,{__proto__:null,name,version:v,schema:snap[2]},new Target());
                 if(v===oldVersion){finish(req,db);next();return}
-                const tx=new IDBTransaction(token,db,[...db.objectStoreNames],"versionchange",req);
-                snapshot(get(tx),snap);
-                get(db).upgrade=tx;
-                Object.assign(get(req),{pending:false,result:db,tx});
-                dispatch(req,new IDBVersionChangeEvent("upgradeneeded",{oldVersion,newVersion:v}));
+                const scope=list();
+                for(let i=0;i<snap[2].length;i++)push(scope,snap[2][i].name);
+                const tx=transaction(db,scope,"versionchange",req);
+                snapshot(txOf(tx),snap);
+                dbOf(db).upgrade=tx;
+                r.pending=false;r.result=db;r.tx=tx;
+                dispatch(req,versionEvent("upgradeneeded",oldVersion,v));
                 queue(()=>pump(tx));return;
             }catch(e){finish(req,undefined,e);next()}
         });
         return req;
     }
     class IDBFactory{
-        constructor(t){if(t!==token)throw new TypeError()}
-        open(name,version){return open(name,version,false)}
-        deleteDatabase(name){return open(name,undefined,true)}
-        async databases(){return store("list").map(([name,version])=>({name,version}))}
-        cmp(a,b){return cmp(key(a),key(b))}
+        constructor(){illegal()}
+        open(name,version){get(this,IDBFactory);return open(name,version,false)}
+        deleteDatabase(name){get(this,IDBFactory);return open(name,undefined,true)}
+        async databases(){
+            get(this,IDBFactory);
+            return project(store("list"),entry=>({name:entry[0],version:entry[1]}));
+        }
+        cmp(a,b){get(this,IDBFactory);return cmp(key(a),key(b))}
     }
     const classes=[IDBKeyRange,IDBFactory,IDBVersionChangeEvent,IDBDatabase,IDBTransaction,IDBObjectStore,IDBIndex,IDBRequest,
         IDBOpenDBRequest,IDBCursor,IDBCursorWithValue];
     const keys=["IDBKeyRange","IDBFactory","IDBVersionChangeEvent","IDBDatabase","IDBTransaction","IDBObjectStore","IDBIndex","IDBRequest",
         "IDBOpenDBRequest","IDBCursor","IDBCursorWithValue"];
     for(let i=0;i<classes.length;i++)share(P.global,keys[i],{__proto__:null,value:classes[i],writable:true,configurable:true});
-    share(P.global,"indexedDB",{__proto__:null,value:new IDBFactory(token),configurable:true});
+    share(P.global,"indexedDB",{__proto__:null,value:make(IDBFactory,{__proto__:null}),configurable:true});
 })
