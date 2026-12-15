@@ -1,7 +1,12 @@
 // Reflections on internals are defaults. They never write the author's attributes.
 (function(internalsHost){
     "use strict";
-    const bind=f=>Function.call.bind(f), str=String, freeze=Object.freeze, ElementCtor=Element;
+    const bind=f=>Function.call.bind(f), str=String, freeze=Object.freeze, Exception=DOMException, Invalid=TypeError;
+    const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
+    const type=getter(Node.prototype,"nodeType"),first=getter(Node.prototype,"firstChild"),
+        parent=getter(Node.prototype,"parentNode"),next=getter(Node.prototype,"nextSibling");
+    const docId=bind(Document.prototype.getElementById),fragmentId=bind(DocumentFragment.prototype.getElementById);
+    const slice=bind(String.prototype.slice);
     const attr=bind(Element.prototype.getAttribute), put=bind(Element.prototype.setAttribute),
         remove=bind(Element.prototype.removeAttribute),root=bind(Node.prototype.getRootNode);
     const define=Object.defineProperty,bare=Object.setPrototypeOf,make=Object.create;
@@ -21,15 +26,40 @@
     const refs=["ActiveDescendant","Controls","DescribedBy","Details","ErrorMessage","FlowTo","LabelledBy","Owns"];
     function resolve(el,id){
         if(!id)return null;
-        const scope=root(el);
-        if(scope.nodeType===1&&attr(scope,"id")===id)return scope;
-        if(scope.getElementById)return scope.getElementById(id);
-        const walker=el.ownerDocument.createTreeWalker(scope,1);
-        for(let i=0;i<8192;i++){
-            const item=walker.nextNode();if(!item)break;
-            if(attr(item,"id")===id)return item;
+        const scope=root(el),kind=type(scope);
+        if(kind===9)return docId(scope,id);
+        if(kind===11)return fragmentId(scope,id);
+        if(kind!==1)return null;
+        if(attr(scope,"id")===id)return scope;
+        // Detached subtrees have no document ID index. Keep the existing
+        // walk limit and use the original links, even before the page has
+        // touched TreeWalker or after it has replaced the factory.
+        let n=first(scope),remaining=8192;
+        while(n&&remaining){
+            if(type(n)===1){
+                remaining--;
+                if(attr(n,"id")===id)return n;
+            }
+            const child=first(n);
+            if(child){n=child;continue}
+            while(n!==scope&&!next(n))n=parent(n);
+            if(n===scope)break;
+            n=next(n);
         }
         return null;
+    }
+    const space=c=>c===" "||c==="\t"||c==="\n"||c==="\f"||c==="\r";
+    function resolveList(el,value){
+        const result=[];
+        for(let i=0,count=0;i<value.length&&count<256;){
+            if(space(value[i])){i++;continue}
+            const start=i++;
+            while(i<value.length&&!space(value[i]))i++;
+            const ref=resolve(el,slice(value,start,i));
+            if(ref)append(result,ref);
+            count++;
+        }
+        return result;
     }
     function install(proto,internal){
         const owner=target=>internal?internalsHost(target):target;
@@ -40,7 +70,7 @@
         function write(target,key,value){
             if(internal){
                 owner(target);
-                if(value!==null&&value.length>4096)throw new DOMException("ARIA limit","QuotaExceededError");
+                if(value!==null&&value.length>4096)throw new Exception("ARIA limit","QuotaExceededError");
                 state(target)[key]=value;
             }else if(value===null)remove(target,key);
             else put(target,key,value);
@@ -67,21 +97,20 @@
                     }else{
                         delete s["@"+key];
                         if(one)return resolve(el,value);
-                        items=[];
-                        for(const id of value.trim().split(/[ \n\t\r\f]+/,256)){
-                            const ref=resolve(el,id);if(ref)append(items,ref);
-                        }
+                        items=resolveList(el,value);
                     }
-                    return one?items[0]??null:freeze(items);
+                    return one?(items.length?items[0]:null):freeze(items);
                 },
                 set(v){
                     if(v==null){write(this,key,null);return}
                     const items=bare([],null);
-                    for(const ref of one?[v]:v){
-                        if(!(ref instanceof ElementCtor))throw new TypeError("Expected Element");
-                        if(items.length>=256)throw new DOMException("ARIA references","QuotaExceededError");
+                    function add(ref){
+                        if(type(ref)!==1)throw new Invalid("Expected Element");
+                        if(items.length>=256)throw new Exception("ARIA references","QuotaExceededError");
                         items[items.length]=ref;
                     }
+                    if(one)add(v);
+                    else for(const ref of v)add(ref);
                     write(this,key,"");state(this)["@"+key]=items;
                 }
             });

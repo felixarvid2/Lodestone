@@ -84,7 +84,8 @@ const NAMES: &str = r#"(() => {
         "WritableStream", "WritableStreamDefaultWriter", "WritableStreamDefaultController",
         "TransformStream", "TransformStreamDefaultController", "TextEncoderStream",
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
-        "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "XPathExpression", "XPathEvaluator", "XPathResult"];
+        "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
+        "NodeIterator", "NodeFilter", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
     out.push("global:" + g.map(flags(globalThis)).join(","));
@@ -144,7 +145,7 @@ fn touch(c: &mut Page) {
         "typeof ImageData + typeof CSSRule",
         "typeof indexedDB + typeof URLPattern",
         "typeof WritableStream + typeof IntersectionObserver",
-        "typeof XPathResult + typeof Intl",
+        "typeof XPathResult + typeof Intl + typeof TreeWalker",
     ] {
         text(c, src);
     }
@@ -380,6 +381,12 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             "String(new IntersectionObserver(() => {}, { threshold: [0.5, 0] }).thresholds)",
             "typeof __lodeLayoutObservers() + typeof ResizeObserver",
             "ResizeObserver = 1; typeof IntersectionObserver.prototype.observe",
+            "const w = document.createTreeWalker(document,1); w.nextNode().tagName + typeof NodeIterator",
+            "const i = document.createNodeIterator(document); String(i.referenceNode === i.nextNode()) + NodeFilter.FILTER_SKIP",
+            "delete Document.prototype.createTreeWalker; typeof NodeIterator + typeof document.createTreeWalker",
+            "const original = document.createTreeWalker; Document.prototype.createTreeWalker = 1; \
+             String(original.call(document,document).root === document) + document.createTreeWalker",
+            "TreeWalker = 1; typeof NodeFilter + TreeWalker",
             // Boa's inline caches: a site that installed a binding is used again.
             "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
             "let r = 0; for (let i = 0; i < 3; i++) r += new CSSStyleSheet().cssRules.length + IDBKeyRange.only(i).lower; String(r)",
@@ -548,6 +555,7 @@ fn installing_never_calls_page_code() {
             "blob.constructor.prototype.stream = 1",
             "typeof response.body",
             "typeof ResizeObserver",
+            "typeof TreeWalker",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {

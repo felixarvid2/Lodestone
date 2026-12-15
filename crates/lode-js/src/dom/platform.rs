@@ -1,5 +1,5 @@
 //! Trusted Web API bootstrap. The factories keep native hooks private.
-use super::{Native, illegal};
+use super::{Native, Protos, illegal, lazy};
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Script, Source};
 struct Agent(&'static str);
 struct Connection(bool);
@@ -39,7 +39,12 @@ pub(super) fn factory(ctx: &mut Context, src: &str, hooks: &[Native]) -> JsResul
         .call(&JsValue::undefined(), &args, ctx)
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+pub(super) static ITERATORS: lazy::Binding = lazy::Binding {
+    source: include_str!("iterators.js"),
+    hooks: &[super::positions::create, super::positions::access],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsResult<()> {
     factory(
         ctx,
         include_str!("navigator.js"),
@@ -53,15 +58,24 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             super::storage::estimate,
         ],
     )?;
-    factory(
+    let nodes = factory(
         ctx,
         include_str!("walk.js"),
+        &[super::tree::copy::transfer, super::positions::edit],
+    )?;
+    let global = ctx.global_object();
+    let method = lazy::METHOD | lazy::ENUMERABLE;
+    lazy.defer_with(
+        ctx,
+        &ITERATORS,
         &[
-            super::tree::copy::transfer,
-            super::positions::create,
-            super::positions::access,
-            super::positions::edit,
+            (&p.document, "createTreeWalker", method),
+            (&global, "TreeWalker", lazy::ENUMERABLE),
+            (&p.document, "createNodeIterator", method),
+            (&global, "NodeIterator", lazy::ENUMERABLE),
+            (&global, "NodeFilter", lazy::ENUMERABLE),
         ],
+        Some(nodes),
     )?;
     factory(
         ctx,

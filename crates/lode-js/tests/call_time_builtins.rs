@@ -1024,3 +1024,53 @@ fn indexeddb_requests_transactions_and_snapshots_stay_private() {
         );
     })
 }
+
+#[test]
+fn tree_cursors_stacks_and_aria_lists_use_captured_operations() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        let c = event_loop.js_mut();
+        c.eval(
+            r#"
+            const d=document, p=d.querySelector("p"), li=d.querySelector("li"), u=li.parentNode;
+            const copy=u.cloneNode(true), t=p.firstChild, frag=d.createDocumentFragment();
+            const a=d.createElement("input"), b=d.createElement("label");
+            b.id="label";frag.append(a,b);
+            const detached=d.createElement("div");
+            const walkerFactory=d.createTreeWalker;
+            const iteratorFactory=d.createNodeIterator;
+            function replaced(){throw Error("replaced method")}
+            Document.prototype.createTreeWalker=replaced;
+            Document.prototype.getElementById=replaced;
+            DocumentFragment.prototype.getElementById=replaced;
+            const apply=Reflect.apply;
+            for(const k of ["firstChild","lastChild","previousSibling","nextSibling"])
+                Object.defineProperty(Node.prototype,k,{get:replaced});
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(text(c, PATCH), "ok");
+        let result = text(
+            c,
+            r#"
+            __rec.start();
+            const walker=apply(walkerFactory,d,[u,1]), iter=apply(iteratorFactory,d,[u,1]);
+            let ok=walker.firstChild()===li&&walker.parentNode()===u&&
+                walker.lastChild()!==li&&walker.previousSibling()===li;
+            ok=ok&&iter.nextNode()===u&&iter.nextNode()===li&&iter.previousNode()===li;
+            ok=ok&&u.isEqualNode(copy)&&p.compareDocumentPosition(u)===4;
+            p.ariaActiveDescendantElement=li;
+            p.ariaLabelledBy="p";a.ariaLabelledBy="\tlabel  label\n";
+            ok=ok&&p.ariaActiveDescendantElement===li&&p.ariaLabelledByElements[0]===p&&
+                a.ariaLabelledByElements[1]===b;
+            __rec.stop();
+            detached.append(frag);
+            __rec.start();
+            ok=ok&&a.ariaLabelledByElements[0]===b;
+            __rec.stop();
+            String(ok)+":"+__rec.leaks([p,u,li,a,b,frag,detached,d,walker,iter,copy,t])
+        "#,
+        );
+        assert_eq!(result, "true:");
+    })
+}

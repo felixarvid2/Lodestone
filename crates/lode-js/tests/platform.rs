@@ -35,7 +35,9 @@ fn walker_filters_and_live_iterator() {
     let f={acceptNode(n){return n===a?2:1}},w=d.createTreeWalker(m,NodeFilter.SHOW_ALL,f);
     ok(w.nextNode()===b && w.firstChild()===b.firstChild && w.parentNode()===b,"walker");
     ok(w.previousNode()===m,"reverse");
+    throws("TypeError",()=>NodeIterator.prototype.nextNode.call(w));
     let it=d.createNodeIterator(m,1,n=>n===m?3:1);
+    throws("TypeError",()=>TreeWalker.prototype.previousNode.call(it));
     ok(it.nextNode()===a,"first");
     a.remove();ok(it.referenceNode===m && it.nextNode()===b,"removed after");
     it.previousNode();b.remove();ok(it.referenceNode===m && !it.pointerBeforeReferenceNode,"removed before");
