@@ -1169,6 +1169,71 @@ the containers the layout cache reuses whole in the 40 documents of
 now runs 80 documents with the same thresholds (25 containers, 688 text blocks). `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11,
 and with debug assertions (the box comparison on) 300 iterations for the same seeds.
 
+**Kept list items and `flow-root` containers with floats (2026-12-15).** `lode_layout::box_reuse`
+now also keeps the box of a list item (`display: list-item`, `flow-root list-item`, with an
+outside or inside marker of any counter style or none) as the root of a kept box. It is kept
+without its marker: the store takes off the outside marker (the box's extra data) or the inside
+marker (the first item of the item's inline content, generated text of the element whose style
+is not derived from a pseudo-element's), and box generation computes the marker of a taken item
+anew from the counters at its place and attaches it as for a generated box. So no marker text is
+compared, and a renumbered item (an item inserted or removed before it, `start`, `value`,
+`reversed`, a `counter-reset` on the list), a new `list-style-type` or a `::marker` style give the
+marker a fresh pass gives. A container with a list item child is not kept whole: a `ul` or `ol`
+and its ancestors are generated again, and the items are taken each on its own. An inside marker
+that box generation put into a block below the item, or that was all of its content, is not
+kept. The layout container cache (`lode_layout::block_cache`) now also takes a `display:
+flow-root` root whose subtree holds floating text blocks: the root takes the floats around it
+(none, as for every entry) and gives them back after its content, so its floats are its own and
+its stored height contains them. The walk of the subtree goes in tree order and takes a text
+block after the first float, and the float itself, as laid out in place (whether a block is laid
+out in its own frame depends on the floats when it is laid out). A float after an anonymous block
+(placed beside its last line, which takes from the pass's budget of float relayouts), a block
+that avoids floats (`overflow` other than `visible`, which can take from the same budget) and a
+128th float are refused. Not done: `overflow: hidden` roots (scroll containers are still refused
+as roots), list items in the container cache (their markers are extra data), keying the incoming
+float state of a container, and `counter()` in `::before` and `::after` in box reuse. A box whose
+style has the `none` image layer of the `background` shorthand is not taken into the container
+cache (`simple` in `block_cache.rs`, for the memory accounting), so the floats of the measurement
+page below, styled `background:#ddd`, keep their `flow-root` containers out of it; the page shows
+the list items only. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes),
+base fb4a82d (ca68033 with the new measurement page
+`measure_one_edit_in_a_page_with_lists_and_floats`: sections with an ordered list of four items
+with an `em`, an unordered list of three with inside markers, and a `flow-root` box and an
+`overflow: hidden` box each with an empty float and two paragraphs), after e77c351 (the later
+commits change comments, tests and the fuzz generator only):
+
+| Measurement | total, before | after | change |
+|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 56.80M | 56.89M | plus 0.16 percent |
+| `measure_one_edit_in_a_page_with_inline_elements` | 130.95M | 130.53M | minus 0.32 percent |
+| `measure_one_edit_in_a_mixed_inline_page` | 209.90M | 208.71M | minus 0.56 percent |
+| `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines` | 200.14M | 199.81M | minus 0.17 percent |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 846.11M | 846.39M | plus 0.03 percent |
+| `measure_one_edit_in_a_page_with_lists_and_floats` | 860.31M | 816.67M | minus 5.1 percent |
+
+The first five pages have none of the new shapes; their changes (plus 0.16 to minus 0.56 percent)
+are within what code placement moves between builds, the nested page's 0.09 million being the
+list item and `flow-root` checks of `unwritten`, `whole_size` and the walk. On the new page box
+generation takes the boxes of the list items (seven per section) instead of generating them
+again; the same blocks are laid out (7212 over the 12 passes before and after, see above). `lode-layout/src/tests/
+box_reuse.rs` checks list items reused and renumbered (an item removed and one inserted before
+the others, the marker texts checked) and the edits after which an item is generated again or
+reused with a new marker (`list-style-type`, `list-style-position`, a `counter-reset` on the
+list, a `::marker` style, an item that is no longer a list item, a block in an item with an
+inside marker); `block_reuse.rs` checks a `flow-root` container with a float reused whole and an
+`overflow: hidden` one not, and equality when the float grows or moves and when the containers
+stop being block formatting contexts (the float then reaches the paragraph after them);
+`lodestone/src/incremental_layout.rs` checks 16 list and float edits against full layouts
+(`list_items_and_floats_in_block_formatting_contexts_follow_edits`) and a `flow-root` container
+with an empty and a text float reused whole (`flow_root_containers_with_floats_are_reused_whole`).
+`lode-fuzz relayout` now makes lists of up to six items (classes for inside markers, `decimal-
+leading-zero`, `none`, `square`), items with an `em` or a paragraph, and `flow-root` and
+`overflow: hidden` containers with floats (fixed and shrink-to-fit widths) and paragraphs; a new
+edit inserts or removes list items and gives a `div` or `section` a class that makes it a block
+formatting context or not (its floats escape). With temporary counters, 100 debug iterations of
+seed 1 took 1240 kept list items and 38 `flow-root` container hits with floats in their subtree,
+0 failures.
+
 ## Commands
 
 ```sh
