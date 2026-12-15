@@ -809,6 +809,43 @@ of the graph using the history codec. Only the receiver can use a transferred en
 BroadcastChannel connects nonopaque contexts with the same core origin in one View. Delivery
 uses the existing window task pump.
 
+### Compression, keys, URL patterns, XML, ARIA and Typed OM
+
+gzip, deflate and deflate-raw transform streams use flate2. The secure context gate considers
+each window ancestor. SubtleCrypto uses ring for SHA-1/256/384/512, HMAC (raw and symmetric
+JWK keys), PBKDF2 and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
+authenticated data and a 128-bit tag. Other tag lengths are rejected. Numeric key lengths
+and derived outputs use whole bytes. PBKDF2 runs synchronously under its work cap.
+
+URLPattern supports URL and dictionary inputs, named, optional, repeated and wildcard
+groups, case folding and bounded regular expressions in the regex-lite subset. The URL
+constructor canonicalizes URL inputs. Full URLPattern canonicalization and JavaScript
+regular expression extensions are outside this subset.
+
+DOMParser builds inert XMLDocument trees for XML, XHTML and SVG MIME types. XMLSerializer
+keeps qualified names and uses the existing HTML serializer for HTML. XML creation accepts
+a namespace and a qualified name. Doctype import is unsupported. ARIA strings reflect
+nullable attributes. Reference lists use the same tree and internals provide separate defaults.
+
+CSS numeric factories, absolute conversions, math values and keyword values back the typed
+style maps. The writable map uses the inline declaration path. The computed map reads the
+same live serialization as getComputedStyle. Complex property values retain CSS text.
+
+### Cookie Store, beacon and IndexedDB
+
+cookieStore reads visible entries from the HTTP jar. Its change event covers local changes
+and detects external changes on the next pump. As with document.cookie the jar may ignore a
+rejected assignment. Partitioned cookies are unsupported. sendBeacon reports queue acceptance.
+An unsafe content type uses CORS. Keepalive requests and beacons share the Fetch worker pool.
+Pending requests can be dropped when a page goes away. Neither interface guarantees delivery
+after navigation.
+
+IndexedDB is in memory only. Versions, upgrades, key paths, auto-increment, indexes, key
+ranges, cursors and scoped transactions use the part 22 structured clone codec. Work is
+serialized in the realm's microtask queue. An abort rolls back schema and record edits.
+Concurrent writes from different realms use revision checks and the stale writer aborts.
+Cross-connection blocked/versionchange coordination and durable persistence are unsupported.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

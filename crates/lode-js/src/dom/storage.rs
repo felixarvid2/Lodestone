@@ -49,7 +49,27 @@ impl fmt::Display for StorageError {
 }
 impl std::error::Error for StorageError {}
 
+/// Only records already visible to document.cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieInfo {
+    pub name: String,
+    pub value: String,
+    pub domain: Option<String>,
+    pub path: String,
+    pub secure: bool,
+    pub expires: Option<i64>,
+    pub same_site: &'static str,
+}
+mod indexed;
+pub use indexed::DatabaseArea;
+pub(super) use indexed::install as install_indexed;
 pub trait StorageHost {
+    fn databases(&self) -> Result<Rc<DatabaseArea>, StorageError> {
+        Err(StorageError::Unavailable)
+    }
+    fn cookie_details(&self, _url: &Url) -> Vec<CookieInfo> {
+        vec![]
+    }
     fn allowed(&self) -> bool;
     fn len(&self, area: Area) -> Result<usize, StorageError>;
     fn key(&self, area: Area, index: usize) -> Result<Option<Vec<u16>>, StorageError>;
@@ -207,6 +227,8 @@ impl crate::JsContext {
 }
 
 fn install(ctx: &mut Context) -> JsResult<()> {
+    ctx.insert_data(CookieWatch::default());
+    super::platform::factory(ctx, include_str!("cookies.js"), &[snapshot])?;
     let interface = interfaces::define(ctx, "Storage", None, members)?;
     let factory = boa_engine::Script::parse(
         boa_engine::Source::from_bytes(include_str!("storage.js")),
@@ -252,4 +274,72 @@ fn install(ctx: &mut Context) -> JsResult<()> {
         )?;
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct CookieWatch(std::cell::RefCell<Option<(Url, Vec<CookieInfo>)>>);
+
+fn visible(s: &Shared) -> JsResult<(Url, Vec<CookieInfo>)> {
+    let mut url = super::navigation::document_url(s)
+        .ok_or_else(|| s.exc("SecurityError", "No active document"))?;
+    url.set_fragment(None);
+    let list = access(s)?.cookie_details(&url);
+    Ok((url, list))
+}
+fn snapshot(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use boa_engine::object::builtins::JsArray;
+    let s = events::shared_of(ctx)?;
+    let (url, items) = visible(&s)?;
+    if let Some(target) = a.first().and_then(JsValue::as_string)
+        && (target.len() > 4096
+            || url
+                .join(&target.to_std_string_escaped())
+                .ok()
+                .is_none_or(|mut u| {
+                    u.set_fragment(None);
+                    u != url
+                }))
+    {
+        return Err(type_error("Cookie URL must match document"));
+    }
+    if a.get(1).is_some_and(JsValue::to_boolean) {
+        *ctx.get_data::<CookieWatch>()
+            .ok_or_else(illegal)?
+            .0
+            .borrow_mut() = Some((url, items.clone()));
+    }
+    let rows = items
+        .into_iter()
+        .map(|c| {
+            JsValue::from(JsArray::from_iter(
+                [
+                    JsString::from(c.name).into(),
+                    JsString::from(c.value).into(),
+                    super::string_or_null(c.domain),
+                    JsString::from(c.path).into(),
+                    c.secure.into(),
+                    c.expires
+                        .map_or_else(JsValue::null, |v| JsValue::from(v as f64 * 1000.)),
+                    JsString::from(c.same_site).into(),
+                ],
+                ctx,
+            ))
+        })
+        .collect::<Vec<_>>();
+    Ok(JsArray::from_iter(rows, ctx).into())
+}
+impl crate::JsContext {
+    pub fn flush_cookie_changes(&mut self) -> Option<Result<crate::Value, crate::JsError>> {
+        let watch = self.ctx.get_data::<CookieWatch>()?;
+        let same = {
+            let last = watch.0.borrow();
+            let last = last.as_ref()?;
+            &visible(self.dom.as_ref()?).ok()? == last
+        };
+        if same {
+            None
+        } else {
+            Some(self.eval("__lodeCookieChange()"))
+        }
+    }
 }

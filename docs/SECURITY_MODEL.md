@@ -1668,6 +1668,56 @@ clone budget, for at most 16 MiB of charged payload in that queue. A pump delive
 messages. The window tree checks owner identity and target origins. A closed or replaced window
 cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers.
 
+### Stream compression, cryptography and structured values
+
+- CompressionStream and DecompressionStream allow 32 simultaneous codecs per realm.
+  Input per stream is at most 1024 chunks and 1 MiB. The native output sink enforces a
+  1 MiB decompressed ceiling and expansion up to 128 times the input received so far.
+  Encoded output allows another 4096 bytes for framing. The existing stream queue limits
+  still apply. Corruption, missing stream ends and excess data stop the stream.
+- Only a nonopaque origin with a complete chain of potentially trustworthy window origins
+  gets SubtleCrypto. The signal comes from the window tree and the existing network policy.
+  Key material stays in native opaque handles. A realm may hold 256 keys of up to 4096
+  bytes each (base64url JWK input up to 5462 characters). Each BufferSource is at most
+  1 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
+  output bytes and at most 200000 iterations summed across output blocks.
+- URLPattern allows 4096 UTF-16 units across pattern components. Individual URL inputs,
+  generated expressions and match components have a limit of 8192 units. Each expression
+  allows 32 captures, nesting 24 and a 64 KiB compiled size limit in regex-lite.
+- Script XML uses the 16 KiB markup input and 1 MiB serialization budgets. It accepts
+  4096 XML nodes, depth 128, 128 attributes per element including new namespace declarations,
+  1024-byte names and 4096-byte namespace URIs on creation. Up to 16 inert documents share
+  the parser registry. DTDs are disabled. The XML parser has no resolver or scripting hook.
+- ARIA references accept 256 targets or IDs per property. Detached ID lookup walks at most
+  8192 elements per ID. Internals defaults allow 4096 UTF-16 units per string.
+- Typed OM allows 32 numeric operands or conversion units, 128 math nodes per expression,
+  keywords of 4096 units, up to 256 list entries per operation and 65536 units of joined
+  input before inline declaration parsing. Normal inline style limits and CSP still apply.
+
+### Cookie Store, keepalive and IndexedDB
+
+The document cookie serializer supplies both the text and Cookie Store metadata. Selection,
+HttpOnly, path, domain, SameSite, transport and header size decisions are shared. Cookie Store
+actions use the active document URL only (up to 4096 units for a supplied URL). Set and delete
+go through the document setter and the existing 4096-byte jar limit. Events compare only
+visible entries. No extra storage host is supplied to frames.
+
+Beacon and keepalive share a 65536-byte pending body budget per document, charged in bytes
+after encoding and released on completion or abort. Request construction, header filtering,
+CORS safelisting, connect-src, redirect and embedder decisions belong to the script Fetch host.
+Dropping the host cancels pending requests as before.
+
+IndexedDB uses the same origin and engine lifetime as in-memory local storage. Up to 64 origins
+have separate areas. Each is capped at the configured storage byte quota or 2 MiB, whichever
+is lower, with up to 8 databases and 512 records in total. The 64 KiB structured clone limit
+applies separately to the schema and each record (including keys). Transactions commit a
+revision-checked replacement only after validation. Each database allows 16 object stores
+with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path lists allow
+16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
+depth 8. Multi-entry indexes allow 128 values per record. Ordered scans stop at 4096 entries.
+A realm queues 64 operations or transactions. A transaction queues 256 requests at once and
+allows 2048 requests in total including cursor steps.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

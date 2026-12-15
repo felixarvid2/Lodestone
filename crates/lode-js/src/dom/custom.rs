@@ -34,7 +34,12 @@ fn name(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let e = doc.element(id).ok_or_else(illegal)?;
     Ok(
         if e.namespace == Namespace::Html || args.get(1).is_some_and(JsValue::to_boolean) {
-            JsString::from(e.name.as_str()).into()
+            JsString::from(if e.namespace == Namespace::Xml {
+                e.name.rsplit(':').next().unwrap_or_default()
+            } else {
+                e.name.as_str()
+            })
+            .into()
         } else {
             JsValue::null()
         },
@@ -105,9 +110,10 @@ pub(super) fn flush(ctx: &mut Context) -> JsResult<()> {
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(Documents::default());
     let source = format!(
-        "(function(w,n,t,...hooks){{({})(w,n,t,({})(...hooks))}})",
-        include_str!("custom.js"),
-        include_str!("validation.js")
+        "(function(w,n,t,...hooks){{const validation=({})(...hooks);({})(validation.host);({})(w,n,t,validation)}})",
+        include_str!("validation.js"),
+        include_str!("aria.js"),
+        include_str!("custom.js")
     );
     factory(
         ctx,

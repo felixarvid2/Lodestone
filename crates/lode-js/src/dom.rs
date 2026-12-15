@@ -243,6 +243,7 @@ struct Protos {
     text: JsObject,
     comment: JsObject,
     document: JsObject,
+    xml_document: JsObject,
     doctype: JsObject,
     fragment: JsObject,
     template: JsObject,
@@ -259,6 +260,7 @@ struct Protos {
 /// What the wrappers of one document share. See the module documentation.
 pub(crate) struct Shared {
     ready: std::cell::Cell<ReadyState>,
+    xml: std::cell::Cell<Option<&'static str>>,
     charset: std::cell::Cell<&'static str>,
     doc: Rc<RefCell<Document>>,
     map: RefCell<HashMap<NodeId, WeakGc<WrapCell>>>,
@@ -291,6 +293,7 @@ impl Shared {
         events.set_inline_allowed(active);
         Rc::new(Self {
             ready: std::cell::Cell::new(ReadyState::Complete),
+            xml: Default::default(),
             charset: std::cell::Cell::new("UTF-8"),
             doc,
             map: RefCell::new(HashMap::new()),
@@ -538,6 +541,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             Some(NodeData::Element(_)) => &p.element,
             Some(NodeData::Text(_)) => &p.text,
             Some(NodeData::Comment(_)) => &p.comment,
+            Some(NodeData::Document) if shared.xml.get().is_some() => &p.xml_document,
             Some(NodeData::Document) => &p.document,
             Some(NodeData::Doctype { .. }) => &p.doctype,
             Some(NodeData::ProcessingInstruction { .. }) => &p.node,
@@ -672,8 +676,10 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     geometry::install(ctx)?;
     forms::install(ctx)?;
     platform::install(ctx)?;
+    web::install_context(ctx)?;
     sheets::install(ctx)?;
     custom::install(ctx)?;
+    markup::xml::install(ctx)?;
     dialogs::install(ctx)?;
     layers::install(ctx)?;
     canvas::install(ctx)?;
@@ -682,5 +688,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     permissions::install(ctx)?;
     timeline::install(ctx)?;
     channels::install(ctx)?;
+    storage::install_indexed(ctx)?;
     Ok(shared)
 }

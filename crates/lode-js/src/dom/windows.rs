@@ -89,6 +89,9 @@ impl PartialEq for MessageEventInit {
 
 /// The host's side: the window tree as one context may see it, and the outbox.
 pub trait WindowsHost {
+    fn secure_context(&self) -> bool {
+        false
+    }
     fn open_ports(&self, _name: Option<String>) -> Option<(u64, u64)> {
         None
     }

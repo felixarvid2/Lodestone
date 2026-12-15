@@ -67,6 +67,8 @@ pub enum Namespace {
     Svg,
     /// The MathML namespace.
     MathMl,
+    /// Inert XML DOM nodes preserve the qualified name and xmlns declarations.
+    Xml,
 }
 
 /// One attribute of an element. `name` is the local name (lower-case for HTML

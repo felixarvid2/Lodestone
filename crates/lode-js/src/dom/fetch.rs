@@ -78,6 +78,10 @@ pub trait FetchHost {
     /// Queue the request, returning an identifier unique in this realm.
     fn start(&self, doc: &Document, source: &Url, request: Request) -> Result<u64, Failure>;
     fn abort(&self, id: u64);
+    /// The network host owns the CORS safelist. Unknown hosts use CORS.
+    fn safelisted(&self, _request: &Request) -> bool {
+        false
+    }
     /// Register `bytes` of type `content_type` in the document's `blob:` URL store and return
     /// the new URL. The default has no store.
     fn create_object_url(
@@ -100,6 +104,7 @@ struct Bridge {
     host: Rc<dyn FetchHost>,
     signals: Signals,
     pending: RefCell<HashMap<u64, (Option<JsObject>, ResolvingFunctions)>>,
+    keepalive: RefCell<HashMap<u64, usize>>,
     ready: RefCell<Option<Completion>>,
     headers: JsObject,
     request: JsObject,
@@ -265,10 +270,11 @@ fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObj
         }
         let body = init.get(js_string!("body"), ctx)?;
         if !body.is_null_or_undefined() {
-            if !body.is_string() {
-                return Err(type_error("only string request bodies are supported"));
-            }
-            req.body = Some(text(&body, MAX_BODY_BYTES, ctx)?.into_bytes());
+            req.body = Some(if body.is_string() {
+                text(&body, MAX_BODY_BYTES, ctx)?.into_bytes()
+            } else {
+                super::web::byte_source(&body, ctx)?
+            });
         }
     }
     bridge(ctx)?
@@ -395,8 +401,20 @@ fn header_members(b: &mut Builder<'_>) {
     });
 }
 
-fn start(args: &[JsValue], ctx: &mut Context) -> JsResult<(u64, Option<JsObject>)> {
-    let (request, signal) = parse(args, ctx)?;
+fn start(args: &[JsValue], ctx: &mut Context, beacon: bool) -> JsResult<(u64, Option<JsObject>)> {
+    let (mut request, signal) = parse(args, ctx)?;
+    let keep = beacon || args.get(2).is_some_and(JsValue::to_boolean);
+    if beacon && bridge(ctx)?.host.safelisted(&request) {
+        request.mode = "no-cors".into();
+        bridge(ctx)?
+            .host
+            .normalize(&mut request)
+            .map_err(|_| type_error("Invalid beacon"))?;
+    }
+    let bytes = request.body.as_ref().map_or(0, Vec::len);
+    if keep && bytes + bridge(ctx)?.keepalive.borrow().values().sum::<usize>() > 65536 {
+        return Err(type_error("Keepalive byte limit"));
+    }
     if let Some(s) = &signal {
         let reason = Signals::reason(s, ctx)?;
         if !reason.is_undefined() {
@@ -407,18 +425,29 @@ fn start(args: &[JsValue], ctx: &mut Context) -> JsResult<(u64, Option<JsObject>
     let source = navigation::document_url(&s).ok_or_else(illegal)?;
     let doc = s.doc()?;
     let url = request.url.clone();
-    bridge(ctx)?
+    let bridge = bridge(ctx)?;
+    bridge
         .host
         .start(&doc, &source, request)
         .map(|id| {
+            if keep {
+                bridge.keepalive.borrow_mut().insert(id, bytes);
+            }
             super::timeline::start(ctx, id, &url);
             (id, signal)
         })
         .map_err(|_| type_error("network error"))
 }
 
+fn beacon(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    match start(args, ctx, true) {
+        Ok(_) => Ok(true.into()),
+        Err(e) if e.as_engine().is_some() => Err(e),
+        Err(_) => Ok(false.into()),
+    }
+}
 fn fetch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    match start(args, ctx) {
+    match start(args, ctx, false) {
         Ok((id, signal)) => {
             let (promise, functions) = JsPromise::new_pending(ctx);
             bridge(ctx)?
@@ -483,6 +512,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         host,
         signals,
         pending: RefCell::default(),
+        keepalive: RefCell::default(),
         ready: RefCell::default(),
         headers,
         request: request.prototype(),
@@ -498,13 +528,13 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     // Pass XHR a private body reader so progress counts the original bytes,
     // including invalid UTF-8, without a second copy or a new global.
     let source = concat!(
-        "(function () { const readXHR = ",
+        "(function (beacon,blobBytes) { const readXHR = ",
         include_str!("fetch/api.js"),
         "\n",
         include_str!("fetch/xhr.js"),
-        "\n})();"
+        "\n})"
     );
-    boa_engine::Script::parse(boa_engine::Source::from_bytes(source), None, ctx)?.evaluate(ctx)?;
+    super::platform::factory(ctx, source, &[beacon, super::web::blob_bytes])?;
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
     ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
     Ok(())
@@ -530,6 +560,7 @@ impl crate::EventLoop {
     ) -> Result<crate::TaskReport, crate::QueueError> {
         super::timeline::fetched(&self.js_mut().ctx, &completion);
         if let Some(bridge) = self.js_mut().ctx.get_data::<Bridge>() {
+            bridge.keepalive.borrow_mut().remove(&completion.id);
             *bridge.ready.borrow_mut() = Some(completion);
         }
         self.run_script_now("__lodeDeliverFetch()")

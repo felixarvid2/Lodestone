@@ -293,6 +293,9 @@ impl FetchHost for ScriptFetch {
         }
     }
 
+    fn safelisted(&self, request: &Request) -> bool {
+        request.headers.iter().all(|(k, v)| headers::safe(k, v))
+    }
     fn normalize(&self, request: &mut Request) -> Result<(), Failure> {
         request.method.make_ascii_uppercase();
         let method = method(&request.method)?;

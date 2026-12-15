@@ -279,7 +279,25 @@ impl CookieJar {
         self.store_one(url, value, true)
     }
 
+    /// Metadata for exactly the cookies exposed by document.cookie, after the
+    /// same filtering, sorting and serialized header limit.
+    pub fn document_cookies(&self, url: &Url) -> Vec<Cookie> {
+        let mut items = Vec::new();
+        self.serialize_with(url, SiteContext::SameSite, true, |c| items.push(c.clone()));
+        items
+    }
+
     fn serialize(&self, url: &Url, ctx: SiteContext, script: bool) -> Option<String> {
+        self.serialize_with(url, ctx, script, |_| {})
+    }
+
+    fn serialize_with(
+        &self,
+        url: &Url,
+        ctx: SiteContext,
+        script: bool,
+        mut visit: impl FnMut(&Cookie),
+    ) -> Option<String> {
         if ctx == SiteContext::CrossSite || !matches!(url.scheme(), "http" | "https") {
             return None;
         }
@@ -313,6 +331,7 @@ impl CookieJar {
             if extra > 0 {
                 out.push_str("; ");
             }
+            visit(c);
             out.push_str(&piece);
         }
         (!out.is_empty()).then_some(out)

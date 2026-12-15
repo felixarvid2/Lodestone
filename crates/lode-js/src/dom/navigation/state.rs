@@ -40,6 +40,7 @@ pub struct HistoryState(Rc<Graph>);
 
 #[derive(Debug)]
 struct Graph {
+    charge: usize,
     root: Value,
     nodes: Vec<Node>,
 }
@@ -278,7 +279,14 @@ impl HistoryState {
             writer.depth = depth;
             nodes.push(writer.node(&obj, ctx)?);
         }
-        Ok(Self(Rc::new(Graph { root, nodes })))
+        Ok(Self(Rc::new(Graph {
+            root,
+            nodes,
+            charge: MAX_STATE_BYTES - writer.left,
+        })))
+    }
+    pub(in crate::dom) fn charge(&self) -> usize {
+        self.0.charge
     }
     /// Whether `self` and `other` are the same copy.
     pub(in crate::dom) fn same(&self, other: &Self) -> bool {

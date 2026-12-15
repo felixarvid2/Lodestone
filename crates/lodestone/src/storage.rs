@@ -150,6 +150,7 @@ impl Values {
 
 pub(crate) struct Partition {
     origins: RefCell<HashMap<Origin, Values>>,
+    indexed: RefCell<HashMap<Origin, Rc<lode_js::dom::storage::DatabaseArea>>>,
     limit: usize,
     backend: Option<Rc<dyn StorageBackend>>,
 }
@@ -166,6 +167,7 @@ impl Partition {
     pub(crate) fn new(config: StorageConfig) -> Self {
         Self {
             origins: RefCell::default(),
+            indexed: RefCell::default(),
             limit: config.quota_bytes.min(MAX_STORAGE_BYTES) / 2,
             backend: if config.private { None } else { config.backend },
         }
@@ -174,6 +176,7 @@ impl Partition {
     pub(crate) fn session(&self) -> Rc<Self> {
         Rc::new(Self {
             origins: RefCell::default(),
+            indexed: RefCell::default(),
             limit: self.limit,
             backend: None,
         })
@@ -250,6 +253,27 @@ impl PageStorage {
 }
 
 impl StorageHost for PageStorage {
+    fn databases(&self) -> Result<Rc<lode_js::dom::storage::DatabaseArea>, StorageError> {
+        if !self.allowed() {
+            return Err(StorageError::Unavailable);
+        }
+        let mut areas = self
+            .local
+            .indexed
+            .try_borrow_mut()
+            .map_err(|_| StorageError::Unavailable)?;
+        if let Some(area) = areas.get(&self.origin) {
+            return Ok(area.clone());
+        }
+        if areas.len() >= MAX_ORIGINS {
+            return Err(StorageError::QuotaExceeded);
+        }
+        let area = Rc::new(lode_js::dom::storage::DatabaseArea::new(
+            self.local.limit * 2,
+        ));
+        areas.insert(self.origin.clone(), area.clone());
+        Ok(area)
+    }
     fn allowed(&self) -> bool {
         !self.origin.is_opaque()
     }
@@ -288,6 +312,27 @@ impl StorageHost for PageStorage {
             .map_or_else(String::new, |jar| jar.document_cookie(url))
     }
 
+    fn cookie_details(&self, url: &Url) -> Vec<lode_js::dom::storage::CookieInfo> {
+        let Some(jar) = self.jar(url) else {
+            return vec![];
+        };
+        jar.document_cookies(url)
+            .into_iter()
+            .map(|c| lode_js::dom::storage::CookieInfo {
+                name: c.name,
+                value: c.value,
+                domain: (!c.host_only).then_some(c.domain),
+                path: c.path,
+                secure: c.secure,
+                expires: c.expires,
+                same_site: match c.same_site {
+                    lode_net::SameSite::None => "none",
+                    lode_net::SameSite::Lax => "lax",
+                    lode_net::SameSite::Strict => "strict",
+                },
+            })
+            .collect()
+    }
     fn set_cookie(&self, url: &Url, value: &str) {
         if let Some(jar) = self.jar(url) {
             jar.set_document_cookie(url, value);

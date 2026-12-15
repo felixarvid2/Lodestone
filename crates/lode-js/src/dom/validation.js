@@ -123,6 +123,7 @@
     }});
     for(const K of [ElementInternals,CustomStateSet,ValidityState])def(globalThis,K.name,{value:K,configurable:true,writable:true});
     return {
+        host(o){const el=get(slots,o);if(!el)throw new TypeError("Expected ElementInternals");return el},
         init(el,associated){
             set(hosts,el,{associated,form:null,disabled:false,items:[]});
             if(associated){op(el,5);controls.push(el)}

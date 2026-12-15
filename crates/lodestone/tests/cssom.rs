@@ -679,3 +679,26 @@ fn parser_upgrades_registered_elements_and_restyles_defined() {
         );
     });
 }
+
+#[test]
+fn typed_om_uses_inline_declarations_and_live_computed_values() {
+    big_stack(|| {
+        let (mut v, _) = load("<style>main{width:200px}</style><main><div id=a></div></main>");
+        let out = run(
+            &mut v,
+            r#"
+ const a=document.getElementById("a"), style=a.attributeStyleMap, read=a.computedStyleMap();
+ style.set("width",CSS.percent(25));style.set("display",new CSSKeywordValue("block"));
+ console.log(style.get("width").unit,read.get("width").value,read.get("width").unit,read.get("display").value);
+ style.set("width",CSS.px(65));console.log(read.get("width").value,String(style.get("width")),Array.from(style).length);
+ style.set("font-family","serif");style.append("font-family","monospace");
+ console.log(style.getAll("font-family").length,style.has("width"));
+ style.delete("width");style.clear();console.log(style.size,typeof read.set);
+ "#,
+        );
+        assert_eq!(
+            out,
+            ["percent 50 px block", "65 65px 2", "2 true", "0 undefined"]
+        );
+    })
+}
