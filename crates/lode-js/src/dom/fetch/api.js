@@ -5,9 +5,22 @@
     const bind = fn => Function.call.bind(fn);
     const get = bind(WeakMap.prototype.get), set = bind(WeakMap.prototype.set);
     const str = String, lower = bind(String.prototype.toLowerCase), trim = bind(String.prototype.trim);
-    const replace = bind(String.prototype.replace), sort = bind(Array.prototype.sort);
-    const push = bind(Array.prototype.push), splice = bind(Array.prototype.splice);
-    const slice = bind(Array.prototype.slice), copyBuffer = bind(ArrayBuffer.prototype.slice);
+    const sort = bind(Array.prototype.sort), copyBuffer = bind(ArrayBuffer.prototype.slice);
+    // Internal lists (header and form entries) have no prototype and are only read and written
+    // by index here, so that no page method, species constructor or index accessor sees them.
+    const bare = Object.setPrototypeOf, tuple = (a, b) => {
+        const out = bare([], null);
+        out[0] = a;
+        out[1] = b;
+        return out;
+    };
+    const copy = a => {
+        const out = bare([], null);
+        for (let i = 0; i < a.length; ++i) out[i] = a[i];
+        return out;
+    };
+    const add = (a, v) => { a[a.length] = v; };
+    const removeAt = (a, i) => { for (let j = i; j < a.length - 1; ++j) a[j] = a[j + 1]; a.length--; };
     const keys = Object.keys, create = Object.create, define = Object.defineProperty;
     const apply = Reflect.apply, iterator = Symbol.iterator, tag = Symbol.toStringTag;
     const Type = TypeError, Range = RangeError, finite = Number.isFinite;
@@ -15,7 +28,11 @@
     const encode = TextEncoder.prototype.encode.bind(new TextEncoder());
     const Decoder = TextDecoder, decode = bind(Decoder.prototype.decode), Bytes = Uint8Array;
     const BlobCtor = Blob, Params = URLSearchParams, params = bind(Params.prototype.toString);
-    const Stream=ReadableStream,locked=bind(Object.getOwnPropertyDescriptor(Stream.prototype,"locked").get);
+    // The streams are installed lazily: `streams` (web.rs) installs them on first use and returns
+    // the binding's own classes, whatever the page did to the globals.
+    let streamParts=null;
+    const streamApi=()=>streamParts??=streams();
+    const locked=s=>streamApi().locked(s);
     const blobText=bind(BlobCtor.prototype.text), blobBuffer=bind(BlobCtor.prototype.arrayBuffer);
     const blobType=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"type").get);
     const checkAbort = bind(AbortSignal.prototype.throwIfAborted);
@@ -47,28 +64,29 @@
         const k = headerName(name), v = mode === "delete" ? "" : headerValue(value);
         if (data.guard === "immutable") throw new Type("Immutable headers");
         if (data.guard === "response" && (k === "set-cookie" || k === "set-cookie2")) return;
-        let list = slice(data.list);
+        let list = copy(data.list);
         let appended = false;
         for (let i = list.length - 1; i >= 0; --i) {
             if (list[i][0] !== k) continue;
             if (mode === "append") {
                 if (k !== "set-cookie") {
-                    list[i] = [k, list[i][1] + ", " + v];
+                    list[i] = tuple(k, list[i][1] + ", " + v);
                     appended = true;
                 }
                 break;
             }
-            splice(list,i,1);
+            removeAt(list,i);
         }
-        if (mode !== "delete" && !appended) push(list,[k,v]);
+        if (mode !== "delete" && !appended) add(list,tuple(k,v));
         let total = 0;
         for (let i = 0; i < list.length; ++i) total += list[i][0].length + list[i][1].length;
         if (list.length > 128 || total > 65536) throw new Type("Header limit");
         if (data.guard === "request") {
-            list = new RawRequest(data.raw, {headers:list}).headers.entries();
+            list = copy(new RawRequest(data.raw, {__proto__:null,headers:list}).headers.entries());
         }
-        data.list = sort(list, (a,b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+        data.list = sort(list, byName);
     }
+    const byName = (a,b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
     function fill(h, init) {
         if (init === undefined) return;
         if (init === null || (typeof init !== "object" && typeof init !== "function"))
@@ -78,10 +96,10 @@
             for (const pair of init) {
                 if (++count > 128) throw new Type("Too many headers");
                 if (!pair || typeof pair !== "object") throw new Type("Expected a header pair");
-                const fields = [];
+                const fields = bare([], null);
                 for (const field of pair) {
                     if (fields.length === 2) throw new Type("Expected two fields");
-                    push(fields,field);
+                    add(fields,field);
                 }
                 if (fields.length !== 2) throw new Type("Expected two fields");
                 edit(h,fields[0],fields[1],"append");
@@ -129,7 +147,7 @@
     }
     class Headers {
         constructor(init = undefined) {
-            set(headerData,this,{guard:"none",list:[]});
+            set(headerData,this,{__proto__:null,guard:"none",list:bare([],null)});
             fill(this,init);
         }
         append(name,value) {
@@ -155,7 +173,7 @@
         getSetCookie() {
             const out = [], list = required(headerData,this).list;
             for (let i = 0; i < list.length; ++i)
-                if (list[i][0] === "set-cookie") push(out,list[i][1]);
+                if (list[i][0] === "set-cookie") out[out.length]=list[i][1];
             return out;
         }
     }
@@ -193,7 +211,7 @@
         if(pair&&!placed)add(pair);
         data.list = list;
     }
-    const bare=Object.setPrototypeOf, dispatchForm=bind(EventTarget.prototype.dispatchEvent);
+    const dispatchForm=bind(EventTarget.prototype.dispatchEvent);
     const constructing=new WeakSet(),activeForm=bind(WeakSet.prototype.has),beginForm=bind(WeakSet.prototype.add),endForm=bind(WeakSet.prototype.delete);
     const FormCtor=HTMLFormElement,Exception=DOMException;
     class FormDataEvent extends Event {
@@ -276,7 +294,7 @@
         getAll(k) {
             k=str(k);
             const list = required(formData,this).list, out=[];
-            for (let i=0; i<list.length; ++i) if(list[i][0]===k) push(out,list[i][1]);
+            for (let i=0; i<list.length; ++i) if(list[i][0]===k) out[out.length]=list[i][1];
             return out;
         }
     }
@@ -300,8 +318,22 @@
         return typeof value==="string"?bounded(value,1048576):value;
     }
 
+    // Headers holding a copy of a list another Headers already checked.
+    function copied(entries, guard) {
+        const headers = new Headers(), h = get(headerData,headers);
+        h.list = copy(entries);
+        h.guard = guard;
+        return headers;
+    }
+    // Headers filled from the host's pairs by index, under `guard` while filling.
+    function hostHeaders(entries, guard) {
+        const headers = new Headers(), h = get(headerData,headers);
+        h.guard = guard;
+        for (let i = 0; i < entries.length; ++i) edit(headers,entries[i][0],entries[i][1],"append");
+        return headers;
+    }
     function requestHeaders(raw) {
-        const headers = new Headers(raw.headers.entries());
+        const headers = hostHeaders(raw.headers.entries(), "none");
         const h = get(headerData,headers);
         h.guard="request";
         h.raw=raw;
@@ -310,7 +342,7 @@
     const AB=ArrayBuffer,isView=AB.isView;
     function upload(item,h){
         if(item instanceof BlobCtor){
-            const [,buffer,type]=blobBytes(item);
+            const parts=blobBytes(item),buffer=parts[1],type=parts[2];
             if(type&&find(h,"content-type")===null)edit(h,"content-type",type,"set");
             return buffer;
         }
@@ -321,19 +353,19 @@
     function makeRequest(target,input,init,clone) {
         const previous=get(requests,input);
         if (previous?.used) throw new Type("Body already used");
-        if (init == null) init={};
+        if (init == null) init={__proto__:null};
         if (typeof init !== "object") throw new Type("Invalid request options");
         const fields=init.headers;
-        const h=new Headers(fields===undefined ? previous?.headers : fields);
+        const h=fields===undefined && previous ? copied(get(headerData,previous.headers).list,"none") : new Headers(fields);
         const item=init.body;
         const keepalive=!!(init.keepalive??previous?.keepalive);
         if(item instanceof BlobCtor&&!keepalive)throw new Type("Blob upload requires keepalive");
         const body=item==null ? previous?.body ?? null : keepalive?upload(item,h):extract(item,h);
-        const options={method:init.method,mode:init.mode,credentials:init.credentials,
+        const options={__proto__:null,method:init.method,mode:init.mode,credentials:init.credentials,
             signal:init.signal,headers:get(headerData,h).list,body};
         const raw=new RawRequest(previous ? previous.raw : input,options);
         if (previous && item==null && body!==null && !clone) previous.used=true;
-        set(requests,target,{raw,headers:requestHeaders(raw),body,used:false,keepalive});
+        set(requests,target,{__proto__:null,raw,headers:requestHeaders(raw),body,used:false,keepalive});
     }
     class Request {
         constructor(input,init = undefined) {
@@ -385,7 +417,7 @@
         const value=body instanceof BlobCtor?body:extract(body,headers);
         if (value instanceof BlobCtor && blobType(value) && find(headers,"content-type")===null)
             edit(headers,"content-type",blobType(value),"set");
-        set(responses,target,{status,statusText,type:"default",url:"",redirected:false,
+        set(responses,target,{__proto__:null,status,statusText,type:"default",url:"",redirected:false,
             headers,body:value,used:false});
     }
     class Response {
@@ -403,7 +435,7 @@
             if(s.stream)return s.stream;
             if(s.body===null)return null;
             // Only already filtered, complete responses reach this point.
-            s.stream=new Stream({__proto__:null,type:"bytes",
+            s.stream=new (streamApi().ReadableStream)({__proto__:null,type:"bytes",
                 start(c){s.controller=c},
                 async pull(c){
                     const body=consume(s,true);
@@ -418,8 +450,9 @@
         clone(){
             const s=required(responses,this);
             if (s.used || (s.stream&&locked(s.stream))) throw new Type("Body already used");
-            const headers=responseHeaders(s.headers,get(headerData,s.headers).guard==="immutable");
-            return makeResponse({...s,headers,stream:null,controller:null});
+            const from=get(headerData,s.headers);
+            const headers=copied(from.list,from.guard==="immutable"?"immutable":"response");
+            return makeResponse({__proto__:null,...s,headers,stream:null,controller:null});
         }
         static json(data,init=undefined){
             const value=stringify(data);
@@ -429,7 +462,7 @@
             return response;
         }
         static error(){
-            return makeResponse({status:0,statusText:"",type:"error",url:"",redirected:false,
+            return makeResponse({__proto__:null,status:0,statusText:"",type:"error",url:"",redirected:false,
                 headers:responseHeaders(undefined,true),body:null,used:false});
         }
         static redirect(url,status=302){
@@ -437,8 +470,8 @@
             if (!(status===301 || status===302 || status===303 || status===307 || status===308))
                 throw new Range("Invalid redirect status");
             const location=new RawRequest(url).url;
-            return makeResponse({status,statusText:"",type:"default",url:"",redirected:false,
-                headers:responseHeaders({location},true),body:null,used:false});
+            return makeResponse({__proto__:null,status,statusText:"",type:"default",url:"",redirected:false,
+                headers:responseHeaders({__proto__:null,location},true),body:null,used:false});
         }
     }
     // The shared byte buffer is never exposed. A clone can be consumed independently.
@@ -473,7 +506,7 @@
             },
             async blob(){
                 const s=required(store,this);
-                return new BlobCtor([consume(s)],{type:find(s.headers,"content-type")??""});
+                return new BlobCtor([consume(s)],{__proto__:null,type:find(s.headers,"content-type")??""});
             },
             async arrayBuffer(){
                 const data=consume(required(store,this));
@@ -489,7 +522,8 @@
 
     // The transport supplies the numeric status only. Use conventional phrases
     // for the common codes and the empty string for other status codes.
-    const phrases={200:"OK",201:"Created",202:"Accepted",204:"No Content",205:"Reset Content",
+    const immutable=h=>{get(headerData,h).guard="immutable";return h};
+    const phrases={__proto__:null,200:"OK",201:"Created",202:"Accepted",204:"No Content",205:"Reset Content",
         206:"Partial Content",301:"Moved Permanently",302:"Found",303:"See Other",304:"Not Modified",
         307:"Temporary Redirect",308:"Permanent Redirect",400:"Bad Request",401:"Unauthorized",
         403:"Forbidden",404:"Not Found",405:"Method Not Allowed",408:"Request Timeout",409:"Conflict",
@@ -503,14 +537,14 @@
         const result=await start(raw,undefined,get(requests,req).keepalive);
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
-        return makeResponse({status,statusText:phrases[status] || "",type:result.type,url:result.url,
-            redirected:result.redirected,headers:responseHeaders(result.headers.entries(),true),
+        return makeResponse({__proto__:null,status,statusText:phrases[status] || "",type:result.type,url:result.url,
+            redirected:result.redirected,headers:immutable(hostHeaders(result.headers.entries(),"response")),
             body:empty ? null : result.takeBytes(),used:false});
     }
     define(navigator,"sendBeacon",{__proto__:null,configurable:true,writable:true,value:function sendBeacon(url,data=null){
         if(!arguments.length)throw new Type("Missing beacon URL");
         try{
-            const r=new Request(url,{method:"POST",mode:"cors",credentials:"include",body:data,keepalive:true});
+            const r=new Request(url,{__proto__:null,method:"POST",mode:"cors",credentials:"include",body:data,keepalive:true});
             return beacon(get(requests,r).raw);
         }catch(e){
             if(e.name==="QuotaExceededError"||e.name==="RangeError")return false;
@@ -532,6 +566,6 @@
         define(globalThis,name,{__proto__:null,value:api[name],configurable:true,writable:true});
     return response => {
         const bytes=consume(required(responses,response));
-        return {text:decodeText(bytes),loaded:bytes.byteLength};
+        return {__proto__:null,text:decodeText(bytes),loaded:bytes.byteLength};
     };
 })(Request,fetch);

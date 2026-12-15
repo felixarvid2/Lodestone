@@ -70,8 +70,16 @@
     // Faces that finished loading, for the next loadingdone and loadingerror events; without
     // prototype, like every array handed to fire, so that the event's conversion reads them by index.
     let done=bare([],null),failed=bare([],null);
+    // Made by the original Event constructor, so that a parent the page swaps never runs, with a
+    // new public array copied by index.
+    const construct=Reflect.construct,EventCtor=Event,freezeList=Object.freeze;
     function fire(type,fontfaces){
-        dispatch(set,new FontFaceSetLoadEvent(type,{fontfaces}));
+        const list=[];
+        for(let i=0;i<fontfaces.length;i++)
+            def(list,i,{__proto__:null,value:fontfaces[i],writable:true,enumerable:true,configurable:true});
+        const event=construct(EventCtor,[type],FontFaceSetLoadEvent);
+        def(event,"fontfaces",{__proto__:null,value:freezeList(list)});
+        dispatch(set,event);
     }
     function start(){
         if(loading)return;

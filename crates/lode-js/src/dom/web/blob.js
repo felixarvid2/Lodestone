@@ -6,7 +6,8 @@
     const buffer=ArrayBuffer, view=buffer.isView, now=Date.now, define=Object.defineProperty;
     const min=Math.min, max=Math.max, trunc=Math.trunc, integer=n=>trunc(+n)||0;
     const only=(map,o)=>{const s=get(map,o); if(!s) throw new TypeError("Illegal invocation");return s};
-    const mime=t=>{t=str(t);return /[^\x20-\x7e]/.test(t)?"":t.toLowerCase()};
+    const lower=bind(String.prototype.toLowerCase), create=Object.create;
+    const mime=t=>{t=str(t);return /[^\x20-\x7e]/.test(t)?"":lower(t)};
     class Blob {
         constructor(parts=[],options={}) {
             if (parts===null || typeof parts!=="object") throw new TypeError("Expected a sequence");
@@ -26,15 +27,19 @@
                     size=append(data,value);
                 }
             } catch(e) {discard(data);throw e}
-            set(blobs,this,{data,type,size});
+            set(blobs,this,{__proto__:null,data,type,size});
         }
         get size(){return only(blobs,this).size}
         get type(){return only(blobs,this).type}
         slice(start=0,end=undefined,type=""){
             const s=only(blobs,this), relative=n=>n<0?max(s.size+n,0):min(n,s.size);
             const a=relative(integer(start)), b=end===undefined?s.size:relative(integer(end));
-            const out=new Blob([],{type}), dest=get(blobs,out);
-            dest.size=append(dest.data,s.data,a,max(a,b));
+            // Made without the public constructor, which would iterate a parts array and read an
+            // options record with page-replaceable built-ins.
+            const out=create(Blob.prototype), data=allocate();
+            let size;
+            try {size=append(data,s.data,a,max(a,b))} catch(e) {discard(data);throw e}
+            set(blobs,out,{__proto__:null,data,type:mime(type),size});
             return out;
         }
         async text(){return decode(new Decode(),read(only(blobs,this).data))}
@@ -47,7 +52,7 @@
             if (arguments.length<2) throw new TypeError("Missing File arguments");
             super(parts,options);
             const last=options?.lastModified;
-            set(files,this,{name:str(name),last:last===undefined?now():integer(last)});
+            set(files,this,{__proto__:null,name:str(name),last:last===undefined?now():integer(last)});
         }
         get name(){return only(files,this).name}
         get lastModified(){return only(files,this).last}

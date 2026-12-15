@@ -2066,14 +2066,19 @@ on the documents that scripts can create and modify.
   `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) and a
   superclass a page swaps under a derived interface never receive an internal object from the
   audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
-  fonts, SVG, patterns, validation, channels and the `IndexedDB` private maps): they call
+  fonts, SVG, patterns, validation, channels, the `IndexedDB` private maps, fetch, `Headers`,
+  `FormData`, `Request`, `Response`, XHR, abort signals, file reader, drag and clipboard data,
+  blob, structured clone, cookie store, idle callbacks, user timing, the timeline's entry buffers,
+  highlights, custom element definitions and Web Crypto key records): they call
   originals captured before any page script and loop by index over prototype-less internal arrays
-  and records (`tests/call_time_builtins.rs`; channels and `IndexedDB` are not reachable
-  from that test's context; the timeline still pushes to and spreads its internal entry buffers
-  with page-replaceable built-ins, an integrity gap only, as its entries are page-visible). Exception: `FontFaceSetLoadEvent` still hands its `{fontfaces}`
-  record, built fresh for each event and holding only public faces, to a swapped `Event` and to
-  `Array.from`. The other shims have not been audited for this yet; several of them (cookie,
-  reader, transfer, media, blob, `IndexedDB` events) pass `super(type, init)` the same way. The
+  and records (`tests/call_time_builtins.rs`; channels, `IndexedDB` and the cookie store are not
+  reachable from that test's context). The events these bindings fire themselves (progress, font
+  loading, cookie change, drag, clipboard, toggle and composition) are made by the original
+  parent constructor, and every init record they hand an event constructor has no prototype, so
+  that a parent the page swaps under the interface never runs. Not yet audited: walk, the
+  `Range` and `Selection` part of ranges, media, URL and ARIA; the blob parts array that
+  structured clone and `Response.blob()` hand the `Blob` constructor (whose page iterator sees
+  it); `await` and `.then` on internal promises (fetch, XHR, file reader). The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the
   painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not

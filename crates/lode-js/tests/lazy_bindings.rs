@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use lode_js::{JsContext, JsError, Limits, Value};
+use lode_js::{EventLoop, JsError, Limits, LoopLimits, Value};
 
 fn on_big_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
@@ -14,19 +14,54 @@ fn on_big_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) ->
         .unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
-fn context(eager: bool, limits: Limits) -> JsContext {
+/// A fetch host that refuses every request: enough for `Request`, `Response` and their bodies.
+struct NoNetwork;
+
+impl lode_js::dom::fetch::FetchHost for NoNetwork {
+    fn normalize(
+        &self,
+        _: &mut lode_js::dom::fetch::Request,
+    ) -> Result<(), lode_js::dom::fetch::Failure> {
+        Ok(())
+    }
+    fn start(
+        &self,
+        _: &lode_dom::Document,
+        _: &url::Url,
+        _: lode_js::dom::fetch::Request,
+    ) -> Result<u64, lode_js::dom::fetch::Failure> {
+        Err(lode_js::dom::fetch::Failure::Network)
+    }
+    fn abort(&self, _: u64) {}
+}
+
+/// A page's context as `lodestone` makes it: an event loop, a document and fetch.
+struct Page(EventLoop);
+
+impl Page {
+    fn eval(&mut self, src: &str) -> Result<Value, JsError> {
+        self.0.js_mut().eval(src)
+    }
+    fn set_eval_allowed(&mut self, allowed: bool) {
+        self.0.js_mut().set_eval_allowed(allowed)
+    }
+}
+
+fn context(eager: bool, limits: Limits) -> Page {
     lode_js::dom::lazy::set_eager_bindings(eager);
     let d = lode_html::parse_document(
         "<!doctype html><style>p { color: red }</style><body><canvas width=4 height=3></canvas>",
     )
     .document;
-    let mut c = JsContext::new(limits);
+    let mut el = EventLoop::new(limits, LoopLimits::default());
+    let c = el.js_mut();
     c.attach_document(Rc::new(RefCell::new(d))).unwrap();
+    c.attach_fetch(Rc::new(NoNetwork)).unwrap();
     lode_js::dom::lazy::set_eager_bindings(false);
-    c
+    Page(el)
 }
 
-fn text(c: &mut JsContext, src: &str) -> String {
+fn text(c: &mut Page, src: &str) -> String {
     match c.eval(src) {
         Ok(Value::String(s)) => s,
         other => panic!("{src}: {other:?}"),
@@ -37,9 +72,19 @@ fn text(c: &mut JsContext, src: &str) -> String {
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
     const lazy = ["CanvasRenderingContext2D", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
-        "ImageBitmap", "CSSGroupingRule", "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule", "CSSPageRule", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSRule", "CSSRuleList",
+        "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
+        "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
+        "CSSPageRule", "CSSRule", "CSSRuleList",
         "StyleSheetList", "CSSStyleSheet", "CSSStyleRule", "CSSMediaRule", "CSSImportRule",
-        "CSSFontFaceRule", "CSSKeyframesRule", "MediaList"];
+        "CSSFontFaceRule", "CSSKeyframesRule", "MediaList", "IDBKeyRange", "IDBFactory",
+        "IDBVersionChangeEvent", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex",
+        "IDBRequest", "IDBOpenDBRequest", "IDBCursor", "IDBCursorWithValue", "URLPattern",
+        "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamDefaultController",
+        "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest", "ReadableByteStreamController",
+        "WritableStream", "WritableStreamDefaultWriter", "WritableStreamDefaultController",
+        "TransformStream", "TransformStreamDefaultController", "TextEncoderStream",
+        "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
+        "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
     out.push("global:" + g.map(flags(globalThis)).join(","));
@@ -75,7 +120,8 @@ const SHAPES: &str = r#"(() => {
 })()"#;
 
 /// Uses every lazy binding once, so that all of them are installed.
-const TOUCH: &str = "typeof ImageData + typeof CSSRule";
+const TOUCH: &str = "typeof ImageData + typeof CSSRule + typeof indexedDB + typeof URLPattern + \
+                     typeof WritableStream + typeof IntersectionObserver";
 
 #[test]
 fn a_lazy_install_gives_the_surface_of_an_eager_install() {
@@ -107,6 +153,144 @@ fn a_lazy_install_gives_the_surface_of_an_eager_install() {
         lazy.eval(TOUCH).unwrap();
         eager.eval(TOUCH).unwrap();
         assert_eq!(text(&mut lazy, SHAPES), text(&mut eager, SHAPES));
+
+        // The properties on the object the first use was on become data properties at the
+        // microtask checkpoint after it (the others at once); they serve the binding until then.
+        let mut lazy = context(false, Limits::default());
+        let src = "const kind = k => typeof Object.getOwnPropertyDescriptor(window, k).value; \
+                   const r = typeof ImageData + kind('ImageData') + kind('CanvasGradient'); \
+                   ImageData = 1; r + ImageData";
+        assert_eq!(text(&mut lazy, src), "functionundefinedundefined1");
+        assert_eq!(
+            text(
+                &mut lazy,
+                "typeof Object.getOwnPropertyDescriptor(window, 'CanvasGradient').value + ImageData"
+            ),
+            "function1"
+        );
+        assert_eq!(
+            text(
+                &mut lazy,
+                "typeof Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext').value"
+            ),
+            "function"
+        );
+
+        // A method on a prototype is a data property from the start: a stand-in that installs
+        // the binding when called. The install puts the real function in its place; a stand-in
+        // the page kept forwards to it.
+        let mut eager = context(true, Limits::default());
+        let mut lazy = context(false, Limits::default());
+        let src = "const d = o => Object.getOwnPropertyDescriptor(o, 'getContext'); \
+                   const p = HTMLCanvasElement.prototype, before = d(p).value, c = document.querySelector('canvas'); \
+                   const r = [typeof before, d(p).writable, d(p).enumerable, d(p).configurable, \
+                              typeof Object.getOwnPropertyDescriptor(window, 'ImageData').value]; \
+                   r.push(typeof before.call(c, '2d').fillRect, d(p).value === before, \
+                          typeof Object.getOwnPropertyDescriptor(window, 'ImageData').value, \
+                          before.call(c, '2d') === c.getContext('2d')); r.join()";
+        assert_eq!(
+            text(&mut lazy, src),
+            "function,true,false,true,undefined,function,false,undefined,true"
+        );
+        assert_eq!(
+            text(&mut eager, src),
+            "function,true,false,true,function,function,true,function,true"
+        );
+
+        // A page that wraps or deletes a method before its first use and calls the saved
+        // original (polyfills, analytics) gets the binding, as with an eager install.
+        let src = "const p = HTMLCanvasElement.prototype, o = p.getContext, b = Blob.prototype.stream; \
+                   p.getContext = function (...a) { return o.apply(this, a) }; delete Blob.prototype.stream; \
+                   const c = document.querySelector('canvas'); \
+                   [typeof c.getContext('2d').fillRect, typeof b.call(new Blob(['x'])).getReader].join()";
+        for eager in [true, false] {
+            let mut c = context(eager, Limits::default());
+            assert_eq!(text(&mut c, src), "function,function", "eager: {eager}");
+        }
+    });
+}
+
+#[test]
+fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
+    // Boa's inline caches keep the slot a site found a property in. A placeholder on a prototype
+    // that later became a data property left them reading the wrong slot (a panic in Boa, or
+    // another property's value) once the binding was installed.
+    on_big_stack(|| {
+        let cases = [
+            (
+                "globalThis.c = document.querySelector('canvas'); \
+              globalThis.f = () => typeof c.getContext + typeof c.toBlob + c.width + typeof c.toDataURL; f()",
+                "f()",
+            ),
+            (
+                "globalThis.c = document.querySelector('canvas'); \
+              globalThis.f = () => typeof c.getContext('2d') + c.height; f()",
+                "f()",
+            ),
+            (
+                "globalThis.c = document.querySelector('canvas'); \
+              globalThis.f = () => typeof c.transferControlToOffscreen + typeof OffscreenCanvas; f()",
+                "f()",
+            ),
+            (
+                "globalThis.b = new Blob(['a']); globalThis.f = () => typeof b.stream; f()",
+                "f()",
+            ),
+            (
+                "globalThis.b = new Blob(['a']); \
+              globalThis.f = () => typeof b.stream().getReader + typeof ReadableStream; f()",
+                "f()",
+            ),
+            (
+                "globalThis.f = () => typeof document.getSelection + typeof document.createRange + \
+              typeof document.styleSheets; f()",
+                "f()",
+            ),
+            (
+                "globalThis.f = () => [document.createRange().collapsed, String(document.getSelection()), \
+              typeof getSelection()].join(); f()",
+                "f()",
+            ),
+            (
+                "globalThis.f = () => typeof ImageData + typeof CanvasGradient + typeof URLPattern + \
+              typeof indexedDB; f()",
+                "f()",
+            ),
+            (
+                "globalThis.s = document.querySelector('style'); globalThis.f = () => typeof s.sheet + \
+              s.disabled + typeof document.adoptedStyleSheets; f()",
+                "f()",
+            ),
+            (
+                "Object.defineProperty(window, 'x', { configurable: true, get() { \
+                 return typeof document.querySelector('canvas').getContext('2d') } }); \
+                 globalThis.f = () => x + typeof ImageData; f()",
+                "f()",
+            ),
+            (
+                "Object.defineProperty(window, 'x', { configurable: true, get() { \
+                 return typeof new Response('x').body } }); \
+                 globalThis.f = () => x + typeof ReadableStream; f()",
+                "f()",
+            ),
+            (
+                "Object.defineProperty(window, 'x', { configurable: true, get() { \
+                 return typeof new Blob(['a']).stream() } }); \
+                 globalThis.f = () => x + typeof TextEncoderStream; f()",
+                "f()",
+            ),
+        ];
+        for (setup, again) in cases {
+            let mut eager = context(true, Limits::default());
+            let mut lazy = context(false, Limits::default());
+            let want = eager.eval(setup);
+            assert!(want.is_ok(), "{setup}: {want:?}");
+            assert_eq!(lazy.eval(setup), want, "{setup}");
+            for _ in 0..2 {
+                let want = eager.eval(again);
+                assert_eq!(lazy.eval(again), want, "{setup}");
+            }
+        }
     });
 }
 
@@ -120,8 +304,16 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             "document.querySelector('canvas').height = 7; String(document.querySelector('canvas').getAttribute('height'))",
             "typeof document.querySelector('canvas').getContext('2d').fillRect",
             "typeof HTMLCanvasElement.prototype.toDataURL",
+            "const o = document.querySelector('canvas').transferControlToOffscreen(); \
+             typeof o.getContext('2d').fillRect + o.width + (o instanceof OffscreenCanvas)",
+            "String(new OffscreenCanvas(3, 2).height) + typeof OffscreenCanvasRenderingContext2D",
+            "typeof CSSGroupingRule + typeof CSSLayerBlockRule + typeof CSSLayerStatementRule + \
+             typeof CSSSupportsRule + typeof CSSContainerRule + typeof CSSPageRule",
+            "const s = new CSSStyleSheet(); s.replaceSync('@layer a { p {} } @supports (color: red) { p {} } @page { margin: 1cm }'); \
+             String(s.cssRules[0] instanceof CSSLayerBlockRule) + (s.cssRules[1] instanceof CSSSupportsRule) + \
+             (s.cssRules[2] instanceof CSSPageRule)",
             "String(typeof CanvasRenderingContext2D === 'function' && document.querySelector('canvas').getContext('2d') instanceof CanvasRenderingContext2D)",
-            "window.ImageData = 5; String(ImageData) + Object.getOwnPropertyDescriptor(window, 'ImageData').writable",
+            "window.ImageData = 5; String(ImageData) + Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext').writable",
             "HTMLCanvasElement.prototype.getContext = 1; String(document.querySelector('canvas').getContext)",
             "const c = document.querySelector('canvas'); c.getContext = 2; String(c.getContext) + Object.hasOwn(c, 'getContext') + typeof HTMLCanvasElement.prototype.getContext",
             "delete window.ImageData; typeof CanvasGradient + ('ImageData' in window)",
@@ -135,6 +327,40 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             "String(document.querySelector('style').sheet instanceof CSSStyleSheet)",
             "delete Document.prototype.styleSheets; typeof CSSRule + typeof document.styleSheets",
             "const g = Object.getOwnPropertyDescriptor(globalThis, 'ImageData').get; typeof g.call(globalThis) + typeof g.call(globalThis)",
+            "typeof indexedDB.open + typeof IDBKeyRange.only(1).includes",
+            "String(indexedDB instanceof IDBFactory) + (IDBKeyRange.bound(1, 3).includes(2))",
+            "String(Object.getPrototypeOf(IDBRequest.prototype) === EventTarget.prototype) + ('onsuccess' in IDBRequest.prototype)",
+            "indexedDB = 1; typeof indexedDB",
+            "(function () { 'use strict'; try { indexedDB = 1; return 'no' } catch (e) { return e.name } })() + typeof indexedDB",
+            "const o = Object.create(window); (function () { 'use strict'; try { o.indexedDB = 1; return 'no' } catch (e) { return e.name } })() + Object.hasOwn(o, 'indexedDB')",
+            "window.IDBKeyRange = 2; String(IDBKeyRange) + typeof IDBCursor",
+            "delete window.indexedDB; typeof IDBFactory + ('indexedDB' in window)",
+            "var IDBIndex; typeof IDBIndex + typeof indexedDB",
+            "String(new URLPattern({ pathname: '/a/:id' }).exec('https://x.test/a/7').pathname.groups.id)",
+            "URLPattern = 1; typeof URLPattern + typeof ReadableStream",
+            "typeof new ReadableStream().getReader + typeof new CompressionStream('gzip').readable",
+            "String(new TextEncoderStream().writable instanceof WritableStream)",
+            "typeof new Blob(['a']).stream().getReader",
+            "typeof new ReadableStream({ type: 'bytes' }).getReader({ mode: 'byob' }).read + \
+             typeof ReadableByteStreamController + typeof ReadableStreamBYOBRequest",
+            "Blob.prototype.stream = 3; String(Blob.prototype.stream) + typeof ReadableStream",
+            "delete Blob.prototype.stream; typeof new Blob(['a']).stream + typeof ReadableStream",
+            "window.ReadableStream = 4; String(new Response('x').body instanceof TransformStream) + typeof new Response('x').body.getReader",
+            "delete window.ReadableStream; typeof new Request('https://a.test/', { method: 'POST', body: 'x' }).body.getReader",
+            "delete window.WritableStream; const b = new Response('x').body; typeof b.getReader + TransformStream.name",
+            "class ReadableStream {} String(new Response('x').bodyUsed)",
+            "const o = new ResizeObserver(() => {}); o.observe(document.body); typeof o.disconnect + typeof IntersectionObserver",
+            "String(new IntersectionObserver(() => {}, { threshold: [0.5, 0] }).thresholds)",
+            "typeof __lodeLayoutObservers() + typeof ResizeObserver",
+            "ResizeObserver = 1; typeof IntersectionObserver.prototype.observe",
+            // Boa's inline caches: a site that installed a binding is used again.
+            "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
+            "let r = 0; for (let i = 0; i < 3; i++) r += new CSSStyleSheet().cssRules.length + IDBKeyRange.only(i).lower; String(r)",
+            "const c = document.querySelector('canvas'); let r = ''; for (let i = 0; i < 3; i++) r += c.width + typeof c.getContext; r",
+            "let r = ''; for (let i = 0; i < 3; i++) { window.ImageData = i; r += ImageData } r",
+            "let r = ''; for (let i = 0; i < 3; i++) r += typeof new OffscreenCanvas(1, 1).getContext + \
+             typeof HTMLCanvasElement.prototype.transferControlToOffscreen; r",
+            "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ReadableStream().locked + typeof new Blob([]).stream; r",
         ];
         for src in cases {
             let mut eager = context(true, Limits::default());
@@ -168,9 +394,16 @@ fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
              String(HTMLCanvasElement.prototype.toDataURL)",
             "Object.freeze(HTMLCanvasElement.prototype); HTMLCanvasElement.prototype.toDataURL = 3; \
              typeof HTMLCanvasElement.prototype.toDataURL",
+            "Object.freeze(HTMLCanvasElement.prototype); \
+             typeof document.querySelector('canvas').transferControlToOffscreen().getContext('2d')",
             "Object.seal(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
              c.height = 9; c.getAttribute('height') + typeof CanvasGradient",
             "Object.freeze(globalThis); typeof ImageData + typeof new CSSStyleSheet().insertRule",
+            "Object.freeze(globalThis); indexedDB = 1; IDBKeyRange = 2; typeof indexedDB.open + typeof IDBKeyRange",
+            "Object.seal(globalThis); indexedDB = 1; IDBKeyRange = 2; typeof indexedDB.open + typeof IDBKeyRange",
+            "Object.freeze(globalThis); ReadableStream = 1; typeof new ReadableStream().locked + typeof URLPattern",
+            "Object.freeze(Blob.prototype); typeof new Blob(['a']).stream().getReader",
+            "Object.freeze(globalThis); typeof new Response('x').body.getReader",
         ];
         for src in cases {
             let mut eager = context(true, Limits::default());
@@ -194,6 +427,11 @@ const HOSTILE: &str = r#"
     }
     for (let i = 0; i < 10; i++)
         define(A, i, { __proto__: null, get: hit("Array.prototype." + i), set: hit("set Array.prototype." + i), configurable: true });
+    const arrayIterator = Object.getPrototypeOf([][Symbol.iterator]());
+    arrayIterator.next = hit("ArrayIterator.next");
+    Object.getPrototypeOf(arrayIterator)[Symbol.iterator] = hit("Iterator.prototype[Symbol.iterator]");
+    A.keys = hit("keys"); A.values = hit("values"); A.entries = hit("entries"); A.map = hit("map");
+    A.forEach = hit("forEach");
     A.push = hit("push"); A[Symbol.iterator] = hit("Symbol.iterator"); A.concat = hit("concat");
     M.get = hit("WeakMap.get"); M.set = hit("WeakMap.set"); M.has = hit("WeakMap.has");
     const statics = ["defineProperty", "getOwnPropertyDescriptor", "keys", "freeze", "hasOwn",
@@ -206,14 +444,32 @@ const HOSTILE: &str = r#"
     globalThis.DOMException = hit("DOMException"); globalThis.Uint8ClampedArray = hit("Uint8ClampedArray");
     globalThis.HTMLCanvasElement = hit("HTMLCanvasElement");
     Map.prototype.set = hit("Map.set"); Map.prototype.get = hit("Map.get"); Array.from = hit("Array.from");
-    const globals = ["Map", "Proxy", "Document", "HTMLStyleElement", "HTMLLinkElement", "Symbol"];
+    const globals = ["Map", "Proxy", "Document", "HTMLStyleElement", "HTMLLinkElement", "Symbol",
+        "URL", "Uint8Array", "ArrayBuffer", "DataView", "Blob"];
     for (let i = 0; i < globals.length; i++) {
-        const fake = hit(globals[i]), statics = ["iterator", "from", "of"];
+        const fake = hit(globals[i]), statics = ["iterator", "asyncIterator", "from", "of", "isView"];
         for (let j = 0; j < statics.length; j++)
             define(fake, statics[j], { __proto__: null, get: hit(globals[i] + "." + statics[j]) });
         globalThis[globals[i]] = fake;
     }
     F.call = hit("call"); F.bind = hit("bind"); F.apply = hit("apply");
+    EventTarget.prototype.dispatchEvent = hit("dispatchEvent");
+    EventTarget.prototype.addEventListener = hit("addEventListener");
+    String.prototype.split = hit("split");
+    blob.constructor.prototype.bytes = hit("Blob.bytes"); Number.isFinite = hit("Number.isFinite");
+    Math.max = hit("Math.max"); Math.round = hit("Math.round"); Array.isArray = hit("Array.isArray");
+    Element.prototype.getBoundingClientRect = hit("getBoundingClientRect");
+    Node.prototype.contains = hit("contains"); globalThis.DOMRectReadOnly = hit("DOMRectReadOnly");
+    Node.prototype.compareDocumentPosition = hit("compareDocumentPosition");
+    Node.prototype.getRootNode = hit("getRootNode"); globalThis.DOMRect = hit("DOMRect");
+    Math.min = hit("Math.min");
+    // Without an own `prototype`, so that `extends` of a replaced class would call the getter.
+    const replaced = ["Event", "EventTarget", "structuredClone", "queueMicrotask", "Promise"];
+    for (let i = 0; i < replaced.length; i++) {
+        const k = replaced[i], fake = { m() { hits.n++; hits.last = k; throw new Error(k) } }.m;
+        define(fake, "prototype", { __proto__: null, get: hit(k + ".prototype") });
+        globalThis[k] = fake;
+    }
 "#;
 
 #[test]
@@ -229,9 +485,12 @@ fn installing_never_calls_page_code() {
             "typeof OffscreenCanvas",
             "typeof OffscreenCanvasRenderingContext2D",
             "typeof canvas.transferControlToOffscreen",
+            "typeof canvas.transferControlToOffscreen()",
             "typeof ImageData",
             "typeof CanvasGradient",
             "typeof canvas.getContext",
+            "canvas.getContext('2d')",
+            "canvas.toDataURL()",
             "typeof canvas.width",
             "canvas.height = 2",
             "window.CanvasRenderingContext2D = 1",
@@ -240,10 +499,29 @@ fn installing_never_calls_page_code() {
             "HTMLStyleElement.prototype.sheet = 1",
             "HTMLLinkElement.prototype.sheet = 1",
             "Document.prototype.styleSheets = 1",
+            "typeof indexedDB",
+            "typeof IDBKeyRange",
+            "window.IDBRequest = 1",
+            "typeof URLPattern",
+            "typeof URLPattern.prototype.exec",
+            "window.TextDecoderStream = 1",
+            "typeof ReadableStream",
+            "typeof ReadableStreamBYOBReader",
+            "typeof DecompressionStream",
+            "typeof blob.stream",
+            "blob.stream()",
+            "blob.constructor.prototype.stream = 1",
+            "typeof response.body",
+            "typeof ResizeObserver",
+            "window.IntersectionObserver = 1",
+            "__lodeLayoutObservers()",
         ] {
             let mut c = context(false, Limits::default());
-            c.eval("globalThis.canvas = document.querySelector('canvas'); 1")
-                .unwrap();
+            c.eval(
+                "globalThis.canvas = document.querySelector('canvas'); \
+                 globalThis.blob = new Blob(['x']); globalThis.response = new Response('x'); 1",
+            )
+            .unwrap();
             c.eval(HOSTILE).unwrap();
             let r = c.eval(&format!("{trigger}; 1"));
             let hits = c.eval("hits.n");
@@ -254,7 +532,10 @@ fn installing_never_calls_page_code() {
             assert_eq!(
                 c.eval(
                     "typeof ImageData === 'function' && ImageData.name === 'ImageData' && \
-                        typeof CSSRule === 'function' && CSSRule.name === 'CSSRule'"
+                        typeof CSSRule === 'function' && CSSRule.name === 'CSSRule' && \
+                        typeof IDBKeyRange === 'function' && IDBKeyRange.name === 'IDBKeyRange' && \
+                        typeof URLPattern === 'function' && URLPattern.name === 'URLPattern' && \
+                        typeof ReadableStream === 'function' && ReadableStream.name === 'ReadableStream'"
                 ),
                 Ok(Value::Bool(true)),
                 "{trigger}"

@@ -49,7 +49,12 @@ use boa_engine::{
     Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
 };
 
-use super::{errors, illegal, navigation::HistoryState, type_error};
+use super::{
+    errors, illegal,
+    lazy::{self, Lazy},
+    navigation::HistoryState,
+    type_error,
+};
 
 const MAX_BYTES: usize = 1 << 20;
 struct ExceptionPrototype(JsObject);
@@ -167,9 +172,109 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     crypto::install(ctx)?;
     encoding::install(ctx)?;
     url::install(ctx)?;
-    super::platform::factory(ctx, include_str!("web/pattern.js"), &[pattern::groups])?;
+    // Before any page script: the context is being made.
+    Lazy::install(ctx)?;
+    let lazy = Lazy::of(ctx)?;
+    let global = ctx.global_object();
+    lazy.defer(ctx, &PATTERN, &[(&global, "URLPattern", lazy::HIDDEN)])?;
     blob::install(ctx)?;
-    super::platform::factory(ctx, include_str!("web/streams.js"), &[encoding::transfer])?;
-    compression::install(ctx)?;
+    compression::install(ctx);
+    // What streams.js reads at install beyond the record, read where it used to be installed.
+    let captured = lazy::capture(ctx, STREAMS_CAPTURE)?;
+    let blob = captured
+        .as_object()
+        .ok_or_else(illegal)?
+        .get(js_string!("BlobPrototype"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let mut surface = vec![(&blob, "stream", lazy::METHOD)];
+    surface.extend(STREAM_GLOBALS.iter().map(|&k| (&global, k, lazy::HIDDEN)));
+    let ensure = lazy.defer_with(ctx, &STREAMS, &surface, Some(captured))?;
+    ctx.insert_data(Streams(ensure));
     Ok(())
 }
+
+/// URLPattern, installed lazily (see `lazy.rs`): nothing reads it at install and Rust never calls
+/// into it.
+pub(super) static PATTERN: lazy::Binding = lazy::Binding {
+    source: include_str!("web/pattern.js"),
+    hooks: &[pattern::groups],
+};
+
+/// The streams and compression streams, installed lazily (see `lazy.rs`): Rust never calls into
+/// them, and the one binding that uses them, fetch, gets them through [`Streams`] when a body
+/// needs a stream.
+pub(super) static STREAMS: lazy::Binding = lazy::Binding {
+    source: concat!(
+        "(function (record, share, C, open, step, move) { const S = (",
+        include_str!("web/streams.js"),
+        ")(record, share, C, move);\n(",
+        include_str!("web/compression.js"),
+        ")(C, share, S.TransformStream, S.enqueue, open, step);\nreturn S; })"
+    ),
+    hooks: &[compression::open, compression::step, encoding::transfer],
+};
+
+/// The globals of [`STREAMS`], in the order it defines them.
+const STREAM_GLOBALS: &[&str] = &[
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "ReadableStreamDefaultController",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
+    "ReadableByteStreamController",
+    "WritableStream",
+    "WritableStreamDefaultWriter",
+    "WritableStreamDefaultController",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "TextEncoderStream",
+    "TextDecoderStream",
+    "CountQueuingStrategy",
+    "ByteLengthQueuingStrategy",
+    "CompressionStream",
+    "DecompressionStream",
+];
+
+/// The built-ins [`STREAMS`] reads while it installs, captured when the context is made.
+const STREAMS_CAPTURE: &str = r#"(function () {
+    "use strict";
+    const O = Object, F = Function.prototype, uncurry = F.bind.call(F.bind, F.call);
+    const desc = O.getOwnPropertyDescriptor, typed = O.getPrototypeOf(Uint8Array.prototype);
+    return O.freeze({
+        __proto__: null, global: globalThis, uncurry, Promise, TypeError, DOMException, String,
+        Uint8Array, ArrayBuffer, WeakMap, weakMapGet: uncurry(WeakMap.prototype.get),
+        weakMapSet: uncurry(WeakMap.prototype.set), defineProperty: O.defineProperty,
+        getOwnPropertyDescriptor: desc, reflectApply: Reflect.apply,
+        resolve: Promise.resolve.bind(Promise), reject: Promise.reject.bind(Promise),
+        isView: ArrayBuffer.isView, isFinite: Number.isFinite, max: Math.max,
+        typedBuffer: uncurry(desc(typed, "buffer").get),
+        dataViewBuffer: uncurry(desc(DataView.prototype, "buffer").get),
+        byteLength: uncurry(desc(ArrayBuffer.prototype, "byteLength").get),
+        blobBytes: uncurry(Blob.prototype.bytes), BlobPrototype: Blob.prototype,
+        asyncIterator: Symbol.asyncIterator, iterator: Symbol.iterator,
+        setPrototypeOf: O.setPrototypeOf, create: O.create, RangeError,
+        arrayShift: uncurry(Array.prototype.shift), call: uncurry(F.call),
+        promiseThen: uncurry(Promise.prototype.then), min: Math.min,
+        isSafeInteger: Number.isSafeInteger, DataView,
+        typedTag: uncurry(desc(typed, Symbol.toStringTag).get),
+        typedOffset: uncurry(desc(typed, "byteOffset").get),
+        typedLength: uncurry(desc(typed, "byteLength").get),
+        dataViewOffset: uncurry(desc(DataView.prototype, "byteOffset").get),
+        dataViewLength: uncurry(desc(DataView.prototype, "byteLength").get),
+        typedSet: uncurry(typed.set),
+        typedKinds: O.freeze({
+            __proto__: null, Uint8Array, Int8Array, Uint8ClampedArray, Uint16Array, Int16Array,
+            Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array,
+        }),
+        construct: Reflect.construct, TextEncoder, TextDecoder,
+        encode: uncurry(TextEncoder.prototype.encode), decode: uncurry(TextDecoder.prototype.decode),
+        charCodeAt: uncurry(String.prototype.charCodeAt), stringSlice: uncurry(String.prototype.slice),
+        decoderEncoding: uncurry(desc(TextDecoder.prototype, "encoding").get),
+        decoderFatal: uncurry(desc(TextDecoder.prototype, "fatal").get),
+        decoderIgnoreBOM: uncurry(desc(TextDecoder.prototype, "ignoreBOM").get),
+    });
+})()"#;
+
+/// The streams binding's `ensure` function, for fetch.
+pub(super) struct Streams(pub JsObject);

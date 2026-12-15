@@ -137,7 +137,7 @@ impl Finalize for Handle {
         self.close()
     }
 }
-fn open(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn open(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let usage = ctx.get_data::<Usage>().ok_or_else(illegal)?.0.clone();
     if usage.get() >= 32 {
         return Err(type_error("Too many active codecs"));
@@ -173,7 +173,7 @@ fn open(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     )
     .into())
 }
-fn step(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn step(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let obj = a[0].as_object().ok_or_else(illegal)?;
     let h = obj.downcast_ref::<Handle>().ok_or_else(illegal)?;
     let end = a[1].to_boolean();
@@ -201,8 +201,7 @@ fn step(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         Ok(JsUint8Array::from_iter(out, ctx)?.into())
     }
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+/// Installed lazily with the streams (`web::STREAMS`).
+pub(super) fn install(ctx: &mut Context) {
     ctx.insert_data(Usage(Rc::default()));
-    super::super::platform::factory(ctx, include_str!("compression.js"), &[open, step])?;
-    Ok(())
 }

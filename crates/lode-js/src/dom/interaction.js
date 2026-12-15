@@ -20,7 +20,7 @@
     def(doc,"designMode",{__proto__:null,configurable:true,get(){return host()?"on":"off"},set(v){
         v=str(v).toLowerCase();if(v==="on"||v==="off")host(v==="on");
     }});
-    const Input=InputEvent;
+    const Input=InputEvent, UI=UIEvent, construct=Reflect.construct, setProtoOf=Object.setPrototypeOf;
     class CompositionEvent extends UIEvent{
         constructor(type,options={__proto__:null}){
             super(type,options);
@@ -144,7 +144,13 @@
             }
         if(cmd==="notice"||cmd==="picker")return device(cmd,el,x,data);
         if(cmd==="compositionstart"||cmd==="compositionupdate"||cmd==="compositionend"||cmd==="cancelComposition"){
-            const send=kind=>dispatch(el,new CompositionEvent(kind,{__proto__:null,bubbles:true,data}));
+            // Made by the original UIEvent constructor, so that a swapped parent never runs.
+            const send=kind=>{
+                const e=construct(UI,[kind,{__proto__:null,bubbles:true}],CompositionEvent);
+                setProtoOf(e,CompositionEvent.prototype);
+                def(e,"data",{__proto__:null,value:str(data??""),enumerable:true});
+                return dispatch(el,e);
+            };
             if(cmd==="compositionstart"||cmd==="compositionend")return send(cmd);
             const cancel=cmd==="cancelComposition";
             if(!cancel)send(cmd);

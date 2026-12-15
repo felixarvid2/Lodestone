@@ -1,13 +1,15 @@
 // Every transaction edits a private snapshot. Only the native, revision-checked
 // commit writes to the origin and a failed upgrade leaves the old schema intact.
-(function(store){
+// Installed lazily (lazy.rs): until the function returns, read built-ins only
+// from the primordials record `P`, define on shared objects only through
+// `share`, use descriptors without prototype and index own elements instead
+// of iterating.
+(function(P,share,store){
     "use strict";
-    // Private collections are used only through methods taken before any page script.
-    const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
-    const def=Object.defineProperty, str=String, clone=structuredClone, queue=globalThis.queueMicrotask??(f=>Promise.resolve().then(f)),
-        E=DOMException, EventCtor=Event, token={}, state=new WeakMap(),handlers=new WeakMap();
-    const dispatch=Function.call.bind(EventTarget.prototype.dispatchEvent);
-    const set=(o,s)=>weakSet(state,o,s), get=o=>weakGet(state,o)??fail("InvalidStateError");
+    const def=P.defineProperty, str=P.String, clone=P.structuredClone, queue=P.queueMicrotask??(f=>Promise.resolve().then(f)),
+        E=P.DOMException, EventCtor=P.Event, Target=P.EventTarget, token={}, state=new P.WeakMap(),handlers=new P.WeakMap();
+    const dispatch=P.dispatchEvent, wget=P.weakMapGet, wset=P.weakMapSet;
+    const set=(o,s)=>wset(state,o,s), get=o=>wget(state,o)??fail("InvalidStateError");
     function fail(name){throw new E("IndexedDB operation failed",name)}
     const quota=()=>fail("QuotaExceededError"),dataError=()=>fail("DataError");
     function nameOf(v){const s=str(v);if(s.length>256)quota();return s}
@@ -108,21 +110,22 @@
         return keys;
     }
     function event(target,name,cancelable=false){return dispatch(target,new EventCtor(name,{cancelable}))}
-    function attributes(proto,types){
-        for(const type of types.split(" "))def(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
-            get(){return weakGet(handlers,this)?.[type]??null},
+    function handler(proto,type){
+        def(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
+            get(){return wget(handlers,this)?.[type]??null},
             set(v){
-                let h=weakGet(handlers,this);if(!h){h=Object.create(null);weakSet(handlers,this,h)}
+                let h=wget(handlers,this);if(!h){h={__proto__:null};wset(handlers,this,h)}
                 if(h[type])this.removeEventListener(type,h[type]);
                 h[type]=typeof v==="function"?v:null;
                 if(h[type])this.addEventListener(type,h[type]);
             }
         });
     }
+    function attributes(proto,types){for(let i=0;i<types.length;i++)handler(proto,types[i])}
     class IDBVersionChangeEvent extends EventCtor{
         constructor(type,init={}){super(type,init);this.oldVersion=init.oldVersion??0;this.newVersion=init.newVersion??null}
     }
-    class IDBRequest extends EventTarget{
+    class IDBRequest extends Target{
         constructor(t,source,tx){
             super();if(t!==token)throw new TypeError("Illegal constructor");
             set(this,{source,tx,pending:true,error:null});
@@ -134,8 +137,8 @@
         get error(){const s=get(this);if(s.pending)fail("InvalidStateError");return s.error}
     }
     class IDBOpenDBRequest extends IDBRequest{}
-    attributes(IDBRequest.prototype,"success error");
-    attributes(IDBOpenDBRequest.prototype,"upgradeneeded blocked");
+    attributes(IDBRequest.prototype,["success","error"]);
+    attributes(IDBOpenDBRequest.prototype,["upgradeneeded","blocked"]);
     function finish(req,result,error=null){
         Object.assign(get(req),{result,error,pending:false});
         return event(req,error?"error":"success",!!error);
@@ -199,7 +202,7 @@
         for(const s of schema)t.rows.set(s.name,[]);
         for(const [name,k,v] of rows)t.rows.get(name).push({key:k,value:v});
     }
-    class IDBTransaction extends EventTarget{
+    class IDBTransaction extends Target{
         constructor(t,db,scope,mode,open=null){
             super();if(t!==token)throw new TypeError();
             set(this,{db,scope,mode,open,schema:get(db).schema,pending:[],count:0,error:null});
@@ -216,7 +219,7 @@
         abort(){check(this).aborted=true}
         commit(){check(this).committing=true}
     }
-    attributes(IDBTransaction.prototype,"complete abort error");
+    attributes(IDBTransaction.prototype,["complete","abort","error"]);
     function schema(source){
         const s=get(source),d=get(s.tx).schema.find(d=>d.name===s.name);
         return d??fail("InvalidStateError");
@@ -409,7 +412,7 @@
         }
     }
     class IDBCursorWithValue extends IDBCursor{get value(){return clone(get(this).row?.value)}}
-    class IDBDatabase extends EventTarget{
+    class IDBDatabase extends Target{
         constructor(t,name,version,schema){
             super();if(t!==token)throw new TypeError();
             set(this,{name,version,schema});
@@ -462,7 +465,7 @@
             return tx;
         }
     }
-    attributes(IDBDatabase.prototype,"abort close error versionchange");
+    attributes(IDBDatabase.prototype,["abort","close","error","versionchange"]);
     function open(name,version,remove){
         name=nameOf(name);
         store("list");
@@ -497,7 +500,10 @@
         async databases(){return store("list").map(([name,version])=>({name,version}))}
         cmp(a,b){return cmp(key(a),key(b))}
     }
-    for(const c of [IDBKeyRange,IDBFactory,IDBVersionChangeEvent,IDBDatabase,IDBTransaction,IDBObjectStore,IDBIndex,IDBRequest,
-        IDBOpenDBRequest,IDBCursor,IDBCursorWithValue])def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
-    def(globalThis,"indexedDB",{__proto__:null,value:new IDBFactory(token),configurable:true});
+    const classes=[IDBKeyRange,IDBFactory,IDBVersionChangeEvent,IDBDatabase,IDBTransaction,IDBObjectStore,IDBIndex,IDBRequest,
+        IDBOpenDBRequest,IDBCursor,IDBCursorWithValue];
+    const keys=["IDBKeyRange","IDBFactory","IDBVersionChangeEvent","IDBDatabase","IDBTransaction","IDBObjectStore","IDBIndex","IDBRequest",
+        "IDBOpenDBRequest","IDBCursor","IDBCursorWithValue"];
+    for(let i=0;i<classes.length;i++)share(P.global,keys[i],{__proto__:null,value:classes[i],writable:true,configurable:true});
+    share(P.global,"indexedDB",{__proto__:null,value:new IDBFactory(token),configurable:true});
 })

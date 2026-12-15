@@ -2582,13 +2582,19 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   through a host weak map with the proxy as receiver, and CSSOM and Typed OM objects made without
   running a superclass the page can swap (`lode-js/tests/call_time_builtins.rs`).
 - [ ] (claude session) Shim hardening, third part: audit the remaining shims for internal objects
-  handed to page-replaceable built-ins or a swapped superclass (fetch, XHR, abort, streams,
-  `IndexedDB`, walk, ranges, custom elements, layout observers, interaction, layers, forms, media,
-  reader, transfer, blob, subtle, URL, clone, cookies, ARIA, idle, user timing, and the timeline's
-  entry buffers); `super(type, init)` in the event shims (cookie change, progress, transfer, media,
-  `IndexedDB` version change, blob, `FontFaceSetLoadEvent`) and the internal transformers passed
-  to a swappable parent in compression and streams; patterns not yet swept (`.values()`,
-  `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`). From the review: separate
+  handed to page-replaceable built-ins or a swapped superclass. Done (claude session, part 3a):
+  fetch, `Headers`, `FormData`, `Request`/`Response`, XHR, abort, reader, transfer, blob, clone,
+  cookies, idle, user timing, the timeline's entry buffers, highlights (ranges), custom elements,
+  subtle's key records and the event inits of layers, interaction and forms; progress, font
+  loading, cookie change, drag, clipboard, toggle and composition events fired without running a
+  swapped parent (`tests/call_time_builtins.rs`, which now attaches a network, navigation and a
+  cookie jar; drag, clipboard, toggle and composition events and subtle are not reachable from it).
+  Left: streams, `IndexedDB`, walk, `Range`/`Selection`, layout observers, media, URL, ARIA; the
+  `IndexedDB` version change event and the internal
+  transformers passed to a swappable parent in compression and streams; the blob parts array
+  handed to the `Blob` constructor by structured clone and `Response.blob()`; `await`/`.then` on
+  internal promises; patterns not yet swept in the remaining shims (`.values()`, `.entries()`,
+  `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`). From the review: separate
   state maps per CSSOM interface instead of one shared `states` map, a brand check instead of
   `instanceof HTMLLinkElement` in `linked()`, and Typed OM's math size budget taking a negative
   value from a `CSSUnitValue` whose prototype was swapped. From the review of the #265 merge
@@ -2597,18 +2603,28 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `depth > 16` cap becomes `NaN`; only the JS recursion limit bounds nesting); a `<style>` swept
   from `held` while disconnected and later reconnected is not held again; `CSSPageRule`'s
   `selectorText` setter uses a page-replaceable `RegExp.prototype.test`; canvas `setTransform`
-  throws on non-finite values where the spec ignores them.
+  throws on non-finite values where the spec ignores them. From the reviews of part 3a and the
+  second lazy round: regex checks still call `RegExp.prototype.test`, which looks up the page's
+  `exec` (`fetch/api.js`, `fetch/xhr.js`, `web/blob.js`, `cookies.js`, `interaction.js`; the
+  natives re-validate headers) — capture `RegExp.prototype.exec` and add RegExp to the harness;
+  `Response.blob()` hands the shared body buffer to the `Blob` constructor's page-visible
+  iteration, so the page can change what a clone returns (also clone.js's history-state blob
+  bytes); FormData's 1 MiB cap reads `size` and `instanceof File` through page-replaceable paths
+  (the native encoder still caps); `new AbortSignal(key)` and the timeline's `new ctor()` run a
+  swappable parent; `interaction.js` `push`/`pop` on internal arrays; transfer.js calls
+  `setData`/`getData` as methods; `storage/indexed.js` passes request and transaction records to
+  `Object.assign`, `push`, `shift` and `Map` methods (a page can forge request results within its
+  own origin; the Rust quota holds).
 
 ## Engine work, part 18 (Claude sessions)
 
-- [ ] (claude session) Contain engine panics: Boa 0.22's inline caches can index out of bounds
+- [x] (claude session) Contain engine panics: Boa 0.22's inline caches can index out of bounds
   (`vm/opcode/get/property.rs`) after page code turns a global or prototype accessor into a data
   property, also on main without any lazy binding, and the panic unwinds through the `View`. Wrap
   every entry into a script context (page runs, the parser hook and `finish`, frame runs, frame
   `deliver` and visibility dispatch) in `catch_unwind`, then disable scripting for that document,
-  drop its context and cancel its loads, with a test per entry that fails without its guard. A
-  guard with seven such tests was written against the second lazy-bindings round and needs its
-  trigger tests moved to main's lazy globals before it lands.
+  drop its context and cancel its loads, with a test per entry that fails without its guard.
+  Done in #277 (`ScriptHost::guarded`, `crates/lodestone/tests/engine_panic.rs`).
 - [ ] (claude session) Incremental relayout, step 7 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
   relayout only dirty subtrees using the parent-relative coordinates of step 5, and keep unchanged
   boxes, with a test harness that compares incremental and full layout after random mutations.
