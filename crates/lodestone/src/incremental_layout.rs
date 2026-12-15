@@ -1510,6 +1510,44 @@ fn measure_one_edit_in_a_page_with_anonymous_blocks() {
     measure_one_edit(&html);
 }
 
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_lists_and_floats() {
+    // As `measure_one_edit_in_a_nested_page`, but each section has an ordered and an unordered
+    // list (outside and inside markers) and a `flow-root` box and an `overflow: hidden` box,
+    // each with a float and paragraphs beside it.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}.in{list-style-position:inside}\
+         .bfc{display:flow-root}.clip{overflow:hidden}\
+         .f{float:left;width:60px;height:40px;margin:0 8px 4px 0;background:#ddd}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><p>Introduction to section {s} with enough words \
+             to wrap a couple of lines.</p><ol>"
+        ));
+        for i in 0..4 {
+            html.push_str(&format!(
+                "<li>Step {i} of section {s} with <em>emphasis</em>.</li>"
+            ));
+        }
+        html.push_str("</ol><ul class=in>");
+        for i in 0..3 {
+            html.push_str(&format!("<li>Point {i} of section {s}.</li>"));
+        }
+        html.push_str("</ul>");
+        for class in ["bfc", "clip"] {
+            html.push_str(&format!(
+                "<div class={class}><div class=f></div><p>Paragraph beside the float in \
+                 section {s}, with enough words to wrap around it.</p><p>Another paragraph \
+                 of section {s}.</p></div>"
+            ));
+        }
+        html.push_str("</section>");
+    }
+    measure_one_edit(&html);
+}
+
 /// Times one edit of the first text of the 401st paragraph of `html` three ways (see
 /// ENGINE_TESTING.md): a text change that keeps the height, one that changes it, and a removal
 /// and re-insertion of the paragraph.
