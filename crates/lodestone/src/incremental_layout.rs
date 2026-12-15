@@ -286,6 +286,102 @@ fn list_items_and_floats_in_block_formatting_contexts_follow_edits() {
     assert!(v.page.as_ref().unwrap().layout_cache.reused_boxes() > 0);
 }
 
+/// Lists in containers reused whole (`lode_layout` container cache: a list item's outside marker
+/// and inside marker text are keys of the entry): edits before and inside the lists renumber the
+/// items of a later container without changing its boxes (one counter runs through every
+/// section), change `start`, `value`, `::marker` content and the marker position, and every
+/// pass is checked against a layout from scratch. A quiet pass after each edit reuses the
+/// unchanged sections whole.
+#[test]
+fn lists_in_reused_containers_follow_renumbering_edits() {
+    let mut html = String::from(
+        "<style>body{counter-reset:list-item} .in{list-style-position:inside}\
+         .lr{list-style-type:lower-roman} .m::marker{content:counter(list-item) \") \"}\
+         .sq{list-style-type:square} div.l{margin:2px 0}</style>",
+    );
+    for s in 0..4 {
+        let class = ["", "in", "lr", "m"][s];
+        html.push_str(&format!("<section><h2>Part {s}</h2><div class=l>"));
+        for i in 0..3 {
+            html.push_str(&format!(
+                "<li class=\"{class}\">Item {i} of part {s} with <em>emphasis</em></li>"
+            ));
+        }
+        html.push_str("</div><ol>");
+        for i in 0..2 {
+            html.push_str(&format!("<li>Step {i} of part {s}</li>"));
+        }
+        html.push_str("</ol></section>");
+    }
+    html.push_str("<p>last</p>");
+    let mut v = loaded(&html);
+    type Edit = fn(&mut super::DomEditor<'_>);
+    let edits: [Edit; 9] = [
+        |d| {
+            // An item in front: every item of a loose list after it is one more.
+            let div = d.elements_by_tag("div")[0];
+            let li = d.create_element("li");
+            let t = d.create_text("new first");
+            d.append_child(li, t);
+            let first = d.children(div)[0];
+            assert!(d.insert_before(div, li, Some(first)));
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[0];
+            d.detach(li);
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[1];
+            d.set_attribute(li, "value", "40");
+        },
+        |d| {
+            let ol = d.elements_by_tag("ol")[0];
+            d.set_attribute(ol, "start", "7");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[2];
+            d.set_attribute(li, "class", "in");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[4];
+            d.set_attribute(li, "class", "m");
+        },
+        |d| {
+            let body = d.elements_by_tag("body")[0];
+            d.set_attribute(body, "style", "counter-reset:list-item 20");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[0];
+            d.set_attribute(li, "class", "sq");
+        },
+        |d| {
+            // A whole section moved to the end.
+            let body = d.elements_by_tag("body")[0];
+            let s = d.elements_by_tag("section")[0];
+            assert!(d.append_child(body, s));
+        },
+    ];
+    for (step, edit) in edits.into_iter().enumerate() {
+        v.mutate(edit);
+        v.pump(Instant::now());
+        verify(&v, step);
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            let p = *d.elements_by_tag("p").last().unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, if step % 2 == 0 { "last again" } else { "last" }));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        // The four sections, whole.
+        assert!(
+            reused_containers(&v) - before >= 4,
+            "after edit {step}: {} containers reused",
+            reused_containers(&v) - before
+        );
+    }
+}
+
 /// Generated text that reads counters, quotes and attributes (`lode_layout` box reuse keeps
 /// such boxes and computes the text again at the box's place): headings numbered with
 /// `counter()` and `counters()`, quotes in paragraphs and in `q` elements, `attr()` text. The

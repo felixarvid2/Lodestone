@@ -1645,3 +1645,86 @@ fn p_of(d: &Doc, el: lode_dom::NodeId) -> lode_dom::NodeId {
         .find(|&c| d.doc.is_element(c, "p"))
         .unwrap()
 }
+
+/// The marker of the list item `li` in `tree`: the text of its outside marker, else the first
+/// fragment of its first line (an inside marker).
+fn marker_of(tree: &crate::LayoutTree, li: lode_dom::NodeId) -> String {
+    let b = super::get(tree, li);
+    match &b.marker {
+        Some(crate::ListMarker::Text(t)) => t.text.to_string(),
+        Some(crate::ListMarker::Bullet { .. }) => "bullet".into(),
+        None => b.lines[0].fragments[0].text.to_string(),
+    }
+}
+
+/// List items in container entries, with outside markers (the box's marker, a key of the entry)
+/// and inside ones (generated text at the start of the first line, an item key): a counter
+/// change before a container renumbers its items without changing its boxes, styles or text,
+/// and the container is laid out again with the new markers.
+#[test]
+fn containers_with_list_items_are_reused_with_their_markers() {
+    let item = |inside: bool| {
+        let mut s = block();
+        s.display = Display::ListItem;
+        s.list_style_type = lode_css::ListStyleType::Decimal;
+        if inside {
+            s.list_style_position = lode_css::ListStylePosition::Inside;
+        }
+        s
+    };
+    let reset = |value: i32| ComputedStyle {
+        counter_reset: vec![lode_css::CounterOp {
+            name: "list-item".into(),
+            value,
+        }],
+        ..block()
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // One `list-item` counter for every item: no `ol` or `ul` resets it.
+    d.styles.set(body, reset(0));
+    let mut sections = Vec::new();
+    let mut items = Vec::new();
+    for inside in [false, false, true] {
+        let s = d.el(body, "section", block());
+        for k in 0..2 {
+            let li = d.el(s, "li", item(inside));
+            d.text(li, &format!("item {k} "));
+            let em = d.el(li, "em", inline());
+            d.text(em, "words");
+            items.push(li);
+        }
+        sections.push(s);
+    }
+    let p = d.el(body, "p", block());
+    let last = d.text(p, "last");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    assert!(d.doc.set_text(last, "last again"));
+    assert_eq!(containers_reused(&d, &cache, 200.), 3);
+    // An item inserted in front: every later marker is one more, the other sections' boxes are
+    // unchanged, and both are laid out again (the outside markers fail the marker keys, the
+    // inside ones the item keys).
+    let li = d.doc.create_element("li", vec![]);
+    d.doc
+        .insert_before(sections[0], li, Some(items[0]))
+        .unwrap();
+    d.styles.set(li, item(false));
+    d.text(li, "new");
+    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    let tree = uncached_at(&d, 200.);
+    assert_eq!(marker_of(&tree, items[2]), "4. ");
+    assert!(marker_of(&tree, items[4]).starts_with("6. "));
+    assert_eq!(containers_reused(&d, &cache, 200.), 3);
+    // A counter reset before every list: all are laid out again with the new numbers.
+    d.styles.set(body, reset(10));
+    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    let tree = uncached_at(&d, 200.);
+    assert_eq!(marker_of(&tree, items[2]), "14. ");
+    assert_eq!(containers_reused(&d, &cache, 200.), 3);
+    // A text edit in an item.
+    let t = d.doc.children(items[3]).next().unwrap();
+    assert!(d.doc.set_text(t, "an edited item "));
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    assert_eq!(containers_reused(&d, &cache, 200.), 3);
+}
