@@ -12,7 +12,6 @@
     const apply = Reflect.apply, iterator = Symbol.iterator, tag = Symbol.toStringTag;
     const Type = TypeError, Range = RangeError, finite = Number.isFinite;
     const stringify = JSON.stringify, parse = JSON.parse, token = bind(RegExp.prototype.test);
-    const uuid = crypto.randomUUID.bind(crypto);
     const encode = TextEncoder.prototype.encode.bind(new TextEncoder());
     const Decoder = TextDecoder, decode = bind(Decoder.prototype.decode), Bytes = Uint8Array;
     const BlobCtor = Blob, Params = URLSearchParams, params = bind(Params.prototype.toString);
@@ -193,7 +192,13 @@
                 if(entries){for(const [k,v] of entries)if(k)formEdit(this,k,v,"append");continue}
                 if(!["input","select","textarea"].includes(c.localName)||c.matches(":disabled"))continue;
                 const t = lower(c.getAttribute("type") || "text");
-                if (!name || c.hasAttribute("disabled") || token(/^(button|file|reset|submit|image)$/,t)) continue;
+                if (!name || c.hasAttribute("disabled") || token(/^(button|reset|submit|image)$/,t)) continue;
+                if(t==="file"){
+                    const files=c.files;
+                    if(!files?.length)formEdit(this,name,new FileCtor([],"",{__proto__:null,type:"application/octet-stream"}),"append");
+                    else for(let j=0;j<files.length;j++)formEdit(this,name,files[j],"append");
+                    continue;
+                }
                 if ((t === "checkbox" || t === "radio") && !c.checked) continue;
                 if (c.localName === "select") {
                     const opts = c.querySelectorAll("option");
@@ -237,23 +242,13 @@
     }
     iterable(FormData.prototype,formData,"FormData");
 
-    function formBody(fields) {
-        const boundary = "----Lodestone" + uuid();
-        let body = "";
-        const crlf = s => replace(s,/\r\n|\r|\n/g,"\r\n");
-        for (let i=0; i<fields.length; ++i) {
-            if(fields[i][1] instanceof BlobCtor)throw new Type("Binary uploads are not supported");
-            const name = replace(crlf(fields[i][0]), /[\r\n"]/g, c => c === '"' ? "%22" : c === "\r" ? "%0D" : "%0A");
-            body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name +
-                "\"\r\n\r\n" + crlf(fields[i][1]) + "\r\n";
-            if (body.length > 1048576) throw new Type("Multipart limit");
-        }
-        return [body + "--" + boundary + "--\r\n", "multipart/form-data; boundary=" + boundary];
-    }
     function extract(body, headers) {
         if (body === undefined || body === null) return null;
         let value, type;
-        if (get(formData,body)) [value,type] = formBody(get(formData,body).list);
+        if (get(formData,body)) {
+            const parts=encodeParts(get(formData,body).list);
+            value=parts[0];type=parts[1];
+        }
         else if (body instanceof Params) {
             value=params(body);
             type="application/x-www-form-urlencoded;charset=UTF-8";
@@ -262,7 +257,7 @@
             type="text/plain;charset=UTF-8";
         }
         if (find(headers,"content-type")===null) edit(headers,"content-type",type,"set");
-        return bounded(value,1048576);
+        return typeof value==="string"?bounded(value,1048576):value;
     }
 
     function requestHeaders(raw) {

@@ -697,6 +697,37 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
             check(&view, &log, &format!("after step {step}"));
             continue;
         }
+        if rng.chance(15) {
+            // The user scrolls the scroll containers under a point (`auto` and `scroll` ones,
+            // then the page), or script scrolls a `div` or `section` (when it is a scroll
+            // container): later passes reuse them with their offsets, which the check applies
+            // to the layout from scratch.
+            let (dx, dy) = (rng.below(40) as f32 - 15.0, rng.below(90) as f32 - 30.0);
+            let boxes = view
+                .mutate(|d| {
+                    let mut v = d.elements_by_tag("div");
+                    v.extend(d.elements_by_tag("section"));
+                    v
+                })
+                .unwrap_or_default();
+            if rng.chance(50) || boxes.is_empty() {
+                let (x, y) = (rng.below(300) as f32, rng.below(150) as f32);
+                log.push(format!("{step}: wheel at ({x}, {y}) by ({dx}, {dy})"));
+                view.send_input(InputEvent::WheelAt {
+                    x,
+                    y,
+                    delta_x: dx,
+                    delta_y: dy,
+                });
+            } else {
+                let i = rng.below(boxes.len() as u32) as usize;
+                let to = view.set_scroll_offset_of(boxes[i], dx.abs(), dy.abs());
+                log.push(format!("{step}: scroll box {i} to ({dx}, {dy}): {to:?}"));
+            }
+            view.pump(t0 + t);
+            check(&view, &log, &format!("after step {step}"));
+            continue;
+        }
         let edits = 1 + rng.below(3);
         let mut ops: Vec<String> = Vec::new();
         view.mutate(|d| {
@@ -795,9 +826,9 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
                         };
                         match rng.below(3) {
                             0 => {
-                                if let Some(list) = pick(&["ol", "ul"], &mut rng) {
+                                if let Some(list) = pick(&["ol", "ul", "div", "section"], &mut rng) {
                                     let li = d.create_element("li");
-                                    let class = *rng.pick(&["", "lin", "lsd", "lsn"]);
+                                    let class = *rng.pick(&["", "lin", "lsd", "lsn", "mk"]);
                                     if !class.is_empty() {
                                         d.set_attribute(li, "class", class);
                                     }
@@ -822,7 +853,7 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
                             _ => {
                                 if let Some(c) = pick(&["div", "section"], &mut rng) {
                                     let class =
-                                        *rng.pick(&["bfc", "ovc", "", "pad", "fl2", "bfc pad", "oce", "ocl", "oca"]);
+                                        *rng.pick(&["bfc", "ovc", "", "pad", "fl2", "bfc pad", "oce", "ocl", "oca", "ocs", "ocx", "lr"]);
                                     d.set_attribute(c, "class", class);
                                     ops.push(format!("{name}: a div or section gets class {class:?}"));
                                 }

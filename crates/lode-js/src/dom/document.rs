@@ -138,10 +138,15 @@ pub(super) fn members(b: &mut Builder<'_>) {
         })?;
         wrap_opt(&s, active)
     });
-    method(b, "hasFocus", 0, |t, _, _| {
+    method(b, "hasFocus", 0, |t, _, ctx| {
         let (id, s) = this_document(t)?;
         read(&s, id, |d| {
-            (s.scripting() && d.focus().is_some_and(|n| d.is_inclusive_ancestor(id, n))).into()
+            (s.scripting()
+                && !ctx
+                    .get_data::<super::platform::ViewInfo>()
+                    .is_some_and(|v| v.hidden)
+                && d.focus().is_some_and(|n| d.is_inclusive_ancestor(id, n)))
+            .into()
         })
     });
     getter(b, "visibilityState", |t, _, ctx| {

@@ -1848,6 +1848,47 @@ bitmap and image budgets as canvas (16,384 per axis, 33,554,432 pixels).
 Only resizing or replacing the backing bitmap clears its taint. Transfers
 preserve taint on the returned image. PNG conversion checks readability.
 
+### Pointer and text input
+
+Only host pointer events create contacts, at most 32 per context, with
+one pending and one current capture each. Pointer lock consumes native
+activation, a permission request and an affirmative host response. Detached
+owners lose capture and lock. IME updates and commits accept at most 65,536
+UTF-8 bytes each and use the existing editor limits. Caret queries reuse the
+selection walk (at most 250,000 text fragments), without retaining a layout.
+
+### Host devices and pickers
+
+Secure-context device requests use WebPermission and the existing 128-request
+page budget. No host means no grant. Explicit notification permission, sharing,
+vibration and pickers consume trusted activation. A page may keep 16 open
+notifications (8,192 UTF-8 bytes of title, body and tag), 16 location watches
+(one poll per second and a single cached position), 65,536 UTF-8 bytes per
+share, or 99 vibration steps of at most 10,000 ms each. Position timeouts and
+maximum ages are unsigned milliseconds. Only credential-free HTTP(S) share
+links are offered to the embedder.
+
+Pickers accept 4,096 UTF-8 bytes of filters, at most 32 files and 1 MiB of
+file data per selection, 255 bytes per basename and type, or 128 bytes of
+date, time or color. No filesystem access occurs. Standard Blob storage
+limits still apply. The native multipart encoder enforces 1,024 parts and
+1 MiB including framing before the Fetch host checks a request. Native
+multipart form navigation still returns SubmissionBlocked::Multipart.
+
+### Session navigation and departure
+
+The Navigation API mirrors at most 256 entries from this document. It
+copies state through the existing 64 KiB structured history codec. URL,
+action and history limits are shared with location and history. Only one
+operation is pending and at most 32 intercept handlers may be registered on
+one navigate event. A handler can edit only a URL the core allows history
+to rewrite. A real load still uses the navigation delegate.
+
+Window names accept up to 4,096 UTF-8 bytes and survive only a same-origin,
+non-opaque document change. A beforeunload handler can request a host
+confirmation only after trusted activation and with modals enabled. A
+missing answer permits navigation. Only an explicit Cancel keeps the page.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in
@@ -1962,9 +2003,25 @@ on the documents that scripts can create and modify.
   never called as traps with an internal target (the `adoptedStyleSheets` array, a rule's style
   declaration, a storage object, the native object behind an `HTMLCollection` or `NodeList`) and do not change what a shim defines (for example a writable
   `ImageData.data`) or let a canvas setter skip its validation (`tests/inherited_traps.rs`; rules in
-  [design/JS_BINDINGS.md](design/JS_BINDINGS.md)). Not covered: shims still read built-ins such as
-  `Reflect.get` and `Function.prototype.bind` when page code calls them (only lazy installs read
-  nothing replaceable, see [design/JS_GATE.md](design/JS_GATE.md)).
+  [design/JS_BINDINGS.md](design/JS_BINDINGS.md)). Built-ins a page replaces after the shims are
+  installed (`Array.prototype` methods, iterators and index accessors, `Function.prototype.bind`,
+  `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) and a
+  superclass a page swaps under a derived interface never receive an internal object from the
+  audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
+  fonts, SVG, patterns, validation, channels and the `IndexedDB` private maps): they call
+  originals captured before any page script and loop by index over prototype-less internal arrays
+  and records (`tests/call_time_builtins.rs`; channels and `IndexedDB` are not reachable
+  from that test's context; the timeline still pushes to and spreads its internal entry buffers
+  with page-replaceable built-ins, an integrity gap only, as its entries are page-visible). Exception: `FontFaceSetLoadEvent` still hands its `{fontfaces}`
+  record, built fresh for each event and holding only public faces, to a swapped `Event` and to
+  `Array.from`. The other shims have not been audited for this yet; several of them (cookie,
+  reader, transfer, media, blob, `IndexedDB` events) pass `super(type, init)` the same way. The
+  `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
+  `length` writes as to assignments, and the canvas option lists and the payload handed to the
+  painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not
+  covered: shims still call such built-ins on objects the page already holds and on temporary
+  values that carry no binding state (strings, fresh regular expressions); see
+  [design/JS_GATE.md](design/JS_GATE.md) for the stricter rules of a lazy install.
 
 ### Scripting in `lodestone` (`lodestone::script`, `lode-html` script hook, D16)
 

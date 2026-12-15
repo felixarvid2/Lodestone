@@ -79,9 +79,11 @@
 //! the mutation log sees them.
 
 mod canvas;
+mod capture;
 mod collections;
 pub mod cssom;
 pub(crate) mod custom;
+mod devices;
 mod dialogs;
 mod document;
 mod errors;
@@ -662,6 +664,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         })?
         .root();
     let protos = Rc::new(interfaces::install(ctx)?);
+    collections::install(ctx)?;
     let shared = Shared::new(ctx, doc, protos.clone(), true);
     events::finish_install(ctx, &shared)?;
     let doc_obj = wrap(&shared, root)?;
@@ -682,6 +685,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     // Before any page script: the lazy bindings' primordials are captured here.
+    platform::lifecycle(ctx)?;
     matrix::install(ctx)?;
     let lazy = lazy::Lazy::new(ctx)?;
     media::install(ctx)?;
@@ -701,6 +705,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     fonts::install(ctx)?;
     interaction::install(ctx)?;
     permissions::install(ctx)?;
+    capture::install(ctx)?;
     timeline::install(ctx)?;
     channels::install(ctx)?;
     storage::install_indexed(ctx)?;

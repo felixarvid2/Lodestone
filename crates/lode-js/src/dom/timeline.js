@@ -2,6 +2,13 @@
 // User Timing marks. Native records have already passed the origin filter.
 (function(take){
     "use strict";
+    // Private collections are used only through methods taken before any page script.
+    const mapGet=Function.call.bind(Map.prototype.get),mapSet=Function.call.bind(Map.prototype.set),mapHas=Function.call.bind(Map.prototype.has),mapDelete=Function.call.bind(Map.prototype.delete);
+    const mapSize=Function.call.bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get);
+    const mapEntries=Function.call.bind(Map.prototype.entries),mapNext=Function.call.bind(Object.getPrototypeOf(new Map().entries()).next);
+    const setHas=Function.call.bind(Set.prototype.has),setAdd=Function.call.bind(Set.prototype.add),setClear=Function.call.bind(Set.prototype.clear);
+    // Calls fn(observer, state) for each observer, in order.
+    const eachObserver=fn=>{const it=mapEntries(observers);for(let r=mapNext(it);!r.done;r=mapNext(it))fn(r.value[0],r.value[1]);};
     if(typeof performance==="undefined")return;
     const p=performance, def=Object.defineProperty, freeze=Object.freeze, str=String;
     const mark=p.mark, measure=p.measure, user=p.getEntries;
@@ -25,22 +32,22 @@
         getEntriesByName(name,type){return this.getEntries().filter(e=>e.name===str(name)&&(type===undefined||e.entryType===str(type)))}
     }
     function enqueue(s,e){
-        if(!s.types.has(e.entryType)||s.list.length>=512)return;
-        s.list.push(e);
+        if(!setHas(s.types,e.entryType)||s.list.length>=512)return;
+        def(s.list,s.list.length,{__proto__:null,value:e,writable:true,enumerable:true,configurable:true});
         if(!pending){
             pending=true;
             queue(()=>{
                 pending=false;
                 const records=[];
-                for(const [o,s] of observers)if(s.list.length)records.push([o,s.callback,o.takeRecords()]);
-                for(const [o,callback,list] of records)if(observers.has(o)){
+                eachObserver((o,s)=>{if(s.list.length)records.push([o,s.callback,o.takeRecords()]);});
+                for(const [o,callback,list] of records)if(mapHas(observers,o)){
                     try{callback.call(o,new PerformanceObserverEntryList(list),o)}catch(e){queue(()=>{throw e})}
                 }
             });
         }
     }
     function emit(e){
-        for(const s of observers.values())enqueue(s,e);
+        eachObserver((_,s)=>enqueue(s,e));
         return e;
     }
     class PerformanceObserver{
@@ -53,19 +60,19 @@
             const one=options.type!==undefined;
             if(one===(options.entryTypes!==undefined)||!one&&options.buffered!==undefined)
                 throw new TypeError("Specify type or entryTypes");
-            if(!observers.has(this)&&observers.size>=64)throw new DOMException("Observer limit","QuotaExceededError");
+            if(!mapHas(observers,this)&&mapSize(observers)>=64)throw new DOMException("Observer limit","QuotaExceededError");
             drain();
-            const s=observers.get(this)??{types:new Set(),list:[],callback:this.callback,one};
+            const s=mapGet(observers,this)??{types:new Set(),list:[],callback:this.callback,one};
             if(s.one!==one)throw new DOMException("Cannot switch observation mode","InvalidModificationError");
             const types=one?[str(options.type)]:Array.from(options.entryTypes,str);
-            if(!one)s.types.clear();
-            for(const type of types)if(supported.includes(type))s.types.add(type);
-            observers.set(this,s);
+            if(!one)setClear(s.types);
+            for(const type of types)if(supported.includes(type))setAdd(s.types,type);
+            mapSet(observers,this,s);
             if(options.buffered)for(const e of entries())if(e.entryType===types[0]&&(e!==navigation||loaded))enqueue(s,e);
         }
-        disconnect(){observers.delete(this)}
+        disconnect(){mapDelete(observers,this)}
         takeRecords(){
-            const s=observers.get(this);if(!s)return [];
+            const s=mapGet(observers,this);if(!s)return [];
             const a=s.list;s.list=[];return a.sort(order);
         }
     }

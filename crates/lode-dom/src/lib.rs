@@ -849,6 +849,9 @@ impl Document {
             self.set_layer(*node, None);
         }
         if let Mutation::Attribute { node, name } = &m {
+            if name == "type" {
+                self.set_files_selected(*node, false)
+            }
             self.reset_canvas(*node, name)
         }
         self.react(&m, old);

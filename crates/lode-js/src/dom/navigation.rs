@@ -413,7 +413,9 @@ fn update(this: &JsValue, args: &[JsValue], replace: bool, ctx: &mut Context) ->
     if !(n.can_rewrite)(&n.url, &url) {
         return Err(s.exc("SecurityError", "cannot rewrite the document URL"));
     }
-    n.edit(&s, url, Some(state), replace)
+    n.edit(&s, url, Some(state), replace)?;
+    drop(n);
+    signal(ctx, if replace { "replace" } else { "push" })
 }
 
 fn state(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -548,6 +550,16 @@ impl crate::JsContext {
         }
         install(&mut self.ctx).map_err(crate::convert_error)?;
         *shared.navigation.borrow_mut() = Some(nav);
+        let cb = super::platform::factory(
+            &mut self.ctx,
+            include_str!("navigation/api.js"),
+            &[entry_info],
+        )
+        .map_err(crate::convert_error)?;
+        self.ctx.insert_data(Api(cb
+            .as_callable()
+            .ok_or_else(illegal)
+            .map_err(crate::convert_error)?));
         Ok(())
     }
 }
@@ -583,4 +595,55 @@ fn install(ctx: &mut Context) -> JsResult<()> {
         ctx,
     )?;
     Ok(())
+}
+
+struct Api(JsObject);
+
+pub(super) fn signal(ctx: &mut Context, reason: &str) -> JsResult<JsValue> {
+    if let Some(api) = ctx.get_data::<Api>() {
+        let cb = api.0.clone();
+        cb.call(&JsValue::undefined(), &[string(reason)], ctx)?;
+    }
+    Ok(JsValue::undefined())
+}
+
+// Only the active document's own position is exposed. Cross-document
+// history slots, including their URLs and state, are never enumerated.
+fn entry_info(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use boa_engine::object::builtins::JsArray;
+    let s = events::shared_of(ctx)?;
+    if args.len() == 2 {
+        return HistoryState::copy(&args[1], &s.protos.dom_exception, ctx)?.read(ctx);
+    }
+    let handle = nav(&s)?;
+    if let Some(v) = args.first() {
+        let raw = text(&s, v, ctx)?;
+        let n = handle.borrow();
+        let url = resolve(&s, &n, &raw)?;
+        check_url(&s, &url)?;
+        let fragment = url[..url::Position::AfterQuery] == n.url[..url::Position::AfterQuery]
+            && (url.fragment().is_some() || n.url.fragment().is_some());
+        let can = (n.can_rewrite)(&n.url, &url);
+        return Ok(
+            JsArray::from_iter([string(url.as_str()), fragment.into(), can.into()], ctx).into(),
+        );
+    }
+    let (index, url, data, revision) = {
+        let n = handle.borrow();
+        (
+            n.position.index,
+            string(n.url.as_str()),
+            n.position.state.clone(),
+            n.revision,
+        )
+    };
+    let value = match data {
+        Some(data) => data.read(ctx)?,
+        None => JsValue::undefined(),
+    };
+    Ok(JsArray::from_iter(
+        [(index as f64).into(), url, value, (revision as f64).into()],
+        ctx,
+    )
+    .into())
 }

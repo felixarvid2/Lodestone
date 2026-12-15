@@ -382,8 +382,10 @@ original receiver, so accessors and assignments behave as before). Invariants, t
   `lazy.js` and to each binding as an argument. A lazy binding reads nothing else while it
   installs: descriptors are prototype-less (`{__proto__: null, ...}`), loops index own elements of
   array literals (no `for`-`of`, spread or destructuring), maps are filled through the uncurried
-  `Map.prototype.set`. Built-ins its functions use later, when page code calls them, are read as
-  before; an eager install has the same call-time behaviour. The test replaces
+  `Map.prototype.set`. Built-ins its functions use later, when page code calls them, follow the
+  call-time rule of [JS_BINDINGS.md](JS_BINDINGS.md) ("JavaScript shims"): any that receive an
+  internal object come from the record too (`sheets.js`); an eager install has the same call-time
+  behaviour. The test replaces
   `Function.prototype.call`, `bind` and `apply`, `Object.defineProperty` and the other `Object` and
   `Reflect` statics, `WeakMap` and `Map` methods, `Array.prototype.push`, `Symbol.iterator`,
   `Array.from`, the `Symbol`, `Map`, `Proxy`, `WeakMap`, `String`, `TypeError`, `DOMException` and
@@ -1068,6 +1070,38 @@ CSS.supports shares the @supports parser. Layer, supports, container and page
 rules round-trip through the sheet mutation path. Page rules have no print
 renderer. OffscreenCanvas runs on the page thread, with a transferred HTML
 canvas acting as the visible backing surface. No worker transfer is exposed.
+
+### Pointer, IME and selection
+
+Capture redirects pointer input within the current document. Pointer lock
+uses WebPermission and the embedder supplies motion. View::ime_preedit,
+ime_commit and ime_cancel report composition to the focused editor. The
+host displays preedit text until committed. Alt activates access keys
+(Control and Alt on macOS). View::send_key_at accepts left, right and keypad
+locations. InputEvent::Key defaults to the standard location. Selection
+movement and point lookups operate on visible, selectable text runs in
+layout order. Vertical movement assumes horizontal, unidirectional text.
+
+### Device callbacks and file inputs
+
+The embedder may answer WebPermission with a location in ten-millionths of
+a degree, an accuracy in millimetres, a picked value or named byte buffers.
+The location provider must honour the requested deadline. View can relay
+notification clicks and closures by id. In-page FileList, required validation
+and FormData reflect a selection. File data can be sent in multipart Fetch
+requests. The existing navigation refusal for multipart form POST remains
+a separate core task in part 17. Date and time controls retain text rendering.
+
+### Navigation and document lifetime
+
+Navigation entries reflect push, replacement and traversal in the current
+document. Handler promises settle before navigatesuccess. A document load
+uses the existing location path, with no transfer of callbacks into a
+new realm. There is no back-forward cache. Pageshow and pagehide therefore
+report persisted false. A WebPermission BeforeUnload request carries no
+page-supplied prompt text. Last-modified dates are shown in UTC, using
+the response header when present and the context creation time otherwise.
+Focus requires a connected focused element and a visible scripted page.
 
 ### What does not exist
 

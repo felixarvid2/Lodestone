@@ -2346,6 +2346,16 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
+- [ ] (claude session) Extend the page image loader to track detached Image objects created by
+  script. Its current sync pass discovers connected images only. Keep the candidate selection,
+  origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
+  Test decode before insertion, replacement of src while pending, and teardown.
+
+- [ ] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
+  The core currently returns SubmissionBlocked::Multipart before building the entry list.
+  Keep navigation checks, resubmission policy, byte limits, disabled controls and CSP in the
+  core. Part 25 supplies activated file selection and binary multipart FormData for script Fetch.
+
 - [ ] (claude session) Add incremental script-fetch body delivery for EventSource. The current
   completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
   checks before exposing any bytes. Include cancellation on teardown and bounded backpressure.
@@ -2553,13 +2563,22 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
   option tables, and the native collections' proxy built with a prototype-less handler (see
   "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
-- [ ] (claude session) Shim hardening, second part: the `adoptedStyleSheets` proxy has only a
-  `set` trap, so `Object.defineProperty` or `delete` on an index changes the internal array past
-  the quota and without telling Rust. Call-time code still reads built-ins the page can replace
-  with the internal object as `this` or argument (`t.slice()` and `t[k]=v` in that `set` trap,
-  `v.bind(t)`/`v.apply(t,args)` in the rule-style proxy, spread in `ownKeys` traps). The state
-  objects in `sheets.js` inherit page properties. Collection getters on `HTMLCollection.prototype`
-  see the unwrapped collection.
+- [x] (claude session) Shim hardening, second part: observable-array traps for
+  `adoptedStyleSheets` (quota, checks and sync on every write), call-time built-ins taken before
+  any page script in the audited shims, prototype-less state records, collections unwrapped
+  through a host weak map with the proxy as receiver, and CSSOM and Typed OM objects made without
+  running a superclass the page can swap (`lode-js/tests/call_time_builtins.rs`).
+- [ ] (claude session) Shim hardening, third part: audit the remaining shims for internal objects
+  handed to page-replaceable built-ins or a swapped superclass (fetch, XHR, abort, streams,
+  `IndexedDB`, walk, ranges, custom elements, layout observers, interaction, layers, forms, media,
+  reader, transfer, blob, subtle, URL, clone, cookies, ARIA, idle, user timing, and the timeline's
+  entry buffers); `super(type, init)` in the event shims (cookie change, progress, transfer, media,
+  `IndexedDB` version change, blob, `FontFaceSetLoadEvent`) and the internal transformers passed
+  to a swappable parent in compression and streams; patterns not yet swept (`.values()`,
+  `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`). From the review: separate
+  state maps per CSSOM interface instead of one shared `states` map, a brand check instead of
+  `instanceof HTMLLinkElement` in `linked()`, and Typed OM's math size budget taking a negative
+  value from a `CSSUnitValue` whose prototype was swapped.
 
 ## Engine work, part 18 (Claude sessions)
 
@@ -2590,12 +2609,23 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `attr()` content and with their own `counter-increment`/`set`/`reset` (the text is computed
   again), and the container cache takes `overflow: hidden` roots with their floats and `overflow:
   clip` containers at any level.
+  The container cache also takes list items (as containers and as text blocks laid out in place;
+  the outside marker, spec and `::marker` style by value, is a key of the entry), generated text
+  (`::before`, `::after` and inside markers, keyed by element, text and style by value), so a
+  counter change before a container that renumbers its items fails the lookup, and roots with
+  `overflow: auto` or `scroll` (laid out as `hidden` is; scroll state comes from the finished
+  tree). Box generation also keeps containers with their own `::before`/`::after` (the start of
+  the first run and the end of the last), and a run that is blank but for computed generated text
+  when its new text is not blank. `View::debug_check_incremental_layout` compares the display list
+  scrolled by the kept scroll offsets, and the relayout fuzzer scrolls.
   Open: reusing a moved container at a new position exactly (needs containers laid out in their
-  own frame, which changes full layouts), other containers with floats (`overflow: auto` or
-  `scroll`, a float after an anonymous block, floats entering a container), list items in the
-  container cache, `inline-block`s holding blocks or atomic inlines, form controls, generated
-  text in the container cache, emphasis marks, text shadows, `counter-reset` on an inline
-  element's pseudo-element, and in box generation containers' own `::before`/`::after`.
+  own frame, which changes full layouts), other containers with floats (a scroll container below
+  an entry's root, a float after an anonymous block, floats entering a container), marker images
+  and `flow-root list-item` in the container cache, `inline-block`s holding blocks or atomic
+  inlines, form controls, emphasis marks, text shadows, `counter-reset` on an inline element's
+  pseudo-element, a container's own `::before`/`::after` that is not inline text (a block, an
+  inline box) or blank where the kept box has no anonymous block, and in box generation a
+  container with a list item child kept whole.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.
@@ -3151,14 +3181,14 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `DOMPointReadOnly`/`DOMPoint` (`matrixTransform`, `fromPoint`) and `DOMQuad` (`fromRect`,
   `fromQuad`, `getBounds`). Wire canvas `getTransform` and `setTransform(DOMMatrix)` to them
   (`canvas.js` is lazy: follow its rules). Tests against spec examples.
-- [ ] (claimed: claude) Pointer capture and pointer lock: `setPointerCapture`,
+- [x] (claimed: claude) Pointer capture and pointer lock: `setPointerCapture`,
   `releasePointerCapture` and `hasPointerCapture` (`NotFoundError` for an unknown pointer id),
   `gotpointercapture`/`lostpointercapture`, pointer events retargeted to the capturing element,
   implicit release on `pointerup`/`pointercancel` and when the element leaves the document.
   `requestPointerLock()` through a host `ViewEvent` with transient activation (refused without a
   host), `document.pointerLockElement`, `exitPointerLock`, `pointerlockchange`/`pointerlockerror`
   and `movementX`/`movementY` on mouse events. Tests through `lodestone`.
-- [ ] (claimed: claude) Composition and keyboard details: a host IME path on `View` (preedit
+- [x] (claimed: claude) Composition and keyboard details: a host IME path on `View` (preedit
   text, commit, cancel) that fires `compositionstart`/`compositionupdate`/`compositionend` as
   `CompositionEvent`s, `beforeinput`/`input` with `isComposing` and the composition `inputType`s,
   and inserts the committed text in text controls and `contenteditable`. `KeyboardEvent`
@@ -3181,7 +3211,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   incrementally, add a `(claude session)` task to part 17 instead of buffering whole responses.
   Caps on line length, event data size, buffered bytes and open sources per page; sources close on
   teardown. Tests with a local server.
-- [ ] (claimed: claude) Host-mediated device APIs: `Notification` (`permission`,
+- [x] (claimed: claude) Host-mediated device APIs: `Notification` (`permission`,
   `requestPermission` with transient activation, the constructor shown through a host
   `ViewEvent`, `close`, `show`/`click`/`close`/`error` events), `navigator.geolocation`
   (`getCurrentPosition`, `watchPosition`, `clearWatch`, `PositionOptions` with `timeout` and
@@ -3223,13 +3253,13 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   and `scheduler.yield()`, mapped onto the event loop's task queue (higher priority first, FIFO
   within a priority, never starving the rendering update). Caps on queued tasks. Tests in
   `lode-js`.
-- [ ] (claimed: claude) Caret and selection from points: `document.caretPositionFromPoint(x, y)`
+- [x] (claimed: claude) Caret and selection from points: `document.caretPositionFromPoint(x, y)`
   (`CaretPosition` with `offsetNode`, `offset` and `getClientRect`) and `caretRangeFromPoint`,
   from the layout's hit testing on text runs; `Selection.modify('move' | 'extend', direction,
   'character' | 'word' | 'line' | 'lineboundary')` using the layout's line boxes; and
   `Selection.setBaseAndExtent`, `extend`, `collapseToStart`/`collapseToEnd` and
   `containsNode` if missing. Tests through `lodestone` on wrapped text, bidi-free.
-- [ ] (claimed: claude) The Navigation API for same-document navigations: `navigation`
+- [x] (claimed: claude) The Navigation API for same-document navigations: `navigation`
   (`currentEntry`, `entries()`, `canGoBack`/`canGoForward`, `navigate`, `reload`, `back`,
   `forward`, `traverseTo`, `updateCurrentEntry`), `NavigationHistoryEntry` (`url`, `key`, `id`,
   `index`, `sameDocument`, `getState`), and the `navigate` event with `intercept()` (handler
@@ -3237,7 +3267,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `currententrychange`, kept in step with `history` and `location`. Cross-document navigations go
   through the existing navigation path unchanged. Caps on entries and state size. Tests through
   `lodestone`.
-- [ ] (claimed: claude) Page lifecycle completion: `beforeunload` (a confirmation through a host
+- [x] (claimed: claude) Page lifecycle completion: `beforeunload` (a confirmation through a host
   `ViewEvent` when a listener calls `preventDefault` or sets `returnValue`, only after a user
   activation; navigation continues without a host), `pageshow`/`pagehide` with `persisted`
   false, `unload`, `readystatechange` with `document.readyState` moving through `loading`,

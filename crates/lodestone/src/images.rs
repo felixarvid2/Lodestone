@@ -540,6 +540,9 @@ impl PageImages {
     }
 
     pub(crate) fn script_status(&self, id: NodeId) -> Option<(String, u32, u32, bool)> {
+        if self.invalid.contains(&id) {
+            return Some((String::new(), 0, 0, true));
+        }
         let c = self.node_choice.get(&id)?;
         let key = (c.url.clone(), c.cors);
         let size = self

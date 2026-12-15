@@ -102,7 +102,7 @@ mod stylesheets;
 mod submit;
 mod transitions;
 mod windows;
-pub use lode_js::dom::permissions::{Decision as WebDecision, Request as WebRequest};
+pub use lode_js::dom::permissions::{Decision as WebDecision, PickedFile, Request as WebRequest};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -285,6 +285,7 @@ impl Engine {
             load_finished_waiting: None,
             counters: DebugCounters::default(),
             header_refresh: None,
+            header_modified: None,
             header_referrer_policy: lode_net::ReferrerPolicy::Default,
             header_csp: lode_net::Csp::default(),
             next_is_xml: false,
@@ -996,7 +997,10 @@ struct Page {
     /// (the iframes from the page down): key events go to its `<body>` (see the `dom_events`
     /// module). Cleared when the page's or another document's element gets the focus.
     focused_frame: Option<Vec<lode_dom::NodeId>>,
+    activated: bool,
     held_keys: Vec<Key>,
+    composition: Option<lode_dom::NodeId>,
+    commit_data: Option<String>,
     /// The page's place in the view's window tree; `None` without scripts.
     window: Option<windows::WindowHandle>,
     frame_env: frames::FrameEnv,
@@ -1577,6 +1581,7 @@ pub struct View {
     counters: DebugCounters,
     /// The `Refresh` header of the document being committed, taken by `commit_page`.
     header_refresh: Option<String>,
+    header_modified: Option<i64>,
     /// The `Referrer-Policy` header of the document being committed, taken by `build_page`.
     header_referrer_policy: lode_net::ReferrerPolicy,
     /// The `Content-Security-Policy` headers of the document being committed, taken by
@@ -2133,16 +2138,38 @@ impl View {
                 first_debug_difference(&page.layout, &expected)
             ));
         }
-        // Sticky offsets depend on the scroll position, not on the layout: the page applies
-        // them to a copy of its tree before painting (see `Page::rebuild_paint`).
-        let painted = if lode_layout::has_sticky(&expected) {
+        // The scroll offsets of scroll containers (set by script or the user) are kept by
+        // element and clamped to the containers of the laid-out tree: they must be offsets a
+        // layout from scratch allows, and the page paints its tree scrolled by them, then its
+        // sticky boxes moved for the scroll position (see `Page::rebuild_paint`).
+        if !page.offsets.is_empty() {
+            let containers = lode_layout::scroll_containers(&expected);
+            for (n, off) in &page.offsets {
+                if !containers
+                    .iter()
+                    .any(|c| c.node == *n && c.clamp(*off) == *off)
+                {
+                    return Err(format!(
+                        "the scroll offset {off:?} of node {} is not one a layout from scratch \
+                         allows",
+                        n.index()
+                    ));
+                }
+            }
+        }
+        let scrolled = if page.offsets.is_empty() {
+            expected
+        } else {
+            lode_layout::apply_scroll(&expected, &page.offsets)
+        };
+        let painted = if lode_layout::has_sticky(&scrolled) {
             let at = lode_layout::Point {
                 x: 0.0,
                 y: self.scroll_y,
             };
-            lode_layout::apply_sticky(&expected, at)
+            lode_layout::apply_sticky(&scrolled, at)
         } else {
-            expected
+            scrolled
         };
         let from_scratch = lode_paint::build_display_list(&painted);
         if page.display_list != from_scratch {
@@ -2372,7 +2399,7 @@ impl View {
                 key,
                 modifiers,
                 pressed,
-            } => self.key_input(key, modifiers, pressed),
+            } => self.send_key_at(key, modifiers, pressed, 0),
             other => self.pointer_input(other),
         }
     }
@@ -3095,6 +3122,9 @@ impl View {
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             return LoadOutcome::Failed(LoadError::Denied);
         }
+        if entry.download.is_none() && !self.allow_unload() {
+            return LoadOutcome::Failed(LoadError::Aborted);
+        }
         self.events.push_back(ViewEvent::NavigationStarted {
             nav,
             url: url.clone(),
@@ -3222,6 +3252,7 @@ impl View {
         match net::decode_document(&doc) {
             Ok((text, encoding)) => {
                 self.header_refresh = doc.refresh.clone();
+                self.header_modified = doc.modified;
                 self.header_referrer_policy = doc.referrer_policy;
                 self.header_csp = doc.csp.clone();
                 self.next_is_xml = net::is_xml_kind(&doc.kind);
@@ -3277,6 +3308,7 @@ impl View {
     /// [`EngineConfig::error_pages`] commits the built-in error page for the failed URL (the
     /// history entry keeps the real URL, so reload retries it).
     fn fail_navigation(&mut self, nav: NavigationId, target: NavTarget, error: LoadError) {
+        self.navigation_signal("denied");
         let url = target.url();
         self.fail_load(nav, url.clone(), error.clone());
         let shown = self.engine_config.error_pages
@@ -3326,6 +3358,10 @@ impl View {
             self.dom_dispatch(
                 lode_js::dom::HostTarget::Window,
                 &lode_js::dom::HostEvent::new("pagehide", false, false),
+            );
+            self.dom_dispatch(
+                lode_js::dom::HostTarget::Window,
+                &lode_js::dom::HostEvent::new("unload", false, false),
             );
         }
         let old_title = self.title();
@@ -3445,6 +3481,17 @@ impl View {
                 host.set_viewport(self.viewport.style_viewport());
                 host.configure_view(self.hidden, self.max_touch);
                 host.online = self.online;
+                host.modified = self.header_modified.take();
+                if let Some(old) = self
+                    .page
+                    .as_ref()
+                    .filter(|p| !origin.is_opaque() && origin.same_origin(&p.origin))
+                    && let Some(s) = old.script.as_ref()
+                {
+                    host.window_name =
+                        s.el.as_ref()
+                            .map_or_else(|| s.window_name.clone(), |el| el.js().window_name());
+                }
                 host.charset = encoding.name();
                 host.windows = window.as_ref().map(windows::WindowHandle::context);
                 host.loader = script_loader::Loader::new(
@@ -3667,7 +3714,10 @@ impl View {
             policy,
             subframes: frames::FrameSet::default(),
             focused_frame: None,
+            activated: false,
             held_keys: Vec::new(),
+            composition: None,
+            commit_data: None,
             window,
             frames_reported: Default::default(),
             frames_blocked: Vec::new(),

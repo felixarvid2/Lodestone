@@ -1698,3 +1698,394 @@ fn transferred_canvas_is_visible_and_resizes() {
         assert_ne!(px(&v.render(), 25, 25), RED);
     });
 }
+
+#[test]
+fn captures_pointer_across_rows_and_releases_on_up_or_removal() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<div id=a></div><div id=b></div><script>
+ const a=document.getElementById("a");
+ try{a.setPointerCapture(77)}catch(e){console.log(e.name)}
+ a.onpointerdown=e=>{a.setPointerCapture(e.pointerId);console.log(a.hasPointerCapture(e.pointerId))};
+ a.ongotpointercapture=e=>console.log("got",e.pointerId);
+ a.onpointermove=e=>console.log("move",e.movementY);
+ a.onpointerup=e=>console.log("up");
+ document.onlostpointercapture=e=>console.log("lost",a.hasPointerCapture(e.pointerId));
+ document.onpointerlockerror=()=>console.log("denied");
+ a.requestPointerLock().catch(()=>{});
+ </script>"#,
+        );
+        assert_eq!(messages(&ev), ["NotFoundError", "denied"]);
+        let down = || InputEvent::PointerDown {
+            x: 15.,
+            y: 10.,
+            button: PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        v.send_input(down());
+        v.send_input(InputEvent::PointerMove { x: 15., y: 72. });
+        v.send_input(InputEvent::PointerUp {
+            x: 15.,
+            y: 72.,
+            button: PointerButton::Primary,
+            modifiers: Default::default(),
+        });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["true", "got 1", "move 62", "up", "lost false"]
+        );
+        v.send_input(down());
+        v.evaluate_script("a.remove()");
+        assert_eq!(messages(&settle(&mut v)), ["true", "got 1", "lost false"]);
+    });
+}
+
+#[test]
+fn composition_and_keypress_in_editors() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<input id=f><div id=e contenteditable>ab</div><button accesskey=z>go</button><script>
+ const f=document.getElementById("f"),e=document.getElementById("e");f.focus();
+ document.oncompositionstart=e=>console.log(e.type,e instanceof CompositionEvent);
+ document.oncompositionend=e=>console.log("end",e.data);
+ document.oncompositionupdate=e=>console.log(e.data);
+ document.oninput=e=>console.log(e.inputType,e.data,e.isComposing);
+ document.onkeydown=e=>console.log("down",e.keyCode,e.repeat,e.isComposing);
+ document.onkeypress=e=>console.log("press",e.charCode,e.which);
+ document.querySelector("button").onclick=()=>console.log("access");
+ </script>"#,
+        );
+        v.ime_preedit("a");
+        key(&mut v, Key::Char('a'));
+        v.ime_commit("å");
+        v.evaluate_script("console.log(f.value);e.focus()");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "compositionstart true",
+                "a",
+                "insertCompositionText a true",
+                "down 229 false true",
+                "insertFromComposition å false",
+                "end å",
+                "å"
+            ]
+        );
+        v.ime_commit("漢");
+        v.evaluate_script("console.log(e.textContent)");
+        key(&mut v, Key::Char('a'));
+        v.send_input(InputEvent::Key {
+            key: Key::Char('z'),
+            pressed: true,
+            modifiers: Modifiers {
+                alt: true,
+                ctrl: cfg!(target_os = "macos"),
+                ..Default::default()
+            },
+        });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "compositionstart true",
+                "insertFromComposition 漢 false",
+                "end 漢",
+                "ab漢",
+                "down 65 false false",
+                "press 97 97",
+                "down 90 false false",
+                "access"
+            ]
+        );
+        v.evaluate_script("f.focus()");
+        v.ime_preedit("x");
+        v.ime_cancel();
+        v.evaluate_script("console.log(f.value)");
+        assert_eq!(messages(&settle(&mut v)).last().unwrap(), "å");
+    });
+}
+
+fn hosted_page(
+    html: &str,
+    handler: impl Fn(&lodestone::WebRequest) -> lodestone::WebDecision + 'static,
+) -> View {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mock = std::sync::Arc::new(lode_net::MockFetcher::new());
+    mock.respond(
+        url().as_str(),
+        200,
+        &[("Content-Type", "text/html")],
+        html.as_bytes(),
+    );
+    let mut v = engine.create_view_with(
+        ViewConfig {
+            width: 200,
+            height: 200,
+            scale_factor: 1.,
+        },
+        lodestone::ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock),
+            policy: None,
+        },
+    );
+    v.set_permission_handler(move |event| match event {
+        ViewEvent::WebPermission { origin, request } if origin == "https://a.test" => {
+            handler(request)
+        }
+        _ => lodestone::WebDecision::Deny,
+    });
+    v.set_load_mode(lodestone::LoadMode::Immediate);
+    v.load_url(url().as_str());
+    v
+}
+#[test]
+fn pointer_lock_needs_a_real_click_and_permission() {
+    big_stack(|| {
+        use lodestone::{WebDecision, WebRequest};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}div{height:50px}</style><div></div><script>
+ const t=document.querySelector('div');
+ t.onclick=()=>t.requestPointerLock().catch(e=>console.log(e.name));
+ document.onpointerlockchange=()=>console.log(document.pointerLockElement===t);
+ t.click();
+ </script>"#,
+            |r| {
+                if matches!(r, WebRequest::PointerLock | WebRequest::LeavePointerLock) {
+                    WebDecision::Grant
+                } else {
+                    WebDecision::Deny
+                }
+            },
+        );
+        assert_eq!(messages(&settle(&mut v)), ["NotAllowedError"]);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["true"]);
+        v.evaluate_script("document.exitPointerLock()");
+        assert_eq!(messages(&settle(&mut v)), ["false"]);
+    });
+}
+
+#[test]
+fn devices_are_hosted_and_activation_is_consumed() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}button{height:50px;width:180px}</style>
+ <button>act</button><script>
+ const t=document.querySelector("button");
+ navigator.geolocation.getCurrentPosition(p=>console.log(p.coords.latitude,p.coords.longitude,p.coords.accuracy));
+ navigator.permissions.query({name:"notifications"}).then(p=>console.log(p.state));
+ Notification.requestPermission().then(x=>console.log("fake",x));
+ let step=0;
+ t.onclick=async()=>{
+ if(!step++){
+   console.log(await Notification.requestPermission());
+   const n=new Notification("hello",{body:"body"});n.onshow=()=>console.log("show");
+   n.onclick=()=>{console.log("click");n.close()};n.onclose=()=>console.log("close");
+ }else if(step===2){
+   console.log(navigator.canShare({text:"hi"}));await navigator.share({text:"hi"});console.log("shared")
+ }else console.log(navigator.vibrate([5,2,1]),navigator.vibrate(4));
+ };
+ </script>"#,
+            |r| match r {
+                R::Query(_)
+                | R::RequestNotifications
+                | R::ShowNotification { .. }
+                | R::CloseNotification(_)
+                | R::Share { .. }
+                | R::CanShare { .. }
+                | R::Vibrate(_) => D::Grant,
+                R::Position { .. } => D::Location {
+                    latitude_e7: 123000000,
+                    longitude_e7: 45000000,
+                    accuracy_mm: 4000,
+                },
+                _ => D::Deny,
+            },
+        );
+        let ev = settle(&mut v);
+        let out = messages(&ev);
+        for s in ["12.3 4.5 4", "granted", "fake denied"] {
+            assert!(out.iter().any(|e| e == s), "{ev:?}")
+        }
+        click_row(&mut v, 0);
+        let ev = settle(&mut v);
+        assert_eq!(messages(&ev), ["granted", "show"]);
+        let id = ev
+            .iter()
+            .find_map(|e| match e {
+                ViewEvent::WebPermission {
+                    request: R::ShowNotification { id, .. },
+                    ..
+                } => Some(*id),
+                _ => None,
+            })
+            .unwrap();
+        v.notification_clicked(id);
+        assert_eq!(messages(&settle(&mut v)), ["click", "close"]);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["true", "shared"]);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["true false"]);
+    });
+}
+#[test]
+fn activated_files_reach_formdata_with_metadata_and_bytes() {
+    big_stack(|| {
+        use lodestone::{PickedFile, WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}input{width:160px;height:50px}</style>
+ <form><input type=file name=picture multiple accept="image/png"><input type=color></form>
+ <script>
+ const [i,c]=document.querySelectorAll("input");
+ try{i.showPicker()}catch(e){console.log(e.name)}
+ i.oninput=()=>console.log("input");
+ i.onchange=async()=>{
+ const f=new FormData(i.form).get("picture");
+ console.log(i.files instanceof FileList,i.files.item(0)===f,f.name,f.type,f.lastModified,(new Uint8Array(await f.arrayBuffer()))[1]);
+ const req=new Request("/upload",{method:"POST",body:new FormData(i.form)});
+ console.log(req.headers.get("content-type").startsWith("multipart/form-data"),new Uint8Array(await req.arrayBuffer()).includes(255));
+ };
+ c.onclick=()=>{c.showPicker();console.log(c.value)};
+ </script>"#,
+            |r| match r {
+                R::Picker {
+                    kind,
+                    accept,
+                    multiple: true,
+                    ..
+                } if kind == "file" && accept == "image/png" => D::Files(vec![PickedFile {
+                    name: "a.png".into(),
+                    content_type: "image/png".into(),
+                    last_modified: 31,
+                    bytes: vec![0, 255, 42],
+                }]),
+                R::Picker { kind, .. } if kind == "color" => D::Text("#ff1234".into()),
+                _ => D::Deny,
+            },
+        );
+        assert_eq!(messages(&settle(&mut v)), ["NotAllowedError"]);
+        click_row(&mut v, 0);
+        let ev = settle(&mut v);
+        assert_eq!(
+            messages(&ev),
+            ["input", "true true a.png image/png 31 255", "true true"],
+            "{ev:?}"
+        );
+        click_row(&mut v, 1);
+        assert_eq!(messages(&settle(&mut v)), ["#ff1234"]);
+    });
+}
+
+#[test]
+fn picker_denial_cancel_reset_and_caps() {
+    big_stack(|| {
+        use lodestone::{PickedFile, WebDecision as D, WebRequest as R};
+        let page = r#"<!doctype html><style>body{margin:0}button{width:140px;height:50px}</style>
+ <button>act</button><form><input type=file required></form>
+ <script>
+ const t=document.querySelector('input');t.addEventListener('cancel',()=>console.log("cancel"));
+ document.querySelector('button').onclick=()=>{try{t.showPicker()}catch(e){console.log(e.name)}};
+ </script>"#;
+        let mut v = hosted_page(page, |_| D::Deny);
+        settle(&mut v);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["NotSupportedError"]);
+        let count = std::cell::Cell::new(0);
+        let mut v = hosted_page(page, move |r| match r {
+            R::Picker { .. } => {
+                let n = count.get();
+                count.set(n + 1);
+                if n == 0 {
+                    D::Cancel
+                } else {
+                    D::Files(vec![PickedFile {
+                        name: "a".into(),
+                        content_type: String::new(),
+                        last_modified: 0,
+                        bytes: vec![0; if n == 1 { 1048577 } else { 0 }],
+                    }])
+                }
+            }
+            _ => D::Deny,
+        });
+        settle(&mut v);
+        for expected in ["cancel", "QuotaExceededError"] {
+            click_row(&mut v, 0);
+            assert_eq!(messages(&settle(&mut v)), [expected]);
+        }
+        click_row(&mut v, 0);
+        settle(&mut v);
+        v.evaluate_script("console.log(t.files.length,t.checkValidity()); t.form.reset();console.log(t.files.length,t.checkValidity())");
+        assert_eq!(messages(&settle(&mut v)), ["1 true", "0 false"]);
+    });
+}
+
+#[test]
+fn beforeunload_requires_activation_and_a_host_veto() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let body = r#"<!doctype html><button>ok</button><script>window.onbeforeunload=e=>{e.returnValue="stay"};</script>"#;
+        let mut v = hosted_page(body, |_| D::Cancel);
+        settle(&mut v);
+        v.load_html("<p>other", Url::parse("https://a.test/other").unwrap());
+        assert!(v.url().unwrap().as_str().ends_with("/other"));
+        let mut v = hosted_page(body, |_| D::Cancel);
+        settle(&mut v);
+        click_at(&mut v, 13., 14.);
+        v.load_html("<p>other", Url::parse("https://a.test/other").unwrap());
+        let ev = settle(&mut v);
+        assert!(
+            ev.iter().any(|e| matches!(
+                e,
+                ViewEvent::WebPermission {
+                    request: R::BeforeUnload,
+                    ..
+                }
+            )),
+            "{ev:?}"
+        );
+        assert_eq!(v.url(), Some(&url()));
+    });
+}
+
+#[test]
+fn keypad_location_repeat_and_invalid_image_status() {
+    big_stack(|| {
+        let (mut v, mut ev) = load(
+            true,
+            r#"<img src='http://['><script>
+ const img=document.querySelector('img');img.onerror=()=>console.log(img.complete,img.currentSrc==="",img.naturalWidth);
+ document.onkeydown=e=>console.log(e.code,e.location,e.keyCode,e.getModifierState("Shift"),e.repeat);
+ document.onkeypress=e=>console.log("press",e.charCode,e.which);
+ </script>"#,
+        );
+        ev.extend(settle(&mut v));
+        assert_eq!(messages(&ev), ["true true 0"]);
+        for pressed in [true, true, false] {
+            v.send_key_at(
+                Key::Char('2'),
+                Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                pressed,
+                3,
+            )
+        }
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "Numpad2 3 98 true false",
+                "press 50 50",
+                "Numpad2 3 98 true true",
+                "press 50 50"
+            ]
+        );
+    });
+}

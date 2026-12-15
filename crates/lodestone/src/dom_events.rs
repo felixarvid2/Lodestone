@@ -149,10 +149,24 @@ fn key_names(key: Key) -> (String, String) {
 }
 
 /// A keyboard event of type `keydown` or `keyup` for `key`.
-fn key_event(key: Key, modifiers: Modifiers, pressed: bool, repeat: bool) -> HostEvent {
-    let (name, code) = key_names(key);
+fn key_event(
+    key: Key,
+    modifiers: Modifiers,
+    pressed: bool,
+    repeat: bool,
+    location: u32,
+) -> HostEvent {
+    let (name, mut code) = key_names(key);
+    if location == 3 {
+        match key {
+            Key::Char(c) if c.is_ascii_digit() => code = format!("Numpad{c}"),
+            Key::Enter => code = "NumpadEnter".into(),
+            _ => {}
+        }
+    }
     HostEvent {
         kind: HostEventKind::Keyboard,
+        location,
         repeat,
         key: name,
         code,
@@ -207,6 +221,16 @@ impl View {
     /// Dispatches `event` at `target` of the page and returns whether it was **not** canceled.
     /// Queues what listeners reported and wakes the view when they left DOM changes.
     pub(crate) fn dom_dispatch(&mut self, target: HostTarget, event: &HostEvent) -> bool {
+        if ((matches!(event.type_.as_str(), "pointerdown" | "mousedown") && event.button == 0)
+            || (event.type_ == "keydown"
+                && event.key != "Escape"
+                && !event.ctrl
+                && !event.meta
+                && !event.alt))
+            && let Some(page) = self.page.as_mut()
+        {
+            page.activated = true
+        }
         // Through the page lease (see `cssom`), so that listeners can read geometry and computed
         // style; the lease delivers the listeners' reports when it ends.
         let Some(allowed) = self.run_in_page(|host, doc| host.dispatch(doc, target, event)) else {
@@ -442,7 +466,13 @@ impl View {
     /// `keydown` or `keyup` for `key`. Returns false when a `keydown` was canceled (the caller
     /// skips the key's own action). A canceled `keydown` also swallows the key's text until the
     /// `keyup`.
-    pub(crate) fn dom_key(&mut self, key: Key, modifiers: Modifiers, pressed: bool) -> bool {
+    pub(crate) fn dom_key(
+        &mut self,
+        key: Key,
+        modifiers: Modifiers,
+        pressed: bool,
+        location: u32,
+    ) -> bool {
         // A frame's document has the focus: its context gets the key, the page nothing. That is
         // the frame's focused element, else the `<body>` of the frame a press focused.
         let in_frame = self
@@ -474,7 +504,7 @@ impl View {
             if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
                 host.text_suppressed = false;
             }
-            let event = key_event(key, modifiers, pressed, repeat);
+            let event = key_event(key, modifiers, pressed, repeat, location);
             return self.frame_dispatch(&path, HostTarget::Node(node), &event);
         }
         if !self.dom_listening() {
@@ -483,8 +513,20 @@ impl View {
         let Some(target) = self.key_target() else {
             return true;
         };
-        let event = key_event(key, modifiers, pressed, repeat);
-        let allowed = self.dom_dispatch(HostTarget::Node(target), &event);
+        let mut event = key_event(key, modifiers, pressed, repeat, location);
+        event.composing = self.page.as_ref().is_some_and(|p| p.composition.is_some());
+        let mut allowed = self.dom_dispatch(HostTarget::Node(target), &event);
+        if allowed
+            && pressed
+            && !event.composing
+            && !modifiers.alt
+            && !modifiers.meta
+            && !modifiers.ctrl
+            && matches!(key, Key::Char(_) | Key::Space | Key::Enter)
+        {
+            event.type_ = "keypress".into();
+            allowed = self.dom_dispatch(HostTarget::Node(target), &event);
+        }
         if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
             host.text_suppressed = pressed && !allowed;
         }
@@ -514,6 +556,7 @@ impl View {
         let same_doc = matches!((&old, &new), (Some((a, _)), Some((b, _))) if a == b);
         if !same_doc && let Some(page) = self.page.as_mut() {
             page.held_keys.clear();
+            page.composition = None;
         }
         let event = |ty: &str, related: Option<NodeId>| HostEvent {
             kind: HostEventKind::Focus,
@@ -608,5 +651,44 @@ impl View {
             HostTarget::Window,
             &HostEvent::new("pageshow", false, false),
         );
+    }
+}
+
+impl View {
+    /// This runs only after a navigation passed the normal delegate, scheme
+    /// and policy checks. A listener cannot veto a navigation on its own.
+    pub(crate) fn allow_unload(&mut self) -> bool {
+        if !self.dom_listening()
+            || self.dom_dispatch(
+                HostTarget::Window,
+                &HostEvent::new("beforeunload", false, true),
+            )
+        {
+            return true;
+        }
+        let Some(host) = self
+            .page
+            .as_ref()
+            .filter(|p| p.activated)
+            .and_then(|p| p.script.as_ref())
+        else {
+            return true;
+        };
+        if !host.modals {
+            return true;
+        }
+        let Some(windows) = host.windows.clone() else {
+            return true;
+        };
+        let origin = std::cell::RefCell::new(None);
+        let request = crate::WebRequest::BeforeUnload;
+        let answer = windows.permission(request.clone(), &|s| {
+            origin.replace(Some(s));
+        });
+        if let Some(origin) = origin.into_inner() {
+            self.events
+                .push_back(crate::ViewEvent::WebPermission { origin, request });
+        }
+        answer != crate::WebDecision::Cancel
     }
 }

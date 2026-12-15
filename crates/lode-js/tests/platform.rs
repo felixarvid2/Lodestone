@@ -364,3 +364,24 @@ fn internals_association_and_validity() {
     "###,
     );
 }
+
+/// Element wrappers are weak, so a `<style>` the page holds no reference to gets a new wrapper
+/// after a collection. Its sheet and the rules' materialized styles stay the same.
+#[test]
+fn a_sheet_outlives_a_collection_of_its_owner_wrapper() {
+    std::thread::Builder::new().stack_size(128<<20).spawn(||{
+        let d=lode_html::parse_document("<!doctype html><style>p { color: red }</style><p>x").document;
+        let mut c=JsContext::new(Limits::default());
+        c.attach_document(Rc::new(RefCell::new(d))).unwrap();
+        c.eval("(()=>{const s=document.styleSheets[0]; s.cssRules[0].style.color; s.mark=1; return true})()").unwrap();
+        c.collect_garbage();
+        let got=c.eval("(()=>{const t=document.styleSheets[0]; return \
+            String([t.mark, t.cssRules[0].cssText, \
+                document.querySelector('style').sheet===t])})()").unwrap();
+        assert_eq!(got, Value::String("1,p { color: red; },true".into()));
+        // A removed owner leaves the document's sheets and stops being held.
+        let gone=c.eval("document.querySelector('style').remove(); \
+            String([document.styleSheets.length, document.querySelector('style')])").unwrap();
+        assert_eq!(gone, Value::String("0,".into()));
+    }).unwrap().join().unwrap();
+}

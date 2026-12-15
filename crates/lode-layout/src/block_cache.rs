@@ -31,6 +31,7 @@ use crate::{
     AtomicInline, BoxKind, LayoutBox, LineBox, Lines, Point,
     block::{Adjoin, BlockLayout, BlockResult, CollapsedMargin, ContainingBlock},
     box_gen::{AtomicItem, BoxContent, BoxExtra, BoxNode, InlineItem},
+    list::MarkerSpec,
     replaced::ReplacedContent,
     text_system::{TextSystem, finite},
 };
@@ -454,6 +455,27 @@ fn text_block<'b, T: TextSystem>(
     Some((id, items))
 }
 
+/// [`text_block`] for a list item ([`list_item`]): the box conditions of [`text_block`] but for
+/// the `display` and the marker. Its inline items are those of a text block laid out in place.
+#[inline(never)]
+fn list_text_block<'b, T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    b: &'b BoxNode,
+) -> Option<&'b [InlineItem]> {
+    let (Some(_), BoxContent::Inline(items)) = (b.node, &b.content) else {
+        return None;
+    };
+    (list_item(b).is_some()
+        && !b.style.is_multicol()
+        && !b.style.size_keywords.any()
+        && b.first_line.is_none()
+        && b.inline_relative.is_none()
+        && b.abs.is_empty()
+        && engine.floats.borrow().is_empty()
+        && simple(&b.style))
+    .then_some(items.as_slice())
+}
+
 /// The inline items of `b` when it is an anonymous block box holding inline content (text next to
 /// block siblings, or the parts of an inline element around a block) with the box conditions of
 /// [`text_block`] but for the element and the `display`: its style is inherited from its parent's
@@ -710,19 +732,25 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 // created, and box for box its subtree has the same nodes, styles and kinds, its text blocks the
 // same number of inline items, and item for item the same kinds (text, start or end of an inline
 // box, line break, atomic inline), text items the same text nodes, texts, text styles and Greek
-// upper-casing, inline boxes the same elements, styles and opacities, and atomic inlines the
-// same elements, box styles, wrapping, replaced content and items (see [`AtomicKey`]). Layout is
+// upper-casing (generated text the same elements, texts by value, styles and Greek upper-casing,
+// see `ItemKey::Generated`), inline boxes the same elements, styles and opacities, atomic
+// inlines the same elements, box styles, wrapping, replaced content and items (see
+// [`AtomicKey`]), and list items the same outside markers (see [`MarkerKey`]). Layout is
 // a function of exactly these inputs for such a subtree, so the stored result is what a fresh
 // layout gives, bit for bit (the tree-order keys, which layout only copies into the boxes, are
 // copied from the boxes on a hit, also into the atomic inline boxes on the lines):
 //
-// - no box of the subtree is a float (but see below), a spanner, out of flow, a list item,
-//   replaced, multicolumn, a scroll container (but see below; `overflow: clip` makes none),
-//   clamped, sized by a keyword, or holds a first line, a marker or inline content other than
-//   text items, inline boxes, line breaks and the atomic inlines of [`plain_atomic`] (images,
-//   and `inline-block`s of such inline content without atomic inlines of their own; no
-//   generated text or marker of an out-of-flow box; an anonymous block holding such content is
-//   a text block laid out in place, see [`anonymous_items`]):
+// - no box of the subtree is a float (but see below), a spanner, out of flow, a list item other
+//   than those of [`list_item`], replaced, multicolumn, a scroll container (but see below;
+//   `overflow: clip` makes none), clamped, sized by a keyword, or holds a first line, a marker
+//   other than a list item's own or inline content other than text items (of text nodes, and
+//   generated text: `::before`, `::after` and inside markers), inline boxes, line breaks and the
+//   atomic inlines of [`plain_atomic`] (images, and `inline-block`s of such inline content
+//   without atomic inlines of their own; no marker of an out-of-flow box; an anonymous block
+//   holding such content is a text block laid out in place, see [`anonymous_items`]). Box
+//   generation computed the text of generated content and of markers from the counters, quotes
+//   and attributes at their place; layout reads only the result, which is in the key, so an
+//   edit before the container that renumbers its list items or its counters fails the lookup. Then
 //   nothing inside reads or writes the floats of the formatting context, the out-of-flow boxes,
 //   the counters or the flex and grid budgets, and the result has no pending out-of-flow boxes
 //   (an inline box's relative offset reads the containing block, which these inputs fix). The
@@ -758,13 +786,12 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 // float relayouts, which a float placed beside the last line of an anonymous block takes from
 // and a block that avoids floats (one that establishes a formatting context of its own) can
 // take from, so neither is in such an entry. `overflow` other than `visible` and `clip` also
-// establishes a block formatting context: a root with `overflow: hidden` ([`hidden_root`]) is
-// taken as a `flow-root` root is. It is a scroll container that only script scrolls, and layout
-// does not read its scroll offset: the box is laid out for offset zero, and its scrollport,
-// scrollable overflow area and offset are computed from the laid-out tree after layout
-// (`crate::scroll`), so a stored result gives them as a fresh layout does. `auto` and `scroll`
-// are laid out by the same code (overlay scrollbars, no gutter), but are still refused, and so is
-// a scroll container below an entry's root.
+// establishes a block formatting context: a root with `overflow: hidden`, `auto` or `scroll`
+// ([`scroll_root`]) is taken as a `flow-root` root is. It is a scroll container, and layout
+// does not read its scroll offset, whether script or the user set it: the box is laid out for
+// offset zero, and its scrollport, scrollable overflow area, scrollbars and offset are computed
+// from the laid-out tree after layout (`crate::scroll`), so a stored result gives them as a
+// fresh layout does. A scroll container below an entry's root is refused.
 
 /// Most container entries.
 pub(crate) const MAX_CONTAINERS: usize = 2048;
@@ -796,6 +823,16 @@ enum ItemKey {
     Close,
     /// A forced line break (`<br>`): nothing of the element enters the layout.
     LineBreak,
+    /// Generated text: the text of a `::before` or `::after`, or the inside marker of a list
+    /// item. Box generation computes its text and makes its style anew on every pass (a new
+    /// allocation for a marker), so both are compared by value; its node is the element, whose
+    /// language decides Greek upper-casing as for a text node.
+    Generated {
+        node: NodeId,
+        text: Arc<str>,
+        style: SharedStyle,
+        greek: bool,
+    },
     /// An atomic inline; the keys of its inline items follow it (see [`AtomicKey`]).
     Atomic(Box<AtomicKey>),
 }
@@ -831,6 +868,9 @@ struct Container {
     /// several for one laid out in place (see [`TextBlock`]).
     /// An item moved from one block to the next leaves `items` as it was.
     blocks: Vec<u32>,
+    /// The outside marker of each list item of the subtree in pre-order (`None` for one without
+    /// an outside marker): see [`list_item`].
+    markers: Vec<Option<MarkerKey>>,
     /// The number of text blocks laid out in their own frame, which a hit counts as reused.
     own: u64,
     /// The inline box fragments the layout of the subtree created: a hit takes them from the
@@ -842,6 +882,16 @@ struct Container {
     collapsed_through: bool,
     work: usize,
     bytes: usize,
+}
+
+/// What the layout of a list item in a container entry read of its outside marker: the marker
+/// box generation made for it (from the counters at its place, its `list-style-type` and its
+/// `::marker` style, a new allocation on every pass, compared by value). `place_marker` reads
+/// nothing else but the item's box and the position the key of the container fixes. A marker
+/// whose text or style changed (a counter changed before the item) fails the lookup.
+struct MarkerKey {
+    spec: MarkerSpec,
+    style: Option<SharedStyle>,
 }
 
 /// The result of a container entry laid out at `y` (bits).
@@ -858,6 +908,50 @@ fn scrolls(o: Overflow) -> bool {
     !matches!(o, Overflow::Visible)
 }
 
+/// The outside marker of `b` when it is a list item a container entry may hold (`display:
+/// list-item`, not `flow-root list-item`, which establishes a formatting context): `Some(None)`
+/// for none (no marker, or an inside one, which is the first inline item, see
+/// [`in_place_items`]), `Some(Some(..))` for its marker and the marker's style. No marker image
+/// (it reads an image, and an inside one is an atomic inline of no element), and a [`simple`]
+/// marker style with text no longer than [`MAX_TEXT`]. `None` for any other box.
+#[allow(clippy::type_complexity)]
+fn list_item(b: &BoxNode) -> Option<Option<(&MarkerSpec, &Option<SharedStyle>)>> {
+    if b.kind != BoxKind::Block
+        || b.style.display != Display::ListItem
+        || b.style.list_style_image.is_some()
+    {
+        return None;
+    }
+    match b.extra.as_deref() {
+        None => Some(None),
+        Some(BoxExtra::Marker(spec, ms)) => {
+            let text_ok = match spec {
+                MarkerSpec::Text(t) => t.len() <= MAX_TEXT,
+                MarkerSpec::Bullet(_) => true,
+            };
+            let style_ok = ms
+                .as_ref()
+                .is_none_or(|m| m.list_style_image.is_none() && simple(m));
+            (text_ok && style_ok).then_some(Some((spec, ms)))
+        }
+        Some(_) => None,
+    }
+}
+
+/// The memory of the outside marker `spec` of a list item in a container entry: its key (the
+/// text and the style) and the laid-out marker at the entry's two positions, with its glyphs
+/// (at most one per byte of text).
+fn marker_cost(spec: &MarkerSpec, style: &Option<SharedStyle>) -> usize {
+    let text = match spec {
+        MarkerSpec::Text(t) => t.len(),
+        MarkerSpec::Bullet(_) => 0,
+    };
+    size_of::<MarkerKey>()
+        + text
+        + if style.is_some() { STYLE_BYTES } else { 0 }
+        + 2 * (size_of::<crate::ListMarker>() + text * (1 + size_of::<lode_text::ShapedGlyph>()))
+}
+
 /// Whether the `overflow` of `s` lays a block container out as `visible` does: `visible` or
 /// `clip` on both axes (`clip` clips at paint time only, and establishes no formatting context
 /// and no scroll container; the reads of `overflow` that layout makes besides, `text-overflow`
@@ -868,27 +962,27 @@ fn lays_out_visible(s: &ComputedStyle) -> bool {
         && matches!(s.overflow_y, Overflow::Visible | Overflow::Clip)
 }
 
-/// Whether the `overflow` of the entry root `s` makes it a scroll container that only script
-/// scrolls: `hidden` on an axis, and `hidden`, `clip` or `visible` on the other (as computed,
-/// `visible` with `hidden` is `auto`, so in practice both axes are `hidden`, or `hidden` and
-/// `clip`). Such a box establishes a block formatting context (see `establishes_bfc` in
-/// `block.rs`), whose floats are its own as a `flow-root`'s are. Layout is done for scroll
-/// offset zero, and the scrollport, the scrollable overflow area and any script scroll offset
-/// are computed from the laid-out tree after layout (`crate::scroll`), so a stored result gives
-/// them as a fresh layout does. `auto` and `scroll` are refused: user scrolling and
-/// scrollbars are not part of layout either (overlay scrollbars, no gutter), but they are not
-/// taken until that is checked as closely.
-fn hidden_root(s: &ComputedStyle) -> bool {
-    let ok = |o| matches!(o, Overflow::Visible | Overflow::Clip | Overflow::Hidden);
-    ok(s.overflow_x)
-        && ok(s.overflow_y)
-        && (s.overflow_x == Overflow::Hidden || s.overflow_y == Overflow::Hidden)
+/// Whether the `overflow` of the entry root `s` makes it a scroll container: `hidden`, `auto` or
+/// `scroll` on an axis (`hidden` is scrolled by script only, `auto` and `scroll` by the user
+/// too). Such a box establishes a block formatting context (see `establishes_bfc` in
+/// `block.rs`), whose floats are its own as a `flow-root`'s are, and every layout read of
+/// `overflow` treats the three alike: a formatting context, no ratio growth of an automatic
+/// height, the baseline of an inline-block at its bottom margin edge, `text-overflow` (the
+/// style is in the key either way). Layout is done for scroll offset zero: scrollbars are
+/// overlays painted by the embedder, so no gutter is reserved (`scroll` and `auto` lay out like
+/// `hidden`, see the crate docs), and the scrollport, the scrollable overflow area, whether a
+/// scrollbar shows (`scroll`, or `auto` when the content overflows) and every scroll offset,
+/// set by script or by the user and clamped to the area, are computed from the laid-out tree
+/// after layout (`crate::scroll`, and the offsets the embedder keeps by element), so a stored
+/// result gives them as a fresh layout does.
+fn scroll_root(s: &ComputedStyle) -> bool {
+    s.overflow_x.is_scrollable() || s.overflow_y.is_scrollable()
 }
 
 /// Whether the entry root `s` establishes a block formatting context, whose floats are its own:
-/// `display: flow-root`, or [`hidden_root`] (see [`walk`]).
+/// `display: flow-root`, or [`scroll_root`] (see [`walk`]).
 fn bfc_root(s: &ComputedStyle) -> bool {
-    s.display == Display::FlowRoot || hidden_root(s)
+    s.display == Display::FlowRoot || scroll_root(s)
 }
 
 /// The children of `b` when it is a plain block container: an element's block box in normal flow
@@ -901,15 +995,20 @@ fn plain_container(b: &BoxNode, root: bool) -> Option<&[BoxNode]> {
     let s = &b.style;
     (b.node.is_some()
         && b.kind == BoxKind::Block
-        && (s.display == Display::Block || (root && s.display == Display::FlowRoot))
+        && match s.display {
+            Display::Block => b.extra.is_none(),
+            Display::FlowRoot => root && b.extra.is_none(),
+            // Its outside marker is in the key (see `list_item`).
+            Display::ListItem => list_item(b).is_some(),
+            _ => false,
+        }
         && s.float == Float::None
         && s.column_span == ColumnSpan::None
-        && (lays_out_visible(s) || (root && hidden_root(s)))
+        && (lays_out_visible(s) || (root && scroll_root(s)))
         && !s.is_multicol()
         && !s.size_keywords.any()
         && s.effective_line_clamp().is_none()
         && b.first_line.is_none()
-        && b.extra.is_none()
         && b.inline_relative.is_none()
         && b.abs.is_empty()
         && simple(s))
@@ -936,7 +1035,8 @@ struct TextBlock<'b> {
 }
 
 /// Whether `items` may be the inline content of a text block laid out in place in a container
-/// entry: text of DOM text nodes (not generated, not in a first line), the inline boxes of
+/// entry: text of DOM text nodes and generated text of at most [`MAX_TEXT`] bytes (not in a
+/// first line; see `ItemKey::Generated`), the inline boxes of
 /// elements (not in a first line, not the marker of an out-of-flow box), properly nested, with
 /// [`bounded`] styles (and styles derived from [`bounded`] ones when not from `block`'s), line
 /// breaks and, when `atomics`, the atomic inlines of [`plain_atomic`].
@@ -944,12 +1044,15 @@ fn in_place_items(items: &[InlineItem], block: &SharedStyle, atomics: bool) -> b
     let mut depth = 0usize;
     for item in items {
         match item {
+            // The text of a text node, or generated text (a `::before`, `::after` or inside
+            // marker, keyed by its text, see `ItemKey::Generated`).
             InlineItem::Text {
                 style,
-                generated: None,
                 first_line: None,
+                generated,
                 ..
-            } if bounded_item(style, block) => {}
+            } if generated.as_ref().is_none_or(|g| g.len() <= MAX_TEXT)
+                && bounded_item(style, block) => {}
             InlineItem::Open(o)
                 if o.abs.is_none() && o.first_line.is_none() && bounded_item(&o.style, block) =>
             {
@@ -1032,7 +1135,13 @@ fn plain_leaf<'b, T: TextSystem>(
         return (items.len() <= MAX_CONTAINER_TEXTS && in_place_items(items, &b.style, true))
             .then_some(TextBlock { own: None, items });
     }
-    let (id, items) = text_block(engine, b)?;
+    let Some((id, items)) = text_block(engine, b) else {
+        // A list item is laid out in place (`own_frame` refuses it); its outside marker is a key
+        // of its own (see `list_item`).
+        let items = list_text_block(engine, b)?;
+        return (items.len() <= MAX_CONTAINER_TEXTS && in_place_items(items, &b.style, true))
+            .then_some(TextBlock { own: None, items });
+    };
     // A float, and a block after one (with the float beside it or above it), is laid out in
     // place: `own_frame` reads the floats when the block is laid out.
     if let [item] = items
@@ -1049,7 +1158,7 @@ fn plain_leaf<'b, T: TextSystem>(
 }
 
 /// Whether `b` may be looked up or stored as a container entry: a plain container (or a
-/// `flow-root` or `overflow: hidden` one, which may hold floats, see the section comment) laid
+/// `flow-root` or scroll container one, which may hold floats, see the section comment) laid
 /// out where no float of the formatting context can reach it.
 pub(crate) fn container_root<T: TextSystem>(engine: &BlockLayout<'_, T>, b: &BoxNode) -> bool {
     plain_container(b, true).is_some() && engine.floats.borrow().is_empty()
@@ -1061,7 +1170,7 @@ enum Floats {
     /// The entry's root does not establish a block formatting context: no float may be in its
     /// subtree (one would reach the content after it).
     None,
-    /// In the block formatting context of a `flow-root` or `overflow: hidden` root, before its
+    /// In the block formatting context of a `flow-root` or scroll container root, before its
     /// first float in tree order: the floats of the context are empty when the block is laid out.
     Before,
     /// After a float of that context (or the float itself): laid out in place.
@@ -1079,8 +1188,9 @@ fn walk<'b, T: TextSystem>(
     b: &'b BoxNode,
     l: &mut LayoutBox,
     mut leaf: impl FnMut(TextBlock<'b>, &mut LayoutBox) -> bool,
+    mut marker: impl FnMut(Option<(&'b MarkerSpec, &'b Option<SharedStyle>)>) -> bool,
 ) -> Option<usize> {
-    // A `flow-root` or `overflow: hidden` root establishes a block formatting context: the
+    // A `flow-root` or scroll container root establishes a block formatting context: the
     // floats of its subtree are its own (it takes the floats around it, which are none at a
     // container entry's root, see [`container_root`], and gives them back after its content), so
     // they may be in an entry. Its subtree is walked in tree order, the order of its layout, so
@@ -1104,6 +1214,14 @@ fn walk<'b, T: TextSystem>(
         // Equal styles from a restyle: hold the current ones (see `layout`).
         if !SharedStyle::ptr_eq(&l.style, &b.style) {
             l.style = b.style.clone();
+        }
+        // A list item's outside marker, in pre-order (a list item that may not be in an entry
+        // fails below).
+        if b.style.display == Display::ListItem
+            && let Some(m) = list_item(b)
+            && !marker(m)
+        {
+            return None;
         }
         if let Some(children) = plain_container(b, boxes == 1) {
             if children.len() != l.children.len()
@@ -1186,7 +1304,15 @@ fn hold_key(held: &mut SharedStyle, style: &SharedStyle) {
 #[inline]
 fn item_matches(doc: &lode_dom::Document, item: &InlineItem, k: &mut ItemKey) -> bool {
     match (item, k) {
-        (InlineItem::Text { node, style, .. }, ItemKey::Text(k)) => {
+        (
+            InlineItem::Text {
+                node,
+                style,
+                generated: None,
+                ..
+            },
+            ItemKey::Text(k),
+        ) => {
             let NodeData::Text(text) = doc.data(*node) else {
                 return false;
             };
@@ -1205,6 +1331,30 @@ fn item_matches(doc: &lode_dom::Document, item: &InlineItem, k: &mut ItemKey) ->
                 return false;
             }
             hold_key(style, &o.style);
+            true
+        }
+        (
+            InlineItem::Text {
+                node,
+                style,
+                generated: Some(g),
+                ..
+            },
+            ItemKey::Generated {
+                node: n,
+                text,
+                style: held,
+                greek,
+            },
+        ) => {
+            if *n != *node
+                || (!Arc::ptr_eq(text, g) && **text != **g)
+                || *held != *style
+                || *greek != greek_uppercase(doc, *node, style)
+            {
+                return false;
+            }
+            hold_key(held, style);
             true
         }
         (InlineItem::Close, ItemKey::Close) | (InlineItem::LineBreak, ItemKey::LineBreak) => true,
@@ -1328,6 +1478,22 @@ fn push_keys(doc: &lode_dom::Document, items: &[InlineItem], keys: &mut Vec<Item
 /// container entry, `None` when its text is longer than [`MAX_TEXT`] or it is not a text node's.
 fn item_key(doc: &lode_dom::Document, item: &InlineItem) -> Option<ItemKey> {
     Some(match item {
+        InlineItem::Text {
+            node,
+            style,
+            generated: Some(g),
+            ..
+        } => {
+            if g.len() > MAX_TEXT {
+                return None;
+            }
+            ItemKey::Generated {
+                node: *node,
+                text: Arc::clone(g),
+                style: style.clone(),
+                greek: greek_uppercase(doc, *node, style),
+            }
+        }
         InlineItem::Text { node, style, .. } => {
             let NodeData::Text(text) = doc.data(*node) else {
                 return None;
@@ -1445,6 +1611,7 @@ fn text_block_cost(l: &LayoutBox, own: bool, keys: &[ItemKey], held: &mut Held) 
     for k in keys {
         let (style, text) = match k {
             ItemKey::Text(k) => (&k.text_style, k.text.len()),
+            ItemKey::Generated { style, text, .. } => (style, text.len()),
             ItemKey::Open { style, .. } => (style, 0),
             ItemKey::Atomic(k) => (&k.style, size_of::<AtomicKey>()),
             ItemKey::Close | ItemKey::LineBreak => continue,
@@ -1457,7 +1624,8 @@ fn text_block_cost(l: &LayoutBox, own: bool, keys: &[ItemKey], held: &mut Held) 
         }
         bytes = bytes.checked_add(styles + text)?;
     }
-    if !l.children.is_empty() || l.marker.is_some() || l.replaced.is_some() {
+    // A list item's marker is charged with its key (see `marker_cost`).
+    if !l.children.is_empty() || l.replaced.is_some() {
         return None;
     }
     lines_bytes(&l.lines, bytes, Some(&mut held.images))
@@ -1518,12 +1686,18 @@ pub(crate) fn container<'b, T: TextSystem>(
                     at: results,
                     items,
                     blocks,
+                    markers,
                     ..
                 } = &mut **e;
                 let mut keys = items.iter_mut();
                 let mut counts = blocks.iter();
+                let mut marks = markers.iter();
                 results[0].as_mut().is_some_and(|r| {
-                    walk(engine, b, &mut r.layout, |block, l| {
+                    walk(
+                        engine,
+                        b,
+                        &mut r.layout,
+                        |block, l| {
                         if counts.next().copied() != u32::try_from(block.items.len()).ok() {
                             return false;
                         }
@@ -1538,10 +1712,19 @@ pub(crate) fn container<'b, T: TextSystem>(
                             hold_current(entries, leaf, l);
                         }
                         true
-                    })
+                    },
+                        |m| match (marks.next(), m) {
+                            (Some(None), None) => true,
+                            (Some(Some(k)), Some((spec, style))) => {
+                                k.spec == *spec && k.style == *style
+                            }
+                            _ => false,
+                        },
+                    )
                     .is_some()
                 }) && keys.next().is_none()
                     && counts.next().is_none()
+                    && marks.next().is_none()
             }
         {
             e.used = true;
@@ -1627,24 +1810,42 @@ pub(crate) fn container<'b, T: TextSystem>(
         let mut text_blocks = 0usize;
         // The styles and images charged so far (see `text_block_cost`).
         let mut held = Held::default();
-        let boxes = walk(engine, b, &mut result.layout, |block, l| {
-            let start = items.len();
-            if !push_keys(engine.doc, block.items, &mut items) || !atomics_pair(l, block.items) {
-                return false;
-            }
-            let (Ok(count), Some(bytes)) = (
-                u32::try_from(block.items.len()),
-                text_block_cost(l, block.own.is_some(), &items[start..], &mut held),
-            ) else {
-                return false;
-            };
-            blocks.push(count);
-            own += u64::from(block.own.is_some());
-            text_blocks = text_blocks.saturating_add(bytes);
-            true
-        });
+        let mut markers = Vec::new();
+        let mut marker_bytes = 0usize;
+        let boxes = walk(
+            engine,
+            b,
+            &mut result.layout,
+            |block, l| {
+                let start = items.len();
+                if !push_keys(engine.doc, block.items, &mut items) || !atomics_pair(l, block.items)
+                {
+                    return false;
+                }
+                let (Ok(count), Some(bytes)) = (
+                    u32::try_from(block.items.len()),
+                    text_block_cost(l, block.own.is_some(), &items[start..], &mut held),
+                ) else {
+                    return false;
+                };
+                blocks.push(count);
+                own += u64::from(block.own.is_some());
+                text_blocks = text_blocks.saturating_add(bytes);
+                true
+            },
+            |m| {
+                markers.push(m.map(|(spec, style)| {
+                    marker_bytes = marker_bytes.saturating_add(marker_cost(spec, style));
+                    MarkerKey {
+                        spec: spec.clone(),
+                        style: style.clone(),
+                    }
+                }));
+                true
+            },
+        );
         if let Some(boxes) = boxes
-            && let Some(bytes) = container_cost(boxes, text_blocks)
+            && let Some(bytes) = container_cost(boxes, text_blocks.saturating_add(marker_bytes))
             && bytes <= MAX_BYTES - store.bytes
         {
             adopt(&mut store.entries, &mut result.layout);
@@ -1665,6 +1866,7 @@ pub(crate) fn container<'b, T: TextSystem>(
                     ],
                     items,
                     blocks,
+                    markers,
                     own,
                     inline_boxes,
                     margin_out: result.margin_out,

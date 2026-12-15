@@ -12,6 +12,40 @@ pub enum Request {
     WriteClipboard(String),
     Fullscreen,
     LeaveFullscreen,
+    PointerLock,
+    LeavePointerLock,
+    RequestNotifications,
+    /// Cancel keeps this document. Every other answer allows departure.
+    BeforeUnload,
+    ShowNotification {
+        id: u32,
+        title: String,
+        body: String,
+        tag: String,
+    },
+    CloseNotification(u32),
+    Position {
+        high_accuracy: bool,
+        timeout_ms: u32,
+        maximum_age_ms: u32,
+    },
+    CanShare {
+        title: String,
+        text: String,
+        url: String,
+    },
+    Share {
+        title: String,
+        text: String,
+        url: String,
+    },
+    Vibrate(Vec<u32>),
+    Picker {
+        kind: String,
+        accept: String,
+        multiple: bool,
+        directory: bool,
+    },
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Decision {
@@ -20,6 +54,24 @@ pub enum Decision {
     Prompt,
     Grant,
     Text(String),
+    /// Fixed point degrees (10^-7) and a radius in millimetres.
+    Location {
+        latitude_e7: i32,
+        longitude_e7: i32,
+        accuracy_mm: u32,
+    },
+    Unavailable,
+    Timeout,
+    Cancel,
+    Files(Vec<PickedFile>),
+}
+/// Bytes supplied explicitly by an embedder. No paths or native handles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickedFile {
+    pub name: String,
+    pub content_type: String,
+    pub last_modified: i64,
+    pub bytes: Vec<u8>,
 }
 struct Access {
     request: Box<dyn Fn(Request) -> Decision>,
@@ -55,11 +107,18 @@ pub(crate) fn trusted_dispatch(ctx: &Context, event: Option<&HostEvent>) {
         }))
     }
 }
-fn request(ctx: &Context, r: Request) -> Decision {
+pub(super) fn activate(ctx: &Context) -> bool {
+    ctx.get_data::<Access>()
+        .is_some_and(|a| a.input.replace(false))
+}
+pub(super) fn request(ctx: &Context, r: Request) -> Decision {
     let Some(h) = ctx.get_data::<Access>() else {
         return Decision::Deny;
     };
-    if !matches!(r, Request::LeaveFullscreen) {
+    if !matches!(
+        r,
+        Request::LeaveFullscreen | Request::LeavePointerLock | Request::CloseNotification(_)
+    ) {
         if h.remaining.get() == 0 {
             return Decision::Deny;
         }

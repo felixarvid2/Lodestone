@@ -506,6 +506,48 @@ pub(super) fn install_signals(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
+fn encode_parts(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use boa_engine::object::builtins::{JsArray, JsUint8Array};
+    let fields = a[0].as_object().ok_or_else(illegal)?;
+    let len = fields.get(js_string!("length"), ctx)?.to_u32(ctx)?;
+    let limit = || type_error("Multipart limit");
+    if len as usize > MAX_FORM_PARTS {
+        return Err(limit());
+    }
+    let mut left = MAX_REQUEST_BODY_BYTES;
+    let mut parts = Vec::new();
+    for i in 0..len {
+        let field = fields.get(i, ctx)?.as_object().ok_or_else(illegal)?;
+        let name = text(&field.get(0u32, ctx)?, left, ctx)?;
+        left -= name.len();
+        let data = field.get(1u32, ctx)?;
+        parts.push(if data.is_string() {
+            let value = text(&data, left, ctx)?;
+            left -= value.len();
+            FormPart::Text { name, value }
+        } else {
+            let record = super::web::blob_bytes(&JsValue::undefined(), &[data, true.into()], ctx)?
+                .as_object()
+                .ok_or_else(illegal)?;
+            let bytes = super::web::byte_source(&record.get(1u32, ctx)?, ctx)?;
+            left = left.checked_sub(bytes.len()).ok_or_else(limit)?;
+            let content_type = text(&record.get(2u32, ctx)?, left, ctx)?;
+            left -= content_type.len();
+            let filename = text(&record.get(3u32, ctx)?, left, ctx)?;
+            left -= filename.len();
+            FormPart::File {
+                name,
+                filename,
+                content_type,
+                bytes,
+            }
+        });
+    }
+    let (bytes, content_type) = encode_form_data(&parts).map_err(|_| limit())?;
+    let buffer = JsUint8Array::from_iter(bytes, ctx)?.buffer(ctx)?;
+    Ok(JsArray::from_iter([buffer, JsString::from(content_type).into()], ctx).into())
+}
+
 fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     let headers = interfaces::define(ctx, "Headers", None, header_members)?.proto;
     let response = interfaces::define(ctx, "Response", None, response_members)?.proto;
@@ -539,13 +581,13 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     // Pass XHR a private body reader so progress counts the original bytes,
     // including invalid UTF-8, without a second copy or a new global.
     let source = concat!(
-        "(function (beacon,blobBytes) { const readXHR = ",
+        "(function (beacon,blobBytes,encodeParts) { const readXHR = ",
         include_str!("fetch/api.js"),
         "\n",
         include_str!("fetch/xhr.js"),
         "\n})"
     );
-    super::platform::factory(ctx, source, &[beacon, super::web::blob_bytes])?;
+    super::platform::factory(ctx, source, &[beacon, super::web::blob_bytes, encode_parts])?;
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
     ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
     Ok(())

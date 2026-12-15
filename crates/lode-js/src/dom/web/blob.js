@@ -64,11 +64,11 @@
         if (arguments.length<1) throw new TypeError("Missing argument");
         revokeURL(str(url));
     },writable:true,configurable:true});
-    // Private to the structured copier. Read only the original byte store.
-    return function(o){
+    // Only the native multipart encoder requests the upload budget.
+    return function(o,upload=false){
         const s=get(blobs,o), f=get(files,o);
         if(!s)return null;
-        if(s.size>65536)throw new DOMException("Clone size limit","QuotaExceededError");
+        if(s.size>(upload===true?1048576:65536))throw new DOMException("Clone size limit","QuotaExceededError");
         return f?["File",read(s.data).buffer,s.type,f.name,f.last]:["Blob",read(s.data).buffer,s.type];
     };
 })
