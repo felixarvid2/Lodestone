@@ -1758,6 +1758,8 @@ p:nth-last-of-type(2) { text-transform: uppercase } [data-k=b] { white-space: pr
 .hr::after { content: \" \" counters(m, \"/\") } .hs::after { counter-set: n 9; content: \" #\" counter(n) }
 .oce { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 30px }
 .ocl { overflow: clip; text-overflow: ellipsis } .oca { overflow: auto; height: 20px }
+.ocs { overflow: scroll; max-height: 25px } .ocx { overflow-x: auto }
+.mk::marker { content: counter(list-item) \") \" } .lr { counter-reset: list-item 4 }
 ";
 
 /// Rules that put classes, ids and attributes left of descendant, child and sibling
@@ -1796,7 +1798,8 @@ pub const RELAYOUT_CLASSES: &[&str] = &[
     "ctr", "jus", "rtl", "hy", "pad", "w", "nar", "mb", "abs", "rel", "flt", "fln", "ul", "sh",
     "at", "atc", "atl", "atm", "fx", "fxc", "gr", "tb", "trw", "tc", "cr", "mc", "ovh", "vh",
     "olp", "mx", "lh", "ell", "fix", "stk", "bdr", "ba", "va", "sc", "lin", "lsd", "lsn", "lsq",
-    "bfc", "ovc", "cs", "cn", "qq", "nq", "hn", "hr", "hs", "oce", "ocl", "oca",
+    "bfc", "ovc", "cs", "cn", "qq", "nq", "hn", "hr", "hs", "oce", "ocl", "oca", "ocs", "ocx",
+    "mk", "lr",
 ];
 
 /// Words for [`relayout_text`]: case mappings that depend on the language or change the length
@@ -2130,10 +2133,18 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
 }
 
 /// A `ul` or `ol` of up to six items (markers outside or inside, of several counter styles
-/// through classes), each of text, sometimes with an inline element or a paragraph.
+/// through classes, `::marker` content, `start`, `reversed` and `value`), or a `div` or
+/// `section` of loose items that count on in an earlier counter, each of text, sometimes with
+/// an inline element or a paragraph.
 fn relayout_list(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool) {
-    let tag = *rng.pick(&["ul", "ol", "ol"]);
-    relayout_open(rng, s, tag, langs);
+    // A `div` of list items resets no counter: its items count on in the counter of an earlier
+    // loose list (or a `lr` reset), so an item inserted or removed before it renumbers it.
+    let tag = *rng.pick(&["ul", "ol", "ol", "div", "section"]);
+    if tag == "ol" && rng.chance(20) {
+        s.push_str(rng.pick(&["<ol start=3>", "<ol reversed>", "<ol class=lr>"]));
+    } else {
+        relayout_open(rng, s, tag, langs);
+    }
     for _ in 0..1 + rng.below(6) {
         if rng.chance(30) {
             s.push_str(rng.pick(&[
@@ -2141,6 +2152,10 @@ fn relayout_list(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool) {
                 "<li class=lsd>",
                 "<li class=\"lin lsq\">",
                 "<li class=lsn>",
+                "<li class=mk>",
+                "<li class=\"mk lin\">",
+                "<li value=7>",
+                "<li class=lin value=2>",
             ]));
         } else {
             relayout_open(rng, s, "li", langs);
@@ -2175,10 +2190,13 @@ fn relayout_bfc(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, dept
         ("<section class=bfc>", "</section>"),
         ("<div class=\"bfc pad\">", "</div>"),
         // Clipping containers: `hidden` (a formatting context; its text cut off with an
-        // ellipsis), `clip` (neither, so its floats reach the content after it), and `auto`.
+        // ellipsis), `clip` (neither, so its floats reach the content after it), and `auto`,
+        // `scroll` and `overflow-x: auto` (which the user scrolls).
         ("<div class=oce>", "</div>"),
         ("<div class=\"ocl pad\">", "</div>"),
         ("<section class=oca>", "</section>"),
+        ("<div class=ocs>", "</div>"),
+        ("<div class=\"ocx pad\">", "</div>"),
     ]);
     s.push_str(open);
     if rng.chance(30) {

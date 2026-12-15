@@ -2108,16 +2108,38 @@ impl View {
                 first_debug_difference(&page.layout, &expected)
             ));
         }
-        // Sticky offsets depend on the scroll position, not on the layout: the page applies
-        // them to a copy of its tree before painting (see `Page::rebuild_paint`).
-        let painted = if lode_layout::has_sticky(&expected) {
+        // The scroll offsets of scroll containers (set by script or the user) are kept by
+        // element and clamped to the containers of the laid-out tree: they must be offsets a
+        // layout from scratch allows, and the page paints its tree scrolled by them, then its
+        // sticky boxes moved for the scroll position (see `Page::rebuild_paint`).
+        if !page.offsets.is_empty() {
+            let containers = lode_layout::scroll_containers(&expected);
+            for (n, off) in &page.offsets {
+                if !containers
+                    .iter()
+                    .any(|c| c.node == *n && c.clamp(*off) == *off)
+                {
+                    return Err(format!(
+                        "the scroll offset {off:?} of node {} is not one a layout from scratch \
+                         allows",
+                        n.index()
+                    ));
+                }
+            }
+        }
+        let scrolled = if page.offsets.is_empty() {
+            expected
+        } else {
+            lode_layout::apply_scroll(&expected, &page.offsets)
+        };
+        let painted = if lode_layout::has_sticky(&scrolled) {
             let at = lode_layout::Point {
                 x: 0.0,
                 y: self.scroll_y,
             };
-            lode_layout::apply_sticky(&expected, at)
+            lode_layout::apply_sticky(&scrolled, at)
         } else {
-            expected
+            scrolled
         };
         let from_scratch = lode_paint::build_display_list(&painted);
         if page.display_list != from_scratch {
