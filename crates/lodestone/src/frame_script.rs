@@ -344,8 +344,12 @@ impl FrameScript {
 
     pub(crate) fn update_visibility(&mut self, doc: &mut Document, run: &FrameRun) {
         if self.started {
-            self.host.update_online(doc, run.online);
-            self.host.update_visibility(doc, run.hidden, run.max_touch);
+            // Runs the frame's `online`, `offline` and `visibilitychange` listeners: guarded as
+            // `run` is.
+            self.host.guarded(doc, |host, doc| {
+                host.update_online(doc, run.online);
+                host.update_visibility(doc, run.hidden, run.max_touch);
+            });
         } else {
             self.host.online = run.online;
             self.host.configure_view(run.hidden, run.max_touch);
@@ -375,7 +379,7 @@ impl FrameScript {
             self.run_unguarded(doc, now, viewport)
         }));
         run.unwrap_or_else(|_| {
-            self.host.poison_after_panic();
+            self.host.poison_after_panic(doc);
             OneRun {
                 mutated: true,
                 loaded: false,
@@ -463,7 +467,7 @@ impl FrameScript {
             return Delivery::Gone;
         }
         let sheets = &self.sheets;
-        let allowed = self.host.guarded(|host| {
+        let allowed = self.host.guarded(doc, |host, doc| {
             let lease = Lease::new(host.layout_slot(), sheets);
             let allowed = host.dispatch(doc, target, event);
             drop(lease);

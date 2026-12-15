@@ -3526,10 +3526,10 @@ impl View {
                     &html,
                     lode_html::ParserOptions { scripting: true },
                     &mut |doc, node| {
-                        host.guarded(|host| host.script_ended(doc, node));
+                        host.guarded(doc, |host, doc| host.script_ended(doc, node));
                     },
                 );
-                host.guarded(|host| host.finish(&mut parsed.document));
+                host.guarded(&mut parsed.document, |host, doc| host.finish(doc));
                 parsed
             }
             None => net::parse_source(&html, xml, &url),

@@ -971,7 +971,7 @@ impl View {
         };
         // A panic inside the context (an engine bug the page reached) ends scripting for the
         // page, not the view: see `ScriptHost::guarded`.
-        let result = host.guarded(|host| {
+        let result = host.guarded(doc, |host, doc| {
             let result = f(host, doc);
             host.schedule_inserted(doc);
             result

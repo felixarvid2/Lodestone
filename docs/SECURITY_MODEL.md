@@ -2046,15 +2046,21 @@ these facts:
   catches them: every entry into a document's context (`View::run_in_page`, which covers
   scripts, tasks, timers, microtask checkpoints, animation frames, events, fetch and
   observer delivery and idle callbacks after the parse; the parser's script hook and the end of
-  the parse; a frame's runs and delivered events) goes through `ScriptHost::guarded`, which
-  catches the unwind, drops the context without calling it again, ends scripting for that
-  document (an error event "internal engine error") and returns. The document and layout
+  the parse; a frame's runs, its `online`, `offline` and `visibilitychange` dispatch and its
+  delivered events) goes through `ScriptHost::guarded`, which catches the unwind, drops the
+  context without calling it again, gives up the document's script and module loads as a
+  deadline does (so the page's load still finishes), ends scripting for that document (an error
+  event "internal engine error") and returns. The document and layout
   leases are given back by their guards while the panic unwinds, so the view keeps pumping and
   rendering; other frames' contexts are not touched. `crates/lodestone/tests/engine_panic.rs`
-  panics in a page timer, during the parse and in a frame (each fails with the panic when the
-  guard is removed). This is defence in depth, not a boundary: the panic hook still prints, a
-  panic that leaves shared state (the GC heap of the thread) broken may still misbehave later,
-  and an abort (allocation failure, stack overflow) is not caught.
+  panics in a page timer, during the parse, in a `DOMContentLoaded` listener, and in a frame's
+  script, `visibilitychange` and `message` listeners, and checks that a frame that panicked
+  with a script load in flight lets the page's load finish; each fails when its guard (or the
+  load cancellation) is removed. This is defence in depth, not a boundary: the panic hook still
+  prints; a panic that leaves shared state (the GC heap of the thread) broken may still
+  misbehave later; a second panic while the first unwinds (in a destructor inside Boa, or while
+  the dropped context's parts are dropped) aborts the process, as any double panic does; and an
+  abort (allocation failure, stack overflow) is not caught.
 - **Classic scripts.** The top-level HTML parser can run inline scripts. HTTP(S) pages with
   a fetcher can load external scripts. Data blocks, XHTML, SVG scripts, templates,
   iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares
