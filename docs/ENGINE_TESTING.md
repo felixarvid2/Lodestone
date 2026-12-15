@@ -140,6 +140,17 @@ the animated value `getComputedStyle` returns. `incremental_layout.rs` checks th
 a width transition equals a full style and layout with the same animated values (block reuse
 and the block cache stay exact) and that a finished transition leaves exactly the after-change
 style. Timing functions and interpolation have unit tests in `lode-css` (`transition.rs`).
+`an_edit_examines_only_the_restyled_transition_elements` checks through
+`Transitions::last_scanned` that an edit on a page with 300 transition elements examines only
+what the update restyled.
+
+`measure_one_style_edit_in_a_page_with_transitions` (release, `--ignored`) changes the style of
+one plain element on a page with 800 links and buttons that have a `transition`; the measured
+function is `measured_relayout_update` (one `pump`), so the callgrind command above selects it.
+Instructions (`LODE_MEASURE_PASSES=4`, the 4 measured passes), 2026-12-15: 248.5M before
+`after_style` was limited to the restyled elements, 239.8M after; `Transitions::after_style`
+itself went from 9.31M (a walk over every element with a transition style) to 0.04M. Layout
+(204M) dominates both.
 
 ### Reftests
 

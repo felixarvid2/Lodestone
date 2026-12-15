@@ -3562,6 +3562,9 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
         // The animations origin: running transitions replace their properties' values, and the
         // after-change values they replace are kept for `Transitions::after_style`.
+        if style.transition.is_some() || out.get(el).is_some_and(|p| p.transition.is_some()) {
+            out.note_restyled(el);
+        }
         if style.transition.is_some() {
             out.note_transitions();
             // The before-change style (the stored one, with the animated values of the last

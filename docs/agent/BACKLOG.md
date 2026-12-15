@@ -2510,10 +2510,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `docs/SECURITY_MODEL.md`).
 - [ ] (claude session) Transitions follow-ups: transitions in frame documents and on
   pseudo-elements, `@starting-style`, `display` with `allow-discrete`, a `TransitionEvent`
-  interface, before-change values after a full restyle (a sheet change or container query), a
-  single rendering update when a pump starts a transition (now two), and transition styles in the
-  relayout and restyle fuzzers. A child transitioning an inherited property under an animating
-  parent restarts each frame.
+  interface, before-change values after a full restyle (a sheet change or container query), one
+  rendering update instead of two when a pump or a resize starts a transition, and transition
+  styles in the relayout and restyle fuzzers. Removed elements past the 65 536 noted per update
+  can transition from their old style when they come back, and a child transitioning an
+  inherited property under an animating parent restarts each frame.
 - [ ] (claude session) `blob:` and CSSOM follow-ups: CSSOM `cssRules` of link sheets in frame
   documents (with the frame's own origin), `blob:` images in frames, `blob:` images without
   tainting a canvas of the same document, `blob:` for scripts, stylesheets, fonts, frames and
