@@ -692,7 +692,7 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64) {
                             _ => {
                                 if let Some(c) = pick(&["div", "section"], &mut rng) {
                                     let class =
-                                        *rng.pick(&["bfc", "ovc", "", "pad", "fl2", "bfc pad"]);
+                                        *rng.pick(&["bfc", "ovc", "", "pad", "fl2", "bfc pad", "oce", "ocl", "oca"]);
                                     d.set_attribute(c, "class", class);
                                     ops.push(format!("{name}: a div or section gets class {class:?}"));
                                 }

@@ -1336,6 +1336,83 @@ generated again, and the counter and quote state after both compared), 0 failure
 final code, `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11 (0
 failures), and with debug assertions 300 iterations for seeds 1 and 3.
 
+**Pseudo-element counter properties in kept boxes, `overflow: hidden` and `clip` containers in
+the container cache (2026-12-15).** `lode_layout::box_reuse` now also keeps the `::before` and
+`::after` text of a pseudo-element with counter properties of its own (the usual way to number
+headings, `h2::before { counter-increment: h; content: counter(h) ". " }`). When box generation
+takes the box it applies them again at the item's place, before computing the text, as a fresh
+pass does (`Builder::counter_ops`): only in the walk of the kept root's own inline content (in
+tree order, which is the order they change the counters in; a box with such a pseudo-element is
+kept as a root only, as with quotes), `counter-increment` and `counter-set` only of counters in
+scope after the pseudo-element's own reset (else applying them instantiates one in the current
+frame), and `counter-reset` only on the root's own `::before` and `::after`: the check enters the
+frame of the root's children for it and leaves it when the check succeeds, as box generation
+leaves it after the root's `::after` (an inline element's frame is not entered, so a reset there
+is refused). Once a pseudo-element changed counters in a check, generated text outside the
+root's own content (inline-blocks and child blocks, which the check visits after the walk) may
+not read counters. The whole counter state before the first change is saved and put back when
+the check fails. The layout container cache (`lode_layout::block_cache`) now takes containers with
+`overflow: clip` at any level (`clip` makes no formatting context and no scroll container, and
+the other reads of `overflow` in layout, `text-overflow` and the automatic height of
+`aspect-ratio`, read the box's own style, which is in the key; an anonymous block takes its
+container's `text-overflow` into its style, compared by value) and roots with `overflow: hidden`
+(with `hidden` or `clip` on the other axis): such a root establishes a block formatting context,
+so it is taken with its floats as a `flow-root` root is (`hidden_root`, `bfc_root`). Layout is
+done for scroll offset zero and the scrollport, scrollable overflow area and script scroll
+offsets are computed from the laid-out tree after layout (`lode_layout::scroll`), so a stored
+result gives them as a fresh one. `auto` and `scroll` stay refused: their layout is the same
+function (overlay scrollbars, no gutter, see `lode_layout` docs), but the check of user scroll
+state and scrollbars against a fresh pass is not done. A clipping paragraph beside floats in a
+formatting context is still refused (it avoids floats, which can take from the pass's budget of
+float relayouts).
+
+Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), one pair of release
+builds: before from 0626241 (the change above) with the new measurement page added, after this
+change. The new page `measure_one_edit_in_a_page_with_numbered_headings` has 100 sections, each
+a heading numbered by its `::before` (`counter-increment` on the pseudo-element), two subheadings
+numbered within the section (the section resets their counter) and eight paragraphs, every
+other one ending with an `::after` that increments a counter by 2 and shows it:
+
+| Measurement | total, before | after | change |
+|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 56.53M | 56.51M | minus 0.05 percent |
+| `measure_one_edit_in_a_page_with_inline_elements` | 130.38M | 130.44M | plus 0.05 percent |
+| `measure_one_edit_in_a_mixed_inline_page` | 225.04M | 225.31M | plus 0.12 percent |
+| `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines` | 199.26M | 199.09M | minus 0.08 percent |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 854.41M | 854.02M | minus 0.05 percent |
+| `measure_one_edit_in_a_page_with_lists_and_floats` | 709.44M | 599.20M | minus 15.5 percent |
+| `measure_one_edit_in_a_page_with_generated_counters_and_quotes` | 932.33M | 932.61M | plus 0.03 percent |
+| `measure_one_edit_in_a_page_with_numbered_headings` | 649.60M | 610.05M | minus 6.1 percent |
+
+The page with lists and floats has an `overflow: hidden` box with a float in each section, now
+a container entry; the numbered headings are kept instead of generated again. The other pages
+have none of the new shapes; their changes are within what code placement moves.
+
+`lode-layout/src/tests/box_reuse.rs` checks numbered headings reused and renumbered (a heading
+removed, one inserted, a `counter-set` with a larger step on it; the texts compared), a failed
+check after a `counter-increment` putting the counters back (removing the restore makes it
+fail), a `counter-reset` on a root's `::before` whose counter ends with the root (a later read
+of it refused; leaving the frame out makes the debug comparison of counter states fail), a reset
+on an inline element's `::before` refused and an `inline-block` reading a counter after a change
+refused. `block_reuse.rs` checks a `hidden` root with a float, loose text and `text-overflow:
+ellipsis` and a section holding a `clip` container with a clipping paragraph reused whole, an
+`auto` and a `scroll` root and a `clip` root with a float refused, text edits in both, and the
+`hidden` container that stops clipping (its float then reaches the content after it); every pass
+also compares the scroll containers with a fresh layout's. The `flow-root` test now expects its
+`overflow: hidden` container reused whole too. `lodestone/src/incremental_layout.rs`
+(`headings_numbered_by_their_pseudo_elements_follow_edits`) makes nine edits on headings and
+subheadings numbered by their `::before`, a `counter-set` and a `counter-reset` on
+pseudo-elements (headings removed, inserted, a section moved to the end, classes) and checks
+each pass against a full layout and that a pass after each reuses at least 8 boxes; the existing
+list and float test covers `overflow: hidden` containers (a float moved into one, one that stops
+clipping, a `flow-root` box that becomes one). `lode-fuzz relayout` now draws paragraphs and
+inline elements whose `::before` and `::after` increment, set and reset counters (`hn`, `hr`,
+`hs`), and its block formatting contexts also as `overflow: hidden` with an ellipsis, `clip`
+and `auto` containers with loose text; its container class edit also picks those. On the
+final code, `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions
+(every kept box compared with one generated again, counter and quote state included) 300
+iterations for seeds 1 and 3.
+
 ## Commands
 
 ```sh

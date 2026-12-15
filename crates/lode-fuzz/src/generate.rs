@@ -1756,6 +1756,8 @@ p:nth-last-of-type(2) { text-transform: uppercase } [data-k=b] { white-space: pr
 .hn::before { counter-increment: n; content: counter(n) \". \" }
 .hr::before { counter-reset: m 3; counter-increment: m 2; content: counter(m) \"~\" }
 .hr::after { content: \" \" counters(m, \"/\") } .hs::after { counter-set: n 9; content: \" #\" counter(n) }
+.oce { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 30px }
+.ocl { overflow: clip; text-overflow: ellipsis } .oca { overflow: auto; height: 20px }
 ";
 
 /// Rules that put classes, ids and attributes left of descendant, child and sibling
@@ -1783,7 +1785,7 @@ pub const RELAYOUT_CLASSES: &[&str] = &[
     "ctr", "jus", "rtl", "hy", "pad", "w", "nar", "mb", "abs", "rel", "flt", "fln", "ul", "sh",
     "at", "atc", "atl", "atm", "fx", "fxc", "gr", "tb", "trw", "tc", "cr", "mc", "ovh", "vh",
     "olp", "mx", "lh", "ell", "fix", "stk", "bdr", "ba", "va", "sc", "lin", "lsd", "lsn", "lsq",
-    "bfc", "ovc", "cs", "cn", "qq", "nq", "hn", "hr", "hs",
+    "bfc", "ovc", "cs", "cn", "qq", "nq", "hn", "hr", "hs", "oce", "ocl", "oca",
 ];
 
 /// Words for [`relayout_text`]: case mappings that depend on the language or change the length
@@ -2154,8 +2156,18 @@ fn relayout_bfc(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, dept
         ("<div class=ovc>", "</div>"),
         ("<section class=bfc>", "</section>"),
         ("<div class=\"bfc pad\">", "</div>"),
+        // Clipping containers: `hidden` (a formatting context; its text cut off with an
+        // ellipsis), `clip` (neither, so its floats reach the content after it), and `auto`.
+        ("<div class=oce>", "</div>"),
+        ("<div class=\"ocl pad\">", "</div>"),
+        ("<section class=oca>", "</section>"),
     ]);
     s.push_str(open);
+    if rng.chance(30) {
+        // Loose text before the blocks (an anonymous block, which takes the clipping
+        // container's `text-overflow`).
+        s.push_str(&relayout_text(rng, greek));
+    }
     for _ in 0..1 + rng.below(3) {
         match rng.below(4) {
             0 => {

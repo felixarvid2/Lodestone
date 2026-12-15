@@ -1877,7 +1877,7 @@ fn measure_one_edit_in_a_page_with_numbered_headings() {
     // As `measure_one_edit_in_a_nested_page`, but the headings are numbered by their own
     // `::before` (`counter-increment` on the pseudo-element, the usual way): sections, and
     // subheadings numbered within their section, with every other paragraph numbered by an
-    // `::after` that sets a counter.
+    // `::after` that increments a counter by 2.
     let mut html = String::from(
         "<style>section{margin:8px;padding:4px;counter-reset:s}\
          h2::before{counter-increment:h;content:counter(h) \". \"}\

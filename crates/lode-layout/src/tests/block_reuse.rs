@@ -1418,9 +1418,9 @@ fn anonymous_blocks_are_reused_in_place() {
 }
 
 /// Containers that establish a block formatting context (`flow-root`, `overflow: hidden`) with a
-/// float inside. A `flow-root` container is reused whole (its floats are its own, and none is
-/// around it); an `overflow: hidden` one is not (yet), nor is a container that stops being a
-/// block formatting context (its float then reaches the paragraph after it). Every layout equals
+/// float inside. Both are reused whole (their floats are their own, and none is around them);
+/// a container that stops being a block formatting context is not (its float then reaches the
+/// paragraph after it, and the container after it). Every layout equals
 /// one from scratch, also when the float grows or moves. The paragraph after a container, with
 /// no float left in the formatting context, is reused.
 #[test]
@@ -1468,9 +1468,9 @@ fn floats_in_flow_root_containers_are_reused_whole() {
     };
     layout(&d, &cache);
     // The first paragraph of each container (laid out before the float, in its own frame) and
-    // the paragraphs after them; the `flow-root` container whole.
+    // the paragraphs after them; both containers whole.
     let all = layout(&d, &cache);
-    assert_eq!(all, (4, 1));
+    assert_eq!(all, (4, 2));
     type Edit = fn(&mut Doc, &[lode_dom::NodeId], &[lode_dom::NodeId]);
     // Each edit, and the containers reused whole by the layout after it and the one after that.
     let edits: [(&str, Edit, [u64; 2]); 5] = [
@@ -1485,7 +1485,7 @@ fn floats_in_flow_root_containers_are_reused_whole() {
                     s
                 });
             },
-            [0, 1],
+            [1, 2],
         ),
         (
             "the float moves before the first paragraph",
@@ -1494,7 +1494,7 @@ fn floats_in_flow_root_containers_are_reused_whole() {
                 d.doc.detach(f[1]);
                 d.doc.insert_before(c[1], f[1], first).unwrap();
             },
-            [1, 1],
+            [1, 2],
         ),
         (
             "the float of the flow-root container moves first",
@@ -1503,7 +1503,7 @@ fn floats_in_flow_root_containers_are_reused_whole() {
                 d.doc.detach(f[0]);
                 d.doc.insert_before(c[0], f[0], first).unwrap();
             },
-            [0, 1],
+            [1, 2],
         ),
         (
             "the flow-root container stops being one",
@@ -1525,4 +1525,111 @@ fn floats_in_flow_root_containers_are_reused_whole() {
         assert_eq!(layout(&d, &cache).1, whole[0], "{what}");
         assert_eq!(layout(&d, &cache).1, whole[1], "{what}");
     }
+}
+
+/// Containers with `overflow: hidden` (a scroll container only script scrolls, and a block
+/// formatting context) and `overflow: clip` (neither) are reused whole: a `hidden` one as an
+/// entry's root with its floats, a `clip` one at any level. Their clipped text (`text-overflow:
+/// ellipsis`, read from the clipping container by the anonymous block of its loose text, and by
+/// a clipping paragraph from its own style) and their scroll containers equal those of a fresh
+/// layout. `auto` and `scroll` are refused, and so is a `clip` root with a float (`clip` makes no
+/// formatting context, so the float reaches the content after it).
+#[test]
+fn clipping_containers_are_reused_whole() {
+    use lode_css::Overflow;
+    let overflow = |o: Overflow| {
+        let mut s = block();
+        s.overflow_x = o;
+        s.overflow_y = o;
+        s.height = LPA::Px(40.);
+        s.text_overflow = lode_css::TextOverflow::Ellipsis;
+        s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
+        s
+    };
+    let floating = || {
+        let mut s = block();
+        s.float = lode_css::Float::Left;
+        s.width = LPA::Px(30.);
+        s.height = LPA::Px(30.);
+        s
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut roots = Vec::new();
+    for o in [Overflow::Hidden, Overflow::Auto, Overflow::Scroll] {
+        let c = d.el(body, "div", overflow(o));
+        d.text(
+            c,
+            "loose text long enough to be cut off at the edge of the box",
+        );
+        let p = d.el(c, "p", block());
+        d.text(p, "a paragraph");
+        d.el(c, "div", floating());
+        let p = d.el(c, "p", block());
+        d.text(p, "beside the float");
+        roots.push(c);
+    }
+    // A `clip` container below a plain one, with loose text and a clipping paragraph.
+    let section = d.el(body, "section", block());
+    let clip = d.el(section, "div", overflow(Overflow::Clip));
+    d.text(
+        clip,
+        "loose text long enough to be cut off at the edge of the box",
+    );
+    let p = d.el(clip, "p", overflow(Overflow::Hidden));
+    d.text(
+        p,
+        "a clipping paragraph long enough to be cut off too, with words",
+    );
+    // A `clip` root with a float, last.
+    let c = d.el(body, "div", overflow(Overflow::Clip));
+    let p = d.el(c, "p", block());
+    d.text(p, "a paragraph");
+    d.el(c, "div", floating());
+    let last = d.el(body, "p", block());
+    let t = d.text(last, "last");
+    let cache = LayoutCache::with_block_reuse();
+    let layout = |d: &Doc, cache: &LayoutCache| {
+        let containers = cache.reused_containers();
+        let (cached, fresh) = (layout_cached_at(d, 200., cache), uncached_at(d, 200.));
+        assert!(cached == fresh);
+        assert_eq!(
+            crate::scroll_containers(&cached),
+            crate::scroll_containers(&fresh)
+        );
+        cache.reused_containers() - containers
+    };
+    layout(&d, &cache);
+    // The `hidden` root (its float is its own) and the section with its `clip` container.
+    assert_eq!(layout(&d, &cache), 2);
+    assert!(d.doc.set_text(t, "last again"));
+    assert_eq!(layout(&d, &cache), 2);
+    // A text edit in the `hidden` container: laid out again, then reused.
+    let loose = d.doc.children(roots[0]).next().unwrap();
+    assert!(
+        d.doc
+            .set_text(loose, "other loose text, also long enough to be cut off")
+    );
+    assert_eq!(layout(&d, &cache), 1);
+    assert_eq!(layout(&d, &cache), 2);
+    // A text edit in the clipping paragraph.
+    let t = d.doc.children(p_of(&d, clip)).next().unwrap();
+    assert!(d.doc.set_text(
+        t,
+        "a new clipping paragraph, still long enough to be cut off"
+    ));
+    assert_eq!(layout(&d, &cache), 1);
+    assert_eq!(layout(&d, &cache), 2);
+    // The `hidden` container stops clipping: its float reaches the content after it.
+    d.styles.set(roots[0], block());
+    assert_eq!(layout(&d, &cache), 0);
+    assert_eq!(layout(&d, &cache), 0);
+}
+
+/// The first `p` child of `el`.
+fn p_of(d: &Doc, el: lode_dom::NodeId) -> lode_dom::NodeId {
+    d.doc
+        .children(el)
+        .find(|&c| d.doc.is_element(c, "p"))
+        .unwrap()
 }
