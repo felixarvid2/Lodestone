@@ -2247,3 +2247,27 @@ fn dialog_closedby_and_hint_popover_dismissal() {
         );
     });
 }
+
+#[test]
+fn number_steps_use_the_same_scale_as_validation() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<input autofocus type=number min=.1 max=1 step=.2 value=.3><input type=range min=1 step=2 value=3><script>
+ document.oninput=document.onchange=e=>console.log(e.type,e.target.value,e.target.validity.valid)
+ </script>"#,
+        );
+        key(&mut v, Key::ArrowUp);
+        key(&mut v, Key::Tab);
+        key(&mut v, Key::ArrowLeft);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "input 0.5 true",
+                "change 0.5 true",
+                "input 1 true",
+                "change 1 true"
+            ]
+        );
+    });
+}

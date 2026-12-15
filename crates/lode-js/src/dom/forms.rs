@@ -72,7 +72,17 @@ fn set_input_value(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
         read(&shared, id, |d| d.element(id).and_then(forms::input_type))?.ok_or_else(illegal)?;
     match ty {
         ty if ty.is_text_field() => {
-            let text = forms::sanitize_input_value(&value, ty);
+            let kind = read(&shared, id, |d| {
+                d.element(id)
+                    .and_then(|e| e.attr("type"))
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+            })?;
+            let text = if lode_dom::numeric::temporal(&kind) {
+                lode_dom::numeric::sanitize(&kind, &value)
+            } else {
+                forms::sanitize_input_value(&value, ty)
+            };
             shared.doc_mut()?.commit_text_edit(id);
             shared.doc_mut()?.set_control_value(id, &text);
         }
@@ -496,7 +506,15 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     use boa_engine::{NativeFunction, Script, Source};
     let factory =
         Script::parse(Source::from_bytes(include_str!("forms.js")), None, ctx)?.evaluate(ctx)?;
-    let hooks = [collection as super::Native, owner, reset, focus, selection].map(|f| {
+    let hooks = [
+        collection as super::Native,
+        owner,
+        reset,
+        focus,
+        selection,
+        super::numeric::convert,
+    ]
+    .map(|f| {
         NativeFunction::from_fn_ptr(f)
             .to_js_function(ctx.realm())
             .into()

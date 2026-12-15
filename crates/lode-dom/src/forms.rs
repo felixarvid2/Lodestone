@@ -856,7 +856,12 @@ pub fn textarea_value(doc: &Document, node: NodeId) -> String {
 /// algorithm (HTML §4.10.5.1): line breaks removed; `email` and `url` also trimmed; `number`
 /// is empty unless it parses as a finite number.
 pub fn input_value(d: &ElementData, ty: InputType) -> String {
-    sanitize_input_value(d.attr("value").unwrap_or(""), ty)
+    let t = d.attr("type").unwrap_or("").to_ascii_lowercase();
+    let raw = d.attr("value").unwrap_or("");
+    if crate::numeric::temporal(&t) {
+        return crate::numeric::sanitize(&t, raw);
+    }
+    sanitize_input_value(raw, ty)
 }
 
 /// Apply the same text field sanitization to the initial value and script assignments.
@@ -870,7 +875,7 @@ pub fn sanitize_input_value(raw: &str, ty: InputType) -> String {
         InputType::Email | InputType::Url => {
             s = s.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned();
         }
-        InputType::Number if !s.trim().parse::<f64>().is_ok_and(f64::is_finite) => s.clear(),
+        InputType::Number if crate::numeric::parse("number", raw).is_none() => s.clear(),
         _ => {}
     }
     s
@@ -1014,10 +1019,19 @@ impl RangeParams {
 /// that is not a number: the default value), sanitized (see [`RangeParams::sanitize`]).
 pub fn sanitize_range(d: &ElementData, raw: Option<&str>) -> f64 {
     let p = range_params(d);
-    p.sanitize(
-        raw.and_then(parse_float)
-            .unwrap_or_else(|| p.default_value()),
-    )
+    let n = raw
+        .and_then(parse_float)
+        .unwrap_or_else(|| p.default_value());
+    if let Some(step) = p.step
+        && d.attr("min").and_then(parse_float).is_none()
+        && let Some(base) = d.attr("value").and_then(parse_float)
+    {
+        let first = base + ((p.min - base) / step).ceil() * step;
+        if first.is_finite() && first >= p.min && first <= p.max {
+            return RangeParams { min: first, ..p }.sanitize(n);
+        }
+    }
+    p.sanitize(n)
 }
 
 /// The current value of the `range` input `node`: the edited value, else its `value`
@@ -2191,17 +2205,26 @@ mod tests {
         assert_eq!(range_text(&[("min", "10"), ("max", "20")]), "15");
         // The default is snapped too: the midpoint of 0..10 is 5, steps are 0, 4, 8.
         assert_eq!(range_text(&[("max", "10"), ("step", "4")]), "4");
-        // Nearest step, a tie goes up.
+        // A missing min uses the value content attribute as the step base.
         assert_eq!(
             range_text(&[("max", "10"), ("step", "3"), ("value", "5")]),
+            "5"
+        );
+        assert_eq!(
+            range_text(&[("max", "10"), ("step", "4"), ("value", "99")]),
+            "7"
+        );
+        // Nearest step, a tie goes up.
+        assert_eq!(
+            range_text(&[("min", "0"), ("max", "10"), ("step", "3"), ("value", "5")]),
             "6"
         );
         assert_eq!(
-            range_text(&[("max", "10"), ("step", "4"), ("value", "6")]),
+            range_text(&[("min", "0"), ("max", "10"), ("step", "4"), ("value", "6")]),
             "8"
         );
         assert_eq!(
-            range_text(&[("max", "10"), ("step", "4"), ("value", "5")]),
+            range_text(&[("min", "0"), ("max", "10"), ("step", "4"), ("value", "5")]),
             "4"
         );
         // Steps count from `min`.
@@ -2211,7 +2234,7 @@ mod tests {
         );
         // The value is clamped, and never above `max` when the last step is short of it.
         assert_eq!(
-            range_text(&[("max", "10"), ("step", "4"), ("value", "99")]),
+            range_text(&[("min", "0"), ("max", "10"), ("step", "4"), ("value", "99")]),
             "8"
         );
         assert_eq!(range_text(&[("value", "-7")]), "0");
@@ -2245,7 +2268,7 @@ mod tests {
         // Invalid steps are 1.
         for step in ["0", "-2", "abc", ""] {
             assert_eq!(
-                range_text(&[("step", step), ("value", "2.6")]),
+                range_text(&[("min", "0"), ("step", step), ("value", "2.6")]),
                 "3",
                 "{step}"
             );

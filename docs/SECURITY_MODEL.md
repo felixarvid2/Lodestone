@@ -1906,6 +1906,13 @@ request against the native 1 MiB limits. Associated controls have a combined
 text code unit, file sizes and 32 bytes per pair. Same-document history keeps
 up to 32 snapshots within another 4 MiB. The native custom-entry cap still applies.
 
+### Numeric control conversion
+
+Calendar fields accept positive years with four to six digits within the
+ECMAScript time range of ±8,640,000,000,000,000 ms. Fractional seconds have
+at most three digits. Stepping uses arithmetic and a bounded year search,
+independent of the requested step count. Existing control size limits apply.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

@@ -1,6 +1,6 @@
 // Bind the HTML interfaces to the editor's live control and focus state.
 // Keep the document borrow out of attribute conversion and event callbacks.
-(function (collection, owner, reset, changeFocus, selection) {
+(function (collection, owner, reset, changeFocus, selection, numeric) {
     "use strict";
     const define = Object.defineProperty, bind = fn => Function.call.bind(fn);
     const get = bind(Element.prototype.getAttribute), set = bind(Element.prototype.setAttribute);
@@ -46,6 +46,13 @@
     reflected(button,"value");
     reflected(form,"name");
     reflected(form,"target");
+    const DateCtor=Date,getTime=bind(Date.prototype.getTime);
+    prop(input,"valueAsNumber",function(){return numeric(this,0)},function(n){numeric(this,2,+n)});
+    prop(input,"valueAsDate",function(){
+        const ms=numeric(this,1);return ms===null?null:new DateCtor(ms);
+    },function(date){numeric(this,3,date==null?NaN:getTime(date))});
+    method(input,"stepUp",function(n=1){numeric(this,4,n|0)});
+    method(input,"stepDown",function(n=1){numeric(this,4,-(n|0))});
     for(const p of [button,input]){
         for(const k of ["formAction","formMethod","formEnctype","formTarget"])reflected(p,k);
     }

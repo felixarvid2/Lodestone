@@ -225,25 +225,16 @@ impl Document {
             return flags;
         }
         let attr = |k: &str| e.attr(k);
-        if e.name == "input" && typ == "number" {
-            if let Some(x) = f::parse_float(&v) {
-                let min = attr("min").and_then(f::parse_float);
-                flag(UNDER, min.is_some_and(|a| x < a));
-                flag(
-                    OVER,
-                    attr("max").and_then(f::parse_float).is_some_and(|a| x > a),
-                );
-                if !attr("step").is_some_and(|a| a.eq_ignore_ascii_case("any")) {
-                    let step = attr("step")
-                        .and_then(f::parse_float)
-                        .filter(|s| *s > 0.)
-                        .unwrap_or(1.);
-                    let base = min
-                        .or_else(|| attr("value").and_then(f::parse_float))
-                        .unwrap_or(0.);
-                    let n = (x - base) / step;
-                    flag(STEP, (n - n.round()).abs() > 1e-8);
-                }
+        if e.name == "input" && (typ == "number" || crate::numeric::temporal(&typ)) {
+            if let Some(x) = crate::numeric::parse(&typ, &v) {
+                let scale = crate::numeric::Scale::new(e, &typ);
+                let under = scale.min.is_some_and(|min| x < min);
+                let over = scale.max.is_some_and(|max| x > max);
+                let reversed =
+                    typ == "time" && matches!((scale.min,scale.max),(Some(a),Some(b)) if a>b);
+                flag(UNDER, under && (!reversed || over));
+                flag(OVER, over && (!reversed || under));
+                flag(STEP, scale.mismatch(x));
             } else {
                 flag(BAD, true)
             }

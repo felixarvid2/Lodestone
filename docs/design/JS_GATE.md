@@ -1127,6 +1127,15 @@ closedby. Hint popovers dismiss above their auto parent and manual ones stay
 open. Changes to open on details coalesce per checkpoint. Name groups use
 the same document mutation path for pointer, key and script changes.
 
+### Part 26 – number and calendar fields
+
+Date, ISO week, month, time and local date-time use Gregorian arithmetic with
+no access to the machine time zone. Month numbers count from January 1970,
+weeks start on Mondays and time values count milliseconds from midnight.
+The editor still renders calendar fields as text. Numeric value conversion,
+validity and stepping share the step base. The value attribute supplies that
+base when min is absent. Number and range keyboard steps fire input and change.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's
