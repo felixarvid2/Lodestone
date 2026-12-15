@@ -1217,3 +1217,23 @@ fn a_pipe_can_abort_while_waiting_for_the_first_source_chunk() {
         assert_eq!(result, ["stop stop stop false false"]);
     });
 }
+
+#[test]
+fn internals_supply_text_file_and_entry_list_values() {
+    big_stack(|| {
+        let (mut v, _) = setup(r#"<form><x-amount name=amt></x-amount></form>"#);
+        let result = run(
+            &mut v,
+            r#"
+        class X extends HTMLElement{static formAssociated=true; constructor(){super();this.i=this.attachInternals()}}
+        customElements.define('x-amount',X);
+        let f=document.forms[0],i=f.firstChild.i;
+        i.setFormValue("42");const n=new FormData(f).get("amt");
+        i.setFormValue(new File(["x"],"a.txt"));const file=new FormData(f).get("amt");
+        const entries=new FormData();entries.append("k","a");entries.append("k","b");
+        i.setFormValue(entries);console.log(n,file.name,new FormData(f).getAll("k").join());
+        "#,
+        );
+        assert_eq!(result, ["42 a.txt a,b"]);
+    });
+}

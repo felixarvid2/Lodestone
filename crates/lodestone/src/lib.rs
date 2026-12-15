@@ -61,6 +61,7 @@
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
+mod boundary;
 mod context;
 mod crossorigin;
 mod csp;
@@ -647,6 +648,11 @@ impl NavigationId {
 /// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
+    /// The first invalid control whose invalid event was not canceled.
+    ValidationMessage {
+        node: NodeHandle,
+        message: String,
+    },
     /// A page requested a simple dialog. The headless answer has already been supplied.
     SimpleDialog {
         kind: &'static str,
@@ -1751,7 +1757,8 @@ impl View {
             next_wakeup = Some(now);
         }
         self.flush_rendering(true);
-        if self.post_layout_scripts() {
+        let crossed = self.refresh_boundaries();
+        if self.post_layout_scripts() || crossed {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
             // writes now and sample again on the next pump, never recursively.
             self.flush_rendering(true);
@@ -3590,6 +3597,15 @@ impl View {
     }
 
     fn flush_rendering(&mut self, notify: bool) {
+        if let Some(page) = self.page.as_mut()
+            && let Some(n) = page.document.take_invalid()
+            && page.document.contains(n)
+        {
+            self.events.push_back(ViewEvent::ValidationMessage {
+                node: NodeHandle::of(n),
+                message: page.document.validation_message(n),
+            });
+        }
         self.flush_rendering_inner(notify);
         // Images the update looked up may have been blocked by the resource policy.
         self.queue_blocked_images();

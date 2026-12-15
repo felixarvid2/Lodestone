@@ -57,8 +57,7 @@
 //! without `for`, the first labelable descendant. A checkbox toggles and a radio is checked, a
 //! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
 //! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
-//! labeled elements; constraint
-//! validation (`required`, `pattern`, ... never block a submission); `novalidate`; target
+//! labeled elements; target
 //! browsing contexts; `<input type=image>` coordinates; `dirname`.
 
 use lode_dom::{Document, NodeId, forms as f};
@@ -329,11 +328,59 @@ pub(crate) fn plan(
 }
 
 impl View {
+    /// Interactive validation precedes submit. Each failing control gets a
+    /// cancelable invalid event. Canceling suppresses the message, never the block.
+    /// novalidate and formnovalidate skip this check, as does direct form.submit().
+    fn validate_form(&mut self, form: NodeId, button: Option<NodeId>) -> bool {
+        let Some(p) = self.page.as_mut() else {
+            return false;
+        };
+        let d = &mut p.document;
+        if d.element(form)
+            .is_some_and(|e| e.attr("novalidate").is_some())
+            || button
+                .and_then(|n| d.element(n))
+                .is_some_and(|e| e.attr("formnovalidate").is_some())
+        {
+            return true;
+        }
+        let mut bad = vec![];
+        for id in f::form_controls(d, form) {
+            if d.will_validate(id) {
+                d.mark_interaction(id, true);
+                if d.validity_flags(id) != 0 {
+                    bad.push(id)
+                }
+            }
+        }
+        let mut first = None;
+        for &id in &bad {
+            use lode_js::dom::{HostEvent, HostTarget};
+            if self.dom_dispatch(
+                HostTarget::Node(id),
+                &HostEvent::new("invalid", false, true),
+            ) && first.is_none()
+            {
+                first = Some(id)
+            }
+        }
+        if let Some(n) = first
+            && let Some(p) = self.page.as_mut()
+            && p.document.contains(n)
+        {
+            p.document.report_invalid(n);
+            self.set_focus(Some(n), true);
+        }
+        bad.is_empty()
+    }
+
     /// Submits `form` as started by `submitter` (a submit button, or `None` for implicit
     /// submission of a form without one). See the module documentation.
     pub(crate) fn submit_form(&mut self, form_node: NodeId, submitter: Option<NodeId>) {
         // A `submit` listener that cancels the event ends the submission: nothing goes out.
-        if !self.dom_form_event("submit", form_node, submitter) {
+        if !self.validate_form(form_node, submitter)
+            || !self.dom_form_event("submit", form_node, submitter)
+        {
             return;
         }
         let Some(page) = self.page.as_ref() else {
