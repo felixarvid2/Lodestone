@@ -2601,7 +2601,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   bytes); FormData's 1 MiB cap reads `size` and `instanceof File` through page-replaceable paths
   (the native encoder still caps); `new AbortSignal(key)` and the timeline's `new ctor()` run a
   swappable parent; `interaction.js` `push`/`pop` on internal arrays; transfer.js calls
-  `setData`/`getData` as methods; `storage/indexed.js` passes request and transaction records to
+  `setData`/`getData` as methods, and its drag code reads `el.isConnected` and the global
+  `Symbol` at call time (capture them); `storage/indexed.js` passes request and transaction records to
   `Object.assign`, `push`, `shift` and `Map` methods (a page can forge request results within its
   own origin; the Rust quota holds).
 
