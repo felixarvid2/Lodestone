@@ -2580,10 +2580,24 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`). From the review: separate
   state maps per CSSOM interface instead of one shared `states` map, a brand check instead of
   `instanceof HTMLLinkElement` in `linked()`, and Typed OM's math size budget taking a negative
-  value from a `CSSUnitValue` whose prototype was swapped.
+  value from a `CSSUnitValue` whose prototype was swapped. From the review of the #265 merge
+  fixes: `state()` in `sheets.js` does not check the kind of record, so
+  `CSSGroupingRule.prototype.insertRule.call(sheet, ...)` runs with the sheet's record (the
+  `depth > 16` cap becomes `NaN`; only the JS recursion limit bounds nesting); a `<style>` swept
+  from `held` while disconnected and later reconnected is not held again; `CSSPageRule`'s
+  `selectorText` setter uses a page-replaceable `RegExp.prototype.test`; canvas `setTransform`
+  throws on non-finite values where the spec ignores them.
 
 ## Engine work, part 18 (Claude sessions)
 
+- [ ] (claude session) Contain engine panics: Boa 0.22's inline caches can index out of bounds
+  (`vm/opcode/get/property.rs`) after page code turns a global or prototype accessor into a data
+  property, also on main without any lazy binding, and the panic unwinds through the `View`. Wrap
+  every entry into a script context (page runs, the parser hook and `finish`, frame runs, frame
+  `deliver` and visibility dispatch) in `catch_unwind`, then disable scripting for that document,
+  drop its context and cancel its loads, with a test per entry that fails without its guard. A
+  guard with seven such tests was written against the second lazy-bindings round and needs its
+  trigger tests moved to main's lazy globals before it lands.
 - [ ] (claude session) Incremental relayout, step 7 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
   relayout only dirty subtrees using the parent-relative coordinates of step 5, and keep unchanged
   boxes, with a test harness that compares incremental and full layout after random mutations.
@@ -3276,3 +3290,115 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `interactive` and `complete` in the right order relative to `DOMContentLoaded` and `load`,
   `document.lastModified`, `window.name` (kept across same-origin navigations only), and
   `document.hasFocus()`. Tests through `lodestone`.
+
+## Web platform, part 26
+
+Twenty more tasks for the outside session that did parts 21 to 25. The rules of part 25 apply
+unchanged (limits, caps listed in `docs/SECURITY_MODEL.md`, no change to a core's security
+decision, no edits to `box_reuse.rs` or `block_cache.rs`, fuzzers at 0 failures, the shim and
+lazy-binding rules, `cargo deny` for a new dependency). Shadow DOM, CSS and Web animations,
+workers, WebSockets, `window.open` and anything that connects two script contexts stay out.
+Anything that reaches outside the page goes through a host `ViewEvent` and is refused by default
+when no host answers. Where a task needs layout, paint or input routing in a core that the core
+cannot give, add a `(claude session)` task to part 17 and ship the script side behind it. The two
+open part 25 tasks (`EventSource`, file inputs) stay open and come first.
+
+- [ ] (claimed: claude) Hover events: `mouseover`/`mouseout`/`mouseenter`/`mouseleave` and the
+  `pointerover`/`pointerout`/`pointerenter`/`pointerleave` pairs from the view's pointer moves, with
+  `relatedTarget`, the right bubbling (enter and leave do not bubble and fire per ancestor), the
+  order relative to `pointermove`/`mousemove`, and the target recomputed after a layout change under
+  a still pointer. Captured pointers (part 25) keep their target. Tests through `lodestone`.
+- [ ] (claimed: claude) Text input events: `beforeinput` (cancelable, `inputType`, `data`,
+  `getTargetRanges()` empty for form controls), `input` and `change` from view edits of `<input>`
+  and `<textarea>` (typing, deletion, paste, IME commit from part 25), checkbox, radio and
+  `<select>` changes from clicks and keys; `change` on blur for text fields only when the value
+  changed. Script `value` writes fire nothing. Tests through `lodestone`.
+- [ ] (claimed: claude) Form submission from script: `form.requestSubmit(submitter)` (validation,
+  `submit` as a `SubmitEvent` with `submitter`), `form.submit()` without events, the `formdata`
+  event, `new FormData(form, submitter)`, `formaction`/`formmethod`/`formenctype`/`formtarget`/
+  `formnovalidate` on submitters, and `<button type=reset>`. The navigation itself goes through
+  the core's form submission (CSP `form-action` and mixed content stay the core's). Tests through
+  `lodestone`.
+- [ ] (claimed: claude) Focus management: `focusin`/`focusout` (bubbling, after `blur`/before
+  `focus`), `relatedTarget` on all four, `tabIndex` reflection with the default per element,
+  sequential navigation for Tab and Shift+Tab in the view (positive `tabindex` first, then tree
+  order, skipping disabled, hidden and `inert` content), `autofocus` once per document,
+  `focus({preventScroll})`, and `:focus-visible` matching from keyboard focus only. Tests through
+  `lodestone`.
+- [ ] (claimed: claude) The dialog element: `HTMLDialogElement` `open`, `show()`, `showModal()`,
+  `close(returnValue)`, `requestClose()`, `returnValue`, `cancel` and `close` events, Escape from the
+  view, `<form method=dialog>` closing with the submitter's value, `closedby`, and the modal
+  dialog making the rest of the document inert for input and focus. Top-layer painting goes through
+  the core (part 17 task if missing). Tests through `lodestone`.
+- [ ] (claimed: claude) The Popover API: the `popover` attribute (`auto`, `manual`, `hint`),
+  `showPopover`/`hidePopover`/`togglePopover`, `beforetoggle` (cancelable on show) and `toggle`
+  events, `popovertarget`/`popovertargetaction` buttons, light dismiss and the auto popover stack,
+  Escape, and `:popover-open` matching. Top-layer painting as for dialogs. Tests through
+  `lodestone`.
+- [ ] (claimed: claude) Details and summary: the `toggle` event (coalesced, with `oldState` and
+  `newState`), `open` reflection, activation from a click or a key on the `<summary>`, and the
+  exclusive accordion through the `name` attribute (opening one closes the others in the same
+  tree). Tests through `lodestone`.
+- [ ] (claimed: claude) Number, range and date inputs: `valueAsNumber`, `valueAsDate`,
+  `stepUp`/`stepDown`, `min`/`max`/`step` with the step base, value sanitization for `number`,
+  `range`, `date`, `time`, `datetime-local`, `month`, `week` and `color`, and the validity flags
+  (`rangeUnderflow`, `rangeOverflow`, `stepMismatch`, `badInput`). Arrow keys on a focused range
+  or number input change the value with `input`/`change`. Tests in `lode-js` and `lodestone`.
+- [ ] (claimed: claude) Form-associated custom elements: `static formAssociated`,
+  `attachInternals()` (`ElementInternals`: `form`, `labels`, `setFormValue` with state,
+  `setValidity`, `validity`, `validationMessage`, `willValidate`, `checkValidity`,
+  `reportValidity`, `states` as a `CustomStateSet` with `:state()` matching), the
+  `formAssociatedCallback`/`formResetCallback`/`formDisabledCallback`/`formStateRestoreCallback`
+  reactions, and inclusion in `form.elements`, `FormData` and submission. Tests in `lode-js`.
+- [ ] (claimed: claude) Drag and drop: `draggable`, the `dragstart`/`drag`/`dragenter`/
+  `dragover`/`dragleave`/`drop`/`dragend` sequence from view pointer input, `DataTransfer`
+  (`setData`/`getData` for text types, `types`, `items`, `effectAllowed`/`dropEffect`,
+  `setDragImage` as a no-op) with the protected and read-only modes enforced, and drops from
+  outside the page only as host-supplied text or files. Caps on stored data. Tests through
+  `lodestone`.
+- [ ] (claimed: claude) Clipboard: `navigator.clipboard.readText`/`writeText`/`read`/`write`
+  (`ClipboardItem` with text and `image/png`) through host `ViewEvent`s, refused by default and
+  requiring transient user activation for writes; `copy`/`cut`/`paste` events from view shortcuts
+  with `clipboardData` and `preventDefault` replacing the payload; `document.execCommand("copy")`
+  only during activation. Caps on payload size. Tests through `lodestone`.
+- [ ] (claimed: claude) Fullscreen and print: `element.requestFullscreen()` (needs activation,
+  goes through a host `ViewEvent`, refused by default), `document.exitFullscreen()`,
+  `fullscreenElement`, `fullscreenEnabled`, `fullscreenchange`/`fullscreenerror`, `:fullscreen`
+  matching; `window.print()` through the host, `beforeprint`/`afterprint`, and
+  `matchMedia("print")` during those events. Tests through `lodestone`.
+- [ ] (claimed: claude) User activation and sharing: `navigator.userActivation` (`hasBeenActive`,
+  `isActive`) from real view input only (not synthetic events or `click()`), the transient window
+  and its consumption, used by every API that the backlog says needs activation; `navigator.share`
+  and `canShare` through a host `ViewEvent`, refused by default. Tests through `lodestone`.
+- [ ] (claimed: claude) Performance timeline: `PerformanceObserver` (`observe` with `type`/
+  `entryTypes`/`buffered`, `takeRecords`, `supportedEntryTypes`), `navigation` and `resource`
+  entries from the core's load timings (cross-origin timing details zeroed without
+  `Timing-Allow-Origin`), `paint` entries (`first-paint`, `first-contentful-paint`) from the view,
+  and capped buffers with `resourcetimingbufferfull`. Tests through `lodestone`.
+- [ ] (claimed: claude) HTML parsing and serialization APIs, where missing: `DOMParser`
+  (`text/html`, scripts inert), `XMLSerializer` for HTML documents, the `outerHTML` setter,
+  `insertAdjacentHTML`, `Element.getHTML`/`setHTMLUnsafe` and `Document.parseHTMLUnsafe` (no shadow
+  roots), with the fragment parsing context rules and caps on input size. Tests in `lode-js`.
+- [ ] (claimed: claude) Hyperlink details: URL decomposition on `<a>` and `<area>` (`href`,
+  `origin`, `protocol`, `username`, `password`, `host`, `hostname`, `port`, `pathname`, `search`,
+  `hash`, each settable), `relList`, `referrerPolicy`, `download`, `hreflang`, `type`, `ping`
+  reflected only (no pings sent), and `text`. Tests in `lode-js`.
+- [ ] (claimed: claude) Document metadata: `document.referrer` (from the core's referrer policy),
+  `characterSet`/`charset`/`inputEncoding`, `contentType`, `compatMode`, `dir`, `documentURI`,
+  `document.domain` (getter; the setter throws), `designMode` (reflected; editing is out),
+  `document.title` setter on SVG documents, and `document.currentScript` for classic and module
+  scripts. Tests through `lodestone`.
+- [ ] (claimed: claude) CSSOM View gaps: `document.elementsFromPoint`, `checkVisibility` with its
+  options, `offsetParent`/`offsetTop`/`offsetLeft`/`offsetWidth`/`offsetHeight`, `client*` and
+  `scroll*` for scroll containers and the viewport, `scrollIntoView` with `block`/`inline`
+  options, `scrollBy`, and the `scrollend` event, all from the core's layout. Tests through
+  `lodestone`.
+- [ ] (claimed: claude) Encoding: `TextDecoder` with every label the core's decoders know,
+  `fatal` and `ignoreBOM`, streaming `decode(chunk, {stream: true})`, `TextEncoder.encodeInto`,
+  and `TextEncoderStream`/`TextDecoderStream` on the existing streams. Caps on buffered bytes.
+  Tests in `lode-js`.
+- [ ] (claimed: claude) Streams completeness: readable byte streams (`type: "bytes"`, BYOB readers
+  and requests, `autoAllocateChunkSize`), `ReadableStream.from`, async iteration with
+  `preventCancel`, `tee` with caps on the slower branch's queue, and `pipeTo` options (`signal`,
+  `preventClose`, `preventAbort`, `preventCancel`). Follows the shim rules for the internal
+  transformers. Tests in `lode-js`.
