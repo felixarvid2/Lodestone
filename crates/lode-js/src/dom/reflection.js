@@ -13,7 +13,7 @@
     // A trap result the engine reads as a descriptor: without prototype, so only own fields count.
     const own = (t,k) => { const d = descriptor(t,k); if (d !== undefined) setProto(d,null); return d; };
     const OwnerError = TypeError, Exception = DOMException;
-    const map = bind(Array.prototype.map), arrayKeys = bind(Array.prototype.keys);
+    const arrayKeys = bind(Array.prototype.keys), bare = Object.setPrototypeOf;
     const arrayValues = bind(Array.prototype.values), arrayEntries = bind(Array.prototype.entries);
     const stringify = String, lower = bind(String.prototype.toLowerCase), upper = bind(String.prototype.toUpperCase);
     const isIndex = key => typeof key === "string" && key !== "4294967295" && stringify(key >>> 0) === key;
@@ -24,18 +24,32 @@
         return node;
     }
     const items = list => apply(tokens, owner(list), ["list"]);
+    // `[op, ...args]` without the array iterator or index setters a page can replace: the list
+    // has no prototype and is filled by index.
+    const call = (list, op, args) => {
+        const a = bare([op], null);
+        for (let i = 0; i < args.length; i++) a[i + 1] = args[i];
+        return apply(tokens, owner(list), a);
+    };
+    // An ownKeys result: `names` (converted by `convert`), then the own keys of `t`.
+    const keyList = (names, convert, t) => {
+        const keys = bare([], null), rest = ownKeys(t);
+        for (let i = 0; i < names.length; i++) keys[i] = convert(names[i], i);
+        for (let i = 0; i < rest.length; i++) keys[names.length + i] = rest[i];
+        return keys;
+    };
     class DOMTokenList {
         constructor() { throw new OwnerError("Illegal constructor"); }
         get length() { return apply(tokens, owner(this), ["length"]); }
         get value() { return get(owner(this), "class") ?? ""; }
         set value(v) { set(owner(this), "class", v); }
         toString() { return get(owner(this), "class") ?? ""; }
-        item(...args) { return apply(tokens, owner(this), ["item", ...args]); }
-        contains(...args) { return apply(tokens, owner(this), ["contains", ...args]); }
-        toggle(...args) { return apply(tokens, owner(this), ["toggle", ...args]); }
-        replace(...args) { return apply(tokens, owner(this), ["replace", ...args]); }
-        add(...args) { apply(tokens, owner(this), ["add", ...args]); }
-        remove(...args) { apply(tokens, owner(this), ["remove", ...args]); }
+        item(...args) { return call(this, "item", args); }
+        contains(...args) { return call(this, "contains", args); }
+        toggle(...args) { return call(this, "toggle", args); }
+        replace(...args) { return call(this, "replace", args); }
+        add(...args) { call(this, "add", args); }
+        remove(...args) { call(this, "remove", args); }
         supports() { throw new OwnerError("No supported tokens for class"); }
         keys() { return arrayKeys(items(this)); }
         values() { return arrayValues(items(this)); }
@@ -61,7 +75,7 @@
             defineProperty(t,k,d) { setProto(d,null); return !isIndex(k) && defineKey(t,k,d); },
             deleteProperty(t,k) { return isIndex(k) ? at(k) === null : removeKey(t,k); },
             preventExtensions() { return false; },
-            ownKeys(t) { return [...map(items(list), (_,i)=>stringify(i)), ...ownKeys(t)]; },
+            ownKeys(t) { return keyList(items(list), (_,i)=>stringify(i), t); },
             getOwnPropertyDescriptor(t,k) {
                 if (!isIndex(k)) return own(t,k);
                 const value = at(k);
@@ -128,7 +142,7 @@
                 return true;
             },
             preventExtensions() { return false; },
-            ownKeys(t) { return [...map(apply(dataNames,node,[]),property), ...ownKeys(t)]; },
+            ownKeys(t) { return keyList(apply(dataNames,node,[]), property, t); },
             getOwnPropertyDescriptor(t,k) {
                 const value = read(k);
                 return value === null ? own(t,k) : {__proto__:null, value, enumerable:true, configurable:true, writable:true};

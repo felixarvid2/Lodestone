@@ -2,6 +2,17 @@
 // the document set. Only the host signals completion, after the layout pass.
 (function(create,action,snapshot) {
     "use strict";
+    // Private collections are used only through methods taken before any page script.
+    const setHas=Function.call.bind(Set.prototype.has),setAdd=Function.call.bind(Set.prototype.add),setDelete=Function.call.bind(Set.prototype.delete),setClear=Function.call.bind(Set.prototype.clear);
+    const setValues=Function.call.bind(Set.prototype.values),setEntries=Function.call.bind(Set.prototype.entries);
+    const setSize=Function.call.bind(Object.getOwnPropertyDescriptor(Set.prototype,"size").get);
+    const setNext=Function.call.bind(Object.getPrototypeOf(new Set().values()).next),bare=Object.setPrototypeOf;
+    // The members, in order, in an array without prototype.
+    const memberList=()=>{
+        const a=bare([],null),it=setValues(members);
+        for(let r=setNext(it);!r.done;r=setNext(it))a[a.length]=r.value;
+        return a;
+    };
     const key={}, slots=new WeakMap(), faces=[], members=new Set();
     const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), put=bind(WeakMap.prototype.set);
     const dispatch=bind(EventTarget.prototype.dispatchEvent), listen=bind(EventTarget.prototype.addEventListener);
@@ -41,7 +52,7 @@
             const s=slot(this);
             if(s.status==="unloaded"){
                 action(s.id);s.status="loading";
-                if(members.has(this))start();
+                if(setHas(members,this))start();
             }
             return s.loaded.promise;
         }
@@ -56,7 +67,9 @@
         }
     }
     let ready=deferred(),loading=false,settled=false;
-    const done=[],failed=[];
+    // Faces that finished loading, for the next loadingdone and loadingerror events; without
+    // prototype, like every array handed to fire, so that the event's conversion reads them by index.
+    let done=bare([],null),failed=bare([],null);
     function fire(type,fontfaces){
         dispatch(set,new FontFaceSetLoadEvent(type,{fontfaces}));
     }
@@ -64,30 +77,34 @@
         if(loading)return;
         loading=true;
         if(settled){ready=deferred();settled=false}
-        fire("loading",[]);
+        fire("loading",bare([],null));
     }
     function sync(delivery=false){
         const source=snapshot(delivery);
         if(!source)return;
-        const [committed,rows]=parse(source);
+        // Index reads only: destructuring would hand the host's rows to the page's array iterator.
+        const parsed=parse(source),committed=parsed[0],rows=parsed[1];
         let pending=false;
         for(let i=0;i<rows.length;i++){
-            const [css,member,status,family,weight,style,ranges]=rows[i];
+            const row=rows[i],css=row[0],member=row[1],status=row[2],family=row[3],weight=row[4],style=row[5];
+            const ranges=row[6];
             if(!faces[i]){
                 if(!css)continue;
-                const range=ranges.map(([a,b])=>"U+"+a.toString(16)+"-"+b.toString(16)).join(", ");
+                let range="";
+                for(let j=0;j<ranges.length;j++)
+                    range+=(j?", ":"")+"U+"+ranges[j][0].toString(16)+"-"+ranges[j][1].toString(16);
                 init(new FontFace(key),i,true,family,weight,style,"normal",range||"U+0-10FFFF","auto",false);
             }
             const f=faces[i],s=slot(f);
             s.ranges=ranges;
-            if(member)members.add(f);else members.delete(f);
+            if(member)setAdd(members,f);else setDelete(members,f);
             if(status==="loading")s.status=status;
             if(s.status!==status && (status==="loaded" || status==="error")){
                 if(delivery){
                     s.status=status;
                     if(status==="loaded")s.loaded.resolve(f);
                     else s.loaded.reject(new E("Font load failed",s.binary?"SyntaxError":"NetworkError"));
-                    if(member)(status==="loaded"?done:failed).push(f);
+                    if(member){const q=status==="loaded"?done:failed;q[q.length]=f;}
                 }else if(s.status==="unloaded"){
                     // A synchronous load may have finished before the first
                     // access to document.fonts. No completion callback runs here.
@@ -101,7 +118,8 @@
         if(!settled){settled=true;ready.resolve(set)}
         if(loading){
             loading=false;
-            const ok=done.splice(0),bad=failed.splice(0);
+            const ok=done,bad=failed;
+            done=bare([],null);failed=bare([],null);
             fire("loadingdone",ok);
             if(bad.length)fire("loadingerror",bad);
         }
@@ -115,49 +133,72 @@
         if(text.length>16384)throw new E("Font test length","QuotaExceededError");
         sync();
         const found=new Set();
-        for(let name of m[2].split(",")){
+        const names=m[2].split(",");
+        for(let k=0;k<names.length;k++){
+            let name=names[k];
             name=name.trim().replace(/^(['"])(.*)\1$/,"$2").toLowerCase();
-            let best=Infinity,candidates=[];
-            for(const f of members){
-                const s=slot(f);
+            let best=Infinity,candidates=bare([],null);
+            const all=memberList();
+            for(let i=0;i<all.length;i++){
+                const f=all[i],s=slot(f);
                 if(s.family.toLowerCase()!==name)continue;
-                if(s.ranges.length && !Array.from(text).some(c=>s.ranges.some(([a,b])=>c.codePointAt(0)>=a&&c.codePointAt(0)<=b)))continue;
+                if(s.ranges.length && !covers(s.ranges,text))continue;
                 let [lo,hi]=s.weight.split(/\s+/).map(w=>w==="normal"?400:w==="bold"?700:+w);
                 const score=(italic===(s.style!=="normal")?0:2000)+Math.max(0,lo-weight,weight-(hi??lo));
-                if(score<best){best=score;candidates=[]}
-                if(score===best)candidates.push(f);
+                if(score<best){best=score;candidates=bare([],null)}
+                if(score===best)candidates[candidates.length]=f;
             }
-            for(const f of candidates)found.add(f);
+            for(let j=0;j<candidates.length;j++)setAdd(found,candidates[j]);
         }
-        return [...found];
+        const out=bare([],null),it=setValues(found);
+        for(let r=setNext(it);!r.done;r=setNext(it))out[out.length]=r.value;
+        return out;
+    }
+    // Whether a code point of `text` is in one of `ranges` (pairs of numbers, a face's own).
+    function covers(ranges,text){
+        for(let i=0;i<text.length;i++){
+            const c=text.codePointAt(i);
+            if(c>0xffff)i++;
+            for(let j=0;j<ranges.length;j++)if(c>=ranges[j][0]&&c<=ranges[j][1])return true;
+        }
+        return false;
     }
     class FontFaceSet extends EventTarget {
         constructor(k){if(k!==key)throw new TypeError("Illegal constructor");super()}
         get status(){sync();return loading?"loading":"loaded"}
         get ready(){sync();return ready.promise}
-        get size(){sync();return members.size}
+        get size(){sync();return setSize(members)}
         add(f){
             const s=slot(f);
-            if(!members.has(f)){
-                action(s.id,true);members.add(f);
+            if(!setHas(members,f)){
+                action(s.id,true);setAdd(members,f);
                 if(s.status==="loading")start();
             }
             return this;
         }
         delete(f){
             const s=slot(f);
-            if(s.css || !members.has(f))return false;
-            action(s.id,false);return members.delete(f);
+            if(s.css || !setHas(members,f))return false;
+            action(s.id,false);return setDelete(members,f);
         }
-        clear(){for(const f of members)this.delete(f)}
-        has(f){sync();return members.has(f)}
-        values(){sync();return members.values()}
+        clear(){const all=memberList();for(let i=0;i<all.length;i++)this.delete(all[i])}
+        has(f){sync();return setHas(members,f)}
+        values(){sync();return setValues(members)}
         keys(){return this.values()}
-        entries(){sync();return members.entries()}
+        entries(){sync();return setEntries(members)}
         [Symbol.iterator](){return this.values()}
-        forEach(fn,self){sync();for(const f of members)fn.call(self,f,f,this)}
-        check(font,text=" "){return match(font,text).every(f=>slot(f).status==="loaded")}
-        async load(font,text=" "){return P.all(match(font,text).map(f=>f.load()))}
+        forEach(fn,self){sync();const all=memberList();for(let i=0;i<all.length;i++)fn.call(self,all[i],all[i],this)}
+        check(font,text=" "){
+            const faces=match(font,text);
+            for(let i=0;i<faces.length;i++)if(slot(faces[i]).status!=="loaded")return false;
+            return true;
+        }
+        async load(font,text=" "){
+            const faces=match(font,text),loads=[];
+            for(let i=0;i<faces.length;i++)
+                def(loads,i,{__proto__:null,value:faces[i].load(),writable:true,enumerable:true,configurable:true});
+            return P.all(loads);
+        }
     }
     const set=new FontFaceSet(key);
     for(const type of ["loading","loadingdone","loadingerror"]){

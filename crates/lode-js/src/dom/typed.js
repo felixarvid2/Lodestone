@@ -1,6 +1,9 @@
 // Typed OM subset. Property grammar and computed text stay in lode-css.
 (function(valid){
     "use strict";
+    // Private collections are used only through methods taken before any page script.
+    const mapGet=Function.call.bind(Map.prototype.get),mapSet=Function.call.bind(Map.prototype.set),mapHas=Function.call.bind(Map.prototype.has),mapDelete=Function.call.bind(Map.prototype.delete);
+    const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
     const def=Object.defineProperty,str=String,css=globalThis.CSS??{},token={},slots=new WeakMap(),units=new Map();
     const fail=()=>{throw new TypeError("Invalid or incompatible CSS value")};
     const limit=()=>{throw new DOMException("Typed OM limit","QuotaExceededError")};
@@ -9,26 +12,26 @@
         length:{px:1,in:96,cm:96/2.54,mm:96/25.4,Q:96/101.6,pt:96/72,pc:16},
         angle:{deg:1,grad:.9,turn:360,rad:180/Math.PI},
         time:{s:1,ms:.001},frequency:{Hz:1,kHz:1000},resolution:{dppx:1,dpi:1/96,dpcm:2.54/96}
-    }))for(const [unit,factor] of Object.entries(table))units.set(unit.toLowerCase(),{type,unit,factor});
+    }))for(const [unit,factor] of Object.entries(table))mapSet(units,unit.toLowerCase(),{type,unit,factor});
     for(const unit of ("number percent em rem ex rex ch rch cap rcap ic ric lh rlh fr vw vh vi vb vmin vmax "+
         "svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax cqw cqh cqi cqb cqmin cqmax").split(" "))
-        units.set(unit,{type:unit,unit,factor:1});
-    const spec=u=>units.get(str(u).toLowerCase())??fail();
+        mapSet(units,unit,{type:unit,unit,factor:1});
+    const spec=u=>mapGet(units,str(u).toLowerCase())??fail();
     const num=x=>x instanceof CSSNumericValue?x:new CSSUnitValue(x,"number");
     class CSSStyleValue{
-        constructor(t,text){if(t!==token)fail();slots.set(this,text)}
+        constructor(t,text){if(t!==token)fail();weakSet(slots,this,text)}
         static parse(k,v){
             k=str(k);v=str(v);
             if(!valid(k,v))throw new DOMException("Invalid declaration","SyntaxError");
             return parse(v);
         }
         static parseAll(k,v){const typed=this.parse(k,v);return many(str(k),str(typed))}
-        toString(){return slots.get(this)}
+        toString(){return weakGet(slots,this)}
     }
     class CSSKeywordValue extends CSSStyleValue{
         constructor(value){super(token);this.value=value}
-        get value(){return slots.get(this)}
-        set value(v){v=str(v);if(!v)fail();if(v.length>4096)limit();slots.set(this,v)}
+        get value(){return weakGet(slots,this)}
+        set value(v){v=str(v);if(!v)fail();if(v.length>4096)limit();weakSet(slots,this,v)}
     }
     class CSSNumericValue extends CSSStyleValue{
         to(unit){
@@ -39,16 +42,16 @@
         toSum(...wanted){
             if(wanted.length>32)limit();
             const groups=new Map();
-            for(const u of wanted){const v=spec(u);if(groups.has(v.type))fail();groups.set(v.type,new CSSUnitValue(0,u))}
+            for(const u of wanted){const v=spec(u);if(mapHas(groups,v.type))fail();mapSet(groups,v.type,new CSSUnitValue(0,u))}
             const parts=this instanceof CSSMathSum?this.values:[this];
             for(const p of parts){
                 const [type,x]=evaluate(p);
-                if(!groups.has(type)){
+                if(!mapHas(groups,type)){
                     if(wanted.length)fail();
                     const unit=[...units.values()].find(u=>u.type===type&&u.factor===1)?.unit;
-                    groups.set(type,new CSSUnitValue(0,unit??fail()));
+                    mapSet(groups,type,new CSSUnitValue(0,unit??fail()));
                 }
-                const target=groups.get(type);
+                const target=mapGet(groups,type);
                 target.value+=x/spec(target.unit).factor;
             }
             return new CSSMathSum(...groups.values());
@@ -62,8 +65,8 @@
     }
     class CSSUnitValue extends CSSNumericValue{
         constructor(value,unit){super(token);def(this,"unit",{__proto__:null,value:spec(unit).unit});this.value=value}
-        get value(){return slots.get(this)}
-        set value(v){slots.set(this,finite(v))}
+        get value(){return weakGet(slots,this)}
+        set value(v){weakSet(slots,this,finite(v))}
         toString(){return str(this.value)+(this.unit==="percent"?"%":this.unit==="number"?"":this.unit)}
     }
     function evaluate(t){
@@ -91,9 +94,9 @@
             if(!values.length)fail();
             if(values.length>32)limit();
             const a=values.map(num);
-            const size=1+a.reduce((n,x)=>n+(x instanceof CSSMathValue?slots.get(x):1),0);
+            const size=1+a.reduce((n,x)=>n+(x instanceof CSSMathValue?weakGet(slots,x):1),0);
             if(!Number.isFinite(size)||size>128)limit();
-            slots.set(this,size);
+            weakSet(slots,this,size);
             def(this,"operator",{__proto__:null,value:op});def(this,"values",{__proto__:null,value:Object.freeze(a)});
         }
         toString(){
@@ -117,7 +120,7 @@
         const s=v.trim(), m=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)([a-zA-Z]*|%)$/.exec(s);
         if(m){
             const unit=m[2]==="%"?"percent":m[2]||"number";
-            if(units.has(unit.toLowerCase()))return new CSSUnitValue(+m[1],unit);
+            if(mapHas(units,unit.toLowerCase()))return new CSSUnitValue(+m[1],unit);
         }
         if(/^[-a-zA-Z_][\w-]*$/.test(s)&&s.length<=4096)return new CSSKeywordValue(s);
         return new CSSStyleValue(token,s);
@@ -129,12 +132,12 @@
     }
     const decl=new WeakMap(),inline=new WeakMap(),computed=new WeakMap(),getComputed=getComputedStyle;
     class StylePropertyMapReadOnly{
-        constructor(t,d){if(t!==token)fail();decl.set(this,d)}
-        get size(){return decl.get(this).length}
+        constructor(t,d){if(t!==token)fail();weakSet(decl,this,d)}
+        get size(){return weakGet(decl,this).length}
         get(k){return this.getAll(k)[0]}
-        getAll(k){return many(str(k),decl.get(this).getPropertyValue(str(k)))}
-        has(k){return !!decl.get(this).getPropertyValue(str(k))}
-        *keys(){const d=decl.get(this);for(let i=0,n=d.length;i<n;i++)yield d.item(i)}
+        getAll(k){return many(str(k),weakGet(decl,this).getPropertyValue(str(k)))}
+        has(k){return !!weakGet(decl,this).getPropertyValue(str(k))}
+        *keys(){const d=weakGet(decl,this);for(let i=0,n=d.length;i<n;i++)yield d.item(i)}
         *values(){for(const k of this.keys())yield this.getAll(k)}
         *entries(){for(const k of this.keys())yield [k,this.getAll(k)]}
         [Symbol.iterator](){return this.entries()}
@@ -149,22 +152,22 @@
                 text+=(text?", ":"")+part;
             }
             if(!valid(k,text))fail();
-            decl.get(this).setProperty(k,text);
+            weakGet(decl,this).setProperty(k,text);
         }
         append(k,...v){
-            k=str(k);const old=decl.get(this).getPropertyValue(k);
+            k=str(k);const old=weakGet(decl,this).getPropertyValue(k);
             if(old)v.unshift(old);this.set(k,...v);
         }
-        delete(k){decl.get(this).removeProperty(k)}
-        clear(){decl.get(this).cssText=""}
+        delete(k){weakGet(decl,this).removeProperty(k)}
+        clear(){weakGet(decl,this).cssText=""}
     }
     def(Element.prototype,"attributeStyleMap",{__proto__:null,configurable:true,get(){
-        if(!inline.has(this))inline.set(this,new StylePropertyMap(token,this.style));
-        return inline.get(this);
+        if(!weakHas(inline,this))weakSet(inline,this,new StylePropertyMap(token,this.style));
+        return weakGet(inline,this);
     }});
     def(Element.prototype,"computedStyleMap",{__proto__:null,configurable:true,writable:true,value:function(){
-        if(!computed.has(this))computed.set(this,new StylePropertyMapReadOnly(token,getComputed(this)));
-        return computed.get(this);
+        if(!weakHas(computed,this))weakSet(computed,this,new StylePropertyMapReadOnly(token,getComputed(this)));
+        return weakGet(computed,this);
     }});
     for(const {unit} of units.values())css[unit]=x=>new CSSUnitValue(x,unit);
     if(!globalThis.CSS)def(globalThis,"CSS",{__proto__:null,value:css,configurable:true,writable:true});

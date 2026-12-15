@@ -194,8 +194,42 @@ object a shim hands to an engine operation that reads it with `[[Get]]` has no p
   it (the engine makes a fresh one with `Object.prototype`);
 - lookup tables indexed by a page-chosen name that gate a check (canvas `options`).
 
-A trap that forwards a write passes on the receiver (`Reflect.set(t, k, v, receiver)`), so that a
-setter sees the public object rather than the target. `crates/lode-js/tests/inherited_traps.rs`
+A trap that forwards a read or a write passes on the receiver (`Reflect.get(t, k, receiver)`,
+`Reflect.set(t, k, v, receiver)`), so that an accessor sees the public object rather than the
+target; a Rust trap does the same (`collections::trap_get` calls the original `Reflect.get` with the
+proxy), and Rust finds the object behind a proxy in a weak map, never by asking `this` for a key (a
+page `Proxy` passed as `this` would see the key).
+
+**Call time.** Page code can also replace built-ins after the shims are installed:
+`Array.prototype` methods and its `Symbol.iterator`, index accessors on `Array.prototype`,
+`Function.prototype.bind`/`call`/`apply`, the `Reflect` and `Object` statics, `Map`, `Set`,
+`WeakMap` and `WeakSet` methods and accessors. A shim never hands an internal object (a proxy
+target, a state record, a private map or set, an array that is not returned to the page) to one of
+them:
+
+- call built-ins captured before any page script: uncurried at install in an eager shim
+  (`const get = Function.call.bind(WeakMap.prototype.get)`, then `get(map, key)`; never
+  `map.get(key)`, `map.size` or `for (... of map)` on a private map), from the primordials record
+  `P` in a lazy one (add what is missing to `primordials.js`);
+- no spread, `for`-`of` or destructuring over an internal array (they call the page's
+  `Symbol.iterator`; Boa's array-literal spread also writes with `[[Set]]`, which runs index
+  setters on `Array.prototype`), and no method call on one (`a.push`, `a.slice`, `a.map`): index
+  loops instead;
+- an internal array that is written by index or read past its end has no prototype
+  (`Object.setPrototypeOf([], null)`), or is written with `Object.defineProperty`, so that an index
+  accessor on `Array.prototype` is never reached; an `ownKeys` trap returns such an array;
+- state records have no prototype (`{__proto__: null, ...}`), so that an accessor on
+  `Object.prototype` neither sees the record nor supplies a missing field;
+- a function bound to an internal object, or called with it as `this`, is one of the shim's own
+  (a member list decides which names are served from the target; the rest are read with the public
+  receiver, as `sheets.js` does for a rule's style).
+
+Built-ins called on objects the page already has (an element, the public proxy, a page argument)
+need none of this. `crates/lode-js/tests/call_time_builtins.rs` replaces these built-ins with
+recording wrappers, uses the CSSOM, `classList`, `dataset`, `attributes`, inline style and
+collections, and checks that every object a page function received is one the page could reach,
+and that the results are those of an unpatched context; extend it when adding a shim with
+internal state. `crates/lode-js/tests/inherited_traps.rs`
 puts recording trap functions and descriptor-key accessors on `Object.prototype` and exercises each
 proxy-backed object; extend it when adding one. The same holds for a `Proxy` made in Rust: do not
 use Boa's `JsProxy::builder` (its handler inherits from `Object.prototype`); see `collections::make`. Lazily installed shims follow the stricter rules in

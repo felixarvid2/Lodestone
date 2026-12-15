@@ -1898,9 +1898,16 @@ on the documents that scripts can create and modify.
   never called as traps with an internal target (the `adoptedStyleSheets` array, a rule's style
   declaration, a storage object, the native object behind an `HTMLCollection` or `NodeList`) and do not change what a shim defines (for example a writable
   `ImageData.data`) or let a canvas setter skip its validation (`tests/inherited_traps.rs`; rules in
-  [design/JS_BINDINGS.md](design/JS_BINDINGS.md)). Not covered: shims still read built-ins such as
-  `Reflect.get` and `Function.prototype.bind` when page code calls them (only lazy installs read
-  nothing replaceable, see [design/JS_GATE.md](design/JS_GATE.md)).
+  [design/JS_BINDINGS.md](design/JS_BINDINGS.md)). Built-ins a page replaces after the shims are
+  installed (`Array.prototype` methods, iterators and index accessors, `Function.prototype.bind`,
+  `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) never receive
+  an internal object: shims call originals captured before any page script and loop by index over
+  prototype-less internal arrays and records (`tests/call_time_builtins.rs`). The
+  `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
+  `length` writes as to assignments. Not covered: `canvas.js` still calls page-replaceable `Array`
+  methods on its internal path, stack and gradient arrays, and shims still call such built-ins on
+  objects the page already holds (see [design/JS_GATE.md](design/JS_GATE.md) for the stricter rules
+  of a lazy install).
 
 ### Scripting in `lodestone` (`lodestone::script`, `lode-html` script hook, D16)
 

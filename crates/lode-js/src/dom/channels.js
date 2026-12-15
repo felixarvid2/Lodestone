@@ -1,5 +1,7 @@
 (function(op){
     "use strict";
+    // Private collections are used only through methods taken before any page script.
+    const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
     const def=Object.defineProperty,key={},handlers=new WeakMap(),str=String;
     const add=Function.call.bind(EventTarget.prototype.addEventListener);
     const remove=Function.call.bind(EventTarget.prototype.removeEventListener);
@@ -30,10 +32,10 @@
     for(const c of [MessagePort,BroadcastChannel]){
         for(const name of ["message","messageerror"]){
             def(c.prototype,"on"+name,{__proto__:null,configurable:true,enumerable:true,
-                get(){return handlers.get(this)?.[name]??null},
+                get(){return weakGet(handlers,this)?.[name]??null},
                 set(fn){
-                    let state=handlers.get(this);
-                    if(!state){state=Object.create(null);handlers.set(this,state)}
+                    let state=weakGet(handlers,this);
+                    if(!state){state=Object.create(null);weakSet(handlers,this,state)}
                     if(state[name])remove(this,name,state[name]);
                     state[name]=typeof fn==="function"?fn:null;
                     if(state[name]){
