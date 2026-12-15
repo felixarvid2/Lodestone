@@ -47,9 +47,9 @@
 //! an image has no children and no generated content). Before and after the
 //! children of the block and of each inline element, the items of its `::before` and `::after`
 //! are checked (`Builder::generated_text`, `same_generated_item`): none when it generates
-//! nothing, else a `display: inline` pseudo-element without an inline box, counter properties
-//! or first-line style whose `content` is strings, `attr()`, `counter()` and `counters()`, and
-//! quotes in the root's own inline content only (below), one text item with the style derived
+//! nothing, else a `display: inline` pseudo-element without an inline box or first-line style
+//! whose `content` is strings, `attr()`, `counter()` and `counters()`, and quotes and counter
+//! properties of its own in the root's own inline content only (below), one text item with the style derived
 //! from the pseudo-element's allocation. Its text is computed again now, as box generation
 //! computes it at that point (from the counters, the quote depth and the element's attributes),
 //! and written to the kept item: the kept text is never compared. Whether there is an item at
@@ -67,7 +67,20 @@
 //! (`Builder::in_root_content`) either way, so the flag only saves splitting a container on
 //! every pass. (A pseudo-element whose quotes generated nothing has no item, so its block can be
 //! kept in a container, which then fails its check at the block on the passes where the quotes
-//! generate text: generated again, never wrong.) Computed text also counts against the document's budget of computed text
+//! generate text: generated again, never wrong.) The counter properties of a pseudo-element
+//! (`h2::before { counter-increment: h; content: counter(h) }`) change the counters for what
+//! follows, so they are applied, as box generation applies them before computing its text, only
+//! in that same walk, and such a box is kept as a root only too (`Builder::counter_ops`). A
+//! `counter-increment` or `counter-set` must name counters in scope (after the pseudo-element's
+//! own reset): else applying it instantiates one in the current frame. A `counter-reset` is
+//! taken on the root's own `::before` and `::after` only: its counter lives in the frame of the
+//! root's children, which the check enters once (nothing else in the walk creates a counter, so
+//! entering it late gives the same frame) and leaves when the check succeeds, as box generation
+//! leaves it after the root's `::after`; an inline element's frame is not entered. Once a
+//! pseudo-element changed counters in a check, generated text outside the root's own content
+//! (in inline-blocks and child blocks, checked after the walk) may no longer read counters. The
+//! whole counter state before the first change is saved and put back if the check fails.
+//! Computed text also counts against the document's budget of computed text
 //! (`counters::MAX_DYNAMIC_BYTES`); it is computed only while there is room for a whole string,
 //! so that what it takes does not depend on the order. A failed check puts the quote depth and
 //! the budget back before the box is generated. A run between a container's blocks that would
@@ -134,7 +147,8 @@ pub(crate) const MAX_CHECKS: usize = 4 * MAX_BOXES;
 /// Most inline items of a kept box (text items, and the `Open` and `Close` items of inline
 /// boxes).
 pub(crate) const MAX_ITEMS: usize = 64;
-/// Set in a box count of [`Store::whole`] when the box holds generated text with quotes: it is
+/// Set in a box count of [`Store::whole`] when the box holds generated text with quotes or
+/// counter properties of its pseudo-element: it is
 /// kept as the root of a kept box only (see the module docs).
 const ROOT_ONLY: u32 = 1 << 31;
 
@@ -151,7 +165,8 @@ pub(crate) struct Store {
     whole: Vec<u32>,
     /// Kept boxes used since creation, counting every box of a reused subtree.
     pub(crate) hits: u64,
-    /// Whether box generation computed generated text with quotes since the last
+    /// Whether box generation computed generated text with quotes or counter properties of its
+    /// pseudo-element (see `box_gen::order_dependent`) since the last
     /// [`Store::keep`] (set by `Builder::generated` and `Builder::generated_text`): only then
     /// does [`Store::keep`] look for such text in the kept boxes (`ROOT_ONLY`), which is not
     /// free.
@@ -388,7 +403,7 @@ impl Store {
                     if Q && generated.is_some()
                         && style
                             .origin()
-                            .is_some_and(|o| crate::box_gen::has_quotes(o))
+                            .is_some_and(|o| crate::box_gen::order_dependent(o))
                     {
                         flags = ROOT_ONLY;
                     }

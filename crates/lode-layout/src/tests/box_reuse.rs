@@ -971,6 +971,160 @@ fn generated_quotes_are_kept_on_their_own_and_computed_anew() {
     assert_eq!(reused(&d, &cache), 4);
 }
 
+/// A `::before` with `counter-increment: <name>` and `content: counter(<name>) ". "`, the usual
+/// way to number headings.
+fn numbered(name: &str) -> ComputedStyle {
+    ComputedStyle {
+        counter_increment: op(name, 1),
+        ..generated(vec![counter(name), string(". ")])
+    }
+}
+
+/// A body that resets `h`, of three headings numbered by their `::before` (see [`numbered`])
+/// with a paragraph after each: (the body, the headings, the paragraphs).
+fn numbered_headings(d: &mut Doc) -> (NodeId, Vec<NodeId>, Vec<NodeId>) {
+    let (_, body) = d.html_body();
+    d.styles.set(
+        body,
+        ComputedStyle {
+            counter_reset: op("h", 0),
+            ..block()
+        },
+    );
+    let (mut hs, mut ps) = (Vec::new(), Vec::new());
+    for (i, t) in ["a", "b", "c"].into_iter().enumerate() {
+        let h = d.el(body, "h2", block());
+        d.text(h, t);
+        if i == 1 {
+            let em = d.el(h, "em", inline());
+            d.text(em, "!");
+        }
+        d.styles.set_pseudo(h, PseudoElement::Before, numbered("h"));
+        hs.push(h);
+        let p = d.el(body, "p", block());
+        d.text(p, "text");
+        ps.push(p);
+    }
+    (body, hs, ps)
+}
+
+/// Counter properties of a `::before` or `::after` are applied again when its box is taken, at
+/// its place: headings numbered by their `::before` are reused and renumbered. A box with such a
+/// pseudo-element is kept as a root only.
+#[test]
+fn pseudo_element_counter_properties_are_applied_anew() {
+    let mut d = Doc::new();
+    let (body, hs, _) = numbered_headings(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The headings and paragraphs, each on its own (the body is not kept whole).
+    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(block_text(&d, hs[2]), "3. c");
+    // The first heading removed: the others are reused and renumbered.
+    d.doc.detach(hs[0]);
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, hs[1]), "1. b!");
+    assert_eq!(block_text(&d, hs[2]), "2. c");
+    // A heading inserted in front.
+    let h = d.doc.create_element("h2", vec![]);
+    d.doc.insert_before(body, h, Some(hs[1])).unwrap();
+    d.styles.set(h, block());
+    d.text(h, "new");
+    d.styles.set_pseudo(h, PseudoElement::Before, numbered("h"));
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, hs[2]), "3. c");
+    assert_eq!(reused(&d, &cache), 6);
+    // `counter-set` and a larger step on the new heading: the later ones follow it.
+    d.styles.set_pseudo(
+        h,
+        PseudoElement::Before,
+        ComputedStyle {
+            counter_set: op("h", 10),
+            ..numbered("h")
+        },
+    );
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, h), "10. new");
+    assert_eq!(block_text(&d, hs[2]), "12. c");
+    assert_eq!(reused(&d, &cache), 6);
+}
+
+/// A check that applied a pseudo-element's counter properties and then fails puts the counters
+/// back: the heading is generated again, which applies them again, and the next heading keeps
+/// its number. Removing the restore makes this fail.
+#[test]
+fn a_failed_check_puts_the_counters_back() {
+    let mut d = Doc::new();
+    let (_, hs, _) = numbered_headings(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(reused(&d, &cache), 6);
+    // The `em` of the second heading gets a new style allocation: its check fails after its
+    // `::before` incremented `h`.
+    let em = d.doc.children(hs[1]).nth(1).unwrap();
+    d.styles.set(em, inline());
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, hs[2]), "3. c");
+    assert_eq!(reused(&d, &cache), 6);
+}
+
+/// A `counter-reset` of the root's own pseudo-element is applied in the frame of the root's
+/// children, which ends with the root; one of an inline element's pseudo-element, and counters
+/// read after a change outside the root's own content (an `inline-block`), are refused.
+#[test]
+fn pseudo_element_counter_resets_end_with_their_element() {
+    let mut d = Doc::new();
+    let (_, hs, ps) = numbered_headings(&mut d);
+    // `m` reset and incremented by the second paragraph's `::before`, shown by its `::after`.
+    d.styles.set_pseudo(
+        ps[1],
+        PseudoElement::Before,
+        ComputedStyle {
+            counter_reset: op("m", 5),
+            ..numbered("m")
+        },
+    );
+    d.styles.set_pseudo(
+        ps[1],
+        PseudoElement::After,
+        generated(vec![string(" "), counter("m")]),
+    );
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(block_text(&d, ps[1]), "6. text 6");
+    // `m` is out of scope after the paragraph: a later read instantiates it anew (refused, the
+    // last paragraph is generated again on every pass).
+    d.styles.set_pseudo(
+        ps[2],
+        PseudoElement::After,
+        generated(vec![string(" "), counter("m")]),
+    );
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, ps[2]), "text 0");
+    // A reset on an inline element's `::before` is refused.
+    let em = d.doc.children(hs[1]).nth(1).unwrap();
+    d.styles.set_pseudo(
+        em,
+        PseudoElement::Before,
+        ComputedStyle {
+            counter_reset: op("k", 1),
+            ..generated(vec![counter("k")])
+        },
+    );
+    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 4);
+    // An `inline-block` in the first heading reads `h` after the heading's `::before` changed
+    // it: refused (inline-blocks are checked after the walk of the heading's content).
+    let ib = d.el(hs[0], "span", with(|s| s.display = Display::InlineBlock));
+    d.text(ib, "x");
+    d.styles
+        .set_pseudo(ib, PseudoElement::Before, generated(vec![counter("h")]));
+    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 3);
+}
+
 /// A check that computes quotes and then fails puts the quote depth back: the block is generated
 /// again, which computes them again, and the blocks after it get the quotes of their place.
 #[test]

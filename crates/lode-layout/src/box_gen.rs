@@ -283,6 +283,8 @@ pub(crate) fn build_root(
         checks_left: Cell::new(crate::box_reuse::MAX_CHECKS),
         kept_root: Cell::new(None),
         render_state: Cell::new(None),
+        saved_counters: RefCell::new(None),
+        root_frame: Cell::new(false),
         ids: OnceCell::new(),
     };
     builder.enter(root, style);
@@ -463,6 +465,14 @@ struct Builder<'a> {
     /// The quote depth and computed text budget before the first generated text that is not
     /// strings only was computed in the current check (see [`Builder::reused`]).
     render_state: Cell<Option<(usize, usize)>>,
+    /// The whole counter state before the first `::before` or `::after` with counter properties
+    /// of its own applied them in the current check (see [`Builder::generated_text`]), for
+    /// [`Builder::reused`] to put back when the check fails.
+    saved_counters: RefCell<Option<Counters>>,
+    /// Whether the current check entered the counter frame of the kept root's children (for a
+    /// `counter-reset` of the root's own `::before` or `::after`), which [`Builder::reused`]
+    /// leaves when the check succeeds.
+    root_frame: Cell<bool>,
     /// The first element in tree order with each `id`, for SVG `<use>` references (see
     /// [`Builder::element_by_id`]). Built on the first lookup, so a document without `<use>`
     /// never pays for it. The ids are page-controlled, so the map keeps std's randomly keyed
@@ -1569,6 +1579,14 @@ impl Builder<'_> {
         match self.check_kept(c, cs, depth, &mut b) {
             Ok(n) => {
                 self.render_state.set(None);
+                if self.saved_counters.borrow().is_some() {
+                    *self.saved_counters.borrow_mut() = None;
+                    // The frame of the root's children, which generating it leaves after its
+                    // `::after`.
+                    if self.root_frame.replace(false) {
+                        self.counters.borrow_mut().exit_frame();
+                    }
+                }
                 kept.borrow_mut().hits += n;
                 // The box generated again must be the reused box, and generating it must leave
                 // the counter and quote state the check left (the state after the check is put
@@ -1594,6 +1612,12 @@ impl Builder<'_> {
                 // The check computes generated text, which changes the quote depth and the
                 // computed text budget as generating the box does: put back when the check
                 // fails (the box is then generated, which changes them again).
+                // So are the counters a pseudo-element's counter properties changed (and the frame
+                // the check entered).
+                if let Some(saved) = self.saved_counters.borrow_mut().take() {
+                    self.root_frame.set(false);
+                    *self.counters.borrow_mut() = saved;
+                }
                 if let Some(state) = self.render_state.take() {
                     self.counters.borrow_mut().set_render_state(state);
                 }
@@ -2000,14 +2024,16 @@ impl Builder<'_> {
     /// What [`Builder::generated`] pushes for the `which` pseudo-element of `el` (with style
     /// `ps`), whose inline content has opacity `alpha`, as far as a kept block's check goes:
     /// `Some(None)` when it generates nothing, `Some(Some((text, opacity)))` for an inline text
-    /// run with no counter properties of its own, no inline box and no first-line style, which
+    /// run with no inline box and no first-line style (and counter properties of its own only
+    /// where [`Builder::counter_ops`] applies them), which
     /// is one text item of the element with the style derived from `ps` with that opacity (see
     /// [`same_generated_item`]), `None` for anything else. The text is computed now, as
     /// [`Builder::generated`] computes it, from the counter and quote state at this point and
     /// the element's attributes: `content` may hold strings, `attr()`, `counter()` and
     /// `counters()` of counters in scope (whose reading instantiates nothing, so it does not
     /// depend on the counter frames, which the check does not enter; and the kept subtree
-    /// changes no counter, so the values are those at its place), and quotes in the walk of the
+    /// changes no counter but through the counter properties of pseudo-elements in the root's
+    /// own content, so the values are those at its place), and quotes in the walk of the
     /// kept root's own inline content ([`Builder::in_root_content`]), which is in tree order: a quote
     /// changes the quote depth for what follows. Computed text needs room for a whole string in
     /// the document's budget, so that what it takes does not depend on the order of the walk.
@@ -2029,11 +2055,14 @@ impl Builder<'_> {
         }
         if ps.display != Display::Inline
             || has_inline_box(ps)
-            || !ps.counter_reset.is_empty()
-            || !ps.counter_increment.is_empty()
-            || !ps.counter_set.is_empty()
             || self.styles.first_line_pseudo(el, which).is_some()
         {
+            return None;
+        }
+        let ops = !ps.counter_reset.is_empty()
+            || !ps.counter_increment.is_empty()
+            || !ps.counter_set.is_empty();
+        if ops && !self.counter_ops(el, ps) {
             return None;
         }
         let mut state = self.counters.borrow_mut();
@@ -2059,6 +2088,11 @@ impl Builder<'_> {
             }
             strings = false;
         }
+        // Once counter properties changed counters in this check, only the walk of the root's
+        // own content (in tree order) may read them: the rest of the check comes after it.
+        if !strings && !ops && self.saved_counters.borrow().is_some() && !self.in_root_content(el) {
+            return None;
+        }
         if !strings {
             if state.dynamic_room() < lode_css::MAX_CONTENT_BYTES {
                 return None;
@@ -2073,6 +2107,58 @@ impl Builder<'_> {
             return Some(None);
         }
         Some(Some((text, alpha * ps.opacity.clamp(0.0, 1.0))))
+    }
+
+    /// Applies the counter properties of the `::before` or `::after` (style `ps`) of `el` in the
+    /// check of a kept box, as [`Builder::generated`] applies them at that point, when that can
+    /// be done exactly: in the walk of the kept root's own inline content
+    /// ([`Builder::in_root_content`], in tree order, which is the order they change the
+    /// counters in), with `counter-reset` only on the root's own pseudo-elements (whose counter
+    /// frame, that of the root's children, the check enters here once and
+    /// [`Builder::reused`] leaves; an inline element's frame is not entered), and every counter
+    /// that `counter-increment` and `counter-set` name in scope after the reset (else applying
+    /// them instantiates one in the current frame). The counter state before the first such
+    /// change in a check is saved ([`Builder::saved_counters`]) and put back if the check fails.
+    /// `false` (nothing applied) when the properties cannot be applied so.
+    #[cold]
+    #[inline(never)]
+    fn counter_ops(&self, el: NodeId, ps: &SharedStyle) -> bool {
+        if let Some(kept) = self.kept
+            && let Ok(mut kept) = kept.try_borrow_mut()
+        {
+            kept.quotes = true;
+        }
+        let root = self.kept_root.get() == Some(el);
+        if !self.in_root_content(el) || (!ps.counter_reset.is_empty() && !root) {
+            return false;
+        }
+        let reset = |n: &str| ps.counter_reset.iter().any(|o| &*o.name == n);
+        {
+            let state = self.counters.borrow();
+            if !ps
+                .counter_increment
+                .iter()
+                .chain(&ps.counter_set)
+                .all(|o| reset(&o.name) || state.in_scope(&o.name))
+            {
+                return false;
+            }
+            if self.saved_counters.borrow().is_none() {
+                *self.saved_counters.borrow_mut() = Some(state.clone());
+            }
+        }
+        let mut state = self.counters.borrow_mut();
+        if !ps.counter_reset.is_empty() && !self.root_frame.replace(true) {
+            state.enter_frame();
+        }
+        // `ListInfo` of an inline pseudo-element: no implicit `list-item` change.
+        state.apply(
+            &ps.counter_reset,
+            &ps.counter_increment,
+            &ps.counter_set,
+            &crate::counters::ListInfo::default(),
+        );
+        true
     }
 
     /// Whether the element `el`, whose generated text the check of a kept box computes, is the
@@ -2231,7 +2317,7 @@ impl Builder<'_> {
             return;
         }
         if let Some(kept) = self.kept
-            && has_quotes(ps)
+            && order_dependent(ps)
             && let Ok(mut kept) = kept.try_borrow_mut()
         {
             kept.quotes = true;
@@ -3053,9 +3139,17 @@ pub(crate) fn strings_only(ps: &ComputedStyle) -> bool {
     })
 }
 
-/// Whether the `content` of the pseudo-element style `ps` has quotes (which change the quote
-/// depth when the text is computed: only the walk of a kept root's own inline content, in tree
-/// order, computes them, see [`crate::box_reuse`]).
+/// Whether the pseudo-element style `ps` changes the counter or quote state when its text is
+/// computed: counter properties, or quotes in its `content` (only the walk of a kept root's own
+/// inline content, in tree order, computes them, see [`crate::box_reuse`]).
+pub(crate) fn order_dependent(ps: &ComputedStyle) -> bool {
+    !ps.counter_reset.is_empty()
+        || !ps.counter_increment.is_empty()
+        || !ps.counter_set.is_empty()
+        || has_quotes(ps)
+}
+
+/// Whether the `content` of the pseudo-element style `ps` has quotes.
 pub(crate) fn has_quotes(ps: &ComputedStyle) -> bool {
     ps.content.as_ref().is_some_and(|c| {
         c.iter().any(|i| {

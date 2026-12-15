@@ -1753,6 +1753,9 @@ p:nth-last-of-type(2) { text-transform: uppercase } [data-k=b] { white-space: pr
 .qq { quotes: \"<\" \">\" \"{\" \"}\" } .qq::before { content: open-quote attr(title) }
 .qq::after { content: close-quote } .nq::before { content: no-open-quote \"~\" }
 .nq::after { content: no-close-quote }
+.hn::before { counter-increment: n; content: counter(n) \". \" }
+.hr::before { counter-reset: m 3; counter-increment: m 2; content: counter(m) \"~\" }
+.hr::after { content: \" \" counters(m, \"/\") } .hs::after { counter-set: n 9; content: \" #\" counter(n) }
 ";
 
 /// Rules that put classes, ids and attributes left of descendant, child and sibling
@@ -1780,7 +1783,7 @@ pub const RELAYOUT_CLASSES: &[&str] = &[
     "ctr", "jus", "rtl", "hy", "pad", "w", "nar", "mb", "abs", "rel", "flt", "fln", "ul", "sh",
     "at", "atc", "atl", "atm", "fx", "fxc", "gr", "tb", "trw", "tc", "cr", "mc", "ovh", "vh",
     "olp", "mx", "lh", "ell", "fix", "stk", "bdr", "ba", "va", "sc", "lin", "lsd", "lsn", "lsq",
-    "bfc", "ovc", "cs", "cn", "qq", "nq",
+    "bfc", "ovc", "cs", "cn", "qq", "nq", "hn", "hr", "hs",
 ];
 
 /// Words for [`relayout_text`]: case mappings that depend on the language or change the length
@@ -1915,6 +1918,8 @@ fn relayout_mixed_run(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool
                 " class=cn>",
                 " class=\"qq cs\" title=x>",
                 " class=nq>",
+                " class=hn>",
+                " class=hr>",
             ]));
         } else {
             relayout_open(rng, s, tag, langs);
@@ -1939,6 +1944,10 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
                     "<p class=qq title=w>",
                     "<p class=\"cs nq\">",
                     "<p class=\"cnt at\" title=v>",
+                    "<p class=hn>",
+                    "<p class=\"hn hs\">",
+                    "<p class=\"hr cn\">",
+                    "<p class=\"hn q\">",
                 ]));
                 s.push_str(&relayout_text(rng, greek));
                 if rng.chance(40) {
@@ -1947,6 +1956,8 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
                         (" <em class=q>", "</em> "),
                         (" <span class=cn>", "</span>"),
                         (" <b class=qq title=z>", "</b> "),
+                        (" <i class=hn>", "</i> "),
+                        (" <span class=hs>", "</span> "),
                     ]);
                     s.push_str(open);
                     s.push_str(&relayout_text(rng, greek));

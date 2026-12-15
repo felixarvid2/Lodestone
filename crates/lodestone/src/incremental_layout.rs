@@ -382,6 +382,91 @@ fn generated_counters_quotes_and_attributes_follow_edits() {
     }
 }
 
+/// Headings numbered by the counter properties of their own `::before` (`lode_layout` box reuse
+/// applies them again, with the text, at the box's place): sections and subheadings, a
+/// `counter-set` and a `counter-reset` on pseudo-elements. The edits renumber (headings removed,
+/// inserted and moved, a section moved, classes that set or reset counters); every pass is
+/// checked against a layout from scratch, and a pass after each reuses kept boxes.
+#[test]
+fn headings_numbered_by_their_pseudo_elements_follow_edits() {
+    let mut v = loaded(
+        "<style>body{counter-reset:h} section{counter-reset:s} \
+         h2::before{counter-increment:h;content:counter(h) \". \"} \
+         h3::before{counter-increment:s;content:counter(h) \".\" counter(s) \" \"} \
+         .set::after{counter-set:h 20;content:\" #\" counter(h)} \
+         .r::before{counter-reset:x 4;counter-increment:x;content:counter(x) \") \"} \
+         .r::after{content:\" \" counters(x, \"-\")}</style>\
+         <section><h2>One</h2><h3>Alpha</h3><p>a</p><h3>Beta <em>b</em></h3><p>b</p></section>\
+         <section><h2>Two</h2><h3>Gamma</h3><p>c</p><p>d</p></section>\
+         <section><h2>Three</h2><p>e</p></section><p id=last>after</p>",
+    );
+    type Edit = fn(&mut super::DomEditor<'_>);
+    let edits: [Edit; 9] = [
+        |d| {
+            let h2 = d.elements_by_tag("h2")[0];
+            d.detach(h2);
+        },
+        |d| {
+            let section = d.elements_by_tag("section")[1];
+            let h3 = d.create_element("h3");
+            let t = d.create_text("Pre");
+            d.append_child(h3, t);
+            let first = d.children(section)[1];
+            assert!(d.insert_before(section, h3, Some(first)));
+        },
+        |d| {
+            let h2 = d.elements_by_tag("h2")[0];
+            d.set_attribute(h2, "class", "set");
+        },
+        |d| {
+            let p = d.elements_by_tag("p")[1];
+            d.set_attribute(p, "class", "r");
+        },
+        |d| {
+            // The first section moved to the end: every heading is renumbered.
+            let section = d.elements_by_tag("section")[0];
+            let body = d.elements_by_tag("body")[0];
+            let last = *d.elements_by_tag("p").last().unwrap();
+            assert!(d.insert_before(body, section, Some(last)));
+        },
+        |d| {
+            let section = d.elements_by_tag("section")[0];
+            let h2 = d.create_element("h2");
+            let t = d.create_text("Zero");
+            d.append_child(h2, t);
+            let first = d.children(section)[0];
+            assert!(d.insert_before(section, h2, Some(first)));
+        },
+        |d| {
+            let h2 = d.elements_by_tag("h2")[1];
+            d.remove_attribute(h2, "class");
+        },
+        |d| {
+            let h3 = d.elements_by_tag("h3")[0];
+            d.set_attribute(h3, "class", "r");
+        },
+        |d| {
+            let section = d.elements_by_tag("section")[1];
+            d.set_attribute(section, "style", "counter-reset:s 7");
+        },
+    ];
+    let reused = |v: &View| v.page.as_ref().map_or(0, |p| p.layout_cache.reused_boxes());
+    for (step, edit) in edits.into_iter().enumerate() {
+        v.mutate(edit);
+        v.pump(Instant::now());
+        verify(&v, step);
+        let before = reused(&v);
+        v.mutate(|d| {
+            let p = *d.elements_by_tag("p").last().unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, if step % 2 == 0 { "after 1" } else { "after 2" }));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        assert!(reused(&v) - before >= 8, "step {step}");
+    }
+}
+
 /// A `flow-root` container with floats (an empty one with a background color, and one of text)
 /// is reused whole by the layout cache when an edit after it leaves it in place; a float that
 /// changes is laid out again. Each pass equals a layout from scratch. (A box whose style has the
@@ -1779,6 +1864,37 @@ fn measure_one_edit_in_a_page_with_generated_counters_and_quotes() {
             html.push_str(&format!(
                 "<p{class}>Paragraph {p} of section {s}{quote} with enough words to wrap a \
                  couple of lines.</p>"
+            ));
+        }
+        html.push_str("</section>");
+    }
+    measure_one_edit(&html);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_numbered_headings() {
+    // As `measure_one_edit_in_a_nested_page`, but the headings are numbered by their own
+    // `::before` (`counter-increment` on the pseudo-element, the usual way): sections, and
+    // subheadings numbered within their section, with every other paragraph numbered by an
+    // `::after` that sets a counter.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px;counter-reset:s}\
+         h2::before{counter-increment:h;content:counter(h) \". \"}\
+         h3::before{counter-increment:s;content:counter(h) \".\" counter(s) \" \"}\
+         .k::after{counter-increment:p 2;content:\" (\" counter(p) \")\"}</style>\
+         <body style=\"counter-reset:h p\">",
+    );
+    for s in 0..100 {
+        html.push_str(&format!("<section><h2>Section {s}</h2>"));
+        for p in 0..8 {
+            if p % 4 == 0 {
+                html.push_str(&format!("<h3>Part {p}</h3>"));
+            }
+            let class = ["", " class=k"][p % 2];
+            html.push_str(&format!(
+                "<p{class}>Paragraph {p} of section {s} with enough words to wrap a couple of \
+                 lines.</p>"
             ));
         }
         html.push_str("</section>");
