@@ -1140,7 +1140,20 @@ impl ScriptHost {
             let _lease = Lease::new(&cell, doc);
             let js = el.js_mut();
             js.set_inline_handlers_allowed(inline_ok);
+            let milestone = match (&target, event.type_.as_str()) {
+                (HostTarget::Window, "load") => Some(("loadEventStart", "loadEventEnd")),
+                (HostTarget::Node(_), "DOMContentLoaded") => {
+                    Some(("domContentLoadedEventStart", "domContentLoadedEventEnd"))
+                }
+                _ => None,
+            };
+            if let Some((start, _)) = milestone {
+                js.record_timing(start, "milestone");
+            }
             let result = js.dispatch_event(target, event);
+            if let Some((_, end)) = milestone {
+                js.record_timing(end, "milestone");
+            }
             (result, js.take_event_reports())
         };
         let poisoned = el.is_poisoned();
@@ -1159,8 +1172,14 @@ impl ScriptHost {
         if let Some(el) = self.el.as_mut()
             && el.js_mut().set_document_ready_state(ready)
         {
-            if ready == lode_js::dom::ReadyState::Complete {
-                el.js_mut().record_timing("", "load");
+            match ready {
+                lode_js::dom::ReadyState::Interactive => {
+                    el.js_mut().record_timing("domInteractive", "milestone")
+                }
+                lode_js::dom::ReadyState::Complete => {
+                    el.js_mut().record_timing("domComplete", "milestone")
+                }
+                lode_js::dom::ReadyState::Loading => {}
             }
             self.dispatch(
                 doc,

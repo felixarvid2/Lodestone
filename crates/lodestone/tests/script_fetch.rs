@@ -1239,6 +1239,35 @@ fn internals_supply_text_file_and_entry_list_values() {
 }
 
 #[test]
+fn timeline_observer_registered_in_the_head_sees_the_completed_navigation() {
+    big_stack(|| {
+        let (mut v, _) = setup(
+            r#"<script>
+          const early=performance.getEntriesByType("navigation")[0];
+          let loaded=false;
+          addEventListener("load",()=>{loaded=true});
+          new PerformanceObserver(list=>{
+              const a=list.getEntries();
+              const t=a[0];
+              console.log(a.length,t===early,loaded,t.domInteractive<=t.domContentLoadedEventStart,
+                t.domContentLoadedEventEnd<=t.domComplete,t.domComplete<=t.loadEventStart,
+                t.duration===t.loadEventEnd);
+          }).observe({type:"navigation"});
+        </script>"#,
+        );
+        assert_eq!(wait(&mut v, 1), ["1 true true true true true true"]);
+        let logs = run(
+            &mut v,
+            r#"
+          new PerformanceObserver(list=>console.log(list.getEntries().length))
+            .observe({type:"navigation",buffered:true})
+        "#,
+        );
+        assert_eq!(logs, ["1"]);
+    });
+}
+
+#[test]
 fn timeline_filters_cross_origin_sizes_and_delivers_buffered_entries() {
     big_stack(|| {
         let (mut v, m) = setup("<p>visible</p><script>console.log('ready')</script>");

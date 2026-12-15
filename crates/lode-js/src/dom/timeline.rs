@@ -8,6 +8,7 @@ struct Entry {
     size: usize,
     status: u16,
     start: f64,
+    end: f64,
 }
 #[derive(Default)]
 struct Timeline {
@@ -17,7 +18,14 @@ struct Timeline {
 impl Timeline {
     fn push(&self, e: Entry) {
         let mut a = self.entries.borrow_mut();
-        if e.name.len() <= 4096 && a.len() < 512 {
+        // Reserve six navigation milestones and the two paint events when
+        // many subresources finish during the same pump.
+        let limit = if matches!(e.kind, "milestone" | "paint") {
+            512
+        } else {
+            504
+        };
+        if e.name.len() <= 4096 && a.len() < limit {
             a.push(e)
         }
     }
@@ -52,6 +60,7 @@ pub(super) fn fetched(ctx: &Context, c: &super::fetch::Completion) {
         size,
         status,
         start,
+        end: crate::event_loop::clock_ms(ctx),
     });
 }
 impl crate::JsContext {
@@ -65,6 +74,7 @@ impl crate::JsContext {
                 size: 0,
                 status: 0,
                 start: 0.,
+                end: crate::event_loop::clock_ms(&self.ctx),
             });
         }
     }
@@ -90,6 +100,7 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 (e.size as f64).into(),
                 e.status.into(),
                 e.start.into(),
+                e.end.into(),
             ],
             ctx,
         );

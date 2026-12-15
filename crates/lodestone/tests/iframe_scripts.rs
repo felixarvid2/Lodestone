@@ -58,11 +58,7 @@ fn view(fetcher: Arc<dyn Fetcher>, mode: LoadMode) -> View {
 }
 
 fn settle(v: &mut View) -> Vec<ViewEvent> {
-    settle_with_timeout(v, Duration::from_secs(8))
-}
-
-fn settle_with_timeout(v: &mut View, timeout: Duration) -> Vec<ViewEvent> {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + Duration::from_secs(8);
     let mut events = Vec::new();
     loop {
         v.pump(Instant::now());
@@ -434,10 +430,7 @@ fn at_most_sixteen_frames_of_a_page_run_scripts() {
                 )
             })
             .collect();
-        // This exercises the count limit, not a startup latency target. In a
-        // debug build all sixteen Boa realms are initialised serially.
-        let mut v = view(page(&frames), LoadMode::Deferred);
-        let events = settle_with_timeout(&mut v, Duration::from_secs(30));
+        let (_v, events) = run(page(&frames));
         assert_eq!(
             console(&events).len(),
             lodestone::MAX_SCRIPTED_FRAMES,
