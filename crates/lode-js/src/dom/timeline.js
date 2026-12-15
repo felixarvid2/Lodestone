@@ -71,7 +71,7 @@
     }
     for(const c of [PerformanceObserver,PerformanceObserverEntryList,PerformanceEntry,PerformanceResourceTiming,
         PerformanceNavigationTiming,PerformancePaintTiming])
-        def(globalThis,c.name,{value:c,writable:true,configurable:true});
+        def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
     const make=(ctor,props)=>freeze(Object.assign(new ctor(),props));
     function record(name,initiatorType,startTime,end,size,status){
         const nav=initiatorType==="navigation", responseEnd=Math.max(startTime,end);
@@ -83,15 +83,15 @@
         if(nav){
             const entry=Object.assign(new PerformanceNavigationTiming(),obj,
                 {type:"navigate",redirectCount:0,unloadEventStart:0,unloadEventEnd:0});
-            for(const k of Object.keys(milestones))def(entry,k,{enumerable:true,get(){drain();return milestones[k]}});
-            def(entry,"duration",{enumerable:true,get(){return this.loadEventEnd}});
+            for(const k of Object.keys(milestones))def(entry,k,{__proto__:null,enumerable:true,get(){drain();return milestones[k]}});
+            def(entry,"duration",{__proto__:null,enumerable:true,get(){return this.loadEventEnd}});
             return freeze(entry);
         }
         return make(PerformanceResourceTiming,obj);
     }
     const target=new EventTarget();
     for(const k of ["addEventListener","removeEventListener","dispatchEvent"])
-        def(p,k,{value:target[k].bind(target),configurable:true});
+        def(p,k,{__proto__:null,value:target[k].bind(target),configurable:true});
     function drain(){
         if(!navigation){
             const url=typeof location==="undefined"?"about:blank":location.href;
@@ -132,6 +132,6 @@
         setResourceTimingBufferSize(n){capacity=Math.min(1024,Number(n)>>>0);full=false},
         clearResourceTimings(){drain();resources=[];full=false}
     };
-    for(const k of Object.keys(methods))def(p,k,{value:methods[k],writable:true,configurable:true});
-    def(globalThis,"__lodeTiming",{value:drain});
+    for(const k of Object.keys(methods))def(p,k,{__proto__:null,value:methods[k],writable:true,configurable:true});
+    def(globalThis,"__lodeTiming",{__proto__:null,value:drain});
 })

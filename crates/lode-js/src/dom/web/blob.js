@@ -53,14 +53,14 @@
         get lastModified(){return only(files,this).last}
         get [Symbol.toStringTag](){return "File"}
     }
-    for (const ctor of [Blob,File]) define(globalThis,ctor.name,{value:ctor,writable:true,configurable:true});
+    for (const ctor of [Blob,File]) define(globalThis,ctor.name,{__proto__:null,value:ctor,writable:true,configurable:true});
     // The core store decides origin, caps and revocation; these only pass the bytes.
-    define(URL,"createObjectURL",{value:function createObjectURL(obj){
+    define(URL,"createObjectURL",{__proto__:null,value:function createObjectURL(obj){
         if (arguments.length<1) throw new TypeError("Missing argument");
         const s=only(blobs,obj);
         return objectURL(s.data,s.type);
     },writable:true,configurable:true});
-    define(URL,"revokeObjectURL",{value:function revokeObjectURL(url){
+    define(URL,"revokeObjectURL",{__proto__:null,value:function revokeObjectURL(url){
         if (arguments.length<1) throw new TypeError("Missing argument");
         revokeURL(str(url));
     },writable:true,configurable:true});

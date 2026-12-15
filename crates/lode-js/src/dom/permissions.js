@@ -4,10 +4,10 @@
     const dispatch=Function.call.bind(EventTarget.prototype.dispatchEvent);
     function deny(){throw new ex("Host did not grant clipboard access","NotAllowedError")}
     class PermissionStatus extends EventTarget{
-        constructor(name,state){super();def(this,"name",{value:name});def(this,"state",{value:state});this.onchange=null}
+        constructor(name,state){super();def(this,"name",{__proto__:null,value:name});def(this,"state",{__proto__:null,value:state});this.onchange=null}
     }
-    def(globalThis,"PermissionStatus",{value:PermissionStatus,configurable:true,writable:true});
-    def(navigator,"permissions",{value:{
+    def(globalThis,"PermissionStatus",{__proto__:null,value:PermissionStatus,configurable:true,writable:true});
+    def(navigator,"permissions",{__proto__:null,value:{
         async query(descriptor){
             const name=str(descriptor.name);
             if(!["clipboard-read","clipboard-write","geolocation","notifications"].includes(name))
@@ -17,7 +17,7 @@
     }});
     function read(){const v=ask("read");return v===null?deny():v}
     function write(text){text=str(text);if(text.length>65536||!ask("write",text))deny()}
-    def(navigator,"clipboard",{value:{
+    def(navigator,"clipboard",{__proto__:null,value:{
         async writeText(text){write(text)},
         async readText(){return read()},
         async read(){
@@ -35,16 +35,16 @@
         }
     }});
     const notify=(el,name)=>dispatch(el??doc,new E(name,{bubbles:true}));
-    def(doc,"fullscreenEnabled",{get(){return ask("enabled")}});
-    def(doc,"fullscreenElement",{get(){return ask("current")}});
-    def(Element.prototype,"requestFullscreen",{configurable:true,writable:true,value:async function(){
+    def(doc,"fullscreenEnabled",{__proto__:null,get(){return ask("enabled")}});
+    def(doc,"fullscreenElement",{__proto__:null,get(){return ask("current")}});
+    def(Element.prototype,"requestFullscreen",{__proto__:null,configurable:true,writable:true,value:async function(){
         if(!ask("enter",this)){
             notify(this.isConnected?this:doc,"fullscreenerror");
             throw new TypeError("Fullscreen unavailable");
         }
         notify(this,"fullscreenchange");
     }});
-    def(doc,"exitFullscreen",{configurable:true,writable:true,value:async function(){
+    def(doc,"exitFullscreen",{__proto__:null,configurable:true,writable:true,value:async function(){
         const el=ask("leave");if(!el)throw new TypeError("Document is not fullscreen");
         notify(el,"fullscreenchange");
     }});

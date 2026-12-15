@@ -308,7 +308,7 @@
                 },
                 abort(reason){s.out.error(reason);resume();return transformer.cancel?.(reason)}
             },writeStrategy);
-            define(this,"readable",{value:readable});define(this,"writable",{value:writable});
+            define(this,"readable",{__proto__:null,value:readable});define(this,"writable",{__proto__:null,value:writable});
         }
     }
     class TextEncoderStream extends TransformStream{
@@ -328,7 +328,7 @@
             const d=new TextDecoder(label,options);
             super({transform(value,c){const s=d.decode(value,{stream:true});if(s)c.enqueue(s)},
                 flush(c){const s=d.decode();if(s)c.enqueue(s)}});
-            for(const k of ["encoding","fatal","ignoreBOM"])define(this,k,{value:d[k]});
+            for(const k of ["encoding","fatal","ignoreBOM"])define(this,k,{__proto__:null,value:d[k]});
         }
     }
     class CountQueuingStrategy{
@@ -339,7 +339,7 @@
         size(value){return value.byteLength}
     }
     const bytes=bind(Blob.prototype.bytes);
-    define(Blob.prototype,"stream",{writable:true,configurable:true,value:function stream(){
+    define(Blob.prototype,"stream",{__proto__:null,writable:true,configurable:true,value:function stream(){
         const file=this;
         return new ReadableStream({async pull(c){const b=await bytes(file);if(b.length)c.enqueue(b);c.close()}},{highWaterMark:0});
     }});
@@ -347,5 +347,5 @@
         WritableStream,WritableStreamDefaultWriter,WritableStreamDefaultController,
         TransformStream,TransformStreamDefaultController,TextEncoderStream,TextDecoderStream,
         CountQueuingStrategy,ByteLengthQueuingStrategy])
-        define(globalThis,ctor.name,{value:ctor,writable:true,configurable:true});
+        define(globalThis,ctor.name,{__proto__:null,value:ctor,writable:true,configurable:true});
 })

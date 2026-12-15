@@ -6,7 +6,7 @@
     const keys = Object.keys, iterator = Symbol.iterator, apply = Reflect.apply;
     const Type = TypeError, Range = RangeError, str = String;
     const define = Object.defineProperty;
-    const put = (name, value) => define(proto, name, {
+    const put = (name, value) => define(proto, name, {__proto__:null,
         value, enumerable: true, writable: true, configurable: true
     });
     function* entries() {
@@ -36,7 +36,7 @@
             const s = str(v);
             maxUnits -= s.length;
             if (maxUnits < 0 || out.length >= 2 * maxPairs) throw new Range("Too many URL parameters");
-            define(out, out.length, {value:s});
+            define(out, out.length, {__proto__:null,value:s});
         }
         const method = init[iterator];
         if (method == null) {

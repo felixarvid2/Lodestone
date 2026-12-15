@@ -2530,6 +2530,24 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   profile), which took 16 scripted frames from 10 s to 1.2 s, but the cost per context is
   still there. Measure the release cost, then share the parsed bindings between contexts or
   install rarely used ones on first use, without letting one context reach another's objects.
+  Partial: measured (`lodestone/tests/script_startup.rs`: 375M instructions per context in
+  release, about 400M per frame for 16 frames), and the canvas and style sheet bindings now
+  install on first use from a frozen record of built-ins taken before any page script (−11% per
+  context; see "Lazy bindings" in `docs/design/JS_GATE.md`). Sharing parsed bindings between
+  contexts needs a change in Boa 0.22 (waits for the owner's decision on patching Boa). Open:
+  the other bindings, which eager shims or Rust read when they install (ranges, walk and
+  traversal, geometry, reader, streams, fonts, idle, media, custom elements; layout observers
+  need `performance.now` and `devicePixelRatio` in the record).
+- [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
+  option tables, and the native collections' proxy built with a prototype-less handler (see
+  "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
+- [ ] (claude session) Shim hardening, second part: the `adoptedStyleSheets` proxy has only a
+  `set` trap, so `Object.defineProperty` or `delete` on an index changes the internal array past
+  the quota and without telling Rust. Call-time code still reads built-ins the page can replace
+  with the internal object as `this` or argument (`t.slice()` and `t[k]=v` in that `set` trap,
+  `v.bind(t)`/`v.apply(t,args)` in the rule-style proxy, spread in `ownKeys` traps). The state
+  objects in `sheets.js` inherit page properties. Collection getters on `HTMLCollection.prototype`
+  see the unwrapped collection.
 
 ## Engine work, part 18 (Claude sessions)
 
@@ -2556,12 +2574,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   again), anonymous blocks and `::before`/`::after` with string `content`.
   Box generation also keeps list items (their markers are made again from the counters), and the
   container cache takes `display: flow-root` containers holding floats (the floats are their own).
+  Box generation also keeps `::before`/`::after` with `counter()`, `counters()`, quotes and
+  `attr()` content and with their own `counter-increment`/`set`/`reset` (the text is computed
+  again), and the container cache takes `overflow: hidden` roots with their floats and `overflow:
+  clip` containers at any level.
   Open: reusing a moved container at a new position exactly (needs containers laid out in their
-  own frame, which changes full layouts), other containers with floats (`overflow` not `visible`,
-  a float after an anonymous block, floats entering a container), list items in the container
-  cache, `inline-block`s holding blocks or atomic inlines, form controls, generated text in the
-  container cache, emphasis marks, text shadows, and in box generation containers' own
-  `::before`/`::after`, `counter()`, quotes and `attr()` content.
+  own frame, which changes full layouts), other containers with floats (`overflow: auto` or
+  `scroll`, a float after an anonymous block, floats entering a container), list items in the
+  container cache, `inline-block`s holding blocks or atomic inlines, form controls, generated
+  text in the container cache, emphasis marks, text shadows, `counter-reset` on an inline
+  element's pseudo-element, and in box generation containers' own `::before`/`::after`.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.

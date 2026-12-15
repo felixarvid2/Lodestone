@@ -38,7 +38,7 @@
         item(i){if(!arguments.length)throw new ErrorCtor("Expected an index");return run(this,"item",i>>>0);},
         [iterator](){return iter(run(this,"keys"));},
     };
-    const handler={
+    const handler={__proto__:null,
         get(t,k,r){
             if (k===iterator || k!=="constructor" && has(api,k)) return fallback(api,k,r);
             if (typeof k!=="string" || k==="constructor")return fallback(t,k,r);
@@ -52,7 +52,7 @@
             return true;
         }
     };
-    define(Element.prototype,"style",{enumerable:true,configurable:true,
+    define(Element.prototype,"style",{__proto__:null,enumerable:true,configurable:true,
         get(){
             let style=get(styles,this);
             if(!style){

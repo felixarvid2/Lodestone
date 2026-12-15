@@ -11,7 +11,7 @@
     const maps = new WeakMap(), attrs = new WeakMap();
     const cache = (p, key) => {
         const original = bind(descriptor(p,key).get), memo = new WeakMap();
-        define(p,key,{configurable:true, enumerable:true, get(){
+        define(p,key,{__proto__:null,configurable:true, enumerable:true, get(){
             let v=get(memo,this);
             if (!v) {v=original(this);set(memo,this,v);}
             return v;
@@ -82,13 +82,13 @@
     }
     const index = k => typeof k==="string" && k!=="4294967295" && stringify(k>>>0)===k;
     const byElement=new WeakMap();
-    define(Element.prototype,"attributes",{enumerable:true,configurable:true,get(){
+    define(Element.prototype,"attributes",{__proto__:null,enumerable:true,configurable:true,get(){
         let map=get(byElement,this);
         if(map)return map;
         names(this);
         const s={el:this,entries:create(null),count:0};
         const lookup=k=>index(k)?item(s,names(s.el)[k]):named(s,k);
-        map=new ProxyCtor(create(NamedNodeMap.prototype),{
+        map=new ProxyCtor(create(NamedNodeMap.prototype),{__proto__:null,
             get(t,k,r){return typeof k!=="string"||has(t,k)?fallback(t,k,r):lookup(k)??undefined;},
             has(t,k){return has(t,k)||(typeof k==="string" && lookup(k)!==null);},
             ownKeys(){
@@ -97,13 +97,13 @@
                 return keys;
             },
             getOwnPropertyDescriptor(t,k){
-                if(index(k)){const value=lookup(k);if(value)return {value,enumerable:true,configurable:true,writable:false};}
+                if(index(k)){const value=lookup(k);if(value)return {__proto__:null,value,enumerable:true,configurable:true,writable:false};}
             },
             set(){return false;},defineProperty(){return false;},deleteProperty(){return false;},preventExtensions(){return false;}
         });
         set(maps,map,s);set(byElement,this,map);
         return map;
     }});
-    define(globalThis,"NamedNodeMap",{value:NamedNodeMap,writable:true,configurable:true});
-    define(globalThis,"Attr",{value:Attr,writable:true,configurable:true});
+    define(globalThis,"NamedNodeMap",{__proto__:null,value:NamedNodeMap,writable:true,configurable:true});
+    define(globalThis,"Attr",{__proto__:null,value:Attr,writable:true,configurable:true});
 })()

@@ -822,7 +822,7 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
                             _ => {
                                 if let Some(c) = pick(&["div", "section"], &mut rng) {
                                     let class =
-                                        *rng.pick(&["bfc", "ovc", "", "pad", "fl2", "bfc pad"]);
+                                        *rng.pick(&["bfc", "ovc", "", "pad", "fl2", "bfc pad", "oce", "ocl", "oca"]);
                                     d.set_attribute(c, "class", class);
                                     ops.push(format!("{name}: a div or section gets class {class:?}"));
                                 }
@@ -833,11 +833,12 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
                         // Attributes that sibling, child and attribute selectors match on
                         // (`#a + *`, `[data-k] p`), and `dir`, which `dir=auto` resolves from
                         // the text.
-                        let attr = *rng.pick(&["id", "data-k", "dir"]);
-                        let values: &[&str] = if attr == "dir" {
-                            &["auto", "rtl", "ltr"]
-                        } else {
-                            &["a", "b"]
+                        let attr = *rng.pick(&["id", "data-k", "dir", "title"]);
+                        let values: &[&str] = match attr {
+                            "dir" => &["auto", "rtl", "ltr"],
+                            // Read by `attr()` in generated content.
+                            "title" => &["t", "tt", "a b", ""],
+                            _ => &["a", "b"],
                         };
                         if rng.chance(25) {
                             d.remove_attribute(el, attr);

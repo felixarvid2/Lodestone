@@ -8,10 +8,10 @@
     const parent = Function.call.bind(Object.getOwnPropertyDescriptor(Node.prototype, "parentElement").get);
     const root = Function.call.bind(Object.getOwnPropertyDescriptor(Document.prototype, "documentElement").get);
     function property(obj, name, get, set) {
-        define(obj, name, {get, set, configurable: true, enumerable: true});
+        define(obj, name, {__proto__:null,get, set, configurable: true, enumerable: true});
     }
     function method(obj, name, value) {
-        define(obj, name, {value, writable: true, configurable: true, enumerable: true});
+        define(obj, name, {__proto__:null,value, writable: true, configurable: true, enumerable: true});
     }
     const names = ["clientLeft", "clientTop", "clientWidth", "clientHeight",
         "scrollLeft", "scrollTop", "scrollWidth", "scrollHeight",
@@ -32,7 +32,7 @@
     }
     method(proto, "getClientRects", function () {
         const list = fragments(this);
-        define(list, "item", {value: i => list[i >>> 0] ?? null});
+        define(list, "item", {__proto__:null,value: i => list[i >>> 0] ?? null});
         return list;
     });
     function move(node, x, y, relative) {
