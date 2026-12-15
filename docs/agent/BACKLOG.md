@@ -2302,12 +2302,12 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   `multiple`), each option on its own line, selected options highlighted, and click, Shift+click,
   Ctrl+click and arrow-key selection through the `lodestone` input API; form submission sends every
   selected option. Layout, pixel and submission tests.
-- [ ] Constraint validation for form submission: `required`, `pattern`, `min`/`max`/`step`,
-  `minlength`/`maxlength` and `type=email|url` make a control invalid; `:valid`/`:invalid` (and
-  `:user-valid`/`:user-invalid` after interaction) match; an implicit or button submission with an
-  invalid control is blocked unless the form has `novalidate` or the submitter has `formnovalidate`,
-  and focus moves to the first invalid control (a `ViewEvent` reports the message). Update the
-  `submit.rs` docs. Selector and `lodestone` submission tests.
+- [ ] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,
+  `min`/`max`/`step`, `minlength`/`maxlength` and `type=email|url` make a control invalid;
+  `:valid`/`:invalid` (and `:user-valid`/`:user-invalid` after interaction) match; an implicit or
+  button submission with an invalid control is blocked unless the form has `novalidate` or the
+  submitter has `formnovalidate`, and focus moves to the first invalid control (a `ViewEvent`
+  reports the message). Update the `submit.rs` docs. Selector and `lodestone` submission tests.
 - [ ] `autofocus` (the first `autofocus` element in document order gets focus after load if nothing
   else has focus, including inside a focused `<dialog>` later) and `accesskey` (Alt+key, or
   Alt+Shift+key, focuses or activates the element; documented which modifiers). `lodestone` keyboard
@@ -2819,3 +2819,93 @@ transitions and animations are left out on purpose: they change the cascade and 
   core's `encode_form_data` and byte `Request::body` (the 1 MiB cap stays in the host). Tests
   through `lodestone` with the fake fetcher, including an oversized body refused before
   transport.
+
+## Web platform, part 23
+
+Ten more tasks for the outside session that did parts 21 and 22. The rules of parts 20 and 22
+apply: keep every limit of `lode-js`, cap what a script can grow and list the caps in
+`docs/SECURITY_MODEL.md`, **never change the security decision of a core** (add a
+`(claude session)` task to part 17 instead of working around one), do not edit
+`crates/lode-layout/src/box_reuse.rs` or `block_cache.rs`, and keep the relayout fuzz at 0
+failures. Shadow DOM and CSS transitions and animations stay out. A feature that needs user
+activation uses the core's transient activation; anything that reaches outside the page (the
+system clipboard, fullscreen, permissions) goes through a host `ViewEvent` and is refused by
+default when no host answers.
+
+- [ ] (claimed: claude) Mouse and pointer boundary events: `mouseover`, `mouseout`, `mouseenter`,
+  `mouseleave` and the `pointerover` / `pointerout` / `pointerenter` / `pointerleave` equivalents
+  with `relatedTarget`, fired when the element under the pointer changes (also when the DOM or
+  layout moves it there), `enter` / `leave` not bubbling and fired along the ancestor chain, and
+  `auxclick` for the middle button. Update the event table in `lodestone/src/dom_events.rs`.
+  Tests through `lodestone`.
+- [ ] (claimed: claude) The constraint validation API on top of the constraint validation task in
+  part 16: `validity` (`ValidityState` with every flag), `willValidate`, `validationMessage`,
+  `checkValidity`, `reportValidity`, `setCustomValidity`, the cancelable `invalid` event, and
+  `requestSubmit` running validation, on `input`, `select`, `textarea`, `button`, `fieldset`,
+  `output`, `object` and `form`. Tests in `lode-js` and through `lodestone`.
+- [ ] (claimed: claude) Form-associated custom elements: `static formAssociated`,
+  `attachInternals()` and `ElementInternals` (`setFormValue` with a string, `File` or `FormData`,
+  `setValidity`, `form`, `labels`, `willValidate`, `validity`, `validationMessage`,
+  `checkValidity`, `reportValidity`, `states` with the `:state()` pseudo-class), the
+  `formAssociatedCallback`, `formResetCallback` and `formDisabledCallback` reactions, and their
+  values in `FormData` and form submission. `formStateRestoreCallback` is documented as not
+  supported (no session history restore). Tests in `lode-js` and through `lodestone`.
+- [ ] (claimed: claude) Editing: `contenteditable` (`true`, `false`, `plaintext-only`),
+  `isContentEditable`, `document.designMode`; a caret placed by click and moved with the arrow,
+  Home and End keys; text insertion, Backspace, Delete and Enter (a new paragraph) through the
+  existing keyboard path; the cancelable `beforeinput` and the `input` event with `inputType` and
+  `data`; the `Selection` and `Range` objects following the caret; the caret and a selection
+  painted. `execCommand` supports `insertText`, `delete`, `forwardDelete`, `insertParagraph` and
+  `selectAll` and returns `false` for the rest (documented). Caps on the edit size. Pixel tests
+  and `lodestone` tests.
+- [ ] (claimed: claude) Clipboard events and the async clipboard: `copy`, `cut` and `paste` as
+  cancelable `ClipboardEvent`s with `clipboardData` (`DataTransfer` with text items) around the
+  existing Ctrl/Meta+C and embedder paste paths in `lodestone/src/forms.rs`;
+  `navigator.clipboard.writeText` only with transient activation, through a host `ViewEvent`;
+  `readText`, `read` and `write` reject with `NotAllowedError` unless the host grants them
+  (headless: never). Tests through `lodestone`.
+- [ ] (claimed: claude) Drag and drop inside a page: the `draggable` attribute (links and images
+  draggable by default), `dragstart`, `drag`, `dragenter`, `dragover`, `dragleave`, `drop` and
+  `dragend` as `DragEvent`s from pointer input, `DataTransfer` with string items, `effectAllowed`
+  and `dropEffect`, its protected mode (items readable only in `drop`), and `setDragImage`
+  accepted but not painted (documented). Drags from or to other applications and files are not
+  supported. Tests through `lodestone`.
+- [ ] (claimed: claude) Fullscreen and permissions: `element.requestFullscreen()` (transient
+  activation, a host `ViewEvent` to grant it, refused in a frame without `allowfullscreen` or in a
+  sandbox without it), `document.exitFullscreen()`, `fullscreenElement`, `fullscreenEnabled`,
+  `:fullscreen` and its `::backdrop` on the top layer of part 22, Escape leaving fullscreen, and
+  the `fullscreenchange` / `fullscreenerror` events; `navigator.permissions.query` answering from
+  the host for the names the engine knows (`clipboard-read`, `clipboard-write`, `notifications`,
+  `geolocation`), `denied` headless, `TypeError` for unknown names. Pixel and `lodestone` tests.
+- [ ] (claimed: claude) Performance timeline: `PerformanceObserver` (`observe` with `type` /
+  `buffered` and `entryTypes`, `supportedEntryTypes`), `getEntries`, `getEntriesByType`,
+  `getEntriesByName`, `PerformanceNavigationTiming` for the document, `PerformanceResourceTiming`
+  for subresources and script fetches, and `first-paint` / `first-contentful-paint`. Cross-origin
+  resource entries zero their detailed timings and sizes unless the response's
+  `Timing-Allow-Origin` matches; if the core does not keep that header for every subresource, add
+  a `(claude session)` task and zero them all until it does. Times keep the resolution of
+  `performance.now`. A buffer of 250 resource entries with `resourcetimingbufferfull` and
+  `setResourceTimingBufferSize`. Tests through `lodestone`.
+- [ ] (claimed: claude) Messaging: `MessageChannel` and `MessagePort` (`postMessage`, `start`,
+  `close`, `onmessage` starting the port, `messageerror`), ports transferred through
+  `window.postMessage` to frames and through other ports, using the `structuredClone` of part 22,
+  and `BroadcastChannel` between the same-origin contexts of one view (the page and its frames;
+  origins from the core's frame contexts, opaque origins never match). Caps on open ports, queued
+  messages and their bytes. Tests through `lodestone` with frames.
+- [ ] (claimed: claude) SVG images: a bounded SVG renderer (a new crate, `lode-svg`, parsing with
+  the existing `roxmltree`) used for `<img>`, CSS images (`background-image`, `list-style-image`,
+  `content`) and canvas `drawImage`:
+  - `svg`, `g`, `defs`, `use` of internal references, `symbol`, `rect`, `circle`, `ellipse`,
+    `line`, `polyline`, `polygon`, `path` (all commands, including arcs), `text` with `tspan`
+    through `lode-text`;
+  - `fill`, `stroke` (width, caps, joins, miter limit, dashes), `fill-rule`, `opacity`,
+    `fill-opacity`, `stroke-opacity`, `transform`, `viewBox` with `preserveAspectRatio`, linear
+    and radial gradients, `clipPath`, presentation attributes, `style` attributes and a
+    `<style>` element with simple selectors;
+  - the intrinsic size from `width`, `height` and `viewBox`.
+
+  An SVG image never runs script and never loads anything (no external `href`, no `@import`, no
+  fonts from the network); `foreignObject`, filters, masks, patterns, markers and animation are
+  documented as not supported. Caps on elements, nesting, `use` expansion, path segments and the
+  rasterised area, and a `lode-fuzz` target registered in `lode-fuzz all`. Pixel tests. Inline
+  `<svg>` in HTML documents is a later task.
