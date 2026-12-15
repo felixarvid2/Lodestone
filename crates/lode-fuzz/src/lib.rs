@@ -650,6 +650,55 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64) {
                             ops.push(format!("{name}: move into {ptag}[{pi}] at {at}"));
                         }
                     }
+                    11 => {
+                        // Lists and block formatting contexts: an item inserted into or removed
+                        // from a list (the later items are renumbered), or a container that
+                        // starts or stops being a block formatting context, or a float that
+                        // moves in or out of one.
+                        let pick = |tags: &[&str], rng: &mut rng::Rng| {
+                            let all: Vec<NodeHandle> = els
+                                .iter()
+                                .filter(|(t, ..)| tags.contains(t))
+                                .map(|&(.., h)| h)
+                                .collect();
+                            (!all.is_empty()).then(|| *rng.pick(&all))
+                        };
+                        match rng.below(3) {
+                            0 => {
+                                if let Some(list) = pick(&["ol", "ul"], &mut rng) {
+                                    let li = d.create_element("li");
+                                    let class = *rng.pick(&["", "lin", "lsd", "lsn"]);
+                                    if !class.is_empty() {
+                                        d.set_attribute(li, "class", class);
+                                    }
+                                    let text = generate::relayout_text(&mut rng, greek_text);
+                                    let t = d.create_text(&text);
+                                    d.append_child(li, t);
+                                    let kids = d.children(list);
+                                    let at = rng.below(kids.len() as u32 + 1) as usize;
+                                    if d.insert_before(list, li, kids.get(at).copied()) {
+                                        ops.push(format!(
+                                            "{name}: insert <li class={class:?}>{text:?} into a list at {at}"
+                                        ));
+                                    }
+                                }
+                            }
+                            1 => {
+                                if let Some(li) = pick(&["li"], &mut rng) {
+                                    d.detach(li);
+                                    ops.push(format!("{name}: remove a list item"));
+                                }
+                            }
+                            _ => {
+                                if let Some(c) = pick(&["div", "section"], &mut rng) {
+                                    let class =
+                                        *rng.pick(&["bfc", "ovc", "", "pad", "fl2", "bfc pad"]);
+                                    d.set_attribute(c, "class", class);
+                                    ops.push(format!("{name}: a div or section gets class {class:?}"));
+                                }
+                            }
+                        }
+                    }
                     12 => {
                         // Attributes that sibling, child and attribute selectors match on
                         // (`#a + *`, `[data-k] p`), and `dir`, which `dir=auto` resolves from

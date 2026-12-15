@@ -126,6 +126,21 @@ Run `cargo test -p lodestone --test script_storage --test script_fetch` for orig
 cookie visibility, asynchronous requests, cancellation, CSP, CORS and preflights. The HTTP
 transport tests in `lode-net` with `http-client` use loopback sockets.
 
+### CSS transitions and time
+
+Transitions are timed only by the `now` given to `View::pump`, never by the clock, so their
+tests are deterministic: they take one `Instant::now()` as an origin and pump at explicit
+offsets (`t0`, `t0 + 250 ms`, `t0 + 500 ms`, ...), never sleeping. A style change made with
+`View::mutate` (or by a script timer) starts its transitions at the `now` of the pump whose
+rendering update sees it. `crates/lodestone/tests/transitions.rs` renders frames at chosen
+times and checks pixels (the colour half way through a 1 s transition, a reversed transition,
+delays and `steps()`, opacity and width), the wakeup of one frame, and with scripting the order
+and details of `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` and
+the animated value `getComputedStyle` returns. `incremental_layout.rs` checks that every frame of
+a width transition equals a full style and layout with the same animated values (block reuse
+and the block cache stay exact) and that a finished transition leaves exactly the after-change
+style. Timing functions and interpolation have unit tests in `lode-css` (`transition.rs`).
+
 ### Reftests
 
 The engine renders a test page to RGBA and compares it with a committed PNG reference. Reference
@@ -1173,6 +1188,76 @@ the containers the layout cache reuses whole in the 40 documents of
 `relayout_exercises_the_layout_cache` from 9 to 4 (its threshold is more than 5), so the test
 now runs 80 documents with the same thresholds (25 containers, 688 text blocks). `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11,
 and with debug assertions (the box comparison on) 300 iterations for the same seeds.
+
+**Kept list items and `flow-root` containers with floats (2026-12-15).** `lode_layout::box_reuse`
+now also keeps the box of a list item (`display: list-item`, `flow-root list-item`, with an
+outside or inside marker of any counter style or none) as the root of a kept box. It is kept
+without its marker: the store takes off the outside marker (the box's extra data) or the inside
+marker (the first item of the item's inline content, generated text of the element whose style
+is not derived from a pseudo-element's), and box generation computes the marker of a taken item
+anew from the counters at its place and attaches it as for a generated box. So no marker text is
+compared, and a renumbered item (an item inserted or removed before it, `start`, `value`,
+`reversed`, a `counter-reset` on the list), a new `list-style-type` or a `::marker` style give the
+marker a fresh pass gives. A container with a list item child is not kept whole: a `ul` or `ol`
+and its ancestors are generated again, and the items are taken each on its own. An inside marker
+that box generation put into a block below the item, or that was all of its content, is not
+kept. The layout container cache (`lode_layout::block_cache`) now also takes a `display:
+flow-root` root whose subtree holds floating text blocks: the root takes the floats around it
+(none, as for every entry) and gives them back after its content, so its floats are its own and
+its stored height contains them. The walk of the subtree goes in tree order and takes a text
+block after the first float, and the float itself, as laid out in place (whether a block is laid
+out in its own frame depends on the floats when it is laid out). A float after an anonymous block
+(placed beside its last line, which takes from the pass's budget of float relayouts), a block
+that avoids floats (`overflow` other than `visible`, which can take from the same budget) and a
+128th float are refused. Not done: `overflow: hidden` roots (scroll containers are still refused
+as roots), list items in the container cache (their markers are extra data), keying the incoming
+float state of a container, and `counter()` in `::before` and `::after` in box reuse. A box whose
+style has the `none` image layer of the `background` shorthand is not taken into the container
+cache (`simple` in `block_cache.rs`, for the memory accounting), float or not. Same callgrind
+command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), both binaries built from 94515aa's
+tests: before with the `lode-layout` sources of the start commit ca68033, after with those of
+this change. The new measurement page `measure_one_edit_in_a_page_with_lists_and_floats` has 100
+sections, each with an ordered list of four items with an `em`, an unordered list of three with
+inside markers, and a `flow-root` box and an `overflow: hidden` box each with an empty float
+(fixed size, a background color) and two paragraphs:
+
+| Measurement | total, before | after | change | blocks laid out, before | after |
+|---|---|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 56.84M | 56.88M | plus 0.06 percent | 46 | 46 |
+| `measure_one_edit_in_a_page_with_inline_elements` | 130.93M | 130.55M | minus 0.29 percent | 142 | 142 |
+| `measure_one_edit_in_a_mixed_inline_page` | 209.89M | 208.73M | minus 0.55 percent | 142 | 142 |
+| `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines` | 200.13M | 199.87M | minus 0.13 percent | 318 | 318 |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 846.43M | 846.50M | plus 0.01 percent | 13234 | 13234 |
+| `measure_one_edit_in_a_page_with_lists_and_floats` | 858.82M | 704.28M | minus 18.0 percent | 21634 | 16834 |
+
+The first five pages have none of the new shapes; their changes (plus 0.06 to minus 0.55
+percent) are within what code placement moves between builds (an earlier pair of builds, before
+the measurement page's floats lost the `background` shorthand, gave plus 0.16 percent for the
+nested page and minus 0.32, minus 0.56, minus 0.17 and plus 0.03 percent for the others). On the
+new page the `flow-root` boxes are reused whole (1600 fewer blocks laid out in each of the three
+edits, over their 4 passes) and box generation takes the boxes of the list items instead of
+generating them again. `lode-layout/src/tests/
+box_reuse.rs` checks list items reused and renumbered (an item removed and one inserted before
+the others, the marker texts checked) and the edits after which an item is generated again or
+reused with a new marker (`list-style-type`, `list-style-position`, a `counter-reset` on the
+list, a `::marker` style, an item that is no longer a list item, a block in an item with an
+inside marker); `block_reuse.rs` checks a `flow-root` container with a float reused whole and an
+`overflow: hidden` one not, and equality when the float grows or moves and when the containers
+stop being block formatting contexts (the float then reaches the paragraph after them);
+`lodestone/src/incremental_layout.rs` checks 16 list and float edits against full layouts
+(`list_items_and_floats_in_block_formatting_contexts_follow_edits`) and a `flow-root` container
+with an empty and a text float reused whole (`flow_root_containers_with_floats_are_reused_whole`).
+`lode-fuzz relayout` now makes lists of up to six items (classes for inside markers, `decimal-
+leading-zero`, `none`, `square`), items with an `em` or a paragraph, and `flow-root` and
+`overflow: hidden` containers with floats (fixed and shrink-to-fit widths) and paragraphs; a new
+edit inserts or removes list items and gives a `div` or `section` a class that makes it a block
+formatting context or not (its floats escape). With temporary counters, 100 debug iterations of
+seed 1 took 1240 kept list items and 38 `flow-root` container hits with floats in their subtree,
+0 failures. On the final code (2026-12-15), `lode-fuzz relayout --iterations 2000` passes for
+seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions (the box comparison on) 300
+iterations for seeds 3 and 7 (and, before the `flow-root` change, for seeds 1 and 2).
+`cargo test -p lode-layout -p lodestone -p lode-fuzz`, `cargo clippy` on the three crates with
+`-D warnings` and `cargo fmt --all --check` pass.
 
 ## Commands
 

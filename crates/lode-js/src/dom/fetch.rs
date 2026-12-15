@@ -63,12 +63,37 @@ pub struct Completion {
     pub result: Result<Response, Failure>,
 }
 
+/// Why `URL.createObjectURL` failed: `SecurityError` or `QuotaExceededError` in script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectUrlError {
+    /// No store, or a document that may not create `blob:` URLs (an opaque origin).
+    Security,
+    /// A cap of the store.
+    Quota,
+}
+
 pub trait FetchHost {
     /// Apply method and header guards even to a Request constructed without fetching.
     fn normalize(&self, request: &mut Request) -> Result<(), Failure>;
     /// Queue the request, returning an identifier unique in this realm.
     fn start(&self, doc: &Document, source: &Url, request: Request) -> Result<u64, Failure>;
     fn abort(&self, id: u64);
+    /// Register `bytes` of type `content_type` in the document's `blob:` URL store and return
+    /// the new URL. The default has no store.
+    fn create_object_url(
+        &self,
+        _bytes: Vec<u8>,
+        _content_type: &str,
+    ) -> Result<String, ObjectUrlError> {
+        Err(ObjectUrlError::Security)
+    }
+    /// Revoke a URL of the document's store; anything else is ignored.
+    fn revoke_object_url(&self, _url: &str) {}
+}
+
+/// The fetch host of this realm, if one is attached.
+pub(crate) fn host_of(ctx: &Context) -> Option<Rc<dyn FetchHost>> {
+    ctx.get_data::<Bridge>().map(|b| b.host.clone())
 }
 
 struct Bridge {

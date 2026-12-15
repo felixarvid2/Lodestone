@@ -64,9 +64,25 @@
 //! generation changes nothing else. Builds with debug assertions generate every reused box again
 //! and compare the two (`same_box`).
 //!
+//! A list item (`display: list-item` or `flow-root list-item`) is kept as the root of a kept box
+//! only, never below the root of a kept container: a container with a list item child is not
+//! kept whole (so a `ul` or `ol` and its ancestors are generated again, and its items are taken
+//! each on its own). It is kept without its marker, which [`Store::keep`] takes off
+//! (`strip_marker`): an outside marker (the box's extra data, the only extra data a kept box may
+//! have had) or an inside marker (the first item of the item's inline content: generated text of
+//! the element whose style is not derived from a pseudo-element's, `is_marker_item`; the text of
+//! `::before` and `::after` has such a style). An inside marker that box generation put into a
+//! block below the item, or that was all its content, is not kept. What is left is the box
+//! `Builder::block` generates for the item. Box generation computes the marker of a taken item
+//! anew, from the counters at its place and the item's `list-style-type` and `::marker` style,
+//! and attaches it as it does to a generated box (`Builder::push_block`), so a renumbered item
+//! gets the marker a fresh layout gives it; the item's own counter properties (its implicit
+//! `list-item` increment, its `value`) are applied before it is taken, as for any root. No marker
+//! text is compared: it is not part of the kept box.
+//!
 //! A box is kept only when nothing wrote to it or to any box below it after it was generated (a
-//! parent's `::first-letter` or `::first-line`, a run-in, a marker, inline effects, overflow
-//! propagation): its style is still the element's allocation (a write to a shared style copies it
+//! parent's `::first-letter` or `::first-line`, a run-in, a marker other than a list item's own,
+//! which is taken off, inline effects, overflow propagation): its style is still the element's allocation (a write to a shared style copies it
 //! first), its text item styles are still derived (a write clears the derivation), its inline
 //! boxes are not markers and have no first-line style, it has no extra data, and a container's
 //! child boxes are element boxes or anonymous blocks around inline content (box generation
@@ -78,7 +94,7 @@
 //! A container whose check fails is not dropped: its child boxes that are not on the way to the
 //! element that failed are put back in the store, each to be taken (and checked) on its own.
 
-use lode_css::{Display, SharedStyle, StyledDocument};
+use lode_css::{Display, ListStylePosition, SharedStyle, StyledDocument};
 use lode_dom::{Document, NodeId};
 
 use crate::BoxKind;
@@ -191,6 +207,10 @@ impl Store {
                 && let Some(at) = self.at.get_mut(el.index())
                 && *at == 0
             {
+                // A list item is kept without its marker, which box generation gives it anew.
+                if b.style.display.is_list_item() {
+                    strip_marker(&mut b);
+                }
                 self.boxes.push(Some((el, b)));
                 *at = self.boxes.len() as u32;
                 kept += n as usize;
@@ -239,7 +259,27 @@ impl Store {
 
     /// The number of boxes of `b`'s subtree when it is kept whole (its children are marked).
     fn whole_size(&self, b: &BoxNode, styles: &StyledDocument) -> Option<u32> {
-        unwritten(b, styles)?;
+        let el = unwritten(b, styles)?;
+        // A list item's inside marker is the first item of its inline content (it is kept
+        // without it); one put in a block below it, or one that was all the content, is not
+        // kept.
+        if b.style.display.is_list_item()
+            && b.style.list_style_position == ListStylePosition::Inside
+        {
+            return match &b.content {
+                BoxContent::Inline(items) => match items.split_first() {
+                    Some((m, rest)) if is_marker_item(m, el) => {
+                        if rest.is_empty() {
+                            None
+                        } else {
+                            self.inline_size(rest)
+                        }
+                    }
+                    _ => self.inline_size(items),
+                },
+                BoxContent::Blocks(_) => None,
+            };
+        }
         match &b.content {
             // Items nothing wrote to: text items with the style derived for them (a write clears
             // the derivation; the text of a node or generated text) and no first-line style,
@@ -255,6 +295,9 @@ impl Store {
                 let mut n = 1u32;
                 for c in v {
                     let w = match c.node {
+                        // A list item is kept on its own: box generation takes it without its
+                        // marker, which depends on the counters at its place.
+                        Some(_) if c.style.display.is_list_item() => return None,
                         Some(ce) => self.whole.get(ce.index())?.checked_sub(1)?,
                         // An anonymous block around a run of inline content, which nothing
                         // wrote to (its style is checked by value when it is taken).
@@ -322,18 +365,48 @@ impl Store {
 /// that nothing wrote to after its generation (its content aside).
 fn unwritten(b: &BoxNode, styles: &StyledDocument) -> Option<NodeId> {
     let el = b.node?;
+    let list_item = b.kind == BoxKind::Block && b.style.display.is_list_item();
     (match b.kind {
-        BoxKind::Block => matches!(b.style.display, Display::Block | Display::FlowRoot),
+        BoxKind::Block => {
+            list_item || matches!(b.style.display, Display::Block | Display::FlowRoot)
+        }
         BoxKind::InlineBlock => b.style.display == Display::InlineBlock,
         _ => false,
-    } && b.extra.is_none()
-        && b.abs.is_empty()
+    } && match b.extra.as_deref() {
+        None => true,
+        // The outside marker of a list item (box generation gives it anew).
+        Some(BoxExtra::Marker(..)) => {
+            list_item && b.style.list_style_position == ListStylePosition::Outside
+        }
+        Some(_) => false,
+    } && b.abs.is_empty()
         && b.first_line.is_none()
         && b.inline_relative.is_none()
         && styles
             .shared(el)
             .is_some_and(|s| SharedStyle::ptr_eq(s, &b.style)))
     .then_some(el)
+}
+
+/// Whether `item` is the inside marker of the list item `el`: generated text of the element whose
+/// style was made for it ([`crate::box_gen`], `attach_marker`), where the text of its `::before`
+/// and `::after` has a style derived from the pseudo-element's.
+fn is_marker_item(item: &InlineItem, el: NodeId) -> bool {
+    matches!(item, InlineItem::Text { node, style, generated: Some(_), .. }
+        if *node == el && style.origin().is_none())
+}
+
+/// Takes the marker off the box `b` of a list item kept whole (see [`Store::whole_size`]): its
+/// outside marker, or its inside marker at the start of its inline content. What is left is the
+/// box `Builder::block` generates for it, before the marker is attached.
+fn strip_marker(b: &mut BoxNode) {
+    b.extra = None;
+    if let Some(el) = b.node
+        && let BoxContent::Inline(items) = &mut b.content
+        && items.first().is_some_and(|m| is_marker_item(m, el))
+    {
+        items.remove(0);
+    }
 }
 
 /// Whether the boxes `a` and `b` (a reused box and the box generated again for it) are equal

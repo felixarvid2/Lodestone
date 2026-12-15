@@ -716,7 +716,8 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 // layout gives, bit for bit (the tree-order keys, which layout only copies into the boxes, are
 // copied from the boxes on a hit, also into the atomic inline boxes on the lines):
 //
-// - no box of the subtree is a float, a spanner, out of flow, a list item, replaced, multicolumn,
+// - no box of the subtree is a float (but see below), a spanner, out of flow, a list item,
+//   replaced, multicolumn,
 //   a scroll container, clamped, sized by a keyword, or holds a first line, a marker or inline
 //   content other than text items, inline boxes, line breaks and the atomic inlines of
 //   [`plain_atomic`] (images, and `inline-block`s of such inline content without atomic inlines
@@ -741,6 +742,23 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 //   out at the new place, and laying containers out in their own frame (as text blocks are)
 //   would change the arithmetic of every full layout. A moved container is laid out again; its
 //   text blocks are still reused.
+//
+// Floats: the root of an entry may also be a `display: flow-root` block, which establishes a
+// block formatting context: its layout takes the floats around it (none, as for any entry) and
+// gives them back after its content, so the floats of its subtree are its own and nothing after
+// it sees them (its height contains them, and the stored result holds that height). In its
+// subtree, the text blocks (not the containers) may then be floats, fewer than
+// [`crate::block::MAX_FLOATS`] so that each is placed as a float. Their placement, and the lines
+// of the text blocks beside and below them, are a function of the subtree and the entry's
+// inputs, like the rest of its layout: the floats of the context start empty. Two things a text
+// block's layout reads are not, and are excluded: whether a block is laid out in its own frame
+// ([`own_frame`]) depends on the floats of the context when it is laid out, so [`walk`] goes
+// through the subtree in tree order (the order of layout) and takes a text block after the
+// first float, and the float itself, as laid out in place (`Floats`); and the pass's budget of
+// float relayouts, which a float placed beside the last line of an anonymous block takes from
+// and a block that avoids floats (one that establishes a formatting context of its own) can
+// take from, so neither is in such an entry. `overflow` other than `visible` also establishes a
+// block formatting context, but such a box is a scroll container and is still refused.
 
 /// Most container entries.
 pub(crate) const MAX_CONTAINERS: usize = 2048;
@@ -837,14 +855,14 @@ fn scrolls(o: Overflow) -> bool {
 /// The children of `b` when it is a plain block container: an element's block box in normal flow
 /// holding block boxes, with none of the features that make its layout read or write state
 /// outside its subtree and inputs (see the section comment above).
-fn plain_container(b: &BoxNode) -> Option<&[BoxNode]> {
+fn plain_container(b: &BoxNode, root: bool) -> Option<&[BoxNode]> {
     let BoxContent::Blocks(children) = &b.content else {
         return None;
     };
     let s = &b.style;
     (b.node.is_some()
         && b.kind == BoxKind::Block
-        && s.display == Display::Block
+        && (s.display == Display::Block || (root && s.display == Display::FlowRoot))
         && s.float == Float::None
         && s.column_span == ColumnSpan::None
         && !scrolls(s.overflow_x)
@@ -871,7 +889,8 @@ fn plain_container(b: &BoxNode) -> Option<&[BoxNode]> {
 /// per item (the style of an inline box: font, padding, border, margin, background, outline,
 /// `vertical-align`, direction; of an atomic inline: see [`AtomicKey`]), and one more: the budget
 /// of inline box fragments of the pass, which the container entry takes on a hit (see
-/// `Container::inline_boxes`). No float and no out-of-flow box.
+/// `Container::inline_boxes`). No out-of-flow box, and no float but in the subtree of a
+/// `flow-root` root (see [`plain_leaf`]).
 struct TextBlock<'b> {
     own: Option<Leaf<'b>>,
     /// One [`plain_text`] item (`own`), or [`in_place_items`].
@@ -949,14 +968,25 @@ fn plain_atomic(a: &AtomicItem, block: &SharedStyle) -> bool {
     }
 }
 
-/// The text block of a box inside a plain container (also not a float or a spanner): see
+/// The text block of a box inside a plain container (not a spanner, and not a float unless
+/// `floats` says the entry's root is a `flow-root` block; there, not a block with `overflow`
+/// other than `visible` either, and laid out in place after the first float): see
 /// [`TextBlock`]. A block of one text item that is not laid out in its own frame (a link's text,
 /// with its underline) is laid out in place, and so is an anonymous block ([`anonymous_items`]).
 fn plain_leaf<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     b: &'b BoxNode,
+    floats: Floats,
 ) -> Option<TextBlock<'b>> {
-    if b.style.float != Float::None || b.style.column_span != ColumnSpan::None {
+    let float = b.style.float != Float::None;
+    if (float && floats == Floats::None)
+        || b.style.column_span != ColumnSpan::None
+        // In a block formatting context with floats: a block beside them that establishes a
+        // formatting context of its own would avoid them (and could be laid out again for it).
+        || (floats != Floats::None
+            && !float
+            && (scrolls(b.style.overflow_x) || scrolls(b.style.overflow_y)))
+    {
         return None;
     }
     if b.node.is_none() {
@@ -965,7 +995,10 @@ fn plain_leaf<'b, T: TextSystem>(
             .then_some(TextBlock { own: None, items });
     }
     let (id, items) = text_block(engine, b)?;
+    // A float, and a block after one (with the float beside it or above it), is laid out in
+    // place: `own_frame` reads the floats when the block is laid out.
     if let [item] = items
+        && floats != Floats::After
         && let Some(leaf) = single_text(engine, b, id, item)
     {
         return Some(TextBlock {
@@ -977,10 +1010,24 @@ fn plain_leaf<'b, T: TextSystem>(
         .then_some(TextBlock { own: None, items })
 }
 
-/// Whether `b` may be looked up or stored as a container entry: a plain container laid out where
-/// no float of the formatting context can reach it.
+/// Whether `b` may be looked up or stored as a container entry: a plain container (or a
+/// `flow-root` one, which may hold floats, see the section comment) laid out where no float of
+/// the formatting context can reach it.
 pub(crate) fn container_root<T: TextSystem>(engine: &BlockLayout<'_, T>, b: &BoxNode) -> bool {
-    plain_container(b).is_some() && engine.floats.borrow().is_empty()
+    plain_container(b, true).is_some() && engine.floats.borrow().is_empty()
+}
+
+/// Where a text block of a container entry is with respect to floats (see [`walk`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Floats {
+    /// The entry's root does not establish a block formatting context: no float may be in its
+    /// subtree (one would reach the content after it).
+    None,
+    /// In the block formatting context of a `flow-root` root, before its first float in tree
+    /// order: the floats of the context are empty when the block is laid out.
+    Before,
+    /// After a float of that context (or the float itself): laid out in place.
+    After,
 }
 
 /// Walks the subtree of `b` and its layout `l` in pre-order, box by box: each pair must have the
@@ -995,6 +1042,17 @@ fn walk<'b, T: TextSystem>(
     l: &mut LayoutBox,
     mut leaf: impl FnMut(TextBlock<'b>, &mut LayoutBox) -> bool,
 ) -> Option<usize> {
+    // A `flow-root` root establishes a block formatting context: the floats of its subtree are
+    // its own (it takes the floats around it, which are none at a container entry's root, see
+    // [`container_root`], and gives them back after its content), so they may be in an entry. Its
+    // subtree is walked in tree order, the order of its layout, so that a text block laid out
+    // with a float of the context before it is known to be one.
+    let mut floats = if b.style.display == Display::FlowRoot {
+        Floats::Before
+    } else {
+        Floats::None
+    };
+    let mut count = 0usize;
     let mut stack = vec![(b, l)];
     let mut boxes = 0;
     while let Some((b, l)) = stack.pop() {
@@ -1009,13 +1067,30 @@ fn walk<'b, T: TextSystem>(
         if !SharedStyle::ptr_eq(&l.style, &b.style) {
             l.style = b.style.clone();
         }
-        if let Some(children) = plain_container(b) {
-            if children.len() != l.children.len() || !l.lines.is_empty() {
+        if let Some(children) = plain_container(b, boxes == 1) {
+            if children.len() != l.children.len()
+                || !l.lines.is_empty()
+                // A float after an anonymous block may be placed beside its last line and the
+                // text laid out again, which takes from a budget of the pass.
+                || (floats != Floats::None
+                    && children.windows(2).any(|w| {
+                        w[0].kind == BoxKind::AnonymousBlock && w[1].style.float != Float::None
+                    }))
+            {
                 return None;
             }
             stack.extend(children.iter().zip(l.children.iter_mut()).rev());
         } else {
-            let found = plain_leaf(engine, b)?;
+            let float = b.style.float != Float::None;
+            if float {
+                // Every float of the context is placed as one (past the cap, one stays in flow).
+                count += 1;
+                if count >= crate::block::MAX_FLOATS {
+                    return None;
+                }
+                floats = Floats::After;
+            }
+            let found = plain_leaf(engine, b, floats)?;
             if !l.children.is_empty() || !leaf(found, l) {
                 return None;
             }

@@ -1,4 +1,4 @@
-(function(allocate, append, read, discard){
+(function(allocate, append, read, discard, objectURL, revokeURL){
     "use strict";
     const blobs=new WeakMap(), files=new WeakMap(), bind=f=>Function.call.bind(f);
     const get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
@@ -54,6 +54,16 @@
         get [Symbol.toStringTag](){return "File"}
     }
     for (const ctor of [Blob,File]) define(globalThis,ctor.name,{value:ctor,writable:true,configurable:true});
+    // The core store decides origin, caps and revocation; these only pass the bytes.
+    define(URL,"createObjectURL",{value:function createObjectURL(obj){
+        if (arguments.length<1) throw new TypeError("Missing argument");
+        const s=only(blobs,obj);
+        return objectURL(s.data,s.type);
+    },writable:true,configurable:true});
+    define(URL,"revokeObjectURL",{value:function revokeObjectURL(url){
+        if (arguments.length<1) throw new TypeError("Missing argument");
+        revokeURL(str(url));
+    },writable:true,configurable:true});
     // Private to the structured copier. Read only the original byte store.
     return function(o){
         const s=get(blobs,o), f=get(files,o);

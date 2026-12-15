@@ -859,6 +859,21 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("top", |s, u| inset(s, u, 0)),
     ("transform", |s, u| transform(s, u)),
     ("transform-origin", |s, u| transform_origin(s, u)),
+    ("transition-behavior", |s, _| {
+        crate::transition::serialize(s, 4)
+    }),
+    ("transition-delay", |s, _| {
+        crate::transition::serialize(s, 3)
+    }),
+    ("transition-duration", |s, _| {
+        crate::transition::serialize(s, 1)
+    }),
+    ("transition-property", |s, _| {
+        crate::transition::serialize(s, 0)
+    }),
+    ("transition-timing-function", |s, _| {
+        crate::transition::serialize(s, 2)
+    }),
     ("unicode-bidi", |s, _| {
         match s.unicode_bidi {
             UnicodeBidi::Normal => "normal",
@@ -1112,6 +1127,11 @@ mod tests {
             ("line-height", "normal"),
             ("text-align", "start"),
             ("transform", "none"),
+            ("transition-property", "all"),
+            ("transition-duration", "0s"),
+            ("transition-timing-function", "ease"),
+            ("transition-delay", "0s"),
+            ("transition-behavior", "normal"),
             ("flex-direction", "row"),
             ("flex-grow", "0"),
             ("flex-shrink", "1"),

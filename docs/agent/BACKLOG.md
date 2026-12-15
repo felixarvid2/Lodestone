@@ -2497,12 +2497,27 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   preflight decision before sending anything. Test redirects, cancellation, denied origins
   and credential modes before exposing these events to script.
 
-- [ ] (claude session) Preserve the final URL and origin-clean result of stylesheet fetches
+- [x] (claude session) Preserve the final URL and origin-clean result of stylesheet fetches
   through redirects and imports in the sheet cache. Authorize CSSOM reads and mutations
   against that result. Test same-origin, opaque redirects and successful and rejected CORS.
-- [ ] (claude session) Add a bounded, revocable `blob:` URL store in the core before exposing
+- [x] (claude session) Add a bounded, revocable `blob:` URL store in the core before exposing
   `URL.createObjectURL` and `URL.revokeObjectURL`. Enforce origin, CSP and navigation policy,
   free entries on teardown and test revoked and foreign URLs.
+- [x] (claude session) CSS Transitions Level 1: the `transition-*` properties and shorthand,
+  every easing function, interpolation of colours, lengths, `calc()`, `opacity`, `transform`,
+  `box-shadow` and the integer and visibility properties, run from `View::pump` through the
+  incremental restyle, with `transitionrun`/`start`/`end`/`cancel` events and caps (see
+  `docs/SECURITY_MODEL.md`).
+- [ ] (claude session) Transitions follow-ups: transitions in frame documents and on
+  pseudo-elements, `@starting-style`, `display` with `allow-discrete`, a `TransitionEvent`
+  interface, before-change values after a full restyle (a sheet change or container query), a
+  single rendering update when a pump starts a transition (now two), and transition styles in the
+  relayout and restyle fuzzers. A child transitioning an inherited property under an animating
+  parent restarts each frame.
+- [ ] (claude session) `blob:` and CSSOM follow-ups: CSSOM `cssRules` of link sheets in frame
+  documents (with the frame's own origin), `blob:` images in frames, `blob:` images without
+  tainting a canvas of the same document, `blob:` for scripts, stylesheets, fonts, frames and
+  workers (each with its own origin and CSP check), and `Blob` request bodies for `fetch` and XHR.
 - [ ] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`
@@ -2533,11 +2548,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   text (keyed by element, style, wrap, image identity and density), and anonymous blocks with
   inline content. Box generation also keeps `inline-block`s, images (the image box is made
   again), anonymous blocks and `::before`/`::after` with string `content`.
+  Box generation also keeps list items (their markers are made again from the counters), and the
+  container cache takes `display: flow-root` containers holding floats (the floats are their own).
   Open: reusing a moved container at a new position exactly (needs containers laid out in their
-  own frame, which changes full layouts), containers with floats, `inline-block`s holding blocks
-  or atomic inlines, form controls, generated text in the container cache, emphasis marks, text
-  shadows, and in box generation list markers, containers' own `::before`/`::after`, `counter()`,
-  quotes and `attr()` content.
+  own frame, which changes full layouts), other containers with floats (`overflow` not `visible`,
+  a float after an anonymous block, floats entering a container), list items in the container
+  cache, `inline-block`s holding blocks or atomic inlines, form controls, generated text in the
+  container cache, emphasis marks, text shadows, and in box generation containers' own
+  `::before`/`::after`, `counter()`, quotes and `attr()` content.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.
