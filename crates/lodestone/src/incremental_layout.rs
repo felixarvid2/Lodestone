@@ -1940,6 +1940,41 @@ fn measure_one_edit_in_a_page_with_lists_and_floats() {
     measure_one_edit(&html);
 }
 
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_scroll_containers() {
+    // As `measure_one_edit_in_a_nested_page`, but each section holds an `overflow: auto` box of
+    // a fixed height with three paragraphs (its content overflows it) and an `overflow: scroll`
+    // box with two, as feeds, code samples and side panels do.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}.auto{overflow:auto;height:60px}\
+         .scroll{overflow:scroll;max-height:80px;border:1px solid #ccc}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><p>Introduction to section {s} with enough words \
+             to wrap a couple of lines.</p><div class=auto>"
+        ));
+        for p in 0..3 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} in the scrolled box of section {s}, with enough words to \
+                 wrap a couple of lines.</p>"
+            ));
+        }
+        html.push_str("</div><div class=scroll>");
+        for p in 0..2 {
+            html.push_str(&format!(
+                "<p>Line {p} of the <em>always scrolling</em> box of section {s}.</p>"
+            ));
+        }
+        html.push_str(&format!(
+            "</div><p>Closing paragraph of section {s}.</p><p>Another closing paragraph.</p>\
+             </section>"
+        ));
+    }
+    measure_one_edit(&html);
+}
+
 /// Times one edit of the first text of the 401st paragraph of `html` three ways (see
 /// ENGINE_TESTING.md): a text change that keeps the height, one that changes it, and a removal
 /// and re-insertion of the paragraph.
