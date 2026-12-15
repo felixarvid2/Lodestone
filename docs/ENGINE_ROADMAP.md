@@ -1555,6 +1555,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   from the baseline (from the font's descent with `under`); `auto` is the font's underline
   position. Limits: `from-font`, `left` and `right` are not supported (the declaration is
   invalid); only underlines move; they also apply in `::first-letter` rules.
+- `hanging-punctuation: none | [first || [force-end | allow-end] || last]` (CSS Text 3 §8.2.1):
+  **Partial** (see the limits below), inherited. `first` hangs an opening bracket or quote (a listed set of Ps / Pi
+  characters and the ASCII quotes) at the start of the block's first line; `last` hangs a closing
+  one at the end of the last line (also a line before a forced break); `force-end` hangs a stop
+  or comma (`,` `.` and the Arabic, CJK and fullwidth forms) at a line end, `allow-end` only on a
+  line that overflows. A hanging glyph sits outside the line box and does not count in
+  alignment, centering or justification. Deviations: line breaking still counts the hanging
+  character's width (so `allow-end` is rarely used); `first` / `last` apply to the first / last
+  line of the block, not of each inline element; right-to-left and bidi lines and a character
+  next to an inline element's padding or border hang nothing.
 - `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
   decoration uses the value of the element that declared it. A line is cut into segments
   between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:

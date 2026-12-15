@@ -1730,6 +1730,29 @@ pub enum TextDecorationSkipInk {
     All,
 }
 
+/// Which stops and commas `hanging-punctuation` hangs at the end of a line.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum HangingEnd {
+    /// No stop or comma hangs.
+    #[default]
+    None,
+    /// A stop or comma at a line end always hangs (`force-end`).
+    Force,
+    /// It hangs only if it would not fit otherwise (`allow-end`).
+    Allow,
+}
+
+/// `hanging-punctuation` (CSS Text 3 §8.2.1), inherited.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct HangingPunctuation {
+    /// `first`: an opening bracket or quote at the start of the first line hangs.
+    pub first: bool,
+    /// `last`: a closing bracket or quote at the end of the last line hangs.
+    pub last: bool,
+    /// `force-end` / `allow-end`.
+    pub end: HangingEnd,
+}
+
 /// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
 /// 1em of the font the line is drawn with); lengths compute to px.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -2569,6 +2592,8 @@ pub struct ComputedStyle {
     pub text_underline_position: TextUnderlinePosition,
     /// `text-decoration-skip-ink` (inherited).
     pub text_decoration_skip_ink: TextDecorationSkipInk,
+    /// `hanging-punctuation` (inherited).
+    pub hanging_punctuation: HangingPunctuation,
     /// Inherited. `text-emphasis-style`.
     pub text_emphasis_style: TextEmphasisStyle,
     /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
@@ -2852,6 +2877,7 @@ impl Default for ComputedStyle {
             text_underline_offset: TextUnderlineOffset::Auto,
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
+            hanging_punctuation: HangingPunctuation::default(),
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
             text_emphasis_position: TextEmphasisPosition::default(),
@@ -3064,6 +3090,7 @@ impl ComputedStyle {
             quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),
             text_decoration_skip_ink: parent.text_decoration_skip_ink,
+            hanging_punctuation: parent.hanging_punctuation,
             text_shadow: parent.text_shadow.clone(),
             text_emphasis_style: parent.text_emphasis_style.clone(),
             text_emphasis_color: parent.text_emphasis_color,

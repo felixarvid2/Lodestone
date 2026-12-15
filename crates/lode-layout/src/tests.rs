@@ -10184,3 +10184,149 @@ mod empty_inline {
         assert!(approx(get(&t, p).lines[0].rect.height, 40.0));
     }
 }
+
+// ---------- hanging-punctuation (fake metrics at 16px: 8px per character) ----------
+
+fn hang_block(width: f32, hp: lode_css::HangingPunctuation) -> ComputedStyle {
+    text_block(width, |s| s.hanging_punctuation = hp)
+}
+
+fn hp(first: bool, last: bool, end: lode_css::HangingEnd) -> lode_css::HangingPunctuation {
+    lode_css::HangingPunctuation { first, last, end }
+}
+
+fn first_line_x(text: &str, width: f32, style: lode_css::HangingPunctuation) -> (f32, f32) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", hang_block(width, style));
+    d.text(p, text);
+    let t = d.layout();
+    let f = &get(&t, p).lines[0].fragments[0];
+    (f.origin.x, f.width)
+}
+
+#[test]
+fn first_hangs_an_opening_quote_left_of_the_line_box() {
+    use lode_css::HangingEnd::None as N;
+    assert_eq!(
+        first_line_x("\u{201C}ab", 200.0, hp(false, false, N)).0,
+        0.0
+    );
+    assert_eq!(
+        first_line_x("\u{201C}ab", 200.0, hp(true, false, N)).0,
+        -8.0
+    );
+    assert_eq!(first_line_x("(ab", 200.0, hp(true, false, N)).0, -8.0);
+    // Not an opening character: nothing hangs.
+    assert_eq!(first_line_x("ab(", 200.0, hp(true, false, N)).0, 0.0);
+    // A closing quote does not hang at the start.
+    assert_eq!(first_line_x("\u{201D}ab", 200.0, hp(true, false, N)).0, 0.0);
+}
+
+#[test]
+fn first_applies_to_the_first_line_only() {
+    use lode_css::HangingEnd::None as N;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", hang_block(40.0, hp(true, false, N)));
+    d.text(p, "\"ab \"cd");
+    let t = d.layout();
+    let pb = get(&t, p);
+    assert_eq!(pb.lines.len(), 2);
+    assert_eq!(pb.lines[0].fragments[0].origin.x, -8.0);
+    assert_eq!(pb.lines[1].fragments[0].origin.x, 0.0);
+}
+
+#[test]
+fn first_keeps_a_centered_line_centered_without_the_hanging_glyph() {
+    use lode_css::HangingEnd::None as N;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(100.0, |s| {
+            s.hanging_punctuation = hp(true, false, N);
+            s.text_align = TextAlign::Center;
+        }),
+    );
+    d.text(p, "\"abc");
+    let t = d.layout();
+    // "abc" is 24px wide and centered in 100px: it starts at 38, the quote at 30.
+    assert_eq!(get(&t, p).lines[0].fragments[0].origin.x, 30.0);
+}
+
+#[test]
+fn last_hangs_a_closing_bracket_right_aligned() {
+    use lode_css::HangingEnd::None as N;
+    let right = |h| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(100.0, |s| {
+                s.hanging_punctuation = h;
+                s.text_align = TextAlign::Right;
+            }),
+        );
+        d.text(p, "ab)");
+        let t = d.layout();
+        get(&t, p).lines[0].fragments[0].origin.x
+    };
+    assert_eq!(right(hp(false, false, N)), 76.0);
+    // "ab" ends at the right edge (100); the bracket sticks out.
+    assert_eq!(right(hp(false, true, N)), 84.0);
+}
+
+#[test]
+fn force_end_hangs_a_stop_or_comma_and_allow_end_only_on_overflow() {
+    use lode_css::HangingEnd::{Allow, Force};
+    let right = |text: &str, width: f32, h| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(width, |s| {
+                s.hanging_punctuation = h;
+                s.text_align = TextAlign::Right;
+            }),
+        );
+        d.text(p, text);
+        let t = d.layout();
+        get(&t, p).lines[0].fragments[0].origin.x
+    };
+    assert_eq!(right("ab,", 100.0, hp(false, false, Force)), 84.0);
+    assert_eq!(right("ab.", 100.0, hp(false, false, Force)), 84.0);
+    // Fits: `allow-end` does not hang.
+    assert_eq!(right("ab,", 100.0, hp(false, false, Allow)), 76.0);
+    // An unbreakable word with its comma, 4 characters in 24px: the comma hangs.
+    // The fragment origin is 0.0 (the line is 24px wide, the comma hangs outside it).
+    assert_eq!(right("abc,", 24.0, hp(false, false, Allow)), 0.0);
+    // A letter at the end never hangs.
+    assert_eq!(right("abc", 100.0, hp(false, false, Force)), 76.0);
+}
+
+#[test]
+fn hanging_punctuation_is_ignored_next_to_inline_edges() {
+    use lode_css::HangingEnd::None as N;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", hang_block(200.0, hp(true, false, N)));
+    let span = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            padding: Edges {
+                left: LP::Px(4.0),
+                ..Edges::all(LP::Px(0.0))
+            },
+            ..inline()
+        },
+    );
+    d.text(span, "\"ab");
+    let t = d.layout();
+    let f = &get(&t, p).lines[0].fragments[0];
+    assert_eq!(f.origin.x, 4.0);
+}

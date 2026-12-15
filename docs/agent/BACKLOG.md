@@ -2268,10 +2268,14 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   and `width`. Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` (fake glyph ink),
   `lodestone/tests/text_decoration_skip_ink.rs` ("gjpqy" gaps with `auto`, a solid bar with
   `none`) and `lode-fuzz/tests/regressions.rs`.
-- [ ] `hanging-punctuation: none | [first || [force-end | allow-end] || last]`: hang an opening
+- [x] `hanging-punctuation: none | [first || [force-end | allow-end] || last]`: hang an opening
   bracket or quote at the start of the first line and a closing one at the end of the last line
   outside the line box; `allow-end`/`force-end` for stops and commas at line ends. Layout tests of
   glyph positions.
+  Done: the inherited property (`lode-css`, computed and serialized) and hanging in
+  `lode-layout` `inline.rs` (`hanging_widths`): the glyph is excluded from alignment and
+  justification and drawn outside the line box. Deviation (documented in the roadmap): line
+  breaking still counts the hanging glyph. Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs`.
 - [ ] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
   to span N lines and sink it, with the following lines wrapping around it like a float. Layout
   tests with Ahem (the letter's box and the inline offset of lines 1 to N) and a pixel test.
