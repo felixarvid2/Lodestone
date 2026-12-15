@@ -183,6 +183,7 @@ impl View {
         };
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             self.fail_load(id, url.to_string(), LoadError::Denied);
+            self.navigation_signal("denied");
             return true;
         }
         let old_url = page.url.clone();

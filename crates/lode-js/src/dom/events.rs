@@ -1125,7 +1125,10 @@ fn step_frame(
 ) -> JsResult<JsValue> {
     let event = f.event.clone();
     let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
-    if std::mem::take(&mut f.last_handler) && prev.as_boolean() == Some(false) {
+    if std::mem::take(&mut f.last_handler)
+        && (prev.as_boolean() == Some(false)
+            || (ev.st.borrow().ty == "beforeunload" && !prev.is_null_or_undefined()))
+    {
         // An event handler returned `false`: `preventDefault()` (HTML, "event handler processing
         // algorithm"; handlers are never passive).
         ev.cancel();

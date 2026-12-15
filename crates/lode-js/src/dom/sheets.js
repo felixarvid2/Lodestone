@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts) {
     "use strict";
     const states=new P.WeakMap(), links=new P.WeakMap(), lists=new P.WeakMap(), adopted=new P.WeakMap();
     const get=P.weakMapGet, set=P.weakMapSet;
@@ -118,7 +118,9 @@
     }
     function serialize(s){
         if(s.body===null)return s.head+";";
-        const body=s.rules?text(s.rules):s.style?s.inner.cssText:s.body;
+        const own=s.style?s.inner.cssText:s.body;
+        // A page rule has its own declarations and then its margin rules.
+        const body=s.type===6?own+" "+text(s.rules):s.rules?text(s.rules):own;
         return s.head+" { "+body+" }";
     }
     function text(rules){
@@ -193,14 +195,44 @@
         get name(){return state(this).head.slice(10).trim();}
         get cssRules(){return state(this).list;}
     }
-    class CSSMediaRule extends CSSRule {
-        get conditionText(){return state(this).head.slice(6).trim();}
-        get media(){return state(this).media;}
+    class CSSGroupingRule extends CSSRule {
         get cssRules(){return state(this).list;}
         insertRule(rule,i=0){return insert(state(this).sheet,this,rule,i);}
         deleteRule(i){remove(state(this).sheet,this,i);}
     }
+    class CSSMediaRule extends CSSGroupingRule{
+        get conditionText(){return state(this).head.slice(6).trim()}
+        get media(){return state(this).media}
+    }
+    class CSSSupportsRule extends CSSGroupingRule{
+        get conditionText(){return state(this).head.slice(9).trim()}
+    }
+    class CSSLayerBlockRule extends CSSGroupingRule{
+        get name(){return state(this).head.slice(6).trim()}
+    }
+    class CSSLayerStatementRule extends CSSRule{
+        get nameList(){return P.freeze(state(this).head.slice(6).split(",").map(x=>x.trim()))}
+    }
+    class CSSContainerRule extends CSSGroupingRule{
+        get conditionText(){return state(this).head.slice(10).trim()}
+        get containerName(){return /^(?!not\s)([^\s(]+)\s+/i.exec(this.conditionText)?.[1]??""}
+        get containerQuery(){return this.conditionText.slice(this.containerName.length).trim()}
+    }
+    class CSSPageRule extends CSSGroupingRule{
+        get selectorText(){return state(this).head.slice(5).trim()}
+        set selectorText(v){
+            v=cap(str(v)).trim();
+            if(/[{};@]/.test(v))return;
+            const s=state(this),old=s.head;s.head="@page "+v;
+            try{change(s.sheet)}catch(e){s.head=old;throw e}
+        }
+        get style(){return declaration(this)}
+    }
+    const groupings=[CSSGroupingRule,CSSMediaRule,CSSSupportsRule,CSSLayerBlockRule,CSSContainerRule,CSSPageRule];
+    const grouping=Class=>{for(let i=0;i<groupings.length;i++)if(groupings[i]===Class)return true;return false;};
     const classes=new P.Map();
+    P.mapSet(classes,"supports",[CSSSupportsRule,12]);P.mapSet(classes,"container",[CSSContainerRule,0]);
+    P.mapSet(classes,"layer",[CSSLayerBlockRule,0]);P.mapSet(classes,"page",[CSSPageRule,6]);
     P.mapSet(classes,"",[CSSStyleRule,1]);P.mapSet(classes,"media",[CSSMediaRule,4]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
     P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
@@ -218,13 +250,17 @@
                 if(strict)fail("SyntaxError");
                 continue;
             }
-            const entry=keyframe?undefined:P.mapGet(classes,name);
-            const Class=entry?entry[0]:CSSRule, type=entry?entry[1]:keyframe?8:0;
+            const spec=keyframe?[CSSRule,8]:name==="layer"&&body===null?
+                [CSSLayerStatementRule,0]:P.mapGet(classes,name)??[CSSRule,0];
+            const Class=spec[0],type=spec[1];
             const info={__proto__:null,sheet:s,parent,type,head,body,depth};
             const rule=make(Class,info);
-            if(type===4||type===7){
+            // Not `instanceof`: a page may give the exposed classes a `Symbol.hasInstance`.
+            if(grouping(Class)||type===7){
                 if(body===null)fail("SyntaxError");
-                info.rules=parse(body,s,rule,depth+1,strict);
+                const page=type===6?pageParts(body):null;
+                if(page)info.body=page[0];
+                info.rules=parse(page?page[1]:body,s,rule,depth+1,strict);
                 info.list=list(CSSRuleList,()=>info.rules);
                 if(type===4)info.media=new MediaList(token,()=>info.head.slice(6).trim(),v=>{info.head="@media "+cap(v);change(s);});
             }
@@ -290,10 +326,11 @@
             try{change(s);}catch(e){s.rules=old;throw e;}
         }
     }
-    const exposed=[CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
+    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,
+                    CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
                     CSSImportRule,CSSFontFaceRule,CSSKeyframesRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
-    const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7];
+    const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7,"PAGE_RULE",6,"SUPPORTS_RULE",12];
     for(let i=0;i<kinds.length;i+=2)
         define(CSSRule,kinds[i],{__proto__:null,value:kinds[i+1],enumerable:true});
     function linked(node){

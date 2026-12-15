@@ -247,12 +247,15 @@ fn page_focused(page: &Page) -> bool {
 }
 
 impl View {
-    pub(crate) fn key_input(&mut self, key: Key, modifiers: Modifiers, pressed: bool) {
+    /// Send a physical key with its UI Events location (0 standard, 1 left,
+    /// 2 right, 3 numeric keypad). Other values fall back to standard.
+    pub fn send_key_at(&mut self, key: Key, modifiers: Modifiers, pressed: bool, location: u32) {
+        let location = if location <= 3 { location } else { 0 };
         if self.page.is_none() {
             return;
         }
         // Script sees the key first (`keydown`, `keyup`); a canceled `keydown` is the whole key.
-        if !self.dom_key(key, modifiers, pressed) || !pressed {
+        if !self.dom_key(key, modifiers, pressed, location) || !pressed {
             return;
         }
         // A frame's document focused by the keyboard takes the keys (part 3c); only one
@@ -267,6 +270,14 @@ impl View {
                 return;
             }
             self.frame_key(key, modifiers);
+            return;
+        }
+        if let Key::Char(c) = key
+            && modifiers.alt
+            && !modifiers.meta
+            && modifiers.ctrl == cfg!(target_os = "macos")
+            && self.access_key(c)
+        {
             return;
         }
         if key == Key::Escape && self.end_drag(true, None, (0., 0.)) {

@@ -438,18 +438,51 @@ impl JsContext {
         target: dom::HostTarget,
         event: &dom::HostEvent,
     ) -> Result<bool, JsError> {
+        self.deliver_input(target, event)
+    }
+    fn dispatch_single(
+        &mut self,
+        target: dom::HostTarget,
+        event: &dom::HostEvent,
+    ) -> Result<bool, JsError> {
         let Some(shared) = self.dom.clone() else {
             return Ok(true);
         };
         if self.poisoned {
             return Err(JsError::Poisoned);
         }
-        if !dom::host::prepare(&shared, &mut self.ctx, target, event).map_err(convert_error)? {
+        let listen =
+            dom::host::prepare(&shared, &mut self.ctx, target, event).map_err(convert_error)?;
+        let picker = if let dom::HostTarget::Node(n) = target
+            && event.type_ == "click"
+            && event.kind == dom::HostEventKind::Mouse
+            && event.button == 0
+            && self.picker_target(n)
+        {
+            Some(n)
+        } else {
+            None
+        };
+        if !listen && picker.is_none() {
             return Ok(true);
         }
-        let run = format!("{}()", dom::host::HOST_ENTRY);
         dom::permissions::trusted_dispatch(&self.ctx, Some(event));
-        let result = self.eval(&run);
+        let mut result = if listen {
+            self.eval(&format!("{}()", dom::host::HOST_ENTRY))
+        } else {
+            Ok(Value::Bool(true))
+        };
+        if let Some(n) = picker
+            && matches!(result, Ok(Value::Bool(true)))
+            && self.picker_target(n)
+            && let Err(e) = self.input_action(dom::interaction::Action {
+                kind: "picker",
+                target: Some(n),
+                ..Default::default()
+            })
+        {
+            result = Err(e)
+        }
         dom::permissions::trusted_dispatch(&self.ctx, None);
         self.sweep_wrappers();
         match result? {
@@ -645,7 +678,9 @@ impl JsContext {
             let muted = c.borrow().clone().filter(|l| l.muted);
             c.replace(muted)
         });
-        let r = self.drain_jobs_inner(deadline);
+        let r = self
+            .drain_jobs_inner(deadline)
+            .and_then(|_| self.flush_capture());
         if let (Some(c), Some(saved)) = (cell, saved) {
             c.replace(saved);
         }

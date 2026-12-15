@@ -37,7 +37,7 @@ fn text(c: &mut JsContext, src: &str) -> String {
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
     const lazy = ["CanvasRenderingContext2D", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
-        "ImageBitmap", "CSSRule", "CSSRuleList",
+        "ImageBitmap", "CSSGroupingRule", "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule", "CSSPageRule", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSRule", "CSSRuleList",
         "StyleSheetList", "CSSStyleSheet", "CSSStyleRule", "CSSMediaRule", "CSSImportRule",
         "CSSFontFaceRule", "CSSKeyframesRule", "MediaList"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
@@ -220,6 +220,15 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof CSSGroupingRule",
+            "typeof CSSSupportsRule",
+            "typeof CSSLayerBlockRule",
+            "typeof CSSLayerStatementRule",
+            "typeof CSSContainerRule",
+            "typeof CSSPageRule",
+            "typeof OffscreenCanvas",
+            "typeof OffscreenCanvasRenderingContext2D",
+            "typeof canvas.transferControlToOffscreen",
             "typeof ImageData",
             "typeof CanvasGradient",
             "typeof canvas.getContext",

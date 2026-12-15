@@ -2340,6 +2340,16 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
+- [ ] (claude session) Extend the page image loader to track detached Image objects created by
+  script. Its current sync pass discovers connected images only. Keep the candidate selection,
+  origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
+  Test decode before insertion, replacement of src while pending, and teardown.
+
+- [ ] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
+  The core currently returns SubmissionBlocked::Multipart before building the entry list.
+  Keep navigation checks, resubmission policy, byte limits, disabled controls and CSP in the
+  core. Part 25 supplies activated file selection and binary multipart FormData for script Fetch.
+
 - [ ] (claude session) Add incremental script-fetch body delivery for EventSource. The current
   completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
   checks before exposing any bytes. Include cancellation on teardown and bounded backpressure.
@@ -3156,7 +3166,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   no position, `error` null); if the loader does not expose that flag to the bindings, add a
   `(claude session)` task for it and mute all external scripts until then. Errors thrown inside an
   error handler do not recurse. Tests through `lodestone`.
-- [ ] (claimed: claude) Geometry interfaces: `DOMMatrixReadOnly`/`DOMMatrix` (2D and 3D, the
+- [x] (claimed: claude) Geometry interfaces: `DOMMatrixReadOnly`/`DOMMatrix` (2D and 3D, the
   constructor from a sequence or a CSS transform string parsed by `lode-css` with `SyntaxError` on
   relative units, `fromMatrix`, `fromFloat32Array`/`fromFloat64Array`, `multiply`, `translate`,
   `scale`, `scale3d`, `rotate`, `rotateAxisAngle`, `rotateFromVector`, `skewX`/`skewY`,
@@ -3165,21 +3175,21 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `DOMPointReadOnly`/`DOMPoint` (`matrixTransform`, `fromPoint`) and `DOMQuad` (`fromRect`,
   `fromQuad`, `getBounds`). Wire canvas `getTransform` and `setTransform(DOMMatrix)` to them
   (`canvas.js` is lazy: follow its rules). Tests against spec examples.
-- [ ] (claimed: claude) Pointer capture and pointer lock: `setPointerCapture`,
+- [x] (claimed: claude) Pointer capture and pointer lock: `setPointerCapture`,
   `releasePointerCapture` and `hasPointerCapture` (`NotFoundError` for an unknown pointer id),
   `gotpointercapture`/`lostpointercapture`, pointer events retargeted to the capturing element,
   implicit release on `pointerup`/`pointercancel` and when the element leaves the document.
   `requestPointerLock()` through a host `ViewEvent` with transient activation (refused without a
   host), `document.pointerLockElement`, `exitPointerLock`, `pointerlockchange`/`pointerlockerror`
   and `movementX`/`movementY` on mouse events. Tests through `lodestone`.
-- [ ] (claimed: claude) Composition and keyboard details: a host IME path on `View` (preedit
+- [x] (claimed: claude) Composition and keyboard details: a host IME path on `View` (preedit
   text, commit, cancel) that fires `compositionstart`/`compositionupdate`/`compositionend` as
   `CompositionEvent`s, `beforeinput`/`input` with `isComposing` and the composition `inputType`s,
   and inserts the committed text in text controls and `contenteditable`. `KeyboardEvent`
   `getModifierState`, `repeat`, `location`, `isComposing` and the legacy `keypress`, `charCode`
   and `keyCode`/`which` values. `accesskey` activation with the platform modifier. Tests through
   `lodestone`.
-- [ ] (claimed: claude) The `CSS` namespace and grouping rules: `CSS.supports(property, value)`
+- [x] (claimed: claude) The `CSS` namespace and grouping rules: `CSS.supports(property, value)`
   and `CSS.supports(conditionText)` answered by the `lode-css` parser (the same answer as
   `@supports`), `CSS.escape`, and CSSOM classes for `@supports`, `@layer` (block and statement),
   `@container` and `@page` rules (`CSSSupportsRule`, `CSSLayerBlockRule`,
@@ -3195,7 +3205,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   incrementally, add a `(claude session)` task to part 17 instead of buffering whole responses.
   Caps on line length, event data size, buffered bytes and open sources per page; sources close on
   teardown. Tests with a local server.
-- [ ] (claimed: claude) Host-mediated device APIs: `Notification` (`permission`,
+- [x] (claimed: claude) Host-mediated device APIs: `Notification` (`permission`,
   `requestPermission` with transient activation, the constructor shown through a host
   `ViewEvent`, `close`, `show`/`click`/`close`/`error` events), `navigator.geolocation`
   (`getCurrentPosition`, `watchPosition`, `clearWatch`, `PositionOptions` with `timeout` and
@@ -3222,7 +3232,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   (`width`, `height`, `availWidth`, `availHeight`, `colorDepth`, `pixelDepth`) plus
   `screen.orientation` (`type`, `angle`, `change` event, `lock` rejecting) derived from the
   viewport in coarse buckets. Tests in `lode-js` and through `lodestone`.
-- [ ] (claimed: claude) `OffscreenCanvas` on the page's own thread (no workers):
+- [x] (claimed: claude) `OffscreenCanvas` on the page's own thread (no workers):
   the constructor, `width`/`height` (resizing clears), `getContext('2d')` returning an
   `OffscreenCanvasRenderingContext2D` that shares the canvas 2D implementation,
   `transferToImageBitmap`, `convertToBlob` (PNG), and
@@ -3237,13 +3247,13 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   and `scheduler.yield()`, mapped onto the event loop's task queue (higher priority first, FIFO
   within a priority, never starving the rendering update). Caps on queued tasks. Tests in
   `lode-js`.
-- [ ] (claimed: claude) Caret and selection from points: `document.caretPositionFromPoint(x, y)`
+- [x] (claimed: claude) Caret and selection from points: `document.caretPositionFromPoint(x, y)`
   (`CaretPosition` with `offsetNode`, `offset` and `getClientRect`) and `caretRangeFromPoint`,
   from the layout's hit testing on text runs; `Selection.modify('move' | 'extend', direction,
   'character' | 'word' | 'line' | 'lineboundary')` using the layout's line boxes; and
   `Selection.setBaseAndExtent`, `extend`, `collapseToStart`/`collapseToEnd` and
   `containsNode` if missing. Tests through `lodestone` on wrapped text, bidi-free.
-- [ ] (claimed: claude) The Navigation API for same-document navigations: `navigation`
+- [x] (claimed: claude) The Navigation API for same-document navigations: `navigation`
   (`currentEntry`, `entries()`, `canGoBack`/`canGoForward`, `navigate`, `reload`, `back`,
   `forward`, `traverseTo`, `updateCurrentEntry`), `NavigationHistoryEntry` (`url`, `key`, `id`,
   `index`, `sameDocument`, `getState`), and the `navigate` event with `intercept()` (handler
@@ -3251,7 +3261,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `currententrychange`, kept in step with `history` and `location`. Cross-document navigations go
   through the existing navigation path unchanged. Caps on entries and state size. Tests through
   `lodestone`.
-- [ ] (claimed: claude) Page lifecycle completion: `beforeunload` (a confirmation through a host
+- [x] (claimed: claude) Page lifecycle completion: `beforeunload` (a confirmation through a host
   `ViewEvent` when a listener calls `preventDefault` or sets `returnValue`, only after a user
   activation; navigation continues without a host), `pageshow`/`pagehide` with `persisted`
   false, `unload`, `readystatechange` with `document.readyState` moving through `loading`,

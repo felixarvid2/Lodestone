@@ -208,7 +208,7 @@ impl Document {
                     return flags;
                 }
                 "file" => {
-                    flag(MISSING, required);
+                    flag(MISSING, required && !self.files_selected(id));
                     return flags;
                 }
                 "submit" | "reset" | "image" | "button" | "hidden" | "range" | "color" => {

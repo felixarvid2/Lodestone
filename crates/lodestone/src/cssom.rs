@@ -65,6 +65,7 @@ use std::sync::Arc;
 
 use lode_css::{ComputedStyle, Position, StyledDocument, UsedValues};
 use lode_dom::{Document, NodeId};
+use lode_js::dom::cssom::{CaretQuery, CaretUnit};
 use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
 use lode_net::Csp;
@@ -231,6 +232,142 @@ impl Snapshot<'_> {
         union.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
     }
 
+    // Layout omits spaces at soft wraps. Restore those gaps before
+    // translating fragment-relative offsets to UTF-16 DOM positions.
+    fn dom_runs(&self) -> Vec<crate::selection::Run<'_>> {
+        let mut runs = crate::selection::collect_runs(self.doc, self.styles, self.layout);
+        let mut offsets = std::collections::HashMap::<NodeId, (usize, usize)>::new();
+        for r in &mut runs {
+            if r.len == 0 {
+                continue;
+            }
+            let lode_dom::NodeData::Text(t) = self.doc.data(r.node) else {
+                continue;
+            };
+            let (byte, chars) = offsets.entry(r.node).or_default();
+            if !r.frag.text.starts_with(char::is_whitespace) {
+                for c in t[*byte..].chars().take_while(|c| c.is_whitespace()) {
+                    *byte += c.len_utf8();
+                    *chars += 1;
+                }
+            }
+            r.start = *chars;
+            for c in t[*byte..].chars().take(r.len) {
+                *byte += c.len_utf8();
+                *chars += 1;
+            }
+        }
+        runs
+    }
+    fn caret(&self, request: CaretQuery) -> Option<(NodeId, usize)> {
+        use crate::selection::{boundaries, nearest_boundary, nearest_run, word_range};
+        let runs = self.dom_runs();
+        let text = |n| match self.doc.data(n) {
+            lode_dom::NodeData::Text(t) => Some(t.as_str()),
+            _ => None,
+        };
+        let pos = |i: usize, at: usize| {
+            let r = runs.get(i)?;
+            Some((
+                r.node,
+                text(r.node)?
+                    .chars()
+                    .take(r.start + at.min(r.len))
+                    .map(char::len_utf16)
+                    .sum::<usize>(),
+            ))
+        };
+        let hit = |i: usize, x: f32| {
+            let r = runs.get(i)?;
+            pos(i, nearest_boundary(&boundaries(r.frag), x - r.origin_x))
+        };
+        let CaretQuery::Move(node, off, forward, unit) = request else {
+            let CaretQuery::Point(x, y) = request else {
+                return None;
+            };
+            let vp = self.layout.viewport;
+            if !(x >= 0. && y >= 0. && x < vp.width && y < vp.height) {
+                return None;
+            }
+            let y = y + self.scroll_y;
+            let i = nearest_run(&runs, x, y)?;
+            let r = &runs[i];
+            if y < r.line.y || y > r.line.y + r.line.height {
+                return None;
+            }
+            return hit(i, x);
+        };
+        let t = text(node)?;
+        let mut units = 0;
+        let at = t
+            .chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= off
+            })
+            .count();
+        let i = runs.iter().position(|r| {
+            r.selectable && r.node == node && r.start <= at && at <= r.start + r.len
+        })?;
+        let r = &runs[i];
+        let same = |j: usize| runs[j].block == r.block && runs[j].line_no == r.line_no;
+        let step = |i: usize| {
+            if forward {
+                i.checked_add(1).filter(|&j| j < runs.len())
+            } else {
+                i.checked_sub(1)
+            }
+        };
+        let next = |i| {
+            std::iter::successors(step(i), move |&j| step(j))
+                .filter(|&j| runs[j].selectable && runs[j].len != 0)
+        };
+        match unit {
+            CaretUnit::LineBoundary => {
+                let j = next(i).take_while(|&j| same(j)).last().unwrap_or(i);
+                pos(j, if forward { runs[j].len } else { 0 })
+            }
+            CaretUnit::Line => {
+                let x = r.origin_x + *boundaries(r.frag).get(at - r.start)?;
+                let j = next(i).find(|&j| !same(j))?;
+                let dest = &runs[j];
+                let nearest = std::iter::once(j)
+                    .chain(next(j).take_while(|&k| {
+                        runs[k].block == dest.block && runs[k].line_no == dest.line_no
+                    }))
+                    .min_by(|&a, &b| {
+                        let distance = |idx: usize| {
+                            let v = &runs[idx];
+                            (v.origin_x - x).max(x - v.origin_x - v.frag.width).max(0.)
+                        };
+                        distance(a).total_cmp(&distance(b))
+                    })?;
+                hit(nearest, x)
+            }
+            CaretUnit::Word | CaretUnit::Character => {
+                let mut j = i;
+                let mut ch = at;
+                if (forward && at == r.start + r.len) || (!forward && at == r.start) {
+                    j = next(i).next()?;
+                    ch = runs[j].start + if forward { 0 } else { runs[j].len };
+                }
+                let s = text(runs[j].node)?;
+                let offset = if unit == CaretUnit::Word {
+                    let (a, b) = word_range(s, if forward { ch } else { ch.saturating_sub(1) });
+                    if forward { b } else { a }
+                } else if forward {
+                    ch + 1
+                } else {
+                    ch.saturating_sub(1)
+                };
+                Some((
+                    runs[j].node,
+                    s.chars().take(offset).map(char::len_utf16).sum(),
+                ))
+            }
+        }
+    }
+
     fn text_rects(&self, node: NodeId, [start, end]: [usize; 2]) -> Vec<[f64; 4]> {
         let lode_dom::NodeData::Text(text) = self.doc.data(node) else {
             return Vec::new();
@@ -245,7 +382,7 @@ impl Snapshot<'_> {
                 .count()
         };
         let (start, end) = (chars(start), chars(end));
-        crate::selection::collect_runs(self.doc, self.styles, self.layout)
+        self.dom_runs()
             .into_iter()
             .filter(|r| r.node == node && r.start <= end && r.start + r.len >= start)
             .filter_map(|r| {
@@ -669,6 +806,17 @@ impl LayoutHost for PageLease {
             .ok_or_else(gone)?
             .with_fresh_page(doc, |h| h.snapshot().hits(&h.page.hit_map, x, y)))
     }
+    fn caret(
+        &mut self,
+        doc: &mut Document,
+        request: CaretQuery,
+    ) -> Result<Option<(NodeId, usize)>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().caret(request)))
+    }
     fn text_rects(
         &mut self,
         doc: &mut Document,
@@ -1023,6 +1171,13 @@ impl LayoutHost for ParseHost {
             let (_, map) = lode_paint::build_display_list_with_hits(s.layout);
             s.hits(&map, x, y)
         })
+    }
+    fn caret(
+        &mut self,
+        doc: &mut Document,
+        request: CaretQuery,
+    ) -> Result<Option<(NodeId, usize)>, LayoutError> {
+        self.with_snapshot(doc, |s| s.caret(request))
     }
     fn text_rects(
         &mut self,

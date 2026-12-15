@@ -318,3 +318,128 @@ impl View {
         }
     }
 }
+
+impl View {
+    pub(crate) fn access_key(&mut self, c: char) -> bool {
+        let Some(p) = self.page.as_ref() else {
+            return false;
+        };
+        let d = &p.document;
+        let key = c.to_string();
+        let Some(n) = d.descendants(d.root()).find(|&n| {
+            !d.inert(n)
+                && d.element(n)
+                    .and_then(|e| e.attr("accesskey"))
+                    .is_some_and(|s| {
+                        s.split_ascii_whitespace()
+                            .any(|k| k.eq_ignore_ascii_case(&key))
+                    })
+        }) else {
+            return false;
+        };
+        if crate::keyboard::focusable(d, n) {
+            self.set_focus(Some(n), true)
+        }
+        if self
+            .script_action(Action {
+                kind: "accesskey",
+                target: Some(n),
+                ..Default::default()
+            })
+            .is_none()
+        {
+            self.forms_key(Key::Space, Modifiers::default());
+        }
+        true
+    }
+    fn ime_target(&self) -> Option<NodeId> {
+        let d = &self.page.as_ref()?.document;
+        self.editor().or_else(|| {
+            d.focus().filter(|&n| {
+                crate::forms::is_text_control(d, n)
+                    && !d.inert(n)
+                    && d.element(n).is_some_and(|e| {
+                        e.attr("readonly").is_none() && e.attr("disabled").is_none()
+                    })
+            })
+        })
+    }
+    fn composition_event(&mut self, kind: &'static str, target: NodeId, data: &str) {
+        self.script_action(Action {
+            kind,
+            target: Some(target),
+            text: data.into(),
+            ..Default::default()
+        });
+    }
+    fn start_composition(&mut self) -> Option<NodeId> {
+        let id = self.ime_target()?;
+        if self.page.as_mut()?.composition.replace(id) != Some(id) {
+            self.composition_event("compositionstart", id, "")
+        }
+        (self.ime_target() == Some(id)).then_some(id)
+    }
+    /// Inform the active editor about uncommitted IME text. The host owns
+    /// the preedit display. DOM text changes once, on commit.
+    pub fn ime_preedit(&mut self, text: &str) {
+        if text.len() <= 65536
+            && let Some(n) = self.start_composition()
+        {
+            self.composition_event("compositionupdate", n, text);
+        }
+    }
+    pub fn ime_commit(&mut self, text: &str) {
+        use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
+        if text.len() > 65536 {
+            return;
+        }
+        let Some(n) = self.start_composition() else {
+            return;
+        };
+        if !self.edit_command("insertFromComposition", text, false) {
+            let before = HostEvent {
+                kind: HostEventKind::Input,
+                input: Some(("insertFromComposition".into(), text.into())),
+                ..HostEvent::new("beforeinput", true, true)
+            };
+            if self.dom_dispatch(HostTarget::Node(n), &before) && self.ime_target() == Some(n) {
+                if let Some(p) = self.page.as_mut() {
+                    p.commit_data = Some(text.into())
+                }
+                self.text_input(text);
+                if let Some(p) = self.page.as_mut() {
+                    p.commit_data = None
+                }
+            }
+        }
+        if let Some(p) = self.page.as_mut()
+            && p.composition.take() == Some(n)
+        {
+            self.composition_event("compositionend", n, text);
+        }
+    }
+    pub fn ime_cancel(&mut self) {
+        if let Some(n) = self.page.as_mut().and_then(|p| p.composition.take()) {
+            self.composition_event("cancelComposition", n, "");
+            self.composition_event("compositionend", n, "");
+        }
+    }
+}
+
+impl View {
+    /// Relay an action on a notification shown by this document's host.
+    pub fn notification_clicked(&mut self, id: u32) {
+        self.notification_action(id, "click")
+    }
+    pub fn notification_closed(&mut self, id: u32) {
+        self.notification_action(id, "close")
+    }
+    fn notification_action(&mut self, id: u32, event: &str) {
+        self.script_action(Action {
+            kind: "notice",
+            text: event.into(),
+            point: (f64::from(id), 0.),
+            ..Default::default()
+        });
+    }
+}

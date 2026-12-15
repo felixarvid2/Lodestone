@@ -79,9 +79,11 @@
 //! the mutation log sees them.
 
 mod canvas;
+mod capture;
 mod collections;
 pub mod cssom;
 pub(crate) mod custom;
+mod devices;
 mod dialogs;
 mod document;
 mod errors;
@@ -105,6 +107,7 @@ mod layers;
 pub mod lazy;
 mod lookup;
 mod markup;
+mod matrix;
 mod media;
 pub mod navigation;
 mod node;
@@ -682,6 +685,8 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     // Before any page script: the lazy bindings' primordials are captured here.
+    platform::lifecycle(ctx)?;
+    matrix::install(ctx)?;
     let lazy = lazy::Lazy::new(ctx)?;
     media::install(ctx)?;
     geometry::install(ctx)?;
@@ -700,6 +705,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     fonts::install(ctx)?;
     interaction::install(ctx)?;
     permissions::install(ctx)?;
+    capture::install(ctx)?;
     timeline::install(ctx)?;
     channels::install(ctx)?;
     storage::install_indexed(ctx)?;

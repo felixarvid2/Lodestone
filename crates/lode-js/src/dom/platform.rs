@@ -72,6 +72,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             super::positions::rects,
             super::positions::selection,
             super::positions::highlights,
+            super::positions::caret,
         ],
     )?;
     factory(
@@ -86,5 +87,47 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     super::image::install(ctx)?;
     super::idle::install(ctx)?;
     factory(ctx, include_str!("reader.js"), &[super::web::data_url])?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Lifecycle {
+    name: String,
+    modified: Option<i64>,
+}
+impl crate::JsContext {
+    pub fn set_lifecycle(&mut self, name: String, modified: Option<i64>) {
+        self.ctx.insert_data(Lifecycle { name, modified });
+    }
+    pub fn window_name(&self) -> String {
+        self.ctx
+            .get_data::<Lifecycle>()
+            .map(|v| v.name.clone())
+            .unwrap_or_default()
+    }
+}
+fn page_meta(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if let Some(s) = a.first().and_then(JsValue::as_string) {
+        if s.len() > 4096 || s.to_std_string_lossy().len() > 4096 {
+            return Err(
+                super::events::shared_of(ctx)?.exc("QuotaExceededError", "Window name limit")
+            );
+        }
+        let modified = ctx.get_data::<Lifecycle>().and_then(|v| v.modified);
+        ctx.insert_data(Lifecycle {
+            name: s.to_std_string_lossy(),
+            modified,
+        });
+    }
+    let data = ctx.get_data::<Lifecycle>();
+    if a.first().and_then(JsValue::as_boolean) == Some(true) {
+        return Ok(data
+            .and_then(|v| v.modified)
+            .map_or_else(JsValue::null, |n| JsValue::from(n as f64 * 1000.)));
+    }
+    Ok(JsString::from(data.map(|v| v.name.as_str()).unwrap_or_default()).into())
+}
+pub(super) fn lifecycle(ctx: &mut Context) -> JsResult<()> {
+    factory(ctx, include_str!("lifecycle.js"), &[page_meta])?;
     Ok(())
 }

@@ -1836,6 +1836,58 @@ IndexedDB. Hardware concurrency stays at 2, languages at en-US and en. The scree
 dimensions are the viewport rounded to 100 CSS pixels (minimum 100), depth 24.
 Connectivity is an explicit host hint and reveals no network probe.
 
+### Geometry, grouping rules and offscreen bitmaps
+
+A matrix holds 16 double-precision entries. Transform strings accept up to
+16,384 UTF-8 bytes and 32 functions with absolute lengths. CSS.supports
+takes up to 16,384 UTF-8 bytes and 4,096 tokens, CSS.escape up to 16,384
+UTF-16 units. Grouping and page rules share the existing sheet, rule and
+nesting budgets and origin checks. Offscreen surfaces use the same DOM
+bitmap and image budgets as canvas (16,384 per axis, 33,554,432 pixels).
+Only resizing or replacing the backing bitmap clears its taint. Transfers
+preserve taint on the returned image. PNG conversion checks readability.
+
+### Pointer and text input
+
+Only host pointer events create contacts, at most 32 per context, with
+one pending and one current capture each. Pointer lock consumes native
+activation, a permission request and an affirmative host response. Detached
+owners lose capture and lock. IME updates and commits accept at most 65,536
+UTF-8 bytes each and use the existing editor limits. Caret queries reuse the
+selection walk (at most 250,000 text fragments), without retaining a layout.
+
+### Host devices and pickers
+
+Secure-context device requests use WebPermission and the existing 128-request
+page budget. No host means no grant. Explicit notification permission, sharing,
+vibration and pickers consume trusted activation. A page may keep 16 open
+notifications (8,192 UTF-8 bytes of title, body and tag), 16 location watches
+(one poll per second and a single cached position), 65,536 UTF-8 bytes per
+share, or 99 vibration steps of at most 10,000 ms each. Position timeouts and
+maximum ages are unsigned milliseconds. Only credential-free HTTP(S) share
+links are offered to the embedder.
+
+Pickers accept 4,096 UTF-8 bytes of filters, at most 32 files and 1 MiB of
+file data per selection, 255 bytes per basename and type, or 128 bytes of
+date, time or color. No filesystem access occurs. Standard Blob storage
+limits still apply. The native multipart encoder enforces 1,024 parts and
+1 MiB including framing before the Fetch host checks a request. Native
+multipart form navigation still returns SubmissionBlocked::Multipart.
+
+### Session navigation and departure
+
+The Navigation API mirrors at most 256 entries from this document. It
+copies state through the existing 64 KiB structured history codec. URL,
+action and history limits are shared with location and history. Only one
+operation is pending and at most 32 intercept handlers may be registered on
+one navigate event. A handler can edit only a URL the core allows history
+to rewrite. A real load still uses the navigation delegate.
+
+Window names accept up to 4,096 UTF-8 bytes and survive only a same-origin,
+non-opaque document change. A beforeunload handler can request a host
+confirmation only after trusted activation and with modals enabled. A
+missing answer permits navigation. Only an explicit Cancel keeps the page.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

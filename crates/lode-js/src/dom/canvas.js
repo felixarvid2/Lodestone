@@ -28,7 +28,8 @@
             Number(t.e??t.m41??0),Number(t.f??t.m42??0)]);
         if(!allFinite(m))throw new T("Invalid matrix");return m;
     }
-    function source(o){return get(bitmaps,o)?.[0]??o}
+    const backing=new P.WeakMap(),owners=new P.WeakMap();
+    function source(o){return get(bitmaps,o)?.[0]??get(backing,o)??o}
     class ImageBitmap{
         constructor(t,record){if(t!==key)throw new T("Illegal constructor");set(bitmaps,this,record)}
         get width(){return get(bitmaps,this)[1]}
@@ -289,10 +290,13 @@
             this.setTransform(i*a+k*b,j*a+l*b,i*c+k*d,j*c+l*d,i*e+k*f+m,j*e+l*f+n);
         }
         setTransform(a=1,b=0,c=0,d=1,e=0,f=0){
-            if(typeof a==="object")({a=1,b=0,c=0,d=1,e=0,f=0}=a);
+            if(typeof a==="object"){state(this).d.matrix=matrix(a);return}
             const m=bare([+a,+b,+c,+d,+e,+f]);if(allFinite(m))state(this).d.matrix=m;
         }
-        getTransform(){const m=state(this).d.matrix;return {a:m[0],b:m[1],c:m[2],d:m[3],e:m[4],f:m[5]}}
+        getTransform(){
+            const m=state(this).d.matrix;
+            return new P.DOMMatrix([m[0],m[1],m[2],m[3],m[4],m[5]]);
+        }
         resetTransform(){this.setTransform()}
         translate(x,y){this.transform(1,0,0,1,x,y)}
         scale(x,y){this.transform(x,0,0,y,0,0)}
@@ -311,11 +315,11 @@
             x|=0;y|=0;w|=0;h|=0;
             if(w<0){x+=w;w=-w}if(h<0){y+=h;h=-h}
             dimensions(w,h);
-            return new ImageData(pixels(this.canvas,x,y,w,h),w,h);
+            return new ImageData(pixels(state(this).el,x,y,w,h),w,h);
         }
         putImageData(data,x,y){
             if(!(data instanceof ImageData))throw new T("Expected ImageData");
-            pixels(this.canvas,x|0,y|0,data.width,data.height,data.data);
+            pixels(state(this).el,x|0,y|0,data.width,data.height,data.data);
         }
     }
     const options={__proto__:null,lineCap:["butt","round","square"],lineJoin:["miter","bevel","round"],
@@ -336,12 +340,61 @@
             state(this).d[name]=value;
         }});
     }
+    class OffscreenCanvasRenderingContext2D extends CanvasRenderingContext2D{
+        get canvas(){return get(owners,state(this).el)}
+    }
+    function surface(o){const el=get(backing,o);if(!el)throw new T("Illegal invocation");return el}
+    function resize(el,k,n){
+        const w=k==="width"?n:meta(el)[0],h=k==="height"?n:meta(el)[1];
+        if(w>16384||h>16384||w*h>33554432)quota();
+        P.attribute(el,k,n);
+    }
+    class OffscreenCanvas{
+        constructor(width,height){
+            let el;
+            if(width===key)el=height;
+            else{
+                const w=width>>>0,h=height>>>0;
+                if(w>16384||h>16384||w*h>33554432)quota();
+                el=P.canvasElement();P.attribute(el,"width",w);P.attribute(el,"height",h);
+            }
+            set(backing,this,el);set(owners,el,this);
+        }
+        get width(){return meta(surface(this))[0]}
+        get height(){return meta(surface(this))[1]}
+        set width(n){resize(surface(this),"width",n>>>0)}
+        set height(n){resize(surface(this),"height",n>>>0)}
+        getContext(type){
+            const el=surface(this);
+            if(type!=="2d")return null;
+            if(!get(contexts,el))set(contexts,el,new OffscreenCanvasRenderingContext2D(key,el));
+            return get(contexts,el);
+        }
+        transferToImageBitmap(){
+            const el=surface(this);
+            if(!get(contexts,el))fail("InvalidStateError");
+            const copy=new ImageBitmap(key,bitmap("image",el,null,null,false));
+            P.attribute(el,"width",meta(el)[0]);
+            return copy;
+        }
+        async convertToBlob(){
+            const data=pixels(surface(this),true);
+            if(!data)fail("IndexSizeError");
+            return new BlobCtor([data],{__proto__:null,type:"image/png"});
+        }
+    }
+    expose(CP,"transferControlToOffscreen",{__proto__:null,value:function(){
+        meta(this);
+        if(get(contexts,this)||get(owners,this))fail("InvalidStateError");
+        return new OffscreenCanvas(key,this);
+    },writable:true,configurable:true});
     const sizes=["width","height"];
     for(let i=0;i<2;i++){
         const k=sizes[i];
-        expose(CP,k,{__proto__:null,configurable:true,get(){return meta(this)[i]},set(n){this.setAttribute(k,n>>>0)}});
+        expose(CP,k,{__proto__:null,configurable:true,get(){return meta(this)[i]},set(n){if(get(owners,this))fail("InvalidStateError");this.setAttribute(k,n>>>0)}});
     }
     expose(CP,"getContext",{__proto__:null,value:function(type){
+        if(get(owners,this))fail("InvalidStateError");
         if(type!=="2d")return null;
         if(!get(contexts,this))set(contexts,this,new CanvasRenderingContext2D(key,this));
         return get(contexts,this);
@@ -355,8 +408,8 @@
     const drawing=["moveTo","lineTo","closePath","quadraticCurveTo","bezierCurveTo","arc","arcTo","ellipse","rect","roundRect"];
     for(let i=0;i<drawing.length;i++)
         def(Path2D.prototype,drawing[i],{__proto__:null,value:CanvasRenderingContext2D.prototype[drawing[i]],writable:true,configurable:true});
-    const ctors=[CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap];
-    const names=["CanvasRenderingContext2D","ImageData","CanvasGradient","Path2D","CanvasPattern","ImageBitmap","createImageBitmap"];
+    const ctors=[OffscreenCanvas,OffscreenCanvasRenderingContext2D,CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap];
+    const names=["OffscreenCanvas","OffscreenCanvasRenderingContext2D","CanvasRenderingContext2D","ImageData","CanvasGradient","Path2D","CanvasPattern","ImageBitmap","createImageBitmap"];
     for(let i=0;i<ctors.length;i++)
         expose(P.global,names[i],{__proto__:null,value:ctors[i],configurable:true,writable:true});
 })

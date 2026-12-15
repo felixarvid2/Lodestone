@@ -1,6 +1,6 @@
 // The boundary points are in lode_dom. Snapshot the affected subtrees
 // before extracting so that live updates cannot change the traversal.
-(function (track, access, textRects, paintSelection, paintHighlights) {
+(function (track, access, textRects, paintSelection, paintHighlights, caret) {
     "use strict";
     const states=new WeakMap(), selections=new WeakMap(), token={};
     const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
@@ -204,6 +204,23 @@
     }
     for(const [k,v] of Object.entries({START_TO_START:0,START_TO_END:1,END_TO_END:2,END_TO_START:3}))
         for(const p of [Range,Range.prototype])def(p,k,{__proto__:null,value:v,enumerable:true});
+    class CaretPosition{
+        constructor(t,n,x){
+            if(t!==token)throw new Invalid("Illegal constructor");
+            def(this,"offsetNode",{__proto__:null,value:n,enumerable:true});
+            def(this,"offset",{__proto__:null,value:x,enumerable:true});
+        }
+        getClientRect(){return textRects(this.offsetNode,this.offset,this.offset)[0]??null}
+    }
+    install(window,"CaretPosition",CaretPosition);
+    install(Document.prototype,"caretPositionFromPoint",function(x,y){
+        const p=caret(this,+x,+y);
+        return p?new CaretPosition(token,p[0],p[1]):null;
+    });
+    install(Document.prototype,"caretRangeFromPoint",function(x,y){
+        const p=caret(this,+x,+y);if(!p)return null;
+        const r=new Range(token,this);assign(r,p[0],p[1],p[0],p[1]);return r;
+    });
     class Selection {
         constructor(t,doc){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,{doc,range:null,queued:false});}
         get rangeCount(){return state(this).range?1:0;}
@@ -219,6 +236,29 @@
             s.backward=compare(a,x,b,y)>0;
             if(s.backward)assign(r,b,y,a,x);else assign(r,a,x,b,y);
             s.range=r;changed(s);
+        }
+        collapseToStart(){
+            if(!this.rangeCount)fail("InvalidStateError");
+            const r=state(this).range;this.collapse(r.startContainer,r.startOffset);
+        }
+        collapseToEnd(){
+            if(!this.rangeCount)fail("InvalidStateError");
+            const r=state(this).range;this.collapse(r.endContainer,r.endOffset);
+        }
+        containsNode(n,partial=false){
+            const s=state(this);if(!s.range||root(n)!==s.doc)return false;
+            const [a,x,b,y]=points(s.range);
+            return partial?compare(a,x,n,length(n))<0&&compare(n,0,b,y)<0:
+                compare(a,x,n,0)<=0&&compare(n,length(n),b,y)<=0;
+        }
+        modify(alter,direction,unit){
+            if(!this.rangeCount||(alter!=="move"&&alter!=="extend"))return;
+            const f=direction==="forward"||direction==="right";
+            if(!f&&direction!=="backward"&&direction!=="left")return;
+            const p=caret(this.focusNode,this.focusOffset,f,String(unit));
+            if(!p)return;
+            if(alter==="extend")this.extend(p[0],p[1]);
+            else this.setBaseAndExtent(p[0],p[1],p[0],p[1]);
         }
         extend(b,y=0){if(!this.rangeCount)fail("InvalidStateError");this.setBaseAndExtent(this.anchorNode,this.anchorOffset,b,y)}
         get isCollapsed(){return state(this).range?.collapsed??true;}

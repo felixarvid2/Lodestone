@@ -193,3 +193,68 @@ pub(crate) fn parse_position(pos: &[&[Token]]) -> Option<(Lp, Lp)> {
         _ => None,
     }
 }
+
+/// Parse an absolute Geometry Interfaces transform list. Unlike style transforms
+/// there is no element against which to resolve percentages or relative units.
+pub fn geometry_transforms(source: &str) -> Option<Vec<(String, Vec<f64>)>> {
+    if source.len() > 16384 {
+        return None;
+    }
+    let source = source.trim();
+    if source.is_empty() || source.eq_ignore_ascii_case("none") {
+        return Some(vec![]);
+    }
+    let mut tokens = crate::tokenizer::tokenize(source);
+    tokens.retain(|t| !matches!(t, Token::Whitespace));
+    let parts = components(&tokens)?;
+    if parts.is_empty() || parts.len() > MAX_TRANSFORM_FUNCTIONS {
+        return None;
+    }
+    parts
+        .into_iter()
+        .map(|p| {
+            let [Token::Function(f), inner @ .., Token::RParen] = p else {
+                return None;
+            };
+            let f = f.to_ascii_lowercase();
+            let args = split_commas(inner);
+            let kinds = match f.as_str() {
+                "matrix" => "nnnnnn",
+                "matrix3d" => "nnnnnnnnnnnnnnnn",
+                "translate" if args.len() == 2 => "ll",
+                "translate" | "translatex" | "translatey" | "translatez" | "perspective" => "l",
+                "translate3d" => "lll",
+                "scale" if args.len() == 2 => "nn",
+                "scale" | "scalex" | "scaley" | "scalez" => "n",
+                "scale3d" => "nnn",
+                "rotate3d" => "nnna",
+                "skew" if args.len() == 2 => "aa",
+                "rotate" | "rotatex" | "rotatey" | "rotatez" | "skew" | "skewx" | "skewy" => "a",
+                _ => return None,
+            };
+            if kinds.len() != args.len() {
+                return None;
+            }
+            let mut values = Vec::new();
+            for (k, arg) in kinds.bytes().zip(args) {
+                let v = match (k, arg) {
+                    (b'l', [t]) => {
+                        let Length::Px(px) = parse_length(t)? else {
+                            return None;
+                        };
+                        f64::from(px)
+                    }
+                    (b'a', _) => f64::from(angle(arg)?),
+                    (b'n', [Token::Number { value, .. }]) => *value,
+                    (b'n', _) => f64::from(number(arg)?),
+                    _ => return None,
+                };
+                if !v.is_finite() || (f == "perspective" && v < 0.) {
+                    return None;
+                }
+                values.push(v);
+            }
+            Some((f, values))
+        })
+        .collect()
+}
