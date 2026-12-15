@@ -483,8 +483,20 @@ impl View {
         let Some(target) = self.key_target() else {
             return true;
         };
-        let event = key_event(key, modifiers, pressed, repeat);
-        let allowed = self.dom_dispatch(HostTarget::Node(target), &event);
+        let mut event = key_event(key, modifiers, pressed, repeat);
+        event.composing = self.page.as_ref().is_some_and(|p| p.composition.is_some());
+        let mut allowed = self.dom_dispatch(HostTarget::Node(target), &event);
+        if allowed
+            && pressed
+            && !event.composing
+            && !modifiers.alt
+            && !modifiers.meta
+            && !modifiers.ctrl
+            && matches!(key, Key::Char(_) | Key::Space | Key::Enter)
+        {
+            event.type_ = "keypress".into();
+            allowed = self.dom_dispatch(HostTarget::Node(target), &event);
+        }
         if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
             host.text_suppressed = pressed && !allowed;
         }
@@ -514,6 +526,7 @@ impl View {
         let same_doc = matches!((&old, &new), (Some((a, _)), Some((b, _))) if a == b);
         if !same_doc && let Some(page) = self.page.as_mut() {
             page.held_keys.clear();
+            page.composition = None;
         }
         let event = |ty: &str, related: Option<NodeId>| HostEvent {
             kind: HostEventKind::Focus,

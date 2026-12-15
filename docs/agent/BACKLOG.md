@@ -3145,14 +3145,14 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `DOMPointReadOnly`/`DOMPoint` (`matrixTransform`, `fromPoint`) and `DOMQuad` (`fromRect`,
   `fromQuad`, `getBounds`). Wire canvas `getTransform` and `setTransform(DOMMatrix)` to them
   (`canvas.js` is lazy: follow its rules). Tests against spec examples.
-- [ ] (claimed: claude) Pointer capture and pointer lock: `setPointerCapture`,
+- [x] (claimed: claude) Pointer capture and pointer lock: `setPointerCapture`,
   `releasePointerCapture` and `hasPointerCapture` (`NotFoundError` for an unknown pointer id),
   `gotpointercapture`/`lostpointercapture`, pointer events retargeted to the capturing element,
   implicit release on `pointerup`/`pointercancel` and when the element leaves the document.
   `requestPointerLock()` through a host `ViewEvent` with transient activation (refused without a
   host), `document.pointerLockElement`, `exitPointerLock`, `pointerlockchange`/`pointerlockerror`
   and `movementX`/`movementY` on mouse events. Tests through `lodestone`.
-- [ ] (claimed: claude) Composition and keyboard details: a host IME path on `View` (preedit
+- [x] (claimed: claude) Composition and keyboard details: a host IME path on `View` (preedit
   text, commit, cancel) that fires `compositionstart`/`compositionupdate`/`compositionend` as
   `CompositionEvent`s, `beforeinput`/`input` with `isComposing` and the composition `inputType`s,
   and inserts the committed text in text controls and `contenteditable`. `KeyboardEvent`
@@ -3217,7 +3217,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   and `scheduler.yield()`, mapped onto the event loop's task queue (higher priority first, FIFO
   within a priority, never starving the rendering update). Caps on queued tasks. Tests in
   `lode-js`.
-- [ ] (claimed: claude) Caret and selection from points: `document.caretPositionFromPoint(x, y)`
+- [x] (claimed: claude) Caret and selection from points: `document.caretPositionFromPoint(x, y)`
   (`CaretPosition` with `offsetNode`, `offset` and `getClientRect`) and `caretRangeFromPoint`,
   from the layout's hit testing on text runs; `Selection.modify('move' | 'extend', direction,
   'character' | 'word' | 'line' | 'lineboundary')` using the layout's line boxes; and

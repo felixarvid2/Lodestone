@@ -79,6 +79,7 @@
 //! the mutation log sees them.
 
 mod canvas;
+mod capture;
 mod collections;
 pub mod cssom;
 pub(crate) mod custom;
@@ -701,6 +702,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     fonts::install(ctx)?;
     interaction::install(ctx)?;
     permissions::install(ctx)?;
+    capture::install(ctx)?;
     timeline::install(ctx)?;
     channels::install(ctx)?;
     storage::install_indexed(ctx)?;

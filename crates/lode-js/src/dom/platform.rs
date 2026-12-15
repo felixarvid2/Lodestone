@@ -72,6 +72,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             super::positions::rects,
             super::positions::selection,
             super::positions::highlights,
+            super::positions::caret,
         ],
     )?;
     factory(

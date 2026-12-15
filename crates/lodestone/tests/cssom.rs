@@ -722,3 +722,37 @@ fn inserting_in_nested_supports_restyles_the_page() {
         assert_eq!(&v.render().rgba[..4], &[255; 4]);
     });
 }
+
+#[test]
+fn hit_text_and_modify_selection_across_wrapped_lines() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0}p{margin:0;width:58px;font:16px monospace;line-height:24px}</style><p>one two three four five</p>",
+        );
+        let out = run(
+            &mut v,
+            r#"
+        const t=document.querySelector("p").firstChild,c=document.caretPositionFromPoint(2,8);
+        console.log(c instanceof CaretPosition,c.offsetNode===t,c.offset,c.getClientRect().height>0);
+        const r=document.caretRangeFromPoint(2,8);
+        console.log(r.collapsed,r.startContainer===t,document.caretPositionFromPoint(-1,4)===null);
+        const s=getSelection();s.addRange(r);
+        s.modify("extend","forward","word");console.log(String(s),s.containsNode(t,true),s.containsNode(t));
+        s.collapseToStart();s.modify("move","forward","line");console.log(s.focusOffset>=4);
+        s.modify("extend","right","lineboundary");console.log(!s.isCollapsed);
+        s.collapseToEnd();s.modify("extend","backward","character");console.log(String(s).length);
+        "#,
+        );
+        assert_eq!(
+            out,
+            [
+                "true true 0 true",
+                "true true true",
+                "one true false",
+                "true",
+                "true",
+                "1"
+            ]
+        );
+    });
+}

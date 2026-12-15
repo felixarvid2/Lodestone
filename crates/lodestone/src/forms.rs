@@ -411,7 +411,19 @@ impl View {
                     false
                 }
             });
-            self.control_event(id, "input");
+            if let Some(data) = self.page.as_mut().and_then(|p| p.commit_data.take()) {
+                use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
+                self.dom_dispatch(
+                    HostTarget::Node(id),
+                    &HostEvent {
+                        kind: HostEventKind::Input,
+                        input: Some(("insertFromComposition".into(), data)),
+                        ..HostEvent::new("input", true, false)
+                    },
+                );
+            } else {
+                self.control_event(id, "input");
+            }
             if !text {
                 self.control_event(id, "change");
             }

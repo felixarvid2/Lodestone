@@ -193,6 +193,25 @@ impl View {
     /// document.
     pub(crate) fn pointer_target(&self, x: f32, y: f32) -> Option<Target> {
         let page = self.page.as_ref()?;
+        if x.is_finite()
+            && y.is_finite()
+            && let Some(element) = page
+                .script
+                .as_ref()
+                .and_then(|s| s.el.as_ref())
+                .and_then(|el| el.js().pointer_override(1))
+                .filter(|&n| page.document.is_inclusive_ancestor(page.document.root(), n))
+        {
+            return Some(Target {
+                element,
+                local: (x, y),
+                link: None,
+                frame: None,
+                frame_link: None,
+                in_frame: false,
+                cursor: Cursor::Default,
+            });
+        }
         let (element, local, text) = self.locate(x, y)?;
         // A point in a frame belongs to the frame's document, never to a link around the iframe.
         let inside = page.subframes.inside(element, local);

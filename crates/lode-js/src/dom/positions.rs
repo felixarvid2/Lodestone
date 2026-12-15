@@ -166,3 +166,37 @@ pub(super) fn highlights(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsRe
     s.doc_mut()?.replace_highlights(list);
     Ok(JsValue::undefined())
 }
+
+pub(super) fn caret(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use super::cssom::{CaretQuery, CaretUnit};
+    let (id, s) = this_wrapper(&args[0])?;
+    let request = if args.len() == 3 {
+        CaretQuery::Point(
+            args[1].as_number().ok_or_else(illegal)? as f32,
+            args[2].as_number().ok_or_else(illegal)? as f32,
+        )
+    } else {
+        let unit = match args[3]
+            .as_string()
+            .ok_or_else(illegal)?
+            .to_std_string_lossy()
+            .as_str()
+        {
+            "character" => CaretUnit::Character,
+            "word" => CaretUnit::Word,
+            "line" => CaretUnit::Line,
+            "lineboundary" => CaretUnit::LineBoundary,
+            _ => return Ok(JsValue::null()),
+        };
+        CaretQuery::Move(
+            id,
+            args[1].as_number().ok_or_else(illegal)? as usize,
+            args[2].to_boolean(),
+            unit,
+        )
+    };
+    let Some((n, x)) = super::cssom::query(&s, |h, d| h.caret(d, request))? else {
+        return Ok(JsValue::null());
+    };
+    Ok(JsArray::from_iter([wrap(&s, n)?, JsValue::from(x as f64)], ctx).into())
+}

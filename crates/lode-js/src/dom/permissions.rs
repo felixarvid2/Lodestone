@@ -12,6 +12,8 @@ pub enum Request {
     WriteClipboard(String),
     Fullscreen,
     LeaveFullscreen,
+    PointerLock,
+    LeavePointerLock,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Decision {
@@ -55,11 +57,15 @@ pub(crate) fn trusted_dispatch(ctx: &Context, event: Option<&HostEvent>) {
         }))
     }
 }
-fn request(ctx: &Context, r: Request) -> Decision {
+pub(super) fn activate(ctx: &Context) -> bool {
+    ctx.get_data::<Access>()
+        .is_some_and(|a| a.input.replace(false))
+}
+pub(super) fn request(ctx: &Context, r: Request) -> Decision {
     let Some(h) = ctx.get_data::<Access>() else {
         return Decision::Deny;
     };
-    if !matches!(r, Request::LeaveFullscreen) {
+    if !matches!(r, Request::LeaveFullscreen | Request::LeavePointerLock) {
         if h.remaining.get() == 0 {
             return Decision::Deny;
         }
