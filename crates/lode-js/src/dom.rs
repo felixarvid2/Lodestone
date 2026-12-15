@@ -111,6 +111,7 @@ mod matrix;
 mod media;
 pub mod navigation;
 mod node;
+mod numeric;
 pub(crate) mod observer;
 mod platform;
 mod touch;

@@ -17,6 +17,7 @@ mod layers;
 pub mod validation;
 pub use layers::Layer;
 pub mod forms;
+pub mod numeric;
 mod observations;
 pub mod positions;
 pub use observations::Observation;

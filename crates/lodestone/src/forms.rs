@@ -517,6 +517,33 @@ impl View {
                 self.step_select(node, step);
                 true
             }
+            Control::Text { number: true, .. }
+                if matches!(key, Key::ArrowUp | Key::ArrowDown) && self.editable(node) =>
+            {
+                let Some(page) = self.page.as_mut() else {
+                    return false;
+                };
+                let d = &mut page.document;
+                let Some(e) = d.element(node) else {
+                    return false;
+                };
+                let mut scale = lode_dom::numeric::Scale::new(e, "number");
+                scale.step.get_or_insert(1.);
+                let old = f::current_text(d, node);
+                if let Some(value) = scale
+                    .advance(
+                        f::parse_float(&old),
+                        if key == Key::ArrowUp { 1 } else { -1 },
+                    )
+                    .and_then(|v| lode_dom::numeric::format("number", v))
+                    && value != old
+                {
+                    d.commit_text_edit(node);
+                    d.set_control_value(node, &value);
+                    self.control_changed(node);
+                }
+                true
+            }
             Control::Text { multiline, .. } => {
                 // Implicit submission needs no editable field (a read-only one submits too).
                 if key == Key::Enter && !multiline {

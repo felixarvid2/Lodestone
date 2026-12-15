@@ -46,3 +46,25 @@ fn custom_control_participates_in_validation_and_reset() {
 "#,
     );
 }
+#[test]
+fn calendar_units_step_base_and_sanitization() {
+    check(
+        r###"
+ const t=d.createElement("input");m.append(t);
+ t.type="date";t.value="2023-02-29";ok(!t.value&&t.valueAsDate===null&&Number.isNaN(t.valueAsNumber),"invalid date");
+ t.value="2024-02-29";ok(t.valueAsNumber===Date.UTC(2024,1,29),"leap day");t.stepUp();ok(t.value==="2024-03-01","date step");
+ t.type="week";t.value="2021-W53";ok(!t.value,"week");t.value="2020-W53";
+ t.stepUp();ok(t.value==="2021-W01"&&t.valueAsDate.getUTCDay()===1,"ISO year");
+ t.type="month";t.value="1969-12";ok(t.valueAsNumber===-1,"month");t.valueAsDate=new Date(0);ok(t.value==="1970-01","month date");
+ t.type="time";t.value="23:59:60";ok(!t.value,"seconds");t.value="01:02:03.400";
+ ok(t.valueAsNumber===3723400&&t.validity.stepMismatch,"fraction "+t.value);t.step="0.1";t.stepDown();ok(t.value==="01:02:03.3","fraction step");
+ t.type="datetime-local";t.value="1970-01-01 02:00:00";ok(t.valueAsNumber===7200000&&t.value==="1970-01-01T02:00"&&t.valueAsDate===null,"datetime");
+ throws("InvalidStateError",()=>t.valueAsDate=new Date());t.min="1971-01-01T00:00";ok(t.validity.rangeUnderflow,"min");
+ t.type="number";t.min="0.1";t.max="0.9";t.step=".2";t.value="0.4";ok(t.validity.stepMismatch,"base");
+ t.stepDown();ok(t.value==="0.3","snap "+t.value);t.valueAsNumber=1;ok(t.validity.rangeOverflow,"max");
+ t.value="+1";ok(!t.value,"strict number");t.step="any";throws("InvalidStateError",()=>t.stepUp());
+ t.type="range";t.min="0";t.max="10";t.step="2";t.value="7";ok(t.valueAsNumber===8,"range");
+ t.type="color";t.value="#ABCDEF";ok(t.value==="#abcdef","color");t.value="red";ok(t.value==="#000000","invalid color");
+"###,
+    );
+}
