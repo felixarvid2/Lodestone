@@ -2619,7 +2619,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   their margins, queues, target records and geometry out of replaceable page operations.
   Live ranges, selection and cursor positions read private boundary snapshots by index. Edits
   use captured node operations and private plans. Selection changes use the original task queue.
-  Left: streams, URL,
+  URLSearchParams reads native live pairs by index. URLPattern parses through the native URL
+  entry point and does not expose its temporary URL or component records to page getters.
+  Left: streams,
   internal transformers in compression and streams,
   `await`/`.then` on internal promises and the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).

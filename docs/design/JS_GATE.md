@@ -418,7 +418,7 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
 
 - **No page code during an install.** Two records of built-ins are taken per context before any
   page script, frozen and prototype-less: `primordials.js` when the context is made (right after
-  `URL`, so it holds the language built-ins, `structuredClone`, `URL`, `Symbol.asyncIterator`,
+  `URL`, so it holds the language built-ins, `structuredClone`, `Symbol.asyncIterator`,
   `Object.defineProperty` and friends, uncurried `WeakMap` and `Map` methods, `Reflect.get`/`set`,
   `Proxy`, the global object), and `primordials_dom.js` at the start of `dom::install`, a copy of
   the first with the DOM values added (`EventTarget`, `Event`, `dispatchEvent`, `queueMicrotask`,
