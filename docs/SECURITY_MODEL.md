@@ -1499,8 +1499,43 @@ text and depth limits before detaching anything.
 
 Immutable blob data is limited to 4096 parts and 1 MiB per object with a
 16 MiB per-context total. Failed part conversion releases the partial allocation.
-Blob data stays in memory. There is no filesystem access, object URL scheme
-or binary request upload path. The idle queue has 128 slots. Remaining frame
+Blob data stays in memory. There is no filesystem access or binary request
+upload path. The idle queue has 128 slots.
+
+### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`)
+
+`URL.createObjectURL` copies a blob's bytes into the `blob:` URL store of the calling
+document. Rules:
+
+- One store per document, owned by the document's script Fetch host and shared with its
+  image loader; it is dropped with the document (navigation, frame removal, view
+  teardown). Same-origin frames have separate stores and cannot resolve each other's URLs.
+- Caps: 256 live URLs and 16 MiB of bytes per document (`MAX_BLOB_URLS`,
+  `MAX_BLOB_URL_BYTES`; a blob registered twice counts twice), a type of at most 256
+  printable ASCII bytes (otherwise empty). Over a cap, creation fails with
+  `QuotaExceededError`. Revocation frees the bytes.
+- Origin: a document with an opaque origin cannot create URLs (`SecurityError`). A lookup
+  succeeds only for a requester of the store's own origin and only for URLs the store
+  created and has not revoked; the origin recorded at creation decides, never the origin
+  parsed from the URL string, so a forged `blob:https://victim/<uuid>` finds nothing.
+- Revocation: `revokeObjectURL` removes the entry. Fetch and XHR resolve the URL when the
+  completion is delivered, not when the request is made, so a fetch queued before the
+  revocation fails too. An image already decoded from the URL stays in the page's image
+  cache, as for other URLs.
+- Fetch and XHR: GET without a body only; the script Fetch host checks the request caps,
+  the document's own non-opaque origin, CSP `connect-src` and the embedder's
+  `ResourcePolicy` (`Destination::Connect`) before accepting it. The response is `basic`,
+  status 200, with `Content-Type` and `Content-Length`, at most the 2 MiB response cap. A
+  redirect can never lead to a `blob:` URL (the redirect driver allows only `http(s)`).
+- `<img>` and CSS images: the image loader resolves `blob:` URLs in the document's store
+  after the page's CSP (`img-src`) and the embedder's policy allow them; the URL policy
+  (`check_request`) still refuses `blob:` for every other caller. CSP matches `blob:` only
+  through an explicit `blob:` scheme source, never through `*` or `'self'`. A `blob:`
+  image taints a canvas (fail closed).
+- Refused as unsupported: `<script src>`, module imports, stylesheets and `@import`,
+  `@font-face`, frames and navigation of any window to a `blob:` URL (`check_request`
+  refuses the scheme for those destinations; the navigation rule is "refused entirely"),
+  and the image loader of frame documents (it has no store). Remaining frame
 time is rounded down to whole milliseconds.
 
 The registry allows 256 definitions, 256 outstanding names and 256 observed

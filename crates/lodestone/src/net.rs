@@ -342,6 +342,7 @@ impl NetState {
             hub: Arc::clone(&self.hub),
             tx: self.image_tx.clone(),
             top_url: None,
+            blobs: None,
         }
     }
 

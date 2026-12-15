@@ -127,7 +127,11 @@ pub trait LayoutHost {
     /// an arrived, origin-clean result for it (CORS-same-origin with this document, after
     /// redirects). `None` (pending, failed, cross-origin without CORS, an opaque document)
     /// makes CSSOM reads and mutations of the sheet throw `SecurityError`.
-    fn link_sheet_text(&mut self, _: &mut Document, _: NodeId) -> Result<Option<String>, LayoutError> {
+    fn link_sheet_text(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+    ) -> Result<Option<String>, LayoutError> {
         Ok(None)
     }
     /// The border box of `node` as `[x, y, width, height]` in CSS px relative to the viewport;

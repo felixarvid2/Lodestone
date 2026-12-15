@@ -62,28 +62,33 @@ const PROBE: &str = r#"for(const id of ["same","cross","corsok","corsbad","redir
 fn link_sheets_are_readable_only_when_origin_clean() {
     big_stack(|| {
         let mock = Arc::new(MockFetcher::new());
-        mock.respond("https://a.test/same.css", 200, &[CSS], b"p{color:red}i{color:blue}")
-            .respond("https://b.test/x.css", 200, &[CSS], b"p{color:red}")
-            .respond("https://b.test/ok.css", 200, &[CSS, ACAO], b"p{color:red}")
-            .respond("https://b.test/bad.css", 200, &[CSS], b"p{color:red}")
-            .respond(
-                "https://a.test/redir.css",
-                302,
-                &[("Location", "https://b.test/x.css")],
-                b"",
-            )
-            .respond(
-                "https://a.test/redircors.css",
-                302,
-                &[("Location", "https://b.test/ok.css")],
-                b"",
-            )
-            .respond(
-                "https://a.test/imp.css",
-                200,
-                &[CSS],
-                br#"@import url("https://b.test/x.css"); b{color:red}"#,
-            );
+        mock.respond(
+            "https://a.test/same.css",
+            200,
+            &[CSS],
+            b"p{color:red}i{color:blue}",
+        )
+        .respond("https://b.test/x.css", 200, &[CSS], b"p{color:red}")
+        .respond("https://b.test/ok.css", 200, &[CSS, ACAO], b"p{color:red}")
+        .respond("https://b.test/bad.css", 200, &[CSS], b"p{color:red}")
+        .respond(
+            "https://a.test/redir.css",
+            302,
+            &[("Location", "https://b.test/x.css")],
+            b"",
+        )
+        .respond(
+            "https://a.test/redircors.css",
+            302,
+            &[("Location", "https://b.test/ok.css")],
+            b"",
+        )
+        .respond(
+            "https://a.test/imp.css",
+            200,
+            &[CSS],
+            br#"@import url("https://b.test/x.css"); b{color:red}"#,
+        );
         let mut v = page(
             r#"<link id=same rel=stylesheet href="/same.css">
             <link id=cross rel=stylesheet href="https://b.test/x.css">

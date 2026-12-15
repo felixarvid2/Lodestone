@@ -115,6 +115,9 @@ pub(crate) struct ImageNet {
     /// The top-level document of the requests when it is not the loader's own (a frame's
     /// document loads for the page that holds it); `None`: the loader's document.
     pub(crate) top_url: Option<Url>,
+    /// The document's `blob:` URL store (see `lode_net::blob`): `blob:` images and CSS images
+    /// of the document resolve in it, synchronously. `None`: `blob:` images fail.
+    pub(crate) blobs: Option<lode_net::blob::SharedBlobStore>,
 }
 
 /// A worker's answer for one image URL.
@@ -549,20 +552,27 @@ impl PageImages {
         loaded
     }
 
-    /// A `data:` or `file:` image, loaded and decoded now.
+    /// A `data:`, `file:` or `blob:` image, loaded and decoded now.
     fn load_local(&mut self, url: &Url, cors: CrossOrigin) -> Option<Arc<DecodedImage>> {
         // A `file:` response has no CORS headers: a CORS-enabled request for it fails.
         if cors.is_cors() && url.scheme() == "file" {
             return None;
         }
-        match policy::check_request(
-            url,
-            Destination::Image,
-            Initiator::Document(&self.document_url),
-        ) {
-            Verdict::Allow => {}
-            _ => return None,
+        // `blob:` is refused by the URL policy for every destination; the image loader admits
+        // it here only for URLs of the document's own store (checked below).
+        let blob = url.scheme() == "blob";
+        if !blob {
+            match policy::check_request(
+                url,
+                Destination::Image,
+                Initiator::Document(&self.document_url),
+            ) {
+                Verdict::Allow => {}
+                _ => return None,
+            }
         }
+        // The page's CSP (`img-src`, `blob:` only by an explicit scheme source) and the
+        // embedder's policy.
         if let Some(policy) = self.net.as_ref().and_then(|n| n.policy.as_ref())
             && !policy_allows(policy.as_ref(), &self.document_url, url, false, cors)
         {
@@ -570,6 +580,15 @@ impl PageImages {
             return None;
         }
         let bytes = match url.scheme() {
+            // The store answers only for the document URL's origin, and only for live URLs.
+            "blob" => {
+                let store = self.net.as_ref()?.blobs.as_ref()?.lock().ok()?;
+                let entry = store.resolve(url, &Origin::of(&self.document_url))?;
+                if entry.bytes.len() as u64 > limits::MAX_IMAGE_BYTES {
+                    return None;
+                }
+                entry.bytes.to_vec()
+            }
             "data" => {
                 lode_net::data_url::decode_data_url(url, limits::MAX_IMAGE_BYTES)
                     .ok()?

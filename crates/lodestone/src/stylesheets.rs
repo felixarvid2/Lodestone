@@ -926,14 +926,30 @@ mod tests {
     fn the_cache_keeps_the_final_url_and_the_origin_clean_flag() {
         let mock = lode_net::MockFetcher::new();
         let css = [("Content-Type", "text/css")];
-        mock.respond("https://a.test/top.css", 200, &css, b"@import '/same.css'; @import 'https://b.test/x.css'; @import '/back.css';")
-            .respond("https://a.test/same.css", 200, &css, b"p{}")
-            .respond("https://b.test/x.css", 200, &css, b"p{}")
-            // Same origin, then another origin, then back: still opaque.
-            .respond("https://a.test/back.css", 302, &[("Location", "https://b.test/hop.css")], b"")
-            .respond("https://b.test/hop.css", 302, &[("Location", "https://a.test/end.css")], b"")
-            .respond("https://a.test/end.css", 200, &css, b"p{}");
-        let html = "<link rel=stylesheet href=/top.css><link rel=stylesheet href='data:text/css,p{}'>";
+        mock.respond(
+            "https://a.test/top.css",
+            200,
+            &css,
+            b"@import '/same.css'; @import 'https://b.test/x.css'; @import '/back.css';",
+        )
+        .respond("https://a.test/same.css", 200, &css, b"p{}")
+        .respond("https://b.test/x.css", 200, &css, b"p{}")
+        // Same origin, then another origin, then back: still opaque.
+        .respond(
+            "https://a.test/back.css",
+            302,
+            &[("Location", "https://b.test/hop.css")],
+            b"",
+        )
+        .respond(
+            "https://b.test/hop.css",
+            302,
+            &[("Location", "https://a.test/end.css")],
+            b"",
+        )
+        .respond("https://a.test/end.css", 200, &css, b"p{}");
+        let html =
+            "<link rel=stylesheet href=/top.css><link rel=stylesheet href='data:text/css,p{}'>";
         let document = lode_html::parse_document(html).document;
         let doc_url = Url::parse("https://a.test/page").unwrap();
         let fetcher: Arc<dyn Fetcher> = Arc::new(mock);
@@ -956,7 +972,11 @@ mod tests {
             FetchMode::Inline(Duration::from_secs(10)),
         );
         assert_eq!(page.stats.applied, 5, "{:?}", page.stats);
-        let get = |u: &str| cache.loaded(&Url::parse(u).unwrap(), CrossOrigin::None).unwrap();
+        let get = |u: &str| {
+            cache
+                .loaded(&Url::parse(u).unwrap(), CrossOrigin::None)
+                .unwrap()
+        };
         assert!(get("https://a.test/top.css").clean);
         assert!(get("https://a.test/same.css").clean);
         assert!(!get("https://b.test/x.css").clean, "a cross-origin import");
@@ -970,10 +990,22 @@ mod tests {
             .filter(|&n| document.is_element(n, "link"))
             .collect();
         let origin = lode_net::Origin::of(&doc_url);
-        assert!(cache.readable_link_text(&document, links[0], &doc_url, &origin).is_some());
-        assert!(cache.readable_link_text(&document, links[1], &doc_url, &origin).is_some());
+        assert!(
+            cache
+                .readable_link_text(&document, links[0], &doc_url, &origin)
+                .is_some()
+        );
+        assert!(
+            cache
+                .readable_link_text(&document, links[1], &doc_url, &origin)
+                .is_some()
+        );
         let opaque = lode_net::Origin::opaque();
-        assert!(cache.readable_link_text(&document, links[0], &doc_url, &opaque).is_none());
+        assert!(
+            cache
+                .readable_link_text(&document, links[0], &doc_url, &opaque)
+                .is_none()
+        );
     }
 
     #[test]

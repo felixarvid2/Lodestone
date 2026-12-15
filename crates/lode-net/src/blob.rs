@@ -233,7 +233,8 @@ mod tests {
         assert!(store.resolve(&url, &origin("https://b.test/")).is_none());
         assert!(store.resolve(&url, &Origin::opaque()).is_none());
         // A forged URL naming the store's origin is not an entry.
-        let forged = Url::parse("blob:https://a.test/00000000-0000-4000-8000-000000000000").unwrap();
+        let forged =
+            Url::parse("blob:https://a.test/00000000-0000-4000-8000-000000000000").unwrap();
         assert!(store.resolve(&forged, &a).is_none());
         // Another document's store (a frame of the same origin) does not know the URL.
         assert!(BlobStore::new(a.clone()).resolve(&url, &a).is_none());
@@ -244,7 +245,11 @@ mod tests {
             BlobError::OpaqueOrigin
         );
         // Other schemes are never entries.
-        assert!(store.resolve(&Url::parse("https://a.test/").unwrap(), &a).is_none());
+        assert!(
+            store
+                .resolve(&Url::parse("https://a.test/").unwrap(), &a)
+                .is_none()
+        );
     }
 
     #[test]
@@ -254,12 +259,18 @@ mod tests {
         for _ in 0..MAX_BLOB_URLS {
             store.create(bytes(b""), "").unwrap();
         }
-        assert_eq!(store.create(bytes(b""), "").unwrap_err(), BlobError::TooMany);
+        assert_eq!(
+            store.create(bytes(b""), "").unwrap_err(),
+            BlobError::TooMany
+        );
         store.clear();
         assert!(store.is_empty());
         let big: Arc<[u8]> = Arc::from(vec![0u8; MAX_BLOB_URL_BYTES - 1]);
         let url = store.create(big.clone(), "").unwrap();
-        assert_eq!(store.create(bytes(b"ab"), "").unwrap_err(), BlobError::TooLarge);
+        assert_eq!(
+            store.create(bytes(b"ab"), "").unwrap_err(),
+            BlobError::TooLarge
+        );
         store.create(bytes(b"a"), "").unwrap();
         // Revoking frees the bytes.
         assert!(store.revoke(&url));

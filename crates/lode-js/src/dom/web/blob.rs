@@ -100,12 +100,56 @@ fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsUint8Array::from_iter(b.iter().copied(), ctx)?.into())
 }
 
+/// `URL.createObjectURL`: copies the bytes into the document's `blob:` URL store (the fetch
+/// host's core store); the type comes from the blob's private state.
+fn object_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let obj = args
+        .first()
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?;
+    let d = obj.downcast_ref::<Data>().ok_or_else(illegal)?;
+    let bytes = d.bytes.borrow().clone();
+    drop(d);
+    let ty = args
+        .get(1)
+        .and_then(JsValue::as_string)
+        .map(|s| s.to_std_string_lossy())
+        .unwrap_or_default();
+    let fail = |name: &str, message: &str| -> JsResult<JsValue> {
+        Err(errors::exception(&exception_proto(ctx)?, name, message))
+    };
+    let Some(host) = crate::dom::fetch::host_of(ctx) else {
+        return fail("SecurityError", "No blob URL store");
+    };
+    match host.create_object_url(bytes, &ty) {
+        Ok(url) => Ok(boa_engine::JsString::from(url).into()),
+        Err(crate::dom::fetch::ObjectUrlError::Quota) => {
+            fail("QuotaExceededError", "Blob URL limit")
+        }
+        Err(crate::dom::fetch::ObjectUrlError::Security) => {
+            fail("SecurityError", "Blob URLs are not available")
+        }
+    }
+}
+
+/// `URL.revokeObjectURL`: a no-op without a store or for an unknown URL.
+fn revoke_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if let (Some(url), Some(host)) = (
+        args.first().and_then(JsValue::as_string),
+        crate::dom::fetch::host_of(ctx),
+    ) && url.len() <= 4096
+    {
+        host.revoke_object_url(&url.to_std_string_lossy());
+    }
+    Ok(JsValue::undefined())
+}
+
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(Usage(Rc::default()));
     let blob = crate::dom::platform::factory(
         ctx,
         include_str!("blob.js"),
-        &[allocate, append, read, discard],
+        &[allocate, append, read, discard, object_url, revoke_url],
     )?;
     crate::dom::navigation::install_copier(ctx, blob)
 }
