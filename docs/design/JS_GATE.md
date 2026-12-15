@@ -1060,6 +1060,15 @@ local, session and indexed usage. Persistence requests return false. View::set_o
 sets a connectivity hint, and screen orientation follows coarse viewport dimensions.
 No orientation lock is available.
 
+### Geometry and CSSOM
+
+DOMMatrix uses column-major coordinates and accepts absolute transforms
+through lode-css. Geometry's 3D math does not imply 3D page rendering.
+CSS.supports shares the @supports parser. Layer, supports, container and page
+rules round-trip through the sheet mutation path. Page rules have no print
+renderer. OffscreenCanvas runs on the page thread, with a transferred HTML
+canvas acting as the visible backing surface. No worker transfer is exposed.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

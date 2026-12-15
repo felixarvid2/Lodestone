@@ -3136,7 +3136,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   no position, `error` null); if the loader does not expose that flag to the bindings, add a
   `(claude session)` task for it and mute all external scripts until then. Errors thrown inside an
   error handler do not recurse. Tests through `lodestone`.
-- [ ] (claimed: claude) Geometry interfaces: `DOMMatrixReadOnly`/`DOMMatrix` (2D and 3D, the
+- [x] (claimed: claude) Geometry interfaces: `DOMMatrixReadOnly`/`DOMMatrix` (2D and 3D, the
   constructor from a sequence or a CSS transform string parsed by `lode-css` with `SyntaxError` on
   relative units, `fromMatrix`, `fromFloat32Array`/`fromFloat64Array`, `multiply`, `translate`,
   `scale`, `scale3d`, `rotate`, `rotateAxisAngle`, `rotateFromVector`, `skewX`/`skewY`,
@@ -3159,7 +3159,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `getModifierState`, `repeat`, `location`, `isComposing` and the legacy `keypress`, `charCode`
   and `keyCode`/`which` values. `accesskey` activation with the platform modifier. Tests through
   `lodestone`.
-- [ ] (claimed: claude) The `CSS` namespace and grouping rules: `CSS.supports(property, value)`
+- [x] (claimed: claude) The `CSS` namespace and grouping rules: `CSS.supports(property, value)`
   and `CSS.supports(conditionText)` answered by the `lode-css` parser (the same answer as
   `@supports`), `CSS.escape`, and CSSOM classes for `@supports`, `@layer` (block and statement),
   `@container` and `@page` rules (`CSSSupportsRule`, `CSSLayerBlockRule`,
@@ -3202,7 +3202,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   (`width`, `height`, `availWidth`, `availHeight`, `colorDepth`, `pixelDepth`) plus
   `screen.orientation` (`type`, `angle`, `change` event, `lock` rejecting) derived from the
   viewport in coarse buckets. Tests in `lode-js` and through `lodestone`.
-- [ ] (claimed: claude) `OffscreenCanvas` on the page's own thread (no workers):
+- [x] (claimed: claude) `OffscreenCanvas` on the page's own thread (no workers):
   the constructor, `width`/`height` (resizing clears), `getContext('2d')` returning an
   `OffscreenCanvasRenderingContext2D` that shares the canvas 2D implementation,
   `transferToImageBitmap`, `convertToBlob` (PNG), and

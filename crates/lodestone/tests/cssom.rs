@@ -702,3 +702,23 @@ fn typed_om_uses_inline_declarations_and_live_computed_values() {
         );
     })
 }
+
+#[test]
+fn inserting_in_nested_supports_restyles_the_page() {
+    big_stack(|| {
+        let (mut v, _) = load("<body>");
+        assert_eq!(
+            one(
+                &mut v,
+                r#"const sheet=new CSSStyleSheet();sheet.replaceSync("@layer a {@supports (display: block) {}}");
+ document.adoptedStyleSheets=[sheet];const group=sheet.cssRules[0].cssRules[0];
+ console.log(group.conditionText);"#
+            ),
+            "(display: block)"
+        );
+        run(&mut v, "group.insertRule('body { background: red }')");
+        assert_eq!(&v.render().rgba[..4], &[255, 0, 0, 255]);
+        run(&mut v, "group.deleteRule(0)");
+        assert_eq!(&v.render().rgba[..4], &[255; 4]);
+    });
+}

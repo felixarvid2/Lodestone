@@ -254,8 +254,11 @@ pub(super) fn install(
         ctx,
         &BINDING,
         &[
+            (canvas, "transferControlToOffscreen", false),
             (canvas, "width", false),
             (canvas, "height", false),
+            (&global, "OffscreenCanvas", false),
+            (&global, "OffscreenCanvasRenderingContext2D", false),
             (canvas, "getContext", false),
             (canvas, "toDataURL", false),
             (canvas, "toBlob", false),

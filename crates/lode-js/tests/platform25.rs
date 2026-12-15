@@ -114,3 +114,61 @@ fn storage_and_orientation_without_grants() {
 "#,
     );
 }
+#[test]
+fn matrices_and_points() {
+    check(
+        r#"
+const r=new DOMMatrixReadOnly("translate(10px, 5px) scale(2)");
+ok(r.toString()==="matrix(2, 0, 0, 2, 10, 5)",r.toString());
+ok(new DOMPoint(3,4).matrixTransform(r).y===13);
+ok(r.inverse().transformPoint({x:16}).x===3);
+ok(DOMMatrix.fromMatrix(r).multiplySelf(r.inverse()).isIdentity);
+const t=new DOMMatrix("rotateX(90deg) translateZ(2px)");
+ok(!t.is2D&&Math.abs(t.transformPoint().y+2)<1e-6);
+ok(!DOMMatrix.fromFloat64Array(t.toFloat64Array()).is2D);
+ok(Number.isNaN(new DOMMatrix().scaleSelf(0).invertSelf().a));
+ok(DOMQuad.fromRect({x:2,width:-4}).getBounds().left===-2);
+throws("SyntaxError",()=>new DOMMatrix("translate(15%)"));
+throws("SyntaxError",()=>new DOMMatrix("translate(1em)"));"#,
+    );
+}
+#[test]
+fn offscreen_and_matrix() {
+    check(
+        r#"
+const el=d.createElement("canvas"),o=el.transferControlToOffscreen(),ctx=o.getContext('2d');
+ok(ctx.canvas===o&&ctx instanceof OffscreenCanvasRenderingContext2D,"context");
+throws("InvalidStateError",()=>el.getContext("2d"));
+throws("QuotaExceededError",()=>new OffscreenCanvas(99999,2));
+o.width=o.height=4;
+ctx.setTransform(new DOMMatrix().translateSelf(1,1));
+ok(ctx.getTransform() instanceof DOMMatrix&&ctx.getTransform().e===1);
+ctx.fillStyle="red";ctx.fillRect(0,0,1,1);
+ok(ctx.getImageData(1,1,1,1).data[0]===255,"pixel");
+ok((await o.convertToBlob()).type==="image/png");
+const pic=o.transferToImageBitmap();
+ok(ctx.getImageData(1,1,1,1).data[3]===0,"clear");
+const target=new OffscreenCanvas(4,4).getContext("2d");target.drawImage(pic,0,0);
+ok(target.getImageData(1,1,1,1).data[0]===255,"copy");
+"#,
+    );
+}
+#[test]
+fn grouping_rules_and_supports() {
+    check(
+        r#"
+ok(CSS.supports("display","block")&&CSS.supports("(display: block) and (color: red)"),'supports');
+ok(!CSS.supports('nosuch','foo')&&!CSS.supports('(display: something-bogus)'));
+ok(CSS.escape("-1x#")==="-\\31 x\\#","escape");
+const s=new CSSStyleSheet();s.replaceSync("@layer a,b; @layer a { @supports (display:block){} } @container card (width > 30px){} @page :left {margin:2px;@top-left{content:'x'}}");
+const [ls,l,c,p]=s.cssRules;
+ok(ls instanceof CSSLayerStatementRule&&ls.nameList.join()==='a,b');
+ok(l instanceof CSSLayerBlockRule&&l.name==='a');
+ok(l.cssRules[0] instanceof CSSSupportsRule);
+ok(c instanceof CSSContainerRule&&c.containerName==="card"&&c.containerQuery==="(width > 30px)");
+ok(p instanceof CSSPageRule&&p.selectorText===":left"&&p.cssRules.length===1,p.cssText);
+p.insertRule('@bottom-left{content:"y"}');p.deleteRule(1);
+ok(p.cssRules.length===1&&p.cssText.includes("margin:2px"));
+"#,
+    );
+}

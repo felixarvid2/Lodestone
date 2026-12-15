@@ -1681,3 +1681,20 @@ fn connectivity_and_rounded_screen_follow_the_view() {
         );
     })
 }
+
+#[test]
+fn transferred_canvas_is_visible_and_resizes() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<canvas width=60 height=60></canvas><script>
+ const el=document.querySelector('canvas'),o=el.transferControlToOffscreen(),g=o.getContext("2d");
+ g.fillStyle='red';g.fillRect(0,0,55,55);console.log(g.canvas===o);
+ </script>"#,
+        );
+        assert_eq!(messages(&ev), ["true"]);
+        assert_eq!(px(&v.render(), 25, 25), RED);
+        v.evaluate_script("o.width=70");
+        assert_ne!(px(&v.render(), 25, 25), RED);
+    });
+}
