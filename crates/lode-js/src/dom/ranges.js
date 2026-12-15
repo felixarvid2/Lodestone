@@ -1,29 +1,31 @@
-// The boundary points are in lode_dom. Snapshot the affected subtrees
-// before extracting so that live updates cannot change the traversal.
-(function (track, access, textRects, paintSelection, paintHighlights, caret) {
+// Live boundaries are owned by lode_dom. Build private edit plans before
+// touching the tree. The lazy installer uses only the original node operations,
+// primordials and immutable captures made before any page script.
+(function (P, share, K, track, access, textRects, paintSelection, paintHighlights, caret) {
     "use strict";
-    const states=new WeakMap(), selections=new WeakMap(), token={};
-    const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
-    const cmp=bind(Node.prototype.compareDocumentPosition), root=bind(Node.prototype.getRootNode);
-    const contains=bind(Node.prototype.contains), dispatch=bind(EventTarget.prototype.dispatchEvent);
-    const def=Object.defineProperty, Rect=DOMRect, Exception=DOMException, Invalid=TypeError, E=Event;
-    const min=Math.min,max=Math.max, resolve=Promise.resolve.bind(Promise);
+    const states=new P.WeakMap(), selections=new P.WeakMap(), selectionStates=new P.WeakMap(), token={};
+    const get=P.weakMapGet, set=P.weakMapSet, cmp=K.cmp, root=K.root;
+    const contains=K.contains, dispatch=P.dispatchEvent, document=P.page;
+    const def=P.defineProperty, Rect=K.Rect, Exception=P.DOMException, Invalid=P.TypeError, E=P.Event;
+    const min=K.min,max=K.max, queue=P.queueMicrotask??(async f=>{await 0;f()});
+    const push=P.arrayPush, bareList=()=>P.setPrototypeOf([],null);
     const fail=name=>{throw new Exception(name,name);};
-    const owner=n=>n.nodeType===9?n:n.ownerDocument;
-    const chars=n=>n.nodeType===3||n.nodeType===8||n.nodeType===7;
-    const length=n=>chars(n)?n.data.length:n.childNodes.length;
+    const type=K.type, parent=K.parent, next=K.next;
+    const owner=n=>type(n)===9?n:K.owner(n);
+    const chars=n=>type(n)===3||type(n)===8||type(n)===7;
+    const length=n=>chars(n)?K.data(n).length:K.count(K.children(n));
+    const child=(n,i)=>K.item(K.children(n),i);
     function valid(n,x){
-        root(n);
-        if(n.nodeType===10)fail("InvalidNodeTypeError");
+        if(type(n)===10)fail("InvalidNodeTypeError");
         if(x>length(n))fail("IndexSizeError");
     }
-    function index(n){let i=0;while((n=n.previousSibling))++i;return i;}
+    function index(n){let i=0;while((n=K.previous(n)))++i;return i;}
     function relative(n,after=false){
-        if(!n.parentNode)fail("InvalidNodeTypeError");
-        return [n.parentNode,index(n)+(after?1:0)];
+        const p=parent(n);if(!p)fail("InvalidNodeTypeError");
+        return [p,index(n)+(after?1:0)];
     }
-    function below(n,p){while(n.parentNode!==p)n=n.parentNode;return n;}
-    function common(a,b){while(!contains(a,b))a=a.parentNode;return a;}
+    function below(n,p){while(parent(n)!==p)n=parent(n);return n;}
+    function common(a,b){while(!contains(a,b))a=parent(a);return a;}
     function compare(a,x,b,y){
         if(a===b)return x===y?0:x<y?-1:1;
         const order=cmp(a,b);
@@ -33,99 +35,122 @@
         return order&4?-1:1;
     }
     function state(r){const s=get(states,r);if(!s)throw new Invalid("Illegal invocation");return s;}
+    function selected(s){return get(selectionStates,s)??failReceiver()}
+    function failReceiver(){throw new Invalid("Illegal invocation")}
     const points=r=>access(state(r).handle);
     function changed(s){
         paintSelection(s.doc,s.range?state(s.range).handle:null);
         if(s.queued)return;
         s.queued=true;
-        resolve().then(()=>{s.queued=false;dispatch(s.doc,new E("selectionchange"));});
+        queue(()=>{s.queued=false;dispatch(s.doc,new E("selectionchange",{__proto__:null}));});
     }
     function assign(r,a,x,b,y){
         const s=state(r),doc=owner(a);
         if(doc!==s.doc){s.handle=track(doc,false);s.doc=doc;}
         access(s.handle,a,x,b,y);
         const sel=get(selections,doc);
-        if(sel && state(sel).range===r)changed(state(sel));
+        if(sel && selected(sel).range===r)changed(selected(sel));
     }
     function boundary(r,n,x,end){
         x>>>=0;valid(n,x);
-        const [a,i,b,j]=points(r);
+        const p=points(r),a=p[0],i=p[1],b=p[2],j=p[3];
         if(root(n)!==root(a)||(end?compare(n,x,a,i)<0:compare(n,x,b,j)>0))assign(r,n,x,n,x);
         else if(end)assign(r,a,i,n,x);
         else assign(r,n,x,b,j);
     }
-    function plan([a,x,b,y]){
-        const parent=common(a,b);
-        if(chars(parent))return [{node:parent,from:x,to:y}];
-        if(a===b && x===y)return [];
-        const first=a===parent?parent.childNodes[x]:below(a,parent);
-        const last=b===parent?parent.childNodes[y]:below(b,parent).nextSibling;
-        const items=[];
-        for(let n=first;n && n!==last;n=n.nextSibling){
-            const left=n===first && a!==parent, right=b!==parent && n.nextSibling===last;
-            if(!left && !right)items.push({node:n,whole:true});
-            else if(chars(n))items.push({node:n,from:left?x:0,to:right?y:length(n)});
-            else items.push({node:n,children:plan([left?a:n,left?x:0,right?b:n,right?y:length(n)])});
+    function beside(r,n,after,end){
+        const p=relative(n,after);boundary(r,p[0],p[1],end);
+    }
+    function plan(p){
+        const a=p[0],x=p[1],b=p[2],y=p[3],ancestor=common(a,b);
+        const items=bareList();
+        if(a===b && x===y&&!chars(a))return items;
+        if(chars(ancestor)){
+            push(items,{__proto__:null,node:ancestor,from:x,to:y});return items;
+        }
+        const first=a===ancestor?child(ancestor,x):below(a,ancestor);
+        const last=b===ancestor?child(ancestor,y):next(below(b,ancestor));
+        for(let n=first;n && n!==last;n=next(n)){
+            const left=n===first && a!==ancestor, right=b!==ancestor && next(n)===last;
+            if(!left && !right)push(items,{__proto__:null,node:n,whole:true});
+            else if(chars(n))push(items,{__proto__:null,node:n,from:left?x:0,to:right?y:length(n)});
+            else push(items,{__proto__:null,node:n,children:plan([left?a:n,left?x:0,right?b:n,right?y:length(n)])});
         }
         return items;
     }
     function edit(r,mode){
-        const p=points(r), [a,x,b,y]=p, doc=owner(a);
-        const fragment=mode==="delete"?null:doc.createDocumentFragment();
+        const p=points(r),a=p[0],x=p[1],b=p[2],y=p[3],doc=owner(a);
+        const fragment=mode==="delete"?null:K.fragment(doc);
         if(a===b && x===y)return fragment;
         const items=plan(p);
-        if(fragment && items.some(v=>v.node.nodeType===10))fail("HierarchyRequestError");
-        const [n,i]=contains(a,b)?[a,x]:relative(below(a,common(a,b)),true);
+        if(fragment)for(let i=0;i<items.length;i++)if(type(items[i].node)===10)fail("HierarchyRequestError");
+        const end=contains(a,b)?[a,x]:relative(below(a,common(a,b)),true);
         function apply(items,out){
-            for(const it of items){
-                const node=it.node;
+            for(let i=0;i<items.length;i++){
+                const it=items[i],node=it.node;
                 if(it.whole){
-                    if(!out)node.parentNode.removeChild(node);
-                    else out.appendChild(mode==="clone"?node.cloneNode(true):node);
+                    if(!out)K.remove(parent(node),node);
+                    else K.append(out,mode==="clone"?K.clone(node,true):node);
                 }else if(it.children){
-                    const copy=out && node.cloneNode(false);
-                    if(out)out.appendChild(copy);
+                    const copy=out && K.clone(node,false);
+                    if(out)K.append(out,copy);
                     apply(it.children,copy);
                 }else{
                     const count=it.to-it.from;
                     if(out){
-                        const copy=node.cloneNode(false);
-                        copy.data=node.data.slice(it.from,it.to);
-                        out.appendChild(copy);
+                        const copy=K.clone(node,false);
+                        K.setData(copy,P.cut(K.data(node),it.from,it.to));
+                        K.append(out,copy);
                     }
-                    if(mode!=="clone")node.deleteData(it.from,count);
+                    if(mode!=="clone")K.deleteData(node,it.from,count);
                 }
             }
         }
         apply(items,fragment);
-        if(mode!=="clone")assign(r,n,i,n,i);
+        if(mode!=="clone")assign(r,end[0],end[1],end[0],end[1]);
         return fragment;
     }
     function flatten(entries,fn){
-        for(const it of entries){if(it.children)flatten(it.children,fn);else fn(it);}
+        for(let i=0;i<entries.length;i++){
+            const it=entries[i];
+            if(it.children)flatten(it.children,fn);else fn(it);
+        }
+    }
+    function collapsed(p){return p[0]===p[2]&&p[1]===p[3]}
+    function rectangles(r){
+        const out=bareList();
+        flatten(plan(points(r)),it=>{
+            const n=it.node;
+            let list;
+            if(type(n)===1)list=K.rects(n);
+            else if(type(n)===3)list=textRects(n,it.from??0,it.to??length(n));
+            else return;
+            for(let i=0;i<list.length&&out.length<16384;i++)push(out,list[i]);
+        });
+        return out;
     }
     class Range {
         constructor(t,doc){
             if(t!==token)doc=document;
-            set(states,this,{doc,handle:track(doc,false)});
+            set(states,this,{__proto__:null,doc,handle:track(doc,false)});
         }
         get startContainer(){return points(this)[0];}
         get startOffset(){return points(this)[1];}
         get endContainer(){return points(this)[2];}
         get endOffset(){return points(this)[3];}
-        get collapsed(){const [a,x,b,y]=points(this);return a===b && x===y;}
-        get commonAncestorContainer(){const [a,,b]=points(this);return common(a,b);}
+        get collapsed(){return collapsed(points(this));}
+        get commonAncestorContainer(){const p=points(this);return common(p[0],p[2]);}
         setStart(n,x){boundary(this,n,x,false);}
         setEnd(n,x){boundary(this,n,x,true);}
-        setStartBefore(n){boundary(this,...relative(n),false);}
-        setStartAfter(n){boundary(this,...relative(n,true),false);}
-        setEndBefore(n){boundary(this,...relative(n),true);}
-        setEndAfter(n){boundary(this,...relative(n,true),true);}
-        selectNode(n){const [p,i]=relative(n);assign(this,p,i,p,i+1);}
+        setStartBefore(n){beside(this,n,false,false);}
+        setStartAfter(n){beside(this,n,true,false);}
+        setEndBefore(n){beside(this,n,false,true);}
+        setEndAfter(n){beside(this,n,true,true);}
+        selectNode(n){const p=relative(n);assign(this,p[0],p[1],p[0],p[1]+1);}
         selectNodeContents(n){valid(n,0);assign(this,n,0,n,length(n));}
         collapse(start=false){
-            const [a,x,b,y]=points(this);
-            if(start)assign(this,a,x,a,x);else assign(this,b,y,b,y);
+            const p=points(this),i=start?0:2;
+            assign(this,p[i],p[i+1],p[i],p[i+1]);
         }
         compareBoundaryPoints(how,other){
             how&=65535;
@@ -135,101 +160,108 @@
         }
         comparePoint(n,x){
             x>>>=0;valid(n,x);
-            const [a,i,b,j]=points(this);
+            const q=points(this),a=q[0],i=q[1],b=q[2],j=q[3];
             return compare(n,x,a,i)<0?-1:compare(n,x,b,j)>0?1:0;
         }
         isPointInRange(n,x){return root(n)===root(this.startContainer) && this.comparePoint(n,x)===0;}
         intersectsNode(n){
-            const [a,i,b,j]=points(this);
+            const q=points(this),a=q[0],i=q[1],b=q[2],j=q[3];
             if(root(n)!==root(a))return false;
-            if(!n.parentNode)return true;
-            const [p,k]=relative(n);
+            if(!parent(n))return true;
+            const r=relative(n),p=r[0],k=r[1];
             return compare(p,k,b,j)<0 && compare(p,k+1,a,i)>0;
         }
         cloneContents(){return edit(this,"clone");}
         extractContents(){return edit(this,"extract");}
         deleteContents(){edit(this,"delete");}
-        cloneRange(){const r=new Range(token,state(this).doc);assign(r,...points(this));return r;}
+        cloneRange(){const r=new Range(token,state(this).doc),p=points(this);assign(r,p[0],p[1],p[2],p[3]);return r;}
         detach(){}
         insertNode(n){
-            const [a,x]=points(this), collapsed=this.collapsed;
-            if(a.nodeType===8||a.nodeType===7||a===n||contains(n,a)||n.nodeType===9)fail("HierarchyRequestError");
-            const text=a.nodeType===3,p=text?a.parentNode:a;
+            const value=points(this),a=value[0],x=value[1];
+            if(type(a)===8||type(a)===7||a===n||contains(n,a)||type(n)===9)fail("HierarchyRequestError");
+            const text=type(a)===3,p=text?parent(a):a;
             if(!p)fail("HierarchyRequestError");
             if(owner(n)!==owner(p))fail("WrongDocumentError");
-            let ref=text?a.splitText(x):a.childNodes[x]??null;
-            if(ref===n)ref=n.nextSibling;
-            if(n.parentNode)n.parentNode.removeChild(n);
-            const end=(ref?index(ref):length(p))+(n.nodeType===11?length(n):1);
-            p.insertBefore(n,ref);
-            if(collapsed)this.setEnd(p,end);
+            let ref=text?K.split(a,x):child(a,x);
+            if(ref===n)ref=next(n);
+            if(parent(n))K.remove(parent(n),n);
+            const end=(ref?index(ref):length(p))+(type(n)===11?length(n):1);
+            K.insert(p,n,ref);
+            if(collapsed(value))boundary(this,p,end,true);
         }
         surroundContents(wrapper){
-            if([9,10,11].includes(wrapper.nodeType))fail("InvalidNodeTypeError");
-            if(plan(points(this)).some(it=>it.children))fail("InvalidStateError");
-            const content=this.extractContents();
-            wrapper.replaceChildren();
-            this.insertNode(wrapper);wrapper.appendChild(content);this.selectNode(wrapper);
+            const t=type(wrapper);
+            if(t===9||t===10||t===11)fail("InvalidNodeTypeError");
+            const items=plan(points(this));
+            for(let i=0;i<items.length;i++)if(items[i].children)fail("InvalidStateError");
+            const content=edit(this,"extract");
+            K.replace(wrapper);
+            insertNode(this,wrapper);K.append(wrapper,content);
+            const p=relative(wrapper);assign(this,p[0],p[1],p[0],p[1]+1);
         }
         toString(){
             let out="";
             flatten(plan(points(this)),it=>{
                 const n=it.node;
-                if(n.nodeType!==3 && n.nodeType!==1)return;
-                const text=it.whole?n.textContent:n.data.slice(it.from,it.to);
+                if(type(n)!==3 && type(n)!==1)return;
+                const text=it.whole?K.text(n):P.cut(K.data(n),it.from,it.to);
                 if(out.length+text.length>16777216)fail("QuotaExceededError");
                 out+=text;
             });
             return out;
         }
         getClientRects(){
-            const out=[];
-            flatten(plan(points(this)),it=>{
-                const n=it.node;
-                let list;
-                if(n.nodeType===1)list=n.getClientRects();
-                else if(n.nodeType===3)list=textRects(n,it.from??0,it.to??n.length);
-                else return;
-                for(let i=0;i<list.length && out.length<16384;++i)out.push(list[i]);
-            });
-            def(out,"item",{__proto__:null,value:i=>out[i>>>0]??null});return out;
+            const out=P.setPrototypeOf(rectangles(this),P.arrayPrototype);
+            def(out,"item",{__proto__:null,value:i=>{i>>>=0;return i<out.length?out[i]:null}});
+            return out;
         }
         getBoundingClientRect(){
-            const list=this.getClientRects();
+            const list=rectangles(this);
             if(!list.length)return new Rect();
             let x=Infinity,y=Infinity,x2=-Infinity,y2=-Infinity;
-            for(const r of list){x=min(x,r.left);y=min(y,r.top);x2=max(x2,r.right);y2=max(y2,r.bottom);}
+            for(let i=0;i<list.length;i++){
+                const r=K.rectData(list[i]);
+                x=min(x,r.left);y=min(y,r.top);x2=max(x2,r.right);y2=max(y2,r.bottom);
+            }
             return new Rect(x,y,x2-x,y2-y);
         }
     }
-    for(const [k,v] of Object.entries({START_TO_START:0,START_TO_END:1,END_TO_END:2,END_TO_START:3}))
-        for(const p of [Range,Range.prototype])def(p,k,{__proto__:null,value:v,enumerable:true});
+    const insertNode=P.uncurry(Range.prototype.insertNode), stringifyRange=P.uncurry(Range.prototype.toString);
+    const constants=["START_TO_START","START_TO_END","END_TO_END","END_TO_START"];
+    for(let i=0;i<constants.length;i++){
+        const d={__proto__:null,value:i,enumerable:true};
+        def(Range,constants[i],d);def(Range.prototype,constants[i],d);
+    }
     class CaretPosition{
         constructor(t,n,x){
             if(t!==token)throw new Invalid("Illegal constructor");
             def(this,"offsetNode",{__proto__:null,value:n,enumerable:true});
             def(this,"offset",{__proto__:null,value:x,enumerable:true});
         }
-        getClientRect(){return textRects(this.offsetNode,this.offset,this.offset)[0]??null}
+        getClientRect(){const a=textRects(this.offsetNode,this.offset,this.offset);return a.length?a[0]:null}
     }
-    install(window,"CaretPosition",CaretPosition);
-    install(Document.prototype,"caretPositionFromPoint",function(x,y){
+    install(P.global,"CaretPosition",CaretPosition);
+    install(P.DocumentPrototype,"caretPositionFromPoint",function(x,y){
         const p=caret(this,+x,+y);
         return p?new CaretPosition(token,p[0],p[1]):null;
     });
-    install(Document.prototype,"caretRangeFromPoint",function(x,y){
+    install(P.DocumentPrototype,"caretRangeFromPoint",function(x,y){
         const p=caret(this,+x,+y);if(!p)return null;
         const r=new Range(token,this);assign(r,p[0],p[1],p[0],p[1]);return r;
     });
+    function endpoint(obj,focus,offset){
+        const s=selected(obj);
+        return s.range?points(s.range)[(s.backward!==focus?2:0)+offset]:undefined;
+    }
     class Selection {
-        constructor(t,doc){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,{doc,range:null,queued:false});}
-        get rangeCount(){return state(this).range?1:0;}
-        get anchorNode(){const s=state(this);return (s.backward?s.range?.endContainer:s.range?.startContainer)??null}
-        get focusNode(){const s=state(this);return (s.backward?s.range?.startContainer:s.range?.endContainer)??null}
-        get anchorOffset(){const s=state(this);return (s.backward?s.range?.endOffset:s.range?.startOffset)??0}
-        get focusOffset(){const s=state(this);return (s.backward?s.range?.startOffset:s.range?.endOffset)??0}
+        constructor(t,doc){if(t!==token)throw new Invalid("Illegal constructor");set(selectionStates,this,{__proto__:null,doc,range:null,backward:false,queued:false});}
+        get rangeCount(){return selected(this).range?1:0;}
+        get anchorNode(){return endpoint(this,false,0)??null}
+        get focusNode(){return endpoint(this,true,0)??null}
+        get anchorOffset(){return endpoint(this,false,1)??0}
+        get focusOffset(){return endpoint(this,true,1)??0}
         setBaseAndExtent(a,x,b,y){
-            const s=state(this);
+            const s=selected(this);
             if(root(a)!==s.doc||root(b)!==s.doc)return;
             x>>>=0;y>>>=0;valid(a,x);valid(b,y);
             const r=s.range??new Range(token,s.doc);
@@ -239,15 +271,15 @@
         }
         collapseToStart(){
             if(!this.rangeCount)fail("InvalidStateError");
-            const r=state(this).range;this.collapse(r.startContainer,r.startOffset);
+            const p=points(selected(this).range);this.collapse(p[0],p[1]);
         }
         collapseToEnd(){
             if(!this.rangeCount)fail("InvalidStateError");
-            const r=state(this).range;this.collapse(r.endContainer,r.endOffset);
+            const p=points(selected(this).range);this.collapse(p[2],p[3]);
         }
         containsNode(n,partial=false){
-            const s=state(this);if(!s.range||root(n)!==s.doc)return false;
-            const [a,x,b,y]=points(s.range);
+            const s=selected(this);if(!s.range||root(n)!==s.doc)return false;
+            const p=points(s.range),a=p[0],x=p[1],b=p[2],y=p[3];
             return partial?compare(a,x,n,length(n))<0&&compare(n,0,b,y)<0:
                 compare(a,x,n,0)<=0&&compare(n,length(n),b,y)<=0;
         }
@@ -255,59 +287,55 @@
             if(!this.rangeCount||(alter!=="move"&&alter!=="extend"))return;
             const f=direction==="forward"||direction==="right";
             if(!f&&direction!=="backward"&&direction!=="left")return;
-            const p=caret(this.focusNode,this.focusOffset,f,String(unit));
+            const p=caret(this.focusNode,this.focusOffset,f,P.String(unit));
             if(!p)return;
             if(alter==="extend")this.extend(p[0],p[1]);
             else this.setBaseAndExtent(p[0],p[1],p[0],p[1]);
         }
         extend(b,y=0){if(!this.rangeCount)fail("InvalidStateError");this.setBaseAndExtent(this.anchorNode,this.anchorOffset,b,y)}
-        get isCollapsed(){return state(this).range?.collapsed??true;}
+        get isCollapsed(){const r=selected(this).range;return !r||collapsed(points(r));}
         get type(){return this.rangeCount?(this.isCollapsed?"Caret":"Range"):"None";}
-        getRangeAt(i){if((i>>>0)!==0||!this.rangeCount)fail("IndexSizeError");return state(this).range;}
+        getRangeAt(i){if((i>>>0)!==0||!this.rangeCount)fail("IndexSizeError");return selected(this).range;}
         addRange(r){
-            const s=state(this);
+            const s=selected(this);
             if(!s.range && root(points(r)[0])===s.doc){s.range=r;changed(s);}
         }
-        removeAllRanges(){const s=state(this);if(s.range){s.range=null;s.backward=false;changed(s);}}
+        removeAllRanges(){const s=selected(this);if(s.range){s.range=null;s.backward=false;changed(s);}}
         empty(){this.removeAllRanges();}
-        removeRange(r){if(state(this).range!==r)fail("NotFoundError");this.removeAllRanges();}
+        removeRange(r){if(selected(this).range!==r)fail("NotFoundError");this.removeAllRanges();}
         collapse(n,x=0){
             if(n===null){this.removeAllRanges();return;}
-            const s=state(this);
+            const s=selected(this);
             if(root(n)!==s.doc)return;
             x>>>=0;valid(n,x);
             const r=new Range(token,s.doc);
             assign(r,n,x,n,x);s.backward=false;s.range=r;changed(s);
         }
-        toString(){return state(this).range?.toString()??"";}
+        toString(){const r=selected(this).range;return r?stringifyRange(r):"";}
     }
     function selection(){
+        if(type(this)!==9)failReceiver();
         if(!get(selections,this))set(selections,this,new Selection(token,this));
         return get(selections,this);
     }
-    function install(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true});}
-    install(window,"Range",Range);install(window,"Selection",Selection);
-    install(Document.prototype,"createRange",function(){return new Range(token,this);});
-    install(Document.prototype,"getSelection",selection);
-    install(window,"getSelection",selection.bind(document));
+    function install(p,k,value){share(p,k,{__proto__:null,value,writable:true,configurable:true});}
+    install(P.global,"Range",Range);install(P.global,"Selection",Selection);
+    install(P.DocumentPrototype,"createRange",function(){return new Range(token,this);});
+    install(P.DocumentPrototype,"getSelection",selection);
+    install(P.global,"getSelection",P.bind(selection,document));
     // The paint host gets position tokens or fixed boundary points, ordered
     // by priority and then by registration order. Never hand a token to page JS.
-    const fixed=new WeakMap(), groups=new WeakMap(), registry=new Map();
-    const push=bind(Array.prototype.push), apply=Reflect.apply, sort=bind(Array.prototype.sort);
-    const eachMap=bind(Map.prototype.forEach), eachSet=bind(Set.prototype.forEach);
-    // The highlight groups' range sets, the registry and the rows built for the painter are
-    // internal: used only through methods taken here, prototype-less and written by index.
-    const SetCtor=Set, setHas=bind(Set.prototype.has), setAdd=bind(Set.prototype.add);
-    const setDelete=bind(Set.prototype.delete), setClear=bind(Set.prototype.clear);
-    const setSize=bind(Object.getOwnPropertyDescriptor(Set.prototype,"size").get);
-    const setValues=bind(Set.prototype.values), setEntries=bind(Set.prototype.entries);
-    const mapGet=bind(Map.prototype.get), mapHas=bind(Map.prototype.has), mapSet=bind(Map.prototype.set);
-    const mapDelete=bind(Map.prototype.delete), mapClear=bind(Map.prototype.clear);
-    const mapSize=bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get);
-    const mapEntries=bind(Map.prototype.entries), mapKeys=bind(Map.prototype.keys), mapValues=bind(Map.prototype.values);
-    const setPrototype=Object.setPrototypeOf, bareList=()=>setPrototype([],null), toStr=String;
-    const add=(a,v)=>{a[a.length]=v};
-    const highlightTypes=Object.setPrototypeOf(["highlight","spelling-error","grammar-error"],null);
+    const fixed=new P.WeakMap(), groups=new P.WeakMap(), registry=new P.Map();
+    const apply=P.reflectApply, sort=P.sort;
+    const eachMap=K.eachMap, eachSet=K.eachSet;
+    const SetCtor=K.Set, setHas=K.setHas, setAdd=K.setAdd;
+    const setDelete=K.setDelete, setClear=K.setClear, setSize=K.setSize;
+    const setValues=K.setValues, setEntries=K.setEntries;
+    const mapGet=P.mapGet, mapHas=P.mapHas, mapSet=P.mapSet;
+    const mapDelete=P.mapDelete, mapClear=P.mapClear, mapSize=K.mapSize;
+    const mapEntries=K.mapEntries, mapKeys=K.mapKeys, mapValues=K.mapValues;
+    const toStr=P.String, add=(a,v)=>push(a,v);
+    const highlightTypes=P.setPrototypeOf(["highlight","spelling-error","grammar-error"],null);
     function group(h){const s=get(groups,h);if(!s)throw new Invalid("Highlight expected");return s}
     function quota(){fail("QuotaExceededError")}
     function refresh(){
@@ -335,7 +363,7 @@
             if(!o||o.startOffset===undefined||o.endOffset===undefined)throw new Invalid("Missing endpoints");
             const a=o.startContainer,b=o.endContainer,x=o.startOffset>>>0,y=o.endOffset>>>0;
             root(a);root(b);
-            if(a.nodeType===10||b.nodeType===10)fail("InvalidNodeTypeError");
+            if(type(a)===10||type(b)===10)fail("InvalidNodeTypeError");
             set(fixed,this,{__proto__:null,a,x,b,y});
         }
         get startContainer(){return get(fixed,this).a}
@@ -345,7 +373,7 @@
         get collapsed(){const p=get(fixed,this);return p.a===p.b&&p.x===p.y}
     }
     function checkRange(r){if(!get(fixed,r)&&!get(states,r)?.handle)throw new Invalid("Range expected")}
-    class Highlight extends EventTarget{
+    class Highlight extends P.EventTarget{
         constructor(...args){
             super();
             const ranges=new SetCtor();
@@ -375,7 +403,7 @@
         keys(){return this.values()}
         values(){return setValues(group(this).ranges)}
         entries(){return setEntries(group(this).ranges)}
-        [Symbol.iterator](){return this.values()}
+        [P.iterator](){return this.values()}
         forEach(fn,arg){eachSet(group(this).ranges,r=>apply(fn,arg,[r,r,this]))}
     }
     class HighlightRegistry{
@@ -396,10 +424,11 @@
         entries(){return mapEntries(registry)}
         keys(){return mapKeys(registry)}
         values(){return mapValues(registry)}
-        [Symbol.iterator](){return this.entries()}
+        [P.iterator](){return this.entries()}
         forEach(fn,arg){eachMap(registry,(h,k)=>apply(fn,arg,[h,k,this]))}
     }
-    for(const ctor of [StaticRange,Highlight,HighlightRegistry])install(window,ctor.name,ctor);
-    if(!window.CSS)install(window,"CSS",{});
-    def(window.CSS,"highlights",{__proto__:null,value:new HighlightRegistry(token),configurable:true,enumerable:true});
+    install(P.global,"StaticRange",StaticRange);
+    install(P.global,"Highlight",Highlight);
+    install(P.global,"HighlightRegistry",HighlightRegistry);
+    share(P.css,"highlights",{__proto__:null,value:new HighlightRegistry(token),configurable:true,enumerable:true});
 })

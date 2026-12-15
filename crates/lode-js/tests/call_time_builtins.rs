@@ -1074,3 +1074,50 @@ fn tree_cursors_stacks_and_aria_lists_use_captured_operations() {
         assert_eq!(result, "true:");
     })
 }
+
+#[test]
+fn range_edit_plans_and_boundary_snapshots_are_private() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        let c = event_loop.js_mut();
+        c.eval(
+            r#"
+            const box=document.createElement("div");
+            box.innerHTML="<b>one</b><i>two</i><span>three</span>";
+            document.body.appendChild(box);
+            const a=box.firstChild.firstChild,b=box.lastChild.firstChild;
+            const app=Reflect.apply,create=document.createRange,read=document.getSelection;
+            function replaced(){throw Error("page hook")}
+            Node.prototype.cloneNode=replaced;
+            CharacterData.prototype.deleteData=replaced;
+            Document.prototype.getSelection=replaced;
+            Document.prototype.createRange=replaced;
+            Promise.prototype.then=replaced;
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(text(c, PATCH), "ok");
+        let report = text(
+            c,
+            r#"
+            __rec.start();
+            const r=app(create,document,[]),s=app(read,document,[]);
+            r.setStart(a,1);r.setEnd(b,2);
+            const copy=r.cloneRange(), clone=r.cloneContents();
+            const same=copy.compareBoundaryPoints(0,r)===0&&copy.intersectsNode(a)&&!r.collapsed;
+            const val=String(r);
+            s.setBaseAndExtent(b,2,a,1);
+            const backwards=s.focusNode===a&&s.anchorNode===b&&s.containsNode(a,true);
+            const fragment=r.extractContents();
+            __rec.stop();
+            [same,val,backwards,clone.textContent,fragment.textContent,box.textContent,
+             r.collapsed,copy.collapsed,s.rangeCount].join("|")+"|"+
+                __rec.leaks([document,a,b,box,r,copy,s,clone,fragment])
+        "#,
+        );
+        assert_eq!(
+            report,
+            "true|netwoth|true|netwoth|netwoth|oree|true|false|1|"
+        );
+    })
+}

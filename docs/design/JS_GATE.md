@@ -398,6 +398,10 @@ lists the shared properties in definition order. Examples include
   `ScreenOrientation`. The getters for viewport dimensions and pixel ratio stay eager so
   layout can use the original getters. Host resize delivery only calls into the binding
   after a list has a listener or the page has read the screen orientation.
+- `ranges.js` installs `Range`, `Selection`, the selection getters and the document factories,
+  `CaretPosition`, `StaticRange`, `Highlight`, `HighlightRegistry` and `CSS.highlights` together.
+  They share private position handles. Editing binds the original document method stubs before
+  the first page script, so it can start selection work even after the page replaces them.
 
 At the point of the install sequence where the binding used to be evaluated, each of these
 properties gets a configurable placeholder with the property's final enumerability (declared with
@@ -528,12 +532,9 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   install-time code follows the first invariant, and its methods on prototypes are declared
   `METHOD`. Add its properties, in definition order, to its `install` in Rust and the `lazy` list
   of the surface test, and a trigger for it to the hostile test.
-- **What stays eager, and why.** `ranges.js` (made lazy once, then eager again when it
-  merged with the highlights work: `StaticRange`, `Highlight`, `HighlightRegistry` and
-  `CSS.highlights` are installed with the ranges, read `window.CSS` at install and share the
-  ranges' private state; `interaction.js` also needs the document's selection), `walk.js` and
+- **What stays eager, and why.** `walk.js` and
   traversal (only the core DOM operations that other shims bind at
-  install), `geometry` (`DOMRect` and friends are read by ranges and observers at install and used
+  install), `geometry` (`DOMRect` and friends are captured for ranges and observers and used
   by layout code), `reader.js` and `xhr.js` (`reader.js` defines `ProgressEvent`, which `xhr.js`
   reads at install; XHR shares fetch's request machinery), `fetch/api.js` (entered from Rust when
   a response arrives), fonts and idle (entered from Rust by `__lodeFonts` and

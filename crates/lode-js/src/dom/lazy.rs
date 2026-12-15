@@ -72,6 +72,7 @@ static BINDINGS: &[&Binding] = &[
     &super::geometry::LAYOUT_OBSERVERS,
     &super::xpath::BINDING,
     &super::platform::ITERATORS,
+    &super::platform::RANGES,
     &super::media::MEDIA,
     &super::extras::TRACKS,
     &super::extras::PERIPHERALS,
