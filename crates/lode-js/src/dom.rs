@@ -101,6 +101,7 @@ mod idle;
 mod inline_style;
 mod interfaces;
 mod layers;
+pub mod lazy;
 mod lookup;
 mod markup;
 mod media;
@@ -649,7 +650,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         })?
         .root();
     let protos = Rc::new(interfaces::install(ctx)?);
-    let shared = Shared::new(ctx, doc, protos, true);
+    let shared = Shared::new(ctx, doc, protos.clone(), true);
     events::finish_install(ctx, &shared)?;
     let doc_obj = wrap(&shared, root)?;
     ctx.register_global_property(
@@ -668,6 +669,8 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         global,
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
+    // Before any page script: the lazy bindings' primordials are captured here.
+    let lazy = lazy::Lazy::new(ctx)?;
     media::install(ctx)?;
     geometry::install(ctx)?;
     forms::install(ctx)?;
@@ -676,7 +679,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     custom::install(ctx)?;
     dialogs::install(ctx)?;
     layers::install(ctx)?;
-    canvas::install(ctx)?;
+    canvas::install(ctx, &lazy, &protos.canvas)?;
     fonts::install(ctx)?;
     interaction::install(ctx)?;
     permissions::install(ctx)?;

@@ -4,7 +4,7 @@ mod draw;
 use super::{Shared, cssom::query, illegal, this_element};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use boa_engine::{
-    Context, JsResult, JsString, JsValue,
+    Context, JsObject, JsResult, JsString, JsValue,
     object::builtins::{JsArray, JsArrayBuffer, JsTypedArray, JsUint8ClampedArray},
 };
 use lode_image::{DecodedImage, ImageLimits};
@@ -196,11 +196,30 @@ fn index(i: usize, stride: u32, x: i32, y: i32, w: u32, h: u32) -> Option<usize>
     (px < w && py < h).then(|| (py as usize * w as usize + px as usize) * 4)
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    super::platform::factory(
+/// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
+/// never calls into the binding.
+pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("canvas.js"),
+    hooks: &[meta, valid, paint, pixels],
+};
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    canvas: &JsObject,
+) -> JsResult<()> {
+    let global = ctx.global_object();
+    lazy.defer(
         ctx,
-        include_str!("canvas.js"),
-        &[meta, valid, paint, pixels],
-    )?;
-    Ok(())
+        &BINDING,
+        &[
+            (canvas, "width"),
+            (canvas, "height"),
+            (canvas, "getContext"),
+            (canvas, "toDataURL"),
+            (&global, "CanvasRenderingContext2D"),
+            (&global, "ImageData"),
+            (&global, "CanvasGradient"),
+        ],
+    )
 }
