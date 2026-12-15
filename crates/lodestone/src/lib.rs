@@ -2258,6 +2258,23 @@ impl View {
                     page.transitions.overrides(),
                 );
             }
+            // Values that depend on the viewport may have changed under a transition style:
+            // those transitions start in this update, with their start values shown.
+            if transitions::after_style(page, self.anim_now) {
+                let mut sheets: Vec<&lode_css::Stylesheet> =
+                    vec![lode_css::user_agent_stylesheet()];
+                sheets.extend(page.author.iter());
+                (page.styles, page.layout, _, _) = style_and_layout_animated(
+                    &page.document,
+                    &sheets,
+                    &page.fonts.ctx,
+                    self.viewport.style_viewport(),
+                    self.viewport.css_size(),
+                    None,
+                    (&page.layout_cache, &page.images.by_node),
+                    page.transitions.overrides(),
+                );
+            }
             page.refresh_scroll();
             self.counters.restyles += 1;
             self.counters.relayouts += 1;
@@ -3679,6 +3696,7 @@ impl View {
         if freed > 0 {
             let doc = &page.document;
             page.styles.forget_dead(doc);
+            page.transitions.forget_dead(doc);
             page.offsets.retain(|id, _| doc.contains(*id));
         }
     }
@@ -3813,6 +3831,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
     if page.document.has_pending_mutations() {
         let batch = page.document.take_mutations();
         page.dirty.absorb(&page.document, &page.styles, &batch);
+        transitions::note_removed(page, &batch);
         // A `<base>` that changed re-resolves images, sheets (dirtied with the `<base>`
         // mutation itself) and links.
         let mut base_changed = false;
@@ -3888,6 +3907,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
             page.document.set_active(active);
             let batch = page.document.take_mutations();
             page.dirty.absorb(&page.document, &page.styles, &batch);
+            transitions::note_removed(page, &batch);
         }
     }
     if let (Some(nav), false) = (page.nav, blocked.is_empty()) {

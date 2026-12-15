@@ -3144,6 +3144,10 @@ pub enum Origin {
     Author,
 }
 
+/// Most recomputed elements with a transition style noted between two
+/// `Transitions::after_style` calls; more make the next one examine the whole document.
+const MAX_NOTED_RESTYLES: usize = 1 << 16;
+
 /// Computed styles for every element of a document, indexed by `NodeId::index()`.
 /// Non-element nodes and elements outside the tree have no entry.
 #[derive(Clone, Debug, Default)]
@@ -3183,6 +3187,11 @@ pub struct StyledDocument {
     /// The styles elements with a `transition-*` style had before they were restyled, until
     /// `Transitions::after_style` takes them.
     before_change: HashMap<NodeId, SharedStyle>,
+    /// Elements the cascade recomputed with a `transition-*` style before or after, until
+    /// `Transitions::after_style` takes them; `restyled_all` when every element must be
+    /// examined (a new document, or the list overflowed).
+    restyled: Vec<NodeId>,
+    restyled_all: bool,
 }
 
 impl PseudoSet {
@@ -3294,6 +3303,8 @@ impl StyledDocument {
             anim_base: HashMap::new(),
             has_transitions: false,
             before_change: HashMap::new(),
+            restyled: Vec::new(),
+            restyled_all: true,
         }
     }
     /// Whether some element was computed with a non-initial `transition-*` style (a document
@@ -3306,6 +3317,22 @@ impl StyledDocument {
     }
     pub(crate) fn set_before_change(&mut self, el: NodeId, style: SharedStyle) {
         self.before_change.insert(el, style);
+    }
+    /// Records that the cascade recomputed `el`, which has or had a transition style.
+    pub(crate) fn note_restyled(&mut self, el: NodeId) {
+        if self.restyled_all {
+            return;
+        }
+        if self.restyled.len() >= MAX_NOTED_RESTYLES {
+            self.restyled = Vec::new();
+            self.restyled_all = true;
+            return;
+        }
+        self.restyled.push(el);
+    }
+    pub(crate) fn take_restyled(&mut self) -> (Vec<NodeId>, bool) {
+        let all = std::mem::replace(&mut self.restyled_all, false);
+        (std::mem::take(&mut self.restyled), all)
     }
     pub(crate) fn take_before_change(&mut self) -> HashMap<NodeId, SharedStyle> {
         std::mem::take(&mut self.before_change)

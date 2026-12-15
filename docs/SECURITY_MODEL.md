@@ -1521,7 +1521,12 @@ to 10^7 s and `steps()` to 10^6 steps. Time comes only from `View::pump(now)`:
 while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
 `now` itself, so a page cannot make the embedder busy-loop with transitions.
 Each frame restyles only the elements with running transitions (and what
-inherits from them) and relayouts incrementally. Interpolated lengths and
+inherits from them) and relayouts incrementally. After a rendering update only
+the elements it restyled and those with running transitions are examined for new
+transitions (at most 65 536 noted between two updates; more fall back to one
+walk over the document). Elements taken out of the tree are noted (at most
+65 536 waiting at once) so that they come back without a before-change style.
+Interpolated lengths and
 numbers are clamped to the property's range (non-negative widths, paddings and
 blur, opacity in 0..1), and every animated length, number and transform argument
 to ±10^7 with NaN as 0, however far an easing function overshoots. Transition events are dispatched once per pump; at most

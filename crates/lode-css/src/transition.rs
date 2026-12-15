@@ -17,9 +17,14 @@
 //! source or target.
 //!
 //! After each rendering update the embedder calls [`Transitions::after_style`], which compares
-//! the after-change values of every element that has a non-initial `transition-*` style with the
-//! ones it saw last time and starts, reverses or cancels transitions (CSS Transitions 1 §3), and
-//! [`Transitions::tick`] with the frame time, which advances them, completes them and queues
+//! the after-change values of the elements with a non-initial `transition-*` style with the ones
+//! it saw last time and starts, reverses or cancels transitions (CSS Transitions 1 §3). It only
+//! examines what the update recomputed: the cascade notes every element it visits that has or
+//! had a transition style (an incremental restyle visits every element whose style can have
+//! changed, children reached by an inherited change included), plus the elements with running
+//! transitions; only after a full restyle (a new `StyledDocument`) does it walk the document.
+//! The embedder also calls [`Transitions::tick`] with the frame time, which advances them,
+//! completes them and queues
 //! the `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` events.
 //! Both return the elements whose overrides changed; the embedder restyles them.
 //!
@@ -1568,7 +1573,19 @@ pub struct Transitions {
     overrides: Overrides,
     running: usize,
     events: Vec<TransitionEvent>,
+    /// Elements examined by the last `after_style`.
+    scanned: usize,
+    /// Elements taken out of the tree since the last `after_style` (see
+    /// [`Transitions::note_removed`]).
+    removed: Vec<NodeId>,
+    /// Removed elements not seen back in the tree yet: the stored style of one that comes back
+    /// is not its before-change style.
+    detached: HashSet<NodeId>,
 }
+
+/// Most removed elements noted between two rendering updates; past it the rest are not noted
+/// (they may transition from the style they had before they were taken out).
+const MAX_NOTED_REMOVALS: usize = 1 << 16;
 
 impl Transitions {
     pub fn new() -> Self {
@@ -1588,6 +1605,40 @@ impl Transitions {
     /// Takes the queued events, in order.
     pub fn take_events(&mut self) -> Vec<TransitionEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// How many elements the last [`Transitions::after_style`] examined (for tests: an edit on
+    /// a page with many transition styles examines only what was restyled).
+    pub fn last_scanned(&self) -> usize {
+        self.scanned
+    }
+
+    /// Notes that `node` and its subtree were taken out of the tree. They have no before-change
+    /// style when they come back, in a later update or in the same one (a move): their running
+    /// transitions are cancelled and their records dropped at the next
+    /// [`Transitions::after_style`].
+    pub fn note_removed(&mut self, doc: &Document, styles: &StyledDocument, node: NodeId) {
+        if !self.needs_scan(styles) {
+            return;
+        }
+        for n in doc.descendants(node) {
+            if self.removed.len() + self.detached.len() >= MAX_NOTED_REMOVALS {
+                return;
+            }
+            if doc.element(n).is_some() {
+                self.removed.push(n);
+            }
+        }
+    }
+
+    /// Forgets the elements that are not in `doc` any more (freed nodes).
+    pub fn forget_dead(&mut self, doc: &Document) {
+        let before: usize = self.records.values().map(|r| r.running.len()).sum();
+        self.records.retain(|id, _| doc.contains(*id));
+        let after: usize = self.records.values().map(|r| r.running.len()).sum();
+        self.running -= before - after;
+        self.overrides.map.retain(|id, _| doc.contains(*id));
+        self.detached.retain(|id| doc.contains(*id));
     }
 
     /// Whether events wait for [`Transitions::take_events`].
@@ -1634,31 +1685,60 @@ impl Transitions {
         // The styles that elements with a transition style had before this update, for the
         // properties whose before-change value is not recorded yet (a transition declared only
         // in the new style, or a newly listed property).
-        let previous = styles.take_before_change();
+        let mut previous = styles.take_before_change();
+        let (restyled, everything) = styles.take_restyled();
+        // Elements taken out of the tree lose their before-change style and their transitions.
+        let mut gone = Vec::new();
+        for el in std::mem::take(&mut self.removed) {
+            previous.remove(&el);
+            self.detached.insert(el);
+            gone.push(el);
+        }
         let styles = &*styles;
-        let mut seen: HashSet<NodeId> = HashSet::new();
+        // A style change can only start or cancel a transition on an element whose style was
+        // recomputed (an inherited change recomputes the children it reaches): the elements the
+        // cascade visited with a transition style before or after, and the elements with running
+        // transitions (they may have left the tree or been hidden). After a full restyle (a new
+        // `StyledDocument`) every element with a transition style or a record.
+        let mut candidates: Vec<NodeId> = if everything {
+            doc.descendants(doc.root())
+                .filter(|&n| {
+                    self.records.contains_key(&n)
+                        || styles.get(n).is_some_and(|s| s.transition.is_some())
+                })
+                .chain(self.records.keys().copied())
+                .collect()
+        } else {
+            restyled
+        };
+        candidates.extend(
+            self.records
+                .iter()
+                .filter(|(_, r)| !r.running.is_empty())
+                .map(|(k, _)| *k),
+        );
+        candidates.sort_by_key(|n| (n.index(), n.generation()));
+        candidates.dedup();
+        self.scanned = candidates.len();
+        // Cancelled first: a removed element that is back gets a fresh record below.
+        self.forget_gone(doc, &mut gone, now, &mut changed);
         let mut tracked = Vec::new();
-        let with_style = styles.has_transitions();
-        for el in doc.descendants(doc.root()) {
-            if doc.element(el).is_none() {
-                continue;
-            }
-            let has_rec = self.records.contains_key(&el);
-            let Some(style) = styles.get(el) else {
-                continue;
-            };
-            let ts = if with_style {
-                style.transition.as_deref()
+        for el in candidates {
+            let style = if doc.element(el).is_some() && connected(doc, el) {
+                styles.get(el)
             } else {
                 None
             };
-            if ts.is_none() && !has_rec {
+            let Some(style) = style.filter(|s| s.display != Display::None) else {
+                if self.records.contains_key(&el) {
+                    gone.push(el);
+                }
+                continue;
+            };
+            let ts = style.transition.as_deref();
+            if ts.is_none() && !self.records.contains_key(&el) {
                 continue;
             }
-            if style.display == Display::None {
-                continue;
-            }
-            seen.insert(el);
             tracked.clear();
             if let Some(ts) = ts {
                 ts.tracked(&mut tracked);
@@ -1669,7 +1749,9 @@ impl Transitions {
                 }
             }
             let base = |p: Prop| styles.anim_base(el, p).cloned().or_else(|| read(style, p));
-            let prev = previous.get(&el);
+            // Back in the tree: no before-change style.
+            let back = !self.detached.is_empty() && self.detached.remove(&el);
+            let prev = previous.get(&el).filter(|_| !back);
             let rec = self.records.entry(el).or_default();
             let mut new_after = Vec::with_capacity(tracked.len());
             let mut touched = false;
@@ -1763,19 +1845,40 @@ impl Transitions {
             self.running -= before - rec.running.len();
             touched |= before != rec.running.len();
             rec.after = new_after;
+            // An element without a transition style and without running transitions needs no
+            // record.
+            if ts.is_none() && rec.running.is_empty() {
+                self.records.remove(&el);
+            }
             if touched {
                 changed.push(el);
             }
         }
-        // Elements that left the tree, lost their transition style or are `display: none`.
-        let mut gone: Vec<NodeId> = self
-            .records
-            .keys()
-            .filter(|k| !seen.contains(k))
-            .copied()
-            .collect();
-        gone.sort_by_key(|n| n.index());
-        for el in gone {
+        // Elements that left the tree or are `display: none`.
+        self.forget_gone(doc, &mut gone, now, &mut changed);
+        changed.sort_by_key(|n| (n.index(), n.generation()));
+        changed.dedup();
+        for &el in &changed {
+            if let (Some(r), Some(_)) = (self.records.get_mut(&el), now) {
+                for run in &mut r.running {
+                    run.current = run.value(now);
+                }
+            }
+            self.refresh_override(el);
+        }
+        self.events.truncate(MAX_QUEUED_EVENTS);
+        changed
+    }
+
+    /// Drops the records of `gone` and cancels their running transitions.
+    fn forget_gone(
+        &mut self,
+        doc: &Document,
+        gone: &mut Vec<NodeId>,
+        now: Option<Instant>,
+        changed: &mut Vec<NodeId>,
+    ) {
+        for el in gone.drain(..) {
             if let Some(rec) = self.records.remove(&el) {
                 self.running -= rec.running.len();
                 if !rec.running.is_empty() {
@@ -1793,20 +1896,6 @@ impl Transitions {
                 }
             }
         }
-        // Records without running transitions and without a transition style are dropped.
-        self.records.retain(|el, r| {
-            !r.running.is_empty() || styles.get(*el).is_some_and(|s| s.transition.is_some())
-        });
-        for &el in &changed {
-            if let (Some(r), Some(_)) = (self.records.get_mut(&el), now) {
-                for run in &mut r.running {
-                    run.current = run.value(now);
-                }
-            }
-            self.refresh_override(el);
-        }
-        self.events.truncate(MAX_QUEUED_EVENTS);
-        changed
     }
 
     /// Advances the running transitions to `now`: queues their events, drops the finished ones
@@ -1889,6 +1978,19 @@ impl Transitions {
     pub fn next_wakeup(&self, now: Instant, frame: std::time::Duration) -> Option<Instant> {
         (self.running > 0).then(|| now + frame)
     }
+}
+
+/// Whether `el` is in the document tree.
+fn connected(doc: &Document, el: NodeId) -> bool {
+    let root = doc.root();
+    let mut cur = Some(el);
+    while let Some(n) = cur {
+        if n == root {
+            return true;
+        }
+        cur = doc.get(n).and_then(|x| x.parent());
+    }
+    false
 }
 
 fn new_run(
