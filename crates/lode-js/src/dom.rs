@@ -274,6 +274,7 @@ pub(crate) struct Shared {
     ready: std::cell::Cell<ReadyState>,
     xml: std::cell::Cell<Option<&'static str>>,
     charset: std::cell::Cell<&'static str>,
+    referrer: RefCell<String>,
     doc: Rc<RefCell<Document>>,
     map: RefCell<HashMap<NodeId, WeakGc<WrapCell>>>,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
@@ -307,6 +308,7 @@ impl Shared {
             ready: std::cell::Cell::new(ReadyState::Complete),
             xml: Default::default(),
             charset: std::cell::Cell::new("UTF-8"),
+            referrer: RefCell::default(),
             doc,
             map: RefCell::new(HashMap::new()),
             released: RefCell::new(Vec::new()),

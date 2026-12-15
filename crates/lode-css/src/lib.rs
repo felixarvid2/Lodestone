@@ -4101,6 +4101,14 @@ impl MediaCondition {
         )
     }
 
+    /// Evaluate media types for the script print lifecycle without affecting screen styles.
+    pub fn parse_print(text: &str) -> Self {
+        Self(
+            media::parse_list_for(&tokenizer::tokenize(text), "print")
+                .unwrap_or_else(|_| media::MediaQueryList::never()),
+        )
+    }
+
     /// Whether the list matches `viewport` (the empty list matches). Evaluated like an `@media`
     /// prelude; used for `<source media>` of `<picture>`.
     pub fn matches(&self, viewport: Viewport) -> bool {

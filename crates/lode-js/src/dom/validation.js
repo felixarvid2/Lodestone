@@ -50,7 +50,7 @@
     const request=bind(form.requestSubmit);
     method(form,"requestSubmit",function(button){
         if(button!=null){
-            if(!(button instanceof HTMLInputElement||button instanceof HTMLButtonElement)||!["submit","image"].includes(button.type))throw new TypeError("Expected submit button");
+            if(!(button instanceof HTMLInputElement||button instanceof HTMLButtonElement)||(button.type!=="submit"&&button.type!=="image"))throw new TypeError("Expected submit button");
             if(owner(button)!==this)fail("NotFoundError");
         }
         if(attr(this,"novalidate")!==null||(button&&attr(button,"formnovalidate")!==null)||check(this,true,true,true))request(this,button);
@@ -94,7 +94,14 @@
         delete(k){k=str(k);op(get(slots,this),7,k,false);return super.delete(k)}
         clear(){for(const k of this)this.delete(k)}
     }
-    const encode=JSON.stringify, FileType=File;
+    const encode=JSON.stringify,desc=Object.getOwnPropertyDescriptor;
+    const fileName=bind(desc(File.prototype,"name").get),blobSize=bind(desc(Blob.prototype,"size").get);
+    function fieldValue(v){
+        if(v!==null&&typeof v==="object"){
+            try{fileName(v);return v}catch{}
+        }
+        return str(v);
+    }
     const history=bare([],null);
     let used=0,historySize=0;
     function fields(value){
@@ -102,15 +109,15 @@
         if(typeof FormData!=="undefined"&&value instanceof FormData){
             for(const pair of value){
                 if(list.length>=1024)fail("QuotaExceededError");
-                const v=pair[1];list[list.length]=bare([str(pair[0]),v instanceof FileType?v:str(v)],null);
+                const v=pair[1];list[list.length]=bare([str(pair[0]),fieldValue(v)],null);
             }
-        }else if(value!==null)list[0]=bare(["",value instanceof FileType?value:str(value)],null);
+        }else if(value!==null)list[0]=bare(["",fieldValue(value)],null);
         return list;
     }
     function cost(list){
         let size=0;
         for(let i=0;i<list.length;i++){
-            const item=list[i],v=item[1];size+=32+item[0].length*2+(v instanceof FileType?v.size:v.length*2);
+            const item=list[i],v=item[1];size+=32+item[0].length*2+(typeof v==="string"?v.length*2:blobSize(v)+fileName(v).length*2);
         }
         return size;
     }
@@ -142,7 +149,7 @@
             if(used-s.size+size>4194304)fail("QuotaExceededError");
             const text=bare([],null);
             for(let i=0;i<items.length;i++){
-                const v=items[i][1];text[i]=bare([items[i][0],v instanceof FileType?v.name:v],null);
+                const v=items[i][1];text[i]=bare([items[i][0],typeof v==="string"?v:fileName(v)],null);
             }
             op(el,6,encode(text));
             used+=size-s.size;s.size=size;s.items=items;

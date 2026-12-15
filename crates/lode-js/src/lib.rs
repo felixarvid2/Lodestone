@@ -463,10 +463,10 @@ impl JsContext {
         } else {
             None
         };
+        dom::permissions::trusted_dispatch(&self.ctx, event);
         if !listen && picker.is_none() {
             return Ok(true);
         }
-        dom::permissions::trusted_dispatch(&self.ctx, Some(event));
         let mut result = if listen {
             self.eval(&format!("{}()", dom::host::HOST_ENTRY))
         } else {
@@ -483,7 +483,6 @@ impl JsContext {
         {
             result = Err(e)
         }
-        dom::permissions::trusted_dispatch(&self.ctx, None);
         self.sweep_wrappers();
         match result? {
             Value::Bool(b) => Ok(b),

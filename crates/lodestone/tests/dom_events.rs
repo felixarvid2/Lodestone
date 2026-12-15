@@ -2271,3 +2271,147 @@ fn number_steps_use_the_same_scale_as_validation() {
         );
     });
 }
+
+#[test]
+fn rejected_drop_never_constructs_script_visible_files() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<div></div><script>
+          Object.defineProperty(File.prototype,"type",{get(){console.log("unexpected file");return "text/plain"}});
+          document.ondragover=e=>console.log(e.dataTransfer.items[0].type,e.dataTransfer.files.length);
+        </script>"#,
+        );
+        let file = lodestone::PickedFile {
+            name: "example.txt".into(),
+            content_type: "text/plain".into(),
+            bytes: vec![65],
+            last_modified: 0,
+        };
+        assert!(!v.drop_external(10., 10., "", vec![file]));
+        assert_eq!(messages(&settle(&mut v)), ["text/plain 0"]);
+    });
+}
+#[test]
+fn external_drop_keeps_files_protected_until_accepted() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<div></div><script>
+ const t=document.querySelector("div");let saved;
+ t.ondragover=e=>{const d=e.dataTransfer;saved=d.items[1];console.log(d.types.join(),d.files.length,saved.getAsFile()===null);e.preventDefault()};
+ t.ondrop=e=>{const d=e.dataTransfer;console.log(d.getData("text"),d.files[0].name,d.items[1].getAsFile().size,saved.getAsFile()===null)};
+ </script>"#,
+        );
+        let file = lodestone::PickedFile {
+            name: "a.txt".into(),
+            content_type: "text/plain".into(),
+            bytes: vec![65],
+            last_modified: 0,
+        };
+        assert!(v.drop_external(10., 10., "hello", vec![file.clone()]));
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["text/plain,Files 0 true", "hello a.txt 1 true"]
+        );
+        assert!(!v.drop_external(10., 10., "", vec![file; 33]));
+        assert!(!v.drop_external(10., 10., &"x".repeat(524289), vec![]));
+    });
+}
+#[test]
+fn print_media_is_transient_and_reentrant_print_is_ignored() {
+    big_stack(|| {
+        let (_, ev) = load(
+            true,
+            r#"<script>
+ const p=matchMedia("print"),s=matchMedia("screen");
+ onbeforeprint=()=>{console.log("before",p.matches,s.matches);print()};
+ onafterprint=()=>console.log("after",matchMedia("only print and (min-width:1px)").matches);
+ print();console.log("screen",p.matches,s.matches)
+ </script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            ["before true false", "after true", "screen false true"]
+        );
+    });
+}
+#[test]
+fn physical_activation_is_shared_and_consumed_once_for_clipboard_and_share() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}button{height:50px;width:180px}</style>
+ <button>act</button><script>
+ const t=document.querySelector("button"),a=navigator.userActivation;
+ console.log(a.hasBeenActive,a.isActive,document.execCommand("copy"));
+ document.oncopy=e=>{e.preventDefault();e.clipboardData.setData("text","copy")};
+ t.onpointerdown=()=>console.log(a.hasBeenActive,a.isActive,document.execCommand("copy"),a.isActive);
+ t.onclick=()=>navigator.share({text:"test"}).catch(e=>console.log("blocked",a.isActive));
+ t.click();
+ </script>"#,
+            |r| match r {
+                R::WriteClipboard(s) if s == "copy" => D::Grant,
+                R::Share { .. } => D::Grant,
+                _ => D::Deny,
+            },
+        );
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["false false false", "blocked false"]
+        );
+        click_row(&mut v, 0);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["true true true false", "blocked false"]
+        );
+    });
+}
+#[test]
+fn host_can_exchange_png_clipboard_items_only_with_explicit_grants() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}button{height:50px;width:180px}</style>
+ <button>act</button><script>
+ document.querySelector("button").onclick=async()=>{
+ const [item]=await navigator.clipboard.read();
+ const b=await item.getType("image/png");console.log(item instanceof ClipboardItem,b.type,b.size);
+ await navigator.clipboard.write([item]);console.log("sent",navigator.userActivation.isActive);
+ try{await navigator.clipboard.write([item])}catch(e){console.log(e.name)}
+ };
+ </script>"#,
+            |r| match r {
+                R::ReadClipboard => D::ClipboardPng(b"\x89PNG\r\n\x1a\n".to_vec()),
+                R::WriteClipboardPng(bytes) if bytes.len() == 8 => D::Grant,
+                _ => D::Deny,
+            },
+        );
+        settle(&mut v);
+        click_row(&mut v, 0);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["true image/png 8", "sent false", "NotAllowedError"]
+        );
+    });
+}
+
+#[test]
+fn timeline_buffered_observation_take_records_and_disconnect() {
+    big_stack(|| {
+        let (mut v, _) = load(true, "<div>text</div><script>void 0</script>");
+        let _ = v.render();
+        v.evaluate_script(r#"
+ const types=PerformanceObserver.supportedEntryTypes;
+ const o=new PerformanceObserver(()=>console.log("unexpected"));
+ o.observe({type:"paint",buffered:true});
+ console.log(types.includes("resource"),types.includes("navigation"),o.takeRecords().map(e=>e.name).join(),o.takeRecords().length);
+ o.disconnect();o.observe({entryTypes:["mark","measure"]});
+ performance.mark("test");performance.measure("measure","test");console.log(o.takeRecords().length);o.disconnect()
+ "#);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["true true first-paint,first-contentful-paint 0", "2"]
+        );
+    });
+}

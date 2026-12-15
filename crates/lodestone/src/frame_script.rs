@@ -344,8 +344,12 @@ impl FrameScript {
 
     pub(crate) fn update_visibility(&mut self, doc: &mut Document, run: &FrameRun) {
         if self.started {
-            self.host.update_online(doc, run.online);
-            self.host.update_visibility(doc, run.hidden, run.max_touch);
+            // Runs the frame's `online`, `offline` and `visibilitychange` listeners: guarded as
+            // `run` is.
+            self.host.guarded(doc, |host, doc| {
+                host.update_online(doc, run.online);
+                host.update_visibility(doc, run.hidden, run.max_touch);
+            });
         } else {
             self.host.online = run.online;
             self.host.configure_view(run.hidden, run.max_touch);
@@ -364,6 +368,28 @@ impl FrameScript {
     /// Runs what is due in the frame's document `doc`: its parsed scripts the first time, then
     /// its loads, timers and animation frames.
     pub(crate) fn run(
+        &mut self,
+        doc: &mut Document,
+        now: Instant,
+        viewport: lode_css::Viewport,
+    ) -> OneRun {
+        // A panic inside the frame's context ends scripting for this frame only (see
+        // `ScriptHost::guarded`); the lease is given back while it unwinds.
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_unguarded(doc, now, viewport)
+        }));
+        run.unwrap_or_else(|_| {
+            self.host.poison_after_panic(doc);
+            OneRun {
+                mutated: true,
+                loaded: false,
+                next_wakeup: None,
+                events: self.host.take_events(),
+            }
+        })
+    }
+
+    fn run_unguarded(
         &mut self,
         doc: &mut Document,
         now: Instant,
@@ -440,11 +466,15 @@ impl FrameScript {
         {
             return Delivery::Gone;
         }
-        let lease = Lease::new(self.host.layout_slot(), &self.sheets);
-        let allowed = self.host.dispatch(doc, target, event);
-        drop(lease);
+        let sheets = &self.sheets;
+        let allowed = self.host.guarded(doc, |host, doc| {
+            let lease = Lease::new(host.layout_slot(), sheets);
+            let allowed = host.dispatch(doc, target, event);
+            drop(lease);
+            allowed
+        });
         Delivery::Done {
-            allowed,
+            allowed: allowed.unwrap_or(true),
             mutated: take_mutated(doc) || self.sheets_dirty(),
             events: self.host.take_events(),
         }

@@ -969,11 +969,16 @@ impl View {
         let (Some(host), Some(doc)) = (run.host.as_mut(), run.doc.as_mut()) else {
             return None;
         };
-        let result = f(host, doc);
-        host.schedule_inserted(doc);
+        // A panic inside the context (an engine bug the page reached) ends scripting for the
+        // page, not the view: see `ScriptHost::guarded`.
+        let result = host.guarded(doc, |host, doc| {
+            let result = f(host, doc);
+            host.schedule_inserted(doc);
+            result
+        });
         drop(run);
         self.apply_script_history();
-        Some(result)
+        result
     }
 }
 
@@ -1287,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_inside_a_run_leaves_the_page_whole() {
+    fn a_panic_inside_a_run_leaves_the_page_whole_and_ends_its_scripting() {
         big_stack(|| {
             let engine = Engine::new(EngineConfig {
                 scripting: true,
@@ -1300,13 +1305,12 @@ mod tests {
                 url,
             );
             v.drain_events();
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                v.run_in_page(|_, doc| {
-                    assert!(doc.len() > 3, "the real document is lent");
-                    panic!("boom");
-                })
-            }));
-            assert!(r.is_err());
+            // The panic does not leave the run (`ScriptHost::guarded`).
+            let r = v.run_in_page(|_, doc| {
+                assert!(doc.len() > 3, "the real document is lent");
+                panic!("boom");
+            });
+            assert!(r.is_none());
             // The page, its document, its script host and the lease are all back.
             assert_eq!(v.title().as_deref(), Some("t"));
             let page = v.page.as_ref().expect("page restored");
@@ -1314,17 +1318,19 @@ mod tests {
             assert!(page.document.len() > 3, "document restored");
             let slot = page.script.as_ref().unwrap().layout_slot();
             assert!(slot.borrow().is_none(), "the lease is closed");
-            // Script still runs and sees the document.
-            assert!(v.evaluate_script("console.log(document.getElementById('a').textContent)"));
-            let logs: Vec<_> = v
+            // The context is gone and scripting ended for the page, with an error.
+            assert!(page.script.as_ref().unwrap().el.is_none());
+            assert!(!v.evaluate_script("console.log(1)"));
+            let errors: Vec<_> = v
                 .drain_events()
                 .into_iter()
                 .filter_map(|e| match e {
-                    crate::ViewEvent::Console { message, .. } => Some(message),
+                    crate::ViewEvent::ScriptError { message } => Some(message),
                     _ => None,
                 })
                 .collect();
-            assert_eq!(logs, ["x"]);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].contains("internal engine error"), "{errors:?}");
         });
     }
 }

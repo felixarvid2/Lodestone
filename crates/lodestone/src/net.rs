@@ -221,6 +221,7 @@ pub(crate) struct FetchedDocument {
     /// The `Refresh` response header, unparsed (see the `refresh` module).
     pub refresh: Option<String>,
     pub modified: Option<i64>,
+    pub document_referrer: Option<Url>,
     /// The `Referrer-Policy` response header, parsed (`Default` if absent or without a
     /// recognised token); the start of the page's policy (see the `referrer` module).
     pub referrer_policy: lode_net::ReferrerPolicy,
@@ -509,6 +510,7 @@ pub(crate) fn fetch_document(
             body: Vec::new(),
             refresh: None,
             modified: None,
+            document_referrer: None,
             referrer_policy,
             csp: lode_net::Csp::default(),
             download: Some(download_of(mime)),
@@ -526,6 +528,7 @@ pub(crate) fn fetch_document(
             body: Vec::new(),
             refresh: None,
             modified: None,
+            document_referrer: None,
             referrer_policy,
             csp: lode_net::Csp::default(),
             download: Some(download_of(Some(m.clone()))),
@@ -537,6 +540,7 @@ pub(crate) fn fetch_document(
         kind,
         body,
         refresh,
+        document_referrer: response.referrer,
         modified: response
             .response
             .header("last-modified")

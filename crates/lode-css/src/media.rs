@@ -467,6 +467,9 @@ impl MediaQueryList {
 /// Parses an `@media` prelude (any tokens, whitespace included). Returns an error message
 /// when the list exceeds the caps; malformed individual queries become `not all`.
 pub(crate) fn parse_media_query_list(prelude: &[Token]) -> Result<MediaQueryList, String> {
+    parse_list_for(prelude, "screen")
+}
+pub(crate) fn parse_list_for(prelude: &[Token], medium: &str) -> Result<MediaQueryList, String> {
     if prelude.len() > MAX_PRELUDE_TOKENS {
         return Err(format!(
             "@media rule dropped: prelude longer than {MAX_PRELUDE_TOKENS} tokens"
@@ -505,7 +508,7 @@ pub(crate) fn parse_media_query_list(prelude: &[Token]) -> Result<MediaQueryList
     Ok(MediaQueryList {
         queries: parts
             .into_iter()
-            .map(|p| parse_query(p).unwrap_or(Query::NotAll))
+            .map(|p| parse_query(p, medium).unwrap_or(Query::NotAll))
             .collect(),
     })
 }
@@ -596,7 +599,7 @@ fn opens_condition(toks: &[Token]) -> bool {
         || (toks.first().and_then(ident_lc).as_deref() == Some("not") && paren(toks.get(1)))
 }
 
-fn parse_query(toks: &[Token]) -> Option<Query> {
+fn parse_query(toks: &[Token], medium: &str) -> Option<Query> {
     if opens_condition(toks) {
         return Some(Query::Q {
             negate: false,
@@ -631,7 +634,7 @@ fn parse_query(toks: &[Token]) -> Option<Query> {
     };
     Some(Query::Q {
         negate,
-        type_matches: Some(matches!(ty.as_str(), "all" | "screen")),
+        type_matches: Some(ty == "all" || ty == medium),
         cond,
     })
 }

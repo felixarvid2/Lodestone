@@ -169,7 +169,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     url::install(ctx)?;
     super::platform::factory(ctx, include_str!("web/pattern.js"), &[pattern::groups])?;
     blob::install(ctx)?;
-    super::platform::factory(ctx, include_str!("web/streams.js"), &[])?;
+    super::platform::factory(ctx, include_str!("web/streams.js"), &[encoding::transfer])?;
     compression::install(ctx)?;
     Ok(())
 }

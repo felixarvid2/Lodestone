@@ -1696,11 +1696,19 @@ invalid patterns are ignored. Validation shares the existing bounded control sca
 
 ### Editing, data transfer and host permissions
 
-Clipboard writes and fullscreen requests require an unconsumed dispatch of trusted primary
-input or a non-shortcut key press in the same context and a host grant. This activation is
-limited to the native dispatch, with no grace period or sharing across frames. Synthetic events
-cannot grant it. Opaque contexts cannot call the handler. Every embedding iframe must have
-allowfullscreen. Requests are capped at 128 per document and clipboard strings at 64 KiB.
+Clipboard writes, sharing and fullscreen require a host grant and an unconsumed
+primary pointer press or non-shortcut key press in the same context. The JS binding
+expires transient activation after five seconds of monotonic time. Compatibility
+mouse and click events do not renew it. Synthetic events cannot grant it. No token
+crosses frames. Opaque contexts cannot call the handler. Every embedding iframe
+must have allowfullscreen. Requests are capped at 128 per document and clipboard
+strings at 64 KiB. Clipboard writes accept one item with up to two representations.
+PNG bytes take precedence and are limited to 1 MiB. The binding checks the PNG
+signature only. Hosts must treat the bytes as untrusted. External drops take up
+to 512 KiB of UTF-8 and 32 host files totalling at most 1 MiB. File names and MIME
+types have the same 255-byte limits and path checks as file selection.
+Protected drag events expose types only. File construction is deferred until the target
+accepts the drop by canceling dragover.
 A drag store has at most 64 items and 524288 UTF-16 code units. Earlier event facades close
 after dispatch. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
 
@@ -1908,7 +1916,8 @@ text code units. The internal JSON bridge accepts 8 Mi UTF-16 code units for
 escaping overhead. Submission checks the normalized entry list and the encoded
 request against the native 1 MiB limits. Associated controls have a combined
 4 MiB allowance for live values and restoration data, counting two bytes per
-text code unit, file sizes and 32 bytes per pair. Same-document history keeps
+text code unit including filenames, file sizes and 32 bytes per pair. File
+sizes come from internal blob data even if script overrides the size getter. Same-document history keeps
 up to 32 snapshots within another 4 MiB. The native custom-entry cap still applies.
 
 ### Numeric control conversion
@@ -1917,6 +1926,26 @@ Calendar fields accept positive years with four to six digits within the
 ECMAScript time range of ±8,640,000,000,000,000 ms. Fractional seconds have
 at most three digits. Stepping uses arithmetic and a bounded year search,
 independent of the requested step count. Existing control size limits apply.
+
+### Document and hyperlink bindings
+
+HTML parsing and replacement reuse the 16 KiB input, tree depth, document and
+node limits. Serialization retains the 1 MiB output limit, including escaping
+and XML namespace declarations. Rel lists use the class token limits.
+The final request's already-filtered referrer is passed to the document.
+No navigation or additional network request is performed by link reflection.
+Setting document.domain always raises SecurityError.
+
+### Byte streams and text conversion
+
+Each readable byte stream has separate 2 MiB budgets for queued chunks
+and pending reads. Both queues are limited to 1,024 entries. A subview
+charges the full backing buffer. This includes caller-supplied buffers
+and automatic allocation. Transferring a buffer detaches the old view.
+Each tee branch has its own queue limits. Overflow errors the branches
+and cancels the source. Text decoding accepts at most 1 MiB per input.
+The decoder retains the encoding's incremental state across chunks.
+The encoding stream holds at most one trailing high surrogate.
 
 ### JavaScript evaluation gate (`lode-js`, D11)
 
@@ -2064,6 +2093,33 @@ these facts:
   the native stack. Enable it only for trusted pages until the sandboxed renderer (D12, phase F).
   The view must run on a thread with a **64 MiB or larger stack** (`lode-shell
   --enable-javascript` reserves 256 MiB for the view thread in both window and PNG modes).
+- **Engine panics stay inside the page.** Boa 0.22 has bugs a page can reach that panic in
+  Rust. The known one is in the property inline cache: an entry for a property found on a
+  prototype is keyed on the receiver's shape only, so after the prototype's layout changes
+  (an accessor redefined as a data property) the cached slot is stale and can be out of bounds
+  (`vm/opcode/get/property.rs`). A page reaches it with its own accessor (`Object.create(p)`, a
+  cached read, then `Object.defineProperty(p, ...)` on a prototype with enough properties), or
+  through the global object when it is a prototype (`Object.create(window)`) and a lazy binding
+  redefines its placeholders at the checkpoint (see "Lazy bindings" in
+  [design/JS_GATE.md](design/JS_GATE.md)). The workspace does not abort on panic, so the view
+  catches them: every entry into a document's context (`View::run_in_page`, which covers
+  scripts, tasks, timers, microtask checkpoints, animation frames, events, fetch and
+  observer delivery and idle callbacks after the parse; the parser's script hook and the end of
+  the parse; a frame's runs, its `online`, `offline` and `visibilitychange` dispatch and its
+  delivered events) goes through `ScriptHost::guarded`, which catches the unwind, drops the
+  context without calling it again, gives up the document's script and module loads as a
+  deadline does (so the page's load still finishes), ends scripting for that document (an error
+  event "internal engine error") and returns. The document and layout
+  leases are given back by their guards while the panic unwinds, so the view keeps pumping and
+  rendering; other frames' contexts are not touched. `crates/lodestone/tests/engine_panic.rs`
+  panics in a page timer, during the parse, in a `DOMContentLoaded` listener, and in a frame's
+  script, `visibilitychange` and `message` listeners, and checks that a frame that panicked
+  with a script load in flight lets the page's load finish; each fails when its guard (or the
+  load cancellation) is removed. This is defence in depth, not a boundary: the panic hook still
+  prints; a panic that leaves shared state (the GC heap of the thread) broken may still
+  misbehave later; a second panic while the first unwinds (in a destructor inside Boa, or while
+  the dropped context's parts are dropped) aborts the process, as any double panic does; and an
+  abort (allocation failure, stack overflow) is not caught.
 - **Classic scripts.** The top-level HTML parser can run inline scripts. HTTP(S) pages with
   a fetcher can load external scripts. Data blocks, XHTML, SVG scripts, templates,
   iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares

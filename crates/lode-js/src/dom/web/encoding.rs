@@ -122,6 +122,21 @@ fn construct(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     .into())
 }
 
+/// Internal byte stream ownership transfer. Never consult a page-supplied
+/// buffer constructor, species, slice or transfer method.
+pub(super) fn transfer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let obj = args
+        .first()
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?;
+    let buffer = JsArrayBuffer::from_object(obj)?;
+    if buffer.byte_length() > 2 * MAX_BYTES {
+        return Err(limit());
+    }
+    let bytes = buffer.detach(&JsValue::undefined())?;
+    Ok(JsArrayBuffer::from_byte_block(bytes, ctx)?.into())
+}
+
 pub(super) fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     if value.is_undefined() {
         return Ok(vec![]);
