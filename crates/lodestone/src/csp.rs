@@ -99,16 +99,25 @@ pub(crate) fn wrap(
     csp: &Arc<Csp>,
     inner: Option<Arc<dyn ResourcePolicy>>,
 ) -> Option<Arc<dyn ResourcePolicy>> {
+    wrap_reporting(csp, inner, Reports::default())
+}
+pub(crate) fn wrap_reporting(
+    csp: &Arc<Csp>,
+    inner: Option<Arc<dyn ResourcePolicy>>,
+    reports: Reports,
+) -> Option<Arc<dyn ResourcePolicy>> {
     if csp.is_empty() {
         return inner;
     }
     Some(Arc::new(CspPolicy {
+        reports,
         csp: Arc::clone(csp),
         inner,
     }))
 }
 
 struct CspPolicy {
+    reports: Reports,
     csp: Arc<Csp>,
     inner: Option<Arc<dyn ResourcePolicy>>,
 }
@@ -121,11 +130,87 @@ impl ResourcePolicy for CspPolicy {
             &request.document_url,
             request.redirected,
         ) {
+            self.reports.denied(
+                request.destination,
+                &request.url,
+                &request.document_url,
+                request.redirected,
+            );
             return ResourceDecision::Block;
         }
         match &self.inner {
             Some(inner) => inner.resource_request(request),
             None => ResourceDecision::Allow,
         }
+    }
+}
+
+/// A passive, per-document log. Observation passes the core's answer through unchanged.
+/// Never report embedder vetoes, or a redirect path at a different origin.
+type Violation = (&'static str, String);
+#[derive(Default, Clone)]
+pub(crate) struct Reports(Arc<std::sync::Mutex<Vec<Violation>>>);
+impl Reports {
+    fn push(&self, kind: &'static str, value: String) {
+        if value.len() <= 4096
+            && let Ok(mut q) = self.0.lock()
+            && q.len() < 64
+        {
+            q.push((kind, value))
+        }
+    }
+    pub(crate) fn inline(&self, kind: &'static str) {
+        self.push(kind, "inline".into())
+    }
+    pub(crate) fn observe(
+        &self,
+        d: lode_net::Destination,
+        url: &lode_net::Url,
+        source: &lode_net::Url,
+        redirected: bool,
+        allowed: bool,
+    ) -> bool {
+        if !allowed {
+            self.denied(d, url, source, redirected)
+        }
+        allowed
+    }
+    pub(crate) fn denied(
+        &self,
+        d: lode_net::Destination,
+        url: &lode_net::Url,
+        source: &lode_net::Url,
+        redirected: bool,
+    ) {
+        use lode_net::Destination::*;
+        let kind = match d {
+            Script => "script-src-elem",
+            Image => "img-src",
+            Style => "style-src-elem",
+            Connect => "connect-src",
+            Font => "font-src",
+            _ => return,
+        };
+        let uri = if !matches!(url.scheme(), "http" | "https") {
+            url.scheme().to_owned()
+        } else if redirected && url.origin() != source.origin() {
+            url.origin().ascii_serialization()
+        } else {
+            if url.as_str().len() > 4096 {
+                return;
+            }
+            let mut u = url.clone();
+            u.set_fragment(None);
+            let _ = u.set_password(None);
+            let _ = u.set_username("");
+            u.to_string()
+        };
+        self.push(kind, uri)
+    }
+    pub(crate) fn take(&self) -> Vec<Violation> {
+        self.0
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
     }
 }

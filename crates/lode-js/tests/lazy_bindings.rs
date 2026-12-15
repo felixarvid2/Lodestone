@@ -71,7 +71,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CanvasRenderingContext2D", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
+    const lazy = ["CanvasRenderingContext2D", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSRule", "CSSRuleList",
@@ -120,7 +120,7 @@ const SHAPES: &str = r#"(() => {
 })()"#;
 
 /// Uses every lazy binding once, so that all of them are installed.
-const TOUCH: &str = "typeof TextTrack + typeof ImageData + typeof CSSRule + typeof indexedDB + typeof URLPattern + \
+const TOUCH: &str = "typeof CSSTransformValue + typeof TrustedHTML + typeof ReportingObserver + typeof Sanitizer + typeof TextTrack + typeof ImageData + typeof CSSRule + typeof indexedDB + typeof URLPattern + \
                      typeof WritableStream + typeof IntersectionObserver + typeof XPathResult + typeof Intl";
 
 #[test]
@@ -508,6 +508,10 @@ fn installing_never_calls_page_code() {
             "typeof ReadableStream",
             "typeof ReadableStreamBYOBReader",
             "typeof TextTrack",
+            "typeof Sanitizer",
+            "typeof ReportingObserver",
+            "typeof TrustedHTML",
+            "typeof CSSTransformValue",
             "typeof DecompressionStream",
             "typeof XPathResult",
             "typeof Intl",

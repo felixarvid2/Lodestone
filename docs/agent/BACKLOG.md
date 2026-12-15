@@ -2354,6 +2354,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [ ] (claude session) Represent hidden=until-found as content-visibility: hidden in layout,
   preserving the element's box. Feed the view's fragment and host-approved beforematch reveal
   through the same skipped-subtree state, including matches split across text nodes.
+- [ ] (claude session) Preserve CSP reporting metadata at the exact refusing policy, including
+  original policy, report-sample opt-in, source locations and status. Expose bounded events for
+  later style changes, deprecations and eval failures. Supply samples only when authorized.
+  The script-side observer currently receives redacted refusal details. Do not send reports.
+- [ ] (claude session) Parse trusted-types and require-trusted-types-for 'script' in the policy
+  core. Expose policy creation and sink checks (HTML insertion and parsing, document.write,
+  script source and text, string timers and dynamic compilation) to the bindings. Apply the
+  default policy through those checks. A trusted value must never override a CSP denial.
 - [ ] (claude session) Extend the page image loader to track detached Image objects created by
   script. Its current sync pass discovers connected images only. Keep the candidate selection,
   origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
@@ -3510,7 +3518,7 @@ tasks come first.
   `EncodingError` on a broken image), `complete` and `currentSrc` across `srcset`, `sizes` and
   `<picture>` reselection on a viewport change, `x`/`y`, `fetchPriority` reflected only, and the
   `Image()` constructor's width and height. Tests through `lodestone`.
-- [ ] (claimed: claude) Canvas 2D completeness, where missing: shadows (`shadowBlur`, `shadowColor`,
+- [x] (claimed: claude) Canvas 2D completeness, where missing: shadows (`shadowBlur`, `shadowColor`,
   `shadowOffsetX`/`Y`), `createConicGradient`, text attributes (`letterSpacing`, `wordSpacing`,
   `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`, `direction`) and full
   `TextMetrics`, `filter` with the CSS filter functions the core paints, `reset()`,
@@ -3529,17 +3537,17 @@ tasks come first.
   `setHTMLUnsafe`, `document.write`, script `src` and text, string timers, `eval` through the
   core's CSP hook). Enforcement only adds refusals. Directive parsing lives in the core (part 17
   task if missing). Tests through `lodestone`.
-- [ ] (claimed: claude) The Sanitizer API: `Element.setHTML`, `ShadowRoot`-free `Document.parseHTML`, and
+- [x] (claimed: claude) The Sanitizer API: `Element.setHTML`, `ShadowRoot`-free `Document.parseHTML`, and
   `Sanitizer` with its configuration (`elements`, `removeElements`, `replaceWithChildrenElements`,
   `attributes`, `removeAttributes`, `comments`, `dataAttributes`) on top of a baseline that always
   removes scripts, event handler attributes and `javascript:` URLs, whatever the configuration
   says. Caps on input size and configuration length. Tests in `lode-js`, including a corpus of
   known mutation-XSS inputs.
-- [ ] (claimed: claude) Registered custom properties: `CSS.registerProperty` and `@property` rules (`syntax`,
+- [x] (claimed: claude) Registered custom properties: `CSS.registerProperty` and `@property` rules (`syntax`,
   `inherits`, `initial-value`, the validity rules), `CSSPropertyRule` in the CSSOM, and the
   typed computed value through `getComputedStyle`. Cascade and computed values go through
   `lode-css` (part 17 task if missing). Tests in `lode-js` and a pixel test.
-- [ ] (claimed: claude) Typed OM completeness, where the current subset stops: `computedStyleMap()`,
+- [x] (claimed: claude) Typed OM completeness, where the current subset stops: `computedStyleMap()`,
   `attributeStyleMap` `set`/`append`/`delete`/`clear`, `CSSStyleValue.parse`/`parseAll`,
   `CSSNumericValue` arithmetic and `to`/`toSum` with unit conversion, `CSSMathValue` subclasses,
   `CSSTransformValue` with `toMatrix()`, `CSSImageValue` and `CSSUnparsedValue`. Property grammar

@@ -126,6 +126,7 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "beforematch",
     "emptied",
     "loadstart",
+    "securitypolicyviolation",
     "selectionchange",
     "readystatechange",
 ];

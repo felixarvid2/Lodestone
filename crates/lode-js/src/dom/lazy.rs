@@ -72,6 +72,10 @@ static BINDINGS: &[&Binding] = &[
     &super::geometry::LAYOUT_OBSERVERS,
     &super::xpath::BINDING,
     &super::extras::TRACKS,
+    &super::extras::TYPED_EXTRAS,
+    &super::extras::TRUSTED,
+    &super::extras::POLICY,
+    &super::extras::SANITIZER,
 ];
 
 thread_local! {

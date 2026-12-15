@@ -102,7 +102,7 @@ fn clip(width: u32, height: u32, a: &Value) -> Option<Mask> {
     Some(mask)
 }
 
-pub(super) fn text(fonts: &FontContext, v: &Value, measure: bool) -> (f32, Option<Path>) {
+pub(super) fn text(fonts: &FontContext, v: &Value, measure: bool) -> ([f32; 7], Option<Path>) {
     let size = number(&v["size"]).clamp(0.1, 1024.);
     let family = v["family"].as_str().unwrap_or("sans-serif");
     let query = FontQuery {
@@ -115,10 +115,49 @@ pub(super) fn text(fonts: &FontContext, v: &Value, measure: bool) -> (f32, Optio
         italic: v["italic"] == true,
     };
     let font = fonts.select_named(&query, &[family]);
-    let run = fonts.shape(font, size, v["text"].as_str().unwrap_or(""));
-    if measure {
-        return (run.width, None);
+    let input = v["text"].as_str().unwrap_or("");
+    let mut features = Vec::new();
+    if v["kerning"] == "none" || (v["kerning"] == "auto" && v["render"] == "optimizeSpeed") {
+        features.push((*b"kern", 0))
     }
+    let tag = match v["caps"].as_str().unwrap_or("") {
+        "small-caps" | "all-small-caps" => Some(*b"smcp"),
+        "petite-caps" | "all-petite-caps" => Some(*b"pcap"),
+        "titling-caps" => Some(*b"titl"),
+        "unicase" => Some(*b"unic"),
+        _ => None,
+    };
+    if let Some(t) = tag {
+        features.push((t, 1))
+    }
+    if v["caps"] == "all-small-caps" {
+        features.push((*b"c2sc", 1))
+    }
+    if v["caps"] == "all-petite-caps" {
+        features.push((*b"c2pc", 1))
+    }
+    let stretch = match v["stretch"].as_str().unwrap_or("") {
+        "ultra-condensed" => 0.5,
+        "extra-condensed" => 0.625,
+        "condensed" => 0.75,
+        "semi-condensed" => 0.875,
+        "semi-expanded" => 1.125,
+        "expanded" => 1.25,
+        "extra-expanded" => 1.5,
+        "ultra-expanded" => 2.,
+        _ => 1.,
+    };
+    let run = fonts.shape_features(font, size, input, v["rtl"] == true, &features);
+    let fm = fonts.metrics(font, size);
+    let spacing = |g: &lode_text::ShapedGlyph| {
+        let word = if input.as_bytes().get(g.cluster as usize) == Some(&b' ') {
+            number(&v["word"])
+        } else {
+            0.
+        };
+        g.x_advance * stretch + number(&v["letter"]) + word
+    };
+    let width = run.glyphs.iter().map(spacing).sum::<f32>();
     let mut pen = number(&v["x"]);
     let baseline = number(&v["y"]);
     let mut path = PathBuilder::new();
@@ -129,7 +168,7 @@ pub(super) fn text(fonts: &FontContext, v: &Value, measure: bool) -> (f32, Optio
                 break;
             }
             budget -= outline.commands.len();
-            let (x, y) = (pen + g.x_offset, baseline - g.y_offset);
+            let (x, y) = (pen / stretch + g.x_offset, baseline - g.y_offset);
             for cmd in outline.commands {
                 match cmd {
                     PathCmd::MoveTo(a, b) => path.move_to(x + a, y + b),
@@ -142,22 +181,125 @@ pub(super) fn text(fonts: &FontContext, v: &Value, measure: bool) -> (f32, Optio
                 }
             }
         }
-        pen += g.x_advance;
+        pen += spacing(&g);
     }
-    (
-        run.width,
-        path.finish()
-            .and_then(|p| p.transform(transform(&v["matrix"]))),
-    )
+    let path = path
+        .finish()
+        .and_then(|p| p.transform(Transform::from_scale(stretch, 1.)));
+    let mut metrics = [width, fm.ascent, fm.descent, 0., 0., 0., 0.];
+    if measure {
+        if let Some(p) = path {
+            let bounds = p.compute_tight_bounds().unwrap_or_else(|| p.bounds());
+            metrics[3..].copy_from_slice(&[
+                bounds.left(),
+                bounds.right(),
+                bounds.top(),
+                bounds.bottom(),
+            ]);
+        }
+        (metrics, None)
+    } else {
+        (
+            metrics,
+            path.and_then(|p| p.transform(transform(&v["matrix"]))),
+        )
+    }
 }
 
+fn conic(v: &Value, w: u32, h: u32, alpha: f32) -> Option<sk::Pixmap> {
+    let a = &v["args"];
+    let mut stops = Vec::new();
+    for stop in v["stops"].as_array()?.iter().take(256) {
+        let c = color(&stop[1], alpha)?.to_color_u8();
+        stops.push((
+            number(&stop[0]),
+            [c.red(), c.green(), c.blue(), c.alpha()].map(f32::from),
+        ));
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let inv = transform(&v["matrix"]).invert()?;
+    let (angle, x, y) = (number(&a[0]), number(&a[1]), number(&a[2]));
+    let mut tile = sk::Pixmap::new(w, h)?;
+    for (i, pixel) in tile.pixels_mut().iter_mut().enumerate() {
+        let mut p = Point::from_xy((i % w as usize) as f32 + 0.5, (i / w as usize) as f32 + 0.5);
+        inv.map_point(&mut p);
+        let t = (((p.y - y).atan2(p.x - x) - angle) / std::f32::consts::TAU).rem_euclid(1.);
+        *pixel = lode_paint::canvas_conic_pixel(&stops, t);
+    }
+    Some(tile)
+}
 pub(super) fn paint(
     canvas: &mut lode_dom::canvas::Canvas,
     v: &Value,
     text: Option<Path>,
     source: Option<&lode_image::DecodedImage>,
 ) {
-    let mut mask = clip(canvas.width, canvas.height, &v["clips"]);
+    let (w, h) = (canvas.width, canvas.height);
+    let mut filters = Vec::new();
+    if v["op"] != "clear" {
+        if let Some(css) = v["filter"].as_str().filter(|s| *s != "none") {
+            filters = lode_css::canvas_filter(css, number(&v["size"])).unwrap_or_default();
+        }
+        let (x, y, b) = (number(&v["sx"]), number(&v["sy"]), number(&v["blur"]));
+        if (x != 0. || y != 0. || b > 0.)
+            && let Some(c) = v["shadow"]
+                .as_str()
+                .and_then(lode_css::canvas_color)
+                .filter(|c| c.a != 0)
+        {
+            filters.push(lode_css::FilterFunction::DropShadow {
+                offset_x: x,
+                offset_y: y,
+                blur: b * 0.5,
+                color: Some(c),
+            });
+        }
+    }
+    if filters.is_empty() {
+        raster(canvas, v, text, source, true);
+        return;
+    }
+    let mut layer = lode_dom::canvas::Canvas {
+        width: w,
+        height: h,
+        pixels: vec![0; canvas.pixels.len()],
+        tainted: false,
+    };
+    raster(&mut layer, v, text, source, false);
+    let Some(size) = sk::IntSize::from_wh(w, h) else {
+        return;
+    };
+    let Some(mut layer) = sk::Pixmap::from_vec(layer.pixels, size) else {
+        return;
+    };
+    if !lode_paint::filter_canvas(&mut layer, &filters) {
+        return;
+    }
+    if let Some(mut dest) = PixmapMut::from_bytes(&mut canvas.pixels, w, h) {
+        dest.draw_pixmap(
+            0,
+            0,
+            layer.as_ref(),
+            &sk::PixmapPaint::default(),
+            Transform::identity(),
+            clip(w, h, &v["clips"]).as_ref(),
+        );
+    }
+}
+
+fn raster(
+    canvas: &mut lode_dom::canvas::Canvas,
+    v: &Value,
+    text: Option<Path>,
+    source: Option<&lode_image::DecodedImage>,
+    clipped: bool,
+) {
+    let mut mask = if clipped {
+        clip(canvas.width, canvas.height, &v["clips"])
+    } else {
+        None
+    };
+    let tile;
     let Some(mut pix) = PixmapMut::from_bytes(&mut canvas.pixels, canvas.width, canvas.height)
     else {
         return;
@@ -258,6 +400,18 @@ pub(super) fn paint(
             sk::FilterQuality::Nearest,
             alpha,
             tr,
+        );
+    } else if v["style"]["args"].as_array().is_some_and(|a| a.len() == 3) {
+        let Some(pm) = conic(&v["style"], canvas.width, canvas.height, alpha) else {
+            return;
+        };
+        tile = pm;
+        paint.shader = sk::Pattern::new(
+            tile.as_ref(),
+            sk::SpreadMode::Pad,
+            sk::FilterQuality::Nearest,
+            1.,
+            Transform::identity(),
         );
     } else if let Some(shader) = shader(&v["style"], alpha) {
         paint.shader = shader

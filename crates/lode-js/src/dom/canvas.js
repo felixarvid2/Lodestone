@@ -124,6 +124,8 @@
     function defaults(){
         return {__proto__:null,fillStyle:"#000000",strokeStyle:"#000000",lineWidth:1,lineCap:"butt",lineJoin:"miter",
             miterLimit:10,lineDashOffset:0,dash:fresh(),globalAlpha:1,globalCompositeOperation:"source-over",
+            shadowColor:"rgba(0, 0, 0, 0)",shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,filter:"none",
+            letterSpacing:"0px",wordSpacing:"0px",direction:"inherit",fontKerning:"auto",fontStretch:"normal",fontVariantCaps:"normal",textRendering:"auto",
             font:"10px sans-serif",textAlign:"start",textBaseline:"alphabetic",matrix:bare([1,0,0,1,0,0]),clips:fresh()};
     }
     function state(o){
@@ -186,7 +188,8 @@
         if(pattern){source=pattern.src;more.pattern=pattern.matrix;more.repeat=pattern.repeat}
         return paint(s.el,stringify({__proto__:null,op,path,rule,style:pattern?null:get(gradients,style)??style,matrix:d.matrix,clips:d.clips,
             lineWidth:d.lineWidth,lineDashOffset:d.lineDashOffset,dash:d.dash,lineCap:d.lineCap,lineJoin:d.lineJoin,
-            miterLimit:d.miterLimit,alpha:d.globalAlpha,...more}),source);
+            miterLimit:d.miterLimit,alpha:d.globalAlpha,filter:d.filter,sx:d.shadowOffsetX,sy:d.shadowOffsetY,
+            blur:d.shadowBlur,shadow:d.shadowColor,size:+(P.regexpExec(/([\d.]+)px/i,d.font)?.[1]??10),...more}),source);
     }
     function rectangle(o,op,x,y,w,h){
         const s=state(o),temp={__proto__:null,d:s.d,path:fresh()};
@@ -195,17 +198,35 @@
     function text(s,value,x,y,op){
         const d=s.d,font=d.font,match=font.match(/([\d.]+)px\s+(.+)/i);
         const info={__proto__:null,text:str(value),size:match?+match[1]:10,family:match?match[2].replace(/['"]/g,""):"sans-serif",
-            bold:/bold|[6-9]00/.test(font),italic:/italic|oblique/.test(font)};
-        const width=paint(s.el,stringify({__proto__:null,...info,op:"measure"}));
-        if(op==="measure")return {width};
-        if(d.textAlign==="center")x-=width/2;
-        if(d.textAlign==="right"||d.textAlign==="end")x-=width;
-        if(d.textBaseline==="top")y+=info.size*.8;
-        if(d.textBaseline==="middle")y+=info.size*.3;
-        if(d.textBaseline==="bottom")y-=info.size*.2;
-        draw(s,op,fresh(),null,{__proto__:null,...info,x,y});
+            letter:parseFloat(d.letterSpacing),word:parseFloat(d.wordSpacing),kerning:d.fontKerning,rtl:d.direction==="rtl",
+            stretch:d.fontStretch,caps:d.fontVariantCaps,render:d.textRendering,bold:/bold|[6-9]00/.test(font),italic:/italic|oblique/.test(font)};
+        const r=paint(s.el,stringify({__proto__:null,...info,op:"measure"}));
+        const width=r[0],ascent=r[1],descent=r[2],align=d.textAlign;
+        const dx=align==="center"?width/2:align==="right"||align===(info.rtl?"start":"end")?width:0;
+        const dy=d.textBaseline==="top"?ascent:d.textBaseline==="hanging"?ascent*.8:d.textBaseline==="middle"?(ascent-descent)/2:
+            d.textBaseline==="bottom"||d.textBaseline==="ideographic"?-descent:0;
+        if(op==="measure")return new TextMetrics(key,{__proto__:null,width,actualBoundingBoxLeft:dx-r[3],actualBoundingBoxRight:r[4]-dx,
+            actualBoundingBoxAscent:-r[5]-dy,actualBoundingBoxDescent:r[6]+dy,fontBoundingBoxAscent:ascent-dy,
+            fontBoundingBoxDescent:descent+dy,emHeightAscent:info.size*.8-dy,emHeightDescent:info.size*.2+dy,
+            hangingBaseline:ascent*.8-dy,alphabeticBaseline:-dy,ideographicBaseline:-descent-dy});
+        draw(s,op,fresh(),null,{__proto__:null,...info,x:x-dx,y:y+dy});
+    }
+    class TextMetrics{
+        constructor(k,r){
+            if(k!==key)throw new T("Illegal constructor");
+            const keys=P.keys(r);
+            for(let i=0;i<keys.length;i++)def(this,keys[i],{__proto__:null,value:r[keys[i]],enumerable:true});
+        }
     }
     class CanvasRenderingContext2D{
+        reset(){const s=state(this);resize(s.el,"width",meta(s.el)[0]);state(this)}
+        isContextLost(){state(this);return false}
+        getContextAttributes(){state(this);return {alpha:true,colorSpace:"srgb",colorType:"unorm8",desynchronized:false,willReadFrequently:false}}
+        createConicGradient(angle,x,y){
+            const args=bare([+angle,+x,+y]);
+            if(!allFinite(args))throw new T("Non-finite argument");
+            return new CanvasGradient(key,args,state(this).d.matrix);
+        }
         constructor(k,el){if(k!==key)throw new T("Illegal constructor");set(states,this,{__proto__:null,el})}
         get canvas(){return state(this).el}
         save(){const s=state(this);if(s.stack.length>=64)quota();push(s.stack,{__proto__:null,...s.d})}
@@ -324,14 +345,26 @@
         }
     }
     const options={__proto__:null,lineCap:["butt","round","square"],lineJoin:["miter","bevel","round"],
+        direction:["inherit","ltr","rtl"],fontKerning:["auto","normal","none"],
+        fontStretch:["ultra-condensed","extra-condensed","condensed","semi-condensed","normal","semi-expanded","expanded","extra-expanded","ultra-expanded"],
+        fontVariantCaps:["normal","small-caps","all-small-caps","petite-caps","all-petite-caps","unicase","titling-caps"],
+        textRendering:["auto","optimizeSpeed","optimizeLegibility","geometricPrecision"],
         globalCompositeOperation:["source-over"],textAlign:["start","end","left","right","center"],
         textBaseline:["top","middle","bottom","alphabetic","hanging","ideographic"]};
-    const plain=["fillStyle","strokeStyle","font","globalAlpha","lineWidth","miterLimit","lineDashOffset"];
+    const plain=["filter","shadowBlur","shadowOffsetX","shadowOffsetY","shadowColor","wordSpacing","letterSpacing","fillStyle","strokeStyle","font","globalAlpha","lineWidth","miterLimit","lineDashOffset"];
     const listed=P.keys(options);
     for(let i=0;i<plain.length+listed.length;i++){
         const name=i<plain.length?plain[i]:listed[i-plain.length];
         def(CanvasRenderingContext2D.prototype,name,{__proto__:null,configurable:true,get(){return state(this).d[name]},set(value){
             if(options[name]){if(!oneOf(value,options[name]))return}
+            else if(name==="filter"){value=str(value);if(!valid(value,true))return}
+            else if(name==="shadowColor"){value=str(value);if(!valid(value))return}
+            else if(name==="wordSpacing"||name==="letterSpacing"){
+                value=str(value);if(value.length>32||!P.regexpExec(/^[+-]?(?:\d*\.)?\d+px$/,value))return;
+            }
+            else if(name==="shadowOffsetX"||name==="shadowOffsetY"||name==="shadowBlur"){
+                value=+value;if(!finite(value)||(name==="shadowBlur"&&value<0))return;
+            }
             else if(name==="font"){value=str(value);if(value.length>1024||P.regexpExec(/[\d]px\s+/i,value)===null)return}
             else if(name==="fillStyle"||name==="strokeStyle"){if(!get(gradients,value)&&!get(patterns,value)&&!valid(value))return}
             else {
@@ -409,8 +442,8 @@
     const drawing=["moveTo","lineTo","closePath","quadraticCurveTo","bezierCurveTo","arc","arcTo","ellipse","rect","roundRect"];
     for(let i=0;i<drawing.length;i++)
         def(Path2D.prototype,drawing[i],{__proto__:null,value:CanvasRenderingContext2D.prototype[drawing[i]],writable:true,configurable:true});
-    const ctors=[OffscreenCanvas,OffscreenCanvasRenderingContext2D,CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap];
-    const names=["OffscreenCanvas","OffscreenCanvasRenderingContext2D","CanvasRenderingContext2D","ImageData","CanvasGradient","Path2D","CanvasPattern","ImageBitmap","createImageBitmap"];
+    const ctors=[OffscreenCanvas,OffscreenCanvasRenderingContext2D,CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap,TextMetrics];
+    const names=["OffscreenCanvas","OffscreenCanvasRenderingContext2D","CanvasRenderingContext2D","ImageData","CanvasGradient","Path2D","CanvasPattern","ImageBitmap","createImageBitmap","TextMetrics"];
     for(let i=0;i<ctors.length;i++)
         expose(P.global,names[i],{__proto__:null,value:ctors[i],configurable:true,writable:true});
 })

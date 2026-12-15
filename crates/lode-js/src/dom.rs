@@ -120,7 +120,7 @@ mod xpath;
 pub use touch::TouchPoint;
 mod positions;
 mod reflection;
-mod reporting;
+pub(crate) mod reporting;
 mod scripts;
 mod sheets;
 pub mod storage;

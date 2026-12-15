@@ -36,7 +36,12 @@ fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
         .first()
         .and_then(JsValue::as_string)
         .is_some_and(|s| {
-            s.len() <= 1024 && lode_css::canvas_color(&s.to_std_string_lossy()).is_some()
+            s.len() <= 1024
+                && if args.get(1).is_some_and(JsValue::to_boolean) {
+                    lode_css::canvas_filter(&s.to_std_string_lossy(), 10.).is_some()
+                } else {
+                    lode_css::canvas_color(&s.to_std_string_lossy()).is_some()
+                }
         })
         .into())
 }
@@ -94,9 +99,13 @@ fn paint(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         if ctx.get_data::<Fonts>().is_none() {
             ctx.insert_data(Fonts(lode_text::FontContext::with_bundled_fonts()));
         }
-        let (width, p) = draw::text(&ctx.get_data::<Fonts>().ok_or_else(illegal)?.0, &v, measure);
+        let (metrics, p) = draw::text(&ctx.get_data::<Fonts>().ok_or_else(illegal)?.0, &v, measure);
         if measure {
-            return Ok(f64::from(width).into());
+            return Ok(JsArray::from_iter(
+                metrics.into_iter().map(|n| JsValue::from(f64::from(n))),
+                ctx,
+            )
+            .into());
         }
         path = p;
     }
@@ -112,6 +121,15 @@ fn paint(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     let (w, h) = d.canvas_size(id);
     if w == 0 || h == 0 {
         return Ok(JsValue::undefined());
+    }
+    if (v["filter"].as_str().is_some_and(|s| s != "none")
+        || v["style"]["args"].as_array().is_some_and(|a| a.len() == 3)
+        || ["sx", "sy", "blur"]
+            .iter()
+            .any(|k| draw::number(&v[*k]) != 0.))
+        && u64::from(w) * u64::from(h) > lode_paint::MAX_FILTER_PIXELS
+    {
+        return Err(s.exc("QuotaExceededError", "Canvas effect limit"));
     }
     let bitmap = d
         .draw_canvas(id, LIMITS.max_side, LIMITS.max_pixels)
@@ -273,6 +291,7 @@ pub(super) fn install(
             (&global, "CanvasPattern", super::lazy::HIDDEN),
             (&global, "ImageBitmap", super::lazy::HIDDEN),
             (&global, "createImageBitmap", super::lazy::HIDDEN),
+            (&global, "TextMetrics", super::lazy::HIDDEN),
         ],
     )?;
     Ok(())

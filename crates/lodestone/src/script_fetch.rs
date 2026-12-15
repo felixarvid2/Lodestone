@@ -69,6 +69,7 @@ impl ScriptFetch {
                 .as_ref()
                 .filter(|_| !origin.is_opaque())
                 .map(|fetcher| network::Client {
+                    reports: net.reports.clone(),
                     origin,
                     fetcher: fetcher.clone(),
                     policy: net.policy.clone(),
@@ -147,6 +148,11 @@ impl ScriptFetch {
         url.set_fragment(None);
         let (csp, _) = self.policy.borrow().clone();
         if !csp.allows_url(Destination::Connect, &url, source, false) {
+            if let Some(client) = &self.client {
+                client
+                    .reports
+                    .denied(Destination::Connect, &url, source, false)
+            }
             return Err(Failure::Network);
         }
         let mode = match request.mode.as_str() {

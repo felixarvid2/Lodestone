@@ -1964,6 +1964,24 @@ Media selection requests no playback bytes. Inline text tracks take up to 196,60
 units and 65,536 decoded units, 512 cues per track and 32 tracks per media list. At most 128
 image decode waits are queued. Only the image loader decides which candidate is decoded.
 
+### Canvas effects, CSS registrations and in-page reports
+
+Canvas filters and conic gradients use up to 2^24 pixels of temporary surface per layer.
+The CSS filter grammar and painter enforce their existing chain, blur and work limits.
+Filter strings take 1,024 bytes. Spacing accepts at most 32 characters of px text.
+Typed lists take 256 components and 65,536 units of serialized text. Script registrations
+share the 256-property ceiling and have 256 KiB of source per document. Names and descriptor
+bodies each take at most 16,384 UTF-16 units. Registrations pass the constructed sheet CSP gate.
+
+A native refusal queue carries up to 64 entries with 4,096-byte URLs. Redirects to another
+origin expose only its origin. Other non-HTTP schemes expose the scheme alone. Credentials
+and fragments are removed. A document retains 64 recent reports and 32 observers, each
+with 32 type filters and 64 pending reports. No report transmission runs. Trusted Types
+factories take 64 policies of up to 256 name units and 1,048,576 units per value. Brands grant
+no privileges. HTML sanitization uses the parser's 16 KiB input bound and up to 256 configuration
+names of 128 units each within a 16,384-unit configuration. The isolated tree is cleaned before
+import. No configuration enables foreign content, active markup, event attributes or script URLs.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

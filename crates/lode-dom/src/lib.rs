@@ -410,6 +410,7 @@ pub struct Document {
     form: forms::FormState,
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
+    registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
     quirks_mode: bool,
 }
@@ -448,6 +449,7 @@ impl Document {
             focus_visible: false,
             form: forms::FormState::default(),
             inline_styles_blocked: false,
+            registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
             quirks_mode: false,
         }
@@ -903,6 +905,13 @@ impl Document {
     /// through its inline-style CSP gate before parsing them.
     pub fn adopted_styles(&self) -> &[String] {
         &self.adopted_styles
+    }
+    pub fn registered_properties(&self) -> &[(String, String)] {
+        &self.registered_properties
+    }
+    pub fn register_property(&mut self, name: String, source: String) {
+        self.registered_properties.push((name, source));
+        self.record(Mutation::Sheets { node: self.root() });
     }
     pub fn set_adopted_styles(&mut self, styles: Vec<String>) {
         if styles != self.adopted_styles {

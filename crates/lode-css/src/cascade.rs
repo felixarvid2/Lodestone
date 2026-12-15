@@ -3237,6 +3237,8 @@ pub(crate) struct Visit {
 /// [`StyledDocument`] (see [`crate::restyle`]).
 #[derive(Clone, Debug)]
 pub(crate) struct IncState {
+    /// Typed initial values for CSSOM when there is no explicit variable slot.
+    pub registry: Registry,
     /// The key of the custom property maps stored per element.
     pub hasher: RandomState,
     /// `font-size` of the root element (`rem`).
@@ -4229,6 +4231,7 @@ fn run_with_budget(
         }
     }
     let (tried, hits) = (pass.share_tried, pass.share_hits);
+    let registry = std::mem::take(&mut pass.registry);
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let features = crate::restyle::scan_features(sheets);
     let ok = !capped
@@ -4237,6 +4240,7 @@ fn run_with_budget(
         && !crate::needs_container_pass(doc, sheets)
         && sheets.iter().all(|s| s.scopes.is_empty());
     out.set_inc(IncState {
+        registry,
         hasher,
         rem,
         vp,

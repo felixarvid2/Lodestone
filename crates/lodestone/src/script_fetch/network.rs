@@ -60,6 +60,7 @@ pub(super) fn build(
 
 #[derive(Clone)]
 pub(super) struct Client {
+    pub(super) reports: crate::csp::Reports,
     pub origin: Origin,
     pub fetcher: Arc<dyn Fetcher>,
     pub policy: Option<Arc<dyn ResourcePolicy>>,
@@ -77,7 +78,13 @@ impl Client {
         redirected: bool,
     ) -> bool {
         valid_url(url)
-            && csp.allows_url(Destination::Connect, url, source, redirected)
+            && self.reports.observe(
+                Destination::Connect,
+                url,
+                source,
+                redirected,
+                csp.allows_url(Destination::Connect, url, source, redirected),
+            )
             && self.policy.as_ref().is_none_or(|policy| {
                 policy.resource_request(&ResourceRequest {
                     destination: Destination::Connect,

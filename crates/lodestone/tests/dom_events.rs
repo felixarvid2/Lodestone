@@ -2492,3 +2492,61 @@ fn view_media_document_and_picture_lifecycle() {
         assert_eq!(messages(&settle(&mut v)), ["true true"]);
     })
 }
+
+#[test]
+fn policy_reports_use_actual_denials_and_brands_never_bypass_csp() {
+    big_stack(|| {
+        let (mut v, mut ev) = load(
+            true,
+            r#"<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-abc'; style-src 'none'; img-src 'none'">
+        <script nonce=abc>
+        const policy=trustedTypes.createPolicy("default",{createHTML:s=>s,createScript:s=>s,createScriptURL:s=>s});
+        const markup=policy.createHTML("<b>safe</b>"),source=policy.createScript("console.log('ran')");
+        console.log(trustedTypes.isHTML(markup),trustedTypes.isHTML(Object.create(TrustedHTML.prototype)),
+          trustedTypes.isScript(source),policy===trustedTypes.defaultPolicy,trustedTypes.isScriptURL(policy.createScriptURL("/a")));
+        const box=document.createElement("div");box.innerHTML=markup;console.log(box.textContent);
+        const records=[];
+        document.addEventListener("securitypolicyviolation",e=>console.log(e.effectiveDirective,e.blockedURI,e.sample===""));
+        const observer=new ReportingObserver(a=>records.push(...a),{types:["csp-violation"]});observer.observe();
+        try{eval(String(source))}catch(e){console.log(e.name)}
+        </script>
+        <style>body{color:red}</style><script>console.log("ran")</script>
+        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">"#,
+        );
+        ev.extend(settle(&mut v));
+        v.evaluate_script("console.log(records.length>=4,records[0].type);observer.disconnect()");
+        ev.extend(settle(&mut v));
+        let m = messages(&ev);
+        for expected in [
+            "true false true true true",
+            "safe",
+            "EvalError",
+            "script-src eval true",
+            "script-src-elem inline true",
+            "style-src-elem inline true",
+            "img-src data true",
+            "true csp-violation",
+        ] {
+            assert!(m.iter().any(|s| s == expected), "{expected} in {m:?}");
+        }
+        assert!(!m.iter().any(|s| s == "ran"));
+    })
+}
+
+#[test]
+fn registered_property_initial_and_cascade_paint() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<div style="background:var(--ink);--ink:wrong"></div><script>
+        CSS.registerProperty({name:"--ink",syntax:"<color>",inherits:false,initialValue:"red"});
+        const box=document.querySelector("div");console.log(!!getComputedStyle(box).getPropertyValue("--ink"));
+        </script>"#,
+        );
+        assert_eq!(messages(&ev), ["true"]);
+        assert_eq!(px(&v.render(), 10, 10), RED);
+        v.evaluate_script("box.attributeStyleMap.set('--ink','blue')");
+        settle(&mut v);
+        assert_eq!(px(&v.render(), 10, 10), BLUE);
+    })
+}

@@ -3,6 +3,7 @@
 //! page. Imported nodes use the normal DOM operations and mutation log.
 
 mod parser;
+pub(super) mod sanitize;
 mod serialize;
 pub(super) mod xml;
 pub(super) use parser::{inert, install_parser};
@@ -136,7 +137,13 @@ enum Change {
     Adjacent(Position),
 }
 
-fn replace(shared: &Shared, id: NodeId, change: Change, input: &str) -> JsResult<()> {
+fn replace(
+    shared: &Shared,
+    id: NodeId,
+    change: Change,
+    input: &str,
+    config: Option<&serde_json::Value>,
+) -> JsResult<()> {
     let mut doc = shared.doc_mut()?;
     let node = doc.get(id).ok_or_else(|| shared.stale())?;
     let no_parent = || {
@@ -170,9 +177,12 @@ fn replace(shared: &Shared, id: NodeId, change: Change, input: &str) -> JsResult
     } else {
         lode_html::parse_fragment_in(&doc, context, input, options).ok_or_else(|| shared.stale())?
     };
-    let source = fragment.document;
+    let mut source = fragment.document;
     let root = source.document_element().ok_or_else(|| shared.stale())?;
 
+    if let Some(config) = config {
+        sanitize::clean(shared, &mut source, root, config)?;
+    }
     // A template's contents are a separate fragment, represented by one extra
     // arena node. A template created by script may not have that node yet.
     let template = matches!(change, Change::Inner)
@@ -245,7 +255,7 @@ fn set_html(
         true,
         ctx,
     )?;
-    replace(&shared, id, change, &input)?;
+    replace(&shared, id, change, &input, None)?;
     Ok(JsValue::undefined())
 }
 
@@ -294,7 +304,7 @@ fn adjacent_html(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         ctx,
     )?;
     let pos = Position::parse(&shared, &position)?;
-    replace(&shared, id, Change::Adjacent(pos), &input)?;
+    replace(&shared, id, Change::Adjacent(pos), &input, None)?;
     Ok(JsValue::undefined())
 }
 

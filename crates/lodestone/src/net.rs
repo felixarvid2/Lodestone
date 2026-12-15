@@ -250,6 +250,7 @@ pub(crate) struct NetResult {
 /// The network handles of one document's script loaders: the page's, or a frame's.
 #[derive(Clone)]
 pub(crate) struct ScriptNet {
+    pub(crate) reports: crate::csp::Reports,
     pub(crate) pool: Arc<WorkerPool>,
     pub(crate) hub: Arc<WakeHub>,
     pub(crate) fetcher: Option<Arc<dyn Fetcher>>,
@@ -312,6 +313,7 @@ impl NetState {
     /// What a document's script loaders (classic, module, `fetch()`) fetch with.
     pub(crate) fn script_net(&self) -> ScriptNet {
         ScriptNet {
+            reports: Default::default(),
             pool: Arc::clone(&self.pool),
             hub: Arc::clone(&self.hub),
             fetcher: self.fetcher.clone(),

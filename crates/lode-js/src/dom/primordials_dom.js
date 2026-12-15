@@ -42,6 +42,8 @@
     record.attribute = base.uncurry(Element.prototype.setAttribute);
     // Made by matrix.js, which runs before this.
     record.DOMMatrix = DOMMatrix;
+    record.css=CSS;
+    record.styleValue=CSSStyleValue;
     record.styleOf = base.uncurry(base.getOwnPropertyDescriptor(Element.prototype, "style").get);
     return base.freeze(record);
 })
