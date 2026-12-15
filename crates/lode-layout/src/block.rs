@@ -1420,7 +1420,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
             self.flow_content(b, &mut state, y);
-            self.end_block(b, state, y)
+            // Resolve nested positioned descendants after the large construction
+            // frames in end_block/close_block/finish have unwound. A chain of
+            // absolute boxes otherwise retains one LayoutBox per level on the
+            // thread stack, including its optional text marker.
+            let (claims, takes_fixed) = (state.g.claims, state.g.takes_fixed);
+            let mut result = self.end_block(b, state, y);
+            if claims && !result.abs.is_empty() {
+                let cb = result.layout.dimensions.padding_box();
+                result.abs = self.claim(
+                    std::mem::take(&mut result.abs),
+                    cb,
+                    &mut result.layout.children,
+                    takes_fixed,
+                );
+            }
+            result
         };
         if matches!(flow, Flow::Normal)
             && let Some(leaf) = crate::block_cache::own_frame(self, b)
@@ -2366,7 +2381,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let border_y = finite(y + top_set.resolve());
             let dims = dimensions(g, border_y, 0.0);
             let margin_out = st.pending.join(g.mb);
-            return self.finish(b, dims, st, g, (margin_out, true));
+            return self.finish(b, dims, st, (margin_out, true));
         }
 
         let content_y = match st.content_y {
@@ -2447,27 +2462,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let border_y = finite(content_y - g.bt - g.pt);
         let dims = dimensions(g, border_y, non_negative(height));
-        self.finish(b, dims, st, g, (margin_out, false))
+        self.finish(b, dims, st, (margin_out, false))
     }
 
-    /// Builds the result of [`Self::layout_block`]: the marker, the claimed out-of-flow boxes and
-    /// the box itself. Out of line so the box under construction does not enlarge the frames of
+    /// Build the box and marker, retaining pending out-of-flow boxes for the
+    /// caller. Kept out of line so box construction does not enlarge the frames of
     /// the recursive block layout.
     #[inline(never)]
     fn finish<'b>(
         &self,
         b: &'b BoxNode,
         dims: Dimensions,
-        mut st: Flowed<'b>,
-        g: &Geometry,
+        st: Flowed<'b>,
         (margin_out, collapsed_through): (CollapsedMargin, bool),
     ) -> BlockResult<'b> {
         let marker = self.marker(b, &dims, st.first_baseline);
-        let abs = if g.claims {
-            self.claim(st.abs, dims.padding_box(), &mut st.children, g.takes_fixed)
-        } else {
-            st.abs
-        };
+        let abs = st.abs;
         BlockResult {
             layout: LayoutBox {
                 kind: b.kind,

@@ -127,3 +127,23 @@ fn svg_shapes_stay_in_the_isolated_renderer_with_a_reference_to_html() {
     assert_eq!(count(&frame, GREEN), 100);
     assert_eq!(count(&frame, RED), 100);
 }
+
+#[test]
+fn deeply_nested_positioned_boxes_fit_on_a_normal_thread_stack() {
+    // Exercise the whole HTML-to-paint call stack, including the optional
+    // text marker carried by every positioned box in debug builds.
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let item = r#"<b style="display:table-row-group;overflow:hidden;position:absolute">"#;
+            let nested = item.repeat(600);
+            let frame = render(&format!(
+                "<!doctype html><style>body{{margin:0}}</style>\
+                 <div style='background:green;width:10px;height:10px'></div>{nested}leaf"
+            ));
+            assert_eq!(count(&frame, GREEN), 100);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

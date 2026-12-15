@@ -9621,7 +9621,7 @@ mod tests {
         assert!(matches!(l.items[1], DisplayItem::Text { .. }));
         assert_eq!(l.items.len(), 2);
 
-        item.marker = Some(ListMarker::Text(fragment("1. ")));
+        item.marker = Some(ListMarker::Text(Box::new(fragment("1. "))));
         let l = build_display_list(&tree(item));
         assert!(matches!(l.items[0], DisplayItem::Text { .. }));
         assert_eq!(l.items.len(), 2);
