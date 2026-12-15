@@ -29,17 +29,20 @@
     function insertAt(a,i,v){for(let j=a.length;j>i;j--)a[j]=a[j-1];a[i]=v;}
     function removeAt(a,i){const v=a[i];for(let j=i;j+1<a.length;j++)a[j]=a[j+1];a.length=a.length-1;return v;}
     function includes(a,v){for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;}
+    // A rule or list object, made without running a constructor: `super(...)` in a derived class
+    // calls whatever the page made its parent, which must not get the state record.
+    const make=(Class,s)=>{const o=setProto({},Class.prototype);set(states,o,s);return o;};
     const isIndex=k=>typeof k==="string" && k!=="4294967295" && str(k>>>0)===k;
     const cap=s=>{if(s.length>262144)fail("QuotaExceededError");return s;};
     class CSSRuleList {
-        constructor(t){if(t!==token)throw new Invalid("Illegal constructor");}
+        constructor(){throw new Invalid("Illegal constructor");}
         get length(){return state(this).items().length;}
         item(i){return state(this).items()[i>>>0]??null;}
         [P.iterator](){return P.arrayValues(state(this).items());}
     }
     class StyleSheetList extends CSSRuleList {}
     function list(Class,items){
-        const target=new Class(token);
+        const target=setProto({},Class.prototype);
         const obj=new ProxyCtor(target,{__proto__:null,get(t,k,r){
             if(isIndex(k))return items()[k>>>0];
             return rget(t,k,r);
@@ -107,7 +110,7 @@
         return s.rules;
     }
     class CSSRule {
-        constructor(t,s){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,s);}
+        constructor(){throw new Invalid("Illegal constructor");}
         get parentStyleSheet(){return state(this).sheet.sheet;}
         get parentRule(){return state(this).parent;}
         get type(){return state(this).type;}
@@ -218,7 +221,7 @@
             const entry=keyframe?undefined:P.mapGet(classes,name);
             const Class=entry?entry[0]:CSSRule, type=entry?entry[1]:keyframe?8:0;
             const info={__proto__:null,sheet:s,parent,type,head,body,depth};
-            const rule=new Class(token,info);
+            const rule=make(Class,info);
             if(type===4||type===7){
                 if(body===null)fail("SyntaxError");
                 info.rules=parse(body,s,rule,depth+1,strict);
@@ -295,7 +298,7 @@
         define(CSSRule,kinds[i],{__proto__:null,value:kinds[i+1],enumerable:true});
     function linked(node){
         const external=node instanceof HTMLLinkElement;
-        if(!node.isConnected || (external && !/(^|\s)stylesheet(\s|$)/i.test(node.rel)))return null;
+        if(!node.isConnected || (external && P.regexpExec(/(^|\s)stylesheet(\s|$)/i,str(node.rel))===null))return null;
         if(!get(links,node))set(links,node,new CSSStyleSheet(token,node,external));
         return get(links,node);
     }

@@ -4,6 +4,19 @@
     // Private collections are used only through methods taken before any page script.
     const mapGet=Function.call.bind(Map.prototype.get),mapSet=Function.call.bind(Map.prototype.set),mapHas=Function.call.bind(Map.prototype.has),mapDelete=Function.call.bind(Map.prototype.delete);
     const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
+    const mapValues=Function.call.bind(Map.prototype.values),mapNext=Function.call.bind(Object.getPrototypeOf(new Map().values()).next);
+    const getProto=Object.getPrototypeOf,setProto=Object.setPrototypeOf;
+    // The unit whose factor is 1 for `type` (the canonical one), if any.
+    function canonical(type){
+        const it=mapValues(units);
+        for(let r=mapNext(it);!r.done;r=mapNext(it))if(r.value.type===type&&r.value.factor===1)return r.value.unit;
+    }
+    // Derived classes construct without the key: `super(...)` calls whatever the page made the
+    // parent, so nothing secret is passed up. The base accepts them by their class chain.
+    function ours(target){
+        for(let c=target;c!==null&&c!==undefined;c=getProto(c))if(c===CSSKeywordValue||c===CSSNumericValue)return true;
+        return false;
+    }
     const def=Object.defineProperty,str=String,css=globalThis.CSS??{},token={},slots=new WeakMap(),units=new Map();
     const fail=()=>{throw new TypeError("Invalid or incompatible CSS value")};
     const limit=()=>{throw new DOMException("Typed OM limit","QuotaExceededError")};
@@ -19,7 +32,7 @@
     const spec=u=>mapGet(units,str(u).toLowerCase())??fail();
     const num=x=>x instanceof CSSNumericValue?x:new CSSUnitValue(x,"number");
     class CSSStyleValue{
-        constructor(t,text){if(t!==token)fail();weakSet(slots,this,text)}
+        constructor(t,text){if(t!==token&&!ours(new.target))fail();weakSet(slots,this,t===token?text:undefined)}
         static parse(k,v){
             k=str(k);v=str(v);
             if(!valid(k,v))throw new DOMException("Invalid declaration","SyntaxError");
@@ -29,7 +42,7 @@
         toString(){return weakGet(slots,this)}
     }
     class CSSKeywordValue extends CSSStyleValue{
-        constructor(value){super(token);this.value=value}
+        constructor(value){super();this.value=value}
         get value(){return weakGet(slots,this)}
         set value(v){v=str(v);if(!v)fail();if(v.length>4096)limit();weakSet(slots,this,v)}
     }
@@ -48,7 +61,7 @@
                 const [type,x]=evaluate(p);
                 if(!mapHas(groups,type)){
                     if(wanted.length)fail();
-                    const unit=[...units.values()].find(u=>u.type===type&&u.factor===1)?.unit;
+                    const unit=canonical(type);
                     mapSet(groups,type,new CSSUnitValue(0,unit??fail()));
                 }
                 const target=mapGet(groups,type);
@@ -64,7 +77,7 @@
         max(...v){return new CSSMathMax(this,...v)}
     }
     class CSSUnitValue extends CSSNumericValue{
-        constructor(value,unit){super(token);def(this,"unit",{__proto__:null,value:spec(unit).unit});this.value=value}
+        constructor(value,unit){super();def(this,"unit",{__proto__:null,value:spec(unit).unit});this.value=value}
         get value(){return weakGet(slots,this)}
         set value(v){weakSet(slots,this,finite(v))}
         toString(){return str(this.value)+(this.unit==="percent"?"%":this.unit==="number"?"":this.unit)}
@@ -90,7 +103,7 @@
     }
     class CSSMathValue extends CSSNumericValue{
         constructor(op,values){
-            super(token);
+            super();
             if(!values.length)fail();
             if(values.length>32)limit();
             const a=values.map(num);
@@ -162,7 +175,8 @@
         clear(){weakGet(decl,this).cssText=""}
     }
     def(Element.prototype,"attributeStyleMap",{__proto__:null,configurable:true,get(){
-        if(!weakHas(inline,this))weakSet(inline,this,new StylePropertyMap(token,this.style));
+        // Made without a constructor call: StylePropertyMap's `super` is the page's to change.
+        if(!weakHas(inline,this)){const map=setProto({},StylePropertyMap.prototype);weakSet(decl,map,this.style);weakSet(inline,this,map);}
         return weakGet(inline,this);
     }});
     def(Element.prototype,"computedStyleMap",{__proto__:null,configurable:true,writable:true,value:function(){

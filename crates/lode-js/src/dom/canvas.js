@@ -327,8 +327,8 @@
         const name=i<plain.length?plain[i]:listed[i-plain.length];
         def(CanvasRenderingContext2D.prototype,name,{__proto__:null,configurable:true,get(){return state(this).d[name]},set(value){
             if(options[name]){if(!oneOf(value,options[name]))return}
-            else if(name==="font"){value=str(value);if(value.length>1024||!/[\d]px\s+/i.test(value))return}
-            else if(name.endsWith("Style")){if(!get(gradients,value)&&!get(patterns,value)&&!valid(value))return}
+            else if(name==="font"){value=str(value);if(value.length>1024||P.regexpExec(/[\d]px\s+/i,value)===null)return}
+            else if(name==="fillStyle"||name==="strokeStyle"){if(!get(gradients,value)&&!get(patterns,value)&&!valid(value))return}
             else {
                 value=+value;
                 if(!finite(value)||(name==="globalAlpha"?(value<0||value>1):name!=="lineDashOffset"&&value<=0))return;

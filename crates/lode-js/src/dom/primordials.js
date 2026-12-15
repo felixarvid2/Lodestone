@@ -24,6 +24,7 @@
         reflectDeleteProperty: R.deleteProperty,
         bind: uncurry(F.bind),
         ObjectPrototype: O.prototype,
+        regexpExec: uncurry(RegExp.prototype.exec),
         stringify: JSON.stringify,
         parse: JSON.parse,
         Blob,

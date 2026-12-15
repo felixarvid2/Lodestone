@@ -447,8 +447,9 @@ fn collections_hand_out_neither_their_key_nor_their_target() {
     });
 }
 
-/// A page that makes `Array.prototype.includes` (or any other method) answer `true` does not get
-/// a value past the canvas option lists.
+/// A page that makes `Array.prototype.includes` (or `some`, `every`, `String.prototype.endsWith`,
+/// `RegExp.prototype.test` or `exec`) answer what it likes does not get a value past the canvas
+/// setters' checks.
 #[test]
 fn canvas_option_lists_do_not_ask_page_methods() {
     on_big_stack(|| {
@@ -458,14 +459,64 @@ fn canvas_option_lists_do_not_ask_page_methods() {
             r#"(() => {
                 Array.prototype.includes = () => true;
                 Array.prototype.some = () => true; Array.prototype.every = () => true;
+                String.prototype.endsWith = () => false; RegExp.prototype.test = () => true;
+                RegExp.prototype.exec = () => [];
                 const ctx = document.querySelector("canvas").getContext("2d");
                 ctx.lineCap = "bogus"; ctx.textAlign = "nowhere"; ctx.globalCompositeOperation = "xor";
+                ctx.font = "no size here"; ctx.fillStyle = 5;
                 ctx.setTransform(NaN, 0, 0, 1, 0, 0);
                 let threw = "no";
                 try { ctx.createPattern(ctx.canvas, "sideways"); } catch (e) { threw = e.name; }
-                return [ctx.lineCap, ctx.textAlign, ctx.globalCompositeOperation, ctx.getTransform().a, threw].join();
+                return [ctx.lineCap, ctx.textAlign, ctx.globalCompositeOperation, ctx.getTransform().a, threw,
+                    ctx.font, ctx.fillStyle].join();
             })()"#,
         );
-        assert_eq!(got, "butt,start,source-over,1,SyntaxError");
+        assert_eq!(
+            got,
+            "butt,start,source-over,1,SyntaxError,10px sans-serif,#000000"
+        );
+    });
+}
+
+/// A page that swaps the parent of a derived binding class (`Object.setPrototypeOf(CSSStyleRule,
+/// f)`) gets its function called by `super(...)`; it must receive no construction key and no
+/// state record.
+#[test]
+fn swapped_superclasses_receive_no_secrets() {
+    on_big_stack(|| {
+        let (mut c, _) = context();
+        let got = text(
+            &mut c,
+            r#"(() => {
+                const got = [];
+                const swap = C => {
+                    const orig = Object.getPrototypeOf(C);
+                    const spy = function (...a) {
+                        for (let i = 0; i < a.length; i++)
+                            if (typeof a[i] === "object" && a[i] !== null && !Array.isArray(a[i])) got.push(C.name);
+                        return Reflect.construct(orig, a, new.target);
+                    };
+                    Object.setPrototypeOf(spy, orig);
+                    spy.prototype = orig.prototype;
+                    Object.setPrototypeOf(C, spy);
+                };
+                const classes = [CSSStyleRule, CSSImportRule, CSSFontFaceRule, CSSKeyframesRule, CSSMediaRule,
+                    StyleSheetList, CSSKeywordValue, CSSNumericValue, CSSUnitValue, CSSMathValue, CSSMathSum,
+                    CSSMathNegate, StylePropertyMap];
+                for (let i = 0; i < classes.length; i++) swap(classes[i]);
+                const s = new CSSStyleSheet();
+                s.replaceSync("p { color: red } @media print { b { color: red } } @font-face { font-family: x } @keyframes k { from { top: 0 } }");
+                const r = [s.cssRules.length, s.cssRules[0].selectorText, document.styleSheets.length,
+                    document.styleSheets[0].cssRules.length];
+                const t = (f) => { try { return f(); } catch (e) { return e.name; } };
+                r.push(t(() => CSS.px(5).value), t(() => new CSSKeywordValue("auto").value),
+                    t(() => CSSStyleValue.parse("width", "auto").value),
+                    t(() => new CSSMathSum(CSS.px(1), CSS.px(2)).values.length),
+                    t(() => new CSSMathNegate(CSS.px(1)).value.value),
+                    t(() => typeof document.getElementById("p").attributeStyleMap));
+                return got.join(" ") + "|" + r.join();
+            })()"#,
+        );
+        assert_eq!(got, "|4,p,1,2,5,auto,auto,2,1,object");
     });
 }
