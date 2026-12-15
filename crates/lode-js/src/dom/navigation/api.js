@@ -144,6 +144,7 @@
         }
         if(!from)return;
         const item=current;
+        __lodeFormHistory(from,item,kind);
         change(from,kind);
         if(op&&!op.done)finish(op,item);
     }

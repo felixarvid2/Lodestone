@@ -146,7 +146,7 @@ impl ScriptHost {
         let start = Instant::now();
         let mut more_now = false;
         {
-            let observed = doc.has_observations();
+            let observed = doc.has_observations() || doc.has_detail_toggles();
             let _lease = Lease::new(&cell, doc);
             if let Some(result) = el.js_mut().flush_cookie_changes() {
                 tick.ran = true;

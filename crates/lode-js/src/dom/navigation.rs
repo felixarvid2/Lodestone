@@ -1,7 +1,7 @@
 //! Location, history and form submission. The host owns session history and
 //! performs all loads after script returns. State changes are visible now.
 
-mod form;
+pub(super) mod form;
 pub(super) mod state;
 pub(super) use form::{form_members, install_request_submit};
 pub(super) use state::install_copier;
@@ -55,6 +55,7 @@ pub enum Request {
     Submit {
         form: NodeId,
         submitter: Option<NodeId>,
+        entries: Option<Vec<(String, String)>>,
     },
 }
 

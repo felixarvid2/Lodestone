@@ -238,6 +238,7 @@ pub(crate) fn plan(
     base: &Url,
     form_node: NodeId,
     submitter: Option<NodeId>,
+    edited: Option<Vec<(String, String)>>,
     policy: lode_net::ReferrerPolicy,
 ) -> Plan {
     let attr = |n: NodeId, name: &str| doc.element(n).and_then(|e| e.attr(name));
@@ -283,7 +284,10 @@ pub(crate) fn plan(
         }
     }
 
-    let entries = match f::entry_list(doc, form_node, submitter, MAX_REQUEST_BODY_BYTES) {
+    let entries = match edited.map_or_else(
+        || f::entry_list(doc, form_node, submitter, MAX_REQUEST_BODY_BYTES),
+        |entries| f::edited_entry_list(entries, MAX_REQUEST_BODY_BYTES),
+    ) {
         Ok(e) => e,
         Err(f::EntryListError::TooManyEntries) => {
             return Plan::Blocked(SubmissionBlocked::TooManyEntries);
@@ -392,6 +396,7 @@ impl View {
             &page.base,
             form_node,
             submitter,
+            None,
             page.referrer_policy,
         );
         self.apply_form_plan(form_node, plan);

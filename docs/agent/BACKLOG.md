@@ -2345,6 +2345,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
   Test decode before insertion, replacement of src while pending, and teardown.
 
+- [ ] (claude session) Route form target and submitter formtarget in the native navigation
+  planner when host-approved browsing context targets are available. Keep the existing CSP,
+  sandbox and navigation checks. Part 26 reflects the attributes in script and retains the
+  current-view rule. Cross-context navigation is outside the script task.
+
 - [ ] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
   The core currently returns SubmissionBlocked::Multipart before building the entry list.
   Keep navigation checks, resubmission policy, byte limits, disabled controls and CSP in the

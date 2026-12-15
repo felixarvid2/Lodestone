@@ -8,7 +8,7 @@
     const get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set);
     const attr=bind(Element.prototype.getAttribute),dispatch=bind(EventTarget.prototype.dispatchEvent);
     const focus=bind(HTMLElement.prototype.focus), EventCtor=Event;
-    const slots=new WeakMap(), hosts=new WeakMap(), controls=[], key={};
+    const slots=new WeakMap(), hosts=new WeakMap(), controls=bare([],null), key={__proto__:null};
     const flags=["valueMissing","typeMismatch","patternMismatch","tooLong","tooShort","rangeUnderflow","rangeOverflow","stepMismatch","badInput","customError"];
     function prop(p,k,read,write){def(p,k,{__proto__:null,get:read,set:write,configurable:true,enumerable:true})}
     function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true})}
@@ -94,6 +94,32 @@
         delete(k){k=str(k);op(get(slots,this),7,k,false);return super.delete(k)}
         clear(){for(const k of this)this.delete(k)}
     }
+    const encode=JSON.stringify, FileType=File;
+    const history=bare([],null);
+    let used=0,historySize=0;
+    function fields(value){
+        const list=bare([],null);
+        if(typeof FormData!=="undefined"&&value instanceof FormData){
+            for(const pair of value){
+                if(list.length>=1024)fail("QuotaExceededError");
+                const v=pair[1];list[list.length]=bare([str(pair[0]),v instanceof FileType?v:str(v)],null);
+            }
+        }else if(value!==null)list[0]=bare(["",value instanceof FileType?value:str(value)],null);
+        return list;
+    }
+    function cost(list){
+        let size=0;
+        for(let i=0;i<list.length;i++){
+            const item=list[i],v=item[1];size+=32+item[0].length*2+(v instanceof FileType?v.size:v.length*2);
+        }
+        return size;
+    }
+    function stateValue(state){
+        if(!state.multi)return state.list.length?state.list[0][1]:null;
+        const data=new FormData();
+        for(let i=0;i<state.list.length;i++)data.append(state.list[i][0],state.list[i][1]);
+        return data;
+    }
     class ElementInternals{
         constructor(t,el){if(t!==key)throw new TypeError();set(slots,this,el);def(this,"states",{__proto__:null,value:new CustomStateSet(key,el)})}
         get form(){return owner(host(this))}
@@ -105,18 +131,22 @@
         reportValidity(){return check(host(this),true)}
         setValidity(errors={},message="",anchor){
             const el=host(this);let bits=0;
-            flags.forEach((name,i)=>{if(errors[name])bits|=1<<i});
+            for(let i=0;i<flags.length;i++)if(errors[flags[i]])bits|=1<<i;
             if(bits&&!message)throw new TypeError("Missing validation message");
             if(anchor&&!el.contains(anchor))fail("NotFoundError");
             op(el,3,str(message),bits);
         }
-        setFormValue(v){
-            const el=host(this),s=get(hosts,el),items=[];
-            if(typeof FormData!=="undefined"&&v instanceof FormData){
-                for(const [k,value] of v){if(items.length>=1024)fail("QuotaExceededError");items.push([k,value])}
-            }else if(v!==null)items.push(["",v instanceof File?v:str(v)]);
-            op(el,6,JSON.stringify(items.map(([k,a])=>[k,a instanceof File?a.name:a])));
-            s.items=items;
+        setFormValue(v,state=v){
+            const el=host(this),s=get(hosts,el),items=fields(v),list=state===v?items:fields(state);
+            const size=cost(items)+(items===list?0:cost(list));
+            if(used-s.size+size>4194304)fail("QuotaExceededError");
+            const text=bare([],null);
+            for(let i=0;i<items.length;i++){
+                const v=items[i][1];text[i]=bare([items[i][0],v instanceof FileType?v.name:v],null);
+            }
+            op(el,6,encode(text));
+            used+=size-s.size;s.size=size;s.items=items;
+            s.state={__proto__:null,list,multi:typeof FormData!=="undefined"&&state instanceof FormData};
         }
     }
     method(HTMLElement.prototype,"attachInternals",function(){
@@ -125,17 +155,53 @@
     });
     def(globalThis,"__lodeFormEntries",{__proto__:null,value:function(el){
         const h=get(hosts,el);if(!h?.associated)return null;
-        return op(el,8)?[]:h.items.map(([k,v])=>[k||attr(el,"name"),v]);
+        const result=bare([],null);
+        if(!op(el,8))for(let i=0;i<h.items.length;i++){
+            const item=h.items[i];result[i]=[item[0]||attr(el,"name"),item[1]];
+        }
+        return result;
     }});
     for(const K of [ElementInternals,CustomStateSet,ValidityState])def(globalThis,K.name,{__proto__:null,value:K,configurable:true,writable:true});
     return {
         host(o){const el=get(slots,o);if(!el)throw new TypeError("Expected ElementInternals");return el},
         init(el,associated){
-            set(hosts,el,{associated,form:null,disabled:false,items:[]});
-            if(associated){op(el,5);controls.push(el)}
+            set(hosts,el,{__proto__:null,associated,form:null,disabled:false,items:bare([],null),size:0});
+            if(associated){op(el,5);controls[controls.length]=el}
+        },
+        transition(from,to,kind,invoke){
+            if(!controls.length||kind==="replace")return;
+            const saved=bare([],null);
+            let restore=null;
+            for(let i=history.length-1;i>=0;i--){
+                const entry=history[i];
+                if(entry.key===to)restore=entry.saved;
+                if(entry.key===from||entry.key===to){
+                    historySize-=entry.size;
+                    for(let j=i+1;j<history.length;j++)history[j-1]=history[j];
+                    history.length--;
+                }
+            }
+            let size=0;
+            for(let i=0;i<controls.length;i++){
+                const h=get(hosts,controls[i]);if(!h.state)continue;
+                saved[saved.length]=bare([controls[i],h.state],null);size+=cost(h.state.list)+32;
+            }
+            while(history.length&&(history.length>=32||historySize+size>4194304)){
+                historySize-=history[0].size;
+                for(let j=1;j<history.length;j++)history[j-1]=history[j];
+                history.length--;
+            }
+            if(size&&size<=4194304){
+                history[history.length]={__proto__:null,key:from,saved,size};
+                historySize+=size;
+            }
+            if(kind==="traverse"&&restore)for(let i=0;i<restore.length;i++){
+                const pair=restore[i],el=pair[0];if(!el.isConnected)continue;
+                invoke(el,"formStateRestoreCallback",[stateValue(pair[1]),"restore"]);
+            }
         },
         sync(invoke){
-            for(const el of controls){
+            for(let i=0;i<controls.length;i++){const el=controls[i];
                 const h=get(hosts,el),f=owner(el),disabled=op(el,8);
                 if(h.form!==f){h.form=f;invoke(el,"formAssociatedCallback",[f])}
                 if(h.disabled!==disabled){h.disabled=disabled;invoke(el,"formDisabledCallback",[disabled])}

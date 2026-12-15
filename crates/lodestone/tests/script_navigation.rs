@@ -795,3 +795,51 @@ fn navigation_cannot_intercept_a_cross_origin_load_or_bypass_the_delegate() {
         assert_eq!(net.calls().len(), 1);
     });
 }
+
+#[test]
+fn submitter_formdata_edits_go_through_navigation_and_reset_is_cancelable() {
+    big_stack(|| {
+        let (mut v, mock) = page(FORM);
+        respond(&mock, "https://a.test/override", "ok");
+        run(&mut v, BIND);
+        run(
+            &mut v,
+            r#"
+ const reset=document.createElement('button');reset.type="reset";f.append(reset);x.value="edit";reset.click();
+ go.formTarget="_self";go.formMethod="post";go.formEnctype="application/x-www-form-urlencoded";
+ console.log(x.value,new FormData(f,go).get('b'),go.getAttribute("formtarget"));
+ f.onsubmit=e=>console.log(e instanceof SubmitEvent,e.submitter===go);
+ f.onformdata=e=>{console.log(e instanceof FormDataEvent,e.formData.get("x"));e.formData.set("x","new");e.formData.append("ok","1")};
+ f.requestSubmit(go);
+ "#,
+        );
+        assert_eq!(messages(&mut v), ["a 1 _self", "true true", "true a"]);
+        pump(&mut v);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].body.as_deref(), Some(&b"x=new&b=1&ok=1"[..]));
+    });
+}
+
+#[test]
+fn same_document_history_restores_custom_control_state() {
+    big_stack(|| {
+        let (mut v, _) = page("<form><x-amount name=amt></x-amount></form>");
+        run(
+            &mut v,
+            r#"
+ class Amount extends HTMLElement {
+ static formAssociated=true;
+ constructor(){super();this.i=this.attachInternals();this.i.setFormValue("12","twelve")}
+ formStateRestoreCallback(state,mode){console.log(state,mode)}
+ }
+ customElements.define("x-amount",Amount);
+ history.pushState({},'','#B');
+ document.querySelector("x-amount").i.setFormValue("17","seventeen");
+ history.back();
+ "#,
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["twelve restore"]);
+    });
+}

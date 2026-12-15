@@ -754,6 +754,7 @@ const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost) 
     function () {
         var p = takeHost();
         if (p === undefined) return;
+        if(p[1].type==='submit')__lodeSubmitEvent(p[1]);
         if (run(p[0],p[1])) {
             return __lodeLayerDefault(p[0],p[1]);
         }
@@ -853,7 +854,7 @@ pub(super) fn finish_install(ctx: &mut Context, shared: &Rc<Shared>) -> JsResult
 
 /// The event path of `recv` for an event of type `ty` (target first, root last): ancestors, then
 /// `window` below a document node (not for `load`).
-fn build_path(shared: &Rc<Shared>, recv: &Recv, ty: &str) -> JsResult<Vec<Recv>> {
+pub(super) fn build_path(shared: &Rc<Shared>, recv: &Recv, ty: &str) -> JsResult<Vec<Recv>> {
     let mut path = vec![recv.clone()];
     match recv {
         Recv::Key(Tk::Node(id)) => {
@@ -1252,7 +1253,7 @@ pub enum HostTarget {
 }
 
 /// Whether any item of `path` has a listener (or an `on*` content attribute) for `ty`.
-fn any_listener(shared: &Rc<Shared>, path: &[Recv], ty: &str) -> bool {
+pub(super) fn any_listener(shared: &Rc<Shared>, path: &[Recv], ty: &str) -> bool {
     path.iter().any(|r| {
         event_handlers::ensure_for_dispatch(shared, r, ty);
         read_list(shared, r, |list| list.iter().any(|l| &*l.ty == ty))
@@ -1292,6 +1293,7 @@ pub(super) fn prepare_host(
     };
     let path = build_path(shared, &recv, &event.type_)?;
     if !any_listener(shared, &path, &event.type_)
+        && !(event.type_ == "submit" && any_listener(shared, &path, "formdata"))
         && !super::layers::needs_default(shared, &recv, &event.type_)?
     {
         return Ok(false);

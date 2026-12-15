@@ -611,7 +611,7 @@ impl JsContext {
             // script that defined the element, not to this one, so they run like the checkpoint:
             // with an unknown location, and an error they throw is muted for the page.
             if dom::custom::pending(&self.ctx) {
-                let delivered = self.deliver_custom_reactions(budget, deadline);
+                let delivered = self.deliver_reactions("__lodeCustom()", budget, deadline);
                 self.mark_checkpoint_error(&delivered);
                 delivered?;
             }
@@ -689,8 +689,9 @@ impl JsContext {
 
     /// Runs the pending custom element reactions before a script, with the checkpoint's
     /// location rule (see [`Self::drain_jobs`]).
-    fn deliver_custom_reactions(
+    fn deliver_reactions(
         &mut self,
+        source: &'static str,
         budget: u32,
         deadline: Option<Instant>,
     ) -> Result<(), JsError> {
@@ -703,7 +704,7 @@ impl JsContext {
             c.replace(muted)
         });
         let r = (|| {
-            let delivery = Script::parse(Source::from_bytes("__lodeCustom()"), None, &mut self.ctx)
+            let delivery = Script::parse(Source::from_bytes(source), None, &mut self.ctx)
                 .map_err(convert_error)?;
             let fut = delivery.evaluate_async_with_budget(&mut self.ctx, budget);
             match drive(fut, deadline) {
@@ -721,6 +722,9 @@ impl JsContext {
     }
 
     fn drain_jobs_inner(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
+        if dom::layers::pending(&self.ctx) {
+            self.deliver_reactions("__lodeDetails()", self.limits.budget.max(1), deadline)?;
+        }
         dom::observer::checkpoint(&mut self.ctx).map_err(convert_error)?;
         let Some(micro) = self.micro.clone() else {
             return self.ctx.run_jobs().map_err(convert_error);

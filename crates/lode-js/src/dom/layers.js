@@ -12,23 +12,43 @@
     function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true})}
     function prop(p,k,get,set){def(p,k,{__proto__:null,get,set,configurable:true,enumerable:true})}
     function invalid(name="InvalidStateError"){throw new Exception("Invalid top layer state",name)}
+    const setProto=Object.setPrototypeOf;
+    class SubmitEvent extends E {
+        constructor(type,init){super(type,init);setProto(this,SubmitEvent.prototype);
+            def(this,"submitter",{__proto__:null,value:init?.submitter??null,enumerable:true})}
+    }
+    class ToggleEvent extends E {
+        constructor(type,init){super(type,init);setProto(this,ToggleEvent.prototype);
+            def(this,"oldState",{__proto__:null,value:str(init?.oldState??"")});
+            def(this,"newState",{__proto__:null,value:str(init?.newState??"")});
+            def(this,"source",{__proto__:null,value:init?.source??null})}
+    }
+    def(globalThis,"SubmitEvent",{__proto__:null,value:SubmitEvent,configurable:true,writable:true});
+    def(globalThis,"ToggleEvent",{__proto__:null,value:ToggleEvent,configurable:true,writable:true});
+    def(globalThis,"__lodeSubmitEvent",{__proto__:null,value:e=>setProto(e,SubmitEvent.prototype)});
+    const Detail=HTMLDetailsElement;
+    def(globalThis,"__lodeDetails",{__proto__:null,value:function(){
+        const batch=layer(8);
+        for(let i=0;i<batch.length;i+=3)
+            send(batch[i],new ToggleEvent("toggle",{__proto__:null,
+                oldState:batch[i+1]?"open":"closed",newState:batch[i+2]?"open":"closed"}));
+    }});
     const mode=el=>{
         const v=attr(el,"popover")?.toLowerCase();
         if(v===undefined)return null;
         return v==="manual"||v==="hint"?v:"auto";
     };
     function fire(el,type,open,source=null){
-        const e=new E(type,{cancelable:type==="beforetoggle"&&open});
-        def(e,"oldState",{__proto__:null,value:open?"closed":"open"});
-        def(e,"newState",{__proto__:null,value:open?"open":"closed"});
-        def(e,"source",{__proto__:null,value:source});
+        const e=new ToggleEvent(type,{__proto__:null,cancelable:type==="beforetoggle"&&open,
+            oldState:open?"closed":"open",newState:open?"open":"closed",source});
         return send(el,e);
     }
-    function dismiss(target,source){
+    function dismiss(target,source,hintsOnly=false){
         const list=layer();
         for(let i=list.length-1;i>=0;i--){
             const n=list[i];
             if(layer(n)!==2)continue;
+            if(hintsOnly && mode(n)!=="hint")break;
             if((target&&contains(n,target))||(source&&contains(n,source)))break;
             pop(n,false);
         }
@@ -41,15 +61,15 @@
         save(busy,el,true);
         try{
             if(!fire(el,"beforetoggle",open,source)||!el.isConnected||!mode(el))return layer(el)>1;
-            if(kind==="auto"){
-                if(open)dismiss(el,source);
+            if(kind!=="manual"){
+                if(open)dismiss(el,source,kind==="hint");
                 else {
                     const list=layer();
                     for(let i=list.length-1;i>=0&&list[i]!==el;i--)
                         if(layer(list[i])===2)pop(list[i],false);
                 }
             }
-            layer(el,open?(kind==="auto"?2:3):0);
+            layer(el,open?(kind==="manual"?3:2):0);
             save(sources,el,open?source:null);
             fire(el,"toggle",open,source);
             return open;
@@ -96,6 +116,12 @@
         fire(el,"toggle",false);
         send(el,new E("close"));
     }
+    function closedBy(el){
+        const v=attr(el,"closedby")?.toLowerCase();
+        if(v==="any"||v==="none"||v==="closerequest")return v;
+        return layer(el)===1?"closerequest":"none";
+    }
+    prop(D,"closedBy",function(){return closedBy(this)},function(v){set(this,"closedby",v)});
     prop(D,"open",function(){return attr(this,"open")!==null},function(v){if(v)set(this,"open","");else remove(this,"open")});
     prop(D,"returnValue",function(){return get(returns,this)??""},function(v){save(returns,this,str(v))});
     method(D,"show",function(){openDialog(this,false)});
@@ -112,27 +138,68 @@
     }
     const rawSubmit=bind(F.submit);
     method(F,"submit",function(){if(!submit(this,null))rawSubmit(this)});
-    function activate(target){
+    const rect=bind(Element.prototype.getBoundingClientRect);
+    const assigned=new WeakMap();
+    function popTarget(el){
+        if(attr(el,"popovertarget")===null)return null;
+        return get(assigned,el)??page.getElementById(attr(el,"popovertarget"));
+    }
+    for(const proto of [HTMLButtonElement.prototype,HTMLInputElement.prototype]){
+        prop(proto,"popoverTargetElement",function(){return popTarget(this)},function(v){
+            if(v==null){save(assigned,this,null);remove(this,"popovertarget");return}
+            if(!(v instanceof Element))throw new TypeError("Expected Element");
+            save(assigned,this,v);set(this,"popovertarget","");
+        });
+        prop(proto,"popoverTargetAction",function(){
+            const v=attr(this,"popovertargetaction")?.toLowerCase();
+            return v==="show"||v==="hide"?v:"toggle";
+        },function(v){set(this,"popovertargetaction",v)});
+    }
+    function activate(target,event){
         const button=closest(target,"button[popovertarget],input[popovertarget]");
-        const el=button&&page.getElementById(attr(button,"popovertarget"));
-        if(!el||!mode(el)||button.disabled){dismiss(target);return false}
+        const el=button&&popTarget(button);
+        if(!el||!mode(el)||button.disabled){
+            dismiss(target);
+            const list=layer();
+            for(let i=list.length-1;i>=0;i--){
+                const n=list[i];if(layer(n)!==1)continue;
+                if(closedBy(n)==="any"){
+                    const r=rect(n);
+                    if(!contains(n,target)||(target===n&&event&&
+                        (event.clientX<r.left||event.clientX>=r.right||event.clientY<r.top||event.clientY>=r.bottom)))
+                        close(n,undefined,true);
+                }
+                break;
+            }
+            return false;
+        }
         const action=attr(button,"popovertargetaction")?.toLowerCase();
         pop(el,action==="show"||action!=="hide"&&!layer(el),button);
         return true;
     }
     method(H,"click",function(){
         if(this.disabled||layer(this,4)||!send(this,new ME("click",{bubbles:true,cancelable:true})))return;
-        if(!activate(this)&&this.form&&this.type==="submit")this.form.requestSubmit(this);
+        if(activate(this))return;
+        if(this.form&&this.type==="submit")this.form.requestSubmit(this);
+        else if(this.form&&this.type==="reset")this.form.reset();
+        else if(this.localName==="summary"&&this.parentElement instanceof Detail&&find(this.parentElement,"summary")===this)
+            this.parentElement.open=!this.parentElement.open;
     });
     def(globalThis,"__lodeLayerDefault",{__proto__:null,value:function(target,e){
-        if(e.type==="submit")return !submit(target,e.submitter);
-        if(e.type==="click"&&target.nodeType===1)return !activate(target);
+        if(e.type==="submit"){
+            if(submit(target,e.submitter))return false;
+            if(!layer(target,7))return true;
+            const entries=globalThis.__lodeSubmitData?.(target,e.submitter);
+            if(entries!=null){layer(target,6,e.submitter,entries);return false}
+            return true;
+        }
+        if(e.type==="click"&&target.nodeType===1)return !activate(target,e);
         if(e.type==="keydown"&&e.key==="Escape"){
             const list=layer();
             for(let i=list.length-1;i>=0;i--){
                 const el=list[i], kind=layer(el);
                 if(kind===2){pop(el,false,get(sources,el));return false}
-                if(kind===1){close(el,undefined,true);return false}
+                if(kind===1){if(closedBy(el)!=="none")close(el,undefined,true);return false}
                 if(kind===5){page.exitFullscreen();return false}
             }
         }

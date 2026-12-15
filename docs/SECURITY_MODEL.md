@@ -1895,6 +1895,17 @@ layout lookup for the whole candidate set. Change detection retains the initial
 bounded value of one text field until commit, script assignment or reset.
 Mouse boundary paths keep the existing limit of 128 elements per side.
 
+### Form events, details and restoration
+
+The document queues at most 1,024 distinct details elements per checkpoint.
+FormData holds up to 1,024 pairs and a combined 1 MiB of file bytes and
+text code units. The internal JSON bridge accepts 8 Mi UTF-16 code units for
+escaping overhead. Submission checks the normalized entry list and the encoded
+request against the native 1 MiB limits. Associated controls have a combined
+4 MiB allowance for live values and restoration data, counting two bytes per
+text code unit, file sizes and 32 bytes per pair. Same-document history keeps
+up to 32 snapshots within another 4 MiB. The native custom-entry cap still applies.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in
