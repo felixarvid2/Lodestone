@@ -24,7 +24,8 @@
     const keys = Object.keys, create = Object.create, define = Object.defineProperty;
     const apply = Reflect.apply, iterator = Symbol.iterator, tag = Symbol.toStringTag;
     const Type = TypeError, Range = RangeError, finite = Number.isFinite;
-    const stringify = JSON.stringify, parse = JSON.parse, token = bind(RegExp.prototype.test);
+    const stringify = JSON.stringify, parse = JSON.parse, exec = bind(RegExp.prototype.exec);
+    const token = (re, value) => exec(re, value) !== null;
     const encode = TextEncoder.prototype.encode.bind(new TextEncoder());
     const Decoder = TextDecoder, decode = bind(Decoder.prototype.decode), Bytes = Uint8Array;
     const BlobCtor = Blob, Params = URLSearchParams, params = bind(Params.prototype.toString);

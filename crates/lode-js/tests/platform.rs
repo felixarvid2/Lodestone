@@ -385,3 +385,37 @@ fn a_sheet_outlives_a_collection_of_its_owner_wrapper() {
         assert_eq!(gone, Value::String("0,".into()));
     }).unwrap().join().unwrap();
 }
+
+#[test]
+fn a_reconnected_stylesheet_owner_is_held_again_after_a_sweep() {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(|| {
+            let d = lode_html::parse_document("<!doctype html><style>p{color:red}</style><p>x")
+                .document;
+            let mut c = JsContext::new(Limits::default());
+            c.attach_document(Rc::new(RefCell::new(d))).unwrap();
+            c.eval(
+                r#"(()=>{
+            const node=document.querySelector('style');
+            node.id='retained';node.sheet.mark=23;
+            node.remove();
+            for(let i=0;i<20;i++){
+                const other=document.createElement('style');document.head.append(other);other.sheet;
+            }
+            document.head.append(node);
+            if(node.sheet.mark!==23)throw Error('identity');
+            return true;
+        })()"#,
+            )
+            .unwrap();
+            c.collect_garbage();
+            let got = c
+                .eval("String(document.getElementById('retained').sheet.mark)")
+                .unwrap();
+            assert_eq!(got, Value::String("23".into()));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

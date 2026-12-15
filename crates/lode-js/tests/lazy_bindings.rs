@@ -107,7 +107,7 @@ const SHAPES: &str = r#"(() => {
             "w" + d.writable : "get" + typeof d.get + "set" + typeof d.set;
         return k + "=" + v + "e" + d.enumerable + "c" + d.configurable;
     };
-    const out = [], g = Object.getOwnPropertyNames(globalThis).slice(START, START+64);
+    const out = [], g = Object.getOwnPropertyNames(globalThis).slice(START, START+BATCH);
     out.push("global:" + g.map(k => shape(globalThis, k)).join(","));
     for (const n of g) {
         const d = Object.getOwnPropertyDescriptor(globalThis, n);
@@ -125,9 +125,13 @@ fn shapes(c: &mut Page) -> Vec<String> {
     let count = text(c, "String(Object.getOwnPropertyNames(globalThis).length)")
         .parse::<usize>()
         .unwrap();
+    // CSSStyleDeclaration alone has hundreds of descriptors. Limit its neighbors
+    // without reducing coverage or changing the normal script deadline.
+    const BATCH: usize = 16;
+    let probe = SHAPES.replace("BATCH", &BATCH.to_string());
     (0..count)
-        .step_by(64)
-        .map(|start| text(c, &SHAPES.replace("START", &start.to_string())))
+        .step_by(BATCH)
+        .map(|start| text(c, &probe.replace("START", &start.to_string())))
         .collect()
 }
 
