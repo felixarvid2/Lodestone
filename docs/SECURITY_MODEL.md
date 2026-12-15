@@ -1508,8 +1508,10 @@ document. Every other layout query of a frame (geometry, computed style, hit tes
 scrolling, canvas images, font rules) still throws `InvalidStateError`. A frame link sheet is
 readable only when its URL (and CORS mode) was fetched for the frame at its build: a frame
 starts no sheet fetch afterwards, so a link a frame script inserts with a new URL has no text
-(`SecurityError`). A mutation the host takes makes the frame
-collect its author sheets again from its cache, without network fetches. The caps below
+(`SecurityError`). Before each query the host drops the
+replacement text of links that left the document or name another sheet now, as the page's
+collection does. A mutation the host takes makes the frame collect its author sheets again
+from its cache, without network fetches. The caps below
 (per-sheet text, 256 links, 4 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
 the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
 is readable as above and caps the text at 256 KiB

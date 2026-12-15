@@ -673,7 +673,9 @@ already queued), in `<img>` and in CSS images of the document that created them.
 They are refused, as unsupported, by `<script src>`, module imports, stylesheets,
 `@font-face`, frames, workers, downloads and navigation (the URL policy has no
 `blob:` scheme for those destinations). Other documents, including same-origin
-frames, do not see a document's URLs. Images from `blob:` URLs taint a canvas.
+frames, do not see a document's URLs; a frame's `<img>` and CSS images use the frame's own
+store. An image decoded from the document's own store is origin-clean for a canvas of that
+document, also after the URL is revoked.
 
 ### Hit testing and idle work
 
@@ -726,8 +728,8 @@ colours, linear and radial gradients and global alpha. Curved arcs are tessellat
 bundled families. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
 and writes use unpremultiplied RGBA. `toDataURL` encodes PNG.
 
-A successful CORS load or a same-origin image throughout its redirect chain can be read
-back. Other image draws propagate taint, including canvas-to-canvas copies. Reading a
+A successful CORS load, a same-origin image throughout its redirect chain, a `data:` image
+or an image decoded from the document's own `blob:` store can be read back. Other image draws propagate taint, including canvas-to-canvas copies. Reading a
 tainted bitmap through `getImageData` or `toDataURL` throws `SecurityError`. Clearing or
 overwriting pixels does not restore permission.
 

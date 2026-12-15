@@ -601,6 +601,19 @@ impl SheetCache {
         true
     }
 
+    /// Drops the replacement text of links that are no longer in `document` or name another
+    /// sheet now, as a collection of the sheets would (a frame document, which collects its
+    /// sheets only after a taken mutation, calls this before each CSSOM query).
+    pub(crate) fn prune_overrides(&mut self, document: &Document, base: &Url) {
+        self.overrides.retain(|&node, (key, _)| {
+            connected(document, node)
+                && document
+                    .element(node)
+                    .and_then(|el| link_key(el, base))
+                    .is_some_and(|k| k == *key)
+        });
+    }
+
     /// The loaded sheet for `url` fetched in mode `cors` (links and imports), for tests.
     #[cfg(test)]
     pub(crate) fn loaded(&self, url: &Url, cors: CrossOrigin) -> Option<Arc<LoadedSheet>> {

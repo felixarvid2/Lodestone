@@ -110,9 +110,16 @@ impl LayoutHost for FrameLayout {
         doc: &mut Document,
         node: NodeId,
     ) -> Result<Option<String>, LayoutError> {
-        let s = self.0.try_borrow().map_err(|_| no_layout())?;
-        Ok(s.cache
-            .readable_link_text(doc, node, &s.base, &s.origin)
+        let mut s = self.0.try_borrow_mut().map_err(|_| no_layout())?;
+        let FrameSheets {
+            cache,
+            base,
+            origin,
+            ..
+        } = &mut *s;
+        cache.prune_overrides(doc, base);
+        Ok(cache
+            .readable_link_text(doc, node, base, origin)
             .map(|t| t.to_string()))
     }
     fn set_link_sheet_text(
@@ -128,6 +135,7 @@ impl LayoutHost for FrameLayout {
             origin,
             dirty,
         } = &mut *s;
+        cache.prune_overrides(doc, base);
         let taken = cache.set_link_text(doc, node, (base, origin), text);
         *dirty |= taken;
         Ok(taken)

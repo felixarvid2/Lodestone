@@ -373,27 +373,33 @@ fn scripts_stylesheets_and_frames_refuse_blob_urls() {
 }
 
 /// A frame document that makes a `blob:` image of its own (if it can), shows it, sends the URL
-/// to its parent, and shows a URL sent to it in a second image.
+/// to its parent, and shows a URL sent to it in a second image; the third image gets the
+/// frame's own URL in the same handler (the control: a source set there is loaded).
 const FRAME_IMG: &str = r#"<style>body{margin:0}img{display:block;width:50px;height:50px}</style>
-<img id=own><img id=sent>
+<img id=own><img id=sent><img id=late>
 <script>
 const bytes=Uint8Array.from(atob("PNG"),c=>c.charCodeAt(0));
+let u="";
 try{
-    const u=URL.createObjectURL(new Blob([bytes],{type:"image/png"}));
+    u=URL.createObjectURL(new Blob([bytes],{type:"image/png"}));
     document.getElementById("own").setAttribute("src",u);
     parent.postMessage(u,"*");
     console.log(document.title, "created");
 }catch(e){console.log(document.title, "create", e.name)}
-onmessage=e=>{document.getElementById("sent").setAttribute("src",e.data);console.log(document.title, "sent")};
+onmessage=e=>{
+    document.getElementById("sent").setAttribute("src",e.data);
+    if(u)document.getElementById("late").setAttribute("src",u);
+    console.log(document.title, "sent");
+};
 </script>"#;
 
 #[test]
 fn frames_show_blob_images_of_their_own_store_only() {
     big_stack(|| {
-        // Frames side by side (50 px wide, 100 px high: their own image above the one the
-        // page sent), the page's images below them.
+        // Frames side by side (50 px wide, 150 px high: their own image, the one the page
+        // sent, their own again), the page's images below them.
         let mock = page(
-            r#"<style>body{margin:0}iframe{border:0;width:50px;height:100px;float:left}
+            r#"<style>body{margin:0}iframe{border:0;width:50px;height:150px;float:left}
             img{display:block;width:50px;height:50px;float:left}</style>
             <iframe src="/f1"></iframe><iframe src="/f2"></iframe>
             <iframe sandbox="allow-scripts" src="/f3"></iframe>
@@ -462,8 +468,18 @@ fn frames_show_blob_images_of_their_own_store_only() {
             WHITE,
             "the page's URL in a sandboxed frame"
         );
-        assert_eq!(pixel(&mut v, 10, 110), BLUE, "the page's own URL");
-        assert_eq!(pixel(&mut v, 60, 110), WHITE, "a frame's URL in the page");
+        assert_eq!(
+            pixel(&mut v, 10, 110),
+            BLUE,
+            "the frame's own URL set by its script"
+        );
+        assert_eq!(
+            pixel(&mut v, 60, 110),
+            WHITE,
+            "the frame's CSP, set by its script"
+        );
+        assert_eq!(pixel(&mut v, 10, 160), BLUE, "the page's own URL");
+        assert_eq!(pixel(&mut v, 60, 160), WHITE, "a frame's URL in the page");
     })
 }
 

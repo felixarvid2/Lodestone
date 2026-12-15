@@ -531,3 +531,33 @@ fn sorted(mut lines: Vec<String>) -> Vec<String> {
     lines.sort_unstable();
     lines
 }
+
+#[test]
+fn a_frame_link_pointed_elsewhere_loses_its_replacement_text() {
+    big_stack(|| {
+        let mock = frame_sheets();
+        mock.respond(
+            "https://a.test/frame",
+            200,
+            &[HTML],
+            br#"<link id=l rel=stylesheet href="/same.css"><script>
+            onload=()=>{
+                const l=document.getElementById("l"), s=l.sheet;
+                const read=()=>{try{console.log(s.cssRules.length)}catch(e){console.log(e.name)}};
+                s.insertRule("a{}",0);
+                read();
+                l.setAttribute("href","https://b.test/x.css");
+                read();
+                l.setAttribute("href","/same.css");
+                read();
+            };
+            </script>"#,
+        );
+        let mut v = page_in(
+            r#"<iframe src="https://a.test/frame"></iframe>"#,
+            &mock,
+            true,
+        );
+        assert_eq!(wait(&mut v, 3), ["3", "SecurityError", "2"]);
+    })
+}
