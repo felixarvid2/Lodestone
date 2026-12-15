@@ -2568,13 +2568,19 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   through a host weak map with the proxy as receiver, and CSSOM and Typed OM objects made without
   running a superclass the page can swap (`lode-js/tests/call_time_builtins.rs`).
 - [ ] (claude session) Shim hardening, third part: audit the remaining shims for internal objects
-  handed to page-replaceable built-ins or a swapped superclass (fetch, XHR, abort, streams,
-  `IndexedDB`, walk, ranges, custom elements, layout observers, interaction, layers, forms, media,
-  reader, transfer, blob, subtle, URL, clone, cookies, ARIA, idle, user timing, and the timeline's
-  entry buffers); `super(type, init)` in the event shims (cookie change, progress, transfer, media,
-  `IndexedDB` version change, blob, `FontFaceSetLoadEvent`) and the internal transformers passed
-  to a swappable parent in compression and streams; patterns not yet swept (`.values()`,
-  `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`). From the review: separate
+  handed to page-replaceable built-ins or a swapped superclass. Done (claude session, part 3a):
+  fetch, `Headers`, `FormData`, `Request`/`Response`, XHR, abort, reader, transfer, blob, clone,
+  cookies, idle, user timing, the timeline's entry buffers, highlights (ranges), custom elements,
+  subtle's key records and the event inits of layers, interaction and forms; progress, font
+  loading, cookie change, drag, clipboard, toggle and composition events fired without running a
+  swapped parent (`tests/call_time_builtins.rs`, which now attaches a network, navigation and a
+  cookie jar; drag, clipboard, toggle and composition events and subtle are not reachable from it).
+  Left: streams, `IndexedDB`, walk, `Range`/`Selection`, layout observers, media, URL, ARIA; the
+  `IndexedDB` version change event and the internal
+  transformers passed to a swappable parent in compression and streams; the blob parts array
+  handed to the `Blob` constructor by structured clone and `Response.blob()`; `await`/`.then` on
+  internal promises; patterns not yet swept in the remaining shims (`.values()`, `.entries()`,
+  `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`). From the review: separate
   state maps per CSSOM interface instead of one shared `states` map, a brand check instead of
   `instanceof HTMLLinkElement` in `linked()`, and Typed OM's math size budget taking a negative
   value from a `CSSUnitValue` whose prototype was swapped. From the review of the #265 merge

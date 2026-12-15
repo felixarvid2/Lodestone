@@ -4,12 +4,12 @@
     const queue=new Map(), put=bind(Map.prototype.set), del=bind(Map.prototype.delete);
     const get=bind(Map.prototype.get), each=bind(Map.prototype.forEach);
     const size=bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get);
-    const key={}, deadlines=new WeakMap(), set=bind(WeakMap.prototype.set), data=bind(WeakMap.prototype.get);
+    const bare=Object.setPrototypeOf, key={}, deadlines=new WeakMap(), set=bind(WeakMap.prototype.set), data=bind(WeakMap.prototype.get);
     let next=0, period=0;
     class IdleDeadline {
         constructor(token,expired){
             if(token!==key)throw new TypeError("Illegal constructor");
-            set(deadlines,this,{expired,period});
+            set(deadlines,this,{__proto__:null,expired,period});
         }
         get didTimeout(){return data(deadlines,this).expired}
         timeRemaining(){
@@ -21,14 +21,14 @@
         if(typeof callback!=="function")throw new TypeError("Expected callback");
         const timeout=options?.timeout>>>0;
         if(size(queue)>=128)throw new DOMException("Idle callback limit","QuotaExceededError");
-        put(queue,++next,{callback,due:timeout?now()+timeout:Infinity});
+        put(queue,++next,{__proto__:null,callback,due:timeout?now()+timeout:Infinity});
         gate(true);
         return next;
     }
     function cancelIdleCallback(id){del(queue,+id);gate(size(queue)>0)}
     define(globalThis,"__lodeIdle",{__proto__:null,value:function(){
         if(!gate())return false;
-        const batch=[];
+        const batch=bare([],null);
         each(queue,(_,id)=>{batch[batch.length]=id});
         period++;
         let ran=false;

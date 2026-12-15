@@ -19,10 +19,13 @@
     const boxes=[Number,String,Boolean,BigInt], unbox=boxes.map(c=>bind(c.prototype.valueOf));
     const errors=[Error,EvalError,RangeError,ReferenceError,SyntaxError,TypeError,URIError,AggregateError];
     const M=Map,S=Set,R=RegExp,D=Date,B=Blob,F=File,O=Object,Exception=DOMException,define=Object.defineProperty;
+    const setProto=Object.setPrototypeOf;
     function inspect(o){
         const binary=blob(o);
         if(binary)return binary;
-        const p=proto(o),out=[];
+        // The record handed back to the writer has no prototype, so that no index accessor on
+        // Array.prototype sees it while it grows.
+        const p=proto(o),out=setProto([],null);
         function cap(){if(out.length>2049)throw new Exception("Collection size","QuotaExceededError")}
         if(p===M.prototype){push(out,"Map");map(o,(v,k)=>{push(out,k,v);cap()});return out}
         if(p===S.prototype){push(out,"Set");set(o,v=>{push(out,v);cap()});return out}
@@ -50,8 +53,8 @@
                 case "Date":return new D(a[0]);
                 case "RegExp":return new R(a[0],a[1]);
                 case "Box":return O(a[0]);
-                case "Blob":return new B([a[0]],{type:a[1]});
-                case "File":return new F([a[0]],a[2],{type:a[1],lastModified:a[3]});
+                case "Blob":return new B([a[0]],{__proto__:null,type:a[1]});
+                case "File":return new F([a[0]],a[2],{__proto__:null,type:a[1],lastModified:a[3]});
                 case "View":return new types[a[0]](a[1],a[2],a[3]);
                 case "Error":return a[0]===7?new errors[7]([],a[1]):new errors[a[0]](a[1]);
             }

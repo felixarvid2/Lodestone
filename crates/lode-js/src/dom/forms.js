@@ -107,7 +107,7 @@
         if (busy(resetting,this)) return;
         enter(resetting,this);
         try {
-            if (dispatch(this,new E("reset",{bubbles:true,cancelable:true}))) {
+            if (dispatch(this,new E("reset",{__proto__:null,bubbles:true,cancelable:true}))) {
                 reset(this);
                 __lodeCustom();
                 for(const n of collection(this,0)){
@@ -125,7 +125,7 @@
         if (!result) return;
         const old = result[0], next = focus ? node : null;
         if (old) {
-            if (result[1]) dispatch(old,new E("change",{bubbles:true}));
+            if (result[1]) dispatch(old,new E("change",{__proto__:null,bubbles:true}));
             dispatch(old,new F("blur",{__proto__:null,relatedTarget:next}));
             dispatch(old,new F("focusout",{__proto__:null,relatedTarget:next,bubbles:true}));
         }

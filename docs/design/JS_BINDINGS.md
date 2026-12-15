@@ -229,7 +229,7 @@ them:
 Built-ins called on objects the page already has (an element, the public proxy, a page argument)
 need none of this. `crates/lode-js/tests/call_time_builtins.rs` replaces these built-ins with
 recording wrappers, uses the CSSOM, canvas, `classList`, `dataset`, `attributes`, inline style,
-collections, URLPattern, fonts, Typed OM and validation, and checks that every object a page function received is one the page could reach,
+collections, URLPattern, fonts, Typed OM, validation, fetch, XHR, abort, file reader, blob, data transfer, structured clone, cookie store, highlights, custom elements and the timeline, and checks that every object a page function received is one the page could reach,
 and that the results are those of an unpatched context; extend it when adding a shim with
 internal state. `crates/lode-js/tests/inherited_traps.rs`
 puts recording trap functions and descriptor-key accessors on `Object.prototype` and exercises each

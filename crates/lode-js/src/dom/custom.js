@@ -17,7 +17,9 @@
     const reserved=["annotation-xml","color-profile","font-face","font-face-src","font-face-uri",
         "font-face-format","font-face-name","missing-glyph"];
     const validChars=/^[a-z][-.0-9_a-z\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c-\u200d\u203f-\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}]*$/u;
-    function valid(name){return name.includes("-") && validChars.test(name) && !includes(reserved,name)}
+    // validChars is internal: matched with the original exec, never the page's test.
+    const exec=bind(RegExp.prototype.exec), contains=bind(String.prototype.includes);
+    function valid(name){return contains(name,"-") && exec(validChars,name)!==null && !includes(reserved,name)}
     const limit=()=>new Exception("Custom element limit","QuotaExceededError");
     const duplicate=()=>new Exception("Unsupported or duplicate definition","NotSupportedError");
     let depth=0, building=null, defining=false;
@@ -66,7 +68,7 @@
         if(!d)return;
         if(depth>=12||size(instances)>=4096)throw limit();
         set(instances,el,null); // A failed constructor must never be retried.
-        const initial=[], wasConnected=connected(el);
+        const initial=setProto([],null), wasConnected=connected(el);
         if(d.observed.length){
             const keys=names(el);
             for(let i=0;i<keys.length;i++)if(includes(d.observed,keys[i]))
@@ -74,7 +76,7 @@
         }
         const outer=building;
         depth++;
-        building={d,el,used:false};
+        building={__proto__:null,d,el,used:false};
         try{
             setProto(el,d.proto);
             if(construct(d.ctor,[])!==el||!building.used)throw new Type("Wrong custom element instance");
@@ -87,7 +89,9 @@
     }
     function tree(root,filter){
         type(root);
-        const stack=[root], list=[];
+        // Internal: prototype-less, so that no index setter on Array.prototype sees them.
+        const stack=setProto([],null), list=setProto([],null);
+        stack[0]=root;
         while(stack.length){
             const n=stack[stack.length-1];stack.length--;
             if(type(n)===1&&filter(n))push(list,n);
@@ -143,6 +147,8 @@
     });
 
     const token={};
+    const callbacks=setProto(["connectedCallback","disconnectedCallback","adoptedCallback","attributeChangedCallback",
+        "formAssociatedCallback","formResetCallback","formDisabledCallback","formStateRestoreCallback"],null);
     class CustomElementRegistry{
         constructor(t){if(t!==token)throw new Type("Illegal constructor")}
         define(name,ctor,options={}){
@@ -157,7 +163,8 @@
                 const proto=ctor.prototype;
                 if(!proto||typeof proto!=="object")throw new Type("Expected prototype");
                 d={__proto__:null,name,ctor,proto,observed:setProto([],null),associated:!!ctor.formAssociated};
-                for(const key of ["connectedCallback","disconnectedCallback","adoptedCallback","attributeChangedCallback","formAssociatedCallback","formResetCallback","formDisabledCallback","formStateRestoreCallback"]){
+                for(let i=0;i<callbacks.length;i++){
+                    const key=callbacks[i];
                     const callback=proto[key];
                     if(callback!==undefined&&typeof callback!=="function")throw new Type("Invalid callback");
                     d[key]=callback;
@@ -184,7 +191,7 @@
             let record=get(waiting,name);
             if(!record){
                 if(size(waiting)>=256||name.length>1024)return P.reject(limit());
-                record={};record.promise=new P(resolve=>{record.resolve=resolve});
+                record={__proto__:null};record.promise=new P(resolve=>{record.resolve=resolve});
                 set(waiting,name,record);
             }
             return record.promise;
