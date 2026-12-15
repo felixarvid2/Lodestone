@@ -60,6 +60,60 @@ allocator. Numbers are one run on a shared VM: read them as orders of magnitude,
 Resident memory of an empty context: about 106 KiB (20 contexts, `/proc/self/statm`). One context per
 document is cheap; a context per frame or per worker is too.
 
+### Context startup with the DOM bindings (2026-12-15)
+
+The empty context above is cheap; a context with the bindings is not. Every context evaluates the
+bindings' trusted JavaScript (about 220 KB in 33 scripts: `dom::web::install` when the context is
+made, `dom::install` from `attach_document`, `attach_fetch`, `EventLoop::new`), and Boa parses and
+compiles all of it each time. `crates/lodestone/tests/script_startup.rs` (ignored; see
+`docs/ENGINE_TESTING.md`) loads a page with one `<script>console.log(1)</script>`, and a page with
+16 `srcdoc` frames holding the same script (17 contexts). Callgrind instructions of the measured
+load (the one-context figure is half of the warm-up load plus one measured load):
+
+| | release | debug (`dev` profile, Boa at `opt-level` 3) |
+|---|---|---|
+| one page context | 375M | 561M |
+| 16 `srcdoc` frames | 6 812M (400M per context) | 6 950M |
+
+Of the 16-frame load: `Script::parse` 66 percent (of which scope analysis 8 percent and Boa's AST
+optimizer about 1.3 percent), bytecode compilation of the shims 17 percent, garbage collection 11
+percent (the forced collection at the end of each document's parse is 8.5 percent of it; Boa's
+collector marks every context of the thread, so that share grows with the number of frames), the
+HTML parse 5 percent. The profile is flat: no shim stands out per byte (about 1 400 instructions per
+source byte), the largest installs are custom elements and validation (8.6 percent), interaction and
+data transfer (6.5), streams (6.2), canvas (5.8) and style sheets (5.3). Wall time on the shared
+4-core VM (load average between 5 and 15 while measured, so only an order of magnitude): best of
+5 to 7 runs, 68 ms for one page context and 1.57 s for the 16-frame page in release, 85 ms and
+1.90 s in a debug build (see the profile comment in the root `Cargo.toml`).
+
+What Boa 0.22 allows for cutting this, checked against its source:
+
+- **Parsing once and evaluating per context is not possible with the public API.** `Script::parse`
+  is the only constructor of a `Script` and its AST phase is private; `ByteCompiler::new` and
+  `global_declaration_instantiation_context` are `pub(crate)`, and nothing public takes a
+  `boa_ast::Script`. The AST is also not context-free: its identifiers are `Sym`s of the parsing
+  context's interner, and `parse_script_with_source` runs scope analysis against the realm's global
+  scope, so a cached AST would need its symbols remapped and its scopes analysed again for each
+  context. A compiled `CodeBlock` is a `Gc` value compiled against one realm, and no `Gc`, `JsObject`
+  or `JsValue` may cross contexts (frames are separate origins). Doing this needs a Boa change (a
+  public constructor from an unanalysed AST plus a symbol remap, or a re-scopable `CodeBlock`); the
+  upper bound of the saving is the parse share minus scope analysis, roughly half of the startup.
+- **Installing bindings lazily on first access is not safe as the shims are written.** Almost every
+  shim captures intrinsics when it is evaluated (`Function.call.bind`, `WeakMap.prototype.get` and
+  `set`, `Object.defineProperty`, `Promise`, DOM prototypes and constructors such as `DOMRect` or
+  `ReadableStream`). Evaluated eagerly, before any page script, they capture the pristine values; a
+  deferred install would run after the page could have replaced them, so page code would run inside
+  the install (with the shim's private `WeakMap`s and tokens as arguments) and pages that patch
+  `Promise` would behave differently. Most shims also patch existing prototypes (not only new global
+  names), are read by other shims at install (`fetch/api.js` reads `ReadableStream`, so streams would
+  install at `attach_fetch` anyway) or are entered from Rust (`__lodeCustom`, `__lodeInput`, ...), and
+  a global accessor would read as an accessor in `Object.getOwnPropertyDescriptor` until first use.
+  No shim passes all of these, so nothing is deferred. The precondition for laziness is a record of
+  primordials captured eagerly per context, which each shim's preamble reads instead of globals.
+- **Merging or minifying the sources** does not pay: the cost is per token and per AST node, not per
+  script (33 parses per context) or per byte of whitespace and comments (about 20 percent of the
+  bytes, a few percent of the instructions).
+
 ### DOM micro-benchmark
 
 Fixture: a Rust arena of N = 10 000 nodes (parent, first child, next sibling, attributes) and one

@@ -75,7 +75,10 @@ fn measured_startup_single() -> Vec<String> {
 #[inline(never)]
 fn measured_startup_frames(frames: usize) -> Vec<String> {
     let frame = "<iframe srcdoc=\"<script>console.log(1)</script>\"></iframe>";
-    load(&format!("<script>console.log(0)</script>{}", frame.repeat(frames)))
+    load(&format!(
+        "<script>console.log(0)</script>{}",
+        frame.repeat(frames)
+    ))
 }
 
 #[test]
