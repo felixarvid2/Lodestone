@@ -2587,14 +2587,13 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 
 ## Engine work, part 18 (Claude sessions)
 
-- [ ] (claude session) Contain engine panics: Boa 0.22's inline caches can index out of bounds
+- [x] (claude session) Contain engine panics: Boa 0.22's inline caches can index out of bounds
   (`vm/opcode/get/property.rs`) after page code turns a global or prototype accessor into a data
   property, also on main without any lazy binding, and the panic unwinds through the `View`. Wrap
   every entry into a script context (page runs, the parser hook and `finish`, frame runs, frame
   `deliver` and visibility dispatch) in `catch_unwind`, then disable scripting for that document,
-  drop its context and cancel its loads, with a test per entry that fails without its guard. A
-  guard with seven such tests was written against the second lazy-bindings round and needs its
-  trigger tests moved to main's lazy globals before it lands.
+  drop its context and cancel its loads, with a test per entry that fails without its guard.
+  Done in #277 (`ScriptHost::guarded`, `crates/lodestone/tests/engine_panic.rs`).
 - [ ] (claude session) Incremental relayout, step 7 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
   relayout only dirty subtrees using the parent-relative coordinates of step 5, and keep unchanged
   boxes, with a test harness that compares incremental and full layout after random mutations.
