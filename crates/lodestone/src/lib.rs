@@ -3407,6 +3407,12 @@ impl View {
         sheets.extend(author.iter());
         let mut image_net = self.net.image_net();
         image_net.policy = policy.clone();
+        // `blob:` images resolve in the store of the document's script context (none without
+        // scripting: nothing can create a `blob:` URL then).
+        image_net.blobs = script
+            .as_ref()
+            .and_then(|h| h.fetch.as_ref())
+            .map(|f| (f.blob_store(), origin.clone()));
         let mut images = images::load_with_policy(
             &document,
             &url,

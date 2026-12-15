@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 url.workspace = true
+# Random version 4 UUIDs of `blob:` URLs (the OS source, as in `lode-js`).
+getrandom = "0.4"
 
 [features]
 default = []

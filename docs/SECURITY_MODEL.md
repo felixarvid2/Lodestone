@@ -787,7 +787,8 @@ documents is not consulted, by design).
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
-  `blob:`, other `about:`) is blocked.
+  `blob:`, other `about:`) is blocked. The image loader alone resolves `blob:` URLs, in the
+  document's own store, without `check_request` (see `blob:` URLs below).
 - Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
   count, so `http://host:25/` is blocked).
 - Non-canonical URLs: a URL whose serialization parses to a different URL (the `url` crate is
@@ -1459,9 +1460,38 @@ Known remaining gaps (not fixed, by decision or scope):
 
 ### Script-visible stylesheets
 
-External rules remain opaque. The cache holds decoded text but does not attest
-to the final origin-clean flag after redirects. Only inline and constructed
-rules are readable. The host checks a constructed sheet as a nonce-less inline
+The sheet cache (`lodestone::stylesheets`) keeps, for every fetched sheet (links
+and imports), its text, its final URL after redirects and an origin-clean flag.
+A sheet is origin-clean when every URL of its redirect chain is same-origin with
+the document URL's origin in `no-cors` mode, or when it was fetched in `cors`
+mode (`<link crossorigin>`), where the redirect driver CORS-checks every
+cross-origin response and fails the sheet otherwise. One cross-origin hop makes
+a `no-cors` sheet opaque even when a later hop returns to the document's origin.
+`data:` sheets are clean; `file:` sheets never are (fail closed). `url()` and
+`@import` in a fetched sheet resolve against its final URL.
+
+CSSOM reads of a `<link>` sheet go through `LayoutHost::link_sheet_text`, which
+returns the text only for an arrived, clean entry, and only when the document's
+real origin is that of its URL (a sandboxed, opaque document reads none). Every
+other case (pending, failed, blocked, CORS rejected, cross-origin without CORS, a
+host without the query, such as the parse-time host and the hosts of frame
+documents, so link sheets in frames are never readable) throws `SecurityError` on
+`cssRules`, `insertRule` and `deleteRule`, and on edits through rule objects
+taken earlier. A mutation of a clean link sheet hands the sheet's new text to
+the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
+is readable as above and caps the text at 256 KiB
+(`stylesheets::MAX_LINK_OVERRIDE_BYTES`); the text replaces the fetched text in
+the cascade while the link names the same URL and CORS mode, and is dropped when
+it names another or is no longer in the document (each collection of the sheets
+keeps only the text of the links it saw). A page holds replacement text for at
+most 256 links and 4 MiB together (`MAX_LINK_OVERRIDE_TOTAL_BYTES`). A mutation
+of the sheet of a removed link is refused: the CSSOM keeps the sheet object, but
+its rules apply to nothing. Reads of that sheet still answer with the clean
+fetched text, which the document could read anyway. A refused mutation throws `SecurityError` and is rolled back
+in the CSSOM. `CSSImportRule.styleSheet` is always `null`, so an
+imported sheet's rules are never exposed, whatever its origin; `href` is the
+request URL, not the final URL. Inline and constructed rules are readable. The
+host checks a constructed sheet as a nonce-less inline
 style under the document CSP. It cannot load imports. Each CSSOM sheet is
 limited to 256 KiB and each rule list to 1024 rules with 16 levels of nesting.
 A document adopts up to 64 sheets totaling 1 MiB.
@@ -1498,8 +1528,43 @@ text and depth limits before detaching anything.
 
 Immutable blob data is limited to 4096 parts and 1 MiB per object with a
 16 MiB per-context total. Failed part conversion releases the partial allocation.
-Blob data stays in memory. There is no filesystem access, object URL scheme
-or binary request upload path. The idle queue has 128 slots. Remaining frame
+Blob data stays in memory. There is no filesystem access or binary request
+upload path. The idle queue has 128 slots.
+
+### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`)
+
+`URL.createObjectURL` copies a blob's bytes into the `blob:` URL store of the calling
+document. Rules:
+
+- One store per document, owned by the document's script Fetch host and shared with its
+  image loader; it is dropped with the document (navigation, frame removal, view
+  teardown). Same-origin frames have separate stores and cannot resolve each other's URLs.
+- Caps: 256 live URLs and 16 MiB of bytes per document (`MAX_BLOB_URLS`,
+  `MAX_BLOB_URL_BYTES`; a blob registered twice counts twice), a type of at most 256
+  printable ASCII bytes (otherwise empty). Over a cap, creation fails with
+  `QuotaExceededError`. Revocation frees the bytes.
+- Origin: a document with an opaque origin cannot create URLs (`SecurityError`). A lookup
+  succeeds only for a requester of the store's own origin and only for URLs the store
+  created and has not revoked; the origin recorded at creation decides, never the origin
+  parsed from the URL string, so a forged `blob:https://victim/<uuid>` finds nothing.
+- Revocation: `revokeObjectURL` removes the entry. Fetch and XHR resolve the URL when the
+  completion is delivered, not when the request is made, so a fetch queued before the
+  revocation fails too. An image already decoded from the URL stays in the page's image
+  cache, as for other URLs.
+- Fetch and XHR: GET without a body only; the script Fetch host checks the request caps,
+  the document's own non-opaque origin, CSP `connect-src` and the embedder's
+  `ResourcePolicy` (`Destination::Connect`) before accepting it. The response is `basic`,
+  status 200, with `Content-Type` and `Content-Length`, at most the 2 MiB response cap. A
+  redirect can never lead to a `blob:` URL (the redirect driver allows only `http(s)`).
+- `<img>` and CSS images: the image loader resolves `blob:` URLs in the document's store
+  after the page's CSP (`img-src`) and the embedder's policy allow them; the URL policy
+  (`check_request`) still refuses `blob:` for every other caller. CSP matches `blob:` only
+  through an explicit `blob:` scheme source, never through `*` or `'self'`. A `blob:`
+  image taints a canvas (fail closed).
+- Refused as unsupported: `<script src>`, module imports, stylesheets and `@import`,
+  `@font-face`, frames and navigation of any window to a `blob:` URL (`check_request`
+  refuses the scheme for those destinations; the navigation rule is "refused entirely"),
+  and the image loader of frame documents (it has no store). Remaining frame
 time is rounded down to whole milliseconds.
 
 The registry allows 256 definitions, 256 outstanding names and 256 observed

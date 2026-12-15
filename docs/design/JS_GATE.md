@@ -660,7 +660,20 @@ object can contain 1 MiB from up to 4096 parts. Slices count toward the
 16 MiB per-context total until collection. `FileReader` completes at a
 microtask checkpoint with one progress sample per successful buffered read.
 `Response.blob()` uses only the bytes and Content-Type visible to Fetch.
-Binary uploads and object URLs await the core support tracked in part 17.
+Binary uploads await the core support tracked in part 17.
+
+`URL.createObjectURL(blob)` copies the blob's bytes and type into the document's
+`blob:` URL store in the core (`lode_net::blob`, one store per document, owned by
+its script Fetch host) and returns `blob:<origin>/<uuid>`; `URL.revokeObjectURL`
+removes it. A document with an opaque origin (a sandboxed frame, HTML loaded with
+an opaque origin) gets `SecurityError`; over the store's caps, `QuotaExceededError`.
+`MediaSource` objects are not accepted (`TypeError`). The URLs work in `fetch`
+and `XMLHttpRequest` (GET only; a network error once revoked, even for a request
+already queued), in `<img>` and in CSS images of the document that created them.
+They are refused, as unsupported, by `<script src>`, module imports, stylesheets,
+`@font-face`, frames, workers, downloads and navigation (the URL policy has no
+`blob:` scheme for those destinations). Other documents, including same-origin
+frames, do not see a document's URLs. Images from `blob:` URLs taint a canvas.
 
 ### Hit testing and idle work
 

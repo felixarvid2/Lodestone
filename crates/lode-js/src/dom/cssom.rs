@@ -123,6 +123,28 @@ pub trait LayoutHost {
     ) -> Result<Option<(std::sync::Arc<lode_image::DecodedImage>, bool)>, LayoutError> {
         Ok(None)
     }
+    /// The text of the external stylesheet of the `<link>` `node`, only when the core holds
+    /// an arrived, origin-clean result for it (CORS-same-origin with this document, after
+    /// redirects). `None` (pending, failed, cross-origin without CORS, an opaque document)
+    /// makes CSSOM reads and mutations of the sheet throw `SecurityError`.
+    fn link_sheet_text(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+    ) -> Result<Option<String>, LayoutError> {
+        Ok(None)
+    }
+    /// A CSSOM mutation of the `<link>` sheet of `node`: its new text, taken only when
+    /// [`LayoutHost::link_sheet_text`] would answer for it now (checked again by the host). The
+    /// next rendering update applies it. `false`: refused (`SecurityError`).
+    fn set_link_sheet_text(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+        _: &str,
+    ) -> Result<bool, LayoutError> {
+        Ok(false)
+    }
     /// The border box of `node` as `[x, y, width, height]` in CSS px relative to the viewport;
     /// all zeros for an element without a box.
     fn bounding_rect(&mut self, doc: &mut Document, node: NodeId) -> Result<[f64; 4], LayoutError>;

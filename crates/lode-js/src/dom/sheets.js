@@ -1,6 +1,9 @@
-// No external response bytes are passed to this module. Link-backed sheets
-// stay opaque until the loader can attest to the final origin-clean flag.
-(function (split, adopt) {
+// External response bytes reach this module only through linkText, which
+// returns the text of a <link> sheet when the core attests that its final
+// (post-redirect) result is origin-clean, and null otherwise (SecurityError).
+// A mutation of a clean link sheet hands the new text to the core (setLinkText),
+// which checks the sheet is still clean and applies it at the next rendering update.
+(function (split, adopt, linkText, setLinkText) {
     "use strict";
     const states=new WeakMap(), links=new WeakMap(), lists=new WeakMap(), adopted=new WeakMap();
     const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
@@ -53,14 +56,30 @@
             const arr=get(adopted,s.doc);
             if(arr && arr.includes(s.sheet))sync(s.doc,arr);
         }else{
-            if(s.external)fail("SecurityError");
+            if(s.external){
+                // The core rechecks: the link may have changed to a sheet that is not clean.
+                const css=cap(text(s.rules));
+                if(!setLinkText(s.owner,css))fail("SecurityError");
+                s.last=css;
+                return;
+            }
             const css=cap(text(s.rules));
             s.owner.textContent=css;
             s.last=css;
         }
     }
     function refresh(s){
-        if(s.external)fail("SecurityError");
+        if(s.external){
+            const css=linkText(s.owner);
+            if(css===null)fail("SecurityError");
+            if(s.last!==css){
+                cap(css);
+                try{s.rules=parse(css,s,null,0,false);}
+                catch(e){if(e.name!=="SyntaxError")throw e;s.rules=[];}
+                s.last=css;
+            }
+            return s.rules;
+        }
         if(!s.constructed && s.last!==s.owner.textContent){
             const css=cap(s.owner.textContent);
             try{s.rules=parse(css,s,null,0,false);}

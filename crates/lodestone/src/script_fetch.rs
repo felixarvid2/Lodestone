@@ -17,10 +17,14 @@ use std::{
 };
 
 use lode_dom::Document;
-use lode_js::dom::fetch::{Completion, Failure, FetchHost, MAX_REQUEST_BODY_BYTES, Request};
-use lode_net::{CancelToken, Csp, Method, Origin, ReferrerPolicy, Url};
+use lode_js::dom::fetch::{
+    Completion, Failure, FetchHost, MAX_REQUEST_BODY_BYTES, ObjectUrlError, Request, Response,
+};
+use lode_net::blob::{BlobError, BlobStore, SharedBlobStore};
+use lode_net::{CancelToken, Csp, Destination, Method, Origin, ReferrerPolicy, RequestMode, Url};
 
 use crate::{
+    ResourceDecision, ResourcePolicy, ResourceRequest,
     net::{ScriptNet, WakeHub, WorkerPool},
     referrer,
 };
@@ -40,12 +44,24 @@ pub(crate) struct ScriptFetch {
     next_id: Cell<u64>,
     pending: RefCell<HashMap<u64, CancelToken>>,
     ready: RefCell<VecDeque<Completion>>,
+    /// The document's origin, its `blob:` URL store (see `lode_net::blob`) and the embedder
+    /// policy asked for `blob:` fetches.
+    origin: Origin,
+    blobs: SharedBlobStore,
+    resource_policy: Option<Arc<dyn ResourcePolicy>>,
+    /// Accepted `blob:` fetches, resolved against the store only at delivery, so a URL revoked
+    /// before then fails.
+    blob_queue: RefCell<VecDeque<(u64, Url)>>,
 }
 
 impl ScriptFetch {
     pub(crate) fn new(net: &ScriptNet, origin: Origin, header_policy: ReferrerPolicy) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            blobs: BlobStore::shared(origin.clone()),
+            origin: origin.clone(),
+            resource_policy: net.policy.clone(),
+            blob_queue: RefCell::default(),
             pool: net.pool.clone(),
             hub: net.hub.clone(),
             client: net
@@ -77,8 +93,101 @@ impl ScriptFetch {
         );
     }
 
+    /// The document's `blob:` URL store, for the other loaders of the document.
+    pub(crate) fn blob_store(&self) -> SharedBlobStore {
+        self.blobs.clone()
+    }
+
+    /// The `blob:` fetch `id` of `url`, resolved now: the store's entry for this document's
+    /// origin, or a network error (revoked, unknown, foreign, over the response cap).
+    fn deliver_blob(&self, id: u64, url: &Url) -> Completion {
+        let entry = self
+            .blobs
+            .lock()
+            .ok()
+            .and_then(|store| store.resolve(url, &self.origin))
+            .filter(|e| e.bytes.len() as u64 <= MAX_RESPONSE_BYTES);
+        let result = entry.map(|e| {
+            let mut headers = vec![("content-length".to_owned(), e.bytes.len().to_string())];
+            if !e.content_type.is_empty() {
+                headers.push(("content-type".to_owned(), e.content_type.clone()));
+            }
+            let mut url = url.clone();
+            url.set_fragment(None);
+            Response {
+                url: url.into(),
+                status: 200,
+                kind: "basic",
+                redirected: false,
+                headers,
+                body: e.bytes.to_vec(),
+            }
+        });
+        Completion {
+            id,
+            result: result.ok_or(Failure::Network),
+        }
+    }
+
+    /// Accepts a `blob:` fetch: GET only (checked in `normalize`), this document's own
+    /// non-opaque origin, the request caps, CSP `connect-src` and the embedder's policy. The
+    /// store is consulted at delivery.
+    fn start_blob(&self, source: &Url, request: &Request) -> Result<u64, Failure> {
+        let id = self.next_id.get();
+        if id >= MAX_REQUESTS
+            || self.in_flight() >= MAX_IN_FLIGHT
+            || self.origin.is_opaque()
+            || !self.origin.same_origin(&Origin::of(source))
+            || request.method != "GET"
+            || request.body.is_some()
+        {
+            return Err(Failure::Network);
+        }
+        let mut url = request.url.clone();
+        url.set_fragment(None);
+        let (csp, _) = self.policy.borrow().clone();
+        if !csp.allows_url(Destination::Connect, &url, source, false) {
+            return Err(Failure::Network);
+        }
+        let mode = match request.mode.as_str() {
+            "cors" => RequestMode::Cors,
+            "same-origin" => RequestMode::SameOrigin,
+            _ => RequestMode::NoCors,
+        };
+        if self.resource_policy.as_ref().is_some_and(|p| {
+            p.resource_request(&ResourceRequest {
+                destination: Destination::Connect,
+                url: url.clone(),
+                document_url: source.clone(),
+                initiator: self.origin.clone(),
+                redirected: false,
+                mode,
+            }) != ResourceDecision::Allow
+        }) {
+            return Err(Failure::Network);
+        }
+        self.blob_queue.borrow_mut().push_back((id, url));
+        self.next_id.set(id + 1);
+        self.hub.wake();
+        Ok(id)
+    }
+
+    fn in_flight(&self) -> usize {
+        self.pending.borrow().len() + self.ready.borrow().len() + self.blob_queue.borrow().len()
+    }
+
     pub(crate) fn cancel(&self) {
+        let blobs: Vec<u64> = self
+            .blob_queue
+            .borrow_mut()
+            .drain(..)
+            .map(|(id, _)| id)
+            .collect();
         let mut ready = self.ready.borrow_mut();
+        ready.extend(blobs.into_iter().map(|id| Completion {
+            id,
+            result: Err(Failure::Aborted),
+        }));
         for item in ready.iter_mut() {
             item.result = Err(Failure::Aborted);
         }
@@ -98,6 +207,10 @@ impl ScriptFetch {
         if let Some(item) = self.ready.borrow_mut().pop_front() {
             return Some(item);
         }
+        let blob = self.blob_queue.borrow_mut().pop_front();
+        if let Some((id, url)) = blob {
+            return Some(self.deliver_blob(id, &url));
+        }
         while let Ok(item) = self.rx.try_recv() {
             if self.pending.borrow_mut().remove(&item.id).is_some() {
                 return Some(item);
@@ -109,7 +222,8 @@ impl ScriptFetch {
     /// Preserve a completion at the task budget boundary. Do not busy-poll
     /// inflight requests: the worker wakes the embedder on arrival.
     pub(crate) fn has_ready(&self) -> bool {
-        if !self.ready.borrow().is_empty() {
+        // A queued `blob:` fetch is ready, but stays unresolved until `next` delivers it.
+        if !self.ready.borrow().is_empty() || !self.blob_queue.borrow().is_empty() {
             return true;
         }
         if let Some(item) = self.next() {
@@ -157,12 +271,38 @@ impl FetchHost for ScriptFetch {
             token.cancel();
         }
         self.ready.borrow_mut().retain(|v| v.id != id);
+        self.blob_queue.borrow_mut().retain(|(v, _)| *v != id);
+    }
+
+    fn create_object_url(
+        &self,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<String, ObjectUrlError> {
+        let mut store = self.blobs.lock().map_err(|_| ObjectUrlError::Security)?;
+        match store.create(bytes.into(), content_type) {
+            Ok(url) => Ok(url.into()),
+            Err(BlobError::TooMany | BlobError::TooLarge) => Err(ObjectUrlError::Quota),
+            Err(BlobError::OpaqueOrigin | BlobError::Random) => Err(ObjectUrlError::Security),
+        }
+    }
+
+    fn revoke_object_url(&self, url: &str) {
+        if let (Ok(url), Ok(mut store)) = (Url::parse(url), self.blobs.lock()) {
+            store.revoke(&url);
+        }
     }
 
     fn normalize(&self, request: &mut Request) -> Result<(), Failure> {
         request.method.make_ascii_uppercase();
         let method = method(&request.method)?;
-        if !network::valid_url(&request.url)
+        // `blob:` URLs: GET without a body only; never a redirect target (the redirect
+        // driver accepts only http(s)).
+        let blob = request.url.scheme() == "blob"
+            && method == Method::Get
+            && request.body.is_none()
+            && request.url.as_str().len() <= lode_js::dom::navigation::MAX_URL_BYTES;
+        if !(network::valid_url(&request.url) || blob)
             || !matches!(request.mode.as_str(), "cors" | "same-origin" | "no-cors")
             || !matches!(
                 request.credentials.as_str(),
@@ -184,11 +324,14 @@ impl FetchHost for ScriptFetch {
     }
 
     fn start(&self, doc: &Document, source: &Url, request: Request) -> Result<u64, Failure> {
+        if request.url.scheme() == "blob" {
+            return self.start_blob(source, &request);
+        }
         let client = self.client.clone().ok_or(Failure::Network)?;
         let id = self.next_id.get();
         if id >= MAX_REQUESTS
             || oversized(&request)
-            || self.pending.borrow().len() + self.ready.borrow().len() >= MAX_IN_FLIGHT
+            || self.in_flight() >= MAX_IN_FLIGHT
             || !client.origin.same_origin(&Origin::of(source))
         {
             return Err(Failure::Network);
