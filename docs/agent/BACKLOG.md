@@ -2578,12 +2578,23 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `attr()` content and with their own `counter-increment`/`set`/`reset` (the text is computed
   again), and the container cache takes `overflow: hidden` roots with their floats and `overflow:
   clip` containers at any level.
+  The container cache also takes list items (as containers and as text blocks laid out in place;
+  the outside marker, spec and `::marker` style by value, is a key of the entry), generated text
+  (`::before`, `::after` and inside markers, keyed by element, text and style by value), so a
+  counter change before a container that renumbers its items fails the lookup, and roots with
+  `overflow: auto` or `scroll` (laid out as `hidden` is; scroll state comes from the finished
+  tree). Box generation also keeps containers with their own `::before`/`::after` (the start of
+  the first run and the end of the last), and a run that is blank but for computed generated text
+  when its new text is not blank. `View::debug_check_incremental_layout` compares the display list
+  scrolled by the kept scroll offsets, and the relayout fuzzer scrolls.
   Open: reusing a moved container at a new position exactly (needs containers laid out in their
-  own frame, which changes full layouts), other containers with floats (`overflow: auto` or
-  `scroll`, a float after an anonymous block, floats entering a container), list items in the
-  container cache, `inline-block`s holding blocks or atomic inlines, form controls, generated
-  text in the container cache, emphasis marks, text shadows, `counter-reset` on an inline
-  element's pseudo-element, and in box generation containers' own `::before`/`::after`.
+  own frame, which changes full layouts), other containers with floats (a scroll container below
+  an entry's root, a float after an anonymous block, floats entering a container), marker images
+  and `flow-root list-item` in the container cache, `inline-block`s holding blocks or atomic
+  inlines, form controls, emphasis marks, text shadows, `counter-reset` on an inline element's
+  pseudo-element, a container's own `::before`/`::after` that is not inline text (a block, an
+  inline box) or blank where the kept box has no anonymous block, and in box generation a
+  container with a list item child kept whole.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.

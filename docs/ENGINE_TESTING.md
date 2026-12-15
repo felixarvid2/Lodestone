@@ -1448,6 +1448,87 @@ passes for seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions (ever
 compared with one generated again, counter and quote state included) 300 iterations for seeds
 1 and 3.
 
+**List items, generated text and scroll containers in the container cache, containers' own
+`::before`/`::after` in box generation (2026-12-15).** The layout container cache
+(`lode_layout::block_cache`) now takes list items, both as containers and as text blocks laid
+out in place (`list_item`, `list_text_block`). An outside marker is placed from its spec (text,
+position) and its `::marker` style alone, so the entry keeps one key per list item box in tree
+order (`MarkerKey`, both by value) and a lookup fails when a counter change before the container
+renumbers its items or a `::marker` rule changes. Marker images and `list-style-image` are
+refused. Generated text items (`::before`, `::after`, inside markers) are keyed by element, text
+and style by value (`ItemKey::Generated`), so text from a changed counter or attribute fails the
+lookup too. Roots with `overflow: auto` or `scroll` are taken as `hidden` roots are
+(`scroll_root`): the three lay out the same (overlay scrollbars, no gutter), the layout is done
+for scroll offset zero and the scroll state (scrollport, scrollable overflow, clamped offsets,
+scrollbars) is computed from the finished tree. `View::debug_check_incremental_layout` now
+checks that each kept scroll offset is one a fresh layout allows and compares the display list
+scrolled by them. Box generation (`lode_layout::box_reuse`) now keeps a container with its own
+`::before` and `::after` (before only as the start of its first inline run, after only as the
+end of its last run, the text computed again as for other generated text); a blank run at the
+start or end needs the pseudo-element to generate nothing (`generates_nothing`). A run that is
+blank but for computed generated text is kept when its new text is not blank, and generated
+again when it is (a fresh pass then makes no anonymous block).
+
+Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), one pair of release
+builds: before from 157229c with the two new measurement pages added, after this change. The
+new page `measure_one_edit_in_a_page_with_scroll_containers` has 100 sections, each with an
+`overflow: auto` box of a fixed height holding three paragraphs that overflow it and an
+`overflow: scroll` box with two. `measure_one_edit_in_a_page_with_container_pseudo_elements` has
+100 sections numbered by their own `::before` (a counter the sections increment), each with a box
+of three paragraphs with a `::before` string and an `::after` of `attr()`, and five paragraphs:
+
+| Measurement | total, before | after | change |
+|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 56.64M | 56.67M | plus 0.05 percent |
+| `measure_one_edit_in_a_page_with_inline_elements` | 130.43M | 130.47M | plus 0.03 percent |
+| `measure_one_edit_in_a_mixed_inline_page` | 225.33M | 225.22M | minus 0.05 percent |
+| `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines` | 199.18M | 199.51M | plus 0.16 percent |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 854.39M | 410.38M | minus 52.0 percent |
+| `measure_one_edit_in_a_page_with_lists_and_floats` | 599.41M | 254.86M | minus 57.5 percent |
+| `measure_one_edit_in_a_page_with_generated_counters_and_quotes` | 932.72M | 937.21M | plus 0.48 percent |
+| `measure_one_edit_in_a_page_with_numbered_headings` | 609.80M | 612.47M | plus 0.44 percent |
+| `measure_one_style_edit_in_a_page_with_transitions` | 241.26M | 240.92M | minus 0.14 percent |
+| `measure_one_edit_in_a_page_with_scroll_containers` | 221.55M | 92.86M | minus 58.1 percent |
+| `measure_one_edit_in_a_page_with_container_pseudo_elements` | 193.67M | 132.53M | minus 31.6 percent |
+
+The page with anonymous blocks has paragraphs with `::before` or `::after` text in each
+section's container, and the page with lists and floats has lists in each section: those
+containers are now entries. The two pages with generated text pay for keying it by value in their
+containers (each lookup compares the text) and for the kept containers' own pseudo-element
+checks; the other pages have none of the new shapes.
+
+`lode-layout/src/tests/block_reuse.rs` checks sections of list items sharing a `list-item`
+counter reused whole, an item inserted in the first (the others renumbered, the markers
+compared: none reused), a `counter-reset` on the body changed (none reused) and an item's text
+edited (the other two reused); removing the marker key or the generated text comparison makes it
+fail. `clipping_containers_are_reused_whole` now expects `auto` and `scroll` roots reused, with
+script scroll offsets clamped on all of them and the scrolled trees and scroll frames compared.
+`box_reuse.rs` checks containers with their own `::before` and `::after` of `counter()` and
+`attr()` kept and renumbered, an attribute removed and added back, and a blank `attr()` (the
+anonymous block then not made); leaving out the first-run or last-run rule, either
+`generates_nothing` check or the blank-run rule each makes it fail.
+`lodestone/src/incremental_layout.rs` adds `lists_in_reused_containers_follow_renumbering_edits`
+(nine edits: an item inserted and one removed, `value`, `start`, inside markers, `::marker`
+content, a `counter-reset` on the body, a marker style, a section moved to the end; each pass
+checked against a full layout, at least 4 containers reused on a quiet pass),
+`scrolled_auto_and_scroll_containers_follow_edits` (wheel and script scrolling between edits in
+two views, one without a layout cache; layout, offsets, scrollbars and display list compared,
+at least 6 containers reused) and `containers_with_their_own_pseudo_elements_follow_edits` (nine
+edits; at least 12 boxes reused on a quiet pass). `lode-fuzz relayout` now draws lists in `div`
+and `section` containers sharing counters, `ol` with `start`, `reversed` and a `counter-reset`,
+items with `value` and `::marker` content, `overflow: scroll` and `overflow-x: auto` formatting
+contexts, containers with their own `::before`/`::after` of `counter()` and `attr()` (also a
+blank one), and a step that scrolls (a wheel event at a random point or a script offset on a
+random container) before a check. With temporary counters, 2000 release iterations took 3949 to
+4144 list item entries from the container cache (3611 to 3749 with outside markers, 3182 to 3494
+with generated items, 23 to 46 lookups failed on a marker key), 371 to 460 `auto` or `scroll`
+roots, checked 301 to 404 passes with scroll offsets, and 890 to 1051 kept-box checks of
+containers with their own pseudo-elements (seeds 1, 2, 3, 7 and 11), 0 failures; 300 debug
+iterations for seeds 1 and 3 took 576 and 589 list item entries, 66 and 59 scroll roots and 110
+and 133 container pseudo-element checks, 0 failures. On the final code, `lode-fuzz relayout
+--iterations 2000` passes for seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions
+300 iterations for seeds 1 and 3.
+
 ## Commands
 
 ```sh
