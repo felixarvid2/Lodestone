@@ -4,7 +4,8 @@
 //! is not dropped: its plain inline blocks (a block box whose content is only the inline items of
 //! its element's text children and plain inline descendants: text, the inline boxes of elements
 //! such as `<a>`, `<em>` or `<code>`, the line breaks of `<br>`, the text of `::before` and
-//! `::after` whose `content` is strings, the atomic boxes of `inline-block` elements that
+//! `::after` whose `content` is strings, counters, quotes or attributes (its text computed
+//! again), the atomic boxes of `inline-block` elements that
 //! are plain blocks themselves, with their subtrees, and images) and its plain containers (a block box whose
 //! content is only the boxes of plain blocks, one per element child, and the anonymous blocks
 //! around the runs of inline content between them) are kept by element
@@ -46,16 +47,52 @@
 //! an image has no children and no generated content). Before and after the
 //! children of the block and of each inline element, the items of its `::before` and `::after`
 //! are checked (`Builder::generated_text`, `same_generated_item`): none when it generates
-//! nothing, else a `display: inline` pseudo-element without an inline box, counter properties or first-line
-//! style whose `content` is strings only (no `counter()`, quote or `attr()`, so its text does
-//! not depend on the counter, quote or attribute state), one text item with the style derived
-//! from the pseudo-element's allocation and the text the strings make. No item is left over.
+//! nothing, else a `display: inline` pseudo-element without an inline box or first-line style
+//! whose `content` is strings, `attr()`, `counter()` and `counters()`, and quotes and counter
+//! properties of its own in the root's own inline content only (below), one text item with the style derived
+//! from the pseudo-element's allocation. Its text is computed again now, as box generation
+//! computes it at that point (from the counters, the quote depth and the element's attributes),
+//! and written to the kept item: the kept text is never compared. Whether there is an item at
+//! all follows the new text (empty text has none), so a kept item that is missing or left over
+//! fails the check. A counter that `counter()` or `counters()` reads must be in scope: reading
+//! one that is not instantiates it in the current counter frame, and the check enters no frames;
+//! in scope, reading changes nothing, and the kept subtree changes no counter (below), so the
+//! values are those at the subtree's place in whatever order the walk visits it. Quotes change
+//! the quote depth for what follows, so they are computed only in the walk of the kept root's
+//! own inline content, which is in tree order and comes first (inline-blocks are checked after
+//! it, and a container's child blocks after its runs): a box holding generated text with quotes
+//! is kept as a root only (`ROOT_ONLY`), never in a kept container or inline-block, as a list
+//! item is (below). [`Store::keep`] looks for such text only after a box generation that
+//! computed quotes ([`Store::quotes`]); the check refuses quotes outside the root's own content
+//! (`Builder::in_root_content`) either way, so the flag only saves splitting a container on
+//! every pass. (A pseudo-element whose quotes generated nothing has no item, so its block can be
+//! kept in a container, which then fails its check at the block on the passes where the quotes
+//! generate text: generated again, never wrong.) The counter properties of a pseudo-element
+//! (`h2::before { counter-increment: h; content: counter(h) }`) change the counters for what
+//! follows, so they are applied, as box generation applies them before computing its text, only
+//! in that same walk, and such a box is kept as a root only too (`Builder::counter_ops`). A
+//! `counter-increment` or `counter-set` must name counters in scope (after the pseudo-element's
+//! own reset): else applying it instantiates one in the current frame. A `counter-reset` is
+//! taken on the root's own `::before` and `::after` only: its counter lives in the frame of the
+//! root's children, which the check enters once (nothing else in the walk creates a counter, so
+//! entering it late gives the same frame) and leaves when the check succeeds, as box generation
+//! leaves it after the root's `::after`; an inline element's frame is not entered. Once a
+//! pseudo-element changed counters in a check, generated text outside the root's own content
+//! (in inline-blocks and child blocks, checked after the walk) may no longer read counters. The
+//! whole counter state before the first change is saved and put back if the check fails.
+//! Computed text also counts against the document's budget of computed text
+//! (`counters::MAX_DYNAMIC_BYTES`); it is computed only while there is room for a whole string,
+//! so that what it takes does not depend on the order. A failed check puts the quote depth and
+//! the budget back before the box is generated. A run between a container's blocks that would
+//! be blank but for computed generated text is generated again (its new text may be blank,
+//! which gives no anonymous block). No item is left over.
 //! Below the subtree's
 //! root, the elements (inline ones included) also have no counter properties, are not `li`,
 //! `ol`, `ul` or `menu` (which reset, set or increment `list-item` implicitly) and are not list
 //! items (their style is `block`, `flow-root` or `inline`): skipping their generation skips no
 //! counter change (the root's own counter properties are applied before it is taken, as for a
-//! generated box). Such a subtree touches no quote state (generated content of strings only), no
+//! generated box). Such a subtree touches no quote state but through the root's own generated
+//! text, computed in tree order (above), no
 //! image it does not generate again, no `<use>` reference (HTML elements only), no table
 //! fix-up, run-in, form control atomic inline or out-of-flow box (its boxes are all `block`, `flow-root` or
 //! `inline-block`, in flow, and its inline elements `inline`), and
@@ -110,6 +147,10 @@ pub(crate) const MAX_CHECKS: usize = 4 * MAX_BOXES;
 /// Most inline items of a kept box (text items, and the `Open` and `Close` items of inline
 /// boxes).
 pub(crate) const MAX_ITEMS: usize = 64;
+/// Set in a box count of [`Store::whole`] when the box holds generated text with quotes or
+/// counter properties of its pseudo-element: it is
+/// kept as the root of a kept box only (see the module docs).
+const ROOT_ONLY: u32 = 1 << 31;
 
 /// The plain blocks of the last box tree, by element.
 #[derive(Default)]
@@ -124,6 +165,12 @@ pub(crate) struct Store {
     whole: Vec<u32>,
     /// Kept boxes used since creation, counting every box of a reused subtree.
     pub(crate) hits: u64,
+    /// Whether box generation computed generated text with quotes or counter properties of its
+    /// pseudo-element (see `box_gen::order_dependent`) since the last
+    /// [`Store::keep`] (set by `Builder::generated` and `Builder::generated_text`): only then
+    /// does [`Store::keep`] look for such text in the kept boxes (`ROOT_ONLY`), which is not
+    /// free.
+    pub(crate) quotes: bool,
 }
 
 impl Store {
@@ -188,7 +235,11 @@ impl Store {
         self.at.resize(doc.len(), 0);
         self.whole.clear();
         self.whole.resize(doc.len(), 0);
-        self.mark_whole(&root, styles);
+        if std::mem::take(&mut self.quotes) {
+            self.mark_whole::<true>(&root, styles);
+        } else {
+            self.mark_whole::<false>(&root, styles);
+        }
         let mut kept = 0usize;
         // The root's box is always generated (box generation takes boxes below it).
         let root_el = root.node;
@@ -201,7 +252,11 @@ impl Store {
             if let Some(el) = b.node
                 && b.kind == BoxKind::Block
                 && b.node != root_el
-                && let Some(n) = self.whole.get(el.index()).and_then(|w| w.checked_sub(1))
+                && let Some(n) = self
+                    .whole
+                    .get(el.index())
+                    .and_then(|w| w.checked_sub(1))
+                    .map(|n| n & !ROOT_ONLY)
                 && n > 0
                 && kept + n as usize <= MAX_BOXES
                 && let Some(at) = self.at.get_mut(el.index())
@@ -230,7 +285,7 @@ impl Store {
     }
 
     /// Fills [`Store::whole`] for the boxes of the tree `root`, children before their parent.
-    fn mark_whole(&mut self, root: &BoxNode, styles: &StyledDocument) {
+    fn mark_whole<const Q: bool>(&mut self, root: &BoxNode, styles: &StyledDocument) {
         // (box, whether its children are done)
         let mut stack = vec![(root, false)];
         while let Some((b, done)) = stack.pop() {
@@ -249,7 +304,7 @@ impl Store {
                 continue;
             }
             let Some(el) = b.node else { continue };
-            let n = self.whole_size(b, styles).unwrap_or(0);
+            let n = self.whole_size::<Q>(b, styles).unwrap_or(0);
             if let Some(w) = self.whole.get_mut(el.index()) {
                 // An element with two boxes (the content of an SVG `<use>`) is not kept whole.
                 *w = if *w == 0 { n + 1 } else { 1 };
@@ -258,7 +313,8 @@ impl Store {
     }
 
     /// The number of boxes of `b`'s subtree when it is kept whole (its children are marked).
-    fn whole_size(&self, b: &BoxNode, styles: &StyledDocument) -> Option<u32> {
+    /// `Q`: whether to look for generated text with quotes (see [`Store::quotes`]).
+    fn whole_size<const Q: bool>(&self, b: &BoxNode, styles: &StyledDocument) -> Option<u32> {
         let el = unwritten(b, styles)?;
         // A list item's inside marker is the first item of its inline content (it is kept
         // without it); one put in a block below it, or one that was all the content, is not
@@ -272,10 +328,10 @@ impl Store {
                         if rest.is_empty() {
                             None
                         } else {
-                            self.inline_size(rest)
+                            self.inline_size::<Q>(rest)
                         }
                     }
-                    _ => self.inline_size(items),
+                    _ => self.inline_size::<Q>(items),
                 },
                 BoxContent::Blocks(_) => None,
             };
@@ -287,7 +343,7 @@ impl Store {
             // inline-blocks kept whole. Box generation checks every field of every item against
             // the document when it takes the box (generated text only where the pseudo-element's
             // content is strings).
-            BoxContent::Inline(items) => self.inline_size(items),
+            BoxContent::Inline(items) => self.inline_size::<Q>(items),
             BoxContent::Blocks(v) => {
                 if v.is_empty() {
                     return None;
@@ -299,6 +355,7 @@ impl Store {
                         // marker, which depends on the counters at its place.
                         Some(_) if c.style.display.is_list_item() => return None,
                         Some(ce) => self.whole.get(ce.index())?.checked_sub(1)?,
+                        // A box with quotes is kept on its own (below, the flag fails `w`).
                         // An anonymous block around a run of inline content, which nothing
                         // wrote to (its style is checked by value when it is taken).
                         None if c.kind == BoxKind::AnonymousBlock
@@ -308,13 +365,13 @@ impl Store {
                             && c.inline_relative.is_none() =>
                         {
                             match &c.content {
-                                BoxContent::Inline(items) => self.inline_size(items)?,
+                                BoxContent::Inline(items) => self.inline_size::<Q>(items)?,
                                 BoxContent::Blocks(_) => return None,
                             }
                         }
                         None => return None,
                     };
-                    if w == 0 {
+                    if w == 0 || w & ROOT_ONLY != 0 {
                         return None;
                     }
                     n = n.saturating_add(w);
@@ -327,19 +384,30 @@ impl Store {
     /// The number of boxes of an inline content `items` kept whole (its box and the boxes of
     /// its atomic inlines with their subtrees): items nothing wrote to, see
     /// [`Store::whole_size`]. An atomic inline is the box of an `inline-block` kept whole.
-    fn inline_size(&self, items: &[InlineItem]) -> Option<u32> {
+    fn inline_size<const Q: bool>(&self, items: &[InlineItem]) -> Option<u32> {
         if items.len() > MAX_ITEMS {
             return None;
         }
         let mut n = 1u32;
+        let mut flags = 0;
         for i in items {
             match i {
-                // The text of a text node or of a `::before` / `::after`.
+                // The text of a text node or of a `::before` / `::after` (whose text box
+                // generation computes again; with quotes, only as a kept root's own content).
                 InlineItem::Text {
                     style,
                     first_line: None,
+                    generated,
                     ..
-                } if style.origin().is_some() => {}
+                } if style.origin().is_some() => {
+                    if Q && generated.is_some()
+                        && style
+                            .origin()
+                            .is_some_and(|o| crate::box_gen::order_dependent(o))
+                    {
+                        flags = ROOT_ONLY;
+                    }
+                }
                 InlineItem::Open(o) if o.abs.is_none() && o.first_line.is_none() => {}
                 InlineItem::Close | InlineItem::LineBreak => {}
                 // An image, which box generation generates again when it takes the box.
@@ -349,7 +417,7 @@ impl Store {
                 }
                 InlineItem::Atomic(a) if a.node.kind == BoxKind::InlineBlock => {
                     let w = self.whole.get(a.node.node?.index())?.checked_sub(1)?;
-                    if w == 0 {
+                    if w == 0 || w & ROOT_ONLY != 0 {
                         return None;
                     }
                     n = n.saturating_add(w);
@@ -357,7 +425,7 @@ impl Store {
                 _ => return None,
             }
         }
-        (n as usize <= MAX_BOXES).then_some(n)
+        (n as usize <= MAX_BOXES).then_some(n | flags)
     }
 }
 

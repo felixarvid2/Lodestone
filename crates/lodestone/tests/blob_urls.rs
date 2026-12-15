@@ -371,3 +371,173 @@ fn scripts_stylesheets_and_frames_refuse_blob_urls() {
         assert_eq!(color, WHITE);
     })
 }
+
+/// A frame document that makes a `blob:` image of its own (if it can), shows it, sends the URL
+/// to its parent, and shows a URL sent to it in a second image; the third image gets the
+/// frame's own URL in the same handler (the control: a source set there is loaded).
+const FRAME_IMG: &str = r#"<style>body{margin:0}img{display:block;width:50px;height:50px}</style>
+<img id=own><img id=sent><img id=late>
+<script>
+const bytes=Uint8Array.from(atob("PNG"),c=>c.charCodeAt(0));
+let u="";
+try{
+    u=URL.createObjectURL(new Blob([bytes],{type:"image/png"}));
+    document.getElementById("own").setAttribute("src",u);
+    parent.postMessage(u,"*");
+    console.log(document.title, "created");
+}catch(e){console.log(document.title, "create", e.name)}
+onmessage=e=>{
+    document.getElementById("sent").setAttribute("src",e.data);
+    if(u)document.getElementById("late").setAttribute("src",u);
+    console.log(document.title, "sent");
+};
+</script>"#;
+
+#[test]
+fn frames_show_blob_images_of_their_own_store_only() {
+    big_stack(|| {
+        // Frames side by side (50 px wide, 150 px high: their own image, the one the page
+        // sent, their own again), the page's images below them.
+        let mock = page(
+            r#"<style>body{margin:0}iframe{border:0;width:50px;height:150px;float:left}
+            img{display:block;width:50px;height:50px;float:left}</style>
+            <iframe src="/f1"></iframe><iframe src="/f2"></iframe>
+            <iframe sandbox="allow-scripts" src="/f3"></iframe>
+            <div style="clear:both"></div><img id=a><img id=b>
+            <script>
+            const bytes=Uint8Array.from(atob("PNG"),c=>c.charCodeAt(0));
+            const mine=URL.createObjectURL(new Blob([bytes],{type:"image/png"}));
+            document.getElementById("a").setAttribute("src",mine);
+            onmessage=e=>{
+                document.getElementById("b").setAttribute("src",e.data);
+                console.log("page got", e.data.startsWith("blob:https://a.test/"));
+            };
+            for(const f of document.querySelectorAll("iframe"))
+                f.onload=()=>f.contentWindow.postMessage(mine,"*");
+            </script>"#
+                .replace("PNG", &png(BLUE))
+                .as_str(),
+        );
+        let blue = png(BLUE);
+        for (path, title, csp) in [
+            ("/f1", "f1", ""),
+            // Its own URL, refused by the frame's CSP (`'self'` does not match `blob:`).
+            (
+                "/f2",
+                "f2",
+                "<meta http-equiv=Content-Security-Policy content=\"img-src 'self'\">",
+            ),
+            ("/f3", "f3", ""),
+        ] {
+            mock.respond(
+                &format!("https://a.test{path}"),
+                200,
+                &[HTML],
+                format!(
+                    "{csp}<title>{title}</title>{}",
+                    FRAME_IMG.replace("PNG", &blue)
+                )
+                .as_bytes(),
+            );
+        }
+        let mut v = view(mock, true);
+        let lines = sorted(wait(&mut v, 8));
+        assert!(lines.contains(&"page got true".to_owned()), "{lines:?}");
+        assert!(
+            lines.contains(&"f3 create SecurityError".to_owned()),
+            "{lines:?}"
+        );
+        for f in ["f1", "f2", "f3"] {
+            assert!(lines.contains(&format!("{f} sent")), "{lines:?}");
+        }
+        assert_eq!(pixel(&mut v, 10, 10), BLUE, "a frame's own blob: URL");
+        assert_eq!(pixel(&mut v, 10, 60), WHITE, "the page's URL in a frame");
+        assert_eq!(
+            pixel(&mut v, 60, 10),
+            WHITE,
+            "the frame's CSP refuses blob:"
+        );
+        assert_eq!(pixel(&mut v, 60, 60), WHITE, "the page's URL in a frame");
+        assert_eq!(
+            pixel(&mut v, 110, 10),
+            WHITE,
+            "a sandboxed frame has no store"
+        );
+        assert_eq!(
+            pixel(&mut v, 110, 60),
+            WHITE,
+            "the page's URL in a sandboxed frame"
+        );
+        assert_eq!(
+            pixel(&mut v, 10, 110),
+            BLUE,
+            "the frame's own URL set by its script"
+        );
+        assert_eq!(
+            pixel(&mut v, 60, 110),
+            WHITE,
+            "the frame's CSP, set by its script"
+        );
+        assert_eq!(pixel(&mut v, 10, 160), BLUE, "the page's own URL");
+        assert_eq!(pixel(&mut v, 60, 160), WHITE, "a frame's URL in the page");
+    })
+}
+
+#[test]
+fn own_blob_images_keep_a_canvas_origin_clean() {
+    big_stack(|| {
+        let mock = page(IMG_PAGE.replace("PNG", &png(BLUE)).as_str());
+        mock.respond(
+            "https://b.test/x.png",
+            200,
+            &[("Content-Type", "image/png")],
+            &BASE64_STANDARD.decode(png(BLUE)).unwrap(),
+        );
+        let mut v = view(mock, true);
+        assert_eq!(wait(&mut v, 1), ["fetched"]);
+        const DRAW: &str = r#"function draw(img){
+            const a=document.createElement("canvas"),b=document.createElement("canvas");
+            a.width=a.height=b.width=b.height=2;
+            const out=[];
+            try{a.getContext("2d").drawImage(img,0,0)}catch(e){return e.name}
+            b.getContext("2d").drawImage(a,0,0);
+            for(const c of [a,b]){
+                try{out.push(c.getContext("2d").getImageData(0,0,1,1).data.join("/"))}catch(e){out.push(e.name)}
+                try{out.push(c.toDataURL().startsWith("data:image/png"))}catch(e){out.push(e.name)}
+            }
+            return out.join(" ");
+        }
+        const img=document.getElementById("i");"#;
+        assert!(v.evaluate_script(&format!(r#"{DRAW} console.log(draw(img))"#)));
+        let clean = "0/0/255/255 true 0/0/255/255 true";
+        assert_eq!(wait(&mut v, 1), [clean]);
+        // Revoked after the decode: the image showing it was still decoded from the
+        // document's own store, so it stays clean. A new image of the revoked URL is broken.
+        assert!(v.evaluate_script(
+            r#"URL.revokeObjectURL(u);
+            const again=document.createElement("img");
+            again.setAttribute("src",u);
+            document.body.append(again);"#
+        ));
+        wait(&mut v, 0);
+        assert!(v.evaluate_script(r#"console.log(draw(img));console.log(draw(again))"#));
+        assert_eq!(wait(&mut v, 2), [clean, "InvalidStateError"]);
+        // The control: a cross-origin image still taints.
+        assert!(v.evaluate_script(
+            r#"const x=document.createElement("img");
+            x.setAttribute("src","https://b.test/x.png");
+            document.body.append(x);"#
+        ));
+        let end = Instant::now() + Duration::from_secs(5);
+        while v.pending_subresources() > 0 && Instant::now() < end {
+            v.pump(Instant::now());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        wait(&mut v, 0);
+        assert!(v.evaluate_script(r#"console.log(draw(x))"#));
+        assert_eq!(
+            wait(&mut v, 1),
+            ["SecurityError SecurityError SecurityError SecurityError"]
+        );
+    })
+}

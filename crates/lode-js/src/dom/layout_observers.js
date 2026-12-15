@@ -120,9 +120,9 @@
         takeRecords() { return take(state(this)); }
     }
     for (const C of [ResizeObserver, IntersectionObserver]) {
-        define(C.prototype, "unobserve", {value: unobserve, configurable: true, writable: true});
-        define(C.prototype, "disconnect", {value: disconnect, configurable: true, writable: true});
-        define(globalThis, C.name, {value: C, configurable: true, writable: true});
+        define(C.prototype, "unobserve", {__proto__:null,value: unobserve, configurable: true, writable: true});
+        define(C.prototype, "disconnect", {__proto__:null,value: disconnect, configurable: true, writable: true});
+        define(globalThis, C.name, {__proto__:null,value: C, configurable: true, writable: true});
     }
     const boxSize = (inlineSize, blockSize) => freeze([freeze({inlineSize, blockSize})]);
     function resize(target, record) {

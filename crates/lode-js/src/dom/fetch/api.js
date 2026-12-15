@@ -124,9 +124,9 @@
             }
         };
         for (const key of keys(methods))
-            define(proto,key,{value:methods[key],configurable:true,writable:true});
-        define(proto,iterator,{value:methods.entries,configurable:true,writable:true});
-        define(proto,tag,{value:name,configurable:true});
+            define(proto,key,{__proto__:null,value:methods[key],configurable:true,writable:true});
+        define(proto,iterator,{__proto__:null,value:methods.entries,configurable:true,writable:true});
+        define(proto,tag,{__proto__:null,value:name,configurable:true});
     }
     class Headers {
         constructor(init = undefined) {
@@ -446,8 +446,8 @@
             }
         };
         for (const key of keys(methods))
-            define(proto,key,{value:methods[key],writable:true,configurable:true});
-        define(proto,tag,{value:name,configurable:true});
+            define(proto,key,{__proto__:null,value:methods[key],writable:true,configurable:true});
+        define(proto,tag,{__proto__:null,value:name,configurable:true});
     }
     bodyMethods(Request.prototype,requests,"Request");
     bodyMethods(Response.prototype,responses,"Response");
@@ -472,7 +472,7 @@
             redirected:result.redirected,headers:responseHeaders(result.headers.entries(),true),
             body:empty ? null : result.takeBytes(),used:false});
     }
-    define(navigator,"sendBeacon",{configurable:true,writable:true,value:function sendBeacon(url,data=null){
+    define(navigator,"sendBeacon",{__proto__:null,configurable:true,writable:true,value:function sendBeacon(url,data=null){
         if(!arguments.length)throw new Type("Missing beacon URL");
         try{
             const r=new Request(url,{method:"POST",mode:"cors",credentials:"include",body:data,keepalive:true});
@@ -484,7 +484,7 @@
     }});
     const api={Headers,FormData,Request,Response,fetch};
     for (const name of keys(api))
-        define(globalThis,name,{value:api[name],configurable:true,writable:true});
+        define(globalThis,name,{__proto__:null,value:api[name],configurable:true,writable:true});
     return response => {
         const bytes=consume(required(responses,response));
         return {text:decodeText(bytes),loaded:bytes.byteLength};

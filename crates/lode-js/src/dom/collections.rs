@@ -18,9 +18,12 @@
 
 use std::rc::Rc;
 
-use boa_engine::object::builtins::{JsArray, JsProxy};
+use boa_engine::object::FunctionObjectBuilder;
+use boa_engine::object::builtins::JsArray;
 use boa_engine::property::PropertyKey;
-use boa_engine::{Context, JsData, JsObject, JsResult, JsSymbol, JsValue, js_string};
+use boa_engine::{
+    Context, JsData, JsObject, JsResult, JsSymbol, JsValue, NativeFunction, js_string,
+};
 use boa_gc::{Finalize, Trace};
 use lode_dom::{Document, Namespace, NodeData, NodeId};
 
@@ -390,10 +393,23 @@ fn make(
             src,
         },
     );
-    let proxy = JsProxy::builder(target)
-        .get(trap_get)
-        .has(trap_has)
-        .build(ctx)?;
+    // Not `JsProxy::builder`: its handler inherits from `Object.prototype`, where page code could
+    // put the traps left out here (`ownKeys`, `getOwnPropertyDescriptor`, ...) and get the target.
+    let handler = JsObject::with_null_proto();
+    let get = FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(trap_get))
+        .length(3)
+        .build();
+    handler.create_data_property_or_throw(js_string!("get"), get, ctx)?;
+    let has = FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(trap_has))
+        .length(2)
+        .build();
+    handler.create_data_property_or_throw(js_string!("has"), has, ctx)?;
+    let proxy = ctx
+        .intrinsics()
+        .constructors()
+        .proxy()
+        .constructor()
+        .construct(&[target.into(), handler.into()], None, ctx)?;
     Ok(proxy.into())
 }
 

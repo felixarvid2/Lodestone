@@ -6,7 +6,7 @@
     const attr=bind(Element.prototype.getAttribute), dispatch=bind(EventTarget.prototype.dispatchEvent);
     const doc=document, selection=document.getSelection(), E=DOMException;
     const editor=HTMLElement.prototype;
-    def(editor,"contentEditable",{configurable:true,get(){
+    def(editor,"contentEditable",{__proto__:null,configurable:true,get(){
         const v=attr(this,"contenteditable")?.toLowerCase();
         if(v==="")return "true";
         return ["true","false","plaintext-only"].includes(v)?v:"inherit";
@@ -16,8 +16,8 @@
         else if(["true","false","plaintext-only"].includes(value))this.setAttribute("contenteditable",value);
         else throw new E("Invalid contentEditable","SyntaxError");
     }});
-    def(editor,"isContentEditable",{configurable:true,get(){return !!host(this)}});
-    def(doc,"designMode",{configurable:true,get(){return host()?"on":"off"},set(v){
+    def(editor,"isContentEditable",{__proto__:null,configurable:true,get(){return !!host(this)}});
+    def(doc,"designMode",{__proto__:null,configurable:true,get(){return host()?"on":"off"},set(v){
         v=str(v).toLowerCase();if(v==="on"||v==="off")host(v==="on");
     }});
     const Input=InputEvent;
@@ -114,12 +114,12 @@
             dispatch(el,event("input"));return true;
         }finally{editing=false}
     }
-    def(doc,"execCommand",{configurable:true,writable:true,value:function(name,ui,value=""){
+    def(doc,"execCommand",{__proto__:null,configurable:true,writable:true,value:function(name,ui,value=""){
         const c=["insertText","delete","forwardDelete","insertParagraph","selectAll"].find(k=>k.toLowerCase()===str(name).toLowerCase());
         const el=doc.activeElement??doc.body;
         return !!c&&!!el&&command(host(el),c,str(value));
     }});
-    def(globalThis,"__lodeInput",{value:function(){
+    def(globalThis,"__lodeInput",{__proto__:null,value:function(){
         const a=take();if(!a)return;
         const [cmd,el,n,data,x,y,extend]=a;
         if(["copy","cut","clipboardPaste","dragstart","drag","drop","dragend"].includes(cmd))

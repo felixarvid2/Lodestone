@@ -1749,6 +1749,15 @@ p:nth-last-of-type(2) { text-transform: uppercase } [data-k=b] { white-space: pr
 .lin { list-style-position: inside } .lsd { list-style-type: decimal-leading-zero }
 .lsn { list-style-type: none } .lsq { list-style: square }
 .bfc { display: flow-root } .ovc { overflow: hidden } .fl2 { float: left; width: 23px; height: 9px }
+.cs::after { content: \" \" counters(n, \".\") } .cn::before { content: counter(n, upper-roman) \" \" }
+.qq { quotes: \"<\" \">\" \"{\" \"}\" } .qq::before { content: open-quote attr(title) }
+.qq::after { content: close-quote } .nq::before { content: no-open-quote \"~\" }
+.nq::after { content: no-close-quote }
+.hn::before { counter-increment: n; content: counter(n) \". \" }
+.hr::before { counter-reset: m 3; counter-increment: m 2; content: counter(m) \"~\" }
+.hr::after { content: \" \" counters(m, \"/\") } .hs::after { counter-set: n 9; content: \" #\" counter(n) }
+.oce { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 30px }
+.ocl { overflow: clip; text-overflow: ellipsis } .oca { overflow: auto; height: 20px }
 ";
 
 /// Rules that put classes, ids and attributes left of descendant, child and sibling
@@ -1761,6 +1770,17 @@ p:nth-child(odd of .cap) { text-indent: 4px } [data-k] p { font-size: 12.5px }
 [title=tt] + p { width: 80% } #b + * { margin-top: 4px } #a > p { text-align: center }
 :not(.up) > b { text-transform: capitalize } :is(.cap, .low) em { white-space: nowrap }
 [dir=rtl] p { text-align: end }
+";
+
+/// `transition` declarations with short durations and delays (some negative) on the common
+/// elements, for the properties the classes of [`RELAYOUT_CSS`] change: added to some
+/// [`relayout_doc`] documents only.
+pub const RELAYOUT_TRANSITION_CSS: &str = "
+p, li, section, article, span, em, b, div { transition: width 40ms linear, margin-bottom 30ms \
+10ms, padding 25ms ease-in, letter-spacing 35ms -10ms steps(3), word-spacing 30ms, text-indent \
+20ms cubic-bezier(.2, 1.6, .8, -.5), opacity 45ms, top 25ms, border-width 20ms, color 30ms, \
+visibility 30ms, margin-left 15ms }
+.op0 { transition: opacity 50ms -20ms }
 ";
 
 /// Rules with `:has()` on tagged anchors, which the incremental restyle handles by restyling the
@@ -1776,7 +1796,7 @@ pub const RELAYOUT_CLASSES: &[&str] = &[
     "ctr", "jus", "rtl", "hy", "pad", "w", "nar", "mb", "abs", "rel", "flt", "fln", "ul", "sh",
     "at", "atc", "atl", "atm", "fx", "fxc", "gr", "tb", "trw", "tc", "cr", "mc", "ovh", "vh",
     "olp", "mx", "lh", "ell", "fix", "stk", "bdr", "ba", "va", "sc", "lin", "lsd", "lsn", "lsq",
-    "bfc", "ovc",
+    "bfc", "ovc", "cs", "cn", "qq", "nq", "hn", "hr", "hs", "oce", "ocl", "oca",
 ];
 
 /// Words for [`relayout_text`]: case mappings that depend on the language or change the length
@@ -1877,6 +1897,13 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     if rng.chance(50) {
         s.push_str(RELAYOUT_COMBINATOR_CSS);
     }
+    // CSS transitions with durations of a few frames: edits start, retarget, reverse and cancel
+    // them, and the frames between edits show the animated values.
+    match rng.below(10) {
+        0..=2 => s.push_str(RELAYOUT_TRANSITION_CSS),
+        3 => s.push_str("* { transition: all 30ms 5ms linear }"),
+        _ => {}
+    }
     s.push_str("</style><body");
     if rng.chance(30) {
         s.push_str(" lang=");
@@ -1903,7 +1930,17 @@ fn relayout_mixed_run(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool
             // `::before` or `::after` strings from the sheet.
             s.push('<');
             s.push_str(tag);
-            s.push_str(rng.pick(&[" class=bef>", " class=aft>", " class=\"bef aft\">"]));
+            s.push_str(rng.pick(&[
+                " class=bef>",
+                " class=aft>",
+                " class=\"bef aft\">",
+                " class=q>",
+                " class=cn>",
+                " class=\"qq cs\" title=x>",
+                " class=nq>",
+                " class=hn>",
+                " class=hr>",
+            ]));
         } else {
             relayout_open(rng, s, tag, langs);
         }
@@ -1918,8 +1955,38 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
     match rng.below(if depth == 0 { 4 } else { 12 }) {
         // Plain text paragraphs, the common case and what the cache reuses.
         0..=2 => {
-            relayout_open(rng, s, "p", langs);
-            s.push_str(&relayout_text(rng, greek));
+            if rng.chance(15) {
+                // Generated text that reads counters, quotes and attributes (box generation
+                // keeps such blocks and computes their text again).
+                s.push_str(rng.pick(&[
+                    "<p class=cnt>",
+                    "<p class=\"q cn\">",
+                    "<p class=qq title=w>",
+                    "<p class=\"cs nq\">",
+                    "<p class=\"cnt at\" title=v>",
+                    "<p class=hn>",
+                    "<p class=\"hn hs\">",
+                    "<p class=\"hr cn\">",
+                    "<p class=\"hn q\">",
+                ]));
+                s.push_str(&relayout_text(rng, greek));
+                if rng.chance(40) {
+                    let (open, close) = *rng.pick(&[
+                        (" <q>", "</q> "),
+                        (" <em class=q>", "</em> "),
+                        (" <span class=cn>", "</span>"),
+                        (" <b class=qq title=z>", "</b> "),
+                        (" <i class=hn>", "</i> "),
+                        (" <span class=hs>", "</span> "),
+                    ]);
+                    s.push_str(open);
+                    s.push_str(&relayout_text(rng, greek));
+                    s.push_str(close);
+                }
+            } else {
+                relayout_open(rng, s, "p", langs);
+                s.push_str(&relayout_text(rng, greek));
+            }
             s.push_str("</p>");
         }
         3 => {
@@ -2051,6 +2118,8 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
                 "<div class=dc>",
                 "<div class=bef>",
                 "<div class=\"aft q\" title=t>",
+                "<div class=cr>",
+                "<section class=\"cr q\">",
             ]));
             for _ in 0..1 + rng.below(3) {
                 relayout_block(rng, s, langs, greek, depth - 1);
@@ -2105,8 +2174,18 @@ fn relayout_bfc(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, dept
         ("<div class=ovc>", "</div>"),
         ("<section class=bfc>", "</section>"),
         ("<div class=\"bfc pad\">", "</div>"),
+        // Clipping containers: `hidden` (a formatting context; its text cut off with an
+        // ellipsis), `clip` (neither, so its floats reach the content after it), and `auto`.
+        ("<div class=oce>", "</div>"),
+        ("<div class=\"ocl pad\">", "</div>"),
+        ("<section class=oca>", "</section>"),
     ]);
     s.push_str(open);
+    if rng.chance(30) {
+        // Loose text before the blocks (an anonymous block, which takes the clipping
+        // container's `text-overflow`).
+        s.push_str(&relayout_text(rng, greek));
+    }
     for _ in 0..1 + rng.below(3) {
         match rng.below(4) {
             0 => {

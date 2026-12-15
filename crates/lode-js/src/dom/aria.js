@@ -46,13 +46,13 @@
         }
         for(const suffix of ["",...names]){
             const key=suffix?"aria-"+suffix.toLowerCase():"role",prop=suffix?"aria"+suffix:"role";
-            Object.defineProperty(proto,prop,{configurable:true,enumerable:true,
+            Object.defineProperty(proto,prop,{__proto__:null,configurable:true,enumerable:true,
                 get(){return read(this,key)},
                 set(v){write(this,key,v==null?null:str(v))}
             });
             if(!refs.includes(suffix))continue;
             const one=suffix==="ActiveDescendant";
-            Object.defineProperty(proto,prop+(one?"Element":"Elements"),{configurable:true,enumerable:true,
+            Object.defineProperty(proto,prop+(one?"Element":"Elements"),{__proto__:null,configurable:true,enumerable:true,
                 get(){
                     const el=owner(this),value=read(this,key),s=state(this);
                     if(value===null){delete s["@"+key];return null}

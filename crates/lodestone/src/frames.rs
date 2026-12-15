@@ -167,7 +167,11 @@
 //! `frame_script` module) with the origin and sandbox flags of [`FrameDoc`]. `sandbox` without
 //! `allow-scripts` runs no script (the document is parsed with the scripting flag off, so its
 //! `noscript` content renders); without `allow-same-origin` the document has an opaque origin.
-//! Nested frames inherit the flags. The CSP `sandbox` directive is not honoured.
+//! Nested frames inherit the flags. The CSP `sandbox` directive is not honoured. A frame
+//! document keeps its own sheet cache, which its scripts' CSSOM reads and edits (see the
+//! `frame_script` module), and its image loader resolves `blob:` URLs in the frame's own store
+//! (that of its script Fetch host). A restyle loads the images of `<img>` elements a script
+//! inserted or changed.
 //!
 //! Not supported (documented, not hidden): `allow`, `loading`,
 //! `<iframe>` content (fallback text) rendering, form keys and form submission inside a frame,
@@ -512,6 +516,10 @@ pub(crate) struct FrameDoc {
     referrer_policy: ReferrerPolicy,
     document: Document,
     author: Vec<Stylesheet>,
+    /// The document's sheet cache (kept from the build), the base its links resolved against
+    /// and its origin: what the frame's scripts may read of its `<link>` sheets (see the
+    /// `frame_script` module). Never shared with the page or another frame.
+    sheets: std::rc::Rc<std::cell::RefCell<crate::frame_script::FrameSheets>>,
     images: images::PageImages,
     /// The frame's own `@font-face` faces; its layout uses `fonts.ctx`.
     fonts: fonts::PageFonts,
@@ -2760,6 +2768,13 @@ impl FrameDoc {
         };
         // A frame's requests are third-party unless same-site with the top-level page.
         let top_level = owner.chain.first();
+        let base = base_url::document_base(&document, &fallback_base);
+        // The frame's own sheet cache, kept for its scripts' CSSOM (see `frame_script`).
+        let sheet_state = crate::frame_script::FrameSheets::shared(
+            stylesheets::SheetCache::new(&origin_url, None),
+            base.clone(),
+            origin.clone(),
+        );
         let script = script_net.map(|net| {
             crate::frame_script::FrameScript::new(
                 window.as_ref().map(crate::windows::WindowHandle::context),
@@ -2771,7 +2786,7 @@ impl FrameDoc {
                 origin_url.clone(),
                 header_csp.clone(),
                 loaded.referrer_policy,
-                parsed_scripts,
+                (parsed_scripts, sheet_state.clone()),
             )
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
@@ -2779,7 +2794,6 @@ impl FrameDoc {
         let csp = Arc::new(csp::document_csp(&document, header_csp));
         csp::apply_to_document(&csp, &mut document);
         let policy = csp::wrap(&csp, env.policy.clone());
-        let base = base_url::document_base(&document, &fallback_base);
         let referrer_policy = referrer::document_policy(&document, loaded.referrer_policy);
         let mode = stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO));
         let author = stylesheets::author_sheets(
@@ -2794,7 +2808,7 @@ impl FrameDoc {
                 referrer_policy,
                 csp: &csp,
             },
-            &mut stylesheets::SheetCache::new(&origin_url, None),
+            &mut sheet_state.borrow_mut().cache,
             mode,
         )
         .sheets;
@@ -2803,6 +2817,12 @@ impl FrameDoc {
         let mut image_net = env.image_net.clone();
         image_net.policy = policy.clone();
         image_net.top_url = top_url.clone();
+        // `blob:` images resolve in the frame document's own store (that of its script Fetch
+        // host), never the page's or another frame's; none without scripting.
+        image_net.blobs = script
+            .as_ref()
+            .and_then(crate::frame_script::FrameScript::blob_store)
+            .map(|store| (store, origin.clone()));
         let mut images = images::load_with_policy(
             &document,
             &origin_url,
@@ -2859,6 +2879,7 @@ impl FrameDoc {
             referrer_policy,
             document,
             author,
+            sheets: sheet_state,
             images,
             fonts,
             styles,
@@ -2980,10 +3001,18 @@ impl FrameDoc {
             self.size = size;
             self.dpr = cx.env.dpr;
         }
-        if resized || std::mem::take(&mut self.restyle) {
+        // A CSSOM mutation of a link sheet: the author sheets are collected again.
+        let sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
+        if sheets_changed {
+            self.collect_sheets(cx.env);
+        }
+        if resized || std::mem::take(&mut self.restyle) || sheets_changed {
             // The text the page searches may have moved: it searches it again (see the `find`
             // module).
             self.laid_out = true;
+            // A script may have inserted an `<img>` or changed a source (a `blob:` URL can only
+            // exist once the frame's scripts ran).
+            self.images.sync(&self.document);
             let viewport = viewport_of(self.size, self.dpr);
             let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(self.author.iter());
@@ -3023,6 +3052,31 @@ impl FrameDoc {
         }
         self.rebuild_paint();
         true
+    }
+
+    /// Collects the author sheets again from the document and the frame's own sheet cache (the
+    /// CSSOM's replacement text included; links no longer in the document lose theirs). No
+    /// network fetch is started: a sheet not fetched at the build has no text.
+    fn collect_sheets(&mut self, env: &FrameEnv) {
+        let mut sheets = self.sheets.borrow_mut();
+        self.author = stylesheets::author_sheets(
+            &self.document,
+            &stylesheets::SheetServices {
+                document_url: &self.origin_url,
+                top_level_url: self.chain.first(),
+                base_url: &self.base,
+                allow_file: env.allow_file,
+                fetcher: env.fetcher.as_ref(),
+                policy: self.policy.as_ref(),
+                referrer_policy: self.referrer_policy,
+                csp: &self.csp,
+            },
+            &mut sheets.cache,
+            stylesheets::FetchMode::Inline(Duration::ZERO),
+        )
+        .sheets;
+        self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());
+        self.layout_cache = lode_layout::LayoutCache::new();
     }
 
     fn rebuild_paint(&mut self) {

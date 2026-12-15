@@ -545,6 +545,25 @@ fn eval_and_function_follow_script_src_independently_of_element_and_handler_poli
 }
 
 #[test]
+fn lazily_installed_bindings_work_under_a_policy_without_unsafe_eval() {
+    big_stack(|| {
+        // Canvas and style sheets are installed on first use (lode_js::dom::lazy), by the host and
+        // not through eval: a policy that blocks eval does not block them.
+        let html = r#"<style>p { color: red }</style><canvas width=2 height=2></canvas><script>
+            try { eval("1") } catch (e) { console.log(e.name) }
+            const g = document.querySelector('canvas').getContext('2d');
+            g.fillRect(0, 0, 1, 1);
+            console.log(g.getImageData(0, 0, 1, 1).data[3], typeof ImageData,
+                document.styleSheets.length, document.styleSheets[0].cssRules[0].selectorText);
+            </script>"#;
+        check(
+            setup(html, "script-src 'unsafe-inline'"),
+            &["EvalError", "255 function 1 p"],
+        );
+    });
+}
+
+#[test]
 fn rejects_bad_status_mime_nosniff_oversize_and_non_network_sources() {
     big_stack(|| {
         let mock = setup(

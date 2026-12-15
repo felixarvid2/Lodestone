@@ -99,11 +99,40 @@ fn set_link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsV
     Ok(taken.into())
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    super::platform::factory(
+/// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
+/// never calls into the binding.
+pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("sheets.js"),
+    hooks: &[split, adopt, link_text, set_link_text],
+};
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    protos: &super::Protos,
+) -> JsResult<()> {
+    let global = ctx.global_object();
+    let (style, link, doc) = (&protos.style_element, &protos.link, &protos.document);
+    lazy.defer(
         ctx,
-        include_str!("sheets.js"),
-        &[split, adopt, link_text, set_link_text],
-    )?;
-    Ok(())
+        &BINDING,
+        &[
+            (style, "sheet", true),
+            (style, "disabled", true),
+            (link, "sheet", true),
+            (link, "disabled", true),
+            (doc, "styleSheets", true),
+            (doc, "adoptedStyleSheets", true),
+            (&global, "CSSRule", false),
+            (&global, "CSSRuleList", false),
+            (&global, "StyleSheetList", false),
+            (&global, "CSSStyleSheet", false),
+            (&global, "CSSStyleRule", false),
+            (&global, "CSSMediaRule", false),
+            (&global, "CSSImportRule", false),
+            (&global, "CSSFontFaceRule", false),
+            (&global, "CSSKeyframesRule", false),
+            (&global, "MediaList", false),
+        ],
+    )
 }

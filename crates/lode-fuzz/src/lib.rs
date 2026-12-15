@@ -390,32 +390,97 @@ pub fn fuzz_pipeline(data: &[u8]) {
 
 /// Incremental restyle against a full one: the first third of the input is a stylesheet, the rest
 /// a document; a seeded sequence of attribute, class, text, insert and remove mutations follows,
-/// and after each batch `lode_css::restyle` must leave the styles `compute_styles` computes (or
-/// decline with `None`). Bounded: 10 batches of at most 4 mutations on at most 128 nodes.
+/// and after each batch `lode_css::restyle_animated` must leave the styles
+/// `compute_styles_animated` computes with the same animated values (or decline with `None`).
+/// Some runs add a sheet of `transition` declarations with durations of a few frames and some
+/// `style` values declare their own: after each batch the transitions are decided as a view
+/// does (`Transitions::after_style`, then a restyle of the elements whose animated values
+/// changed), time advances by a seeded few milliseconds (`Transitions::tick`, then a restyle
+/// again), and every step is compared with a full cascade. Bounded: 10 batches of at most 4
+/// mutations on at most 128 nodes.
 pub fn fuzz_restyle(data: &[u8]) {
+    let _ = restyle_run(data);
+}
+
+/// [`fuzz_restyle`]; returns the number of frames checked while transitions ran, so that a test
+/// can check that the target exercises the transitions at all.
+pub fn restyle_run(data: &[u8]) -> u64 {
     let split = data.len() / 3;
     let css = String::from_utf8_lossy(&data[..split]);
     let html = String::from_utf8_lossy(&data[split..]);
     let mut doc = lode_html::parse_document(&html).document;
     if doc.len() > 128 {
-        return;
+        return 0;
     }
     doc.enable_mutation_log();
+    let mut animated_frames = 0;
+    let seed = data.iter().fold(0x5eedu64, |h, &b| {
+        h.wrapping_mul(31).wrapping_add(u64::from(b))
+    });
+    let mut rng = rng::Rng::new(seed);
     let sheet = lode_css::parse_stylesheet(&css, Origin::Author);
-    let sheets = [lode_css::user_agent_stylesheet(), &sheet];
+    let transition_css = match rng.below(4) {
+        0 => RESTYLE_TRANSITION_CSS,
+        1 => "* { transition: all 30ms 5ms linear }",
+        _ => "",
+    };
+    let transition_sheet = lode_css::parse_stylesheet(transition_css, Origin::Author);
+    let sheets = [lode_css::user_agent_stylesheet(), &sheet, &transition_sheet];
     let vp = lode_css::Viewport {
         width: 200.0,
         height: 100.0,
         device_pixel_ratio: 1.0,
     };
     let sizes = lode_css::ContainerSizes::new();
-    let mut styled = lode_css::compute_styles_with_containers(&doc, &sheets, vp, &sizes);
-    let seed = data.iter().fold(0x5eedu64, |h, &b| {
-        h.wrapping_mul(31).wrapping_add(u64::from(b))
-    });
-    let mut rng = rng::Rng::new(seed);
+    let fonts = lode_css::NoFontMetrics;
+    let mut transitions = lode_css::Transitions::new();
+    let full = |doc: &lode_dom::Document, transitions: &lode_css::Transitions| {
+        lode_css::compute_styles_animated(doc, &sheets, vp, &sizes, &fonts, transitions.overrides())
+    };
+    let mut styled = full(&doc, &transitions);
+    let t0 = std::time::Instant::now();
+    let mut t = std::time::Duration::ZERO;
+    transitions.after_style(&doc, &mut styled, Some(t0));
+    // Restyles `roots` with the current animated values and compares with a full cascade; a
+    // restyle that declines is replaced by the full one (whose before-change styles are the
+    // replaced ones, as in a view).
+    let restyle = |doc: &lode_dom::Document,
+                   styled: &mut lode_css::StyledDocument,
+                   transitions: &lode_css::Transitions,
+                   roots: Option<Vec<lode_css::DirtyRoot>>,
+                   step: &str| {
+        let outcome = roots.and_then(|roots| {
+            lode_css::restyle_animated(
+                doc,
+                &sheets,
+                vp,
+                styled,
+                &roots,
+                &fonts,
+                transitions.overrides(),
+            )
+        });
+        let mut reference = full(doc, transitions);
+        if outcome.is_some() {
+            assert!(
+                styled.same_styles(&reference, doc),
+                "incremental restyle differs from a full one {step}"
+            );
+        } else {
+            reference.keep_before_change(styled);
+            *styled = reference;
+        }
+    };
     const CLASSES: [&str; 4] = ["a", "b", "c", "a b"];
-    const STYLES: [&str; 4] = ["color:red", "width:30px", "display:none", "font-size:2em"];
+    const STYLES: [&str; 7] = [
+        "color:red",
+        "width:30px",
+        "display:none",
+        "font-size:2em",
+        "color:blue;width:10%;transition:all 25ms -5ms",
+        "opacity:.5;margin-left:3px;transition:opacity 30ms steps(2),margin-left 20ms 10ms",
+        "letter-spacing:2px;visibility:hidden;transition:letter-spacing 40ms,visibility 20ms",
+    ];
     for _ in 0..10 {
         for _ in 0..=rng.below(4) {
             let els: Vec<_> = doc
@@ -423,7 +488,7 @@ pub fn fuzz_restyle(data: &[u8]) {
                 .filter(|&n| doc.element(n).is_some())
                 .collect();
             if els.is_empty() {
-                return;
+                return animated_frames;
             }
             let n = *rng.pick(&els);
             match rng.below(7) {
@@ -451,40 +516,100 @@ pub fn fuzz_restyle(data: &[u8]) {
             }
         }
         let batch = doc.take_mutations();
-        let outcome = lode_css::roots_from_mutations(&doc, &batch)
-            .and_then(|roots| lode_css::restyle(&doc, &sheets, vp, &mut styled, &roots));
-        let full = lode_css::compute_styles_with_containers(&doc, &sheets, vp, &sizes);
-        if outcome.is_some() {
-            assert!(
-                styled.same_styles(&full, &doc),
-                "incremental restyle differs from a full one"
+        for m in &batch.records {
+            if let lode_dom::Mutation::Children { removed, .. } = m {
+                for &n in removed {
+                    transitions.note_removed(&doc, &styled, n);
+                }
+            }
+        }
+        let roots = lode_css::roots_from_mutations(&doc, &batch);
+        restyle(&doc, &mut styled, &transitions, roots, "after the edits");
+        // The style change event: transitions start, reverse or are cancelled, and their
+        // elements show their animated values.
+        let changed = transitions.after_style(&doc, &mut styled, Some(t0 + t));
+        let roots = changed
+            .iter()
+            .map(|&n| lode_css::DirtyRoot::new(n))
+            .collect();
+        restyle(
+            &doc,
+            &mut styled,
+            &transitions,
+            Some(roots),
+            "after the style change",
+        );
+        // Frames.
+        for _ in 0..rng.below(3) {
+            if transitions.running() > 0 {
+                animated_frames += 1;
+            }
+            t += std::time::Duration::from_millis(u64::from(4 + rng.below(24)));
+            let changed = transitions.tick(t0 + t);
+            let roots = changed
+                .iter()
+                .map(|&n| lode_css::DirtyRoot::new(n))
+                .collect();
+            restyle(
+                &doc,
+                &mut styled,
+                &transitions,
+                Some(roots),
+                "after a frame",
             );
-        } else {
-            styled = full;
+            let changed = transitions.after_style(&doc, &mut styled, Some(t0 + t));
+            let roots = changed
+                .iter()
+                .map(|&n| lode_css::DirtyRoot::new(n))
+                .collect();
+            restyle(
+                &doc,
+                &mut styled,
+                &transitions,
+                Some(roots),
+                "after a frame's style change",
+            );
         }
         // Free the detached nodes: later insertions reuse their slots, and the styles must not
         // follow them there.
         if doc.collect() > 0 {
             styled.forget_dead(&doc);
+            transitions.forget_dead(&doc);
         }
     }
+    animated_frames
 }
+
+/// The transitions of some [`fuzz_restyle`] runs: durations of a few frames, some delays
+/// negative, on the properties the run's `style` values and classes change.
+const RESTYLE_TRANSITION_CSS: &str = "
+div, p, span, .a { transition: color 30ms linear, width 25ms 5ms, opacity 40ms -10ms, \
+letter-spacing 20ms steps(3), visibility 30ms, margin-left 15ms ease-in }
+.a { color: green; width: 50px } .b { opacity: .2; letter-spacing: 1px } #a { margin-left: 5% }
+";
 
 /// Incremental layout against a layout from scratch: a document of [`generate::relayout_doc`]
 /// (seeded by a hash of the input) is loaded, then a seeded sequence of attribute, class,
 /// `style` and `lang` changes, text edits, insertions, moves, removals and viewport resizes is
 /// applied through the embedder interface ([`lodestone::View::mutate`], `pump`, `resize`).
 /// After each step the kept styles, layout and display list must equal those of a full cascade
-/// and a layout from scratch of the same document
-/// ([`lodestone::View::debug_check_incremental_layout`]); a mismatch panics with the seed, the
-/// document and the edits so far. Bounded: 8 steps of at most 3 edits on about 60 elements.
+/// and a layout from scratch of the same document, with the same animated values of the
+/// running CSS transitions ([`lodestone::View::debug_check_incremental_layout`]); a mismatch
+/// panics with the seed, the document and the edits so far. Some documents and `style` values
+/// declare transitions of a few frames: time advances by a seeded few milliseconds per pump,
+/// and up to two frames without edits are pumped and checked after each step. Bounded: 8 steps
+/// of at most 3 edits on about 60 elements.
 pub fn fuzz_relayout(data: &[u8]) {
     let _ = relayout_run(data);
 }
 
 /// The texts, `style` attributes and widths the edits of [`fuzz_relayout`] choose from.
-const RELAYOUT_STYLES: [&str; 28] = [
+const RELAYOUT_STYLES: [&str; 32] = [
     "",
+    "width:31px;transition:all 35ms",
+    "width:52px;margin-top:2px;transition:width 25ms -5ms ease-out,margin-top 20ms",
+    "opacity:.2;transition:opacity 40ms linear",
+    "margin-top:6px;letter-spacing:1px;transition:margin-top 30ms,letter-spacing 20ms 10ms",
     "text-transform:uppercase",
     "text-transform:capitalize",
     "white-space:pre",
@@ -518,9 +643,10 @@ const RELAYOUT_TAGS: [&str; 17] = [
     "tr", "html", "br", "img",
 ];
 
-/// [`fuzz_relayout`]; returns the number of text blocks and of containers the cache reused, so
-/// that a test can check that the target exercises the cache at all.
-pub fn relayout_run(data: &[u8]) -> (u64, u64) {
+/// [`fuzz_relayout`]; returns the number of text blocks and of containers the cache reused and
+/// the number of frames checked while transitions ran, so that a test can check that the target
+/// exercises the cache and the transitions at all.
+pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
     use lodestone::NodeHandle;
     let seed = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
@@ -555,6 +681,10 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64) {
     };
     // The oracle must hold for the document as loaded, or the edits below prove nothing.
     check(&view, &log, "after the load");
+    // Transitions are timed by the `now` of each pump alone: a fixed origin and seeded steps.
+    let t0 = std::time::Instant::now();
+    let mut t = std::time::Duration::ZERO;
+    let mut animated_frames = 0;
     for step in 0..8 {
         if rng.chance(12) {
             let (w, h) = (100 + rng.below(320), 80 + rng.below(160));
@@ -692,7 +822,7 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64) {
                             _ => {
                                 if let Some(c) = pick(&["div", "section"], &mut rng) {
                                     let class =
-                                        *rng.pick(&["bfc", "ovc", "", "pad", "fl2", "bfc pad"]);
+                                        *rng.pick(&["bfc", "ovc", "", "pad", "fl2", "bfc pad", "oce", "ocl", "oca"]);
                                     d.set_attribute(c, "class", class);
                                     ops.push(format!("{name}: a div or section gets class {class:?}"));
                                 }
@@ -703,11 +833,12 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64) {
                         // Attributes that sibling, child and attribute selectors match on
                         // (`#a + *`, `[data-k] p`), and `dir`, which `dir=auto` resolves from
                         // the text.
-                        let attr = *rng.pick(&["id", "data-k", "dir"]);
-                        let values: &[&str] = if attr == "dir" {
-                            &["auto", "rtl", "ltr"]
-                        } else {
-                            &["a", "b"]
+                        let attr = *rng.pick(&["id", "data-k", "dir", "title"]);
+                        let values: &[&str] = match attr {
+                            "dir" => &["auto", "rtl", "ltr"],
+                            // Read by `attr()` in generated content.
+                            "title" => &["t", "tt", "a b", ""],
+                            _ => &["a", "b"],
                         };
                         if rng.chance(25) {
                             d.remove_attribute(el, attr);
@@ -758,11 +889,27 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64) {
             }
         });
         log.extend(ops.into_iter().map(|o| format!("{step}: {o}")));
-        view.pump(std::time::Instant::now());
+        t += std::time::Duration::from_millis(u64::from(rng.below(20)));
+        log.push(format!("{step}: pump at {} ms", t.as_millis()));
+        // A document without script wants a next frame only while transitions run.
+        let mut running = view.pump(t0 + t).next_wakeup.is_some();
         check(&view, &log, &format!("after step {step}"));
+        for frame in 0..rng.below(3) {
+            if running {
+                animated_frames += 1;
+            }
+            t += std::time::Duration::from_millis(u64::from(4 + rng.below(24)));
+            log.push(format!("{step}: frame {frame} at {} ms", t.as_millis()));
+            running = view.pump(t0 + t).next_wakeup.is_some();
+            check(&view, &log, &format!("after frame {frame} of step {step}"));
+        }
     }
     let counters = view.debug_counters();
-    (counters.reused_text_blocks, counters.reused_containers)
+    (
+        counters.reused_text_blocks,
+        counters.reused_containers,
+        animated_frames,
+    )
 }
 
 /// SVG images have no resource loader, script runtime or external font lookup.
@@ -829,11 +976,30 @@ mod tests {
         // The differential check proves nothing unless cached blocks are reused. 80 documents:
         // in the first 40, the few containers the layout cache reuses whole vary with the shapes
         // the generator draws.
-        let runs: Vec<(u64, u64)> = (0..80u8).map(|i| relayout_run(&[i, 7])).collect();
+        let runs: Vec<(u64, u64, u64)> = (0..80u8).map(|i| relayout_run(&[i, 7])).collect();
         let reused: u64 = runs.iter().map(|r| r.0).sum();
         assert!(reused > 100, "only {reused} reused text blocks");
         let containers: u64 = runs.iter().map(|r| r.1).sum();
         assert!(containers > 5, "only {containers} reused containers");
+        // Nor the transitions unless frames are checked while they run.
+        let animated: u64 = runs.iter().map(|r| r.2).sum();
+        assert!(
+            animated > 20,
+            "only {animated} frames with running transitions"
+        );
+    }
+
+    #[test]
+    fn restyle_exercises_transitions() {
+        // The comparison of animated styles proves nothing unless frames run transitions.
+        let mut rng = Rng::new(0x5eed);
+        let animated: u64 = (0..200)
+            .map(|_| restyle_run(&generate::html(&mut rng, 2000)))
+            .sum();
+        assert!(
+            animated > 20,
+            "only {animated} frames with running transitions"
+        );
     }
 
     #[test]
@@ -843,6 +1009,8 @@ mod tests {
             generate::RELAYOUT_CSS,
             generate::RELAYOUT_HAS_CSS,
             generate::RELAYOUT_COMBINATOR_CSS,
+            generate::RELAYOUT_TRANSITION_CSS,
+            RESTYLE_TRANSITION_CSS,
             ".fln::first-line { letter-spacing: 2px }",
         ] {
             let sheet = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
