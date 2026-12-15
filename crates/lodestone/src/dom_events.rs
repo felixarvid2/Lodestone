@@ -149,10 +149,24 @@ fn key_names(key: Key) -> (String, String) {
 }
 
 /// A keyboard event of type `keydown` or `keyup` for `key`.
-fn key_event(key: Key, modifiers: Modifiers, pressed: bool, repeat: bool) -> HostEvent {
-    let (name, code) = key_names(key);
+fn key_event(
+    key: Key,
+    modifiers: Modifiers,
+    pressed: bool,
+    repeat: bool,
+    location: u32,
+) -> HostEvent {
+    let (name, mut code) = key_names(key);
+    if location == 3 {
+        match key {
+            Key::Char(c) if c.is_ascii_digit() => code = format!("Numpad{c}"),
+            Key::Enter => code = "NumpadEnter".into(),
+            _ => {}
+        }
+    }
     HostEvent {
         kind: HostEventKind::Keyboard,
+        location,
         repeat,
         key: name,
         code,
@@ -452,7 +466,13 @@ impl View {
     /// `keydown` or `keyup` for `key`. Returns false when a `keydown` was canceled (the caller
     /// skips the key's own action). A canceled `keydown` also swallows the key's text until the
     /// `keyup`.
-    pub(crate) fn dom_key(&mut self, key: Key, modifiers: Modifiers, pressed: bool) -> bool {
+    pub(crate) fn dom_key(
+        &mut self,
+        key: Key,
+        modifiers: Modifiers,
+        pressed: bool,
+        location: u32,
+    ) -> bool {
         // A frame's document has the focus: its context gets the key, the page nothing. That is
         // the frame's focused element, else the `<body>` of the frame a press focused.
         let in_frame = self
@@ -484,7 +504,7 @@ impl View {
             if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
                 host.text_suppressed = false;
             }
-            let event = key_event(key, modifiers, pressed, repeat);
+            let event = key_event(key, modifiers, pressed, repeat, location);
             return self.frame_dispatch(&path, HostTarget::Node(node), &event);
         }
         if !self.dom_listening() {
@@ -493,7 +513,7 @@ impl View {
         let Some(target) = self.key_target() else {
             return true;
         };
-        let mut event = key_event(key, modifiers, pressed, repeat);
+        let mut event = key_event(key, modifiers, pressed, repeat, location);
         event.composing = self.page.as_ref().is_some_and(|p| p.composition.is_some());
         let mut allowed = self.dom_dispatch(HostTarget::Node(target), &event);
         if allowed

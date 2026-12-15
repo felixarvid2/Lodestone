@@ -128,7 +128,8 @@
     }});
     def(globalThis,"__lodeInput",{__proto__:null,value:function(){
         const a=take();if(!a)return;
-        const [cmd,el,n,data,x,y,extend]=a;
+        // Never iterate a host record through a page-replaceable iterator.
+        const cmd=a[0],el=a[1],n=a[2],data=a[3],x=a[4],y=a[5],extend=a[6];
         if(["copy","cut","clipboardPaste","dragstart","drag","drop","dragend"].includes(cmd))
             {
                 const result=transfer(cmd,el,n,data,x,y);

@@ -2053,3 +2053,39 @@ fn beforeunload_requires_activation_and_a_host_veto() {
         assert_eq!(v.url(), Some(&url()));
     });
 }
+
+#[test]
+fn keypad_location_repeat_and_invalid_image_status() {
+    big_stack(|| {
+        let (mut v, mut ev) = load(
+            true,
+            r#"<img src='http://['><script>
+ const img=document.querySelector('img');img.onerror=()=>console.log(img.complete,img.currentSrc==="",img.naturalWidth);
+ document.onkeydown=e=>console.log(e.code,e.location,e.keyCode,e.getModifierState("Shift"),e.repeat);
+ document.onkeypress=e=>console.log("press",e.charCode,e.which);
+ </script>"#,
+        );
+        ev.extend(settle(&mut v));
+        assert_eq!(messages(&ev), ["true true 0"]);
+        for pressed in [true, true, false] {
+            v.send_key_at(
+                Key::Char('2'),
+                Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                pressed,
+                3,
+            )
+        }
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "Numpad2 3 98 true false",
+                "press 50 50",
+                "Numpad2 3 98 true true",
+                "press 50 50"
+            ]
+        );
+    });
+}

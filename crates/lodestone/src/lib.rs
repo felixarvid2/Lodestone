@@ -2377,7 +2377,7 @@ impl View {
                 key,
                 modifiers,
                 pressed,
-            } => self.key_input(key, modifiers, pressed),
+            } => self.send_key_at(key, modifiers, pressed, 0),
             other => self.pointer_input(other),
         }
     }

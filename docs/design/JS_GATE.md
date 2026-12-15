@@ -1075,7 +1075,8 @@ Capture redirects pointer input within the current document. Pointer lock
 uses WebPermission and the embedder supplies motion. View::ime_preedit,
 ime_commit and ime_cancel report composition to the focused editor. The
 host displays preedit text until committed. Alt activates access keys
-(Control and Alt on macOS). Host key locations default to standard. Selection
+(Control and Alt on macOS). View::send_key_at accepts left, right and keypad
+locations. InputEvent::Key defaults to the standard location. Selection
 movement and point lookups operate on visible, selectable text runs in
 layout order. Vertical movement assumes horizontal, unidirectional text.
 
