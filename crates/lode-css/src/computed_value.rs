@@ -842,6 +842,12 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             parts.join(" ")
         }
     }),
+    ("initial-letter", |s, _| match s.initial_letter {
+        crate::InitialLetter::Normal => "normal".into(),
+        crate::InitialLetter::Drop { size, sink } => {
+            format!("{} {}", number(f64::from(size)), sink)
+        }
+    }),
     ("text-indent", |s, _| lp(s.text_indent.clone())),
     ("text-overflow", |s, _| {
         match s.text_overflow {

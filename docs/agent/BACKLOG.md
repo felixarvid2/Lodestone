@@ -689,7 +689,7 @@ Networking, the JavaScript foundation, Ferrite integration and public API breaks
   space skipped, Ps/Pe/Pi/Pf/Po before and after the letter included, `::before` text counts,
   entering plain block children and anonymous blocks) into its own item, bracketed by `Open` /
   `Close` when the style paints a box. Not entered: inline-blocks, tables, flex/grid, list items,
-  `flow-root`, forced breaks. Not supported: `float` / `initial-letter` drop caps; the punctuation
+  `flow-root`, forced breaks. Not supported: `float` drop caps; the punctuation
   table covers ASCII, Latin-1, General Punctuation, CJK and fullwidth forms only; the letter unit must
   lie in one text item (except leading punctuation alone at the end of one); `em` lengths in the
   `::first-letter` rule resolve against the block's font, not the inline ancestor's. No new caps.
@@ -2276,9 +2276,20 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   `lode-layout` `inline.rs` (`hanging_widths`): the glyph is excluded from alignment and
   justification and drawn outside the line box. Deviation (documented in the roadmap): line
   breaking still counts the hanging glyph. Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs`.
-- [ ] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
+- [x] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
   to span N lines and sink it, with the following lines wrapping around it like a float. Layout
   tests with Ahem (the letter's box and the inline offset of lines 1 to N) and a pixel test.
+  Done: the non-inherited property in `lode-css` (`normal | <number [1,∞]> <integer [1,∞]>?`, an
+  omitted sink is the floor of the size, values clamped to 1 000 000 lines, only on `::first-letter`,
+  copied by `first_letter_style`, serialized as `normal` or `size sink`). `lode-layout` scales the
+  letter's font so it spans `size` lines of the block's first line (used font size capped at
+  `MAX_FONT_SIZE`), places it from the top of the first line so its bottom is `sink` lines down,
+  and adds a synthetic left float for the following lines of the same inline formatting context
+  (a multi-piece cap spans the first piece's x to the last piece's end, and it is left out of the
+  line height; no growth of a short block). Only a left-to-right line without bidi text; not
+  across nested blocks; a `::first-letter` box's padding or background stays on the line.
+  Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs`, `lodestone/tests/first_letter.rs`
+  (Ahem pixels), `lode-fuzz/tests/regressions.rs`.
 - [ ] `contain-intrinsic-size` (and the `-width`/`-height`/logical longhands, `auto <length>`) and
   `content-visibility: visible | hidden | auto`: `hidden` skips the subtree's painting and uses the
   contain-intrinsic size with size containment; `auto` paints only when the box intersects the

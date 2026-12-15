@@ -10330,3 +10330,143 @@ fn hanging_punctuation_is_ignored_next_to_inline_edges() {
     let f = &get(&t, p).lines[0].fragments[0];
     assert_eq!(f.origin.x, 4.0);
 }
+
+fn drop_cap_layout(css: &str, text: &str) -> (LayoutTree, NodeId) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let head = d.create_element("head", vec![]);
+    d.append_child(html, head).unwrap();
+    let style = d.create_element("style", vec![]);
+    d.append_child(head, style).unwrap();
+    let s = d.create_text(css);
+    d.append_child(style, s).unwrap();
+    let body = d.create_element("body", vec![]);
+    d.append_child(html, body).unwrap();
+    let p = d.create_element("p", vec![]);
+    d.append_child(body, p).unwrap();
+    let t = d.create_text(text);
+    d.append_child(p, t).unwrap();
+    let author = lode_css::author_stylesheets(&d);
+    let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+    sheets.extend(author.iter());
+    let styles = lode_css::compute_styles(&d, &sheets);
+    let tree = layout_with(&d, &styles, &FakeText, VIEWPORT, None);
+    (tree, p)
+}
+
+const DROP_CAP: &str =
+    "html,body{margin:0;padding:0}p{margin:0;width:200px;font-size:16px;line-height:16px}";
+const DROP_TEXT: &str =
+    "Hello world this is a drop cap paragraph with enough text to wrap over four lines";
+
+#[test]
+fn initial_letter_sizes_the_letter_and_wraps_lines_1_to_n() {
+    let css = format!("{DROP_CAP}p::first-letter{{initial-letter:3}}");
+    let (tree, p) = drop_cap_layout(&css, DROP_TEXT);
+    let pb = get(&tree, p);
+    // 16px lines: the cap is 3 lines (48px) tall, 3 * 16px, at 0.5em wide = 24px.
+    assert_eq!(pb.lines.len(), 4);
+    let f = &pb.lines[0].fragments[0];
+    assert_eq!(f.text.as_ref(), "H");
+    assert_eq!(f.font_size, 48.0);
+    assert_eq!(f.width, 24.0);
+    assert!(approx(f.origin.x, 0.0) && approx(f.origin.y, 38.4));
+    // The rest of the first line sits to the right of the cap; it is 24px wide.
+    assert!(approx(pb.lines[0].fragments[1].origin.x, 24.0));
+    assert_eq!(pb.lines[0].fragments[1].font_size, 16.0);
+    // Lines 2 and 3 start beside the cap; line 4 is full width.
+    assert!(approx(pb.lines[1].rect.x, 24.0) && approx(pb.lines[1].rect.width, 176.0));
+    assert!(approx(pb.lines[2].rect.x, 24.0) && approx(pb.lines[2].rect.width, 176.0));
+    assert!(approx(pb.lines[3].rect.x, 0.0) && approx(pb.lines[3].rect.width, 200.0));
+    assert!(approx(pb.lines[1].fragments[0].origin.x, 24.0));
+    assert!(approx(pb.lines[3].fragments[0].origin.x, 0.0));
+    // The cap does not make line 1 taller: every line is 16px high.
+    for l in &pb.lines {
+        assert!(approx(l.rect.height, 16.0));
+    }
+    assert!(approx(pb.dimensions.content.height, 64.0));
+}
+
+#[test]
+fn initial_letter_sinks_fewer_lines_than_it_spans() {
+    // `3 1`: 3 lines tall but sinks 1 line, so it rises 2 lines above the block and only
+    // the first line wraps beside it.
+    let css = format!("{DROP_CAP}p::first-letter{{initial-letter:3 1}}");
+    let (tree, p) = drop_cap_layout(&css, DROP_TEXT);
+    let pb = get(&tree, p);
+    let f = &pb.lines[0].fragments[0];
+    assert_eq!(f.font_size, 48.0);
+    // Top at -32px (0 + (1 - 3) * 16), baseline 38.4px below it.
+    assert!(approx(f.origin.y, 6.4));
+    assert!(approx(pb.lines[0].fragments[1].origin.x, 24.0));
+    assert!(approx(pb.lines[1].rect.x, 0.0) && approx(pb.lines[1].rect.width, 200.0));
+}
+
+#[test]
+fn initial_letter_default_sink_is_the_floor_of_its_size() {
+    // `2.5` sinks 2 lines (`floor(2.5)`), rises 0.5 lines (8px) above and is 2.5 lines
+    // (40px) tall.
+    let css = format!("{DROP_CAP}p::first-letter{{initial-letter:2.5}}");
+    let (tree, p) = drop_cap_layout(&css, DROP_TEXT);
+    let pb = get(&tree, p);
+    let f = &pb.lines[0].fragments[0];
+    assert_eq!(f.font_size, 40.0);
+    assert_eq!(f.width, 20.0);
+    assert!(approx(f.origin.y, 24.0));
+    assert!(approx(pb.lines[0].fragments[1].origin.x, 20.0));
+    assert!(approx(pb.lines[1].rect.x, 20.0) && approx(pb.lines[1].rect.width, 180.0));
+    assert!(approx(pb.lines[2].rect.x, 0.0) && approx(pb.lines[2].rect.width, 200.0));
+}
+
+#[test]
+fn initial_letter_does_not_grow_a_short_block() {
+    // A cap taller than the only line overflows the block; the block stays one line high.
+    let css = format!("{DROP_CAP}p::first-letter{{initial-letter:4}}");
+    let (tree, p) = drop_cap_layout(&css, "Hi");
+    let pb = get(&tree, p);
+    assert_eq!(pb.lines.len(), 1);
+    assert!(approx(pb.dimensions.content.height, 16.0));
+    let f = &pb.lines[0].fragments[0];
+    assert_eq!(f.font_size, 64.0);
+    assert!(approx(f.origin.y, 51.2));
+}
+
+#[test]
+fn initial_letter_with_several_pieces_starts_at_the_first_and_spans_all() {
+    // A leading quote from `::before` is part of the cap: the float starts at the first
+    // piece and is as wide as all of them (2 * 32px * 0.5em = 32px), not just the last.
+    let css =
+        format!("{DROP_CAP}p::before{{content:'\u{201C}'}}p::first-letter{{initial-letter:2}}");
+    let (tree, p) = drop_cap_layout(&css, DROP_TEXT);
+    let pb = get(&tree, p);
+    let l = &pb.lines[0];
+    assert_eq!(l.fragments[0].text.as_ref(), "\u{201C}");
+    assert_eq!(l.fragments[1].text.as_ref(), "H");
+    assert!(approx(l.fragments[0].origin.x, 0.0));
+    assert!(approx(l.fragments[1].origin.x, 16.0));
+    assert!(l.fragments[0].font_size == 32.0 && l.fragments[1].font_size == 32.0);
+    // The rest of the first line starts after both pieces (32px).
+    let rest_x = l
+        .fragments
+        .iter()
+        .find(|f| f.text.starts_with('e'))
+        .unwrap()
+        .origin
+        .x;
+    assert!(approx(rest_x, 32.0));
+    // Line 2 wraps beside the whole cap (32px wide), not past it.
+    assert!(approx(pb.lines[1].rect.x, 32.0));
+    assert!(approx(pb.lines[1].rect.width, 168.0));
+}
+
+#[test]
+fn initial_letter_only_applies_in_first_letter_rules() {
+    // On the element itself `initial-letter` does not size its text.
+    let css = format!("{DROP_CAP}p{{initial-letter:3}}");
+    let (tree, p) = drop_cap_layout(&css, DROP_TEXT);
+    let pb = get(&tree, p);
+    assert_eq!(pb.lines[0].fragments[0].font_size, 16.0);
+    assert!(approx(pb.lines[0].rect.x, 0.0));
+}

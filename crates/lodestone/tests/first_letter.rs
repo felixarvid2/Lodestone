@@ -269,3 +269,76 @@ fn first_letter_underline_offset_applies_to_its_own_underline() {
         "offset underline {a} should sit below the default {b}"
     );
 }
+
+const AHEM: &[u8] = include_bytes!("../../../tests/wpt/fonts/Ahem.ttf");
+
+fn base64(data: &[u8]) -> String {
+    let t = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for k in 0..4 {
+            out.push(if k <= c.len() {
+                t[(n >> (18 - 6 * k) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+fn first_black_x(f: &Frame, y: u32) -> Option<u32> {
+    (0..f.width).find(|&x| {
+        let i = ((y * f.width + x) * 4) as usize;
+        f.rgba[i] < 60 && f.rgba[i + 1] < 60 && f.rgba[i + 2] < 60
+    })
+}
+
+#[test]
+fn initial_letter_drop_cap_sizes_the_letter_and_wraps_three_lines() {
+    // Ahem at 20px/20px: the cap is 3 lines (60px) tall, 60px (1em) wide. Lines 1 to 3
+    // start at x = 60; line 4 starts at x = 0. The cap is red, the text black.
+    let page = format!(
+        "<!DOCTYPE html><style>@font-face{{font-family:Ahem;src:url(data:font/ttf;base64,{})}}\
+         body{{margin:0;font:20px/20px Ahem;background:#fff}}\
+         p{{margin:0;width:200px}}\
+         p::first-letter{{initial-letter:3;color:red}}</style>\
+         <p>AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA</p>",
+        base64(AHEM)
+    );
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 250,
+            height: 120,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(&page, Url::parse("https://example.test/").unwrap());
+    let f = view.render();
+    let (a, b) = red_columns(&f).expect("a red cap");
+    assert!(a < 2, "cap starts at the line start: {a}");
+    assert!((58..=61).contains(&b), "cap is about 60px wide: {a}..{b}");
+    let red_rows = (0..f.height)
+        .filter(|&y| {
+            let i = ((y * f.width + 5) * 4) as usize;
+            f.rgba[i] > 200 && f.rgba[i + 1] < 60 && f.rgba[i + 2] < 60
+        })
+        .count();
+    assert!(
+        (58..=62).contains(&red_rows),
+        "cap is 60px tall: {red_rows}"
+    );
+    // Lines 1 to 3 (rows 10, 30, 50): the black text starts beside the cap at x = 60.
+    for y in [10, 30, 50] {
+        let x = first_black_x(&f, y).expect("black text");
+        assert!((58..=62).contains(&x), "row {y} starts beside the cap: {x}");
+    }
+    // Line 4 (row 70): the text wraps under the cap at x = 0.
+    let x = first_black_x(&f, 70).expect("black text");
+    assert!(x < 2, "line 4 starts at the block start: {x}");
+}
