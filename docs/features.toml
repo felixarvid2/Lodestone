@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-14"
+updated = "2026-12-15"
 
 [[category]]
 name = "HTML parsing"
@@ -202,6 +202,11 @@ demo = "nesting"
 name = "`@font-face`"
 status = "partial"
 note = "Rules in `@media` / `@supports` / `@layer` with `font-family`, `src` (`url()` with `format()` / `tech()`; `local()` is parsed and skipped), `font-weight` and `font-style` ranges, `unicode-range` and `font-display` (parsed; text always uses the fallback until the face arrives, then the page is laid out again); TrueType, OpenType, WOFF 1.0 and WOFF2 (Brotli, glyf/loca/hmtx transforms) from `data:`, `file:` and `http(s)` (async), fetched only when a style uses the family; matching follows CSS Fonts 4 within a family; no font collections, `local()`, variable axes, `font-stretch` matching, metric overrides or synthetic bold/italic; caps: 256 rules per sheet and per page, 16 sources, 256 ranges, 16 MiB per font, 64 MiB per page, 256 faces, 64 MiB decoded and 16384 points per glyph for WOFF2 Fonts are fetched in CORS mode with same-origin credentials (a cross-origin `http(s)` font needs `Access-Control-Allow-Origin`, else that `src` entry fails; see \"CORS and `crossorigin`\")."
+
+[[category.feature]]
+name = "CSS Transitions"
+status = "partial"
+note = "`transition-property` (`all`, `none`, longhands, shorthands expand), `transition-duration`, `transition-timing-function` (`linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `cubic-bezier()`, `step-start`, `step-end`, `steps()` with jump terms, `linear()` with stops), `transition-delay`, `transition-behavior` and the `transition` shorthand, parsed, computed and serialized by `getComputedStyle`. Starting, reversing (shortening factor), retargeting, cancelling and completing per CSS Transitions 1 §3, timed by `View::pump(now)` (a frame every 1/60 s while they run). Interpolated: colours (sRGB premultiplied by alpha), `opacity`, lengths, percentages and `calc()` of both (`width`, `height`, `min-*`, `max-*`, margins, paddings, insets, `text-indent`), border and outline widths, `outline-offset`, `letter-spacing`, `word-spacing`, `flex-grow`, `flex-shrink`, `order`, `z-index`, `visibility`, `transform` (matching lists, else 2D matrix decomposition without percentages) and `box-shadow`. Every other property is discrete and does not transition; `allow-discrete` flips the listed properties half way (not `display`). Events `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` with `propertyName`, `elapsedTime` and `pseudoElement` (plain `Event` objects, no `TransitionEvent` interface); `getComputedStyle` returns the animated value. Not done: transitions in `<iframe>` documents, transitions of pseudo-elements, `@starting-style`, `getAnimations()` and the Web Animations API, CSS Animations. Caps: 64 running transitions per element, 4096 per document"
 
 [[category.feature]]
 name = "CSS Nesting"

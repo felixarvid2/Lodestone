@@ -96,6 +96,7 @@ mod selection;
 mod storage;
 mod stylesheets;
 mod submit;
+mod transitions;
 mod windows;
 
 use std::collections::VecDeque;
@@ -248,6 +249,7 @@ impl Engine {
         } = services;
         View {
             engine_config: self.config.clone(),
+            anim_now: None,
             windows: windows::WindowTree::new_tree(),
             frame_turn: 0,
             local_storage: self.storage.clone(),
@@ -910,6 +912,8 @@ struct Page {
     blocked_at_build: Vec<Url>,
     /// Shaped text and reusable normal-flow blocks. Dropped on rebuild or font changes.
     layout_cache: lode_layout::LayoutCache,
+    /// Running CSS transitions and their animated values (see the `transitions` module).
+    transitions: lode_css::Transitions,
     display_list: lode_paint::DisplayList,
     /// Spatial index of `display_list`, rebuilt with it.
     display_index: lode_paint::DisplayIndex,
@@ -1394,7 +1398,8 @@ pub struct PumpStatus {
     /// `None`: the end of the first-paint wait for pending stylesheets, the deadline of a
     /// declarative refresh, the next script timer (`setTimeout`, `setInterval`), the next
     /// animation frame while `requestAnimationFrame` callbacks wait, and `now` itself while the
-    /// per-pump script budget left tasks over (see [`View::pump`]).
+    /// per-pump script budget left tasks over (see [`View::pump`]), and one frame (1/60 s) after
+    /// `now` while CSS transitions run or their events wait.
     pub next_wakeup: Option<Instant>,
     /// A frame is wanted: the output changed since the last [`View::render`].
     pub wants_frame: bool,
@@ -1503,6 +1508,9 @@ impl PendingNavigation {
 /// One browsing context: a document, its session history and its viewport.
 pub struct View {
     engine_config: EngineConfig,
+    /// The `now` of the running [`View::pump`], `None` outside one: the start time of the
+    /// transitions a rendering update starts (see the `transitions` module).
+    anim_now: Option<Instant>,
     /// Counts the pumps that ran frame scripts (see `frame_script::FrameRun::turn`).
     frame_turn: u64,
     /// The page's and its frames' windows as script sees them (see the `windows` module).
@@ -1736,7 +1744,13 @@ impl View {
     /// most about 16 ms (and 100 tasks); the rest waits for the next pump and `next_wakeup` is
     /// `now`. [`View::render`] never runs script. [`View::stop`] does not stop timers. Errors
     /// become `ScriptError` events. See the `script_loop` module for the details.
+    ///
+    /// CSS transitions (see the `transitions` module) are timed by `now` alone: each pump
+    /// advances them to `now`, dispatches their events and restyles the animated elements in the
+    /// rendering update; a style change starts its transitions at the `now` of the pump that
+    /// sees it. While any run, `next_wakeup` is at most one frame (1/60 s) after `now`.
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
+        self.anim_now = Some(now);
         let idle_end = Instant::now() + script_loop::FRAME_INTERVAL;
         self.net.hub.rearm();
         self.run_script_request();
@@ -1756,7 +1770,13 @@ impl View {
         if self.deliver_windows() {
             next_wakeup = Some(now);
         }
+        // Transitions: advance to `now`, dispatch their events, then the rendering update
+        // restyles what changed (and starts the transitions of style changes made so far).
+        self.tick_transitions(now);
         self.flush_rendering(true);
+        if let Some(wake) = self.transitions_wakeup(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
         let crossed = self.refresh_boundaries();
         if self.post_layout_scripts() || crossed {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
@@ -1796,6 +1816,7 @@ impl View {
         if self.has_script_request() {
             next_wakeup = Some(now);
         }
+        self.anim_now = None;
         PumpStatus {
             next_wakeup,
             wants_frame: self.frame_wanted,
@@ -2026,12 +2047,13 @@ impl View {
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(page.author.iter());
         if !lode_css::needs_container_pass(&page.document, &sheets) {
-            let full = lode_css::compute_styles_with_fonts(
+            let full = lode_css::compute_styles_animated(
                 &page.document,
                 &sheets,
                 self.viewport.style_viewport(),
                 &lode_css::ContainerSizes::new(),
                 &fonts::FontUnits::new(&page.fonts.ctx),
+                page.transitions.overrides(),
             );
             if let Some((node, what)) = page.styles.first_difference(&full, &page.document) {
                 let name = page.document.element(node).map_or("?", |e| e.name.as_str());
@@ -2178,7 +2200,7 @@ impl View {
             // Viewport units resolve against the new size, so styles are recomputed first.
             let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(page.author.iter());
-            (page.styles, page.layout, _, _) = style_and_layout(
+            (page.styles, page.layout, _, _) = style_and_layout_animated(
                 &page.document,
                 &sheets,
                 &page.fonts.ctx,
@@ -2186,6 +2208,7 @@ impl View {
                 self.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
+                page.transitions.overrides(),
             );
             // A `@media`-gated `@font-face` may apply at the new size.
             if page.fonts.update(
@@ -2194,7 +2217,7 @@ impl View {
                 &page.styles.used_font_families(),
             ) {
                 page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
-                (page.styles, page.layout, _, _) = style_and_layout(
+                (page.styles, page.layout, _, _) = style_and_layout_animated(
                     &page.document,
                     &sheets,
                     &page.fonts.ctx,
@@ -2202,6 +2225,7 @@ impl View {
                     self.viewport.css_size(),
                     None,
                     (&page.layout_cache, &page.images.by_node),
+                    page.transitions.overrides(),
                 );
             }
             page.refresh_scroll();
@@ -3474,6 +3498,7 @@ impl View {
             nav: None,
             blocked_at_build: Vec::new(),
             layout_cache,
+            transitions: lode_css::Transitions::new(),
             display_list: lode_paint::DisplayList {
                 background: lode_css::Color::WHITE,
                 items: Vec::new(),
@@ -3526,6 +3551,8 @@ impl View {
             page.offsets = std::mem::take(&mut host.initial_scroll.borrow_mut().offsets);
         }
         page.blocked_at_build = loaded.newly_blocked;
+        // The first styles: what later style changes transition from.
+        transitions::after_style(&mut page, None);
         page.refresh_scroll();
         if page.sheet_cache.pending() > 0 {
             page.render_block = Some(started + stylesheets::BLOCKING_TIMEOUT);
@@ -3637,6 +3664,7 @@ impl View {
             events: std::mem::take(&mut self.events),
             shown_favicon: self.shown_favicon.clone(),
             frame_wanted: false,
+            anim_now: self.anim_now,
         }
     }
 
@@ -3668,6 +3696,8 @@ pub(crate) struct FlushEnv {
     pub(crate) events: VecDeque<ViewEvent>,
     shown_favicon: Option<Url>,
     pub(crate) frame_wanted: bool,
+    /// See [`View::anim_now`].
+    anim_now: Option<Instant>,
 }
 
 impl FlushEnv {
@@ -3702,6 +3732,14 @@ impl FlushEnv {
 /// The one coalesced rendering update on `page` (see [`View::flush_rendering`] for the contract):
 /// run by the view and, through the page lease, by a script that reads geometry.
 fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
+    if flush_page_once(page, env, notify) && transitions::after_style(page, env.anim_now) {
+        // Transitions started or were cancelled: their elements show the animated values.
+        flush_page_once(page, env, notify);
+    }
+}
+
+/// [`flush_page`] without the transitions; returns whether styles may have changed.
+fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
     // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
     // rebuild the page's display list around it, even when the page's own tree is clean.
     if page.frames_stale {
@@ -3749,7 +3787,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         }
     }
     if page.dirty.is_clean() {
-        return;
+        return false;
     }
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
@@ -3807,13 +3845,14 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     let outcome = if everything || roots.is_empty() {
         None
     } else {
-        lode_css::restyle_with_fonts(
+        lode_css::restyle_animated(
             &page.document,
             &sheets,
             env.viewport.style_viewport(),
             &mut page.styles,
             &roots,
             &fonts::FontUnits::new(&page.fonts.ctx),
+            page.transitions.overrides(),
         )
     };
     // Whether the whole document is restyled (and laid out) or only laid out again.
@@ -3832,7 +3871,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         if !layout_needed && o.kind < lode_css::ChangeKind::Layout {
             if o.kind == lode_css::ChangeKind::None {
                 // The styles came out as they were: nothing to lay out or paint.
-                return;
+                return true;
             }
             let nodes: std::collections::HashSet<lode_dom::NodeId> =
                 o.changes.iter().map(|(n, _)| *n).collect();
@@ -3844,7 +3883,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 if notify {
                     env.invalidate_frame(page);
                 }
-                return;
+                return true;
             }
         }
         // A restyle may start using a family that has a declared `@font-face`: then the
@@ -3861,7 +3900,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         }
     }
     if full {
-        (page.styles, page.layout, _, _) = style_and_layout(
+        (page.styles, page.layout, _, _) = style_and_layout_animated(
             &page.document,
             &sheets,
             &page.fonts.ctx,
@@ -3869,6 +3908,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             env.viewport.css_size(),
             None,
             (&page.layout_cache, &page.images.by_node),
+            page.transitions.overrides(),
         );
         // A restyle may start using a family that has a declared `@font-face`.
         if page.fonts.update(
@@ -3877,7 +3917,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &page.styles.used_font_families(),
         ) {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
-            (page.styles, page.layout, _, _) = style_and_layout(
+            (page.styles, page.layout, _, _) = style_and_layout_animated(
                 &page.document,
                 &sheets,
                 &page.fonts.ctx,
@@ -3885,6 +3925,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 env.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
+                page.transitions.overrides(),
             );
         }
         env.counters.restyles += 1;
@@ -3913,6 +3954,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     if notify {
         env.invalidate_frame(page);
     }
+    true
 }
 
 /// Most style + layout passes for one document with `@container` rules or container query
@@ -3934,8 +3976,37 @@ fn style_and_layout(
     fonts: &FontContext,
     viewport: lode_css::Viewport,
     size: Size,
+    stages: Option<&mut lode_layout::LayoutTimings>,
+    cache: (&lode_layout::LayoutCache, &lode_layout::ImageMap),
+) -> (
+    lode_css::StyledDocument,
+    lode_layout::LayoutTree,
+    std::time::Duration,
+    std::time::Duration,
+) {
+    style_and_layout_animated(
+        document,
+        sheets,
+        fonts,
+        viewport,
+        size,
+        stages,
+        cache,
+        &lode_css::Overrides::default(),
+    )
+}
+
+/// [`style_and_layout`] with the animated values of running transitions.
+#[allow(clippy::too_many_arguments)]
+fn style_and_layout_animated(
+    document: &lode_dom::Document,
+    sheets: &[&lode_css::Stylesheet],
+    fonts: &FontContext,
+    viewport: lode_css::Viewport,
+    size: Size,
     mut stages: Option<&mut lode_layout::LayoutTimings>,
     (cache, images): (&lode_layout::LayoutCache, &lode_layout::ImageMap),
+    anim: &lode_css::Overrides,
 ) -> (
     lode_css::StyledDocument,
     lode_layout::LayoutTree,
@@ -3950,12 +4021,13 @@ fn style_and_layout(
     loop {
         pass += 1;
         let t = Instant::now();
-        let styles = lode_css::compute_styles_with_fonts(
+        let styles = lode_css::compute_styles_animated(
             document,
             sheets,
             viewport,
             &sizes,
             &crate::fonts::FontUnits::new(fonts),
+            anim,
         );
         style_time += t.elapsed();
         let t = Instant::now();

@@ -63,6 +63,8 @@ pub fn classify(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
     same_but_paint.outline_color = new.outline_color;
     same_but_paint.text_decoration_color = new.text_decoration_color;
     same_but_paint.text_emphasis_color = new.text_emphasis_color;
+    // The `transition-*` properties change nothing that is drawn.
+    same_but_paint.transition = new.transition.clone();
     // The `background` shorthand also writes the layer list (one layer without an image where
     // there was none): that is bookkeeping while neither style paints a background image.
     if !paints_background_image(old) && !paints_background_image(new) {

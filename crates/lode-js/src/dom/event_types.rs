@@ -272,6 +272,10 @@ pub struct HostEvent {
     pub hash_urls: Option<(String, String)>,
     /// What a `message` event carries (`data`, `origin`, `source`).
     pub message: Option<super::windows::MessageEventInit>,
+    /// A transition event's `propertyName` and `elapsedTime` (seconds); `pseudoElement` is
+    /// always empty. Set as own data properties of a plain `Event` (there is no
+    /// `TransitionEvent` interface object).
+    pub transition: Option<(String, f64)>,
 }
 
 impl HostEvent {
@@ -388,6 +392,19 @@ pub(super) fn create_host_event(
     }
     if let Some(init) = &h.message {
         super::windows::message_members(shared, &obj, init, ctx)?;
+    }
+    if let Some((name, elapsed)) = &h.transition {
+        obj.create_data_property_or_throw(
+            boa_engine::js_string!("propertyName"),
+            JsString::from(name.as_str()),
+            ctx,
+        )?;
+        obj.create_data_property_or_throw(boa_engine::js_string!("elapsedTime"), *elapsed, ctx)?;
+        obj.create_data_property_or_throw(
+            boa_engine::js_string!("pseudoElement"),
+            JsString::from(""),
+            ctx,
+        )?;
     }
     if h.type_ == "submit" {
         let value = super::wrap_opt(shared, h.submitter)?;

@@ -1,7 +1,7 @@
 //! Differential checks for block reuse. Compare all layout geometry and
 //! painting commands before rasterization, including off-screen contents.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{AllowAll, Engine, EngineConfig, Url, View, ViewConfig};
 
@@ -2074,12 +2074,13 @@ fn check_against_full(view: &View) -> Result<(), String> {
     };
     let mut sheets = vec![lode_css::user_agent_stylesheet()];
     sheets.extend(page.author.iter());
-    let fresh = lode_css::compute_styles_with_fonts(
+    let fresh = lode_css::compute_styles_animated(
         &page.document,
         &sheets,
         view.viewport.style_viewport(),
         &lode_css::ContainerSizes::new(),
         &crate::fonts::FontUnits::new(&page.fonts.ctx),
+        page.transitions.overrides(),
     );
     let full = layout(&fresh);
     if page.layout == full {
@@ -2445,4 +2446,73 @@ fn containers_are_reused_around_floats_margins_and_positioned_boxes() {
     }
     let reused = reused_containers(&v) - before;
     assert!(reused > 30, "only {reused} containers reused");
+}
+
+/// A width transition: every frame restyles the element with its animated width and lays out
+/// incrementally (block reuse and the block cache), which must equal a full style and layout
+/// with the same animated values. When it finishes the kept styles are exactly the after-change
+/// styles (a full cascade without animated values).
+#[test]
+fn a_running_width_transition_stays_exact_and_ends_at_the_after_change_style() {
+    let html = "<style>#t{width:100px;transition:width 1s linear, margin-left 1s ease, \
+                color 1s}</style>\
+                <div><p>head</p><div id=t><p>one two three four five six</p><p>seven</p>\
+                <div><p>eight nine</p></div></div><p>tail</p></div>";
+    let mut v = loaded(html);
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let t = d.element_by_id("t").unwrap();
+        d.set_attribute(t, "style", "width:300px;margin-left:20px;color:blue");
+    });
+    v.pump(t0);
+    check_against_full(&v).unwrap_or_else(|e| panic!("at the start: {e}"));
+    for i in 1..=11u64 {
+        v.pump(t0 + Duration::from_millis(i * 100));
+        check_against_full(&v).unwrap_or_else(|e| panic!("at {} ms: {e}", i * 100));
+        verify(&v, i as usize);
+    }
+    // Each frame restyled incrementally (only the animated element and what inherits from it).
+    assert!(v.debug_counters().incremental_restyles >= 11);
+    let page = v.page.as_ref().unwrap();
+    assert_eq!(page.transitions.running(), 0);
+    let mut sheets = vec![lode_css::user_agent_stylesheet()];
+    sheets.extend(page.author.iter());
+    let plain = lode_css::compute_styles_with_fonts(
+        &page.document,
+        &sheets,
+        v.viewport.style_viewport(),
+        &lode_css::ContainerSizes::new(),
+        &crate::fonts::FontUnits::new(&page.fonts.ctx),
+    );
+    if let Some((node, what)) = page.styles.first_difference(&plain, &page.document) {
+        panic!(
+            "the {what} of node {} differ from the after-change style",
+            node.index()
+        );
+    }
+}
+
+/// Half way through a width transition the box is half way between the two widths.
+#[test]
+fn a_width_transition_lays_out_the_animated_width() {
+    let mut v = loaded("<div id=t style='width:100px;transition:width 1s linear'>x</div>");
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let t = d.element_by_id("t").unwrap();
+        d.set_attribute(t, "style", "width:200px;transition:width 1s linear");
+    });
+    v.pump(t0);
+    v.pump(t0 + Duration::from_millis(500));
+    let page = v.page.as_ref().unwrap();
+    let el = page
+        .document
+        .descendants(page.document.root())
+        .find(|&n| page.document.element(n).and_then(|e| e.id()) == Some("t"))
+        .unwrap();
+    assert_eq!(
+        page.styles.get(el).unwrap().width,
+        lode_css::LengthPercentageAuto::Px(150.0)
+    );
 }
