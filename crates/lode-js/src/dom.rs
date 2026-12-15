@@ -807,7 +807,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     media::install(ctx)?;
     geometry::install(ctx, &lazy)?;
     forms::install(ctx)?;
-    platform::install(ctx)?;
+    platform::install(ctx, &lazy, &protos)?;
     reporting::install(ctx)?;
     touch::install(ctx)?;
     web::install_context(ctx)?;

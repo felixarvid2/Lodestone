@@ -374,8 +374,8 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 ### Lazy bindings
 
 `dom::lazy` installs a trusted binding on first use instead of when the context is made or the
-document attached. Six are lazy (the properties each one defines on shared objects, in
-definition order, are listed with its `install` in Rust):
+document attached. The complete list is in `lazy.rs` (`BINDINGS`). Each binding's `install`
+lists the shared properties in definition order. Examples include
 
 - `canvas.js`: `HTMLCanvasElement.prototype` `transferControlToOffscreen`, `width`, `height`,
   `getContext`, `toDataURL`, `toBlob`; the `OffscreenCanvas`,
@@ -391,6 +391,9 @@ definition order, are listed with its `install` in Rust):
   `CompressionStream`, `DecompressionStream`).
 - `web/pattern.js`: `URLPattern`.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `iterators.js` installs `TreeWalker`, `NodeIterator`, `NodeFilter` and both document factories.
+  The factories are enumerable prototype methods. The core node methods in `walk.js` return
+  frozen, private accessors for navigation. Neither ARIA nor a document load needs an iterator.
 
 At the point of the install sequence where the binding used to be evaluated, each of these
 properties gets a configurable placeholder with the property's final enumerability (declared with
@@ -525,7 +528,7 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   merged with the highlights work: `StaticRange`, `Highlight`, `HighlightRegistry` and
   `CSS.highlights` are installed with the ranges, read `window.CSS` at install and share the
   ranges' private state; `interaction.js` also needs the document's selection), `walk.js` and
-  traversal (core DOM that other shims bind at
+  traversal (only the core DOM operations that other shims bind at
   install), `geometry` (`DOMRect` and friends are read by ranges and observers at install and used
   by layout code), `reader.js` and `xhr.js` (`reader.js` defines `ProgressEvent`, which `xhr.js`
   reads at install; XHR shares fetch's request machinery), `fetch/api.js` (entered from Rust when

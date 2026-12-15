@@ -1578,7 +1578,9 @@ bindings read no device, system locale, network or cookie configuration.
 Each document tracks at most 256 live ranges and 256 iterators. Dead handles stop
 keeping nodes alive at collection. A selection holds at most one range. Range rects
 are capped at 16,384, text at 16 MiB. Imports and adoption check the existing node,
-text and depth limits before detaching anything.
+text and depth limits before detaching anything. TreeWalker and NodeIterator receive original
+node accessors at installation. A filter gets the candidate node and never the traversal stack.
+A detached ARIA lookup examines at most 8192 descendant elements for each of 256 ID tokens.
 
 ### File data, idle callbacks and custom elements
 
@@ -2139,7 +2141,7 @@ on the documents that scripts can create and modify.
   `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) and a
   superclass a page swaps under a derived interface never receive an internal object from the
   audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
-  fonts, SVG, patterns, validation, channels, `IndexedDB` requests, transaction snapshots,
+  fonts, SVG, patterns, validation, channels, tree walking, ARIA, `IndexedDB` requests, transaction snapshots,
   keys and cursor state, fetch, `Headers`,
   `FormData`, `Request`, `Response`, XHR, abort signals, file reader, drag and clipboard data,
   blob, structured clone, cookie store, idle callbacks, user timing, the timeline's entry buffers,
@@ -2149,8 +2151,8 @@ on the documents that scripts can create and modify.
   events these bindings fire themselves (progress, font loading, cookie change, version change,
   drag, clipboard, toggle and composition) are made by the original
   parent constructor, and every init record they hand an event constructor has no prototype, so
-  that a parent the page swaps under the interface never runs. Not yet audited: walk, the
-  `Range` and `Selection` part of ranges, media, URL and ARIA, plus `await` and `.then`
+  that a parent the page swaps under the interface never runs. Not yet audited: the
+  `Range` and `Selection` part of ranges, media and URL, plus `await` and `.then`
   on internal promises (fetch, XHR, file reader). The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the
