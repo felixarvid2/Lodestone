@@ -1392,7 +1392,8 @@ pub struct PumpStatus {
     /// `None`: the end of the first-paint wait for pending stylesheets, the deadline of a
     /// declarative refresh, the next script timer (`setTimeout`, `setInterval`), the next
     /// animation frame while `requestAnimationFrame` callbacks wait, and `now` itself while the
-    /// per-pump script budget left tasks over (see [`View::pump`]).
+    /// per-pump script budget left tasks over (see [`View::pump`]), and one frame (1/60 s) after
+    /// `now` while CSS transitions run or their events wait.
     pub next_wakeup: Option<Instant>,
     /// A frame is wanted: the output changed since the last [`View::render`].
     pub wants_frame: bool,
@@ -1737,6 +1738,11 @@ impl View {
     /// most about 16 ms (and 100 tasks); the rest waits for the next pump and `next_wakeup` is
     /// `now`. [`View::render`] never runs script. [`View::stop`] does not stop timers. Errors
     /// become `ScriptError` events. See the `script_loop` module for the details.
+    ///
+    /// CSS transitions (see the `transitions` module) are timed by `now` alone: each pump
+    /// advances them to `now`, dispatches their events and restyles the animated elements in the
+    /// rendering update; a style change starts its transitions at the `now` of the pump that
+    /// sees it. While any run, `next_wakeup` is at most one frame (1/60 s) after `now`.
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
         self.anim_now = Some(now);
         let idle_end = Instant::now() + script_loop::FRAME_INTERVAL;

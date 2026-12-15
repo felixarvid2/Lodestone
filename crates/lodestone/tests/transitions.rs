@@ -283,3 +283,56 @@ fn a_cancelled_transition_fires_transitioncancel() {
         );
     });
 }
+
+#[test]
+fn a_transition_declared_only_in_the_new_style_runs() {
+    // Before the change the element has no `transition` at all (like a `:hover` rule that adds
+    // both the colour and the transition).
+    let mut v = load(
+        "<body style='margin:0'><div id=a style='height:50px;background:rgb(0,0,0)'></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(
+        &mut v,
+        "a",
+        "height:50px;background:rgb(200,0,0);transition:background-color 1s linear",
+    );
+    v.pump(t0);
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [100, 0, 0, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), [200, 0, 0, 255]));
+}
+
+#[test]
+fn events_of_several_elements_come_in_tree_order() {
+    big_stack(|| {
+        let mut v = load(
+            "<div id=a style='opacity:0;transition:opacity 1s linear'></div>\
+             <div id=b style='opacity:0;transition:opacity 1s linear'></div>\
+             <div id=c style='opacity:0;transition:opacity 1s linear'></div>\
+             <script>\
+             document.addEventListener('transitionend', function (e) { console.log(e.target.id); });\
+             setTimeout(function () {\
+               ['c', 'a', 'b'].forEach(function (id) {\
+                 document.getElementById(id).style.opacity = '1';\
+               });\
+             }, 100);\
+             </script>",
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 100, 116, 1500] {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["a", "b", "c"]);
+    });
+}

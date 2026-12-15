@@ -36,7 +36,7 @@ pub(crate) fn after_style(page: &mut Page, now: Option<Instant>) -> bool {
     }
     let changed = page
         .transitions
-        .after_style(&page.document, &page.styles, now);
+        .after_style(&page.document, &mut page.styles, now);
     for &n in &changed {
         page.dirty.restyle_element(&page.document, n);
     }

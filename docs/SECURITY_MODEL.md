@@ -1479,8 +1479,8 @@ while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
 Each frame restyles only the elements with running transitions (and what
 inherits from them) and relayouts incrementally. Interpolated lengths and
 numbers are clamped to the property's range (non-negative widths, paddings and
-blur, opacity in 0..1). Transition events are dispatched once per pump, at most
-four per transition.
+blur, opacity in 0..1). Transition events are dispatched once per pump; at most
+16384 wait between two pumps (`MAX_QUEUED_EVENTS`), later ones are dropped.
 
 ### DOM positions and device information
 

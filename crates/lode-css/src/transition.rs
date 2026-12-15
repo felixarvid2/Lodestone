@@ -38,6 +38,18 @@
 //! listed properties). Not supported: `display` / `content-visibility` with `allow-discrete`,
 //! pseudo-element transitions, `getAnimations()` and the Web Animations API.
 //!
+//! # Known deviations
+//!
+//! - The after-change value of an inherited property is what the element inherits from its
+//!   parent's *animated* style, not from the parent's after-change style: a child with its own
+//!   transition on `color` under a parent whose `color` transitions restarts its transition
+//!   every frame (it follows the parent with a lag), see [`Transitions::after_style`].
+//! - The before-change value of a property no transition was recorded for comes from the stored
+//!   style only after an incremental restyle; after a full restyle (a sheet change, container
+//!   queries) such a property does not transition.
+//! - `currentcolor` in `box-shadow` resolves against the element's own colour when it starts.
+//! - Iframe documents do not run transitions.
+//!
 //! # Caps
 //!
 //! At most [`MAX_RUNNING_PER_ELEMENT`] running transitions per element and
@@ -64,6 +76,9 @@ pub const MAX_TRANSITION_LIST: usize = 256;
 pub const MAX_RUNNING_PER_ELEMENT: usize = 64;
 /// Most running transitions in one document.
 pub const MAX_RUNNING_PER_DOCUMENT: usize = 4096;
+/// Most transition events queued between two [`Transitions::take_events`]; later ones are
+/// dropped (a script that restarts and cancels transitions in a loop without a frame).
+pub const MAX_QUEUED_EVENTS: usize = 4 * MAX_RUNNING_PER_DOCUMENT;
 /// Longest duration or delay kept, in seconds (larger values are clamped).
 const MAX_TIME_S: f32 = 1.0e7;
 
@@ -1528,13 +1543,18 @@ impl Transitions {
     pub fn after_style(
         &mut self,
         doc: &Document,
-        styles: &StyledDocument,
+        styles: &mut StyledDocument,
         now: Option<Instant>,
     ) -> Vec<NodeId> {
         let mut changed = Vec::new();
         if !self.needs_scan(styles) {
             return changed;
         }
+        // The styles that elements with a transition style had before this update, for the
+        // properties whose before-change value is not recorded yet (a transition declared only
+        // in the new style, or a newly listed property).
+        let previous = styles.take_before_change();
+        let styles = &*styles;
         let mut seen: HashSet<NodeId> = HashSet::new();
         let mut tracked = Vec::new();
         let with_style = styles.has_transitions();
@@ -1568,19 +1588,25 @@ impl Transitions {
                 }
             }
             let base = |p: Prop| styles.anim_base(el, p).cloned().or_else(|| read(style, p));
+            let prev = previous.get(&el);
             let rec = self.records.entry(el).or_default();
             let mut new_after = Vec::with_capacity(tracked.len());
             let mut touched = false;
             for &p in &tracked {
                 let Some(after) = base(p) else { continue };
-                let old_after = rec.after.iter().find(|(q, _)| *q == p).map(|(_, v)| v);
+                let old_after = rec
+                    .after
+                    .iter()
+                    .find(|(q, _)| *q == p)
+                    .map(|(_, v)| v.clone())
+                    .or_else(|| prev.and_then(|s| read(s, p)));
                 let params = ts.and_then(|t| t.params(p));
                 let ri = rec.running.iter().position(|r| r.prop == p);
-                let old_after_differs = old_after.is_some_and(|o| *o != after);
+                let old_after_differs = old_after.as_ref().is_some_and(|o| *o != after);
                 match ri {
                     None => {
                         if let (true, Some(before), Some(params)) =
-                            (old_after_differs, old_after, params.as_ref())
+                            (old_after_differs, old_after.as_ref(), params.as_ref())
                             && let Some(run) = new_run(p, before, &after, params, now)
                             && rec.running.len() < MAX_RUNNING_PER_ELEMENT
                             && self.running < MAX_RUNNING_PER_DOCUMENT
@@ -1661,12 +1687,13 @@ impl Transitions {
             }
         }
         // Elements that left the tree, lost their transition style or are `display: none`.
-        let gone: Vec<NodeId> = self
+        let mut gone: Vec<NodeId> = self
             .records
             .keys()
             .filter(|k| !seen.contains(k))
             .copied()
             .collect();
+        gone.sort_by_key(|n| n.index());
         for el in gone {
             if let Some(rec) = self.records.remove(&el) {
                 self.running -= rec.running.len();
@@ -1697,6 +1724,7 @@ impl Transitions {
             }
             self.refresh_override(el);
         }
+        self.events.truncate(MAX_QUEUED_EVENTS);
         changed
     }
 
@@ -1705,10 +1733,18 @@ impl Transitions {
     pub fn tick(&mut self, now: Instant) -> Vec<NodeId> {
         let mut changed = Vec::new();
         let mut finished = 0;
-        for (&el, rec) in self.records.iter_mut() {
-            if rec.running.is_empty() {
+        // In tree-arena order, so that events of different elements come in a fixed order.
+        let mut order: Vec<NodeId> = self
+            .records
+            .iter()
+            .filter(|(_, r)| !r.running.is_empty())
+            .map(|(k, _)| *k)
+            .collect();
+        order.sort_by_key(|n| n.index());
+        for el in order {
+            let Some(rec) = self.records.get_mut(&el) else {
                 continue;
-            }
+            };
             let mut touched = false;
             let events = &mut self.events;
             rec.running.retain_mut(|r| {
@@ -1759,6 +1795,7 @@ impl Transitions {
             }
         }
         self.running -= finished;
+        self.events.truncate(MAX_QUEUED_EVENTS);
         // Elements in a deterministic order (events within an element keep their order).
         changed.sort_by_key(|n| n.index());
         for &el in &changed {

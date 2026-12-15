@@ -3175,7 +3175,8 @@ pub(crate) const SHARE_CACHE_SIZE: usize = 16;
 /// per element. Not shared: the root, `dir=auto` / `<bdi>` elements (their direction is set from
 /// their text after the cascade), documents with `::first-line` rules (a first-line style
 /// reads the element's cascaded values), and results whose custom property substitution
-/// had a charge refused.
+/// had a charge refused, and elements with animated values of running transitions (see
+/// `transition.rs`; their children then compare a fresh parent id).
 struct ShareEntry {
     /// The result id of the parent.
     parent: u64,
@@ -3558,6 +3559,12 @@ impl<'a, 'o> Pass<'a, 'o> {
         // after-change values they replace are kept for `Transitions::after_style`.
         if style.transition.is_some() {
             out.note_transitions();
+            // The before-change style (the stored one, with the animated values of the last
+            // frame), for a transition that only the new style declares.
+            if let Some(prev) = out.shared(el) {
+                let prev = prev.clone();
+                out.set_before_change(el, prev);
+            }
         }
         match animated {
             Some(values) => {

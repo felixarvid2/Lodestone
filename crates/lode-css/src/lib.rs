@@ -54,9 +54,10 @@ mod tokenizer;
 mod transform;
 mod transition;
 pub use transition::{
-    AnimValue, MAX_RUNNING_PER_DOCUMENT, MAX_RUNNING_PER_ELEMENT, MAX_TRANSITION_LIST, Overrides,
-    PropId, StepPosition, TimingFunction, TransitionEvent, TransitionEventKind, TransitionStyle,
-    TransitionTarget, Transitions, interpolate, interpolate_color,
+    AnimValue, MAX_QUEUED_EVENTS, MAX_RUNNING_PER_DOCUMENT, MAX_RUNNING_PER_ELEMENT,
+    MAX_TRANSITION_LIST, Overrides, PropId, StepPosition, TimingFunction, TransitionEvent,
+    TransitionEventKind, TransitionStyle, TransitionTarget, Transitions, interpolate,
+    interpolate_color,
 };
 mod ua;
 mod values;
@@ -3152,6 +3153,9 @@ pub struct StyledDocument {
     anim_base: HashMap<NodeId, Vec<(properties::Prop, AnimValue)>>,
     /// Some element got a non-initial `transition-*` style.
     has_transitions: bool,
+    /// The styles elements with a `transition-*` style had before they were restyled, until
+    /// `Transitions::after_style` takes them.
+    before_change: HashMap<NodeId, SharedStyle>,
 }
 
 impl PseudoSet {
@@ -3262,6 +3266,7 @@ impl StyledDocument {
             inc: None,
             anim_base: HashMap::new(),
             has_transitions: false,
+            before_change: HashMap::new(),
         }
     }
     /// Whether some element was computed with a non-initial `transition-*` style (a document
@@ -3271,6 +3276,12 @@ impl StyledDocument {
     }
     pub(crate) fn note_transitions(&mut self) {
         self.has_transitions = true;
+    }
+    pub(crate) fn set_before_change(&mut self, el: NodeId, style: SharedStyle) {
+        self.before_change.insert(el, style);
+    }
+    pub(crate) fn take_before_change(&mut self) -> HashMap<NodeId, SharedStyle> {
+        std::mem::take(&mut self.before_change)
     }
     /// The after-change value of `p` on `el` when an animated value replaced it.
     pub(crate) fn anim_base(&self, el: NodeId, p: properties::Prop) -> Option<&AnimValue> {
