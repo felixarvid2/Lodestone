@@ -2538,6 +2538,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   the other bindings, which eager shims or Rust read when they install (ranges, walk and
   traversal, geometry, reader, streams, fonts, idle, media, custom elements; layout observers
   need `performance.now` and `devicePixelRatio` in the record).
+- [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
+  option tables, and the native collections' proxy built with a prototype-less handler (see
+  "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
+- [ ] (claude session) Shim hardening, second part: the `adoptedStyleSheets` proxy has only a
+  `set` trap, so `Object.defineProperty` or `delete` on an index changes the internal array past
+  the quota and without telling Rust. Call-time code still reads built-ins the page can replace
+  with the internal object as `this` or argument (`t.slice()` and `t[k]=v` in that `set` trap,
+  `v.bind(t)`/`v.apply(t,args)` in the rule-style proxy, spread in `ownKeys` traps). The state
+  objects in `sheets.js` inherit page properties. Collection getters on `HTMLCollection.prototype`
+  see the unwrapped collection.
 
 ## Engine work, part 18 (Claude sessions)
 
