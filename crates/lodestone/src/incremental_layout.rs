@@ -166,6 +166,158 @@ fn unchanged_containers_are_reused_whole() {
     }
 }
 
+/// List items (`lode_layout` box reuse keeps their boxes without the marker, which box
+/// generation makes anew at the item's place) and floats in block formatting contexts: items
+/// inserted, removed and moved (the later items are renumbered), counter styles, marker
+/// positions and `::marker` styles changed, numbering attributes, and a float that moves, grows,
+/// or escapes its container when the container stops being a block formatting context. Every
+/// pass is checked against a layout from scratch.
+#[test]
+fn list_items_and_floats_in_block_formatting_contexts_follow_edits() {
+    let mut v = loaded(
+        "<style>.in{list-style-position:inside} .ur{list-style-type:upper-roman} \
+         .sq{list-style:square} .none{list-style-type:none} .red::marker{color:red} \
+         .bfc{display:flow-root} .clip{overflow:hidden} .f{float:left;width:40px;height:30px} \
+         .wide{width:90px} li{margin:1px 0}</style>\
+         <ol id=o><li>one <em>em</em></li><li>two</li><li>three</li><li>four</li></ol>\
+         <ul class=in><li>a</li><li>b <em>em</em></li><li>c</li></ul>\
+         <div id=b1 class=bfc><div class=f></div><p>beside the float</p></div><p>after one</p>\
+         <div id=b2 class=clip><p>first</p><div class=f></div><p>beside</p></div>\
+         <p>after two with enough words to wrap a couple of lines here</p>",
+    );
+    type Edit = fn(&mut super::DomEditor<'_>);
+    let edits: [Edit; 16] = [
+        |d| {
+            let li = d.elements_by_tag("li")[0];
+            d.detach(li);
+        },
+        |d| {
+            let ol = d.elements_by_tag("ol")[0];
+            let li = d.create_element("li");
+            let t = d.create_text("new first");
+            d.append_child(li, t);
+            let first = d.children(ol)[0];
+            assert!(d.insert_before(ol, li, Some(first)));
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[2];
+            d.set_attribute(li, "class", "ur");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[1];
+            d.set_attribute(li, "class", "in");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[3];
+            d.set_attribute(li, "class", "red");
+        },
+        |d| {
+            let ol = d.elements_by_tag("ol")[0];
+            d.set_attribute(ol, "start", "9");
+        },
+        |d| {
+            let ol = d.elements_by_tag("ol")[0];
+            d.set_attribute(ol, "reversed", "");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[1];
+            d.set_attribute(li, "value", "40");
+        },
+        |d| {
+            // An item moved from the ordered list to the unordered one.
+            let li = d.elements_by_tag("li")[0];
+            let ul = d.elements_by_tag("ul")[0];
+            assert!(d.append_child(ul, li));
+        },
+        |d| {
+            let ul = d.elements_by_tag("ul")[0];
+            d.set_attribute(ul, "class", "sq");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[2];
+            d.set_attribute(li, "class", "none");
+        },
+        |d| {
+            // The float grows.
+            let f = d.elements_by_tag("div")[1];
+            d.set_attribute(f, "class", "f wide");
+        },
+        |d| {
+            // The float moves after the paragraph.
+            let b2 = d.elements_by_tag("div")[2];
+            let f = d.elements_by_tag("div")[3];
+            assert!(d.append_child(b2, f));
+        },
+        |d| {
+            // The first container stops being a block formatting context: its float reaches
+            // the paragraph after it.
+            let b1 = d.elements_by_tag("div")[0];
+            d.remove_attribute(b1, "class");
+        },
+        |d| {
+            let b2 = d.elements_by_tag("div")[2];
+            d.remove_attribute(b2, "class");
+        },
+        |d| {
+            let b1 = d.elements_by_tag("div")[0];
+            d.set_attribute(b1, "class", "clip");
+        },
+    ];
+    for (step, edit) in edits.into_iter().enumerate() {
+        v.mutate(edit);
+        v.pump(Instant::now());
+        verify(&v, step);
+        // A pass with nothing changed but a text far away, which reuses what is kept.
+        v.mutate(|d| {
+            let p = *d.elements_by_tag("p").last().unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(
+                t,
+                if step % 2 == 0 {
+                    "after two"
+                } else {
+                    "after 2"
+                }
+            ));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+    }
+    assert!(v.page.as_ref().unwrap().layout_cache.reused_boxes() > 0);
+}
+
+/// A `flow-root` container with floats (an empty one with a background color, and one of text)
+/// is reused whole by the layout cache when an edit after it leaves it in place; a float that
+/// changes is laid out again. Each pass equals a layout from scratch. (A box whose style has the
+/// `none` image layer of the `background` shorthand is not taken into the cache, float or not.)
+#[test]
+fn flow_root_containers_with_floats_are_reused_whole() {
+    let mut v = loaded(
+        "<style>.bfc{display:flow-root} .f{float:left;width:40px;height:30px;\
+         margin:0 8px 4px 0;background-color:#ddd} .g{float:right} .w{width:60px}</style>\
+         <div class=bfc><div class=f></div><p>beside the float with enough words to wrap \
+         around it</p><span class=g>right</span><p>another paragraph</p></div><p>x</p>",
+    );
+    let mut hits = Vec::new();
+    for step in 0..4 {
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            if step == 2
+                && let Some(&f) = d.elements_by_tag("div").get(1)
+            {
+                d.set_attribute(f, "class", "f w");
+            }
+            let p = *d.elements_by_tag("p").last().unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, if step % 2 == 0 { "y" } else { "x" }));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        hits.push(reused_containers(&v) - before);
+    }
+    assert_eq!(hits, [1, 1, 0, 1]);
+}
+
 /// Kept boxes of whole containers (`lode_layout` box reuse): edits inside a kept subtree and
 /// around it that change what its boxes would be, mostly without changing the styles of the
 /// elements on the way (pseudo-elements, `::first-letter`, counters and list numbers read after
@@ -1506,6 +1658,44 @@ fn measure_one_edit_in_a_page_with_anonymous_blocks() {
             }
         }
         html.push_str(" Closing words.</div></section>");
+    }
+    measure_one_edit(&html);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_lists_and_floats() {
+    // As `measure_one_edit_in_a_nested_page`, but each section has an ordered and an unordered
+    // list (outside and inside markers) and a `flow-root` box and an `overflow: hidden` box,
+    // each with a float and paragraphs beside it.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}.in{list-style-position:inside}\
+         .bfc{display:flow-root}.clip{overflow:hidden}\
+         .f{float:left;width:60px;height:40px;margin:0 8px 4px 0;background-color:#ddd}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><p>Introduction to section {s} with enough words \
+             to wrap a couple of lines.</p><ol>"
+        ));
+        for i in 0..4 {
+            html.push_str(&format!(
+                "<li>Step {i} of section {s} with <em>emphasis</em>.</li>"
+            ));
+        }
+        html.push_str("</ol><ul class=in>");
+        for i in 0..3 {
+            html.push_str(&format!("<li>Point {i} of section {s}.</li>"));
+        }
+        html.push_str("</ul>");
+        for class in ["bfc", "clip"] {
+            html.push_str(&format!(
+                "<div class={class}><div class=f></div><p>Paragraph beside the float in \
+                 section {s}, with enough words to wrap around it.</p><p>Another paragraph \
+                 of section {s}.</p></div>"
+            ));
+        }
+        html.push_str("</section>");
     }
     measure_one_edit(&html);
 }

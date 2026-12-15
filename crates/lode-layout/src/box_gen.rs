@@ -1501,7 +1501,8 @@ impl Builder<'_> {
     fn reused(&self, c: NodeId, cs: &SharedStyle, depth: usize) -> Option<BoxNode> {
         let kept = self.kept?;
         if depth >= MAX_DEPTH
-            || !matches!(cs.display, Display::Block | Display::FlowRoot)
+            || !(matches!(cs.display, Display::Block | Display::FlowRoot)
+                || cs.display.is_list_item())
             || self.checks_left.get() == 0
         {
             return None;
@@ -1984,6 +1985,7 @@ impl Builder<'_> {
         };
         let plain = e.namespace == lode_dom::Namespace::Html
             && (matches!(cs.display, Display::Block | Display::FlowRoot)
+                || (root && cs.display.is_list_item())
                 || (!root && cs.display == Display::InlineBlock))
             && (root || !is_out_of_flow(cs))
             && !matches!(

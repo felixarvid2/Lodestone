@@ -1746,6 +1746,9 @@ p:nth-last-of-type(2) { text-transform: uppercase } [data-k=b] { white-space: pr
 .fix { position: fixed; bottom: 2px; right: 3px } .stk { position: sticky; top: 1px }
 .bdr { border: solid; border-width: 1.5px 3px } .ba { word-break: break-all }
 .va { vertical-align: super } .sc { font-variant: small-caps }
+.lin { list-style-position: inside } .lsd { list-style-type: decimal-leading-zero }
+.lsn { list-style-type: none } .lsq { list-style: square }
+.bfc { display: flow-root } .ovc { overflow: hidden } .fl2 { float: left; width: 23px; height: 9px }
 ";
 
 /// Rules that put classes, ids and attributes left of descendant, child and sibling
@@ -1772,7 +1775,8 @@ pub const RELAYOUT_CLASSES: &[&str] = &[
     "blk", "none", "li", "op", "op0", "bef", "aft", "q", "cnt", "big", "sm", "ls", "ws", "ti",
     "ctr", "jus", "rtl", "hy", "pad", "w", "nar", "mb", "abs", "rel", "flt", "fln", "ul", "sh",
     "at", "atc", "atl", "atm", "fx", "fxc", "gr", "tb", "trw", "tc", "cr", "mc", "ovh", "vh",
-    "olp", "mx", "lh", "ell", "fix", "stk", "bdr", "ba", "va", "sc",
+    "olp", "mx", "lh", "ell", "fix", "stk", "bdr", "ba", "va", "sc", "lin", "lsd", "lsn", "lsq",
+    "bfc", "ovc",
 ];
 
 /// Words for [`relayout_text`]: case mappings that depend on the language or change the length
@@ -1996,13 +2000,12 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
             s.push_str("</p>");
         }
         7 => {
-            relayout_open(rng, s, "ul", langs);
-            for _ in 0..1 + rng.below(3) {
-                relayout_open(rng, s, "li", langs);
-                s.push_str(&relayout_text(rng, greek));
-                s.push_str("</li>");
+            // A list, or a block formatting context with floats inside.
+            if rng.chance(50) {
+                relayout_list(rng, s, langs, greek);
+            } else {
+                relayout_bfc(rng, s, langs, greek, depth);
             }
-            s.push_str("</ul>");
         }
         9 => {
             // A flex or grid container, or a multi-column one, of blocks.
@@ -2033,13 +2036,8 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
         }
         11 => {
             // A numbered list, and a positioned box with an inline-block in its text.
-            relayout_open(rng, s, "ol", langs);
-            for _ in 0..1 + rng.below(3) {
-                relayout_open(rng, s, "li", langs);
-                s.push_str(&relayout_text(rng, greek));
-                s.push_str("</li>");
-            }
-            s.push_str("</ol><section class=rel><div class=abs>");
+            relayout_list(rng, s, langs, greek);
+            s.push_str("<section class=rel><div class=abs>");
             s.push_str(&relayout_text(rng, greek));
             s.push_str("</div><p>");
             s.push_str(&relayout_text(rng, greek));
@@ -2060,4 +2058,77 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
             s.push_str("</div>");
         }
     }
+}
+
+/// A `ul` or `ol` of up to six items (markers outside or inside, of several counter styles
+/// through classes), each of text, sometimes with an inline element or a paragraph.
+fn relayout_list(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool) {
+    let tag = *rng.pick(&["ul", "ol", "ol"]);
+    relayout_open(rng, s, tag, langs);
+    for _ in 0..1 + rng.below(6) {
+        if rng.chance(30) {
+            s.push_str(rng.pick(&[
+                "<li class=lin>",
+                "<li class=lsd>",
+                "<li class=\"lin lsq\">",
+                "<li class=lsn>",
+            ]));
+        } else {
+            relayout_open(rng, s, "li", langs);
+        }
+        s.push_str(&relayout_text(rng, greek));
+        match rng.below(4) {
+            0 => {
+                s.push_str(" <em>");
+                s.push_str(&relayout_text(rng, greek));
+                s.push_str("</em>");
+            }
+            1 if rng.chance(50) => {
+                s.push_str("<p>");
+                s.push_str(&relayout_text(rng, greek));
+                s.push_str("</p>");
+            }
+            _ => {}
+        }
+        s.push_str("</li>");
+    }
+    s.push_str("</");
+    s.push_str(tag);
+    s.push('>');
+}
+
+/// A block formatting context (`flow-root` or `overflow: hidden`) holding floats and
+/// paragraphs that wrap around them, sometimes in a nested block.
+fn relayout_bfc(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, depth: u32) {
+    let (open, close) = *rng.pick(&[
+        ("<div class=bfc>", "</div>"),
+        ("<div class=ovc>", "</div>"),
+        ("<section class=bfc>", "</section>"),
+        ("<div class=\"bfc pad\">", "</div>"),
+    ]);
+    s.push_str(open);
+    for _ in 0..1 + rng.below(3) {
+        match rng.below(4) {
+            0 => {
+                let (open, close) = *rng.pick(&[
+                    ("<div class=fl2>", "</div>"),
+                    ("<span class=fl>", "</span>"),
+                    ("<div class=fr>", "</div>"),
+                    // Shrink-to-fit width.
+                    ("<div style=\"float:right\">", "</div>"),
+                    ("<b style=\"float:left;clear:left\">", "</b>"),
+                ]);
+                s.push_str(open);
+                s.push_str(&relayout_text(rng, greek));
+                s.push_str(close);
+            }
+            1 if depth > 0 => relayout_block(rng, s, langs, greek, depth - 1),
+            _ => {
+                relayout_open(rng, s, "p", langs);
+                s.push_str(&relayout_text(rng, greek));
+                s.push_str("</p>");
+            }
+        }
+    }
+    s.push_str(close);
 }
