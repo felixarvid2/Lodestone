@@ -84,7 +84,7 @@ pub(crate) fn settle(
     let roots: Vec<lode_css::DirtyRoot> = changed
         .iter()
         .filter(|&&n| inputs.doc.contains(n))
-        .map(|&n| lode_css::DirtyRoot::new(n))
+        .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
         .collect();
     match lode_css::restyle_animated(
         inputs.doc,

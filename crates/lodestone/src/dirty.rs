@@ -140,7 +140,8 @@ impl DirtySet {
             return;
         }
         self.mark(doc, node, STYLE_SELF);
-        self.root(node);
+        // Recomputed even when a text edit below it is all the mutation log records for it.
+        self.root(node).own = true;
     }
 
     /// Requests restyling and laying out the whole document (the sheets are kept), for a web
