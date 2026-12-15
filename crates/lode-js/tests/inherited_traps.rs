@@ -206,6 +206,17 @@ const EXERCISE: &str = r#"(() => {
                 "title" in m, typeof Object.getOwnPropertyDescriptor(m, "0"), delete m[0],
                 Object.getPrototypeOf(m) === NamedNodeMap.prototype].join();
         }],
+        ["collections", () => {
+            const r = [];
+            for (const l of [document.getElementsByTagName("p"), document.querySelectorAll("p"),
+                document.body.children]) {
+                r.push(l.length, l[0].id, Object.keys(l).join(" "), "0" in l, "5" in l,
+                    typeof Object.getOwnPropertyDescriptor(l, "0"), delete l.foo,
+                    Object.getPrototypeOf(l) === (l instanceof NodeList ? NodeList : HTMLCollection).prototype,
+                    Object.isExtensible(l));
+            }
+            return r.join();
+        }],
         ["localStorage", () => storage(localStorage)],
         ["sessionStorage", () => storage(sessionStorage)],
         ["ImageData", () => {

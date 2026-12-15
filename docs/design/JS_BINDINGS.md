@@ -172,7 +172,9 @@ partial answer.
 `HTMLCollection` (live) and `NodeList` (static) are `collections::Collection` objects behind a
 `Proxy` that provides `list[i]` and `i in list`. Create one with `new_by_tag_name`,
 `new_by_class_name` or `new_static_list`; to add another live query add a `Source` variant and its
-`matches` arm. A live collection recomputes on every access (no change counter exists to cache
+`matches` arm. The proxy's handler has no prototype (built with the intrinsic `Proxy` constructor,
+not `JsProxy::builder`, whose handler inherits from `Object.prototype`; see "JavaScript shims").
+A live collection recomputes on every access (no change counter exists to cache
 against), so keep per-item work small. `this` of a collection method may be the proxy: use
 `this_collection`.
 
@@ -195,7 +197,8 @@ object a shim hands to an engine operation that reads it with `[[Get]]` has no p
 A trap that forwards a write passes on the receiver (`Reflect.set(t, k, v, receiver)`), so that a
 setter sees the public object rather than the target. `crates/lode-js/tests/inherited_traps.rs`
 puts recording trap functions and descriptor-key accessors on `Object.prototype` and exercises each
-proxy-backed object; extend it when adding one. Lazily installed shims follow the stricter rules in
+proxy-backed object; extend it when adding one. The same holds for a `Proxy` made in Rust: do not
+use Boa's `JsProxy::builder` (its handler inherits from `Object.prototype`); see `collections::make`. Lazily installed shims follow the stricter rules in
 [JS_GATE.md](JS_GATE.md) ("Lazy bindings").
 
 ## Tests
