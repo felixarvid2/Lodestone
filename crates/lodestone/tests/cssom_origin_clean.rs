@@ -284,20 +284,20 @@ const BIG_EDIT: &str = r#"function edit(remove){
 }"#;
 
 #[test]
-fn replacement_text_of_removed_links_is_dropped_and_bounded() {
+fn replacement_text_of_removed_links_is_dropped() {
     big_stack(|| {
         let mock = Arc::new(MockFetcher::new());
         mock.respond("https://a.test/same.css", 200, &[CSS], b"p{color:red}");
         let mut v = page("<p>page", &mock);
         assert!(v.evaluate_script(BIG_EDIT));
         // Remove and repeat: each removed link's text is dropped, so the loop never runs into
-        // the page cap (4 MiB, about 16 such edits).
-        // One script per edit: each has its own time budget.
-        for _ in 0..40 {
+        // the page cap (4 MiB, 16 such edits; the cap itself is tested in `stylesheets`). One
+        // script per edit: each has its own time budget.
+        for _ in 0..20 {
             assert!(v.evaluate_script("edit(true)"));
         }
         let lines = messages(&mut v);
-        assert_eq!(lines.len(), 40);
+        assert_eq!(lines.len(), 20);
         assert!(lines.iter().all(|l| l == "ok"), "{lines:?}");
         // A removed link's sheet takes no more mutations.
         assert!(v.evaluate_script(
@@ -305,16 +305,5 @@ fn replacement_text_of_removed_links_is_dropped_and_bounded() {
             try{gone.insertRule("a{}",0);console.log("ok")}catch(e){console.log(e.name)}"#
         ));
         assert_eq!(messages(&mut v), ["ok", "SecurityError"]);
-        // Links that stay connected keep their text, up to the page cap.
-        for _ in 0..20 {
-            assert!(v.evaluate_script("edit(false)"));
-        }
-        let lines = messages(&mut v);
-        let ok = lines.iter().filter(|l| *l == "ok").count();
-        assert!((14..20).contains(&ok), "{lines:?}");
-        assert!(
-            lines[ok..].iter().all(|l| l == "SecurityError"),
-            "{lines:?}"
-        );
     })
 }

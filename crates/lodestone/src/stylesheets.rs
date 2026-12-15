@@ -1103,6 +1103,74 @@ mod tests {
     }
 
     #[test]
+    fn replacement_text_is_capped_per_page() {
+        let mock = lode_net::MockFetcher::new();
+        mock.respond(
+            "https://a.test/s.css",
+            200,
+            &[("Content-Type", "text/css")],
+            b"p{}",
+        );
+        let html = "<link rel=stylesheet href=/s.css>".repeat(MAX_SHEETS_PER_PAGE + 4);
+        let document = lode_html::parse_document(&html).document;
+        let doc_url = Url::parse("https://a.test/page").unwrap();
+        let fetcher: Arc<dyn Fetcher> = Arc::new(mock);
+        let csp = lode_net::Csp::default();
+        let services = SheetServices {
+            document_url: &doc_url,
+            top_level_url: None,
+            base_url: &doc_url,
+            allow_file: false,
+            fetcher: Some(&fetcher),
+            policy: None,
+            referrer_policy: ReferrerPolicy::Default,
+            csp: &csp,
+        };
+        let mut cache = SheetCache::new(&doc_url, None);
+        author_sheets(
+            &document,
+            &services,
+            &mut cache,
+            FetchMode::Inline(Duration::from_secs(10)),
+        );
+        let links: Vec<NodeId> = document
+            .descendants(document.root())
+            .filter(|&n| document.is_element(n, "link"))
+            .collect();
+        let origin = lode_net::Origin::of(&doc_url);
+        let big = "a".repeat(MAX_LINK_OVERRIDE_BYTES);
+        let set = |cache: &mut SheetCache, n: NodeId, t: &str| {
+            cache.set_link_text(&document, n, (&doc_url, &origin), t)
+        };
+        // The byte cap: 16 full-size texts fit in 4 MiB, the 17th does not.
+        let fits = MAX_LINK_OVERRIDE_TOTAL_BYTES / MAX_LINK_OVERRIDE_BYTES;
+        for &n in &links[..fits] {
+            assert!(set(&mut cache, n, &big));
+        }
+        assert!(!set(&mut cache, links[fits], &big));
+        assert!(
+            !set(&mut cache, links[fits], &format!("{big}a")),
+            "over the per-sheet cap"
+        );
+        // Replacing a link's own text does not count it twice.
+        assert!(set(&mut cache, links[0], &big));
+        // The entry cap: small texts up to `MAX_SHEETS_PER_PAGE` links.
+        for &n in &links[..MAX_SHEETS_PER_PAGE] {
+            assert!(set(&mut cache, n, "p{}"));
+        }
+        assert!(!set(&mut cache, links[MAX_SHEETS_PER_PAGE], "p{}"));
+        // A collection that no longer sees a link drops its text.
+        let empty = lode_html::parse_document("").document;
+        author_sheets(
+            &empty,
+            &services,
+            &mut cache,
+            FetchMode::Inline(Duration::from_secs(10)),
+        );
+        assert!(cache.overrides.is_empty());
+    }
+
+    #[test]
     fn network_sheets_share_one_time_budget() {
         let html = "<link rel=stylesheet href=http://a.test/1.css>\
                     <link rel=stylesheet href=http://a.test/2.css>";
