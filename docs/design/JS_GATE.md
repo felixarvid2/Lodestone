@@ -68,18 +68,21 @@ made, `dom::install` from `attach_document`, `attach_fetch`, `EventLoop::new`), 
 compiles all of it each time. `crates/lodestone/tests/script_startup.rs` (ignored; see
 `docs/ENGINE_TESTING.md`) loads a page with one `<script>console.log(1)</script>`, and a page with
 16 `srcdoc` frames holding the same script (17 contexts). Callgrind instructions of the measured
-load (the one-context figure is half of the warm-up load plus one measured load):
+load (the one-context figure is the mean of the warm-up load and one measured load; later loads on
+the same thread cost somewhat more because the collector also marks what earlier loads left):
 
 | | release | debug (`dev` profile, Boa at `opt-level` 3) |
 |---|---|---|
 | one page context | 375M | 561M |
-| 16 `srcdoc` frames | 6 812M (400M per context) | 6 950M |
+| 16 `srcdoc` frames | 6 812M (400M per context) | 9 993M (588M per context) |
+| `attach_document` per context | 264M | 391M |
 
-Of the 16-frame load: `Script::parse` 66 percent (of which scope analysis 8 percent and Boa's AST
+Of the release 16-frame load: `Script::parse` 66 percent (of which scope analysis 8 percent and Boa's AST
 optimizer about 1.3 percent), bytecode compilation of the shims 17 percent, garbage collection 11
-percent (the forced collection at the end of each document's parse is 8.5 percent of it; Boa's
-collector marks every context of the thread, so that share grows with the number of frames), the
-HTML parse 5 percent. The profile is flat: no shim stands out per byte (about 1 400 instructions per
+percent (the forced collection at the end of each document's parse alone is 8.5 percent of the
+load; Boa's collector heap is per thread, so every collection marks every context of the thread
+and that share grows with the number of frames: 3 percent of the one-context load), the HTML parse
+5 percent. The profile is flat: no shim stands out per byte (about 1 400 instructions per
 source byte), the largest installs are custom elements and validation (8.6 percent), interaction and
 data transfer (6.5), streams (6.2), canvas (5.8) and style sheets (5.3). Wall time on the shared
 4-core VM (load average between 5 and 15 while measured, so only an order of magnitude): best of
@@ -98,21 +101,32 @@ What Boa 0.22 allows for cutting this, checked against its source:
   or `JsValue` may cross contexts (frames are separate origins). Doing this needs a Boa change (a
   public constructor from an unanalysed AST plus a symbol remap, or a re-scopable `CodeBlock`); the
   upper bound of the saving is the parse share minus scope analysis, roughly half of the startup.
-- **Installing bindings lazily on first access is not safe as the shims are written.** Almost every
-  shim captures intrinsics when it is evaluated (`Function.call.bind`, `WeakMap.prototype.get` and
+- **Installing bindings lazily on first access is not safe as the shims are written.** Every one of
+  the 32 `.js` shims captures page-mutable intrinsics when it is evaluated (checked by a grep for
+  `bind(` of `WeakMap`, `Function`, `Object`, ... and, for the six it missed, by reading their
+  preambles; the JavaScript strings inside `.rs` files were not audited) (`Function.call.bind`, `WeakMap.prototype.get` and
   `set`, `Object.defineProperty`, `Promise`, DOM prototypes and constructors such as `DOMRect` or
   `ReadableStream`). Evaluated eagerly, before any page script, they capture the pristine values; a
   deferred install would run after the page could have replaced them, so page code would run inside
   the install (with the shim's private `WeakMap`s and tokens as arguments) and pages that patch
-  `Promise` would behave differently. Most shims also patch existing prototypes (not only new global
-  names), are read by other shims at install (`fetch/api.js` reads `ReadableStream`, so streams would
+  `Promise` would behave differently. At least 12 of the 32 also write to existing prototypes (a grep
+  for writes to `X.prototype`; writes through a local alias are not counted), so their surface is
+  not only new global names; others are read by other shims at install (`fetch/api.js` reads `ReadableStream`, so streams would
   install at `attach_fetch` anyway) or are entered from Rust (`__lodeCustom`, `__lodeInput`, ...), and
   a global accessor would read as an accessor in `Object.getOwnPropertyDescriptor` until first use.
   No shim passes all of these, so nothing is deferred. The precondition for laziness is a record of
   primordials captured eagerly per context, which each shim's preamble reads instead of globals.
-- **Merging or minifying the sources** does not pay: the cost is per token and per AST node, not per
-  script (33 parses per context) or per byte of whitespace and comments (about 20 percent of the
-  bytes, a few percent of the instructions).
+  Its ceiling: parsing the rarely used shims (canvas, ranges, walk, traversal, streams, XHR, fonts,
+  sheets, layout observers, custom elements, idle, reader, geometry, media) is about half of the
+  16-frame load before their bytecode compilation, so deferring them all could roughly halve the
+  startup of a page that uses none of them.
+- **Merging or minifying the sources** was not tried. An inference from the profile, not a
+  measurement: the cost is spread over the parser per token and AST node, there are only 33 parses
+  per context, and the per-character lexer functions are about 4 percent of the instructions while
+  leading whitespace and comment lines are about 20 percent of the bytes, so either would save a few
+  percent at most.
+- **Switching off Boa's AST optimizer** around the trusted installs would save about its 1.3 percent;
+  not done.
 
 ### DOM micro-benchmark
 

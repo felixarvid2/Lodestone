@@ -47,7 +47,8 @@ fn load(html: &str) -> Vec<String> {
     );
     v.set_load_mode(LoadMode::Deferred);
     v.load_url(PAGE);
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // Generous: under callgrind a debug build of the 16-frame load takes minutes.
+    let deadline = Instant::now() + Duration::from_secs(1200);
     let mut lines = Vec::new();
     loop {
         v.pump(Instant::now());
