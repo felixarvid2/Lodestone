@@ -213,13 +213,13 @@ pub(super) fn install(
         ctx,
         &BINDING,
         &[
-            (canvas, "width"),
-            (canvas, "height"),
-            (canvas, "getContext"),
-            (canvas, "toDataURL"),
-            (&global, "CanvasRenderingContext2D"),
-            (&global, "ImageData"),
-            (&global, "CanvasGradient"),
+            (canvas, "width", false),
+            (canvas, "height", false),
+            (canvas, "getContext", false),
+            (canvas, "toDataURL", false),
+            (&global, "CanvasRenderingContext2D", false),
+            (&global, "ImageData", false),
+            (&global, "CanvasGradient", false),
         ],
     )
 }

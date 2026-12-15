@@ -8,6 +8,7 @@
     "use strict";
     const def = P.defineProperty, own = P.getOwnPropertyDescriptor, proto = P.setPrototypeOf;
     const has = P.hasOwn, rget = P.reflectGet, rset = P.reflectSet, T = P.TypeError;
+    const apply = P.reflectApply, frozen = P.isFrozen;
     // A complete descriptor without prototype, so that defining it gives the attributes an eager
     // install gives, whatever the placeholder had, and reads nothing inherited.
     function full(d) {
@@ -29,10 +30,14 @@
         return d;
     }
     // `targets[i]` and `keys[i]` name the properties of binding `id`, in the order the binding
-    // defines them. Eager (`now`): install at once. Otherwise put a placeholder accessor on each,
-    // which installs the binding on first get or set and then forwards to the real property.
-    return function defer(id, targets, keys, now) {
+    // defines them, `enumerable[i]` whether the binding makes them enumerable. Eager (`now`):
+    // install at once. Otherwise put a placeholder accessor on each, which installs the binding on
+    // first get or set and then forwards to the real property.
+    return function defer(id, targets, keys, enumerable, now) {
         const n = targets.length, getters = { __proto__: null };
+        // Definitions for placeholders the page made non-configurable (`Object.freeze` or `seal`
+        // of the prototype before the first use): the placeholder stays and serves them.
+        const kept = { __proto__: null };
         let done = false;
         function ours(i) {
             const d = current(targets[i], keys[i]);
@@ -45,35 +50,55 @@
             run(id, P, function expose(target, key, desc) {
                 t[c] = target; k[c] = key; d[c] = full(desc); c++;
             });
-            // Nothing shared changed before this point, so a failed install can run again.
+            // Nothing shared changed before this point, so a failed install can run again. Nothing
+            // below throws: only configurable own properties are redefined.
             done = true;
             for (let i = 0; i < c; i++) {
-                let keep = now;
-                if (!now) {
-                    for (let j = 0; j < n; j++) {
-                        if (targets[j] === t[i] && keys[j] === k[i]) { keep = ours(j); break; }
-                    }
+                if (now) { def(t[i], k[i], d[i]); continue; }
+                for (let j = 0; j < n; j++) {
+                    if (targets[j] !== t[i] || keys[j] !== k[i]) continue;
+                    // A placeholder the page deleted or replaced keeps the page's choice, as after
+                    // an eager install.
+                    if (!ours(j)) break;
+                    if (current(t[i], k[i]).configurable) def(t[i], k[i], d[i]);
+                    else kept[j] = d[i];
+                    break;
                 }
-                // A placeholder the page deleted or replaced keeps the page's choice, as after an
-                // eager install.
-                if (keep) def(t[i], k[i], d[i]);
             }
+        }
+        function read(i, receiver) {
+            const d = kept[i];
+            if (d === undefined) throw new T("binding did not define " + keys[i]);
+            if (has(d, "value")) return d.value;
+            return d.get === undefined ? undefined : apply(d.get, receiver, []);
+        }
+        function write(i, receiver, value) {
+            const d = kept[i];
+            if (d === undefined) throw new T("binding did not define " + keys[i]);
+            if (!has(d, "value")) { if (d.set !== undefined) apply(d.set, receiver, [value]); }
+            else if (!d.writable || frozen(targets[i])) return;
+            else if (receiver === targets[i]) d.value = value;
+            else def(receiver, keys[i], {
+                __proto__: null, value, writable: true, enumerable: true, configurable: true,
+            });
         }
         if (now) { install(); return; }
         for (let i = 0; i < n; i++) {
             const target = targets[i], key = keys[i];
             const get = function () {
                 install();
-                if (ours(i)) throw new T("binding did not define " + key);
+                if (ours(i)) return read(i, this);
                 return rget(target, key, this);
             };
             const set = function (value) {
                 install();
-                if (ours(i)) throw new T("binding did not define " + key);
+                if (ours(i)) return write(i, this, value);
                 rset(target, key, value, this);
             };
             getters[i] = get;
-            def(target, key, { __proto__: null, get, set, enumerable: false, configurable: true });
+            def(target, key, {
+                __proto__: null, get, set, enumerable: !!enumerable[i], configurable: true,
+            });
         }
     };
 })

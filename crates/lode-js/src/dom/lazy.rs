@@ -5,7 +5,8 @@
 //! its own context. A binding registered here is not evaluated when the document is attached:
 //! each property it would define on a shared object (a global, an interface prototype) gets a
 //! placeholder accessor instead, at the same point of the install sequence, so the property
-//! exists, has its final enumerability and keeps its place in the property order. The first get
+//! exists, has its final enumerability (given with each property) and keeps its place in the
+//! property order. The first get
 //! or set of any of them parses and evaluates the binding and defines all of its properties, then
 //! forwards the access.
 //!
@@ -20,9 +21,12 @@
 //!   accessors on `Object.prototype`; none of them is called (`tests/lazy_bindings.rs`).
 //! - **Same result as an eager install.** The definitions are collected first and applied with
 //!   complete descriptors, so the attributes are the eager ones. A placeholder the page deleted or
-//!   replaced before the install keeps the page's choice. The surfaces are checked against an eager
-//!   install by a test ([`set_eager_bindings`]). The difference that stays: before its first use a
-//!   lazy property reads as an accessor in `Object.getOwnPropertyDescriptor`.
+//!   replaced before the install keeps the page's choice; one it made non-configurable (by
+//!   freezing or sealing the prototype) stays and serves the binding's definition. The surfaces
+//!   are checked against an eager install by a test ([`set_eager_bindings`]). The differences
+//!   that stay: before its first use a lazy property reads as an accessor in
+//!   `Object.getOwnPropertyDescriptor`, and a page that redefines it with a partial descriptor
+//!   (`{writable: false}`) turns it into a data property holding `undefined`.
 //! - **All or nothing.** Nothing shared changes until the binding has run to its end, so an install
 //!   that throws (a recursion or stack limit hit in the page's deep call) leaves the placeholders
 //!   and runs again on the next access.
@@ -87,19 +91,23 @@ impl Lazy {
     }
 
     /// Registers `binding` with the properties it defines on shared objects, in the order it
-    /// defines them.
+    /// defines them, each with whether the binding makes it enumerable.
     pub(super) fn defer(
         &self,
         ctx: &mut Context,
         binding: &'static Binding,
-        surface: &[(&JsObject, &str)],
+        surface: &[(&JsObject, &str, bool)],
     ) -> JsResult<()> {
         let id = BINDINGS
             .iter()
             .position(|b| std::ptr::eq(*b, binding))
             .ok_or_else(illegal)?;
-        let targets = JsArray::from_iter(surface.iter().map(|(t, _)| (*t).clone().into()), ctx);
-        let keys = JsArray::from_iter(surface.iter().map(|(_, k)| JsString::from(*k).into()), ctx);
+        let targets = JsArray::from_iter(surface.iter().map(|(t, ..)| (*t).clone().into()), ctx);
+        let keys = JsArray::from_iter(
+            surface.iter().map(|(_, k, _)| JsString::from(*k).into()),
+            ctx,
+        );
+        let enumerable = JsArray::from_iter(surface.iter().map(|(.., e)| (*e).into()), ctx);
         let eager = EAGER.with(Cell::get);
         self.defer.call(
             &JsValue::undefined(),
@@ -107,6 +115,7 @@ impl Lazy {
                 (id as u32).into(),
                 targets.into(),
                 keys.into(),
+                enumerable.into(),
                 eager.into(),
             ],
             ctx,

@@ -15,6 +15,7 @@
         setPrototypeOf: O.setPrototypeOf,
         keys: O.keys,
         freeze: O.freeze,
+        isFrozen: O.isFrozen,
         hasOwn: O.hasOwn,
         reflectGet: R.get,
         reflectSet: R.set,

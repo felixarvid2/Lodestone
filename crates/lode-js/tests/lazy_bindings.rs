@@ -39,15 +39,16 @@ const NAMES: &str = r#"(() => {
     const lazy = ["CanvasRenderingContext2D", "ImageData", "CanvasGradient", "CSSRule", "CSSRuleList",
         "StyleSheetList", "CSSStyleSheet", "CSSStyleRule", "CSSMediaRule", "CSSImportRule",
         "CSSFontFaceRule", "CSSKeyframesRule", "MediaList"];
+    const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
-    out.push("global:" + g.join(","));
+    out.push("global:" + g.map(flags(globalThis)).join(","));
     for (const n of g) {
         const d = Object.getOwnPropertyDescriptor(globalThis, n);
         // The classes of lazy bindings exist only once installed.
         if (!("value" in d) || typeof d.value !== "function" || lazy.includes(n)) continue;
         const p = Object.getOwnPropertyDescriptor(d.value, "prototype");
         if (p && p.value && typeof p.value === "object")
-            out.push(n + ":" + Object.getOwnPropertyNames(p.value).join(","));
+            out.push(n + ":" + Object.getOwnPropertyNames(p.value).map(flags(p.value)).join(","));
     }
     return out.join("\n");
 })()"#;
@@ -147,6 +148,33 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             } else {
                 assert_eq!(lazy.eval(src), Ok(Value::String("functionfunction".into())));
             }
+        }
+    });
+}
+
+#[test]
+fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
+    on_big_stack(|| {
+        let cases = [
+            "Object.freeze(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
+             typeof c.getContext('2d') + c.width",
+            "Object.seal(Document.prototype); String(document.styleSheets.length) + document.styleSheets[0].cssRules.length",
+            "Object.freeze(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
+             c.getContext = 1; typeof c.getContext + Object.hasOwn(c, 'getContext')",
+            "Object.seal(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
+             c.getContext = 1; typeof c.getContext + Object.hasOwn(c, 'getContext')",
+            "Object.seal(HTMLCanvasElement.prototype); HTMLCanvasElement.prototype.toDataURL = 3; \
+             String(HTMLCanvasElement.prototype.toDataURL)",
+            "Object.freeze(HTMLCanvasElement.prototype); HTMLCanvasElement.prototype.toDataURL = 3; \
+             typeof HTMLCanvasElement.prototype.toDataURL",
+            "Object.seal(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
+             c.height = 9; c.getAttribute('height') + typeof CanvasGradient",
+            "Object.freeze(globalThis); typeof ImageData + typeof new CSSStyleSheet().insertRule",
+        ];
+        for src in cases {
+            let mut eager = context(true, Limits::default());
+            let mut lazy = context(false, Limits::default());
+            assert_eq!(lazy.eval(src), eager.eval(src), "{src}");
         }
     });
 }

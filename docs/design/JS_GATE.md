@@ -367,7 +367,8 @@ the `CanvasRenderingContext2D`, `ImageData` and `CanvasGradient` globals) and `s
 CSSOM sheet and rule classes and `MediaList`; `sheet` and `disabled` of `<style>` and `<link>`;
 `document.styleSheets` and `adoptedStyleSheets`). At the point of the install sequence where the
 binding used to be evaluated, each of these properties gets a configurable placeholder accessor
-with the property's final enumerability. The first get or set of any of them parses and evaluates
+with the property's final enumerability (declared with the property in Rust and checked by the
+surface test). The first get or set of any of them parses and evaluates
 the binding, defines all of its properties and forwards the access to the real property (with the
 original receiver, so accessors and assignments behave as before). Invariants, tested in
 `crates/lode-js/tests/lazy_bindings.rs`:
@@ -397,10 +398,15 @@ original receiver, so accessors and assignments behave as before). Invariants, t
   every interface prototype before the first use, and names, kinds, attributes and value types
   after it, with an eager install (`set_eager_bindings`, for tests), including after page code
   assigned, deleted, redefined or declared (`var`, `function`) the names first. A placeholder the
-  page deleted or replaced keeps the page's choice. What differs: until its first use a lazy
-  property reads as an accessor (with getter and setter functions) in
-  `Object.getOwnPropertyDescriptor`; `typeof`, `in`, `Object.keys` and the property order are the
-  same.
+  page deleted or replaced keeps the page's choice. A placeholder the page made non-configurable
+  (`Object.freeze` or `seal` of the prototype or the global before the first use) cannot be
+  redefined: it stays and serves the binding's definition (value, getter, setter; writes follow
+  the writability a frozen or sealed eager property would have), tested against an eager install.
+  What differs: until its first use a lazy property reads as an accessor (with getter and setter
+  functions) in `Object.getOwnPropertyDescriptor`, and a page that redefines it then with a partial
+  descriptor (`Object.defineProperty(window, "ImageData", {writable: false})`) turns it into a
+  data property holding `undefined`, where an eager install would keep the class. `typeof`, `in`,
+  `Object.keys`, `for`-`in` and the property order are the same.
 - **All or nothing, and again after a failure.** Nothing shared changes until the binding has run
   to its end. An install that throws (the recursion limit, reached because the first use was deep
   in the page's calls) leaves the placeholders, and the next access installs again.
@@ -408,6 +414,10 @@ original receiver, so accessors and assignments behave as before). Invariants, t
   source, as an eager install does, so a CSP without `unsafe-eval` does not block it. It runs
   inside the page's script, synchronously: the recursion and stack limits count its frames (see
   above), the deadline is not checked inside it (it does not yield) and fires afterwards as usual.
+  The tests cover a CSP without `unsafe-eval` (in `lode-js` and on a page), a script stopped by its
+  deadline before it reaches the first use and one stopped after an install; an install that
+  starts after the deadline has passed is not tested (the deadline stops the script at its next
+  check first).
 - **Per context.** Each context has its own record, placeholders and parsed binding; no
   `JsObject`, `JsValue` or `Gc` crosses contexts.
 - **Rules for making another binding lazy:** nothing installed eagerly reads its names at install,
