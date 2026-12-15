@@ -1700,7 +1700,7 @@ impl Builder<'_> {
                 || b.node != Some(el)
                 || !SharedStyle::ptr_eq(&b.style, cs)
                 || (b.kind == BoxKind::InlineBlock) != (cs.display == Display::InlineBlock)
-                || !self.plain_block(el, cs, el == c, matches!(b.content, BoxContent::Inline(_)))
+                || !self.plain_block(el, cs, el == c)
             {
                 return Err(el);
             }
@@ -1724,6 +1724,9 @@ impl Builder<'_> {
             let mut any = false;
             // The style of an anonymous block in `el`, made for the first one.
             let mut anonymous: Option<ComputedStyle> = None;
+            // Whether the next run is the first, which starts with the container's `::before`
+            // (the last run, which reaches the end of its children, ends with its `::after`).
+            let mut first = true;
             loop {
                 let next = match boxes.next_if(|cb| cb.kind == BoxKind::AnonymousBlock) {
                     Some(ab) => {
@@ -1746,23 +1749,37 @@ impl Builder<'_> {
                         };
                         // `group_from` makes no anonymous block of a blank run. Generated text
                         // that is computed again may be blank now: a run that is blank but for
-                        // it is generated again.
-                        if items
+                        // it needs some of it not to be blank with its new text (the other
+                        // items are those generation makes now, so they are blank there too).
+                        let computed_only = items
                             .iter()
-                            .all(|i| blank_item(i, self.doc) || dynamic_generated(i))
-                        {
-                            return Err(el);
-                        }
-                        let Some((next, rest)) =
-                            self.same_inline_run(el, cs, depth, items, kids, &mut open, &mut stack)
-                        else {
+                            .all(|i| blank_item(i, self.doc) || dynamic_generated(i));
+                        let Some((next, rest, computed)) = self.same_inline_run(
+                            el, cs, depth, items, kids, first, &mut open, &mut stack,
+                        ) else {
                             return Err(el);
                         };
+                        if computed_only && !computed {
+                            return Err(el);
+                        }
                         kids = rest;
                         next
                     }
-                    None => self.blank_run(cs, &mut kids).map_err(|()| el)?,
+                    None => {
+                        // A run without an anonymous block is blank: the container's own
+                        // `::before` (at the first run) and `::after` (at the last) generate
+                        // nothing now either.
+                        if first && !self.generates_nothing(el, PseudoElement::Before) {
+                            return Err(el);
+                        }
+                        let next = self.blank_run(cs, &mut kids).map_err(|()| el)?;
+                        if next.is_none() && !self.generates_nothing(el, PseudoElement::After) {
+                            return Err(el);
+                        }
+                        next
+                    }
                 };
+                first = false;
                 let Some((ch, ccs)) = next else { break };
                 match boxes.next() {
                     Some(cb) if cb.kind != BoxKind::AnonymousBlock => {
@@ -1843,8 +1860,17 @@ impl Builder<'_> {
             return false;
         };
         matches!(
-            self.same_inline_run(el, cs, depth, items, self.doc.children(el), open, atomics),
-            Some((None, _))
+            self.same_inline_run(
+                el,
+                cs,
+                depth,
+                items,
+                self.doc.children(el),
+                true,
+                open,
+                atomics
+            ),
+            Some((None, ..))
         )
     }
 
@@ -1852,7 +1878,10 @@ impl Builder<'_> {
     /// `el` that starts at its children `kids`: the run ends at the end of the children or at a
     /// child of `el` that is a block (an element that generates boxes, with `display: block` or
     /// `flow-root`). `None` when the items differ, else the block that ends the run (with its
-    /// style) and the children after it.
+    /// style), the children after it and whether the walk computed generated text that is not
+    /// blank ([`blank_item`]) with its new text. The run starts with the items of `el`'s
+    /// `::before` when it is the `first` (a container's later runs do not), and ends with those
+    /// of its `::after` when it reaches the end of the children.
     // Inlined into its two callers: a call of its own cost about 35 instructions per block
     // (argument and register moves), a sixth of the walk of a short paragraph.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1864,11 +1893,17 @@ impl Builder<'_> {
         depth: usize,
         items: &'b mut [InlineItem],
         kids: lode_dom::Children<'s>,
+        first: bool,
         open: &mut Vec<InlineFrame<'s>>,
         atomics: &mut Vec<KeptCheck<'s, 'b>>,
-    ) -> Option<(Option<(NodeId, &'s SharedStyle)>, lode_dom::Children<'s>)> {
+    ) -> Option<(
+        Option<(NodeId, &'s SharedStyle)>,
+        lode_dom::Children<'s>,
+        bool,
+    )> {
         open.clear();
         let mut items = items.iter_mut();
+        let mut computed = false;
         // The element whose children are walked: (element, style, the opacity of the inline
         // elements around its text, the depth `collect` gets for it, its children not yet
         // walked, whether it has an inline box). A block's text has opacity 1 and no box.
@@ -1881,17 +1916,22 @@ impl Builder<'_> {
                     match self.generated_text($el, $which, ps, $alpha) {
                         None => false,
                         Some(None) => true,
-                        Some(Some((text, a))) => {
-                            same_generated_item(items.next(), $el, ps, &text, a)
-                        }
+                        Some(Some((text, a))) => match items.next() {
+                            Some(it) => {
+                                let same = same_generated_item(Some(&mut *it), $el, ps, &text, a);
+                                computed |= same && !blank_item(it, self.doc);
+                                same
+                            }
+                            None => false,
+                        },
                     }
                 } else {
                     true
                 }
             };
         }
-        // A plain container (whose runs these are) has no `::before`.
-        if !same_generated!(el, PseudoElement::Before, 1.0) {
+        // A container's `::before` is the start of its first run.
+        if first && !same_generated!(el, PseudoElement::Before, 1.0) {
             return None;
         }
         // `open` holds the inline elements around `cur` (allocated once per kept subtree).
@@ -1932,7 +1972,11 @@ impl Builder<'_> {
                     if open.is_empty() && matches!(ccs.display, Display::Block | Display::FlowRoot)
                     {
                         // A block child of `el`: the end of the run.
-                        return items.next().is_none().then_some((Some((ch, ccs)), cur.4));
+                        return items.next().is_none().then_some((
+                            Some((ch, ccs)),
+                            cur.4,
+                            computed,
+                        ));
                     }
                     if plain_br(e, ccs) {
                         // `collect_element` pushes a line break and nothing else: no
@@ -2024,7 +2068,7 @@ impl Builder<'_> {
                 _ => {}
             }
         }
-        items.next().is_none().then_some((None, cur.4))
+        items.next().is_none().then_some((None, cur.4, computed))
     }
 
     /// Whether the element `ch` (`e`, with style `cs`) of a kept block's inline content generates
@@ -2201,6 +2245,15 @@ impl Builder<'_> {
         true
     }
 
+    /// Whether the `which` pseudo-element of the container `el` generates nothing now (see
+    /// [`Builder::generated_text`]), at the end of a run of its children that has no anonymous
+    /// block: its first run, for `::before`, or its last, for `::after`.
+    fn generates_nothing(&self, el: NodeId, which: PseudoElement) -> bool {
+        self.styles
+            .pseudo_shared(el, which)
+            .is_none_or(|ps| matches!(self.generated_text(el, which, ps, 1.0), Some(None)))
+    }
+
     /// Whether the element `el`, whose generated text the check of a kept box computes, is the
     /// kept root ([`Builder::kept_root`]) or an inline element of its inline content: the walk
     /// of that content is the first of the check and in tree order (the boxes of inline-blocks
@@ -2230,11 +2283,11 @@ impl Builder<'_> {
     /// atomic inline) that is not a replaced element, form control or closed `details`
     /// (`check_mark`, `img`, `control_children`, `select_arrow`, `closed_details`: any other
     /// element is none of these, whatever its attributes), with no `::first-letter` or
-    /// `::first-line` style, and with no `::before` or `::after` style unless its box holds
-    /// inline content (`inline`; the walk of the items then checks them). Below the root of a
-    /// kept subtree, also in flow and no counter change: no counter properties and not `li`,
-    /// `ol`, `ul` or `menu`.
-    fn plain_block(&self, el: NodeId, cs: &SharedStyle, root: bool, inline: bool) -> bool {
+    /// `::first-line` style (its `::before` and `::after` are checked by the walk of its inline
+    /// content, or of a container's first and last runs). Below the root of a kept subtree,
+    /// also in flow and no counter change: no counter properties and not `li`, `ol`, `ul` or
+    /// `menu`.
+    fn plain_block(&self, el: NodeId, cs: &SharedStyle, root: bool) -> bool {
         let Some(e) = self.doc.element(el) else {
             return false;
         };
@@ -2261,15 +2314,6 @@ impl Builder<'_> {
                     && cs.counter_increment.is_empty()
                     && cs.counter_set.is_empty()
                     && !matches!(e.name.as_str(), "li" | "ol" | "ul" | "menu")))
-            && (inline
-                || (self
-                    .styles
-                    .pseudo_shared(el, PseudoElement::Before)
-                    .is_none()
-                    && self
-                        .styles
-                        .pseudo_shared(el, PseudoElement::After)
-                        .is_none()))
             && !self.styles.has_first_letter(el)
             && !self.styles.has_first_line(el)
             && self.styles.first_line(el).is_none();

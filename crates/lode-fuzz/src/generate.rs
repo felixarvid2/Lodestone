@@ -2123,6 +2123,11 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
                 "<div class=\"aft q\" title=t>",
                 "<div class=cr>",
                 "<section class=\"cr q\">",
+                // A container's own `::before` and `::after` of `attr()`, `counter()` and
+                // `counters()`.
+                "<div class=\"cs atc\">",
+                "<section class=cn title=s>",
+                "<div class=\"bef at\" title=\" \">",
             ]));
             for _ in 0..1 + rng.below(3) {
                 relayout_block(rng, s, langs, greek, depth - 1);

@@ -1155,9 +1155,10 @@ fn a_failed_check_puts_the_quote_depth_back() {
 }
 
 /// A run of inline content between a container's blocks that is only generated text computed
-/// again is generated again: the new text may be blank (a blank run gets no anonymous block).
+/// again is kept when its new text is not blank; with blank text (a blank run gets no anonymous
+/// block), or text where the kept box has no anonymous block, the container is generated again.
 #[test]
-fn a_run_of_computed_generated_text_alone_is_generated_again() {
+fn a_run_of_computed_generated_text_alone_is_kept_unless_blank() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let section = d.el(body, "section", block());
@@ -1174,13 +1175,19 @@ fn a_run_of_computed_generated_text_alone_is_generated_again() {
     d.text(q, "b");
     let cache = LayoutCache::with_block_reuse();
     reused(&d, &cache);
-    // The paragraphs; the section, whose run is only computed text, is generated again.
-    assert_eq!(reused(&d, &cache), 2);
-    // White space only: no anonymous block now.
+    // The body whole: itself, the section, the paragraphs and the anonymous block of the run.
+    let all = reused(&d, &cache);
+    assert_eq!(all, 5);
+    assert!(d.doc.set_attribute(span, "title", "z"));
+    assert_eq!(reused(&d, &cache), all);
+    // White space only: no anonymous block now. The paragraphs are taken on their own.
     assert!(d.doc.set_attribute(span, "title", " "));
+    assert_eq!(reused(&d, &cache), 2);
+    // A blank run between blocks that holds an inline element is generated again.
     assert_eq!(reused(&d, &cache), 2);
     assert!(d.doc.set_attribute(span, "title", "y"));
     assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), all);
 }
 
 /// A kept container whose blocks read counters or attributes is kept whole; one whose block
@@ -1471,4 +1478,121 @@ fn changed_list_items_are_not_reused() {
         edit(&mut d, &items, &inside);
         assert_eq!(reused(&d, &cache), after, "{what}");
     }
+}
+
+/// The texts of the anonymous blocks of the container `el`, laid out from scratch.
+fn anonymous_texts(d: &Doc, el: NodeId) -> Vec<String> {
+    let tree = uncached_at(d, 200.);
+    super::get(&tree, el)
+        .children
+        .iter()
+        .filter(|c| c.node.is_none())
+        .map(|c| {
+            c.lines
+                .iter()
+                .flat_map(|l| l.fragments.iter().map(|f| f.text.to_string()))
+                .collect()
+        })
+        .collect()
+}
+
+/// A container's own `::before` and `::after` (the start of its first run of inline content and
+/// the end of its last, each an anonymous block here) are kept with the container: their text is
+/// computed again when it is taken (a counter changed before it, an attribute), and a
+/// pseudo-element that generates text where the kept box has no anonymous block for it, or none
+/// where it has one, fails the check.
+#[test]
+fn containers_with_their_own_generated_content_are_kept_whole() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.styles.set(
+        body,
+        ComputedStyle {
+            counter_reset: op("n", 0),
+            ..block()
+        },
+    );
+    let first = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            counter_increment: op("n", 1),
+            ..block()
+        },
+    );
+    d.text(first, "first");
+    let section = d.el(body, "section", block());
+    for t in ["one", "two"] {
+        let p = d.el(section, "p", block());
+        d.text(p, t);
+    }
+    d.doc.set_attribute(section, "title", "end");
+    d.styles.set_pseudo(
+        section,
+        PseudoElement::Before,
+        generated(vec![string("Part "), counter("n")]),
+    );
+    d.styles.set_pseudo(
+        section,
+        PseudoElement::After,
+        generated(vec![lode_css::ContentItem::Attr("title".into())]),
+    );
+    let last = d.el(body, "p", block());
+    let t = d.text(last, "last");
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The body fails at the first paragraph (counter properties below its root), which is
+    // generated again; the section whole (itself, two anonymous blocks and two paragraphs) and
+    // the last paragraph are taken on their own.
+    let all = reused(&d, &cache);
+    assert_eq!(all, 6);
+    assert_eq!(anonymous_texts(&d, section), ["Part 1", "end"]);
+    // The counter changes before the section: its `::before` is computed again.
+    d.styles.set(
+        first,
+        ComputedStyle {
+            counter_increment: op("n", 4),
+            ..block()
+        },
+    );
+    assert_eq!(reused(&d, &cache), all);
+    assert_eq!(anonymous_texts(&d, section), ["Part 4", "end"]);
+    assert!(d.doc.set_text(t, "last again"));
+    assert_eq!(reused(&d, &cache), all);
+    // A new attribute value for its `::after`.
+    assert!(d.doc.set_attribute(section, "title", "fin"));
+    assert_eq!(reused(&d, &cache), all);
+    assert_eq!(anonymous_texts(&d, section), ["Part 4", "fin"]);
+    // No attribute: the `::after` generates nothing, so the kept box has an anonymous block too
+    // many. The section is generated again, and the body fails there, before it reaches the
+    // first paragraph: the section's paragraphs and the body's are taken on their own. Then the
+    // section is kept without it.
+    assert!(d.doc.remove_attribute(section, "title"));
+    assert_eq!(reused(&d, &cache), all - 2);
+    assert_eq!(anonymous_texts(&d, section), ["Part 4"]);
+    assert_eq!(reused(&d, &cache), all - 1);
+    // The attribute again: the kept box has no anonymous block for it.
+    assert!(d.doc.set_attribute(section, "title", "back"));
+    assert_eq!(reused(&d, &cache), all - 2);
+    assert_eq!(anonymous_texts(&d, section), ["Part 4", "back"]);
+    assert_eq!(reused(&d, &cache), all);
+    // The same for the `::before`, which a counter style makes empty.
+    d.styles.set_pseudo(
+        section,
+        PseudoElement::Before,
+        generated(vec![lode_css::ContentItem::Attr("lang".into())]),
+    );
+    reused(&d, &cache);
+    assert_eq!(anonymous_texts(&d, section), ["back"]);
+    assert_eq!(reused(&d, &cache), all - 1);
+    assert!(d.doc.set_attribute(section, "lang", "Intro"));
+    assert_eq!(reused(&d, &cache), all - 2);
+    assert_eq!(anonymous_texts(&d, section), ["Intro", "back"]);
+    assert_eq!(reused(&d, &cache), all);
+    // Blank text: the run of the `::before` is blank now, which gets no anonymous block. (Where
+    // the kept box has none, the check refuses blank generated text too.)
+    assert!(d.doc.set_attribute(section, "lang", " "));
+    assert_eq!(reused(&d, &cache), all - 2);
+    assert_eq!(anonymous_texts(&d, section), ["back"]);
+    assert_eq!(reused(&d, &cache), all - 2);
 }

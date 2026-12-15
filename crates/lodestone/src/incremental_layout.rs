@@ -514,6 +514,89 @@ fn scrolled_auto_and_scroll_containers_follow_edits() {
     assert_eq!(reused_containers(&views[1]), 0);
 }
 
+/// Containers with their own `::before` and `::after` (`lode_layout` box reuse keeps them with
+/// the container and computes their text again; the container cache keys generated text by
+/// value): sections numbered by their `::before`, notes with an `attr()` `::after`, edits that
+/// renumber, change attributes, make the generated text blank or empty and move sections, every
+/// pass checked against a layout from scratch, and a quiet pass after each reusing boxes.
+#[test]
+fn containers_with_their_own_pseudo_elements_follow_edits() {
+    let mut html = String::from(
+        "<style>body{counter-reset:sec}section{counter-increment:sec}\
+         section::before{content:\"Part \" counter(sec)}\
+         .box::before{content:attr(title)}.box::after{content:\" [\" attr(data-k) \"]\"}\
+         .q::before{content:open-quote}.q::after{content:close-quote}</style>",
+    );
+    for s in 0..4 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><div class=box title=T{s} data-k=k{s}>"
+        ));
+        for p in 0..2 {
+            html.push_str(&format!("<p>Paragraph {p} of the box in section {s}.</p>"));
+        }
+        html.push_str(&format!(
+            "</div><p>After the box of section {s}.</p></section>"
+        ));
+    }
+    html.push_str("<p>last</p>");
+    let mut v = loaded(&html);
+    type Edit = fn(&mut super::DomEditor<'_>);
+    let edits: [Edit; 9] = [
+        |d| {
+            let s = d.elements_by_tag("section")[0];
+            d.detach(s);
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[1];
+            d.set_attribute(div, "data-k", "a longer key");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[0];
+            d.set_attribute(div, "title", " ");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[0];
+            d.remove_attribute(div, "title");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[0];
+            d.set_attribute(div, "title", "Back");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[2];
+            d.set_attribute(div, "class", "box q");
+        },
+        |d| {
+            let body = d.elements_by_tag("body")[0];
+            let s = d.elements_by_tag("section")[0];
+            assert!(d.append_child(body, s));
+        },
+        |d| {
+            let body = d.elements_by_tag("body")[0];
+            d.set_attribute(body, "style", "counter-reset:sec 10");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[1];
+            d.remove_attribute(div, "data-k");
+        },
+    ];
+    for (step, edit) in edits.into_iter().enumerate() {
+        v.mutate(edit);
+        v.pump(Instant::now());
+        verify(&v, step);
+        let before = v.page.as_ref().unwrap().layout_cache.reused_boxes();
+        v.mutate(|d| {
+            let p = *d.elements_by_tag("p").last().unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, if step % 2 == 0 { "last again" } else { "last" }));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        let kept = v.page.as_ref().unwrap().layout_cache.reused_boxes() - before;
+        assert!(kept >= 12, "after edit {step}: {kept} boxes reused");
+    }
+}
+
 /// Generated text that reads counters, quotes and attributes (`lode_layout` box reuse keeps
 /// such boxes and computes the text again at the box's place): headings numbered with
 /// `counter()` and `counters()`, quotes in paragraphs and in `q` elements, `attr()` text. The
@@ -2199,6 +2282,38 @@ fn measure_one_edit_in_a_page_with_scroll_containers() {
             "</div><p>Closing paragraph of section {s}.</p><p>Another closing paragraph.</p>\
              </section>"
         ));
+    }
+    measure_one_edit(&html);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_container_pseudo_elements() {
+    // As `measure_one_edit_in_a_nested_page`, but each section is numbered by its own `::before`
+    // (`counter()` of a counter the sections increment) and holds a box of three paragraphs with
+    // a `::before` string and an `::after` of `attr()`, as notes, asides and callouts are marked.
+    let mut html = String::from(
+        "<style>body{counter-reset:sec}section{margin:8px;padding:4px;counter-increment:sec}\
+         section::before{content:\"Part \" counter(sec)}.box{margin:4px;padding:2px}\
+         .box::before{content:\"Note: \"}.box::after{content:\" [\" attr(data-k) \"]\"}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><div class=box data-k=n{s}>"
+        ));
+        for p in 0..3 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of the note in section {s}, with enough words to wrap a \
+                 couple of lines.</p>"
+            ));
+        }
+        html.push_str("</div>");
+        for p in 0..5 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of section {s} with enough words to wrap a couple of lines.</p>"
+            ));
+        }
+        html.push_str("</section>");
     }
     measure_one_edit(&html);
 }
