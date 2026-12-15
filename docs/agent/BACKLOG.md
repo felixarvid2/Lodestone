@@ -2580,10 +2580,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   contexts needs a change in Boa 0.22; decided against patching Boa for now (shared compiled code
   would put one context's objects within another's reach, and a fork costs upkeep), so the work
   goes on with lazy bindings. Open:
-  the other bindings, which eager shims or Rust read when they install (ranges, the core
+  the other bindings, which eager shims or Rust read when they install (the core
   operations in walk and traversal, geometry, reader, fonts, idle, custom elements).
-  Streams, layout observers, media queries, screen and the TreeWalker and NodeIterator
-  factories are now lazy. Reading viewport dimensions does not install query objects.
+  Streams, layout observers, media queries, screen, the TreeWalker and NodeIterator factories,
+  ranges, selection, caret position and highlights are now lazy. Reading viewport dimensions
+  does not install query objects. Editing saves the selection factories without calling them.
 - [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
   option tables, and the native collections' proxy built with a prototype-less handler (see
   "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
@@ -2616,7 +2617,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   and private traversal state, including the live native cursor result and detached ID lookup.
   Media queries and screen orientation use captured event targets. Layout observers keep
   their margins, queues, target records and geometry out of replaceable page operations.
-  Left: streams, `Range`/`Selection`, URL,
+  Live ranges, selection and cursor positions read private boundary snapshots by index. Edits
+  use captured node operations and private plans. Selection changes use the original task queue.
+  Left: streams, URL,
   internal transformers in compression and streams,
   `await`/`.then` on internal promises and the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).

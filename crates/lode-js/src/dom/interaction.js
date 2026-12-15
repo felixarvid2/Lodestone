@@ -7,7 +7,12 @@
     const pop=bind(Array.prototype.pop),push=bind(Array.prototype.push);
     const find=bind(Array.prototype.find),indexOf=bind(Array.prototype.indexOf);
     const attr=bind(Element.prototype.getAttribute), dispatch=bind(EventTarget.prototype.dispatchEvent);
-    const doc=document, selection=document.getSelection(), E=DOMException;
+    // Saving a lazy method keeps the original callable even when the page
+    // later deletes or replaces the property. Editing first calls it on use.
+    const doc=document, getSelection=bind(Document.prototype.getSelection), E=DOMException;
+    const createRange=bind(Document.prototype.createRange);
+    let cache;
+    const current=()=>cache??=getSelection(doc);
     const editor=HTMLElement.prototype;
     def(editor,"contentEditable",{__proto__:null,configurable:true,get(){
         const v=attr(this,"contenteditable")?.toLowerCase();
@@ -46,6 +51,7 @@
         return nodes;
     }
     function move(el,cmd,extend){
+        const selection=current();
         const nodes=textNodes(el);
         let n=selection.focusNode,x=selection.focusOffset;
         if(cmd==="selectAll"){
@@ -81,18 +87,18 @@
         const parent=n.nodeType===3?n.parentElement:n;
         const block=parent.closest("p,div,li");
         const split=block&&block!==el&&el.contains(block)?block:el;
-        const r=doc.createRange();r.setStart(n,x);r.setEnd(split,split.childNodes.length);
+        const r=createRange(doc);r.setStart(n,x);r.setEnd(split,split.childNodes.length);
         const p=doc.createElement("p");p.append(r.extractContents());
         if(!p.firstChild)p.append(doc.createElement("br"));
         if(split===el)el.append(p);else split.after(p);
-        selection.collapse(find(textNodes(el),t=>p.contains(t))??p,0);
+        current().collapse(find(textNodes(el),t=>p.contains(t))??p,0);
     }
     const input={__proto__:null,insertFromComposition:"insertFromComposition",insertText:"insertText",insertParagraph:"insertParagraph",delete:"deleteContentBackward",
         forwardDelete:"deleteContentForward",paste:"insertFromPaste",cut:"deleteByCut"};
     let editing=false;
     function command(el,cmd,value,extend=false){
         if(!el||editing||value.length>65536)return false;
-        const s=selection;
+        const s=current();
         if(!s.rangeCount||!el.contains(s.anchorNode)||!el.contains(s.focusNode)){
             const nodes=textNodes(el),end=nodes[nodes.length-1];s.collapse(end??el,end?.data.length??0);
         }
@@ -138,8 +144,8 @@
             {
                 const result=transfer(cmd,el,n,data,x,y);
                 if(result===undefined&&(cmd==="cut"||cmd==="copy")&&el&&host(el)
-                    &&!selection.isCollapsed&&host(el).contains(selection.anchorNode)&&host(el).contains(selection.focusNode)){
-                    const text=selection.toString();
+                    &&!current().isCollapsed&&host(el).contains(current().anchorNode)&&host(el).contains(current().focusNode)){
+                    const text=current().toString();
                     if(cmd==="cut"&&text&&text.length<=65536)command(host(el),"cut","");
                     return text;
                 }
@@ -164,6 +170,7 @@
         }
         if(cmd==="accesskey"){el.click();return true}
         if(cmd==="place"){
+            const selection=current();
             if(extend&&selection.rangeCount&&el.contains(selection.anchorNode))selection.extend(n,x);
             else selection.setBaseAndExtent(n,x,n,x);
             return true;

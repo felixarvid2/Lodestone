@@ -2146,14 +2146,15 @@ on the documents that scripts can create and modify.
   keys and cursor state, fetch, `Headers`,
   `FormData`, `Request`, `Response`, XHR, abort signals, file reader, drag and clipboard data,
   blob, structured clone, cookie store, idle callbacks, user timing, the timeline's entry buffers,
-  highlights, custom element definitions and Web Crypto key records): they call
+  range edit plans, selection state, highlights, custom element definitions and Web Crypto key
+  records): they call
   originals captured before any page script and loop by index over prototype-less internal arrays
   and records. `tests/call_time_builtins.rs` includes a cookie jar and a database area. The
   events these bindings fire themselves (progress, font loading, cookie change, version change,
   drag, clipboard, toggle and composition) are made by the original
   parent constructor, and every init record they hand an event constructor has no prototype, so
   that a parent the page swaps under the interface never runs. Not yet audited: the
-  `Range` and `Selection` part of ranges and URL, plus `await` and `.then`
+  URL binding and `await` and `.then`
   on internal promises (fetch, XHR, file reader). The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the

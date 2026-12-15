@@ -2856,3 +2856,30 @@ fn detached_images_obey_csp_and_reject_a_replaced_decode() {
         );
     });
 }
+
+#[test]
+fn editing_uses_the_original_lazy_selection_factory() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<div id=a contenteditable>abc</div>
+        <script>
+        const el=document.getElementById('a');
+        const initial=typeof Object.getOwnPropertyDescriptor(window,'Range').get;
+        const read=Document.prototype.getSelection;
+        Document.prototype.getSelection=()=>{throw Error("page callback")};
+        window.getSelection=()=>{throw Error("page callback")};
+        el.focus();
+        document.execCommand('selectAll');
+        console.log(initial,String(read.call(document)),typeof Range);
+        document.execCommand('insertText',false,'x');
+        console.log(el.textContent,read.call(document).isCollapsed);
+        </script>"#,
+        );
+        assert_eq!(
+            messages(&events),
+            ["function abc function", "x true"],
+            "{events:?}"
+        );
+    });
+}

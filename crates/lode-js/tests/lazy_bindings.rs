@@ -86,7 +86,8 @@ const NAMES: &str = r#"(() => {
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
-        "Screen", "ScreenOrientation", "XPathExpression", "XPathEvaluator", "XPathResult"];
+        "Screen", "ScreenOrientation", "Range", "Selection", "CaretPosition", "getSelection",
+        "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
     out.push("global:" + g.map(flags(globalThis)).join(","));
@@ -165,7 +166,7 @@ fn touch(c: &mut Page) {
         "typeof indexedDB + typeof URLPattern",
         "typeof WritableStream + typeof IntersectionObserver",
         "typeof XPathResult + typeof Intl + typeof TreeWalker",
-        "typeof matchMedia",
+        "typeof matchMedia + typeof Range",
     ] {
         text(c, src);
     }
@@ -412,6 +413,15 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             "const f=matchMedia; matchMedia=1; String(f('all') instanceof MediaQueryList)+matchMedia",
             "delete window.Screen; typeof screen + typeof Screen",
             "typeof __lodeMediaChange() + typeof MediaQueryList",
+            "String(document.getSelection() === getSelection()) + typeof StaticRange",
+            "typeof document.caretRangeFromPoint(1,1) + typeof Range",
+            "String(new Range().collapsed) + typeof Selection",
+            "String(CSS.highlights instanceof HighlightRegistry) + typeof document.createRange",
+            "CSS.highlights = 1; String(CSS.highlights instanceof HighlightRegistry)",
+            "const f = document.createRange; delete Document.prototype.createRange; \
+             String(f.call(document).collapsed) + typeof document.createRange",
+            "Range = 1; String(document.createRange().collapsed) + Range",
+            "delete window.Selection; typeof getSelection() + typeof Selection",
             // Boa's inline caches: a site that installed a binding is used again.
             "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
             "let r = 0; for (let i = 0; i < 3; i++) r += new CSSStyleSheet().cssRules.length + IDBKeyRange.only(i).lower; String(r)",
@@ -582,6 +592,9 @@ fn installing_never_calls_page_code() {
             "typeof ResizeObserver",
             "typeof TreeWalker",
             "typeof MediaQueryList",
+            "typeof CSS.highlights",
+            "typeof Range",
+            "typeof document.createRange().collapsed",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {

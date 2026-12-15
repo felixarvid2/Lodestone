@@ -44,6 +44,42 @@ pub(super) static ITERATORS: lazy::Binding = lazy::Binding {
     hooks: &[super::positions::create, super::positions::access],
 };
 
+pub(super) static RANGES: lazy::Binding = lazy::Binding {
+    source: include_str!("ranges.js"),
+    hooks: &[
+        super::positions::create,
+        super::positions::access,
+        super::positions::rects,
+        super::positions::selection,
+        super::positions::highlights,
+        super::positions::caret,
+    ],
+};
+
+// After walk.js has installed core node operations and before any page script.
+const RANGE_CAPTURE: &str = r#"(function(){
+    "use strict";
+    const desc=Object.getOwnPropertyDescriptor, bind=f=>Function.call.bind(f);
+    const getter=(p,k)=>bind(desc(p,k).get);
+    const N=Node.prototype, D=Document.prototype, C=CharacterData.prototype, E=Element.prototype;
+    const M=Map.prototype, S=Set.prototype, L=NodeList.prototype;
+    return Object.freeze({
+        __proto__:null,cmp:bind(N.compareDocumentPosition),root:bind(N.getRootNode),
+        type:getter(N,"nodeType"),parent:getter(N,"parentNode"),next:getter(N,"nextSibling"),
+        previous:getter(N,"previousSibling"),owner:getter(N,"ownerDocument"),
+        contains:bind(N.contains),children:getter(N,"childNodes"),count:getter(L,"length"),item:bind(L.item),
+        data:getter(C,"data"),setData:bind(desc(C,"data").set),text:getter(N,"textContent"),
+        deleteData:bind(C.deleteData),split:bind(Text.prototype.splitText),clone:bind(N.cloneNode),
+        fragment:bind(D.createDocumentFragment),append:bind(N.appendChild),insert:bind(N.insertBefore),
+        remove:bind(N.removeChild),replace:bind(E.replaceChildren),rects:bind(E.getClientRects),
+        Rect:DOMRect,rectData:bind(DOMRectReadOnly.prototype.toJSON),min:Math.min,max:Math.max,
+        Set,eachMap:bind(M.forEach),eachSet:bind(S.forEach),setHas:bind(S.has),setAdd:bind(S.add),
+        setDelete:bind(S.delete),setClear:bind(S.clear),setSize:getter(S,"size"),
+        setValues:bind(S.values),setEntries:bind(S.entries),mapSize:getter(M,"size"),
+        mapEntries:bind(M.entries),mapValues:bind(M.values),mapKeys:bind(M.keys)
+    });
+})()"#;
+
 pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsResult<()> {
     factory(
         ctx,
@@ -77,17 +113,29 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
         ],
         Some(nodes),
     )?;
-    factory(
+    let css = global
+        .get(boa_engine::js_string!("CSS"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let captured = lazy::capture(ctx, RANGE_CAPTURE)?;
+    lazy.defer_with(
         ctx,
-        include_str!("ranges.js"),
+        &RANGES,
         &[
-            super::positions::create,
-            super::positions::access,
-            super::positions::rects,
-            super::positions::selection,
-            super::positions::highlights,
-            super::positions::caret,
+            (&global, "CaretPosition", lazy::HIDDEN),
+            (&p.document, "caretPositionFromPoint", lazy::METHOD),
+            (&p.document, "caretRangeFromPoint", lazy::METHOD),
+            (&global, "Range", lazy::HIDDEN),
+            (&global, "Selection", lazy::HIDDEN),
+            (&p.document, "createRange", lazy::METHOD),
+            (&p.document, "getSelection", lazy::METHOD),
+            (&global, "getSelection", lazy::HIDDEN),
+            (&global, "StaticRange", lazy::HIDDEN),
+            (&global, "Highlight", lazy::HIDDEN),
+            (&global, "HighlightRegistry", lazy::HIDDEN),
+            (&css, "highlights", lazy::READ_ONLY | lazy::ENUMERABLE),
         ],
+        Some(captured),
     )?;
     factory(
         ctx,
