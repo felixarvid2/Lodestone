@@ -2302,7 +2302,7 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   `multiple`), each option on its own line, selected options highlighted, and click, Shift+click,
   Ctrl+click and arrow-key selection through the `lodestone` input API; form submission sends every
   selected option. Layout, pixel and submission tests.
-- [ ] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,
+- [x] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,
   `min`/`max`/`step`, `minlength`/`maxlength` and `type=email|url` make a control invalid;
   `:valid`/`:invalid` (and `:user-valid`/`:user-invalid` after interaction) match; an implicit or
   button submission with an invalid control is blocked unless the form has `novalidate` or the
@@ -2340,6 +2340,12 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
+- [ ] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
+  through all subresource loaders. Keep detailed cross-origin timings and sizes zero until
+  every hop is accounted for. Provide the missing phase timestamps and byte counts.
+- [ ] (claude session) Define the lifetime, consumption and propagation of transient user
+  activation across native input dispatches and frame contexts. Clipboard writes and
+  fullscreen currently require both a live trusted input dispatch and a host grant.
 - [x] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
   default): decide how the View shares its document with a script context (the
   `Rc<RefCell<Document>>` question in JS_GATE.md), run a script thread with a large explicit stack,
@@ -2832,25 +2838,25 @@ activation uses the core's transient activation; anything that reaches outside t
 system clipboard, fullscreen, permissions) goes through a host `ViewEvent` and is refused by
 default when no host answers.
 
-- [ ] (claimed: claude) Mouse and pointer boundary events: `mouseover`, `mouseout`, `mouseenter`,
+- [x] (claimed: claude) Mouse and pointer boundary events: `mouseover`, `mouseout`, `mouseenter`,
   `mouseleave` and the `pointerover` / `pointerout` / `pointerenter` / `pointerleave` equivalents
   with `relatedTarget`, fired when the element under the pointer changes (also when the DOM or
   layout moves it there), `enter` / `leave` not bubbling and fired along the ancestor chain, and
   `auxclick` for the middle button. Update the event table in `lodestone/src/dom_events.rs`.
   Tests through `lodestone`.
-- [ ] (claimed: claude) The constraint validation API on top of the constraint validation task in
+- [x] (claimed: claude) The constraint validation API on top of the constraint validation task in
   part 16: `validity` (`ValidityState` with every flag), `willValidate`, `validationMessage`,
   `checkValidity`, `reportValidity`, `setCustomValidity`, the cancelable `invalid` event, and
   `requestSubmit` running validation, on `input`, `select`, `textarea`, `button`, `fieldset`,
   `output`, `object` and `form`. Tests in `lode-js` and through `lodestone`.
-- [ ] (claimed: claude) Form-associated custom elements: `static formAssociated`,
+- [x] (claimed: claude) Form-associated custom elements: `static formAssociated`,
   `attachInternals()` and `ElementInternals` (`setFormValue` with a string, `File` or `FormData`,
   `setValidity`, `form`, `labels`, `willValidate`, `validity`, `validationMessage`,
   `checkValidity`, `reportValidity`, `states` with the `:state()` pseudo-class), the
   `formAssociatedCallback`, `formResetCallback` and `formDisabledCallback` reactions, and their
   values in `FormData` and form submission. `formStateRestoreCallback` is documented as not
   supported (no session history restore). Tests in `lode-js` and through `lodestone`.
-- [ ] (claimed: claude) Editing: `contenteditable` (`true`, `false`, `plaintext-only`),
+- [x] (claimed: claude) Editing: `contenteditable` (`true`, `false`, `plaintext-only`),
   `isContentEditable`, `document.designMode`; a caret placed by click and moved with the arrow,
   Home and End keys; text insertion, Backspace, Delete and Enter (a new paragraph) through the
   existing keyboard path; the cancelable `beforeinput` and the `input` event with `inputType` and
@@ -2858,26 +2864,26 @@ default when no host answers.
   painted. `execCommand` supports `insertText`, `delete`, `forwardDelete`, `insertParagraph` and
   `selectAll` and returns `false` for the rest (documented). Caps on the edit size. Pixel tests
   and `lodestone` tests.
-- [ ] (claimed: claude) Clipboard events and the async clipboard: `copy`, `cut` and `paste` as
+- [x] (claimed: claude) Clipboard events and the async clipboard: `copy`, `cut` and `paste` as
   cancelable `ClipboardEvent`s with `clipboardData` (`DataTransfer` with text items) around the
   existing Ctrl/Meta+C and embedder paste paths in `lodestone/src/forms.rs`;
   `navigator.clipboard.writeText` only with transient activation, through a host `ViewEvent`;
   `readText`, `read` and `write` reject with `NotAllowedError` unless the host grants them
   (headless: never). Tests through `lodestone`.
-- [ ] (claimed: claude) Drag and drop inside a page: the `draggable` attribute (links and images
+- [x] (claimed: claude) Drag and drop inside a page: the `draggable` attribute (links and images
   draggable by default), `dragstart`, `drag`, `dragenter`, `dragover`, `dragleave`, `drop` and
   `dragend` as `DragEvent`s from pointer input, `DataTransfer` with string items, `effectAllowed`
   and `dropEffect`, its protected mode (items readable only in `drop`), and `setDragImage`
   accepted but not painted (documented). Drags from or to other applications and files are not
   supported. Tests through `lodestone`.
-- [ ] (claimed: claude) Fullscreen and permissions: `element.requestFullscreen()` (transient
+- [x] (claimed: claude) Fullscreen and permissions: `element.requestFullscreen()` (transient
   activation, a host `ViewEvent` to grant it, refused in a frame without `allowfullscreen` or in a
   sandbox without it), `document.exitFullscreen()`, `fullscreenElement`, `fullscreenEnabled`,
   `:fullscreen` and its `::backdrop` on the top layer of part 22, Escape leaving fullscreen, and
   the `fullscreenchange` / `fullscreenerror` events; `navigator.permissions.query` answering from
   the host for the names the engine knows (`clipboard-read`, `clipboard-write`, `notifications`,
   `geolocation`), `denied` headless, `TypeError` for unknown names. Pixel and `lodestone` tests.
-- [ ] (claimed: claude) Performance timeline: `PerformanceObserver` (`observe` with `type` /
+- [x] (claimed: claude) Performance timeline: `PerformanceObserver` (`observe` with `type` /
   `buffered` and `entryTypes`, `supportedEntryTypes`), `getEntries`, `getEntriesByType`,
   `getEntriesByName`, `PerformanceNavigationTiming` for the document, `PerformanceResourceTiming`
   for subresources and script fetches, and `first-paint` / `first-contentful-paint`. Cross-origin
@@ -2886,7 +2892,7 @@ default when no host answers.
   a `(claude session)` task and zero them all until it does. Times keep the resolution of
   `performance.now`. A buffer of 250 resource entries with `resourcetimingbufferfull` and
   `setResourceTimingBufferSize`. Tests through `lodestone`.
-- [ ] (claimed: claude) Messaging: `MessageChannel` and `MessagePort` (`postMessage`, `start`,
+- [x] (claimed: claude) Messaging: `MessageChannel` and `MessagePort` (`postMessage`, `start`,
   `close`, `onmessage` starting the port, `messageerror`), ports transferred through
   `window.postMessage` to frames and through other ports, using the `structuredClone` of part 22,
   and `BroadcastChannel` between the same-origin contexts of one view (the page and its frames;

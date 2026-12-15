@@ -777,6 +777,23 @@ Clipboard access is plain text. A read needs an explicit Text reply. Fullscreen 
 uses the top layer and exits on Escape or exitFullscreen. A second top layer prevents entry.
 The host manages the OS window. PermissionStatus is a snapshot.
 
+### Performance timeline and messaging
+
+PerformanceObserver reads User Timing, navigation, resource and paint entries on the
+performance.now clock. It supports entryTypes or type with buffered delivery. A pump delivers
+completed network images, stylesheets, fonts, external classic scripts and Fetch responses.
+First paint is recorded by render, first contentful paint when the list includes text or an
+image. Navigation milestones are approximate. Unavailable network phases and sizes are zero.
+Only a basic Fetch response exposes body length and status. Other origins stay redacted even
+when a response has Timing-Allow-Origin until the loaders carry a verified result through
+every hop.
+
+MessageChannel pairs start paused. Setting onmessage starts a port, while addEventListener
+needs start(). Window and port messages accept arrays of transferred ports and clone the rest
+of the graph using the history codec. Only the receiver can use a transferred endpoint.
+BroadcastChannel connects nonopaque contexts with the same core origin in one View. Delivery
+uses the existing window task pump.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
