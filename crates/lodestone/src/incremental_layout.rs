@@ -382,6 +382,138 @@ fn lists_in_reused_containers_follow_renumbering_edits() {
     }
 }
 
+/// The handle of the element with id `id` in the page of `v`.
+fn handle(v: &View, id: &str) -> crate::NodeHandle {
+    let doc = &v.page.as_ref().unwrap().document;
+    let n = doc
+        .descendants(doc.root())
+        .find(|&n| doc.element(n).and_then(|e| e.id()) == Some(id))
+        .unwrap();
+    crate::NodeHandle::of(n)
+}
+
+/// `overflow: auto` and `scroll` boxes reused whole by the `lode_layout` container cache while
+/// the user and script scroll them: a view with the cache and one laid out from scratch on every
+/// pass get the same input and edits (the content of a scrolled box shrinks, so its offset is
+/// clamped; a box stops and starts scrolling; text changes inside and around), and after each
+/// their layouts, scroll offsets, scrollbars and display lists (scrolled content, scrollbars)
+/// are equal.
+#[test]
+fn scrolled_auto_and_scroll_containers_follow_edits() {
+    let mut html = String::from(
+        "<style>body{margin:0} .a{overflow:auto;height:40px} .s{overflow:scroll;height:30px}\
+         .h{overflow:hidden;height:30px} p{margin:2px 0}</style>",
+    );
+    for s in 0..4 {
+        html.push_str(&format!("<div id=a{s} class=a>"));
+        for p in 0..4 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of box {s} with a few words.</p>"
+            ));
+        }
+        html.push_str(&format!("</div><div id=s{s} class=s>"));
+        for p in 0..3 {
+            html.push_str(&format!("<p>Line {p} of the scrolling box {s}.</p>"));
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("<p id=last>last</p>");
+    let mut views = [loaded(&html), loaded(&html)];
+    views[1].page.as_mut().unwrap().layout_cache = lode_layout::LayoutCache::new();
+    let same = |views: &[View; 2], step: usize| {
+        let [a, b] = views;
+        let (pa, pb) = (a.page.as_ref().unwrap(), b.page.as_ref().unwrap());
+        assert!(pa.layout == pb.layout, "after edit {step}: layouts differ");
+        assert_eq!(pa.offsets, pb.offsets, "after edit {step}");
+        assert_eq!(
+            format!("{:?}", a.scrollbars()),
+            format!("{:?}", b.scrollbars()),
+            "after edit {step}"
+        );
+        assert!(
+            pa.display_list == pb.display_list,
+            "after edit {step}: {}",
+            super::first_debug_difference(&pa.display_list, &pb.display_list)
+        );
+    };
+    for v in &mut views {
+        v.pump(Instant::now());
+        // The user scrolls the first `auto` box (at the top of the page) with the wheel, and
+        // script scrolls the second `scroll` box.
+        v.send_input(super::InputEvent::WheelAt {
+            x: 20.0,
+            y: 20.0,
+            delta_x: 0.0,
+            delta_y: 25.0,
+        });
+        let s1 = handle(v, "s1");
+        assert!(v.set_scroll_offset_of(s1, 0.0, 12.0).is_some());
+        v.pump(Instant::now());
+    }
+    let a0 = handle(&views[0], "a0");
+    assert!(views[0].scroll_offset_of(a0).unwrap().1 > 0.0);
+    same(&views, 0);
+    type Edit = fn(&mut super::DomEditor<'_>);
+    let edits: [Edit; 7] = [
+        |d| {
+            let p = d.element_by_id("last").unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, "last again"));
+        },
+        |d| {
+            // A text edit in the scrolled `auto` box.
+            let a = d.element_by_id("a0").unwrap();
+            let p = d.children(a)[1];
+            let t = d.children(p)[0];
+            assert!(d.set_text(
+                t,
+                "a longer paragraph that wraps onto more lines than before"
+            ));
+        },
+        |d| {
+            // Its content shrinks: the offset is clamped.
+            let a = d.element_by_id("a0").unwrap();
+            for p in d.children(a).into_iter().skip(1) {
+                d.detach(p);
+            }
+        },
+        |d| {
+            let s = d.element_by_id("s1").unwrap();
+            d.set_attribute(s, "class", "h");
+        },
+        |d| {
+            let s = d.element_by_id("s1").unwrap();
+            d.set_attribute(s, "class", "a");
+        },
+        |d| {
+            let s = d.element_by_id("s2").unwrap();
+            d.remove_attribute(s, "class");
+        },
+        |d| {
+            let p = d.element_by_id("last").unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, "last"));
+        },
+    ];
+    for (step, edit) in edits.into_iter().enumerate() {
+        for v in &mut views {
+            v.mutate(edit);
+            v.pump(Instant::now());
+            // More wheel input after the edit.
+            v.send_input(super::InputEvent::WheelAt {
+                x: 20.0,
+                y: 20.0,
+                delta_x: 0.0,
+                delta_y: if step % 2 == 0 { 7.0 } else { -4.0 },
+            });
+            v.pump(Instant::now());
+        }
+        same(&views, step + 1);
+    }
+    assert!(reused_containers(&views[0]) >= 6);
+    assert_eq!(reused_containers(&views[1]), 0);
+}
+
 /// Generated text that reads counters, quotes and attributes (`lode_layout` box reuse keeps
 /// such boxes and computes the text again at the box's place): headings numbered with
 /// `counter()` and `counters()`, quotes in paragraphs and in `q` elements, `attr()` text. The

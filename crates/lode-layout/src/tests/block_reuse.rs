@@ -1527,13 +1527,15 @@ fn floats_in_flow_root_containers_are_reused_whole() {
     }
 }
 
-/// Containers with `overflow: hidden` (a scroll container only script scrolls, and a block
-/// formatting context) and `overflow: clip` (neither) are reused whole: a `hidden` one as an
-/// entry's root with its floats, a `clip` one at any level. Their clipped text (`text-overflow:
-/// ellipsis`, read from the clipping container by the anonymous block of its loose text, and by
-/// a clipping paragraph from its own style) and their scroll containers equal those of a fresh
-/// layout. `auto` and `scroll` are refused, and so is a `clip` root with a float (`clip` makes no
-/// formatting context, so the float reaches the content after it).
+/// Containers with `overflow: hidden`, `auto` or `scroll` (scroll containers, which script or
+/// the user scrolls, and block formatting contexts) and `overflow: clip` (neither) are reused
+/// whole: a scroll container as an entry's root with its floats, a `clip` one at any level.
+/// Their clipped text (`text-overflow: ellipsis`, read from the clipping container by the
+/// anonymous block of its loose text, and by a clipping paragraph from its own style), their
+/// scroll containers (scrollport, area, which axes the user scrolls, always shown scrollbars),
+/// their trees scrolled by an offset and their scroll frames equal those of a fresh layout. A
+/// `clip` root with a float is refused (`clip` makes no formatting context, so the float reaches
+/// the content after it).
 #[test]
 fn clipping_containers_are_reused_whole() {
     use lode_css::Overflow;
@@ -1596,12 +1598,20 @@ fn clipping_containers_are_reused_whole() {
         assert!(cached == fresh);
         let scrolled = crate::scroll_containers(&cached);
         assert_eq!(scrolled, crate::scroll_containers(&fresh));
-        // A script scroll offset of the `hidden` root (its content overflows it below, until it
-        // stops clipping) is applied to the laid-out tree: the scrolled trees and their scroll
-        // frames are equal too.
-        if let Some(hidden) = scrolled.iter().find(|c| c.node == root) {
-            assert!(hidden.max_y() > 0.);
-            let offsets = [(root, (0., 9.))].into_iter().collect();
+        // A script scroll offset of the `hidden` root and user scroll offsets of the `auto` and
+        // `scroll` ones (their content overflows them below, until they stop clipping), clamped
+        // to the scrollable area as the embedder clamps them, are applied to the laid-out tree:
+        // the scrolled trees and their scroll frames are equal too.
+        let offsets: std::collections::HashMap<_, _> = scrolled
+            .iter()
+            .filter(|c| roots.contains(&c.node))
+            .map(|c| {
+                assert!(c.max_y() > 0.);
+                assert_eq!(c.user_y, c.node != root);
+                (c.node, c.clamp((3., 9.)))
+            })
+            .collect();
+        if !offsets.is_empty() {
             let (cached, fresh) = (
                 crate::apply_scroll(&cached, &offsets),
                 crate::apply_scroll(&fresh, &offsets),
@@ -1612,26 +1622,36 @@ fn clipping_containers_are_reused_whole() {
         cache.reused_containers() - containers
     };
     layout(&d, &cache);
-    // The `hidden` root (its float is its own) and the section with its `clip` container.
-    assert_eq!(layout(&d, &cache), 2);
+    // The three scroll container roots (their floats are their own) and the section with its
+    // `clip` container.
+    assert_eq!(layout(&d, &cache), 4);
     assert!(d.doc.set_text(t, "last again"));
-    assert_eq!(layout(&d, &cache), 2);
+    assert_eq!(layout(&d, &cache), 4);
     // A text edit in the `hidden` container: laid out again, then reused.
     let loose = d.doc.children(roots[0]).next().unwrap();
     assert!(
         d.doc
             .set_text(loose, "other loose text, also long enough to be cut off")
     );
-    assert_eq!(layout(&d, &cache), 1);
-    assert_eq!(layout(&d, &cache), 2);
+    assert_eq!(layout(&d, &cache), 3);
+    assert_eq!(layout(&d, &cache), 4);
+    // A text edit in the `scroll` container.
+    let beside = d.doc.children(p_of(&d, roots[2])).next().unwrap();
+    assert!(d.doc.set_text(beside, "beside"));
+    assert_eq!(layout(&d, &cache), 3);
+    assert_eq!(layout(&d, &cache), 4);
     // A text edit in the clipping paragraph.
     let t = d.doc.children(p_of(&d, clip)).next().unwrap();
     assert!(d.doc.set_text(
         t,
         "a new clipping paragraph, still long enough to be cut off"
     ));
-    assert_eq!(layout(&d, &cache), 1);
-    assert_eq!(layout(&d, &cache), 2);
+    assert_eq!(layout(&d, &cache), 3);
+    assert_eq!(layout(&d, &cache), 4);
+    // The `auto` container scrolls always.
+    d.styles.set(roots[1], overflow(Overflow::Scroll));
+    assert_eq!(layout(&d, &cache), 3);
+    assert_eq!(layout(&d, &cache), 4);
     // The `hidden` container stops clipping: its float reaches the content after it.
     d.styles.set(roots[0], block());
     assert_eq!(layout(&d, &cache), 0);

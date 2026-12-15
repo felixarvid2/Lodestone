@@ -786,13 +786,12 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 // float relayouts, which a float placed beside the last line of an anonymous block takes from
 // and a block that avoids floats (one that establishes a formatting context of its own) can
 // take from, so neither is in such an entry. `overflow` other than `visible` and `clip` also
-// establishes a block formatting context: a root with `overflow: hidden` ([`hidden_root`]) is
-// taken as a `flow-root` root is. It is a scroll container that only script scrolls, and layout
-// does not read its scroll offset: the box is laid out for offset zero, and its scrollport,
-// scrollable overflow area and offset are computed from the laid-out tree after layout
-// (`crate::scroll`), so a stored result gives them as a fresh layout does. `auto` and `scroll`
-// are laid out by the same code (overlay scrollbars, no gutter), but are still refused, and so is
-// a scroll container below an entry's root.
+// establishes a block formatting context: a root with `overflow: hidden`, `auto` or `scroll`
+// ([`scroll_root`]) is taken as a `flow-root` root is. It is a scroll container, and layout
+// does not read its scroll offset, whether script or the user set it: the box is laid out for
+// offset zero, and its scrollport, scrollable overflow area, scrollbars and offset are computed
+// from the laid-out tree after layout (`crate::scroll`), so a stored result gives them as a
+// fresh layout does. A scroll container below an entry's root is refused.
 
 /// Most container entries.
 pub(crate) const MAX_CONTAINERS: usize = 2048;
@@ -963,27 +962,27 @@ fn lays_out_visible(s: &ComputedStyle) -> bool {
         && matches!(s.overflow_y, Overflow::Visible | Overflow::Clip)
 }
 
-/// Whether the `overflow` of the entry root `s` makes it a scroll container that only script
-/// scrolls: `hidden` on an axis, and `hidden`, `clip` or `visible` on the other (as computed,
-/// `visible` with `hidden` is `auto`, so in practice both axes are `hidden`, or `hidden` and
-/// `clip`). Such a box establishes a block formatting context (see `establishes_bfc` in
-/// `block.rs`), whose floats are its own as a `flow-root`'s are. Layout is done for scroll
-/// offset zero, and the scrollport, the scrollable overflow area and any script scroll offset
-/// are computed from the laid-out tree after layout (`crate::scroll`), so a stored result gives
-/// them as a fresh layout does. `auto` and `scroll` are refused: user scrolling and
-/// scrollbars are not part of layout either (overlay scrollbars, no gutter), but they are not
-/// taken until that is checked as closely.
-fn hidden_root(s: &ComputedStyle) -> bool {
-    let ok = |o| matches!(o, Overflow::Visible | Overflow::Clip | Overflow::Hidden);
-    ok(s.overflow_x)
-        && ok(s.overflow_y)
-        && (s.overflow_x == Overflow::Hidden || s.overflow_y == Overflow::Hidden)
+/// Whether the `overflow` of the entry root `s` makes it a scroll container: `hidden`, `auto` or
+/// `scroll` on an axis (`hidden` is scrolled by script only, `auto` and `scroll` by the user
+/// too). Such a box establishes a block formatting context (see `establishes_bfc` in
+/// `block.rs`), whose floats are its own as a `flow-root`'s are, and every layout read of
+/// `overflow` treats the three alike: a formatting context, no ratio growth of an automatic
+/// height, the baseline of an inline-block at its bottom margin edge, `text-overflow` (the
+/// style is in the key either way). Layout is done for scroll offset zero: scrollbars are
+/// overlays painted by the embedder, so no gutter is reserved (`scroll` and `auto` lay out like
+/// `hidden`, see the crate docs), and the scrollport, the scrollable overflow area, whether a
+/// scrollbar shows (`scroll`, or `auto` when the content overflows) and every scroll offset,
+/// set by script or by the user and clamped to the area, are computed from the laid-out tree
+/// after layout (`crate::scroll`, and the offsets the embedder keeps by element), so a stored
+/// result gives them as a fresh layout does.
+fn scroll_root(s: &ComputedStyle) -> bool {
+    s.overflow_x.is_scrollable() || s.overflow_y.is_scrollable()
 }
 
 /// Whether the entry root `s` establishes a block formatting context, whose floats are its own:
-/// `display: flow-root`, or [`hidden_root`] (see [`walk`]).
+/// `display: flow-root`, or [`scroll_root`] (see [`walk`]).
 fn bfc_root(s: &ComputedStyle) -> bool {
-    s.display == Display::FlowRoot || hidden_root(s)
+    s.display == Display::FlowRoot || scroll_root(s)
 }
 
 /// The children of `b` when it is a plain block container: an element's block box in normal flow
@@ -1005,7 +1004,7 @@ fn plain_container(b: &BoxNode, root: bool) -> Option<&[BoxNode]> {
         }
         && s.float == Float::None
         && s.column_span == ColumnSpan::None
-        && (lays_out_visible(s) || (root && hidden_root(s)))
+        && (lays_out_visible(s) || (root && scroll_root(s)))
         && !s.is_multicol()
         && !s.size_keywords.any()
         && s.effective_line_clamp().is_none()
@@ -1159,7 +1158,7 @@ fn plain_leaf<'b, T: TextSystem>(
 }
 
 /// Whether `b` may be looked up or stored as a container entry: a plain container (or a
-/// `flow-root` or `overflow: hidden` one, which may hold floats, see the section comment) laid
+/// `flow-root` or scroll container one, which may hold floats, see the section comment) laid
 /// out where no float of the formatting context can reach it.
 pub(crate) fn container_root<T: TextSystem>(engine: &BlockLayout<'_, T>, b: &BoxNode) -> bool {
     plain_container(b, true).is_some() && engine.floats.borrow().is_empty()
@@ -1171,7 +1170,7 @@ enum Floats {
     /// The entry's root does not establish a block formatting context: no float may be in its
     /// subtree (one would reach the content after it).
     None,
-    /// In the block formatting context of a `flow-root` or `overflow: hidden` root, before its
+    /// In the block formatting context of a `flow-root` or scroll container root, before its
     /// first float in tree order: the floats of the context are empty when the block is laid out.
     Before,
     /// After a float of that context (or the float itself): laid out in place.
@@ -1191,7 +1190,7 @@ fn walk<'b, T: TextSystem>(
     mut leaf: impl FnMut(TextBlock<'b>, &mut LayoutBox) -> bool,
     mut marker: impl FnMut(Option<(&'b MarkerSpec, &'b Option<SharedStyle>)>) -> bool,
 ) -> Option<usize> {
-    // A `flow-root` or `overflow: hidden` root establishes a block formatting context: the
+    // A `flow-root` or scroll container root establishes a block formatting context: the
     // floats of its subtree are its own (it takes the floats around it, which are none at a
     // container entry's root, see [`container_root`], and gives them back after its content), so
     // they may be in an entry. Its subtree is walked in tree order, the order of its layout, so
