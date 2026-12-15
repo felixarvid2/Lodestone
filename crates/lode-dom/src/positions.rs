@@ -200,3 +200,50 @@ impl Document {
         });
     }
 }
+
+impl Document {
+    pub fn design_mode(&self) -> bool {
+        self.design_mode
+    }
+    pub fn set_design_mode(&mut self, enabled: bool) {
+        self.design_mode = enabled;
+        self.record(crate::Mutation::Editing { node: self.root() });
+    }
+    pub fn edit_host(&self, id: NodeId) -> Option<NodeId> {
+        let mut host = None;
+        for n in std::iter::once(id).chain(self.ancestors(id)).take(512) {
+            if self.design_mode && self.is_element(n, "body") {
+                host = Some(n)
+            }
+            let Some(v) = self.element(n).and_then(|e| e.attr("contenteditable")) else {
+                continue;
+            };
+            if v.eq_ignore_ascii_case("false") {
+                break;
+            }
+            if v.is_empty()
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("plaintext-only")
+            {
+                host = Some(n)
+            }
+        }
+        host
+    }
+    pub fn select_position(&mut self, handle: Option<PositionHandle>) {
+        let was_editing = self.edit_range.is_some();
+        self.edit_range=handle.filter(|h|matches!(self.live_position(h).copied(),Some(Position::Range([(a,_),(b,_)])) if self.edit_host(a).is_some() && self.edit_host(a)==self.edit_host(b)));
+        if was_editing || self.edit_range.is_some() {
+            self.record(crate::Mutation::Editing { node: self.root() })
+        }
+    }
+    pub fn edit_range(&self) -> Option<[(NodeId, usize); 2]> {
+        let token = Arc::downgrade(&self.edit_range.as_ref()?.0);
+        let (_, Position::Range(points)) =
+            self.positions.0.iter().find(|(t, _)| t.ptr_eq(&token))?
+        else {
+            return None;
+        };
+        Some(*points)
+    }
+}

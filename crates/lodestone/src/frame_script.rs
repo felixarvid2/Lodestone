@@ -164,6 +164,10 @@ impl FrameScript {
         }
     }
 
+    pub(crate) fn with_fullscreen(mut self, allowed: bool) -> Self {
+        self.host.fullscreen = allowed;
+        self
+    }
     pub(crate) fn with_modals(mut self, allowed: bool) -> Self {
         self.host.modals = allowed;
         self

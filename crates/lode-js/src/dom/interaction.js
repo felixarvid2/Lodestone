@@ -1,0 +1,143 @@
+// Trusted input is consumed once. An editable selection uses live DOM
+// offsets (UTF-16), including after a scripted change to the same range.
+(function(take,host,transfer){
+    "use strict";
+    const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String;
+    const attr=bind(Element.prototype.getAttribute), dispatch=bind(EventTarget.prototype.dispatchEvent);
+    const doc=document, selection=document.getSelection(), E=DOMException;
+    const editor=HTMLElement.prototype;
+    def(editor,"contentEditable",{configurable:true,get(){
+        const v=attr(this,"contenteditable")?.toLowerCase();
+        if(v==="")return "true";
+        return ["true","false","plaintext-only"].includes(v)?v:"inherit";
+    },set(value){
+        value=str(value).toLowerCase();
+        if(value==="inherit")this.removeAttribute("contenteditable");
+        else if(["true","false","plaintext-only"].includes(value))this.setAttribute("contenteditable",value);
+        else throw new E("Invalid contentEditable","SyntaxError");
+    }});
+    def(editor,"isContentEditable",{configurable:true,get(){return !!host(this)}});
+    def(doc,"designMode",{configurable:true,get(){return host()?"on":"off"},set(v){
+        v=str(v).toLowerCase();if(v==="on"||v==="off")host(v==="on");
+    }});
+    const Input=InputEvent;
+    function textNodes(root){
+        const nodes=[],stack=[root];let seen=0;
+        while(stack.length){
+            const n=stack.pop();
+            if(++seen>8192)throw new E("Editor subtree limit","QuotaExceededError");
+            if(n.nodeType===3){nodes.push(n);continue}
+            if(n.nodeType!==1 || host(n)!==root || /^(script|style|template|select|textarea)$/.test(n.localName))continue;
+            for(let c=n.lastChild;c;c=c.previousSibling){
+                if(stack.length>=8192)throw new E("Editor subtree limit","QuotaExceededError");
+                stack.push(c);
+            }
+        }
+        return nodes;
+    }
+    function ends(nodes,root){
+        return [nodes[0]??root,0,nodes[nodes.length-1]??root,nodes[nodes.length-1]?.data.length??0];
+    }
+    function move(el,cmd,extend){
+        const nodes=textNodes(el);
+        let n=selection.focusNode,x=selection.focusOffset;
+        if(cmd==="selectAll"){selection.setBaseAndExtent(...ends(nodes,el));return true}
+        if(!nodes.length)return false;
+        const left=cmd==="left"||cmd==="up"||cmd==="home";
+        let i=nodes.indexOf(n);
+        if(i<0){i=left?0:nodes.length-1;n=nodes[i];x=left?0:n.data.length}
+        if(!extend&&!selection.isCollapsed&&(cmd==="left"||cmd==="right")){
+            const r=selection.getRangeAt(0);
+            n=left?r.startContainer:r.endContainer;x=left?r.startOffset:r.endOffset;
+        }else if(cmd==="home")x=n.data.lastIndexOf("\n",x-1)+1;
+        else if(cmd==="end"){const k=n.data.indexOf("\n",x);x=k<0?n.data.length:k}
+        else if(cmd==="up"||cmd==="down"){
+            const s=n.data,start=s.lastIndexOf("\n",x-1)+1,end=s.indexOf("\n",x);
+            if(left&&start)x=Math.min(start-1,s.lastIndexOf("\n",start-2)+1+x-start);
+            else if(!left&&end>=0){const next=s.indexOf("\n",end+1);x=Math.min(next<0?s.length:next,end+1+x-start)}
+            else if(nodes[i+(left?-1:1)]){n=nodes[i+(left?-1:1)];x=Math.min(n.data.length,x-start)}
+            else x=left?0:s.length;
+        }else if(left){
+            if(!x&&i){n=nodes[i-1];x=n.data.length}
+            if(x)x-=x>1&&n.data.codePointAt(x-2)>65535?2:1;
+        }else{
+            if(x===n.data.length&&i<nodes.length-1){n=nodes[i+1];x=0}
+            if(x<n.data.length)x+=n.data.codePointAt(x)>65535?2:1;
+        }
+        if(extend)selection.extend(n,x);else selection.setBaseAndExtent(n,x,n,x);
+        return true;
+    }
+    function paragraph(el,n,x){
+        const parent=n.nodeType===3?n.parentElement:n;
+        const block=parent.closest("p,div,li");
+        const split=block&&block!==el&&el.contains(block)?block:el;
+        const r=doc.createRange();r.setStart(n,x);r.setEnd(split,split.childNodes.length);
+        const p=doc.createElement("p");p.append(r.extractContents());
+        if(!p.firstChild)p.append(doc.createElement("br"));
+        if(split===el)el.append(p);else split.after(p);
+        selection.collapse(textNodes(el).find(t=>p.contains(t))??p,0);
+    }
+    const input={insertText:"insertText",insertParagraph:"insertParagraph",delete:"deleteContentBackward",
+        forwardDelete:"deleteContentForward",paste:"insertFromPaste",cut:"deleteByCut"};
+    let editing=false;
+    function command(el,cmd,value,extend=false){
+        if(!el||editing||value.length>65536)return false;
+        const s=selection;
+        if(!s.rangeCount||!el.contains(s.anchorNode)||!el.contains(s.focusNode)){
+            const end=textNodes(el).pop();s.collapse(end??el,end?.data.length??0);
+        }
+        if(!input[cmd])return move(el,cmd,extend);
+        const kind=input[cmd], data=cmd==="insertText"||cmd==="paste"?value:null;
+        const event=type=>new Input(type,{bubbles:true,cancelable:type==="beforeinput",inputType:kind,data});
+        editing=true;
+        try{
+            if(!dispatch(el,event("beforeinput"))||host(el)!==el||!s.rangeCount)return false;
+            if(cmd==="delete"||cmd==="forwardDelete"){
+                if(s.isCollapsed)move(el,cmd==="delete"?"left":"right",true);
+                if(s.isCollapsed)return false;
+            }
+            const r=s.getRangeAt(0);
+            if(!el.contains(r.startContainer)||!el.contains(r.endContainer))return false;
+            for(const n of [r.startContainer,r.endContainer])if(host(n.nodeType===3?n.parentElement:n)!==el)return false;
+            if(!r.collapsed)r.deleteContents();
+            let n=r.startContainer,x=r.startOffset;
+            if(cmd==="insertParagraph"&&el.contentEditable!=="plaintext-only")paragraph(el,n,x);
+            else if(data!==null||cmd==="insertParagraph"){
+                const text=data??"\n";
+                if(n.nodeType===3){n.insertData(x,text);x+=text.length}
+                else{
+                    if(n.firstChild?.localName==="br"&&n.childNodes.length===1)n.firstChild.remove();
+                    const t=doc.createTextNode(text);n.insertBefore(t,n.childNodes[x]??null);n=t;x=text.length;
+                }
+                s.setBaseAndExtent(n,x,n,x);
+            }else s.setBaseAndExtent(n,x,n,x);
+            dispatch(el,event("input"));return true;
+        }finally{editing=false}
+    }
+    def(doc,"execCommand",{configurable:true,writable:true,value:function(name,ui,value=""){
+        const c=["insertText","delete","forwardDelete","insertParagraph","selectAll"].find(k=>k.toLowerCase()===str(name).toLowerCase());
+        const el=doc.activeElement??doc.body;
+        return !!c&&!!el&&command(host(el),c,str(value));
+    }});
+    def(globalThis,"__lodeInput",{value:function(){
+        const a=take();if(!a)return;
+        const [cmd,el,n,data,x,y,extend]=a;
+        if(["copy","cut","clipboardPaste","dragstart","drag","drop","dragend"].includes(cmd))
+            {
+                const result=transfer(cmd,el,n,data,x,y);
+                if(result===undefined&&(cmd==="cut"||cmd==="copy")&&el&&host(el)
+                    &&!selection.isCollapsed&&host(el).contains(selection.anchorNode)&&host(el).contains(selection.focusNode)){
+                    const text=selection.toString();
+                    if(cmd==="cut"&&text&&text.length<=65536)command(host(el),"cut","");
+                    return text;
+                }
+                return result;
+            }
+        if(cmd==="place"){
+            if(extend&&selection.rangeCount&&el.contains(selection.anchorNode))selection.extend(n,x);
+            else selection.setBaseAndExtent(n,x,n,x);
+            return true;
+        }
+        return command(el,cmd,data,extend);
+    }});
+})

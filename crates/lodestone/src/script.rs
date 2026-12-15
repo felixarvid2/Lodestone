@@ -199,6 +199,8 @@ pub(crate) struct ScriptHost {
     pub(crate) cell: Rc<RefCell<Document>>,
     pub(crate) out: Rc<Out>,
     pub(crate) modals: bool,
+    pub(crate) fullscreen: bool,
+    pub(crate) painted: [bool; 2],
     /// The clock and the frame pacing of the loop, see `script_loop`.
     pub(crate) timing: crate::script_loop::Timing,
     /// The page lease for geometry and computed style (see the `cssom` module): empty between
@@ -349,6 +351,8 @@ impl ScriptHost {
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             modals: true,
+            fullscreen: true,
+            painted: [false; 2],
             timing: crate::script_loop::Timing::default(),
             initial_scroll: Default::default(),
             reported_scroll: Default::default(),
@@ -682,6 +686,13 @@ impl ScriptHost {
     fn completed(&mut self, doc: &mut Document, (id, outcome): Completion) {
         let event = match outcome {
             Outcome::Loaded { source, muted, url } => {
+                if let Some(base) = self.url()
+                    && let Some(src) = doc.element(id).and_then(|e| e.attr("src"))
+                    && let Ok(request) = crate::base_url::document_base(doc, &base).join(src)
+                    && let Some(el) = self.event_loop()
+                {
+                    el.js_mut().record_timing(request.as_str(), "script");
+                }
                 self.execute(doc, id, &source, muted, Some(url.as_str()));
                 "load"
             }
@@ -844,11 +855,25 @@ impl ScriptHost {
     }
 
     /// The context, created (with its `console` and the document cell) on first use.
-    fn event_loop(&mut self) -> Option<&mut EventLoop> {
+    pub(crate) fn event_loop(&mut self) -> Option<&mut EventLoop> {
         if self.el.is_none() {
             let mut el = EventLoop::new(Limits::default(), LoopLimits::default());
             el.js_mut().set_font_registry(self.fonts.clone());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
+            if let Some(windows) = self.windows.clone() {
+                let out = self.out.clone();
+                el.js_mut().set_permission_handler(
+                    self.fullscreen && windows.has_permission_handler(),
+                    move |req| {
+                        windows.permission(req.clone(), &|origin| {
+                            out.push(ViewEvent::WebPermission {
+                                origin,
+                                request: req.clone(),
+                            })
+                        })
+                    },
+                );
+            }
             if self.modals
                 && let Some(windows) = self.windows.clone()
             {
@@ -1115,7 +1140,20 @@ impl ScriptHost {
             let _lease = Lease::new(&cell, doc);
             let js = el.js_mut();
             js.set_inline_handlers_allowed(inline_ok);
+            let milestone = match (&target, event.type_.as_str()) {
+                (HostTarget::Window, "load") => Some(("loadEventStart", "loadEventEnd")),
+                (HostTarget::Node(_), "DOMContentLoaded") => {
+                    Some(("domContentLoadedEventStart", "domContentLoadedEventEnd"))
+                }
+                _ => None,
+            };
+            if let Some((start, _)) = milestone {
+                js.record_timing(start, "milestone");
+            }
             let result = js.dispatch_event(target, event);
+            if let Some((_, end)) = milestone {
+                js.record_timing(end, "milestone");
+            }
             (result, js.take_event_reports())
         };
         let poisoned = el.is_poisoned();
@@ -1134,6 +1172,15 @@ impl ScriptHost {
         if let Some(el) = self.el.as_mut()
             && el.js_mut().set_document_ready_state(ready)
         {
+            match ready {
+                lode_js::dom::ReadyState::Interactive => {
+                    el.js_mut().record_timing("domInteractive", "milestone")
+                }
+                lode_js::dom::ReadyState::Complete => {
+                    el.js_mut().record_timing("domComplete", "milestone")
+                }
+                lode_js::dom::ReadyState::Loading => {}
+            }
             self.dispatch(
                 doc,
                 HostTarget::Node(doc.root()),

@@ -58,11 +58,7 @@ fn view(fetcher: Arc<dyn Fetcher>, mode: LoadMode) -> View {
 }
 
 fn settle(v: &mut View) -> Vec<ViewEvent> {
-    settle_with_timeout(v, Duration::from_secs(8))
-}
-
-fn settle_with_timeout(v: &mut View, timeout: Duration) -> Vec<ViewEvent> {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + Duration::from_secs(8);
     let mut events = Vec::new();
     loop {
         v.pump(Instant::now());
@@ -434,10 +430,7 @@ fn at_most_sixteen_frames_of_a_page_run_scripts() {
                 )
             })
             .collect();
-        // This exercises the count limit, not a startup latency target. In a
-        // debug build all sixteen Boa realms are initialised serially.
-        let mut v = view(page(&frames), LoadMode::Deferred);
-        let events = settle_with_timeout(&mut v, Duration::from_secs(30));
+        let (_v, events) = run(page(&frames));
         assert_eq!(
             console(&events).len(),
             lodestone::MAX_SCRIPTED_FRAMES,
@@ -552,5 +545,23 @@ fn modal_permission_is_inherited_and_budget_is_page_wide() {
         assert_eq!(dialogs.len(), 8, "{dialogs:?}");
         assert_eq!(dialogs[2], ("prompt", "p", Some("init")));
         assert!(dialogs[4..].iter().all(|e| e.1 == "allowed"));
+    });
+}
+
+#[test]
+fn permission_fullscreen_requires_delegation_on_each_iframe() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe srcdoc="<script>console.log('no',document.fullscreenEnabled)</script>"></iframe>
+        <iframe allowfullscreen srcdoc="<script>console.log('yes',document.fullscreenEnabled)</script>"></iframe>
+        <iframe sandbox="allow-scripts" allowfullscreen srcdoc="<script>console.log('opaque',document.fullscreenEnabled)</script>"></iframe>"#,
+        );
+        let mut v = view(mock, LoadMode::Deferred);
+        v.set_permission_handler(|_| lodestone::WebDecision::Grant);
+        let events = settle(&mut v);
+        let logs = console(&events);
+        for s in ["no false", "yes true", "opaque false"] {
+            assert!(logs.contains(&s), "{events:?}")
+        }
     });
 }

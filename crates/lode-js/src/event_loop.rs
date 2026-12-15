@@ -564,6 +564,9 @@ fn coarse_ms(us: u64) -> f64 {
     (us / PERFORMANCE_RESOLUTION_US) as f64 * (PERFORMANCE_RESOLUTION_US as f64 / 1000.0)
 }
 
+pub(crate) fn clock_ms(ctx: &Context) -> f64 {
+    state(ctx).map_or(0., |s| coarse_ms(s.now_us.get()))
+}
 fn performance_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(coarse_ms(state(ctx)?.now_us.get())))
 }

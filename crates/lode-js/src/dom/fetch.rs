@@ -406,10 +406,14 @@ fn start(args: &[JsValue], ctx: &mut Context) -> JsResult<(u64, Option<JsObject>
     let s = events::shared_of(ctx)?;
     let source = navigation::document_url(&s).ok_or_else(illegal)?;
     let doc = s.doc()?;
+    let url = request.url.clone();
     bridge(ctx)?
         .host
         .start(&doc, &source, request)
-        .map(|id| (id, signal))
+        .map(|id| {
+            super::timeline::start(ctx, id, &url);
+            (id, signal)
+        })
         .map_err(|_| type_error("network error"))
 }
 
@@ -524,6 +528,7 @@ impl crate::EventLoop {
         &mut self,
         completion: Completion,
     ) -> Result<crate::TaskReport, crate::QueueError> {
+        super::timeline::fetched(&self.js_mut().ctx, &completion);
         if let Some(bridge) = self.js_mut().ctx.get_data::<Bridge>() {
             *bridge.ready.borrow_mut() = Some(completion);
         }

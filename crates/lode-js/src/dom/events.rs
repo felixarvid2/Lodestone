@@ -685,7 +685,11 @@ fn construct_event_target(
         Some(p) => p,
         None => shared.protos.event_target.clone(),
     };
-    Ok(JsObject::from_proto_and_data(
+    Ok(standalone(&shared, proto).into())
+}
+
+pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {
+    JsObject::from_proto_and_data(
         proto,
         EventTargetData {
             media: Default::default(),
@@ -694,7 +698,6 @@ fn construct_event_target(
             total: shared.events.total.clone(),
         },
     )
-    .into())
 }
 
 // ---- the driver ----
@@ -1250,7 +1253,16 @@ pub(super) fn prepare_host(
             read(shared, id, |_| ())?;
             Recv::Key(Tk::Node(id))
         }
-        HostTarget::Window => Recv::Key(Tk::Window),
+        HostTarget::Window => {
+            if let Some((id, _)) = event.message.as_ref().and_then(|m| m.data.route()) {
+                let Some(o) = super::channels::target(ctx, id) else {
+                    return Ok(false);
+                };
+                Recv::Obj(o)
+            } else {
+                Recv::Key(Tk::Window)
+            }
+        }
     };
     let path = build_path(shared, &recv, &event.type_)?;
     if !any_listener(shared, &path, &event.type_)
@@ -1261,7 +1273,15 @@ pub(super) fn prepare_host(
     let target_obj = recv_object(shared, &recv)?
         .as_object()
         .ok_or_else(illegal)?;
-    let event_obj = event_types::create_host_event(shared, ctx, event)?;
+    let event_obj = match event_types::create_host_event(shared, ctx, event) {
+        Ok(e) => e,
+        Err(_) if event.message.is_some() => event_types::create_host_event(
+            shared,
+            ctx,
+            &event_types::HostEvent::new("messageerror", false, false),
+        )?,
+        Err(e) => return Err(e),
+    };
     *shared.events.pending_host.borrow_mut() = Some((target_obj, event_obj));
     Ok(true)
 }

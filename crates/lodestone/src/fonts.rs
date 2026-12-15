@@ -258,6 +258,7 @@ pub(crate) struct PageFonts {
     queue: VecDeque<QueuedFetch>,
     in_flight: usize,
     attempts: usize,
+    pub(crate) timings: Vec<Url>,
     blocked: Vec<Url>,
 }
 
@@ -317,6 +318,7 @@ impl PageFonts {
             queue: VecDeque::new(),
             in_flight: 0,
             attempts: 0,
+            timings: Vec::new(),
             blocked: Vec::new(),
         }
     }
@@ -474,6 +476,11 @@ impl PageFonts {
         match result.outcome {
             // The workers ran in parallel, so the budget is checked again here.
             FontOutcome::Parsed(font) if self.stats.bytes <= limits::MAX_FONTS_TOTAL_BYTES => {
+                if self.timings.len() < 256
+                    && let Some(url) = self.source_url(result.rule, result.source)
+                {
+                    self.timings.push(url)
+                }
                 if self.register(result.rule, &font) {
                     changed = true;
                     failed = false;

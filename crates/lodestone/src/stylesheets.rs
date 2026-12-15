@@ -196,6 +196,7 @@ pub(crate) struct SheetCache {
     results: HashMap<Key, Fetched>,
     bytes: u64,
     /// URLs the resource policy blocked and that [`author_sheets`] has not reported yet.
+    pub(crate) timings: Vec<Url>,
     blocked: Vec<Url>,
     /// The document URL: the initiator of worker requests.
     document_url: Url,
@@ -237,6 +238,7 @@ impl SheetCache {
         SheetCache {
             results: HashMap::new(),
             bytes: 0,
+            timings: Vec::new(),
             blocked: Vec::new(),
             document_url: document_url.clone(),
             net,
@@ -291,6 +293,9 @@ impl SheetCache {
                 Fetched::Blocked
             }
         };
+        if matches!(fetched, Fetched::Text(_)) && self.timings.len() < 256 {
+            self.timings.push(result.url)
+        }
         self.results.insert(key, fetched);
         self.dispatch();
         true
@@ -748,7 +753,12 @@ impl Loader<'_, '_> {
         }
         let result = self.fetch_uncached(url, cors, referrer);
         match &result {
-            Fetched::Text(t) => self.cache.bytes += t.text.len() as u64,
+            Fetched::Text(t) => {
+                self.cache.bytes += t.text.len() as u64;
+                if self.cache.timings.len() < 256 {
+                    self.cache.timings.push(url.clone())
+                }
+            }
             Fetched::Blocked => self.cache.blocked.push(url.clone()),
             Fetched::Failed => {}
             // Recorded in `pending`, not in the results.

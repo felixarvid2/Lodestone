@@ -472,3 +472,112 @@ fn builtin_graphs_cross_history_and_message_boundaries() {
         );
     });
 }
+
+#[test]
+fn ports_cross_frames_with_the_graph_and_wait_for_start() {
+    big_stack(|| {
+        let frame = srcdoc(
+            r#"<script>
+        onmessage=e=>{
+            const p=e.ports[0];
+            console.log('frame',p===e.data.get('port'),p instanceof MessagePort,e.ports.length);
+            p.onmessage=ev=>{console.log('received',ev.data);p.postMessage(new Set([123]))};
+        }
+        </script>"#,
+        );
+        let (_, events) = run(
+            &format!(
+                r#"<iframe srcdoc="{frame}"></iframe><script>
+        const c=new MessageChannel(),p=c.port2;
+        c.port1.addEventListener('message',e=>console.log('reply',e.data.has(123),e.target===c.port1));
+        c.port1.start();
+        c.port1.postMessage('queued');
+        document.querySelector('iframe').onload=function(){{
+            this.contentWindow.postMessage(new Map([['port',p]]),'*',[p]);
+            p.postMessage('detached');
+            try{{postMessage('repeat','*',[p])}}catch(e){{console.log(e.name)}}
+        }};
+        </script>"#
+            ),
+            4,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            [
+                "DataCloneError",
+                "frame true true 1",
+                "received queued",
+                "reply true true"
+            ],
+            "{events:?}"
+        );
+    })
+}
+#[test]
+fn a_port_can_transfer_a_second_channel_and_reject_duplicate_lists() {
+    big_stack(|| {
+        let (_, events) = run(
+            r#"<script>
+        const a=new MessageChannel(),b=new MessageChannel();
+        a.port1.onmessage=e=>{
+            console.log('same',e.ports[0]===e.data.port,e.origin==='');
+            e.data.port.postMessage(88);
+        };
+        b.port1.onmessage=e=>{console.log(e.data);b.port1.close()};
+        try{a.port2.postMessage(null,[b.port2,b.port2])}catch(e){console.log(e.name)}
+        try{a.port2.postMessage(null,[a.port2])}catch(e){console.log(e.name)}
+        try{a.port2.postMessage(b.port2)}catch(e){console.log(e.name)}
+        a.port2.postMessage({port:b.port2},{transfer:[b.port2]});
+        </script>"#,
+            5,
+        );
+        assert_eq!(
+            console(&events),
+            [
+                "DataCloneError",
+                "DataCloneError",
+                "DataCloneError",
+                "same true true",
+                "88"
+            ],
+            "{events:?}"
+        );
+    })
+}
+#[test]
+fn broadcast_is_confined_to_one_nonopaque_origin() {
+    big_stack(|| {
+        let same = srcdoc(
+            r#"<script>
+            new BroadcastChannel('chan').onmessage=e=>console.log('same',e.data,e.origin);
+            new BroadcastChannel('other').onmessage=e=>console.log('wrong');
+        </script>"#,
+        );
+        let opaque = srcdoc(
+            r#"<script>new BroadcastChannel('chan').onmessage=()=>console.log('opaque')</script>"#,
+        );
+        let m = page(&format!(
+            r#"<script>
+        let count=0;const channel=new BroadcastChannel('chan');
+        channel.onmessage=()=>console.log('self');
+        function ready(){{if(++count===3){{channel.postMessage('ok');channel.close();
+        try{{channel.postMessage('closed')}}catch(e){{console.log(e.name)}}}}}}
+        </script><iframe srcdoc="{same}" onload="ready()"></iframe>
+        <iframe sandbox=allow-scripts srcdoc="{opaque}" onload="ready()"></iframe>
+        <iframe src="https://b.test/frame" onload="ready()"></iframe>"#
+        ));
+        m.respond(
+            "https://b.test/frame",
+            200,
+            &[HTML],
+            b"<script>new BroadcastChannel('chan').onmessage=()=>console.log('cross')</script>",
+        );
+        let events = run_until(&mut view(m), 2);
+        assert_eq!(
+            console(&events),
+            ["InvalidStateError", "same ok https://a.test"],
+            "{events:?}"
+        );
+    })
+}

@@ -768,6 +768,47 @@ FormData retains files and form entry lists use the filename for text encodings.
 The navigation host still disallows multipart submissions. `formStateRestoreCallback`
 has no session-history integration.
 
+### Editing, data transfer and host permissions
+
+With scripting enabled, the top document edits contenteditable hosts and designMode using
+the live selection. Click, drag, Shift, arrows, Home and End work on rendered text and logical
+lines. The caret and selection are painted. Backspace, Delete, Enter and inserted text run
+cancelable beforeinput followed by input on success. execCommand supports insertText, delete,
+forwardDelete, insertParagraph and selectAll. It returns false for other commands. Paragraph
+splitting is basic, with a newline for plaintext-only. There is no rich text toolbar, IME or undo.
+
+Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Meta+V. Copy, cut
+and paste use string DataTransfer items. CopyRequested remains the host output. Within the page
+a primary pointer drag starts at four CSS pixels. Cancel dragover to accept a drop. Only dragstart
+can set the strings and only drop can read them after that. setDragImage is accepted without
+painting. Files and drags between applications, pages or frames are unsupported.
+
+Set View::set_permission_handler before loading to handle WebPermission events synchronously.
+Check the supplied origin and WebRequest and return WebDecision. The same request appears in
+the event queue. Without a handler, permission queries return denied and clipboard promises reject.
+Clipboard access is plain text. A read needs an explicit Text reply. Fullscreen needs Grant,
+uses the top layer and exits on Escape or exitFullscreen. A second top layer prevents entry.
+The host manages the OS window. PermissionStatus is a snapshot.
+
+### Performance timeline and messaging
+
+PerformanceObserver reads User Timing, navigation, resource and paint entries on the
+performance.now clock. It supports entryTypes or type with buffered delivery. A pump delivers
+completed network images, stylesheets, fonts, external classic scripts and Fetch responses.
+First paint is recorded by render, first contentful paint when the list includes text or an
+image. The navigation entry follows ready-state changes, DOMContentLoaded and load, and
+reaches observers after load dispatch. Times use the last pump clock, so several milestones
+can share a timestamp. Unavailable network phases and sizes are zero.
+Only a basic Fetch response exposes body length and status. Other origins stay redacted even
+when a response has Timing-Allow-Origin until the loaders carry a verified result through
+every hop.
+
+MessageChannel pairs start paused. Setting onmessage starts a port, while addEventListener
+needs start(). Window and port messages accept arrays of transferred ports and clone the rest
+of the graph using the history codec. Only the receiver can use a transferred endpoint.
+BroadcastChannel connects nonopaque contexts with the same core origin in one View. Delivery
+uses the existing window task pump.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

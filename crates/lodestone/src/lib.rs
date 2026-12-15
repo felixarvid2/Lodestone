@@ -78,6 +78,7 @@ mod frame_script;
 mod frames;
 mod image_document;
 mod images;
+mod interaction;
 mod keyboard;
 mod pointer;
 mod referrer;
@@ -98,6 +99,7 @@ mod stylesheets;
 mod submit;
 mod transitions;
 mod windows;
+pub use lode_js::dom::permissions::{Decision as WebDecision, Request as WebRequest};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -650,6 +652,11 @@ impl NavigationId {
 /// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
+    /// Synchronously presented to the permission handler, then queued for the embedder.
+    WebPermission {
+        origin: String,
+        request: WebRequest,
+    },
     /// The first invalid control whose invalid event was not canceled.
     ValidationMessage {
         node: NodeHandle,
@@ -806,6 +813,8 @@ pub enum InputEvent {
     /// `forms` module); ignored when no editable text control has focus. A space is sent as
     /// [`Key::Space`], and Backspace, Delete, Enter and the arrows as keys, not as text.
     Text { text: String },
+    /// A user paste supplied explicitly by the embedder.
+    Paste { text: String },
     /// Scroll the page (the viewport) by this many CSS pixels (positive = down), whatever is
     /// under the pointer; scroll containers are not involved (see [`InputEvent::WheelAt`]).
     Wheel { delta_y: f32 },
@@ -1087,7 +1096,9 @@ impl Page {
             &self.images.backgrounds,
             &self.subframes.paint_map(),
         );
-        if let Some(item) = forms::caret_item(&self.document, &self.styles, tree) {
+        if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
+            .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
+        {
             self.display_list.items.push(item);
         }
         // The old bars went with the old list.
@@ -1890,6 +1901,10 @@ impl View {
                 held.push(item);
                 break;
             }
+            if !self.windows.borrow().ready(&item) {
+                held.push(item);
+                continue;
+            }
             let (window, target, event) = match &item {
                 windows::Work::Message { .. } => {
                     let Some((window, init)) = self.windows.borrow().message_for(&item) else {
@@ -1945,6 +1960,21 @@ impl View {
     /// Runs the current page's due timers and animation frame (see the `script_loop` module),
     /// queues the events they reported, and returns when the loop wants a pump again.
     fn script_tick(&mut self, now: Instant) -> Option<Instant> {
+        if let Some(p) = self.page.as_mut()
+            && let Some(el) = p.script.as_mut().and_then(|h| h.el.as_mut())
+        {
+            for (kind, list) in [
+                ("img", &mut p.images.timings),
+                ("link", &mut p.sheet_cache.timings),
+                ("css", &mut p.fonts.timings),
+            ] {
+                for url in list.drain(..) {
+                    if matches!(url.scheme(), "http" | "https") {
+                        el.js_mut().record_timing(url.as_str(), kind)
+                    }
+                }
+            }
+        }
         // Through the page lease (see `cssom`), so that timer and frame callbacks can read
         // geometry and computed style; the lease delivers the script's events when it ends.
         let tick = self.run_in_page(|host, doc| host.tick(doc, now))?;
@@ -2249,9 +2279,12 @@ impl View {
         match event {
             InputEvent::Text { text } => {
                 // A canceled `keydown` swallows the text of its key.
-                if !self.dom_text_suppressed() {
-                    self.text_input(&text);
-                }
+                let paste = std::mem::take(&mut self.pointer.pending_paste);
+                self.insert_input(&text, paste);
+            }
+            InputEvent::Paste { text } => {
+                self.pointer.pending_paste = false;
+                self.insert_input(&text, true);
             }
             InputEvent::Wheel { delta_y } => {
                 if delta_y.is_finite() && self.dom_wheel(None, 0.0, delta_y) {
@@ -2472,6 +2505,27 @@ impl View {
                 lode_paint::rasterize(&list, &self.fonts, w, h, scale)
             }
         };
+        if let Some(p) = self.page.as_mut().filter(|p| p.render_block.is_none())
+            && let Some(h) = p.script.as_mut()
+            && let Some(el) = h.el.as_mut()
+        {
+            if !h.painted[0] {
+                h.painted[0] = true;
+                el.js_mut().record_timing("first-paint", "paint");
+            }
+            if !h.painted[1]
+                && p.display_list.items.iter().any(|d| {
+                    matches!(
+                        d,
+                        lode_paint::DisplayItem::Image { .. }
+                            | lode_paint::DisplayItem::Text { .. }
+                    )
+                })
+            {
+                h.painted[1] = true;
+                el.js_mut().record_timing("first-contentful-paint", "paint");
+            }
+        }
         Frame {
             width: image.width,
             height: image.height,
