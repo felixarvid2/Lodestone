@@ -110,6 +110,7 @@ pub(crate) enum Prop {
     TextDecorationThickness,
     TextDecorationSkipInk,
     HangingPunctuation,
+    InitialLetter,
     Opacity,
     BorderTopLeftRadius,
     BorderTopRightRadius,
@@ -313,6 +314,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextDecorationThickness,
     Prop::TextDecorationSkipInk,
     Prop::HangingPunctuation,
+    Prop::InitialLetter,
     Prop::Opacity,
     Prop::BorderTopLeftRadius,
     Prop::BorderTopRightRadius,
@@ -727,6 +729,7 @@ pub(crate) enum Value {
     TextDecorationThickness(ThicknessValue),
     TextDecorationSkipInk(crate::TextDecorationSkipInk),
     HangingPunctuation(crate::HangingPunctuation),
+    InitialLetter(crate::InitialLetter),
     /// `None` is `auto`.
     TextUnderlineOffset(Option<Lp>),
     TextUnderlinePosition(crate::TextUnderlinePosition),
@@ -1316,6 +1319,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-thickness" => vec![Prop::TextDecorationThickness],
         "text-decoration-skip-ink" => vec![Prop::TextDecorationSkipInk],
         "hanging-punctuation" => vec![Prop::HangingPunctuation],
+        "initial-letter" => vec![Prop::InitialLetter],
         "text-underline-offset" => vec![Prop::TextUnderlineOffset],
         "text-underline-position" => vec![Prop::TextUnderlinePosition],
         "text-emphasis-style" => vec![Prop::TextEmphasisStyle],
@@ -3062,6 +3066,52 @@ fn parse_hanging_punctuation(toks: &[Token]) -> Option<crate::HangingPunctuation
     (seen > 0).then_some(v)
 }
 
+/// `initial-letter` (CSS Inline Layout 3 §3.1): `normal | <number [1,∞]> <integer [1,∞]>?`.
+/// The sink defaults to the size's ceiling; the size and the sink are capped at
+/// [`crate::InitialLetter::MAX_SIZE`] lines.
+fn parse_initial_letter(toks: &[Token]) -> Option<crate::InitialLetter> {
+    use crate::InitialLetter;
+    let max = f64::from(InitialLetter::MAX_SIZE);
+    match toks {
+        [t] => {
+            if let Some(k) = kw(t) {
+                return (k.as_str() == "normal").then_some(InitialLetter::Normal);
+            }
+            match t {
+                Token::Number { value, .. } if *value >= 1.0 => {
+                    let size = cap_size(*value, max);
+                    Some(InitialLetter::Size {
+                        size,
+                        sink: size.ceil() as u32,
+                    })
+                }
+                _ => None,
+            }
+        }
+        [
+            Token::Number { value, .. },
+            Token::Number {
+                value: sink,
+                is_int,
+            },
+        ] if *is_int && *value >= 1.0 && *sink >= 1.0 => Some(InitialLetter::Size {
+            size: cap_size(*value, max),
+            sink: (*sink).min(max) as u32,
+        }),
+        _ => None,
+    }
+}
+
+/// The `initial-letter` size as a finite `f32` clamped to `max` lines (a value too large for
+/// an `f32` is capped like any larger one; the parser rejects NaN before this).
+fn cap_size(value: f64, max: f64) -> f32 {
+    if value.is_finite() {
+        value.min(max) as f32
+    } else {
+        max as f32
+    }
+}
+
 /// A specified `text-decoration-thickness`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ThicknessValue {
@@ -4660,6 +4710,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             out,
             Prop::HangingPunctuation,
             Value::HangingPunctuation(parse_hanging_punctuation(toks)?),
+        ),
+        "initial-letter" => spec(
+            out,
+            Prop::InitialLetter,
+            Value::InitialLetter(parse_initial_letter(toks)?),
         ),
         "text-underline-offset" => spec(
             out,

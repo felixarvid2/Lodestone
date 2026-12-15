@@ -1742,6 +1742,26 @@ pub enum HangingEnd {
     Allow,
 }
 
+/// A computed `initial-letter` (CSS Inline Layout 3 §3.1). It applies to `::first-letter` only:
+/// on any other box it has no effect.
+///
+/// The size is capped at [`InitialLetter::MAX_SIZE`] lines and the sink at the same number, so
+/// that the letter's layout is bounded on adversarial input (see `docs/SECURITY_MODEL.md`).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum InitialLetter {
+    /// No drop cap.
+    #[default]
+    Normal,
+    /// The letter's font box spans `size` lines of the block and its baseline is on the
+    /// `sink`-th line (1 is the first line); the following `size` lines wrap beside it.
+    Size { size: f32, sink: u32 },
+}
+
+impl InitialLetter {
+    /// Largest `initial-letter` size and sink kept, in lines.
+    pub const MAX_SIZE: f32 = 1_000_000.0;
+}
+
 /// `hanging-punctuation` (CSS Text 3 §8.2.1), inherited.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub struct HangingPunctuation {
@@ -2594,6 +2614,8 @@ pub struct ComputedStyle {
     pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// `hanging-punctuation` (inherited).
     pub hanging_punctuation: HangingPunctuation,
+    /// `initial-letter` (not inherited). It only matters on `::first-letter`: a drop cap.
+    pub initial_letter: InitialLetter,
     /// Inherited. `text-emphasis-style`.
     pub text_emphasis_style: TextEmphasisStyle,
     /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
@@ -2878,6 +2900,7 @@ impl Default for ComputedStyle {
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             hanging_punctuation: HangingPunctuation::default(),
+            initial_letter: InitialLetter::Normal,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
             text_emphasis_position: TextEmphasisPosition::default(),
@@ -3416,6 +3439,7 @@ impl StyledDocument {
                 Prop::TextDecorationSkipInk => {
                     s.text_decoration_skip_ink = fl.text_decoration_skip_ink
                 }
+                Prop::InitialLetter => s.initial_letter = fl.initial_letter,
                 Prop::TextShadow => s.text_shadow = fl.text_shadow.clone(),
                 Prop::VerticalAlign => s.vertical_align = fl.vertical_align.clone(),
                 Prop::TextDecorationLine

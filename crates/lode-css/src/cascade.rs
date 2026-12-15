@@ -1562,6 +1562,14 @@ fn compute_element_into(
         Act::Value(Value::HangingPunctuation(v)) => *v,
         Act::Initial | Act::Value(_) => crate::HangingPunctuation::default(),
     };
+    // `initial-letter` applies to `::first-letter` only, but `inherit` still takes the parent's
+    // value (a CSS-wide keyword) and a style computed for the pseudo-element only has it when a
+    // `::first-letter` rule declares it.
+    s.initial_letter = match act(cascaded, Prop::InitialLetter) {
+        Act::Inherit => parent.initial_letter,
+        Act::Value(Value::InitialLetter(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::InitialLetter::Normal,
+    };
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
         TextDecoration {
@@ -2487,9 +2495,9 @@ const MARKER_PROPS: [Prop; 21] = [
 /// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
-/// `text-transform`, `line-height`, `letter-spacing` and `word-spacing`. (`float` and
-/// `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 61] = [
+/// `text-transform`, `line-height`, `letter-spacing` and `word-spacing`, and `initial-letter`
+/// (the drop cap; `float` is not supported).
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 62] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2517,6 +2525,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 61] = [
     Prop::TextUnderlineOffset,
     Prop::TextUnderlinePosition,
     Prop::TextDecorationSkipInk,
+    Prop::InitialLetter,
     Prop::VerticalAlign,
     Prop::BackgroundColor,
     Prop::BackgroundImage,

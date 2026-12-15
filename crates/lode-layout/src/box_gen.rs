@@ -208,6 +208,9 @@ pub(crate) struct OpenItem {
     /// whose inline content this is (the marker records where the box would have been, see
     /// [`crate::inline`]). `None` for an element.
     pub abs: Option<usize>,
+    /// The box is the inline box around a `::first-letter` drop cap (`initial-letter`), which
+    /// the inline layout sizes with the letter (see [`crate::inline`]).
+    pub drop_cap: bool,
 }
 
 /// An `inline-block` in an inline item list.
@@ -2331,6 +2334,25 @@ pub(crate) fn open_item(
         alpha,
         first_line: first_line.map(boxed_copy),
         abs: None,
+        drop_cap: false,
+    }))
+}
+
+/// The `Open` item of the box around a `::first-letter` drop cap; out of line like
+/// [`open_item`]. `style` is the `::first-letter` style.
+pub(crate) fn drop_cap_open(
+    node: NodeId,
+    style: &ComputedStyle,
+    alpha: f32,
+    first_line: Option<&ComputedStyle>,
+) -> InlineItem {
+    InlineItem::Open(Box::new(OpenItem {
+        node,
+        style: boxed_copy(style),
+        alpha,
+        first_line: first_line.map(boxed_copy),
+        abs: None,
+        drop_cap: true,
     }))
 }
 
@@ -2397,6 +2419,7 @@ fn marker_open(node: NodeId, style: &ComputedStyle, abs: usize) -> InlineItem {
         alpha: 1.0,
         first_line: None,
         abs: Some(abs),
+        drop_cap: false,
     }))
 }
 
@@ -2413,6 +2436,15 @@ type TextStyles = (SharedStyle, Option<SharedStyle>);
 #[inline(never)]
 pub(crate) fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> SharedStyle {
     SharedStyle::new(text_style(style, alpha))
+}
+
+/// [`boxed_text_style`] that keeps `initial-letter`, which is not inherited and only applies to
+/// `::first-letter` (see [`crate::first_letter`]): the text items carrying a drop cap are the
+/// letter unit's, and the inline layout sizes them with it.
+pub(crate) fn first_letter_text_style(style: &ComputedStyle, alpha: f32) -> SharedStyle {
+    let mut s = text_style(style, alpha);
+    s.initial_letter = style.initial_letter;
+    SharedStyle::new(s)
 }
 
 /// [`boxed_text_style`] of a shared element style, derived from it (see

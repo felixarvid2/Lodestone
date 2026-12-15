@@ -10330,3 +10330,179 @@ fn hanging_punctuation_is_ignored_next_to_inline_edges() {
     let f = &get(&t, p).lines[0].fragments[0];
     assert_eq!(f.origin.x, 4.0);
 }
+
+// ---------- initial-letter (fake metrics at 10px: ascent 8, descent 2, line height 12,
+// 5px per character)
+
+/// A `<p>` laid out with `css` and `text`, and the layout tree (fake text, 100px wide).
+fn drop_cap(css: &str, text: &str) -> (Document, NodeId, LayoutTree) {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let html = doc.create_element("html", vec![]);
+    doc.append_child(root, html).unwrap();
+    let body = doc.create_element("body", vec![]);
+    doc.append_child(html, body).unwrap();
+    let p = doc.create_element("p", vec![]);
+    doc.append_child(body, p).unwrap();
+    let t = doc.create_text(text);
+    doc.append_child(p, t).unwrap();
+    let author = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
+    let styles = lode_css::compute_styles(&doc, &[lode_css::user_agent_stylesheet(), &author]);
+    let tree = layout_with(&doc, &styles, &FakeText, VIEWPORT, None);
+    (doc, p, tree)
+}
+
+const DROP: &str = "body { margin: 0 } p { margin: 0; width: 100px; font-size: 10px }";
+
+#[test]
+fn a_drop_cap_sizes_the_letter_and_shortens_the_following_lines() {
+    let css = format!("{DROP} p::first-letter {{ initial-letter: 3 }}");
+    let (_d, p, t) = drop_cap(&css, "Hello world this is a test of drop caps in lodestone");
+    let pb = get(&t, p);
+    assert!(pb.lines.len() >= 4, "{}", pb.lines.len());
+    // The first line stays one line tall (12px): the letter is not part of its height.
+    assert_eq!(pb.lines[0].rect.height, 12.0);
+    let letter = &pb.lines[0].fragments[0];
+    assert_eq!(letter.text.as_ref(), "H");
+    // `size` lines of 12px for the letter's font box: 36px.
+    assert_eq!(letter.font_size, 36.0);
+    // Its baseline is the baseline of the `sink`-th line: 9px (the first line's) + 2 lines.
+    assert_eq!(letter.origin.y, 33.0);
+    assert_eq!(letter.width, 18.0);
+    // The following `size` lines wrap at the letter's advance width, like a float.
+    assert_eq!(pb.lines[0].fragments[1].origin.x, 18.0);
+    assert_eq!(pb.lines[1].fragments[0].origin.x, 18.0);
+    assert_eq!(pb.lines[2].fragments[0].origin.x, 18.0);
+    // The fourth line is not shortened: the letter spans three lines.
+    assert_eq!(pb.lines[3].fragments[0].origin.x, 0.0);
+    // The block's height is the lines' heights (the letter adds none).
+    assert_eq!(pb.dimensions.content.height, pb.lines.len() as f32 * 12.0);
+}
+
+#[test]
+fn the_sink_puts_the_letters_baseline_on_its_line() {
+    let css = format!("{DROP} p::first-letter {{ initial-letter: 2 1 }}");
+    let (_d, p, t) = drop_cap(&css, "Hello world this is a test of drop caps");
+    let pb = get(&t, p);
+    let letter = &pb.lines[0].fragments[0];
+    // `size` 2 lines: a 24px font box; `sink` 1: the first line's baseline (9px).
+    assert_eq!(letter.font_size, 24.0);
+    assert_eq!(letter.origin.y, 9.0);
+    assert_eq!(letter.width, 12.0);
+    assert_eq!(pb.lines[1].fragments[0].origin.x, 12.0);
+    assert_eq!(pb.lines[2].fragments[0].origin.x, 0.0);
+}
+
+#[test]
+fn the_default_sink_is_the_sizes_ceiling() {
+    // A fractional size: 2.5 lines (30px) and a sink of 3 (2 lines below the first).
+    let css = format!("{DROP} p::first-letter {{ initial-letter: 2.5 }}");
+    let (_d, p, t) = drop_cap(
+        &css,
+        "Hello world this is a test of drop caps in lodestone and more text",
+    );
+    let pb = get(&t, p);
+    let letter = &pb.lines[0].fragments[0];
+    assert_eq!(letter.font_size, 30.0);
+    assert_eq!(letter.origin.y, 33.0);
+    assert_eq!(letter.width, 15.0);
+    assert_eq!(pb.lines[1].fragments[0].origin.x, 15.0);
+    assert_eq!(pb.lines[2].fragments[0].origin.x, 15.0);
+    assert_eq!(pb.lines[3].fragments[0].origin.x, 0.0);
+}
+
+#[test]
+fn the_drop_caps_box_is_sized_with_the_letter() {
+    // A letter with its own box (background, padding and border) is as tall as the letter's
+    // font box plus the edges: 36 + 2 * 2 + 2 * 3, around the letter's baseline, and as wide
+    // as the letter plus the edges on both sides (the same 46 minus the box height).
+    let css = format!(
+        "{DROP} p::first-letter {{ initial-letter: 3; background-color: #f00; \
+         padding: 2px; border: 3px solid }}"
+    );
+    let (_d, p, t) = drop_cap(&css, "Hello world this is a test of drop caps");
+    let b = &get(&t, p).lines[0];
+    let letter = &b.fragments[0];
+    assert_eq!(letter.font_size, 36.0);
+    assert_eq!(letter.origin.y, 33.0);
+    assert_eq!(b.inline_boxes.len(), 1);
+    let box_rect = b.inline_boxes[0].rect;
+    assert!(approx(box_rect.y, -0.8), "{}", box_rect.y);
+    assert!(approx(box_rect.height, 46.0), "{}", box_rect.height);
+    // The box spans the start and end edges: 5 + 18 + 5.
+    assert!(approx(box_rect.width, 28.0), "{}", box_rect.width);
+}
+
+#[test]
+fn a_drop_cap_after_a_float_keeps_its_box() {
+    // A float before the text splits the block into anonymous blocks: the letter is in the
+    // one after the float, and its box is sized with the letter there too.
+    let mut doc = Document::new();
+    let root = doc.root();
+    let html = doc.create_element("html", vec![]);
+    doc.append_child(root, html).unwrap();
+    let body = doc.create_element("body", vec![]);
+    doc.append_child(html, body).unwrap();
+    let p = doc.create_element("p", vec![]);
+    doc.append_child(body, p).unwrap();
+    let span = doc.create_element("span", vec![]);
+    doc.append_child(p, span).unwrap();
+    let t = doc.create_text("Hello world this is a test of drop caps");
+    doc.append_child(p, t).unwrap();
+    let css = "body { margin: 0 } p { margin: 0; width: 100px; font-size: 10px } \
+               span { float: left; width: 20px; height: 20px } \
+               p::first-letter { initial-letter: 2; background-color: #f00 }";
+    let author = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
+    let styles = lode_css::compute_styles(&doc, &[lode_css::user_agent_stylesheet(), &author]);
+    let tree = layout_with(&doc, &styles, &FakeText, VIEWPORT, None);
+    fn first_lines(b: &LayoutBox) -> Option<&LayoutBox> {
+        if !b.lines.is_empty() {
+            return Some(b);
+        }
+        b.children.iter().find_map(first_lines)
+    }
+    let line = &first_lines(get(&tree, p)).expect("lines").lines[0];
+    let letter = &line.fragments[0];
+    assert_eq!(letter.text.as_ref(), "H");
+    assert_eq!(letter.font_size, 24.0);
+    assert_eq!(line.inline_boxes.len(), 1);
+    // The letter's box: 24px tall (its font box, since it has no padding or border), from
+    // 1.8px (its baseline is the second line's, 12px below the first).
+    assert!(
+        approx(line.inline_boxes[0].rect.height, 24.0),
+        "{:?}",
+        line.inline_boxes[0].rect
+    );
+    assert!(
+        approx(line.inline_boxes[0].rect.y, 1.8),
+        "{:?}",
+        line.inline_boxes[0].rect
+    );
+}
+
+#[test]
+fn initial_letter_only_applies_to_the_first_letter() {
+    // On the element itself it has no effect: the `::first-letter` style has none.
+    let css = format!("{DROP} p {{ initial-letter: 3 }}");
+    let (_d, p, t) = drop_cap(&css, "Hello world");
+    let pb = get(&t, p);
+    assert_eq!(pb.lines[0].fragments[0].text.as_ref(), "Hello world");
+    assert_eq!(pb.lines[0].fragments[0].font_size, 10.0);
+}
+
+#[test]
+fn a_huge_initial_letter_stays_bounded() {
+    // The size and the sink are capped; the font size is capped, and the layout stays finite.
+    let css = format!("{DROP} p::first-letter {{ initial-letter: 1000000000 1000000 }}");
+    let (_d, p, t) = drop_cap(&css, "Hello world this is a test of drop caps");
+    let pb = get(&t, p);
+    let letter = &pb.lines[0].fragments[0];
+    assert_eq!(letter.font_size, 10_000.0);
+    for l in &pb.lines {
+        assert!(l.rect.y.is_finite() && l.rect.height.is_finite(), "{l:?}");
+        for f in &l.fragments {
+            assert!(f.origin.x.is_finite() && f.origin.y.is_finite(), "{f:?}");
+        }
+    }
+    assert!(pb.dimensions.content.height.is_finite());
+}

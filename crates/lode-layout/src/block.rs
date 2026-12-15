@@ -209,6 +209,14 @@ impl Floats {
             .reduce(f32::min)
     }
 
+    /// Records the box of a drop initial (`initial-letter`, see `crate::inline`) as a float of
+    /// the block's lines: a `w` wide, `h` tall box at `x` and `top`, beside which the
+    /// following lines wrap. It is local to the block's inline layout (not part of the block
+    /// formatting context and not avoided by `clear`).
+    pub(crate) fn add_initial(&mut self, side: Float, x: f32, top: f32, w: f32, h: f32) {
+        self.record_at(side, x, w, h, top);
+    }
+
     /// The bottom margin edge of the lowest float: the height a block formatting context grows
     /// to include (CSS 2.1 §10.6.7). `None` without floats.
     pub(crate) fn lowest_bottom(&self) -> Option<f32> {

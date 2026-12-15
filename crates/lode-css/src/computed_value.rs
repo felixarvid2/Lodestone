@@ -831,6 +831,16 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             parts.join(" ")
         }
     }),
+    ("initial-letter", |s, _| {
+        // The computed value keeps both numbers: the sink is shown even when the author
+        // left it out (it was defaulted).
+        match s.initial_letter {
+            crate::InitialLetter::Normal => "normal".into(),
+            crate::InitialLetter::Size { size, sink } => {
+                format!("{} {}", number(f64::from(size)), sink)
+            }
+        }
+    }),
     ("text-indent", |s, _| lp(s.text_indent.clone())),
     ("text-overflow", |s, _| {
         match s.text_overflow {
@@ -1116,6 +1126,7 @@ mod tests {
             ("cursor", "auto"),
             ("letter-spacing", "normal"),
             ("text-decoration-line", "none"),
+            ("initial-letter", "normal"),
             ("float", "none"),
             ("row-gap", "normal"),
         ] {

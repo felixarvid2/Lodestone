@@ -7553,6 +7553,96 @@ fn stretch_robustness() {
     assert!(matches!(s.height, LengthPercentageAuto::Auto));
 }
 
+// ---------- initial-letter ----------
+
+#[test]
+fn initial_letter_parses() {
+    use lode_css::InitialLetter as I;
+    let il = |v: &str| one(&format!("initial-letter: {v}")).initial_letter;
+    assert_eq!(one("color: red").initial_letter, I::Normal);
+    assert_eq!(il("normal"), I::Normal);
+    assert_eq!(il("3"), I::Size { size: 3.0, sink: 3 });
+    // The sink defaults to the size's ceiling.
+    assert_eq!(il("2.5"), I::Size { size: 2.5, sink: 3 });
+    assert_eq!(il("3 2"), I::Size { size: 3.0, sink: 2 });
+    assert_eq!(il("1 1"), I::Size { size: 1.0, sink: 1 });
+    assert_eq!(il("NORMAL"), I::Normal);
+    // The size and the sink are capped (bounded layout on hostile input).
+    assert_eq!(
+        il("2000000"),
+        I::Size {
+            size: I::MAX_SIZE,
+            sink: I::MAX_SIZE as u32
+        }
+    );
+    assert_eq!(
+        il("3 2000000"),
+        I::Size {
+            size: 3.0,
+            sink: I::MAX_SIZE as u32
+        }
+    );
+    // Invalid: sizes below 1 or not numbers, a fractional or zero sink, extra components,
+    // `normal` with a sink, junk, empty.
+    for v in [
+        "",
+        "0",
+        "0.5",
+        "-1",
+        "3 0",
+        "3 2.5",
+        "3 2 1",
+        "normal 2",
+        "normal 1 2",
+        "auto",
+        "3px",
+        "3, 2",
+        "three",
+        "3 third",
+    ] {
+        let s = one(&format!("initial-letter: 3 2; initial-letter: {v}"));
+        assert_eq!(s.initial_letter, I::Size { size: 3.0, sink: 2 }, "{v:?}");
+    }
+    for v in ["initial", "inherit"] {
+        let s = one(&format!("initial-letter: 3 2; initial-letter: {v}"));
+        assert_eq!(s.initial_letter, I::Normal, "{v}");
+    }
+}
+
+#[test]
+fn initial_letter_is_not_inherited_and_applies_to_the_first_letter() {
+    let (mut d, _, _, body) =
+        skeleton("p { initial-letter: 5 } p::first-letter { initial-letter: 2.5 2 }");
+    let p = el(&mut d, body, "p", &[]);
+    let span = el(&mut d, p, "span", &[]);
+    let st = styled(&d);
+    // The element's own value is the one it declares; a child does not inherit it.
+    assert_eq!(
+        st.get(p).unwrap().initial_letter,
+        lode_css::InitialLetter::Size { size: 5.0, sink: 5 }
+    );
+    assert_eq!(
+        st.get(span).unwrap().initial_letter,
+        lode_css::InitialLetter::Normal
+    );
+    // Only the `::first-letter` rule gives the letter a drop cap.
+    let fl = st.first_letter_style(p, st.get(p).unwrap()).unwrap();
+    assert_eq!(
+        fl.initial_letter,
+        lode_css::InitialLetter::Size { size: 2.5, sink: 2 }
+    );
+}
+
+#[test]
+fn initial_letter_does_not_come_from_the_element() {
+    let (mut d, _, _, body) = skeleton("p { initial-letter: 3 } p::first-letter { color: red }");
+    let p = el(&mut d, body, "p", &[]);
+    let st = styled(&d);
+    // A value on the element itself does not reach `::first-letter` (it is not inherited).
+    let fl = st.first_letter_style(p, st.get(p).unwrap()).unwrap();
+    assert_eq!(fl.initial_letter, lode_css::InitialLetter::Normal);
+}
+
 // ---------- hanging-punctuation ----------
 
 #[test]

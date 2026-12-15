@@ -214,9 +214,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     line in an inline box (leading and trailing punctuation included, preceding white space skipped,
     `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
     items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
-    text-decoration, text-shadow, vertical-align, background, margin, padding, border and
-    border-radius; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
-    and fullwidth forms is not recognised.
+    text-decoration, text-shadow, vertical-align, background, margin, padding, border,
+    border-radius and `initial-letter` (the drop cap, see below); no `float` drop caps, and
+    punctuation of scripts beyond Latin, General Punctuation, CJK and fullwidth forms is not
+    recognised.
     `::first-line` (also `:first-line`; CSS Pseudo 4 §2.1, CSS 2.1 §5.12.1) styles the first
     formatted line of a block container (`block`, `list-item`, `flow-root`, `inline-block`,
     `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
@@ -967,7 +968,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   flow (CSS 2.1 §10.6.7): an auto content height grows to the bottom margin edge of the lowest
   one, unless it has a definite height or size containment (the floats then overflow it), and
   `min-height` / `max-height` clamp the grown height (§10.7).
-- Not supported: `float` drop caps.
+- Not supported: `float` drop caps (`initial-letter` makes a drop cap without one).
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Inline elements (their text, background and border on every
@@ -1565,6 +1566,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   character's width (so `allow-end` is rarely used); `first` / `last` apply to the first / last
   line of the block, not of each inline element; right-to-left and bidi lines and a character
   next to an inline element's padding or border hang nothing.
+- `initial-letter: normal | <number [1,∞]> <integer [1,∞]>?` on `::first-letter` (CSS Inline
+  Layout 3 §3.1): **Partial** (see the deviations), not inherited. The letter's font box is `size` lines tall: its used font size is `size` times the first
+  line's used line height divided by the font's ascent plus descent. Its baseline is the baseline of
+  the `sink`-th line (`ceil(size)` by default), and the following `size` lines wrap at the
+  letter's advance width like a float; the line that holds the letter stays one line tall.
+  Deviations: the letter's own `line-height` is not applied (its content area is the font
+  box), the block's height does not grow to contain the letter's descent when that reaches
+  below its last line, the letter is placed by `initial-letter` alone (`vertical-align` on it
+  is ignored), and the size and sink are capped at 1 000 000 lines (the font size at
+  `MAX_FONT_SIZE`; see SECURITY_MODEL). A value on an element other than `::first-letter` has
+  no effect. Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs`,
+  `lodestone/tests/initial_letter.rs`.
 - `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
   decoration uses the value of the element that declared it. A line is cut into segments
   between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:

@@ -36,7 +36,10 @@ use lode_css::{Display, StyledDocument, WhiteSpaceCollapse};
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
-use crate::box_gen::{BoxContent, InlineItem, boxed_text_style, has_inline_box, open_item};
+use crate::box_gen::{
+    BoxContent, InlineItem, boxed_text_style, drop_cap_open, first_letter_text_style,
+    has_inline_box,
+};
 
 /// How the search for the first letter ended.
 enum Outcome {
@@ -165,13 +168,15 @@ fn in_items(
         }
         let boxed = has_inline_box(&fl);
         if boxed {
-            let shared = lode_css::SharedStyle::new(fl.clone());
-            out.push(open_item(el, &shared, alpha, fl_in_line.as_ref()));
+            out.push(drop_cap_open(el, &fl, alpha, fl_in_line.as_ref()));
         }
+        // The letter's items carry `initial-letter` (the inline layout finds the drop cap
+        // through them); the rest of the text does not (the property is not inherited).
+        let letter_style = first_letter_text_style(&fl, alpha);
         for (n, t) in letter {
             out.push(InlineItem::Text {
                 node: n,
-                style: boxed_text_style(&fl, alpha),
+                style: letter_style.clone(),
                 generated: Some(t.into()),
                 first_line: fl_in_line.as_ref().map(|f| boxed_text_style(f, alpha)),
             });

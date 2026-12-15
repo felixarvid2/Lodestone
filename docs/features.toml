@@ -106,7 +106,13 @@ note = "`:hover` and `:active` (the element under the pointer or being pressed, 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`)"
 status = "partial"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; no float drop caps); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); `::selection` (color and background-color only)"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks, `initial-letter` drop caps; no `float` drop caps); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); `::selection` (color and background-color only)"
+
+[[category.feature]]
+name = "`initial-letter` drop caps"
+status = "partial"
+note = "`normal | <number> <integer>?` on `::first-letter`: the letter's font box is `size` lines tall (its font size is `size` times the used line height divided by the font's ascent plus descent), its baseline is the baseline of the `sink`-th line (`ceil(size)` by default), and the following `size` lines wrap at its advance width like a float; the line holding it stays one line tall; the letter's own `line-height` is not applied; the block's height does not grow to contain the letter's descent; size and sink are capped at 1 000 000 lines; a value on an element other than `::first-letter` has no effect"
+demo = "typography"
 
 [[category]]
 name = "CSS cascade and values"

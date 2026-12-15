@@ -545,6 +545,14 @@ In place or being built:
   line), so a fragment's decorations become at most 257 segments per decoration whatever the
   text length, each segment one display item per stroke. A gap is clamped to the fragment,
   and the bounds of a glyph outline drop non-finite points, so gap geometry stays finite.
+- `initial-letter`: the size and the sink are capped at 1 000 000 lines when the value is
+  computed (`lode_css::InitialLetter::MAX_SIZE`) and the letter's font size at
+  `lode_css::MAX_FONT_SIZE` (10 000 px); the lines it spans are `size` times the first line's
+  used line height (a computed length, itself capped at `MAX_LENGTH`). The letter unit is at
+  most two text items (with the font size the cap gives it) and its box at most one `Open` /
+  `Close` pair, and the float that shortens the following lines is one float of the block's
+  inline layout (clamped to `MAX_COORD` like any coordinate), so the work is linear in the
+  text whatever the values.
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
   (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
   of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements
