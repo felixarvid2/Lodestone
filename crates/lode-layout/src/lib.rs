@@ -213,6 +213,13 @@ pub struct DecorationLine {
     pub thickness: f32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct HighlightSpan {
+    pub start: f32,
+    pub end: f32,
+    pub style: std::sync::Arc<lode_css::HighlightStyle>,
+}
+
 /// A run of shaped text placed on a line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFragment {
@@ -260,6 +267,8 @@ pub struct TextFragment {
     /// leaves it empty): disjoint, in order, each drawn as a highlight behind the glyphs and
     /// behind the selection's. Colours only; the text colour is never changed.
     pub find: Vec<TextSelection>,
+    /// Low to high priority custom highlights, attached only during painting.
+    pub custom: Option<std::sync::Arc<[HighlightSpan]>>,
 }
 
 /// The selected span of a [`TextFragment`]: a horizontal interval of the fragment and the
@@ -661,7 +670,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             // A positioned root element is laid out against the initial containing block like
             // any other out-of-flow box (CSS 2.1 §10.1).
             match engine.resolve_abs(block::PendingAbs::new(&root_box, 0.0, 0.0), icb) {
-                Some((b, rest)) => (b, rest),
+                Some(result) => (result.layout, result.abs),
                 None => return None,
             }
         } else {

@@ -962,6 +962,7 @@ struct Page {
     selection: Option<selection::Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
+    custom_marked: bool,
     /// The find in page in progress over the page's and every frame's text (see the `find`
     /// module), and the page's own share of it.
     find: Option<find::FindState>,
@@ -1078,6 +1079,7 @@ impl Page {
             self.refresh_find();
             self.sync_frames();
         }
+        self.apply_custom_marks();
         self.apply_selection_marks();
         self.apply_find_marks();
         self.apply_field_marks();
@@ -3628,6 +3630,7 @@ impl View {
             origin,
             selection: None,
             selection_marked: false,
+            custom_marked: false,
             find: None,
             find_local: None,
             find_marked: false,

@@ -2613,6 +2613,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 emphasis: emphasis.map(Box::new),
                 selection: None,
                 find: Vec::new(),
+                custom: None,
             };
             if let Some(&(dx, dy)) = rel.last()
                 && (dx != 0.0 || dy != 0.0)
