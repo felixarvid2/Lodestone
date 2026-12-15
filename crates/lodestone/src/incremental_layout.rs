@@ -2516,3 +2516,205 @@ fn a_width_transition_lays_out_the_animated_width() {
         lode_css::LengthPercentageAuto::Px(150.0)
     );
 }
+
+/// One rendering update after a style edit, through the view (restyle, transitions, layout,
+/// display list). Named so that `--toggle-collect='*measured_relayout*'` selects it too.
+#[inline(never)]
+fn measured_relayout_update(v: &mut View, now: Instant) {
+    std::hint::black_box("measured");
+    v.pump(now);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_style_edit_in_a_page_with_transitions() {
+    // 800 buttons and links with a `transition` (what real pages have), and one plain element
+    // whose style changes between passes: no transition starts, so the update should cost what
+    // the restyle of that element costs, not a walk over every element with a transition style.
+    let passes: usize = std::env::var("LODE_MEASURE_PASSES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(20);
+    let mut html = String::from(
+        "<style>a, button { color: rgb(0, 0, 200); transition: color 200ms, background-color \
+         200ms }</style><div id=edit>edit</div>",
+    );
+    for i in 0..400 {
+        html.push_str(&format!(
+            "<p><a href=#{i}>link {i}</a> <button>b {i}</button></p>"
+        ));
+    }
+    let mut v = loaded(&html);
+    let t0 = Instant::now();
+    v.pump(t0);
+    let start = std::time::Instant::now();
+    for i in 0..passes + 2 {
+        v.mutate(|d| {
+            let e = d.element_by_id("edit").unwrap();
+            d.set_attribute(e, "style", ["color:red", "color:blue"][i % 2]);
+        });
+        let now = t0 + Duration::from_millis(i as u64);
+        if i < 2 {
+            v.pump(now);
+        } else {
+            measured_relayout_update(&mut v, now);
+        }
+    }
+    println!(
+        "{passes} style edits with 800 transition elements: {:?}",
+        start.elapsed()
+    );
+}
+
+/// An edit on a page with many elements that have a transition style examines only the
+/// elements the update restyled, not every element with a transition style.
+#[test]
+fn an_edit_examines_only_the_restyled_transition_elements() {
+    let mut html = String::from(
+        "<style>a { color: rgb(0, 0, 200); transition: color 1s linear }</style>\
+         <div id=edit>edit</div>",
+    );
+    for i in 0..300 {
+        html.push_str(&format!("<p><a href=#{i} id=a{i}>link {i}</a></p>"));
+    }
+    let mut v = loaded(&html);
+    let t0 = Instant::now();
+    v.pump(t0);
+    // An element without a transition style: nothing to examine.
+    v.mutate(|d| {
+        let e = d.element_by_id("edit").unwrap();
+        d.set_attribute(e, "style", "color:red");
+    });
+    v.pump(t0 + Duration::from_millis(10));
+    assert_eq!(v.debug_counters().incremental_restyles, 1);
+    assert_eq!(v.page.as_ref().unwrap().transitions.last_scanned(), 0);
+    // One link: that link (and it starts its transition).
+    v.mutate(|d| {
+        let e = d.element_by_id("a150").unwrap();
+        d.set_attribute(e, "style", "color:rgb(200, 0, 0)");
+    });
+    v.pump(t0 + Duration::from_millis(20));
+    let page = v.page.as_ref().unwrap();
+    assert!(
+        page.transitions.last_scanned() <= 2,
+        "{}",
+        page.transitions.last_scanned()
+    );
+    assert_eq!(page.transitions.running(), 1);
+    // Half way: only the running one is examined.
+    v.pump(t0 + Duration::from_millis(520));
+    let page = v.page.as_ref().unwrap();
+    assert_eq!(page.transitions.last_scanned(), 1);
+    let el = page
+        .document
+        .descendants(page.document.root())
+        .find(|&n| page.document.element(n).and_then(|e| e.id()) == Some("a150"))
+        .unwrap();
+    let c = page.styles.get(el).unwrap().color;
+    assert_eq!((c.r, c.b), (100, 100));
+    verify(&v, 0);
+}
+
+/// A resize that changes a viewport-relative value under a transition style starts the
+/// transition in the resize's own update.
+#[test]
+fn a_resize_starts_transitions_at_once() {
+    let mut v =
+        loaded("<div id=t style='width:50vw;height:10px;transition:width 1s linear'></div>");
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.resize(ViewConfig {
+        width: 550,
+        height: 150,
+        scale_factor: 1.0,
+    });
+    let page = v.page.as_ref().unwrap();
+    assert_eq!(page.transitions.running(), 1);
+    let el = page
+        .document
+        .descendants(page.document.root())
+        .find(|&n| page.document.element(n).and_then(|e| e.id()) == Some("t"))
+        .unwrap();
+    // The start value (50vw of the old 350px width) is what the resize laid out.
+    assert_eq!(
+        page.styles.get(el).unwrap().width,
+        lode_css::LengthPercentageAuto::Px(175.0)
+    );
+}
+
+/// An inherited change reaches every child with a transition style that inherits it, shared
+/// styles included: each is restyled, examined and starts its transition.
+#[test]
+fn an_inherited_change_starts_the_transitions_of_the_children_it_reaches() {
+    let mut html = String::from(
+        "<style>#p { color: rgb(0, 0, 200) } #p.on { color: rgb(200, 0, 0) }\
+         span { transition: color 1s linear }</style><div id=p>",
+    );
+    for i in 0..100 {
+        html.push_str(&format!("<span>{i}</span> "));
+    }
+    html.push_str("</div>");
+    let mut v = loaded(&html);
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let e = d.element_by_id("p").unwrap();
+        d.set_attribute(e, "class", "on");
+    });
+    v.pump(t0 + Duration::from_millis(10));
+    let page = v.page.as_ref().unwrap();
+    assert_eq!(page.transitions.running(), 100);
+    assert!(
+        (100..=101).contains(&page.transitions.last_scanned()),
+        "{}",
+        page.transitions.last_scanned()
+    );
+    v.pump(t0 + Duration::from_millis(510));
+    let page = v.page.as_ref().unwrap();
+    for n in page.document.descendants(page.document.root()) {
+        if page.document.is_element(n, "span") {
+            let c = page.styles.get(n).unwrap().color;
+            assert_eq!((c.r, c.b), (100, 100));
+        }
+    }
+    verify(&v, 0);
+}
+
+/// An element taken out of the tree has no before-change style when it comes back: a style
+/// change while it was out starts no transition (CSS Transitions 1 §3).
+#[test]
+fn a_reinserted_element_does_not_transition_from_its_old_style() {
+    let mut v = loaded(
+        "<style>a { color: rgb(0, 0, 200); transition: color 1s linear }</style>\
+         <div id=box><a href=#x id=a>link</a></div><div id=other>other</div>",
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    let a = v.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        d.detach(a);
+        a
+    });
+    v.pump(t0 + Duration::from_millis(10));
+    v.mutate(|d| d.set_attribute(a.unwrap(), "style", "color: rgb(200, 0, 0)"));
+    v.pump(t0 + Duration::from_millis(20));
+    v.mutate(|d| {
+        let b = d.element_by_id("box").unwrap();
+        assert!(d.append_child(b, a.unwrap()));
+    });
+    v.pump(t0 + Duration::from_millis(30));
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 0);
+    // Moved in one update: no transition either.
+    v.mutate(|d| {
+        let o = d.element_by_id("other").unwrap();
+        d.set_attribute(a.unwrap(), "style", "color: rgb(0, 200, 0)");
+        assert!(d.append_child(o, a.unwrap()));
+    });
+    v.pump(t0 + Duration::from_millis(40));
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 0);
+    // It transitions again once it is back.
+    v.mutate(|d| d.set_attribute(a.unwrap(), "style", "color: rgb(0, 0, 0)"));
+    v.pump(t0 + Duration::from_millis(50));
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 1);
+    verify(&v, 0);
+}

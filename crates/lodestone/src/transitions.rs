@@ -43,6 +43,22 @@ pub(crate) fn after_style(page: &mut Page, now: Option<Instant>) -> bool {
     !changed.is_empty()
 }
 
+/// Notes the elements a mutation batch took out of the tree: they have no before-change style
+/// when they come back (see `lode_css::Transitions::note_removed`).
+pub(crate) fn note_removed(page: &mut Page, batch: &lode_dom::MutationBatch) {
+    if !page.transitions.needs_scan(&page.styles) {
+        return;
+    }
+    for m in &batch.records {
+        if let lode_dom::Mutation::Children { removed, .. } = m {
+            for &n in removed {
+                page.transitions
+                    .note_removed(&page.document, &page.styles, n);
+            }
+        }
+    }
+}
+
 impl View {
     /// Advances the page's transitions to `now`, marks what changed and dispatches the queued
     /// transition events.
