@@ -208,7 +208,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   formatting context are narrowed to fit beside them and are as tall as the floats they contain
   (unless the height is definite or size-contained), and `clear` moves a box below the floats it
   clears.
-  (`relative`, `sticky`, `absolute` and
+  `content-visibility: hidden` skips its contents (not laid out, painted or hit) and
+  `auto` paints them only near the viewport (50% margin, no `contentvisibilityautostatechange`
+  event); `contain-intrinsic-size` (with its logical longhands) sizes size-contained boxes
+  (the `auto` keyword's last remembered size is not kept). (`relative`, `sticky`, `absolute` and
   `fixed` are implemented; `fixed` stays in the viewport, but in an `<iframe>` document it scrolls with the frame), no
   replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame navigate it by `target`, the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: `column-span: all` only on direct block children of the container (not promoted from nested blocks), no `break-*`, `orphans` / `widows`, and tables, flex

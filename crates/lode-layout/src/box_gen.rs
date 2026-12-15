@@ -59,9 +59,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use lode_css::{
-    BorderCollapse, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto,
-    ListStylePosition, Position, PseudoElement, SharedStyle, StyledDocument, VerticalAlign,
-    WhiteSpaceCollapse,
+    BorderCollapse, ComputedStyle, ContentVisibility, Display, LengthPercentage,
+    LengthPercentageAuto, ListStylePosition, Position, PseudoElement, SharedStyle, StyledDocument,
+    VerticalAlign, WhiteSpaceCollapse,
 };
 use lode_dom::{Document, NodeData, NodeId};
 
@@ -545,6 +545,24 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, depth: usize) -> BoxNode {
+        // `content-visibility: hidden` skips the contents (CSS Containment 2 §4): no children,
+        // pseudo-elements or out-of-flow descendants are generated. Size containment does not
+        // apply to internal table boxes, so it (and `content-visibility`) has no effect there.
+        if style.content_visibility == ContentVisibility::Hidden
+            && style.content_visibility_applies()
+        {
+            return BoxNode {
+                kind,
+                node: Some(el),
+                order: self.order(el),
+                style: boxed_clone(style),
+                content: BoxContent::Blocks(Vec::new()),
+                extra: None,
+                abs: Vec::new(),
+                first_line: None,
+                inline_relative: None,
+            };
+        }
         // An `<img>`, a checkbox / radio button, `progress`, `meter`, `range` or `color` input
         // is a replaced element: no children, no `::before` / `::after`.
         let mark = self.check_mark(el);

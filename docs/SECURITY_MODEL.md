@@ -189,6 +189,11 @@ In place or being built:
     First-baseline sharing of a row lanes container is one pass over the items and one over
     the lanes of their start lanes, both linear, and an out-of-flow child's static position is
     resolved per child without a scan.
+  - `contain-intrinsic-size` and `content-visibility` (`lode_css`, `lode_layout::box_gen`,
+    `lode_layout::intrinsic`, `lode_paint`): lengths are clamped to `MAX_LENGTH`; `hidden`
+    generates no contents (less layout and paint work); the `auto` proximity check is constant
+    time per box, the display list is rebuilt at most once per scroll step, and the 50% margin
+    is a fixed factor (no new budget is needed).
   - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
     is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
     a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed

@@ -95,6 +95,7 @@ impl Page {
     /// (re-clamped; unknown boxes and zero offsets are dropped).
     pub(crate) fn refresh_scroll(&mut self) {
         self.has_sticky = lode_layout::has_sticky(&self.layout);
+        self.has_content_visibility = lode_layout::has_content_visibility_auto(&self.layout);
         let list = lode_layout::scroll_containers(&self.layout);
         self.scroll_order = list.iter().map(|c| c.node).collect();
         self.scrollers = list.into_iter().map(|c| (c.node, c)).collect();

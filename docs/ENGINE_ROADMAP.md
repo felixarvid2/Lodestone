@@ -152,8 +152,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   direction is used, because their direction is resolved from the text after the cascade; a
   `direction` set with `var()` counts as inherited; a two-value logical shorthand with `var()` is
   split before substitution, so a `var()` holding two values is invalid at computed-value time.
-  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, `contain-intrinsic-*`,
-  vertical writing modes.
+  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, vertical writing
+  modes.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
@@ -482,6 +482,30 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   intrinsic inline size of a contained flex or grid container all come from the empty-box
   intrinsic size, and a `size` container's `auto` height is 0 for flex and grid boxes too (tests
   in `crates/lodestone/tests/container_units.rs`).
+  **`contain-intrinsic-size` and `content-visibility`** (CSS Sizing 4 §5.1, CSS Containment 2
+  §3, §4): **Partial**. `contain-intrinsic-size` (with `contain-intrinsic-width`,
+  `-height`, `-inline-size`, `-block-size`; `auto? [none | <length [0,∞]>]`, logical names
+  mapping to width/height) is not inherited; lengths compute to px (clamped to `MAX_LENGTH`).
+  A box with inline-size containment (`container-type: inline-size | size` or
+  `content-visibility: hidden`) has the explicit inner width as its min- and max-content width,
+  and one with block size containment (`container-type: size` or `content-visibility: hidden`)
+  uses the explicit inner height for an `auto` height (before `min-height` / `max-height`).
+  `auto` is parsed and computed but no last remembered size is kept: its explicit length (or
+  none) is always used. `content-visibility: visible | hidden | auto` is not inherited;
+  `hidden` generates no contents (so no boxes, layout, paint, hit testing, find or selection for
+  the subtree; the element's own background, border, outline and `contain-intrinsic-size` still
+  apply) for block-level, atomic, flex, grid and table boxes (not internal table boxes).
+  `auto` lays out its content as normal (no containment), and paints the contents (and
+  replaced content) only while the box's border box intersects the viewport grown by 50% on
+  each side (`CONTENT_VISIBILITY_MARGIN`); the display list and hit map are rebuilt when the
+  page scrolls (also in frames), the check is static at paint time and there is no
+  `contentvisibilityautostatechange` event. Deviations: `auto` does not skip layout or apply
+  layout, style or paint containment; the proximity check uses the page viewport (not an
+  inner scroll container's scrollport) and does not consider focus, selection or the top
+  layer; an out-of-flow descendant of an `auto` box whose containing block is outside the
+  box can still paint. Tests:
+  `crates/lode-css/tests/css.rs`, `crates/lode-layout/src/tests.rs`,
+  `crates/lode-paint/src/lib.rs`, `crates/lodestone/tests/content_visibility.rs`.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
   It resets the unset subproperties (including `font-variant-caps`, `font-variant-ligatures`,

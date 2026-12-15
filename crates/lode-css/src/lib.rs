@@ -1760,6 +1760,29 @@ pub struct HangingPunctuation {
     pub end: HangingEnd,
 }
 
+/// A computed `contain-intrinsic-width` or `contain-intrinsic-height` (CSS Sizing 4 §5.1).
+/// Lengths are in px; `none` has no explicit intrinsic size.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct ContainIntrinsicSize {
+    /// `auto`: use the last remembered size of the element while it skips its contents.
+    /// (A last remembered size is not kept yet: the explicit `length` is used.)
+    pub auto: bool,
+    /// The explicit intrinsic inner size in px (`None` for `none`).
+    pub length: Option<f32>,
+}
+
+/// `content-visibility` (CSS Containment 2 §4), not inherited.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ContentVisibility {
+    /// No effect.
+    #[default]
+    Visible,
+    /// Paints the contents only while the box is close to the viewport.
+    Auto,
+    /// Skips the contents: they are not laid out or painted.
+    Hidden,
+}
+
 /// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
 /// 1em of the font the line is drawn with); lengths compute to px.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -2725,6 +2748,12 @@ pub struct ComputedStyle {
     pub container_type: ContainerType,
     /// `container-name`: the names of the container; empty for `none` (not inherited).
     pub container_name: Vec<Arc<str>>,
+    /// `content-visibility` (not inherited).
+    pub content_visibility: ContentVisibility,
+    /// `contain-intrinsic-width` (not inherited).
+    pub contain_intrinsic_width: ContainIntrinsicSize,
+    /// `contain-intrinsic-height` (not inherited).
+    pub contain_intrinsic_height: ContainIntrinsicSize,
     /// `object-fit` (not inherited).
     pub object_fit: ObjectFit,
     /// `object-position` (not inherited): where the image sits in the content box, as
@@ -2950,6 +2979,9 @@ impl Default for ComputedStyle {
             isolate: false,
             container_type: ContainerType::Normal,
             container_name: Vec::new(),
+            content_visibility: ContentVisibility::Visible,
+            contain_intrinsic_width: ContainIntrinsicSize::default(),
+            contain_intrinsic_height: ContainIntrinsicSize::default(),
             mask: Vec::new(),
             aspect_ratio: None,
             aspect_ratio_auto: false,
@@ -2973,6 +3005,37 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// Whether `content-visibility` applies to this box: it does not apply to internal
+    /// table boxes (size containment does not apply to them, CSS Containment 2 §3).
+    pub fn content_visibility_applies(&self) -> bool {
+        !matches!(
+            self.display,
+            Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+                | Display::TableRow
+                | Display::TableColumnGroup
+                | Display::TableColumn
+                | Display::TableCell
+        )
+    }
+
+    /// Whether size containment applies on the inline axis (CSS Containment 2 §3):
+    /// `container-type: inline-size | size` or `content-visibility: hidden`.
+    pub fn has_inline_size_containment(&self) -> bool {
+        self.container_type != ContainerType::Normal
+            || (self.content_visibility == ContentVisibility::Hidden
+                && self.content_visibility_applies())
+    }
+
+    /// Whether size containment applies on the block axis: `container-type: size` or
+    /// `content-visibility: hidden`.
+    pub fn has_block_size_containment(&self) -> bool {
+        self.container_type == ContainerType::Size
+            || (self.content_visibility == ContentVisibility::Hidden
+                && self.content_visibility_applies())
+    }
+
     /// A single generated image. URL resolution is shared with background images.
     pub fn content_image(&self) -> Option<&Arc<str>> {
         if let Some([ContentItem::Image(url)]) = self.content.as_deref() {

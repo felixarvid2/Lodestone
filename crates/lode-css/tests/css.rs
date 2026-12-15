@@ -7630,3 +7630,163 @@ fn hanging_punctuation_parses_and_inherits() {
     assert!(s.get(inner).unwrap().hanging_punctuation.first);
     assert!(!s.get(own).unwrap().hanging_punctuation.first);
 }
+
+// ---------- contain-intrinsic-size and content-visibility ----------
+
+#[test]
+fn contain_intrinsic_size_parses_computes_and_serializes() {
+    use lode_css::ContainIntrinsicSize as C;
+    let ci = |v: &str| one(&format!("contain-intrinsic-size: {v}"));
+    assert_eq!(
+        one("color: red").contain_intrinsic_width,
+        C {
+            auto: false,
+            length: None
+        }
+    );
+    let one_axis = C {
+        auto: false,
+        length: Some(20.0),
+    };
+    assert_eq!(ci("none").contain_intrinsic_width, C::default());
+    assert_eq!(ci("20px").contain_intrinsic_width, one_axis);
+    assert_eq!(ci("20px").contain_intrinsic_height, one_axis);
+    let s = ci("10px 20px");
+    assert_eq!(s.contain_intrinsic_width.length, Some(10.0));
+    assert_eq!(s.contain_intrinsic_height.length, Some(20.0));
+    let s = ci("auto 10px");
+    assert_eq!(
+        s.contain_intrinsic_width,
+        C {
+            auto: true,
+            length: Some(10.0)
+        }
+    );
+    assert_eq!(s.contain_intrinsic_height, s.contain_intrinsic_width);
+    let s = ci("auto 10px auto none");
+    assert_eq!(
+        s.contain_intrinsic_width,
+        C {
+            auto: true,
+            length: Some(10.0)
+        }
+    );
+    assert_eq!(
+        s.contain_intrinsic_height,
+        C {
+            auto: true,
+            length: None
+        }
+    );
+    // Lengths compute: em against the element's font size, calc to px.
+    let s = one("font-size: 10px; contain-intrinsic-size: 2em calc(2px + 1em)");
+    assert_eq!(s.contain_intrinsic_width.length, Some(20.0));
+    assert_eq!(s.contain_intrinsic_height.length, Some(12.0));
+    // Zero is a valid non-negative length.
+    assert_eq!(ci("0").contain_intrinsic_width.length, Some(0.0));
+    // Invalid: negative, percentage, extra values, `auto` alone, junk.
+    for v in [
+        "",
+        "-1px",
+        "10%",
+        "auto",
+        "auto auto",
+        "10px 20px 30px",
+        "10px, 20px",
+        "none auto",
+        "auto 10px 20px 30px",
+    ] {
+        let s = one(&format!(
+            "contain-intrinsic-size: 7px; contain-intrinsic-size: {v}"
+        ));
+        assert_eq!(s.contain_intrinsic_width.length, Some(7.0), "{v:?}");
+        assert_eq!(s.contain_intrinsic_height.length, Some(7.0), "{v:?}");
+    }
+    for v in ["initial", "inherit", "unset"] {
+        let s = one(&format!(
+            "contain-intrinsic-size: 7px; contain-intrinsic-size: {v}"
+        ));
+        assert_eq!(s.contain_intrinsic_width, C::default(), "{v}");
+        assert_eq!(s.contain_intrinsic_height, C::default(), "{v}");
+    }
+    let first = one("contain-intrinsic-size: 10px 20px");
+    let get = |s: &ComputedStyle, name| computed_property_value(s, name, None).unwrap();
+    assert_eq!(get(&first, "contain-intrinsic-width"), "10px");
+    assert_eq!(get(&first, "contain-intrinsic-height"), "20px");
+    let auto = one("contain-intrinsic-size: auto 10px auto none");
+    assert_eq!(get(&auto, "contain-intrinsic-width"), "auto 10px");
+    assert_eq!(get(&auto, "contain-intrinsic-height"), "auto none");
+    assert_eq!(
+        get(
+            &one("contain-intrinsic-size: none"),
+            "contain-intrinsic-width"
+        ),
+        "none"
+    );
+}
+
+#[test]
+fn contain_intrinsic_logical_longhands_and_no_inheritance() {
+    let s = one("contain-intrinsic-inline-size: 10px; contain-intrinsic-block-size: 20px");
+    assert_eq!(s.contain_intrinsic_width.length, Some(10.0));
+    assert_eq!(s.contain_intrinsic_height.length, Some(20.0));
+    let s = one("direction: rtl; contain-intrinsic-inline-size: 10px");
+    assert_eq!(s.contain_intrinsic_width.length, Some(10.0));
+    let s = one("contain-intrinsic-size: 10px; contain-intrinsic-inline-size: 30px");
+    assert_eq!(s.contain_intrinsic_width.length, Some(30.0));
+    let s = one("contain-intrinsic-size: 10px; contain-intrinsic-block-size: 30px");
+    assert_eq!(s.contain_intrinsic_width.length, Some(10.0));
+    assert_eq!(s.contain_intrinsic_height.length, Some(30.0));
+    // Not inherited.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "contain-intrinsic-size: 5px; content-visibility: hidden",
+        )],
+    );
+    let inner = el(&mut d, outer, "span", &[]);
+    let s = styled_only_style(&d);
+    assert_eq!(s.get(inner).unwrap().contain_intrinsic_width.length, None);
+    assert_eq!(
+        s.get(inner).unwrap().content_visibility,
+        ContentVisibility::Visible
+    );
+}
+
+#[test]
+fn content_visibility_parses_computes_and_serializes() {
+    let cv = |v: &str| one(&format!("content-visibility: {v}")).content_visibility;
+    assert_eq!(
+        one("color: red").content_visibility,
+        ContentVisibility::Visible
+    );
+    assert_eq!(cv("visible"), ContentVisibility::Visible);
+    assert_eq!(cv("auto"), ContentVisibility::Auto);
+    assert_eq!(cv("HIDDEN"), ContentVisibility::Hidden);
+    for v in ["", "none", "hidden auto", "1"] {
+        let s = one(&format!(
+            "content-visibility: hidden; content-visibility: {v}"
+        ));
+        assert_eq!(s.content_visibility, ContentVisibility::Hidden, "{v:?}");
+    }
+    for v in ["initial", "unset"] {
+        let s = one(&format!(
+            "content-visibility: hidden; content-visibility: {v}"
+        ));
+        assert_eq!(s.content_visibility, ContentVisibility::Visible, "{v}");
+    }
+    let hidden = one("content-visibility: hidden");
+    assert_eq!(
+        computed_property_value(&hidden, "content-visibility", None).unwrap(),
+        "hidden"
+    );
+    assert_eq!(
+        computed_property_value(&one("content-visibility: auto"), "content-visibility", None)
+            .unwrap(),
+        "auto"
+    );
+}

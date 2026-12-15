@@ -383,6 +383,18 @@ fn gap(g: Gap) -> String {
     }
 }
 
+fn contain_intrinsic(ci: crate::ContainIntrinsicSize) -> String {
+    let mut parts = Vec::new();
+    if ci.auto {
+        parts.push("auto".to_string());
+    }
+    match ci.length {
+        Some(l) => parts.push(px(l)),
+        None => parts.push("none".to_string()),
+    }
+    parts.join(" ")
+}
+
 fn spacing(v: f32) -> String {
     if v == 0.0 { "normal".into() } else { px(v) }
 }
@@ -570,6 +582,20 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("color", |s, _| color(s.color)),
     ("column-gap", |s, _| gap(s.column_gap.clone())),
+    ("contain-intrinsic-height", |s, _| {
+        contain_intrinsic(s.contain_intrinsic_height)
+    }),
+    ("contain-intrinsic-width", |s, _| {
+        contain_intrinsic(s.contain_intrinsic_width)
+    }),
+    ("content-visibility", |s, _| {
+        match s.content_visibility {
+            crate::ContentVisibility::Visible => "visible",
+            crate::ContentVisibility::Auto => "auto",
+            crate::ContentVisibility::Hidden => "hidden",
+        }
+        .into()
+    }),
     ("cursor", |s, _| cursor(s.cursor).into()),
     ("direction", |s, _| {
         match s.direction {

@@ -753,6 +753,25 @@ pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
     out
 }
 
+/// Whether any box of `tree` has `content-visibility: auto`: the display list must then be
+/// rebuilt when the scroll position changes, because which of their contents paint depends on
+/// the visible viewport (CSS Containment 2 §4). Iterative.
+pub fn has_content_visibility_auto(tree: &LayoutTree) -> bool {
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        if b.style.content_visibility == lode_css::ContentVisibility::Auto {
+            return true;
+        }
+        stack.extend(b.children.iter());
+        stack.extend(
+            b.lines
+                .iter()
+                .flat_map(|l| l.atomics.iter().map(|a| &a.layout)),
+        );
+    }
+    false
+}
+
 /// The distinct `background-image: url()` strings of the boxes of `tree` (as written in the
 /// styles, see [`lode_css::ComputedStyle::background_urls`]), in tree order. At most `max`
 /// are returned (the rest is dropped). Iterative.

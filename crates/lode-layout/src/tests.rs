@@ -10330,3 +10330,160 @@ fn hanging_punctuation_is_ignored_next_to_inline_edges() {
     let f = &get(&t, p).lines[0].fragments[0];
     assert_eq!(f.origin.x, 4.0);
 }
+
+// ---------- contain-intrinsic-size and content-visibility ----------
+
+fn hidden(style: ComputedStyle) -> ComputedStyle {
+    ComputedStyle {
+        content_visibility: lode_css::ContentVisibility::Hidden,
+        ..style
+    }
+}
+
+fn ci(style: ComputedStyle, width: Option<f32>, height: Option<f32>) -> ComputedStyle {
+    ComputedStyle {
+        contain_intrinsic_width: lode_css::ContainIntrinsicSize {
+            auto: false,
+            length: width,
+        },
+        contain_intrinsic_height: lode_css::ContainIntrinsicSize {
+            auto: false,
+            length: height,
+        },
+        ..style
+    }
+}
+
+#[test]
+fn content_visibility_hidden_skips_content_and_uses_contain_intrinsic_height() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(body, "div", ci(hidden(block()), Some(30.0), Some(50.0)));
+    let child = d.el(a, "div", sized(100.0));
+    let after = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    let b = get(&t, a);
+    assert_eq!(b.dimensions.content.width, 800.0);
+    assert_eq!(b.dimensions.content.height, 50.0);
+    // The content is not generated: no box and it takes no layout.
+    assert!(t.root.as_ref().and_then(|r| find(r, child)).is_none());
+    assert!(b.children.is_empty());
+    let n = get(&t, after);
+    assert_eq!(n.dimensions.content.y, 50.0);
+    // Without an explicit inner height the box is empty (0 high).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(body, "div", hidden(block()));
+    d.el(a, "div", sized(100.0));
+    let after = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    assert_eq!(get(&t, a).dimensions.content.height, 0.0);
+    assert_eq!(get(&t, after).dimensions.content.y, 0.0);
+}
+
+#[test]
+fn contain_intrinsic_size_gives_size_containment_boxes_their_inner_size() {
+    // `container-type: size` with an explicit inner size is that tall.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(
+        body,
+        "div",
+        ci(
+            ComputedStyle {
+                container_type: lode_css::ContainerType::Size,
+                ..block()
+            },
+            None,
+            Some(40.0),
+        ),
+    );
+    let child = d.el(a, "div", sized(100.0));
+    let t = d.layout();
+    assert_eq!(get(&t, a).dimensions.content.height, 40.0);
+    assert!(
+        t.root.as_ref().and_then(|r| find(r, child)).is_some(),
+        "container-type keeps the content"
+    );
+    // An inline-block with inline-size containment is as wide as `contain-intrinsic-width`.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(
+        body,
+        "div",
+        ci(
+            ComputedStyle {
+                float: lode_css::Float::Left,
+                container_type: lode_css::ContainerType::InlineSize,
+                ..block()
+            },
+            Some(60.0),
+            None,
+        ),
+    );
+    d.el(a, "div", sized(10.0));
+    let t = d.layout();
+    assert_eq!(get(&t, a).dimensions.content.width, 60.0);
+    // A hidden inline-block uses both explicit inner sizes and not its content.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(
+        body,
+        "div",
+        ci(
+            hidden(ComputedStyle {
+                float: lode_css::Float::Left,
+                ..block()
+            }),
+            Some(40.0),
+            Some(30.0),
+        ),
+    );
+    let child = d.el(a, "div", sized(10.0));
+    let t = d.layout();
+    let b = get(&t, a);
+    assert_eq!(
+        (b.dimensions.content.width, b.dimensions.content.height),
+        (40.0, 30.0)
+    );
+    assert!(t.root.as_ref().and_then(|r| find(r, child)).is_none());
+    // `auto` without a remembered size uses its explicit length.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize {
+                auto: true,
+                length: Some(25.0),
+            },
+            ..hidden(block())
+        },
+    );
+    d.el(a, "div", sized(100.0));
+    let t = d.layout();
+    assert_eq!(get(&t, a).dimensions.content.height, 25.0);
+}
+
+#[test]
+fn content_visibility_auto_lays_out_its_content_normally() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            content_visibility: lode_css::ContentVisibility::Auto,
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize {
+                auto: false,
+                length: Some(20.0),
+            },
+            ..block()
+        },
+    );
+    let child = d.el(a, "div", sized(70.0));
+    let t = d.layout();
+    assert_eq!(get(&t, a).dimensions.content.height, 70.0);
+    assert!(t.root.as_ref().and_then(|r| find(r, child)).is_some());
+}

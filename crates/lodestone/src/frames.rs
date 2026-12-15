@@ -3095,10 +3095,14 @@ impl FrameDoc {
             lode_layout::apply_sticky(tree, at)
         });
         let tree = sticky.as_ref().unwrap_or(tree);
-        (self.list, self.hits) = lode_paint::build_display_list_with_frames(
+        (self.list, self.hits) = lode_paint::build_display_list_with_frames_at(
             tree,
             &self.images.backgrounds,
             &self.frames.paint_map(),
+            Point {
+                x: self.scroll_x,
+                y: self.scroll_y,
+            },
         );
         // The frame's bars are the last items, so they paint above everything in the frame
         // (nested frames included) and inside the clip the page paints the frame with. Their

@@ -2279,11 +2279,19 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
 - [ ] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
   to span N lines and sink it, with the following lines wrapping around it like a float. Layout
   tests with Ahem (the letter's box and the inline offset of lines 1 to N) and a pixel test.
-- [ ] `contain-intrinsic-size` (and the `-width`/`-height`/logical longhands, `auto <length>`) and
+- [x] `contain-intrinsic-size` (and the `-width`/`-height`/logical longhands, `auto <length>`) and
   `content-visibility: visible | hidden | auto`: `hidden` skips the subtree's painting and uses the
   contain-intrinsic size with size containment; `auto` paints only when the box intersects the
   viewport plus a margin (static check at paint time; document that there is no
   `contentvisibilityautostatechange` event). Layout and pixel tests.
+  Done: the properties are parsed, computed and serialized in `lode-css` (logical longhands
+  mapped to width/height); `lode-layout` gives size-contained boxes the explicit
+  `contain-intrinsic-size` (inline and block axes) and `content-visibility: hidden` generates
+  no contents; `lode-paint` skips the contents of a hidden box and of an `auto` box outside the
+  viewport plus a 50% margin (the list is rebuilt on scroll, no event). Deviations (roadmap):
+  no last remembered size, `auto` keeps full layout, and no `contentvisibilityautostatechange`.
+  Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs`, `lode-paint/src/lib.rs`,
+  `lodestone/tests/content_visibility.rs`.
 - [ ] `scroll-snap-type` and `scroll-snap-align` / `scroll-snap-stop` on scroll containers: after a
   wheel or keyboard scroll in `lodestone`, settle on the nearest snap position (`mandatory` always,
   `proximity` within a threshold), also for fragment navigation. Tests through the `lodestone` API

@@ -788,6 +788,23 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
     }
 }
 
+/// A computed `contain-intrinsic-*` value: its non-negative length in px.
+fn contain_intrinsic(
+    v: &crate::properties::ContainIntrinsicValue,
+    ctx: &Ctx,
+) -> crate::ContainIntrinsicSize {
+    let length = match &v.length {
+        None => None,
+        Some(Lp::Len(l)) => Some(clamp_non_negative(l.resolve(ctx))),
+        Some(Lp::Calc(c)) => Some(clamp_non_negative(calc_px(c, ctx, 0.0))),
+        Some(Lp::Percent(_)) => None,
+    };
+    crate::ContainIntrinsicSize {
+        auto: v.auto,
+        length,
+    }
+}
+
 /// A computed `calc()` against a known basis (font-size and line-height percentages).
 fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
     match resolve_calc(c, ctx) {
@@ -2362,6 +2379,21 @@ fn compute_element_into(
         Act::Inherit => parent.container_name.clone(),
         Act::Value(Value::ContainerName(n)) => n.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.content_visibility = match act(cascaded, Prop::ContentVisibility) {
+        Act::Inherit => parent.content_visibility,
+        Act::Value(Value::ContentVisibility(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::ContentVisibility::Visible,
+    };
+    s.contain_intrinsic_width = match act(cascaded, Prop::ContainIntrinsicWidth) {
+        Act::Inherit => parent.contain_intrinsic_width,
+        Act::Value(Value::ContainIntrinsic(v)) => contain_intrinsic(v, &ctx),
+        Act::Initial | Act::Value(_) => crate::ContainIntrinsicSize::default(),
+    };
+    s.contain_intrinsic_height = match act(cascaded, Prop::ContainIntrinsicHeight) {
+        Act::Inherit => parent.contain_intrinsic_height,
+        Act::Value(Value::ContainIntrinsic(v)) => contain_intrinsic(v, &ctx),
+        Act::Initial | Act::Value(_) => crate::ContainIntrinsicSize::default(),
     };
     (s.aspect_ratio, s.aspect_ratio_auto) = match act(cascaded, Prop::AspectRatio) {
         Act::Inherit => (parent.aspect_ratio, parent.aspect_ratio_auto),

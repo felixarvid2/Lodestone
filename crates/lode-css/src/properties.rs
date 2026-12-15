@@ -252,9 +252,12 @@ pub(crate) enum Prop {
     TransitionDelay,
     TransitionBehavior,
     ColorScheme,
+    ContainIntrinsicWidth,
+    ContainIntrinsicHeight,
+    ContentVisibility,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ColorScheme as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ContainIntrinsicWidth as usize + 3;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -463,6 +466,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TransitionDelay,
     Prop::TransitionBehavior,
     Prop::ColorScheme,
+    Prop::ContainIntrinsicWidth,
+    Prop::ContainIntrinsicHeight,
+    Prop::ContentVisibility,
 ];
 
 /// The `border-image` longhands.
@@ -886,6 +892,17 @@ pub(crate) enum Value {
     Appearance(crate::Appearance),
     /// `color-scheme`.
     ColorScheme(crate::ColorScheme),
+    /// `contain-intrinsic-width` / `contain-intrinsic-height`.
+    ContainIntrinsic(ContainIntrinsicValue),
+    /// `content-visibility`.
+    ContentVisibility(crate::ContentVisibility),
+}
+
+/// A specified `contain-intrinsic-*` value: an optional `auto` and `none` or a length.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ContainIntrinsicValue {
+    pub auto: bool,
+    pub length: Option<Lp>,
 }
 
 /// Container names kept per element (`container-name: a b c ...`); a longer list is invalid.
@@ -1385,6 +1402,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "caret-color" => vec![Prop::CaretColor],
         "appearance" => vec![Prop::Appearance],
         "color-scheme" => vec![Prop::ColorScheme],
+        "contain-intrinsic-width" => vec![Prop::ContainIntrinsicWidth],
+        "contain-intrinsic-height" => vec![Prop::ContainIntrinsicHeight],
+        "contain-intrinsic-size" => vec![Prop::ContainIntrinsicWidth, Prop::ContainIntrinsicHeight],
+        "content-visibility" => vec![Prop::ContentVisibility],
         "transition-property" => vec![Prop::TransitionProperty],
         "transition-duration" => vec![Prop::TransitionDuration],
         "transition-timing-function" => vec![Prop::TransitionTimingFunction],
@@ -3079,6 +3100,66 @@ fn parse_decoration_line(toks: &[Token]) -> Option<TextDecorationLine> {
         }
     }
     (!toks.is_empty()).then_some(line)
+}
+
+/// `contain-intrinsic-width` / `contain-intrinsic-height` (CSS Sizing 4 §5.1):
+/// `auto? [none | <length [0,∞]>]`. `None` is a parse failure.
+fn parse_contain_intrinsic_one(toks: &[Token]) -> Option<ContainIntrinsicValue> {
+    let parts = components(toks)?;
+    let mut i = 0;
+    let auto = match parts.first() {
+        Some([t]) if kw(t).as_deref() == Some("auto") => {
+            i = 1;
+            true
+        }
+        _ => false,
+    };
+    let part = *parts.get(i)?;
+    let is_none = matches!(part, [t] if kw(t).as_deref() == Some("none"));
+    if !is_none && i + 1 != parts.len() {
+        return None;
+    }
+    let length = if is_none {
+        None
+    } else {
+        Some(parse_length_only(part, false)?)
+    };
+    Some(ContainIntrinsicValue { auto, length })
+}
+
+/// `contain-intrinsic-size` shorthand: one or two `contain-intrinsic-*` values
+/// (`[auto? [none | <length [0,∞]>]]{1,2}`); one value sets both width and height.
+fn parse_contain_intrinsic_size(toks: &[Token]) -> Option<[ContainIntrinsicValue; 2]> {
+    let parts = components(toks)?;
+    let mut vals: Vec<ContainIntrinsicValue> = Vec::with_capacity(2);
+    let mut i = 0;
+    while i < parts.len() {
+        if vals.len() == 2 {
+            return None;
+        }
+        let auto = match parts[i] {
+            [t] if kw(t).as_deref() == Some("auto") => {
+                i += 1;
+                true
+            }
+            _ => false,
+        };
+        let part = *parts.get(i)?;
+        let is_none = matches!(part, [t] if kw(t).as_deref() == Some("none"));
+        let length = if is_none {
+            None
+        } else {
+            Some(parse_length_only(part, false)?)
+        };
+        vals.push(ContainIntrinsicValue { auto, length });
+        i += 1;
+    }
+    match vals.as_slice() {
+        [] => None,
+        [a] => Some([a.clone(), a.clone()]),
+        [a, b] => Some([a.clone(), b.clone()]),
+        _ => None,
+    }
 }
 
 /// `hanging-punctuation` (CSS Text 3 §8.2.1): `none | [first || [force-end | allow-end] || last]`.
@@ -5114,6 +5195,34 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 Prop::ColorScheme,
                 Value::ColorScheme(parse_color_scheme(toks)?),
             );
+        }
+        "contain-intrinsic-width" => spec(
+            out,
+            Prop::ContainIntrinsicWidth,
+            Value::ContainIntrinsic(parse_contain_intrinsic_one(toks)?),
+        ),
+        "contain-intrinsic-height" => spec(
+            out,
+            Prop::ContainIntrinsicHeight,
+            Value::ContainIntrinsic(parse_contain_intrinsic_one(toks)?),
+        ),
+        "contain-intrinsic-size" => {
+            let [w, h] = parse_contain_intrinsic_size(toks)?;
+            spec(out, Prop::ContainIntrinsicWidth, Value::ContainIntrinsic(w));
+            spec(
+                out,
+                Prop::ContainIntrinsicHeight,
+                Value::ContainIntrinsic(h),
+            );
+        }
+        "content-visibility" => {
+            let v = match kw(one()?)?.as_str() {
+                "visible" => crate::ContentVisibility::Visible,
+                "auto" => crate::ContentVisibility::Auto,
+                "hidden" => crate::ContentVisibility::Hidden,
+                _ => return None,
+            };
+            spec(out, Prop::ContentVisibility, Value::ContentVisibility(v));
         }
         "scrollbar-width" => {
             let v = match kw(one()?)?.as_str() {

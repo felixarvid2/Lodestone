@@ -732,6 +732,9 @@ struct ListBuilder {
     inline_outlines: usize,
     /// The viewport at the origin, the positioning area of `background-attachment: fixed`.
     viewport: Rect,
+    /// The document rectangle of the visible viewport (scrolled to its position):
+    /// `content-visibility: auto` paints the contents of boxes near it.
+    visible: Rect,
     /// The scroll offsets of the scrolled containers ([`lode_layout::LayoutTree::scroll_offsets`]).
     scrolled: HashMap<lode_dom::NodeId, (f32, f32)>,
     /// Open stacking contexts with a `transform` or `filter` (the box and its descendants are
@@ -1434,6 +1437,7 @@ fn collect_entries(
     root: &lode_layout::LayoutBox,
     root_frame: Point,
     want_layered: bool,
+    visible: Rect,
 ) -> Collected<'_> {
     // The `overflow` clips met on the way down as a tree in an arena (no recursive drop):
     // (padding box, parent index).
@@ -1442,6 +1446,9 @@ fn collect_entries(
         layered: Vec::new(),
         floats: Vec::new(),
     };
+    if !contents_paint(root, root_frame, visible) {
+        return out;
+    }
     let root_own = lode_layout::content_origin(root, root_frame);
     let mut stack: Vec<Visit> = content_boxes(root)
         .map(|(b, inline)| Visit {
@@ -1520,6 +1527,9 @@ fn collect_entries(
             }
             Placement::Flow => {}
         }
+        if !contents_paint(b, frame, visible) {
+            continue;
+        }
         let mut below = chain;
         if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
             arena.push((overflow_clip(b, &lode_layout::placed(b, frame)), chain));
@@ -1596,7 +1606,14 @@ fn collect_entries(
 /// open clips.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
-    build_lists(tree, false, &BackgroundImages::new(), &FrameMap::new()).0
+    build_lists(
+        tree,
+        false,
+        &BackgroundImages::new(),
+        &FrameMap::new(),
+        Point::default(),
+    )
+    .0
 }
 
 /// [`build_display_list`] together with the [`HitMap`] of the same paint order, for hit testing.
@@ -1650,8 +1667,56 @@ pub fn build_display_list_with_frames(
     images: &BackgroundImages,
     frames: &FrameMap,
 ) -> (DisplayList, HitMap) {
-    let (list, hits) = build_lists(tree, true, images, frames);
+    build_display_list_with_frames_at(tree, images, frames, Point::default())
+}
+
+/// [`build_display_list_with_frames`] for a view scrolled to `scroll` (document px): the visible
+/// viewport, at `scroll` with the tree's viewport size, decides which `content-visibility: auto`
+/// boxes paint their contents (CSS Containment 2 §4).
+pub fn build_display_list_with_frames_at(
+    tree: &lode_layout::LayoutTree,
+    images: &BackgroundImages,
+    frames: &FrameMap,
+    scroll: Point,
+) -> (DisplayList, HitMap) {
+    let (list, hits) = build_lists(tree, true, images, frames, scroll);
     (list, hits.unwrap_or_default())
+}
+
+/// The margin around the viewport that `content-visibility: auto` treats as near it: 50% of
+/// the viewport on each side (CSS Containment 2 §4 suggests "a margin of 50%").
+const CONTENT_VISIBILITY_MARGIN: f32 = 0.5;
+
+/// Whether the contents of `b` paint: always for `visible`, never for `hidden`, and for
+/// `auto` only when the box intersects the viewport grown by [`CONTENT_VISIBILITY_MARGIN`].
+/// `visible` is the viewport rectangle in document px.
+fn contents_paint(b: &lode_layout::LayoutBox, frame: Point, visible: Rect) -> bool {
+    if !b.style.content_visibility_applies() {
+        return true;
+    }
+    match b.style.content_visibility {
+        lode_css::ContentVisibility::Visible => true,
+        lode_css::ContentVisibility::Hidden => false,
+        lode_css::ContentVisibility::Auto => {
+            let r = lode_layout::placed(b, frame).border_box();
+            let (vw, vh) = (visible.width.max(0.0), visible.height.max(0.0));
+            if !r.x.is_finite()
+                || !r.y.is_finite()
+                || !r.width.is_finite()
+                || !r.height.is_finite()
+                || !visible.x.is_finite()
+                || !visible.y.is_finite()
+            {
+                return true;
+            }
+            let mx = vw * CONTENT_VISIBILITY_MARGIN;
+            let my = vh * CONTENT_VISIBILITY_MARGIN;
+            r.x < visible.x + vw + mx
+                && r.x + r.width > visible.x - mx
+                && r.y < visible.y + vh + my
+                && r.y + r.height > visible.y - my
+        }
+    }
 }
 
 fn build_lists(
@@ -1659,6 +1724,7 @@ fn build_lists(
     record_hits: bool,
     images: &BackgroundImages,
     frames: &FrameMap,
+    scroll: Point,
 ) -> (DisplayList, Option<HitMap>) {
     let mut out = ListBuilder {
         items: Vec::new(),
@@ -1673,6 +1739,12 @@ fn build_lists(
         viewport: Rect {
             x: 0.0,
             y: 0.0,
+            width: tree.viewport.width,
+            height: tree.viewport.height,
+        },
+        visible: Rect {
+            x: if scroll.x.is_finite() { scroll.x } else { 0.0 },
+            y: if scroll.y.is_finite() { scroll.y } else { 0.0 },
             width: tree.viewport.width,
             height: tree.viewport.height,
         },
@@ -1711,8 +1783,8 @@ fn build_lists(
                     (images, frames),
                     canvas_of(b),
                 );
-                let floats = collect_entries(b, frame, false).floats;
-                push_flow(&mut stack, b, frame, floats);
+                let floats = collect_entries(b, frame, false, out.visible).floats;
+                push_flow(&mut stack, b, frame, floats, out.visible);
             }
             Work::Block(b, frame) => {
                 paint_head(
@@ -1724,7 +1796,7 @@ fn build_lists(
                     (images, frames),
                     canvas_of(b),
                 );
-                push_content(&mut stack, b, frame, Phase::Block);
+                push_content(&mut stack, b, frame, Phase::Block, out.visible);
             }
             Work::Inline(b, frame) => {
                 paint_head(
@@ -1736,7 +1808,7 @@ fn build_lists(
                     (images, frames),
                     canvas_of(b),
                 );
-                push_content(&mut stack, b, frame, Phase::Inline);
+                push_content(&mut stack, b, frame, Phase::Inline, out.visible);
             }
             Work::Context(b, frame) => {
                 let d = lode_layout::placed(b, frame);
@@ -1840,7 +1912,7 @@ fn build_lists(
                 let Collected {
                     layered: mut entries,
                     floats,
-                } = collect_entries(b, frame, true);
+                } = collect_entries(b, frame, true, out.visible);
                 // By layer, then by tree order (`LayoutBox::order`): layout puts out-of-flow
                 // boxes after the in-flow siblings, so the order of the tree is not the document
                 // order. One sort per context; stable for boxes without a key.
@@ -1853,7 +1925,7 @@ fn build_lists(
                 // Pushed in reverse of the painting order.
                 stack.extend(above.drain(..).rev().map(Work::Entry));
                 stack.extend(zero.drain(..).rev().map(Work::Entry));
-                push_flow(&mut stack, b, frame, floats);
+                push_flow(&mut stack, b, frame, floats, out.visible);
                 stack.extend(below.drain(..).rev().map(Work::Entry));
             }
             Work::Entry(e) => {
@@ -2000,6 +2072,9 @@ fn paint_head<'a>(
     // `visibility: hidden` skips the box's own items (background, border, outline, marker)
     // but keeps its layers and clips, so visible descendants still paint inside them.
     let visible = b.style.visibility == lode_css::Visibility::Visible;
+    // `content-visibility` skips the box's contents (including replaced content), not its own
+    // background, border or outline.
+    let contents = contents_paint(b, frame, out.visible);
     let area = visible && rect.width > 0.0 && rect.height > 0.0;
     // The inline content step paints no background, border or replaced content of the box.
     let paints = phase != Phase::Inline;
@@ -2075,6 +2150,7 @@ fn paint_head<'a>(
     // A replaced element's image fills the content box, above the background and border.
     if visible
         && paints
+        && contents
         && let Some(image) = b
             .style
             .content_image()
@@ -2109,6 +2185,7 @@ fn paint_head<'a>(
     // The nested document of an `<iframe>` fills its content box.
     if visible
         && paints
+        && contents
         && b.replaced.as_ref().and_then(|r| r.control) == Some(lode_layout::ControlMark::Frame)
         && let Some(content) = b.node.and_then(|n| frames.get(&n))
     {
@@ -2117,6 +2194,7 @@ fn paint_head<'a>(
     // The mark of a checkbox, radio button or select arrow paints over the box.
     if visible
         && paints
+        && contents
         && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control)
     {
         for (item, area) in controls::items(mark, rect, dims.content) {
@@ -2292,11 +2370,12 @@ fn push_flow<'a>(
     b: &'a lode_layout::LayoutBox,
     frame: Point,
     floats: Vec<Entry<'a>>,
+    visible: Rect,
 ) {
     // Pushed in reverse of the painting order.
-    push_content(stack, b, frame, Phase::Inline);
+    push_content(stack, b, frame, Phase::Inline, visible);
     stack.extend(floats.into_iter().rev().map(Work::Entry));
-    push_content(stack, b, frame, Phase::Block);
+    push_content(stack, b, frame, Phase::Block, visible);
 }
 
 /// Queues the content of `b` for one step of the order it paints in: for [`Phase::Block`] the
@@ -2309,7 +2388,11 @@ fn push_content<'a>(
     b: &'a lode_layout::LayoutBox,
     frame: Point,
     phase: Phase,
+    visible: Rect,
 ) {
+    if !contents_paint(b, frame, visible) {
+        return;
+    }
     // What `b` holds is relative to its own content-box origin.
     let own = lode_layout::content_origin(b, frame);
     // Pushed in reverse: children last, lines first (the block step has no lines).
@@ -10840,6 +10923,50 @@ mod tests {
         assert!(p[0] > 100 && p[0] < 150 && p[2] == 255, "{p:?}");
         assert_eq!(img.pixel(70, 15), [255, 255, 255, 255], "clipped");
         assert_eq!(img.pixel(5, 40), [255, 255, 255, 255], "no background");
+    }
+    fn has_solid(list: &DisplayList, c: Color) -> bool {
+        list.items
+            .iter()
+            .any(|i| matches!(i, DisplayItem::SolidRect { color, .. } if *color == c))
+    }
+
+    #[test]
+    fn content_visibility_skips_the_contents_when_hidden_or_far_from_the_viewport() {
+        let red = Color::rgb(255, 0, 0);
+        let blue = Color::rgb(0, 0, 255);
+        let white = Color::WHITE;
+        // Hidden: the box's own background paints, the child's does not.
+        let mut head = lbox(rect(0.0, 0.0, 100.0, 20.0), red);
+        head.style.content_visibility = lode_css::ContentVisibility::Hidden;
+        head.children = vec![lbox(rect(0.0, 0.0, 100.0, 20.0), blue)];
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), white);
+        root.children = vec![head];
+        let list = build_display_list(&tree(root));
+        assert!(has_solid(&list, red), "the hidden box's background");
+        assert!(!has_solid(&list, blue), "the hidden content is skipped");
+        // Auto: at the top of the page a box at y 300 is past the viewport and its 50% margin
+        // (y -50..150), so its content is skipped; scrolled to y 300 it paints.
+        let mut auto_box = lbox(rect(0.0, 300.0, 100.0, 20.0), red);
+        auto_box.style.content_visibility = lode_css::ContentVisibility::Auto;
+        auto_box.children = vec![lbox(rect(0.0, 300.0, 100.0, 20.0), blue)];
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 400.0), white);
+        root.children = vec![auto_box];
+        let t = tree(root);
+        let (empty, _) = build_display_list_with_frames_at(
+            &t,
+            &BackgroundImages::new(),
+            &FrameMap::new(),
+            Point { x: 0.0, y: 0.0 },
+        );
+        assert!(has_solid(&empty, red));
+        assert!(!has_solid(&empty, blue), "far from the viewport");
+        let (seen, _) = build_display_list_with_frames_at(
+            &t,
+            &BackgroundImages::new(),
+            &FrameMap::new(),
+            Point { x: 0.0, y: 300.0 },
+        );
+        assert!(has_solid(&seen, blue), "close to the viewport");
     }
 }
 

@@ -74,6 +74,8 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
         "min-block-size" => Some("min-height"),
         "max-inline-size" => Some("max-width"),
         "max-block-size" => Some("max-height"),
+        "contain-intrinsic-inline-size" => Some("contain-intrinsic-width"),
+        "contain-intrinsic-block-size" => Some("contain-intrinsic-height"),
         _ => None,
     };
     if let Some(p) = physical_size {

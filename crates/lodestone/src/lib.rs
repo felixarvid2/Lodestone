@@ -939,6 +939,9 @@ struct Page {
     /// list, index and hit map are rebuilt from [`lode_layout::apply_sticky`] when the scroll
     /// position changes, so painting and hit testing see the same geometry.
     has_sticky: bool,
+    /// The layout has `content-visibility: auto` boxes: the display list is rebuilt when the
+    /// scroll position changes, because their contents paint only near the viewport.
+    has_content_visibility: bool,
     /// The scroll containers of `layout` by element, see [`scroll`].
     smooth: smooth::Scrolls,
     scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
@@ -1099,10 +1102,14 @@ impl Page {
         } else {
             self.frames.clear();
         }
-        (self.display_list, self.hit_map) = lode_paint::build_display_list_with_frames(
+        (self.display_list, self.hit_map) = lode_paint::build_display_list_with_frames_at(
             tree,
             &self.images.backgrounds,
             &self.subframes.paint_map(),
+            lode_layout::Point {
+                x: 0.0,
+                y: scroll_y,
+            },
         );
         if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
             .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
@@ -2373,7 +2380,7 @@ impl View {
         if self.scroll_y != before {
             let scroll_y = self.scroll_y;
             if let Some(page) = self.page.as_mut() {
-                if page.has_sticky {
+                if page.has_sticky || page.has_content_visibility {
                     page.rebuild_paint(scroll_y);
                     self.counters.display_list_builds += 1;
                 } else {
@@ -3574,6 +3581,7 @@ impl View {
         images::load_backgrounds(&mut images, &layout);
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_sticky = lode_layout::has_sticky(&layout);
+        let has_content_visibility = lode_layout::has_content_visibility_auto(&layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let html_errors = parsed.errors.len();
         let title = document.title();
@@ -3618,6 +3626,7 @@ impl View {
             display_index: lode_paint::DisplayIndex::default(),
             hit_map: lode_paint::HitMap::default(),
             has_sticky,
+            has_content_visibility,
             scrollers: Default::default(),
             smooth: Default::default(),
             offsets: Default::default(),

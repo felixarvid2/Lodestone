@@ -2332,6 +2332,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
     }
 
+    /// The explicit intrinsic inner height of a size-contained box in px
+    /// (`contain-intrinsic-height`, CSS Sizing 4 §5.1; 0 without one).
+    #[inline(never)]
+    fn contained_height(b: &BoxNode) -> f32 {
+        let h = b.style.contain_intrinsic_height.length.unwrap_or(0.0);
+        if h.is_finite() { h.max(0.0) } else { 0.0 }
+    }
+
     /// Resolves the height and margins of `b` once its content is laid out in `st` and builds the
     /// result. `floats_bottom` is the bottom margin edge of the lowest float of the block
     /// formatting context that `b` establishes, if it establishes one and has floats.
@@ -2359,8 +2367,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             st.baseline = Some(cut.baseline);
             st.pending = CollapsedMargin::default();
         }
+        // Size containment (CSS Containment 2 §3): `container-type: size` or
+        // `content-visibility: hidden`. An `auto` height ignores the contents, which overflow;
+        // `contain-intrinsic-height` (CSS Sizing 4 §5.1) gives the explicit inner height.
+        let contained = b.style.has_block_size_containment();
         let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0;
-        if !st.has_content && !g.separated_top && !g.separated_bottom && zero_height {
+        if !st.has_content
+            && !g.separated_top
+            && !g.separated_bottom
+            && zero_height
+            && !(contained && Self::contained_height(b) > 0.0)
+        {
             // Collapses through: top and bottom margins (and those of the empty
             // children) all adjoin.
             let border_y = finite(y + top_set.resolve());
@@ -2389,11 +2406,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
         let (cursor, pending) = (st.cursor, st.pending);
-        // Size containment (`container-type: size`, CSS Containment 2 §3): an `auto` height
-        // ignores the contents, which overflow.
-        let contained = b.style.container_type == lode_css::ContainerType::Size;
         let (height, margin_out) = match g.specified_height {
-            None if contained => (g.clamp_h(0.0), CollapsedMargin::new(g.mb)),
+            None if contained => (
+                g.clamp_h(Self::contained_height(b)),
+                CollapsedMargin::new(g.mb),
+            ),
             Some(hgt) => (
                 ratio_grown_height(g, hgt, cursor + pending.resolve() - content_y),
                 CollapsedMargin::new(g.mb),
@@ -2426,7 +2443,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // (CSS Box Sizing 3 §3.2).
         let height = if g.has_intrinsic_height() {
             let content_h = if contained {
-                0.0
+                Self::contained_height(b)
             } else {
                 let mut h = if g.separated_bottom {
                     finite(cursor + pending.resolve() - content_y)
