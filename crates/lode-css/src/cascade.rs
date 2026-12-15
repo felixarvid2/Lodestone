@@ -1562,6 +1562,10 @@ fn compute_element_into(
         Act::Value(Value::HangingPunctuation(v)) => *v,
         Act::Initial | Act::Value(_) => crate::HangingPunctuation::default(),
     };
+    s.initial_letter = match act(cascaded, Prop::InitialLetter) {
+        Act::Value(Value::InitialLetter(v)) => *v,
+        Act::Inherit | Act::Initial | Act::Value(_) => crate::InitialLetter::default(),
+    };
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
         TextDecoration {
@@ -2487,9 +2491,9 @@ const MARKER_PROPS: [Prop; 21] = [
 /// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
-/// `text-transform`, `line-height`, `letter-spacing` and `word-spacing`. (`float` and
-/// `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 61] = [
+/// `text-transform`, `line-height`, `letter-spacing`, `word-spacing` and `initial-letter`.
+/// (`float` is not supported.)
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 62] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2551,6 +2555,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 61] = [
     Prop::BorderTopRightRadius,
     Prop::BorderBottomRightRadius,
     Prop::BorderBottomLeftRadius,
+    Prop::InitialLetter,
 ];
 
 /// The properties that apply to `::first-line` (CSS Pseudo-Elements 4 §2.1) among the supported

@@ -106,7 +106,7 @@ note = "`:hover` and `:active` (the element under the pointer or being pressed, 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`)"
 status = "partial"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; no float drop caps); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); `::selection` (color and background-color only)"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps: the letter is sized to span its lines and the following lines wrap beside it, but a letter with its own box is not sized and a short paragraph lets it overflow; no float drop caps); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); `::selection` (color and background-color only)"
 
 [[category]]
 name = "CSS cascade and values"

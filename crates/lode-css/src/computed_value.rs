@@ -831,6 +831,16 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             parts.join(" ")
         }
     }),
+    ("initial-letter", |s, _| {
+        let l = s.initial_letter;
+        if l.size == 0.0 {
+            "normal".into()
+        } else if f64::from(l.sink) == f64::from(l.size).ceil() {
+            number(f64::from(l.size))
+        } else {
+            format!("{} {}", number(f64::from(l.size)), l.sink)
+        }
+    }),
     ("text-indent", |s, _| lp(s.text_indent.clone())),
     ("text-overflow", |s, _| {
         match s.text_overflow {

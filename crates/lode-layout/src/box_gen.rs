@@ -2430,6 +2430,9 @@ fn shared_text_style(style: &SharedStyle, alpha: f32) -> SharedStyle {
 fn text_style(style: &ComputedStyle, alpha: f32) -> ComputedStyle {
     let mut s = ComputedStyle::inherit_from(style);
     s.opacity = alpha;
+    // `initial-letter` is not inherited, but the text of a `::first-letter` style is the
+    // letter itself: it keeps the declared drop cap (only `::first-letter` rules set it).
+    s.initial_letter = style.initial_letter;
     s
 }
 

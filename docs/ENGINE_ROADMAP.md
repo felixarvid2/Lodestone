@@ -214,9 +214,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     line in an inline box (leading and trailing punctuation included, preceding white space skipped,
     `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
     items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
-    text-decoration, text-shadow, vertical-align, background, margin, padding, border and
-    border-radius; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
-    and fullwidth forms is not recognised.
+    text-decoration, text-shadow, vertical-align, background, margin, padding, border,
+    border-radius and `initial-letter`; no `float` drop caps, and punctuation of scripts beyond
+    Latin, General Punctuation, CJK and fullwidth forms is not recognised. `initial-letter:
+    normal | <number [1,∞]> <integer [1,∞]>?` (CSS Inline Layout 3 §3.1): **Partial**. The
+    letter's font is scaled so its content area (font ascent plus descent) is `size` lines of the
+    block's used `line-height` tall, and a synthetic start-side float of the letter's width,
+    `size - 1` lines tall, shortens the lines after the first beside it (the letter is on the
+    first line itself); the letter's baseline sits `sink - 1` line heights below the first
+    line's, so it sinks into the block. The sink defaults to the size rounded up. Limits: a
+    letter wrapped in an inline box (its own `::first-letter` background or border, or a box of
+    the element around it) is not sized; the letter is not part of the block's height (a
+    paragraph with fewer lines than its size lets it stick out below); the lines are shortened
+    by the letter's width only, so its descent shortens nothing below its baseline; a float as
+    wide as the block moves the lines below it rather than shortening them (`float` drop caps
+    are not supported). Size and sink are capped at 1 000 000 lines (`MAX_INITIAL_LETTER_LINES`).
     `::first-line` (also `:first-line`; CSS Pseudo 4 §2.1, CSS 2.1 §5.12.1) styles the first
     formatted line of a block container (`block`, `list-item`, `flow-root`, `inline-block`,
     `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
@@ -967,7 +979,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   flow (CSS 2.1 §10.6.7): an auto content height grows to the bottom margin edge of the lowest
   one, unless it has a definite height or size containment (the floats then overflow it), and
   `min-height` / `max-height` clamp the grown height (§10.7).
-- Not supported: `float` drop caps.
+- `initial-letter` on `::first-letter` (CSS Inline Layout 3 §3.1): **Partial**, see the
+  `::first-letter` entry in the CSS list. A drop cap letter is sized to span its lines and the
+  lines after the first wrap beside it. Not supported: `float` drop caps (the letter is an
+  inline-level box of the first line), a letter with its own inline box (it keeps the
+  `::first-letter` size), counting the letter in the block's height (a short paragraph lets it
+  overflow).
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Inline elements (their text, background and border on every

@@ -7553,6 +7553,73 @@ fn stretch_robustness() {
     assert!(matches!(s.height, LengthPercentageAuto::Auto));
 }
 
+// ---------- initial-letter ----------
+
+#[test]
+fn initial_letter_parses_and_computes() {
+    use lode_css::InitialLetter as I;
+    let il = |v: &str| one(&format!("initial-letter: {v}")).initial_letter;
+    assert_eq!(one("color: red").initial_letter, I::default());
+    assert_eq!(il("normal"), I::default());
+    assert_eq!(il("2"), I { size: 2.0, sink: 2 });
+    assert_eq!(il("2 3"), I { size: 2.0, sink: 3 });
+    // A fractional size is kept; the sink defaults to the size rounded up.
+    assert_eq!(il("2.5"), I { size: 2.5, sink: 3 });
+    assert_eq!(
+        il("1.25 4"),
+        I {
+            size: 1.25,
+            sink: 4
+        }
+    );
+    // The size and the sink are clamped.
+    assert_eq!(
+        il("99999999"),
+        I {
+            size: 1_000_000.0,
+            sink: 1_000_000
+        }
+    );
+    // Invalid values leave the declaration out.
+    for v in [
+        "", "0", "0.5", "-1", "-2 3", "2 0", "2 -1", "2 2.5", "2 3 4", "normal 2", "2 normal",
+        "2px", "auto", "2 3px", "none",
+    ] {
+        let s = one(&format!("initial-letter: 3; initial-letter: {v}"));
+        assert_eq!(s.initial_letter, I { size: 3.0, sink: 3 }, "{v}");
+    }
+    for v in ["initial", "inherit"] {
+        let s = one(&format!("initial-letter: 3; initial-letter: {v}"));
+        assert_eq!(s.initial_letter, I::default(), "{v}");
+    }
+}
+
+#[test]
+fn initial_letter_serializes_as_computed() {
+    let get = |v: &str| {
+        let s = one(&format!("initial-letter: {v}"));
+        computed_property_value(&s, "initial-letter", None).unwrap()
+    };
+    assert_eq!(get("normal"), "normal");
+    assert_eq!(get("2"), "2");
+    assert_eq!(get("2 4"), "2 4");
+    assert_eq!(get("2.5"), "2.5");
+}
+
+#[test]
+fn initial_letter_is_not_inherited() {
+    use lode_css::InitialLetter as I;
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "initial-letter: 3")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(outer).unwrap().initial_letter,
+        I { size: 3.0, sink: 3 }
+    );
+    assert_eq!(st.get(inner).unwrap().initial_letter, I::default());
+}
+
 // ---------- hanging-punctuation ----------
 
 #[test]

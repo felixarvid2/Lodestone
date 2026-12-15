@@ -79,6 +79,20 @@
 //!   is that of the first-line style (its `font-size` and `line-height`), and its
 //!   `background-color` is painted as an inline box around the content of the line. The first
 //!   line is justified like any soft-wrapped line.
+//! - A drop cap (`::first-letter` with `initial-letter`, CSS Inline Layout 3 §3.1): when the
+//!   first text item of the context is the first letter and its style has `initial-letter`, the
+//!   letter's font size is scaled so that its content area (font ascent plus descent) is `size`
+//!   lines of the block's used `line-height` tall. The letter is on the first line like any
+//!   text, and a synthetic start-side float of the letter's width, `size - 1` lines tall below
+//!   the first line, shortens the following lines beside it (the same mechanism as a float).
+//!   Its baseline is `sink - 1` line heights below the first line's, so the letter sinks into
+//!   the block (the following lines wrap around it). Deviations: a letter that is wrapped in
+//!   an inline box (its own `::first-letter` background or border, or a box of the element
+//!   around it) is not sized; the letter is not counted in the block's height (a paragraph
+//!   with fewer lines than its size lets the letter stick out below); the lines around it are
+//!   shortened by its width only, by `size - 1` line heights, so the letter's descent does not
+//!   shorten anything below its baseline. The float's width is the letter's shaped advance
+//!   (without `letter-spacing` or `word-spacing`).
 //! - Floats (CSS 2.1 §9.5): the range of a line is the content box minus the margin boxes of the
 //!   left and right floats of the block formatting context that intersect the line's vertical
 //!   extent, taken from the line's top edge and the height of its strut (the line's real height
@@ -213,6 +227,9 @@ fn layout_lines<T: TextSystem>(
     });
     // The floats of the block formatting context the lines are in (empty without any).
     let floats = engine.floats.borrow().clone();
+    // A drop cap (see [`DropCap`]): its letter's font is scaled, its baseline sinks and the
+    // lines after the first are shortened beside it.
+    let drop_cap = DropCap::find(engine, block_style, items);
     let track = items
         .iter()
         .any(|i| matches!(i, InlineItem::Open(o) if o.abs.is_some()));
@@ -256,6 +273,7 @@ fn layout_lines<T: TextSystem>(
             range: (x, finite(x + width)),
             line_ext: 0.0,
             floats: floats.clone(),
+            drop_cap: drop_cap.clone(),
             cap: None,
             abort_after: usize::MAX,
             force_break: None,
@@ -266,6 +284,15 @@ fn layout_lines<T: TextSystem>(
             track,
             next_edges: Vec::new(),
         };
+        if let Some(drop) = &drop_cap
+            && drop.size > 1.0
+        {
+            // The letter takes the start side of the lines after the first (the first line
+            // holds the letter itself), like a start-side float.
+            let h = finite((drop.size - 1.0) * drop.line_height).clamp(0.0, MAX_COORD);
+            cx.floats
+                .add_initial(drop.width, h, finite(cx.y + drop.line_height), cx.x);
+        }
         cx.refresh_range();
         cx
     };
@@ -530,6 +557,93 @@ fn real_item(items: &[InlineItem], item: usize) -> usize {
         item - items.len()
     } else {
         item
+    }
+}
+
+/// A drop cap: the first text item of the context is the `::first-letter` letter and its style
+/// has an `initial-letter` (CSS Inline Layout 3 §3.1) size of at least 1 line.
+///
+/// The letter's font is scaled so its content area (font ascent plus descent) is `size` lines of
+/// the block's used `line-height` tall, its baseline sits `sink - 1` line heights below the
+/// first line's, and a synthetic start-side float of its width, `size - 1` lines tall, shortens
+/// the following lines (see the module docs).
+#[derive(Clone)]
+struct DropCap {
+    /// The item index of the letter's text.
+    item: usize,
+    /// The line whose baseline the letter's baseline sits on (at least 1).
+    sink: u32,
+    /// The `initial-letter` size in lines (at least 1; a fraction of a line is kept).
+    size: f32,
+    /// The block's used `line-height`, which an `initial-letter` line is tall.
+    line_height: f32,
+    /// The letter's width at its scaled font, for the float that shortens the lines.
+    width: f32,
+    /// The letter's computed style, with its scaled `font-size`.
+    style: lode_css::SharedStyle,
+}
+
+impl DropCap {
+    /// Finds the drop cap of `items`, if the context has one.
+    fn find<T: TextSystem>(
+        engine: &BlockLayout<'_, T>,
+        block: &ComputedStyle,
+        items: &[InlineItem],
+    ) -> Option<Self> {
+        let (index, style, node, generated) = items.iter().enumerate().find_map(|(i, item)| {
+            let InlineItem::Text {
+                node,
+                style,
+                generated,
+                ..
+            } = item
+            else {
+                return None;
+            };
+            (style.initial_letter.size >= 1.0).then_some((i, style, *node, generated))
+        })?;
+        // A letter wrapped in an inline box (its own `::first-letter` background or border, or
+        // a box of the element around it) would make its line as tall as the huge letter:
+        // only a letter on its own (or with edges only from its ancestors' text) is sized.
+        if index > 0 && matches!(items.get(index - 1), Some(InlineItem::Open(_))) {
+            return None;
+        }
+        let raw = match (generated, engine.doc.data(node)) {
+            (Some(g), _) => g.as_ref(),
+            (None, lode_dom::NodeData::Text(t)) => t.as_str(),
+            _ => return None,
+        };
+        let font = vertical_metrics(engine.text, style);
+        let content = finite(font.ascent + font.descent);
+        let line_height = used_line_height(engine.text, block);
+        if content <= 0.0 || line_height <= 0.0 {
+            return None;
+        }
+        let size = style.initial_letter.size;
+        let wanted = finite(size * line_height);
+        let scaled = finite(font.size * wanted / content).clamp(0.0, lode_css::MAX_FONT_SIZE);
+        if scaled <= 0.0 {
+            return None;
+        }
+        let mut own = (**style).clone();
+        own.font_size = scaled;
+        let run = engine.text.shape(font.font, scaled, raw);
+        let width = run
+            .glyphs
+            .iter()
+            .map(|g| finite(g.x_advance))
+            .fold(0.0, |w, a| finite(w + a));
+        if width <= 0.0 {
+            return None;
+        }
+        Some(DropCap {
+            item: index,
+            sink: style.initial_letter.sink.max(1),
+            size,
+            line_height,
+            width,
+            style: lode_css::SharedStyle::new(own),
+        })
     }
 }
 
@@ -952,6 +1066,8 @@ struct InlineContext<'a, T> {
     box_budget: &'a std::cell::Cell<usize>,
     /// The floats of the block formatting context (absolute coordinates).
     floats: Floats,
+    /// The drop cap of the first letter of the block, if it has one (see [`DropCap`]).
+    drop_cap: Option<DropCap>,
     /// The horizontal range `(left, right)` of the line being built: the content box minus the
     /// margin boxes of the floats beside the line (see [`Self::refresh_range`]).
     range: (f32, f32),
@@ -1155,6 +1271,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
     }
 
     fn item_font(&mut self, item: usize) -> ItemFont {
+        // The drop cap letter has its scaled font size, not its `::first-letter` one.
+        if let Some(drop) = &self.drop_cap
+            && self.real(item) == drop.item
+        {
+            return vertical_metrics(self.text, &drop.style);
+        }
         if let Some(Some(f)) = self.fonts.get(item) {
             return *f;
         }
@@ -2046,6 +2168,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         placed_runs.reserve(runs.len());
         for (item, ..) in runs {
+            // The drop cap letter's huge font is no part of the line's height (its box spans
+            // the lines beside it): its baseline sits `sink - 1` line heights below this
+            // line's, on the line it sinks to.
+            if let Some(drop) = &self.drop_cap
+                && self.real(*item) == drop.item
+            {
+                let below = finite(drop.sink.saturating_sub(1) as f32 * drop.line_height)
+                    .clamp(-MAX_COORD, MAX_COORD);
+                placed_runs.push((0, below));
+                continue;
+            }
             let (frame, dy) = match self.items.get(self.real(*item)) {
                 Some(InlineItem::Open(_)) => {
                     let placed = self.enter_element(*item, &stack, &mut frames);

@@ -189,6 +189,11 @@ In place or being built:
     First-baseline sharing of a row lanes container is one pass over the items and one over
     the lanes of their start lanes, both linear, and an out-of-flow child's static position is
     resolved per child without a scan.
+  - `initial-letter` (`lode_css`, `lode_layout::inline`): the size and the sink are clamped to
+    1 000 000 lines (`MAX_INITIAL_LETTER_LINES`), so the letter's font size is bounded by
+    `size * line-height / (ascent + descent)` (and by `MAX_FONT_SIZE`); the letter is shaped
+    once, and the synthetic float is one more rectangle in the block's own float list, so no
+    query costs more than before.
   - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
     is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
     a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed

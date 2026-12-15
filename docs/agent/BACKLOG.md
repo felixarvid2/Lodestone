@@ -689,7 +689,8 @@ Networking, the JavaScript foundation, Ferrite integration and public API breaks
   space skipped, Ps/Pe/Pi/Pf/Po before and after the letter included, `::before` text counts,
   entering plain block children and anonymous blocks) into its own item, bracketed by `Open` /
   `Close` when the style paints a box. Not entered: inline-blocks, tables, flex/grid, list items,
-  `flow-root`, forced breaks. Not supported: `float` / `initial-letter` drop caps; the punctuation
+  `flow-root`, forced breaks. Not supported at the time: `float` drop caps (`initial-letter`
+  drop caps came later, see the entry below); the punctuation
   table covers ASCII, Latin-1, General Punctuation, CJK and fullwidth forms only; the letter unit must
   lie in one text item (except leading punctuation alone at the end of one); `em` lengths in the
   `::first-letter` rule resolve against the block's font, not the inline ancestor's. No new caps.
@@ -2276,9 +2277,16 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   `lode-layout` `inline.rs` (`hanging_widths`): the glyph is excluded from alignment and
   justification and drawn outside the line box. Deviation (documented in the roadmap): line
   breaking still counts the hanging glyph. Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs`.
-- [ ] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
+- [x] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
   to span N lines and sink it, with the following lines wrapping around it like a float. Layout
   tests with Ahem (the letter's box and the inline offset of lines 1 to N) and a pixel test.
+  Done: `normal | <number [1,∞]> <integer [1,∞]>?` computes with the sink defaulting to the
+  size rounded up, capped at 1 000 000 lines; it is in the `::first-letter` cascade and is not
+  inherited. Layout scales the letter's font so its content area is `size` line heights, puts a
+  synthetic start-side float of its width `size - 1` lines below the first line, and sinks its
+  baseline `sink - 1` line heights. Not sized: a letter with an inline box; not in the block's
+  height: a paragraph shorter than the size. Engine tests in `tests/first_letter.rs` plus CSS
+  parser, cascade and serialization tests.
 - [ ] `contain-intrinsic-size` (and the `-width`/`-height`/logical longhands, `auto <length>`) and
   `content-visibility: visible | hidden | auto`: `hidden` skips the subtree's painting and uses the
   contain-intrinsic size with size containment; `auto` paints only when the box intersects the

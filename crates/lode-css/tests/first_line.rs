@@ -160,6 +160,17 @@ fn generated_boxes_get_a_first_line_style() {
 }
 
 #[test]
+fn initial_letter_applies_to_the_first_letter() {
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    let st = styles(&d, "p::first-letter { initial-letter: 3 4 }");
+    let l = st.first_letter_style(p, st.get(p).unwrap()).unwrap();
+    assert_eq!((l.initial_letter.size, l.initial_letter.sink), (3.0, 4));
+    // It is no part of the element's own style.
+    assert_eq!(st.get(p).unwrap().initial_letter.size, 0.0);
+}
+
+#[test]
 fn the_first_letter_inherits_from_the_first_line() {
     let (mut d, body) = skeleton();
     let p = el(&mut d, body, "p", &[]);

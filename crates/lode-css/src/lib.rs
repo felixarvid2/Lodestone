@@ -650,6 +650,9 @@ pub const MAX_GRID_SPAN: u32 = 1000;
 /// `column-count` (and `columns`) is clamped to this, and so is the number of columns a
 /// multicol container lays out (see `docs/SECURITY_MODEL.md`).
 pub const MAX_COLUMN_COUNT: u32 = 1000;
+/// An `initial-letter` size or sink is clamped to this many lines (see
+/// `docs/SECURITY_MODEL.md`), so the letter's font size stays bounded.
+pub const MAX_INITIAL_LETTER_LINES: u32 = 1_000_000;
 
 /// The grid axis of a `grid-lanes` container (CSS Grid 3 §"Orienting Grid Lanes Layout"): the
 /// axis whose tracks are the lanes the items are placed into. The stacking axis is the other
@@ -1742,6 +1745,19 @@ pub enum HangingEnd {
     Allow,
 }
 
+/// A computed `initial-letter` (CSS Inline Layout 3 §3.1), not inherited: the drop cap of the
+/// first letter of a block. The whole value is `normal` when `size` is 0.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct InitialLetter {
+    /// The number of lines the letter spans (`normal`: 0). At least 1 otherwise, and at most
+    /// [`MAX_INITIAL_LETTER_LINES`]; the size may have a fraction of a line.
+    pub size: f32,
+    /// The line whose baseline the letter's baseline sits on (`sink`, at least 1): the letter
+    /// sinks into the block by `sink` lines. The specified value defaults to the size rounded
+    /// up to a whole number of lines.
+    pub sink: u32,
+}
+
 /// `hanging-punctuation` (CSS Text 3 §8.2.1), inherited.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub struct HangingPunctuation {
@@ -2594,6 +2610,8 @@ pub struct ComputedStyle {
     pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// `hanging-punctuation` (inherited).
     pub hanging_punctuation: HangingPunctuation,
+    /// `initial-letter` (not inherited; only the `::first-letter` rules set it).
+    pub initial_letter: InitialLetter,
     /// Inherited. `text-emphasis-style`.
     pub text_emphasis_style: TextEmphasisStyle,
     /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
@@ -2878,6 +2896,7 @@ impl Default for ComputedStyle {
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             hanging_punctuation: HangingPunctuation::default(),
+            initial_letter: InitialLetter::default(),
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
             text_emphasis_position: TextEmphasisPosition::default(),
@@ -3451,6 +3470,7 @@ impl StyledDocument {
                 Prop::BorderRightColor => s.border_color.right = fl.border_color.right,
                 Prop::BorderBottomColor => s.border_color.bottom = fl.border_color.bottom,
                 Prop::BorderLeftColor => s.border_color.left = fl.border_color.left,
+                Prop::InitialLetter => s.initial_letter = fl.initial_letter,
                 Prop::BorderTopLeftRadius => {
                     s.border_radius.top_left = fl.border_radius.top_left.clone()
                 }

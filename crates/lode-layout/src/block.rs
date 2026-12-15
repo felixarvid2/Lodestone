@@ -291,6 +291,18 @@ impl Floats {
         self.record(side, w, h, top, (cb_x, cbw))
     }
 
+    /// Adds the synthetic float of a drop cap letter (`::first-letter` with `initial-letter`,
+    /// see `crate::inline`): a start-side float `w` wide and `h` tall whose top margin edge is
+    /// at `top`, at x `x`. It shortens the lines after the one that holds the letter. The
+    /// block's own height does not grow to include it (the letter may stick out below a
+    /// paragraph with fewer lines than its size).
+    pub(crate) fn add_initial(&mut self, w: f32, h: f32, top: f32, x: f32) {
+        let (w, h) = (non_negative(w), non_negative(h));
+        if w > 0.0 && h > 0.0 {
+            self.record_at(Float::Left, finite(x), w, h, finite(top));
+        }
+    }
+
     /// Records a float of margin box width `w` and height `h` at y `top`, against its edge.
     fn record(
         &mut self,

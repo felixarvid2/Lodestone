@@ -202,6 +202,85 @@ fn render(css: &str, body: &str) -> Frame {
     view.render()
 }
 
+/// `(y, x)` of every line of the first box on the page with more than one line: the
+/// line's top and the x of its first fragment.
+fn line_starts(css: &str, body: &str) -> Vec<(f32, f32)> {
+    fn find(b: &LayoutBox) -> Option<&LayoutBox> {
+        if b.lines.len() > 1 {
+            return Some(b);
+        }
+        b.children.iter().find_map(find)
+    }
+    let tree = layout_tree(css, body);
+    let Some(b) = tree.root.as_ref().and_then(find) else {
+        return Vec::new();
+    };
+    b.lines
+        .iter()
+        .map(|l| (l.rect.y, l.fragments.first().map_or(0.0, |f| f.origin.x)))
+        .collect()
+}
+
+const DROP: &str = "body{margin:0}p{margin:0;width:200px;font-size:16px}p::first-letter{initial-letter:3;color:red}";
+
+#[test]
+fn initial_letter_sizes_the_letter_to_span_its_lines() {
+    let css = "body{margin:0}p{margin:0}p::first-letter{initial-letter:3}";
+    let f = frags(css, "<p>Hello world</p>");
+    assert_eq!(f[0].0, "H");
+    // The letter's font is scaled up to span three 19.2px lines: far bigger than 16px.
+    assert!(f[0].1 > 40.0, "letter at {}px", f[0].1);
+    assert_eq!(f[1].1, 16.0);
+}
+
+#[test]
+fn initial_letter_sinks_and_the_lines_wrap_beside_it() {
+    let l = line_starts(
+        DROP,
+        "<p>a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v</p>",
+    );
+    assert!(l.len() > 4, "{l:?}");
+    // The first line holds the letter at the content start.
+    assert_eq!(l[0].1, 0.0, "{l:?}");
+    // The second and third lines are shortened beside the letter.
+    assert!(l[1].1 > 5.0, "{l:?}");
+    assert!(l[2].1 > 5.0, "{l:?}");
+    // The fourth line is past the letter.
+    assert_eq!(l[3].1, 0.0, "{l:?}");
+    // The letter's baseline sinks to the third line's (its origin is below the first line's
+    // baseline by two line heights).
+    let f = frags(DROP, "<p>Hello world</p>");
+    assert!(f[0].1 > 40.0);
+}
+
+#[test]
+fn initial_letter_paints_a_tall_letter() {
+    let css = "body{margin:0;background:#fff}p{margin:0;width:200px;font-size:16px}p::first-letter{initial-letter:3;color:red}";
+    let f = render(
+        css,
+        "<p>a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d</p>",
+    );
+    // Red pixels span three lines at the left edge (a plain 16px letter would be one line).
+    let (top, bottom) = red_rows(&f).expect("a red letter");
+    assert!(top < 30, "{top}");
+    assert!(bottom > 40, "{bottom}");
+}
+
+fn red_rows(f: &Frame) -> Option<(u32, u32)> {
+    let mut min = u32::MAX;
+    let mut max = 0;
+    for y in 0..f.height {
+        for x in 0..f.width {
+            let i = ((y * f.width + x) * 4) as usize;
+            if f.rgba[i] > 200 && f.rgba[i + 1] < 60 && f.rgba[i + 2] < 60 {
+                min = min.min(y);
+                max = max.max(y);
+            }
+        }
+    }
+    (min != u32::MAX).then_some((min, max))
+}
+
 fn red_columns(f: &Frame) -> Option<(u32, u32)> {
     let mut min = u32::MAX;
     let mut max = 0;
