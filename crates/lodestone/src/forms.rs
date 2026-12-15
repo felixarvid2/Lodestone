@@ -68,8 +68,8 @@
 //!   (`orient`, `writing-mode`) and tick marks (`list`) are not supported.
 //! - **Color and file inputs**: `input type=color` shows a swatch of its sanitized value
 //!   (`#rrggbb`, default `#000000`) and is submitted, but clicking does nothing: there is no
-//!   colour picker. `input type=file` shows a disabled-looking "Choose file" button with "No file
-//!   chosen", never takes focus and is never submitted: there is no file picker.
+//!   native widget. Scripted inputs use the embedder picker and expose file data
+//!   through FormData. Native form navigation still refuses multipart POST.
 //! - **Select**: ArrowUp and ArrowDown on a focused drop-down or single-selection list box select
 //!   the previous or next option that is not disabled. There is no pop-up.
 //! - The keys above are consumed: they do not scroll the page. Keys that do nothing in the

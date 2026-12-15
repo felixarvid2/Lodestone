@@ -425,3 +425,21 @@ impl View {
         }
     }
 }
+
+impl View {
+    /// Relay an action on a notification shown by this document's host.
+    pub fn notification_clicked(&mut self, id: u32) {
+        self.notification_action(id, "click")
+    }
+    pub fn notification_closed(&mut self, id: u32) {
+        self.notification_action(id, "close")
+    }
+    fn notification_action(&mut self, id: u32, event: &str) {
+        self.script_action(Action {
+            kind: "notice",
+            text: event.into(),
+            point: (f64::from(id), 0.),
+            ..Default::default()
+        });
+    }
+}

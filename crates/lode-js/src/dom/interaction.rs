@@ -63,13 +63,15 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     factory(
         ctx,
         concat!(
-            "(function(a,b){",
+            "(function(a,b,c){",
             include_str!("interaction.js"),
             "(a,b,",
             include_str!("transfer.js"),
-            "())})"
+            "(),",
+            include_str!("devices.js"),
+            "(c))})"
         ),
-        &[take, mode],
+        &[take, mode, super::devices::device],
     )?;
     Ok(())
 }

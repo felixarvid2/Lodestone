@@ -172,3 +172,15 @@ ok(p.cssRules.length===1&&p.cssText.includes("margin:2px"));
 "#,
     );
 }
+#[test]
+fn secure_without_device_host() {
+    check(
+        r#"
+ok(Notification.permission==="denied"&&await Notification.requestPermission()==="denied");
+ok(!navigator.vibrate(20)&&!navigator.canShare({text:"hello"}));
+const denied=await new Promise(resolve=>navigator.geolocation.getCurrentPosition(()=>resolve(false),e=>resolve(e.code===e.PERMISSION_DENIED)));
+ok(denied);
+try{await navigator.share({text:"a"});ok(false)}catch(e){ok(e.name==="AbortError")}
+const i=d.createElement("input");i.type="file";throws("NotAllowedError",()=>i.showPicker());"#,
+    );
+}

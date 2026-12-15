@@ -1079,6 +1079,16 @@ host displays preedit text until committed. Alt activates access keys
 movement and point lookups operate on visible, selectable text runs in
 layout order. Vertical movement assumes horizontal, unidirectional text.
 
+### Device callbacks and file inputs
+
+The embedder may answer WebPermission with a location in ten-millionths of
+a degree, an accuracy in millimetres, a picked value or named byte buffers.
+The location provider must honour the requested deadline. View can relay
+notification clicks and closures by id. In-page FileList, required validation
+and FormData reflect a selection. File data can be sent in multipart Fetch
+requests. The existing navigation refusal for multipart form POST remains
+a separate core task in part 17. Date and time controls retain text rendering.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

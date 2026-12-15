@@ -39,6 +39,7 @@ pub struct FormState {
     // An empty vector is an explicit empty selection, distinct from the HTML default.
     selected: HashMap<NodeId, Vec<NodeId>>,
     detached_options: HashMap<NodeId, bool>,
+    files: std::collections::HashSet<NodeId>,
     edited: Option<NodeId>,
     carets: HashMap<NodeId, usize>,
     anchors: HashMap<NodeId, usize>,
@@ -48,6 +49,7 @@ impl FormState {
     /// Drops the entries of freed nodes (see `Document::collect`).
     pub(crate) fn forget(&mut self, ids: &[NodeId]) {
         let gone: std::collections::HashSet<NodeId> = ids.iter().copied().collect();
+        self.files.retain(|k| !gone.contains(k));
         self.values.retain(|k, _| !gone.contains(k));
         self.checked.retain(|k, _| !gone.contains(k));
         self.selected.retain(|k, v| {
@@ -63,6 +65,18 @@ impl FormState {
 }
 
 impl Document {
+    /// Only the presence of files participates in validity. The page owns
+    /// the actual bytes and names. Reset and type changes drop this flag.
+    pub fn files_selected(&self, n: NodeId) -> bool {
+        self.form.files.contains(&n)
+    }
+    pub fn set_files_selected(&mut self, n: NodeId, selected: bool) {
+        if selected && self.element(n).and_then(input_type) == Some(InputType::File) {
+            self.form.files.insert(n);
+        } else {
+            self.form.files.remove(&n);
+        }
+    }
     /// Sets the current value of the text field or textarea `node` (line breaks are removed
     /// for a field; at most [`MAX_CONTROL_CHARS`] characters are kept) and puts the caret at
     /// its end. Returns false, changing nothing, for any other node.
@@ -424,8 +438,7 @@ pub enum InputType {
     Range,
     /// A colour well ([`color_value`]); drawn as a swatch, there is no picker.
     Color,
-    /// A file chooser button; drawn as a disabled-looking button, there is no file picker, and
-    /// it is never submitted.
+    /// A file chooser button. The JS host owns picked files and FileList objects.
     File,
 }
 
@@ -1425,6 +1438,7 @@ impl Document {
     /// option and caret) to what its content attributes say, as the form reset algorithm does
     /// (HTML §4.10.18.4). A change is logged like the writes of `set_control_*`.
     pub fn reset_control(&mut self, node: NodeId) {
+        self.set_files_selected(node, false);
         self.mark_interaction(node, false);
         self.reset_reaction(node);
         self.form.carets.remove(&node);

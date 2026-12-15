@@ -102,7 +102,7 @@ mod stylesheets;
 mod submit;
 mod transitions;
 mod windows;
-pub use lode_js::dom::permissions::{Decision as WebDecision, Request as WebRequest};
+pub use lode_js::dom::permissions::{Decision as WebDecision, PickedFile, Request as WebRequest};
 
 use std::collections::VecDeque;
 use std::fmt;

@@ -2340,6 +2340,11 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
+- [ ] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
+  The core currently returns SubmissionBlocked::Multipart before building the entry list.
+  Keep navigation checks, resubmission policy, byte limits, disabled controls and CSP in the
+  core. Part 25 supplies activated file selection and binary multipart FormData for script Fetch.
+
 - [ ] (claude session) Add incremental script-fetch body delivery for EventSource. The current
   completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
   checks before exposing any bytes. Include cancellation on teardown and bounded backpressure.
@@ -3175,7 +3180,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   incrementally, add a `(claude session)` task to part 17 instead of buffering whole responses.
   Caps on line length, event data size, buffered bytes and open sources per page; sources close on
   teardown. Tests with a local server.
-- [ ] (claimed: claude) Host-mediated device APIs: `Notification` (`permission`,
+- [x] (claimed: claude) Host-mediated device APIs: `Notification` (`permission`,
   `requestPermission` with transient activation, the constructor shown through a host
   `ViewEvent`, `close`, `show`/`click`/`close`/`error` events), `navigator.geolocation`
   (`getCurrentPosition`, `watchPosition`, `clearWatch`, `PositionOptions` with `timeout` and

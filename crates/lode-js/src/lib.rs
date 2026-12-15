@@ -451,12 +451,38 @@ impl JsContext {
         if self.poisoned {
             return Err(JsError::Poisoned);
         }
-        if !dom::host::prepare(&shared, &mut self.ctx, target, event).map_err(convert_error)? {
+        let listen =
+            dom::host::prepare(&shared, &mut self.ctx, target, event).map_err(convert_error)?;
+        let picker = if let dom::HostTarget::Node(n) = target
+            && event.type_ == "click"
+            && event.kind == dom::HostEventKind::Mouse
+            && event.button == 0
+            && self.picker_target(n)
+        {
+            Some(n)
+        } else {
+            None
+        };
+        if !listen && picker.is_none() {
             return Ok(true);
         }
-        let run = format!("{}()", dom::host::HOST_ENTRY);
         dom::permissions::trusted_dispatch(&self.ctx, Some(event));
-        let result = self.eval(&run);
+        let mut result = if listen {
+            self.eval(&format!("{}()", dom::host::HOST_ENTRY))
+        } else {
+            Ok(Value::Bool(true))
+        };
+        if let Some(n) = picker
+            && matches!(result, Ok(Value::Bool(true)))
+            && self.picker_target(n)
+            && let Err(e) = self.input_action(dom::interaction::Action {
+                kind: "picker",
+                target: Some(n),
+                ..Default::default()
+            })
+        {
+            result = Err(e)
+        }
         dom::permissions::trusted_dispatch(&self.ctx, None);
         self.sweep_wrappers();
         match result? {
