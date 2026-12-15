@@ -766,48 +766,469 @@ fn changed_generated_content_is_not_reused() {
     }
 }
 
-/// Generated content that reads counters, quotes or attributes is never kept: a counter that
-/// changes before the block changes its text without a change to the block.
-#[test]
-fn generated_content_that_reads_counters_or_attributes_is_not_kept() {
-    let mut d = Doc::new();
+fn counter(name: &str) -> lode_css::ContentItem {
+    lode_css::ContentItem::Counter {
+        name: name.into(),
+        style: lode_css::ListStyleType::Decimal,
+    }
+}
+
+fn op(name: &str, value: i32) -> Vec<lode_css::CounterOp> {
+    vec![lode_css::CounterOp {
+        name: name.into(),
+        value,
+    }]
+}
+
+/// The text of `el`'s block, laid out from scratch: its fragments' texts, line after line.
+fn block_text(d: &Doc, el: NodeId) -> String {
+    let tree = uncached_at(d, 200.);
+    let b = super::get(&tree, el);
+    b.lines
+        .iter()
+        .flat_map(|l| l.fragments.iter().map(|f| f.text.to_string()))
+        .collect()
+}
+
+/// A body that resets `n`, a paragraph that increments it, a paragraph with an `em` whose
+/// `::before` shows `counter(n)` and a paragraph with an `::after` of `attr(title)`: (the body,
+/// the paragraphs). A kept body fails its check at the first paragraph (counter properties below
+/// the root of a kept box) unless it fails before (its children are checked last to first),
+/// and the paragraphs not on the way are taken on their own.
+fn paragraphs_with_counters_and_attributes(d: &mut Doc) -> (NodeId, [NodeId; 3]) {
     let (_, body) = d.html_body();
-    let first = d.el(body, "p", block());
+    d.styles.set(
+        body,
+        ComputedStyle {
+            counter_reset: op("n", 0),
+            ..block()
+        },
+    );
+    let first = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            counter_increment: op("n", 1),
+            ..block()
+        },
+    );
     d.text(first, "first");
     let p = d.el(body, "p", block());
-    d.text(p, "a");
+    let em = d.el(p, "em", inline());
+    d.text(em, "a");
     d.styles.set_pseudo(
-        p,
+        em,
         PseudoElement::Before,
-        generated(vec![lode_css::ContentItem::Counter {
-            name: "n".into(),
-            style: lode_css::ListStyleType::Decimal,
-        }]),
+        generated(vec![string("("), counter("n"), string(") ")]),
     );
     let q = d.el(body, "p", block());
     d.text(q, "b");
+    d.doc.set_attribute(q, "title", "one");
     d.styles.set_pseudo(
         q,
         PseudoElement::After,
         generated(vec![lode_css::ContentItem::Attr("title".into())]),
     );
+    (body, [first, p, q])
+}
+
+/// Generated content that reads counters or attributes is kept, and its text is computed again
+/// when its box is taken: a counter that changes before the block, or an attribute of the
+/// element, changes the text of the reused box as it changes a fresh one.
+#[test]
+fn generated_counters_and_attributes_are_kept_and_computed_anew() {
+    let mut d = Doc::new();
+    let (_, [first, p, q]) = paragraphs_with_counters_and_attributes(&mut d);
     let cache = LayoutCache::with_block_reuse();
-    reused(&d, &cache);
-    // The first paragraph only.
-    assert_eq!(reused(&d, &cache), 1);
-    // The counter changes before the paragraph that shows it.
+    assert_eq!(reused(&d, &cache), 0);
+    // The second and third paragraphs.
+    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(block_text(&d, p), "(1) a");
+    // The counter changes before the paragraph that shows it: the paragraph is reused with its
+    // new number.
     d.styles.set(
         first,
         ComputedStyle {
-            counter_increment: vec![lode_css::CounterOp {
-                name: "n".into(),
-                value: 3,
-            }],
+            counter_increment: op("n", 3),
             ..block()
         },
     );
-    assert_eq!(reused(&d, &cache), 0);
+    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(block_text(&d, p), "(3) a");
+    // The first paragraph removed: the paragraphs are reused on their own (the body's children
+    // changed), then the body whole, the counter text computed in its walk.
+    d.doc.detach(first);
+    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(block_text(&d, p), "(0) a");
+    assert_eq!(reused(&d, &cache), 3);
+    // A new attribute value: the paragraph is reused with the new text.
+    assert!(d.doc.set_attribute(q, "title", "two"));
+    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(block_text(&d, q), "btwo");
+    // No attribute: the `::after` generates nothing, and the kept item is not used (the
+    // body fails on its way to the paragraph).
+    assert!(d.doc.remove_attribute(q, "title"));
     assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(reused(&d, &cache), 3);
+    assert!(d.doc.set_attribute(q, "title", "three"));
+    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(block_text(&d, q), "bthree");
+}
+
+/// Generated content that would instantiate a counter (none of its name is in scope) or reads an
+/// image is generated again: instantiating depends on the counter frames, which the check does
+/// not enter.
+#[test]
+fn generated_counters_out_of_scope_are_not_reused() {
+    let mut d = Doc::new();
+    let (body, [_, p, _]) = paragraphs_with_counters_and_attributes(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(reused(&d, &cache), 2);
+    // `m` is in scope nowhere: the body fails at the second paragraph, the first and third are
+    // taken on their own.
+    let em = d.doc.children(p).next().unwrap();
+    d.styles
+        .set_pseudo(em, PseudoElement::Before, generated(vec![counter("m")]));
+    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), 2);
+    // Now it is: reset by the body (whose new style has it generated again; the paragraphs are
+    // taken on their own).
+    d.styles.set(
+        body,
+        ComputedStyle {
+            counter_reset: vec![
+                lode_css::CounterOp {
+                    name: "n".into(),
+                    value: 0,
+                },
+                lode_css::CounterOp {
+                    name: "m".into(),
+                    value: 7,
+                },
+            ],
+            ..block()
+        },
+    );
+    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(block_text(&d, p), "7a");
+}
+
+/// A body of paragraphs with quotes: `"a"` (`::before` an open quote, `::after` a close quote),
+/// a paragraph `b <q>c</q>` whose `q` quotes and a paragraph that opens a quote it does not
+/// close, inside a section: (the body, the section, the paragraphs, the `q`).
+fn paragraphs_with_quotes(d: &mut Doc) -> (NodeId, NodeId, [NodeId; 3], NodeId) {
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let open = || generated(vec![lode_css::ContentItem::OpenQuote]);
+    let close = || generated(vec![lode_css::ContentItem::CloseQuote]);
+    let a = d.el(section, "p", block());
+    d.text(a, "a");
+    d.styles.set_pseudo(a, PseudoElement::Before, open());
+    d.styles.set_pseudo(a, PseudoElement::After, close());
+    let b = d.el(section, "p", block());
+    d.text(b, "b ");
+    let q = d.el(b, "q", inline());
+    d.text(q, "c");
+    d.styles.set_pseudo(q, PseudoElement::Before, open());
+    d.styles.set_pseudo(q, PseudoElement::After, close());
+    let c = d.el(section, "p", block());
+    d.text(c, "d");
+    d.styles.set_pseudo(c, PseudoElement::Before, open());
+    (body, section, [a, b, c], q)
+}
+
+/// Quotes change the quote depth for what follows, so their text is computed only in the walk of
+/// a kept root's own inline content (in tree order): a block with quotes is kept on its own, and
+/// its container is generated again. Its quotes are those of its place now.
+#[test]
+fn generated_quotes_are_kept_on_their_own_and_computed_anew() {
+    let mut d = Doc::new();
+    let (_, section, [a, b, c], _) = paragraphs_with_quotes(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The three paragraphs, not the section.
+    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(block_text(&d, a), "\u{201c}a\u{201d}");
+    // A paragraph moved after the one that leaves a quote open: its quotes are nested now.
+    d.doc.detach(a);
+    d.doc.append_child(section, a).unwrap();
+    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(block_text(&d, a), "\u{2018}a\u{2019}");
+    // An open quote inserted in front: every paragraph after it is reused with deeper quotes.
+    let first = d.doc.create_element("p", vec![]);
+    d.doc.insert_before(section, first, Some(b)).unwrap();
+    d.styles.set(first, block());
+    d.text(first, "x");
+    d.styles.set_pseudo(
+        first,
+        PseudoElement::Before,
+        generated(vec![lode_css::ContentItem::OpenQuote]),
+    );
+    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(block_text(&d, c), "\u{2018}d");
+    assert_eq!(reused(&d, &cache), 4);
+}
+
+/// A `::before` with `counter-increment: <name>` and `content: counter(<name>) ". "`, the usual
+/// way to number headings.
+fn numbered(name: &str) -> ComputedStyle {
+    ComputedStyle {
+        counter_increment: op(name, 1),
+        ..generated(vec![counter(name), string(". ")])
+    }
+}
+
+/// A body that resets `h`, of three headings numbered by their `::before` (see [`numbered`])
+/// with a paragraph after each: (the body, the headings, the paragraphs).
+fn numbered_headings(d: &mut Doc) -> (NodeId, Vec<NodeId>, Vec<NodeId>) {
+    let (_, body) = d.html_body();
+    d.styles.set(
+        body,
+        ComputedStyle {
+            counter_reset: op("h", 0),
+            ..block()
+        },
+    );
+    let (mut hs, mut ps) = (Vec::new(), Vec::new());
+    for (i, t) in ["a", "b", "c"].into_iter().enumerate() {
+        let h = d.el(body, "h2", block());
+        d.text(h, t);
+        if i == 1 {
+            let em = d.el(h, "em", inline());
+            d.text(em, "!");
+        }
+        d.styles.set_pseudo(h, PseudoElement::Before, numbered("h"));
+        hs.push(h);
+        let p = d.el(body, "p", block());
+        d.text(p, "text");
+        ps.push(p);
+    }
+    (body, hs, ps)
+}
+
+/// Counter properties of a `::before` or `::after` are applied again when its box is taken, at
+/// its place: headings numbered by their `::before` are reused and renumbered. A box with such a
+/// pseudo-element is kept as a root only.
+#[test]
+fn pseudo_element_counter_properties_are_applied_anew() {
+    let mut d = Doc::new();
+    let (body, hs, _) = numbered_headings(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The headings and paragraphs, each on its own (the body is not kept whole).
+    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(block_text(&d, hs[2]), "3. c");
+    // The first heading removed: the others are reused and renumbered.
+    d.doc.detach(hs[0]);
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, hs[1]), "1. b!");
+    assert_eq!(block_text(&d, hs[2]), "2. c");
+    // A heading inserted in front.
+    let h = d.doc.create_element("h2", vec![]);
+    d.doc.insert_before(body, h, Some(hs[1])).unwrap();
+    d.styles.set(h, block());
+    d.text(h, "new");
+    d.styles.set_pseudo(h, PseudoElement::Before, numbered("h"));
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, hs[2]), "3. c");
+    assert_eq!(reused(&d, &cache), 6);
+    // `counter-set` and a larger step on the new heading: the later ones follow it.
+    d.styles.set_pseudo(
+        h,
+        PseudoElement::Before,
+        ComputedStyle {
+            counter_set: op("h", 10),
+            ..numbered("h")
+        },
+    );
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, h), "10. new");
+    assert_eq!(block_text(&d, hs[2]), "12. c");
+    assert_eq!(reused(&d, &cache), 6);
+}
+
+/// A check that applied a pseudo-element's counter properties and then fails puts the counters
+/// back: the heading is generated again, which applies them again, and the next heading keeps
+/// its number. Removing the restore makes this fail.
+#[test]
+fn a_failed_check_puts_the_counters_back() {
+    let mut d = Doc::new();
+    let (_, hs, _) = numbered_headings(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(reused(&d, &cache), 6);
+    // The `em` of the second heading gets a new style allocation: its check fails after its
+    // `::before` incremented `h`.
+    let em = d.doc.children(hs[1]).nth(1).unwrap();
+    d.styles.set(em, inline());
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, hs[2]), "3. c");
+    assert_eq!(reused(&d, &cache), 6);
+}
+
+/// A `counter-reset` of the root's own pseudo-element is applied in the frame of the root's
+/// children, which ends with the root; one of an inline element's pseudo-element, and counters
+/// read after a change outside the root's own content (an `inline-block`), are refused.
+#[test]
+fn pseudo_element_counter_resets_end_with_their_element() {
+    let mut d = Doc::new();
+    let (_, hs, ps) = numbered_headings(&mut d);
+    // `m` reset and incremented by the second paragraph's `::before`, shown by its `::after`.
+    d.styles.set_pseudo(
+        ps[1],
+        PseudoElement::Before,
+        ComputedStyle {
+            counter_reset: op("m", 5),
+            ..numbered("m")
+        },
+    );
+    d.styles.set_pseudo(
+        ps[1],
+        PseudoElement::After,
+        generated(vec![string(" "), counter("m")]),
+    );
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(block_text(&d, ps[1]), "6. text 6");
+    // `m` is out of scope after the paragraph: a later read instantiates it anew (refused, the
+    // last paragraph is generated again on every pass).
+    d.styles.set_pseudo(
+        ps[2],
+        PseudoElement::After,
+        generated(vec![string(" "), counter("m")]),
+    );
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(block_text(&d, ps[2]), "text 0");
+    // A reset on an inline element's `::before` is refused.
+    let em = d.doc.children(hs[1]).nth(1).unwrap();
+    d.styles.set_pseudo(
+        em,
+        PseudoElement::Before,
+        ComputedStyle {
+            counter_reset: op("k", 1),
+            ..generated(vec![counter("k")])
+        },
+    );
+    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 4);
+    // An `inline-block` in the first heading reads `h` after the heading's `::before` changed
+    // it: refused (inline-blocks are checked after the walk of the heading's content).
+    let ib = d.el(hs[0], "span", with(|s| s.display = Display::InlineBlock));
+    d.text(ib, "x");
+    d.styles
+        .set_pseudo(ib, PseudoElement::Before, generated(vec![counter("h")]));
+    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 3);
+}
+
+/// A check that computes quotes and then fails puts the quote depth back: the block is generated
+/// again, which computes them again, and the blocks after it get the quotes of their place.
+#[test]
+fn a_failed_check_puts_the_quote_depth_back() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let open = || generated(vec![lode_css::ContentItem::OpenQuote]);
+    let close = || generated(vec![lode_css::ContentItem::CloseQuote]);
+    let p1 = d.el(body, "p", block());
+    d.text(p1, "a ");
+    let em = d.el(p1, "em", inline());
+    d.text(em, "b");
+    d.styles.set_pseudo(p1, PseudoElement::Before, open());
+    d.styles.set_pseudo(p1, PseudoElement::After, close());
+    let p2 = d.el(body, "p", block());
+    d.text(p2, "d");
+    d.styles.set_pseudo(p2, PseudoElement::Before, open());
+    d.styles.set_pseudo(p2, PseudoElement::After, close());
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(reused(&d, &cache), 2);
+    // The `em`'s new style allocation fails the first paragraph's check after its open quote
+    // was computed.
+    d.styles.set(em, inline());
+    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(block_text(&d, p2), "\u{201c}d\u{201d}");
+    assert_eq!(reused(&d, &cache), 2);
+}
+
+/// A run of inline content between a container's blocks that is only generated text computed
+/// again is generated again: the new text may be blank (a blank run gets no anonymous block).
+#[test]
+fn a_run_of_computed_generated_text_alone_is_generated_again() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "a");
+    let span = d.el(section, "span", inline());
+    d.doc.set_attribute(span, "title", "x");
+    d.styles.set_pseudo(
+        span,
+        PseudoElement::Before,
+        generated(vec![lode_css::ContentItem::Attr("title".into())]),
+    );
+    let q = d.el(section, "p", block());
+    d.text(q, "b");
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    // The paragraphs; the section, whose run is only computed text, is generated again.
+    assert_eq!(reused(&d, &cache), 2);
+    // White space only: no anonymous block now.
+    assert!(d.doc.set_attribute(span, "title", " "));
+    assert_eq!(reused(&d, &cache), 2);
+    assert!(d.doc.set_attribute(span, "title", "y"));
+    assert_eq!(reused(&d, &cache), 2);
+}
+
+/// A kept container whose blocks read counters or attributes is kept whole; one whose block
+/// shows quotes is not, and the block is taken on its own.
+#[test]
+fn containers_with_generated_counters_are_kept_whole_and_with_quotes_are_not() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.styles.set(
+        body,
+        ComputedStyle {
+            counter_reset: op("n", 4),
+            ..block()
+        },
+    );
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "a");
+    d.doc.set_attribute(p, "title", "t");
+    d.styles.set_pseudo(
+        p,
+        PseudoElement::Before,
+        generated(vec![counter("n"), string(" ")]),
+    );
+    d.styles.set_pseudo(
+        p,
+        PseudoElement::After,
+        generated(vec![lode_css::ContentItem::Attr("title".into())]),
+    );
+    let other = d.el(section, "p", block());
+    d.text(other, "b");
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The body and the section with its two paragraphs.
+    assert_eq!(reused(&d, &cache), 4);
+    assert!(d.doc.set_attribute(p, "title", "changed"));
+    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(block_text(&d, p), "4 achanged");
+    // A quote in the second paragraph: the section is generated again and both paragraphs are
+    // taken on their own once the second is kept with its quote.
+    d.styles.set_pseudo(
+        other,
+        PseudoElement::Before,
+        generated(vec![lode_css::ContentItem::OpenQuote]),
+    );
+    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), 2);
 }
 
 /// A body of a paragraph `a <img> b <em><img></em>` and a second paragraph: (the paragraph, the
