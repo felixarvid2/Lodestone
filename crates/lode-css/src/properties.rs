@@ -192,6 +192,7 @@ pub(crate) enum Prop {
     BorderSpacing,
     BorderCollapse,
     CaptionSide,
+    ContentVisibility,
     TableLayout,
     EmptyCells,
     CounterReset,
@@ -404,6 +405,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::BorderSpacing,
     Prop::BorderCollapse,
     Prop::CaptionSide,
+    Prop::ContentVisibility,
     Prop::TableLayout,
     Prop::EmptyCells,
     Prop::CounterReset,
@@ -783,6 +785,7 @@ pub(crate) enum Value {
     WordBreak(WordBreak),
     BorderCollapse(BorderCollapse),
     CaptionSide(CaptionSide),
+    ContentVisibility(crate::ContentVisibility),
     TableLayout(TableLayout),
     EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
@@ -1269,6 +1272,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-spacing" => vec![Prop::BorderSpacing],
         "border-collapse" => vec![Prop::BorderCollapse],
         "caption-side" => vec![Prop::CaptionSide],
+        "content-visibility" => vec![Prop::ContentVisibility],
         "table-layout" => vec![Prop::TableLayout],
         "empty-cells" => vec![Prop::EmptyCells],
         "text-indent" => vec![Prop::TextIndent],
@@ -4633,6 +4637,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::CaptionSide, Value::CaptionSide(v));
+        }
+        "content-visibility" => {
+            let v = match kw(one()?)?.as_str() {
+                "visible" => crate::ContentVisibility::Visible,
+                "hidden" => crate::ContentVisibility::Hidden,
+                "auto" => crate::ContentVisibility::Auto,
+                _ => return None,
+            };
+            spec(out, Prop::ContentVisibility, Value::ContentVisibility(v));
         }
         "table-layout" => {
             let v = match kw(one()?)?.as_str() {

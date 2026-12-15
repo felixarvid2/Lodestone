@@ -718,7 +718,7 @@ note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scrol
 [[category.feature]]
 name = "`<details>` and `<summary>`"
 status = "partial"
-note = "A closed details renders only its first summary (box-generation filter), `open` shows everything; disclosure-closed / disclosure-open inside markers on the summary, a generated default \"Details\" summary when there is none; click (not on links or controls), Enter and Space on the focused summary toggle `open` through the DOM mutation path, the summary is a Tab stop; `name` groups are exclusive (at load and on toggle). Not done: the `toggle` event, `::details-content`, `hidden=until-found`, animations; find does not search closed details; the default summary is not keyboard focusable; `open` set through the mutation API does not close the group"
+note = "A closed details renders only its first summary (box-generation filter), `open` shows everything; disclosure-closed / disclosure-open inside markers on the summary, a generated default \"Details\" summary when there is none; click (not on links or controls), Enter and Space on the focused summary toggle `open` through the DOM mutation path, the summary is a Tab stop; `name` groups are exclusive (at load and on toggle). Not done: the `toggle` event, `::details-content`, animations; host-approved find and fragment navigation reveal `hidden=until-found` containers and closed details after `beforematch`; the default summary is not keyboard focusable; `open` set through the mutation API does not close the group"
 
 [[category.feature]]
 name = "Meta refresh, Refresh header and favicon discovery"

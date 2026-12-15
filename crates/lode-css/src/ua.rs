@@ -6,7 +6,8 @@
 //! the presentational table attributes `border`, `align`, `valign` and `bgcolor` are not mapped (`cellspacing`, `cellpadding`, `width`, `height` are, in `cascade.rs`); `big`/`small` use `larger`/`smaller` (x1.2).
 
 pub(crate) const UA_CSS: &str = r#"
-head, script, style, title, meta, link, base, template, noscript, [hidden] { display: none }
+head, script, style, title, meta, link, base, template, noscript, [hidden]:not([hidden="until-found" i]) { display: none }
+[hidden="until-found" i] { content-visibility: hidden }
 
 html, body, address, article, aside, blockquote, center, details, dialog, dd, dl, dt, div,
 figure, figcaption, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, main, menu, nav,

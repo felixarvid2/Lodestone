@@ -907,6 +907,15 @@ impl BlendMode {
     }
 }
 
+/// CSS Containment 2. The principal box remains even when its contents are skipped.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ContentVisibility {
+    #[default]
+    Visible,
+    Hidden,
+    Auto,
+}
+
 /// `table-layout` (CSS 2.1 §17.5.2); not inherited.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum TableLayout {
@@ -2534,6 +2543,8 @@ pub struct ComputedStyle {
     /// Inherited; applies to table captions.
     pub caption_side: CaptionSide,
     pub table_layout: TableLayout,
+    /// Not inherited. Auto keeps geometry available for scrolling and search.
+    pub content_visibility: ContentVisibility,
     /// Inherited; applies to table cells.
     pub empty_cells: EmptyCells,
     /// First-line indent of a block container; percentages are of its content width. May be
@@ -2873,6 +2884,7 @@ impl Default for ComputedStyle {
             border_collapse: BorderCollapse::Separate,
             caption_side: CaptionSide::Top,
             table_layout: TableLayout::Auto,
+            content_visibility: ContentVisibility::Visible,
             empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,

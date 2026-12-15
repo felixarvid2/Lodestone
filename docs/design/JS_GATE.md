@@ -1261,9 +1261,19 @@ setHTMLUnsafe use the element context without shadow roots. HTML and XML
 serialization use separate escaping for raw text and empty HTML elements.
 Link components, relList and ping reflect attributes. Ping never sends a request.
 checkVisibility reads current layout boxes and can check visibility and ancestor
-opacity. The contentVisibilityAuto option has no effect until layout can skip
-auto subtrees. CSSOM offsets, scroll geometry and point queries continue to use
-the view's layout and hit-test providers.
+opacity. With `contentVisibilityAuto` it also checks the current scroll-dependent
+paint decision for auto boxes. Layout retains auto contents for geometry and
+search. Paint and hit testing omit their descendants outside the viewport plus
+one viewport in each direction. This uses the positioned, untransformed border
+box. There is no `contentvisibilityautostatechange` event or remembered intrinsic size.
+
+`hidden=until-found` applies `content-visibility: hidden` in the UA sheet.
+Box generation keeps the container's own size, border, padding and background
+and skips its children. As with layout containment, ordinary non-atomic inline
+spans do not establish a separate container. Fragment navigation and the
+host-approved `View::find_in_page` reveal hidden ancestors and closed details.
+Search can span adjacent inline text nodes. The view validates the target again
+after each `beforematch` listener before changing attributes or scrolling.
 
 ### Part 26 – encoding and readable byte streams
 

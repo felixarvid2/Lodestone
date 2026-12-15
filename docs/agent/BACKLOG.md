@@ -1195,7 +1195,7 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   `disclosure-open`/`disclosure-closed` markers; default "Details" summary; click, Enter and Space
   toggle `open` through the DOM (not from links or controls); summaries are focusable; `name`
   groups close the others (also at load). Not done: the `toggle` event, `::details-content`,
-  `hidden=until-found`, a focusable default summary, exclusivity for `open` set via `View::mutate`.
+  a focusable default summary, exclusivity for `open` set via `View::mutate`.
 - [x] HTTP memory cache for subresources and documents: `Cache-Control`,
   `Expires`, validators (`ETag`, `Last-Modified`) with conditional requests, size caps.
   Done: `lode_net::CachingFetcher` around any `Fetcher` (RFC 9111 private cache): storable
@@ -2351,7 +2351,7 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
-- [ ] (claude session) Represent hidden=until-found as content-visibility: hidden in layout,
+- [x] (claude session) Represent hidden=until-found as content-visibility: hidden in layout,
   preserving the element's box. Feed the view's fragment and host-approved beforematch reveal
   through the same skipped-subtree state, including matches split across text nodes.
 - [ ] (claude session) Preserve CSP reporting metadata at the exact refusing policy, including
@@ -2367,10 +2367,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
   Test decode before insertion, replacement of src while pending, and teardown.
 
-- [ ] (claude session) Expose content-visibility subtree skipping in CSS and layout, including
+- [x] (claude session) Expose content-visibility subtree skipping in CSS and layout, including
   the skipped state of auto containers for checkVisibility({contentVisibilityAuto:true}).
-  Part 26 checks actual box presence, visibility and ancestor opacity. No skipped-layout
-  decision exists to expose yet.
+  Paint, hit testing and the CSSOM use the same viewport plus one viewport of overscan.
 - [ ] (claude session) Route form target and submitter formtarget in the native navigation
   planner when host-approved browsing context targets are available. Keep the existing CSP,
   sandbox and navigation checks. Part 26 reflects the attributes in script and retains the
@@ -3426,13 +3425,11 @@ multipart POST, respectively.
   `document.domain` (getter; the setter throws), `designMode` (reflected; editing is out),
   `document.title` setter on SVG documents, and `document.currentScript` for classic and module
   scripts. Tests through `lodestone`.
-- [ ] (claimed: claude) CSSOM View gaps: `document.elementsFromPoint`, `checkVisibility` with its
+- [x] (claimed: claude) CSSOM View gaps: `document.elementsFromPoint`, `checkVisibility` with its
   options, `offsetParent`/`offsetTop`/`offsetLeft`/`offsetWidth`/`offsetHeight`, `client*` and
   `scroll*` for scroll containers and the viewport, `scrollIntoView` with `block`/`inline`
   options, `scrollBy`, and the `scrollend` event, all from the core's layout. Tests through
   `lodestone`.
-  Remaining in part 17 — layout does not yet expose skipped auto subtrees to
-  checkVisibility. Box, visibility and opacity checks use the current layout.
 - [x] (claimed: claude) Encoding: `TextDecoder` with every label the core's decoders know,
   `fatal` and `ignoreBOM`, streaming `decode(chunk, {stream: true})`, `TextEncoder.encodeInto`,
   and `TextEncoderStream`/`TextDecoderStream` on the existing streams. Caps on buffered bytes.
@@ -3491,7 +3488,7 @@ tasks come first.
   activation through click and keys from the view, and the interaction with form submission
   (a button with `commandfor` does not submit). Builds on the dialog and popover tasks of part 26.
   Tests through `lodestone`.
-- [ ] (claimed: claude) `hidden=until-found` and `beforematch`: the attribute's reflection (`hidden` as
+- [x] (claimed: claude) `hidden=until-found` and `beforematch`: the attribute's reflection (`hidden` as
   `"until-found"`), revealing on fragment navigation and on `<details>` auto-expansion with the
   `beforematch` event first, and find-in-page through a host `ViewEvent` (no host, no find). The
   layout side (`content-visibility: hidden` for the element) goes through the core. Tests through

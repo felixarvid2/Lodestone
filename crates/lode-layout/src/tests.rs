@@ -10470,3 +10470,62 @@ fn initial_letter_only_applies_in_first_letter_rules() {
     assert_eq!(pb.lines[0].fragments[0].font_size, 16.0);
     assert!(approx(pb.lines[0].rect.x, 0.0));
 }
+
+#[test]
+fn content_visibility_auto_omits_contents_only_from_the_distant_paint_tree() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized(2000.));
+    let parent = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            content_visibility: lode_css::ContentVisibility::Auto,
+            ..block()
+        },
+    );
+    let child = d.el(parent, "div", sized(100.));
+    d.text(parent, "searchable");
+    let tree = d.layout();
+    assert!(crate::has_viewport_effects(&tree));
+    assert!(!crate::has_sticky(&tree));
+    let far = crate::viewport_for_paint(&tree, crate::Point::default());
+    let near = crate::viewport_for_paint(&tree, crate::Point { x: 0., y: 1600. });
+    assert_eq!(far.document_height, tree.document_height);
+    let root = far.root.as_ref().unwrap();
+    let container = find(root, parent).unwrap();
+    assert!(container.children.is_empty() && container.lines.is_empty());
+    assert!(container.dimensions.content.height >= 100.);
+    assert!(find(root, child).is_none());
+    assert!(find(near.root.as_ref().unwrap(), child).is_some());
+    assert_eq!(tree, near);
+}
+
+#[test]
+fn content_visibility_hidden_preserves_the_principal_box_across_formatting_contexts() {
+    for display in [
+        Display::Block,
+        Display::Flex,
+        Display::Grid,
+        Display::FlowRoot,
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let parent = d.el(
+            body,
+            "section",
+            ComputedStyle {
+                display,
+                content_visibility: lode_css::ContentVisibility::Hidden,
+                ..sized(24.)
+            },
+        );
+        let child = d.el(parent, "div", sized(700.));
+        d.text(parent, "hidden");
+        let tree = d.layout();
+        let root = tree.root.as_ref().unwrap();
+        assert_eq!(find(root, parent).unwrap().dimensions.content.height, 24.);
+        assert!(find(root, child).is_none());
+        assert!(tree.document_height < 700.);
+    }
+}

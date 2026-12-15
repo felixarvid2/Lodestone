@@ -545,6 +545,13 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, depth: usize) -> BoxNode {
+        // Keep the principal box. Stop before generated content, replaced content,
+        // table fixup or the collection of out-of-flow descendants.
+        if style.content_visibility == lode_css::ContentVisibility::Hidden {
+            let mut empty = column_leaf(el, self.order(el), style);
+            empty.kind = kind;
+            return empty;
+        }
         // An `<img>`, a checkbox / radio button, `progress`, `meter`, `range` or `color` input
         // is a replaced element: no children, no `::before` / `::after`.
         let mark = self.check_mark(el);
@@ -1587,7 +1594,9 @@ impl Builder<'_> {
         // product as their per-fragment opacity.
         let opacity = b.style.opacity.clamp(0.0, 1.0) * alpha;
         set_opacity(&mut b.style, opacity);
-        if let Some(marker) = marker {
+        if let Some(marker) = marker
+            && cs.content_visibility != lode_css::ContentVisibility::Hidden
+        {
             self.attach_marker(&mut b, c, cs, marker);
         }
         out.push(if is_out_of_flow(cs) {
@@ -2573,7 +2582,7 @@ impl Builder<'_> {
     }
 }
 
-/// The box of the column element `el`: no content.
+/// The empty principal box of a column or a content-hidden element.
 fn column_leaf(el: NodeId, order: u32, style: &SharedStyle) -> BoxNode {
     BoxNode {
         first_line: None,

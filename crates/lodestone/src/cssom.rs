@@ -510,6 +510,21 @@ impl Snapshot<'_> {
     }
 
     /// Offset metrics use the original layout, independent of scrolling and transforms.
+    fn auto_skipped(&self, id: NodeId) -> bool {
+        self.find_box(id).is_some_and(|f| {
+            lode_layout::skips_auto_contents(
+                f.b,
+                f.frame,
+                Rect {
+                    x: 0.,
+                    y: self.scroll_y,
+                    width: self.layout.viewport.width,
+                    height: self.layout.viewport.height,
+                },
+            )
+        })
+    }
+
     fn geometry(
         &self,
         node: Option<NodeId>,
@@ -542,6 +557,9 @@ impl Snapshot<'_> {
         let port = d.padding_box();
         let bb = d.border_box();
         let style = &f.b.style;
+        if style.content_visibility == lode_css::ContentVisibility::Auto {
+            g.auto_skipped = self.auto_skipped(id);
+        }
         g.content = [
             d.padding.left,
             d.padding.top,
@@ -659,7 +677,7 @@ impl PageHost {
     /// with neither is answered from its own layout.
     fn refresh_tree(&mut self) {
         let p = &self.page;
-        if p.offsets.is_empty() && !p.has_sticky {
+        if p.offsets.is_empty() && !p.has_viewport_effects {
             self.tree = None;
             return;
         }
@@ -676,7 +694,7 @@ impl PageHost {
         let scrolled =
             (!p.offsets.is_empty()).then(|| lode_layout::apply_scroll(&p.layout, &p.offsets));
         let tree = scrolled.as_ref().unwrap_or(&p.layout);
-        let tree = if p.has_sticky {
+        let tree = if p.has_viewport_effects {
             lode_layout::apply_sticky(
                 tree,
                 Point {
@@ -852,11 +870,21 @@ impl LayoutHost for PageLease {
                 layout: &p.layout,
                 ..h.snapshot()
             };
-            snap.geometry(
+            let mut geometry = snap.geometry(
                 node,
                 node.and_then(|id| p.scrollers.get(&id)),
                 node.map(|id| p.offset(id)).unwrap_or_default(),
-            )
+            );
+            if let Some(id) = node
+                && h.tree.is_some()
+                && p.styles
+                    .get(id)
+                    .is_some_and(|s| s.content_visibility == lode_css::ContentVisibility::Auto)
+            {
+                // Offsets are measured in the original layout, auto uses the scrolled one.
+                geometry.auto_skipped = h.snapshot().auto_skipped(id);
+            }
+            geometry
         }))
     }
     fn scroll_to(
@@ -894,7 +922,7 @@ impl LayoutHost for PageLease {
                     return;
                 }
             }
-            if !viewport || p.has_sticky {
+            if !viewport || p.has_viewport_effects {
                 p.rebuild_paint(env.scroll_y);
                 env.counters.display_list_builds += 1;
             } else {

@@ -1962,7 +1962,10 @@ substring, string-length and translation work are bounded to 1,048,576 units or 
 Created documents share the inert parser's 16-document budget. Doctype public and system
 identifiers share 16 KiB. Whole-text reads stop at 16 Mi UTF-16 units. State-preserving moves
 require a common tree. Host-approved local search reads up to 1 MiB of text for a 1,024-byte
-query and reveals up to 256 ancestors. Headless views refuse search through this entry point.
+query and reveals up to 256 ancestors. A streaming prefix search retains a table and a ring
+of node IDs bounded by the lowercased query length. Block boundaries reset the match.
+Headless views refuse search through this entry point. Auto content uses one extra viewport
+on every edge for paint and hit testing. Its geometry stays in the normal layout budget.
 Media selection requests no playback bytes. Inline text tracks take up to 196,608 encoded
 units and 65,536 decoded units, 512 cues per track and 32 tracks per media list. At most 128
 image decode waits are queued. Only the image loader decides which candidate is decoded.

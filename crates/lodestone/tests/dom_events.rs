@@ -2677,3 +2677,129 @@ fn deprecations_are_local_buffered_and_separate_from_csp_reports() {
         assert_eq!(messages(&settle(&mut v)), ["1 0"]);
     })
 }
+
+#[test]
+fn content_visibility_retains_until_found_box_and_reveals_split_text() {
+    big_stack(|| {
+        let html = r#"<!doctype html><style>
+          body {margin:0} section{border:3px solid red;padding:5px;width:120px}
+          #inside{display:block;height:47px} #skipped{content-visibility:hidden}
+          </style>
+          <div hidden>needle</div><div style="display:none">needle</div>
+          <div id=skipped>needle</div>
+          <section hidden=UnTiL-FoUnD id=outer><span id=inside>Nee<!-- join --><b>dl</b>e</span></section>
+          <script>
+            const a=document.getElementById('outer'),b=document.getElementById('inside');
+            function state(){
+              console.log(a.hidden,getComputedStyle(a).contentVisibility,a.offsetHeight,b.offsetHeight,b.checkVisibility())
+            }
+            a.onbeforematch=()=>{console.log('before');state()};
+          </script>"#;
+        let mut v = hosted_page(html, |r| {
+            if matches!(r, lodestone::WebRequest::FindInPage) {
+                lodestone::WebDecision::Grant
+            } else {
+                lodestone::WebDecision::Deny
+            }
+        });
+        assert!(v.evaluate_script("state()"));
+        assert_eq!(messages(&settle(&mut v)), ["until-found hidden 16 0 false"]);
+        assert!(v.find_in_page("nEEdle"));
+        assert!(v.evaluate_script("state()"));
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "before",
+                "until-found hidden 16 0 false",
+                "false visible 63 47 true"
+            ]
+        );
+        assert!(!v.find_in_page("needlefunction"));
+        assert!(!v.find_in_page(&"a".repeat(1025)));
+    });
+}
+
+#[test]
+fn content_visibility_hidden_invalidates_the_box_tree_on_each_toggle() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<section id=box><div>text</div><div style="position:absolute">abs</div></section>
+          <script>const box=document.querySelector("section");
+          function readBox(){
+             console.log(box.offsetHeight,box.firstChild.getClientRects().length,box.lastChild.getClientRects().length)
+          }</script>"#,
+        );
+        for value in [
+            "visible", "hidden", "hidden", "visible", "hidden", "visible",
+        ] {
+            assert!(v.evaluate_script(&format!("box.style.contentVisibility='{value}';readBox()")));
+            let want = if value == "hidden" { "0 0 0" } else { "50 1 1" };
+            assert_eq!(messages(&settle(&mut v)), [want], "{value}");
+        }
+    });
+}
+
+#[test]
+fn content_visibility_auto_uses_the_scrolled_viewport() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<div style="height:1400px"></div>
+            <section id=auto style="content-visibility:auto"><div id=child style="background:red"></div></section>
+            <script>
+            const child=document.getElementById("child"),options={contentVisibilityAuto:true};
+            function report(){console.log(child.checkVisibility(),child.checkVisibility(options),child.offsetHeight)}
+            </script>"#,
+        );
+        assert!(v.evaluate_script("report();scrollTo(0,1400);report()"));
+        assert_eq!(messages(&settle(&mut v)), ["true false 50", "true true 50"]);
+        assert!(v.evaluate_script(
+            "console.log(document.elementFromPoint(10,280)===child);scrollTo(0,0);report()"
+        ));
+        assert_eq!(messages(&settle(&mut v)), ["true", "true false 50"]);
+    });
+}
+
+#[test]
+fn content_visibility_reveals_fragment_and_repaints_the_child() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"
+          <section id=box hidden=until-found style="height:50px;background:red">
+            <div id=inner style="background:blue"></div>
+          </section>
+          <script>
+            const sec=document.querySelector("section");
+            sec.onbeforematch=()=>console.log(sec.hidden,sec.firstElementChild.offsetHeight)
+          </script>"#,
+        );
+        let first = v.render();
+        assert_eq!(first.rgba[..4], [255, 0, 0, 255]);
+        let mut next = url();
+        next.set_fragment(Some("inner"));
+        v.load_url(next.as_str());
+        assert_eq!(messages(&settle(&mut v)), ["until-found 0"]);
+        assert_eq!(v.render().rgba[..4], [0, 0, 255, 255]);
+        assert!(v.evaluate_script("console.log(sec.hidden,sec.firstElementChild.offsetHeight)"));
+        assert_eq!(messages(&settle(&mut v)), ["false 50"]);
+    });
+}
+
+#[test]
+fn content_visibility_find_respects_boundaries_and_revalidates_the_target() {
+    big_stack(|| {
+        let mut v = hosted_page(
+            r#"
+          <section hidden=until-found id=box><p>alpha</p><p>beta</p>
+          <span>xy<br>ze</span><p>aaba<b>aba</b>ä</p></section>
+          <script>const sec=document.querySelector("section");sec.onbeforematch=()=>{console.log("detached");sec.remove()}</script>"#,
+            |_| lodestone::WebDecision::Grant,
+        );
+        assert!(!v.find_in_page("alphabeta"));
+        assert!(!v.find_in_page("xyze"));
+        assert!(!v.find_in_page("ABAABAÄ"));
+        assert_eq!(messages(&settle(&mut v)), ["detached"]);
+    });
+}

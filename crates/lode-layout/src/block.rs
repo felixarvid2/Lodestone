@@ -623,6 +623,7 @@ fn establishes_bfc(style: &ComputedStyle) -> bool {
     let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
     matches!(style.display, Display::FlowRoot | Display::FlowRootListItem)
         || style.float != Float::None
+        || style.content_visibility != lode_css::ContentVisibility::Visible
         || scrolls(style.overflow_x)
         || scrolls(style.overflow_y)
         || style.is_multicol()
@@ -770,7 +771,10 @@ fn geometry(
     g.separated_bottom = bfc || pb > 0.0 || bb > 0.0;
     // A `filter` also makes the box the containing block of absolute and fixed descendants
     // (Filter Effects 1 §2).
-    let transformed = !style.transform.is_empty() || !style.filter.is_empty();
+    // Layout containment keeps positioned descendants inside an auto subtree.
+    let transformed = !style.transform.is_empty()
+        || !style.filter.is_empty()
+        || style.content_visibility != lode_css::ContentVisibility::Visible;
     g.claims = match flow {
         // The root element is a containing block when it is positioned (CSS 2.1 §10.1).
         Flow::Root

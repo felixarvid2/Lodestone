@@ -57,6 +57,8 @@ pub struct Geometry {
     /// Position relative to offset_parent and border-box dimensions.
     pub offset: [f32; 4],
     pub offset_parent: Option<NodeId>,
+    /// Whether this box skips its contents in the current paint projection.
+    pub auto_skipped: bool,
     /// Content rect relative to the padding edge.
     pub content: [f32; 4],
     pub clips: [bool; 2],

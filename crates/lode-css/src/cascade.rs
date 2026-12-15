@@ -1545,6 +1545,11 @@ fn compute_element_into(
         Act::Value(Value::CaptionSide(v)) => *v,
         Act::Value(_) => parent.caption_side,
     };
+    s.content_visibility = match act(cascaded, Prop::ContentVisibility) {
+        Act::Inherit => parent.content_visibility,
+        Act::Value(Value::ContentVisibility(v)) => *v,
+        _ => crate::ContentVisibility::Visible,
+    };
     s.table_layout = match act(cascaded, Prop::TableLayout) {
         Act::Inherit => parent.table_layout,
         Act::Initial => TableLayout::Auto,

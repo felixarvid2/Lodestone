@@ -30,12 +30,14 @@
     const computed=getComputedStyle;
     method(proto,"checkVisibility",function(options){
         if(!fragments(this).length)return false;
+        const auto=!!options?.contentVisibilityAuto;
         const opacity=!!(options?.opacityProperty||options?.checkOpacity);
         const visibility=!!(options?.visibilityProperty||options?.checkVisibilityCSS);
         if(visibility&&computed(this).visibility!=="visible")return false;
         for(let n=this;n;n=parent(n)){
             const style=computed(n);
             if(style.contentVisibility==="hidden"&&n!==this)return false;
+            if(auto&&style.contentVisibility==="auto"&&metrics(n)[19])return false;
             if(opacity&&style.opacity==="0")return false;
         }
         return true;

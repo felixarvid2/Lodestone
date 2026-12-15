@@ -349,9 +349,9 @@ impl Engine {
 
         let t = Instant::now();
         // Sticky boxes are placed for the top of the page.
-        let display_list = if lode_layout::has_sticky(&layout) {
+        let display_list = if lode_layout::has_viewport_effects(&layout) {
             let top = lode_layout::Point { x: 0.0, y: 0.0 };
-            lode_paint::build_display_list(&lode_layout::apply_sticky(&layout, top))
+            lode_paint::build_display_list(&lode_layout::viewport_for_paint(&layout, top))
         } else {
             lode_paint::build_display_list(&layout)
         };
@@ -940,10 +940,10 @@ struct Page {
     display_index: lode_paint::DisplayIndex,
     /// Hit targets in paint order, rebuilt with `display_list`.
     hit_map: lode_paint::HitMap,
-    /// The layout has `position: sticky` boxes: `layout` holds them in flow and the display
-    /// list, index and hit map are rebuilt from [`lode_layout::apply_sticky`] when the scroll
+    /// `position: sticky` or `content-visibility: auto` boxes: `layout` holds them in flow and the display
+    /// list, index and hit map are rebuilt from [`lode_layout::viewport_for_paint`] when the scroll
     /// position changes, so painting and hit testing see the same geometry.
-    has_sticky: bool,
+    has_viewport_effects: bool,
     /// The scroll containers of `layout` by element, see [`scroll`].
     smooth: smooth::Scrolls,
     scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
@@ -1096,12 +1096,12 @@ impl Page {
         let scrolled = (!self.offsets.is_empty())
             .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
-        let sticky = self.has_sticky.then(|| {
+        let sticky = self.has_viewport_effects.then(|| {
             let at = lode_layout::Point {
                 x: 0.0,
                 y: scroll_y,
             };
-            lode_layout::apply_sticky(tree, at)
+            lode_layout::viewport_for_paint(tree, at)
         });
         let tree = sticky.as_ref().unwrap_or(tree);
         if self.bar_env.on && !self.scroll_order.is_empty() {
@@ -2166,12 +2166,12 @@ impl View {
         } else {
             lode_layout::apply_scroll(&expected, &page.offsets)
         };
-        let painted = if lode_layout::has_sticky(&scrolled) {
+        let painted = if lode_layout::has_viewport_effects(&scrolled) {
             let at = lode_layout::Point {
                 x: 0.0,
                 y: self.scroll_y,
             };
-            lode_layout::apply_sticky(&scrolled, at)
+            lode_layout::viewport_for_paint(&scrolled, at)
         } else {
             scrolled
         };
@@ -2433,7 +2433,7 @@ impl View {
         if self.scroll_y != before {
             let scroll_y = self.scroll_y;
             if let Some(page) = self.page.as_mut() {
-                if page.has_sticky {
+                if page.has_viewport_effects {
                     page.rebuild_paint(scroll_y);
                     self.counters.display_list_builds += 1;
                 } else {
@@ -3681,7 +3681,7 @@ impl View {
         }
         images::load_backgrounds(&mut images, &layout);
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
-        let has_sticky = lode_layout::has_sticky(&layout);
+        let has_viewport_effects = lode_layout::has_viewport_effects(&layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let html_errors = parsed.errors.len();
         let title = document.title();
@@ -3725,7 +3725,7 @@ impl View {
             },
             display_index: lode_paint::DisplayIndex::default(),
             hit_map: lode_paint::HitMap::default(),
-            has_sticky,
+            has_viewport_effects,
             scrollers: Default::default(),
             smooth: Default::default(),
             offsets: Default::default(),

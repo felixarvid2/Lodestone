@@ -533,9 +533,9 @@ pub(crate) struct FrameDoc {
     /// `0..=max_scroll_x` / `0..=max_scroll` after every layout.
     scroll_x: f32,
     scroll_y: f32,
-    /// The layout has `position: sticky` boxes: the display list and hit map are rebuilt from
-    /// [`lode_layout::apply_sticky`] for the frame's own scroll offset.
-    has_sticky: bool,
+    /// Sticky or auto-skipped boxes: the display list and hit map are rebuilt from
+    /// [`lode_layout::viewport_for_paint`] for the frame's own scroll offset.
+    has_viewport_effects: bool,
     /// The scroll containers of `layout` by element (see the `scroll` module).
     scrollers: HashMap<NodeId, ScrollContainer>,
     /// The scroll containers in tree order (outer before inner), for their bars.
@@ -2543,7 +2543,7 @@ impl FrameDoc {
         let scrolled = (!self.offsets.is_empty())
             .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
-        if self.has_sticky {
+        if self.has_viewport_effects {
             let at = Point {
                 x: self.scroll_x,
                 y: self.scroll_y,
@@ -2889,7 +2889,7 @@ impl FrameDoc {
             dpr: env.dpr,
             scroll_x: 0.0,
             scroll_y: 0.0,
-            has_sticky: false,
+            has_viewport_effects: false,
             scrollers: HashMap::new(),
             scroll_order: Vec::new(),
             offsets: HashMap::new(),
@@ -2948,7 +2948,7 @@ impl FrameDoc {
     /// Recomputes the scroll containers and the sticky flag from `layout` and re-clamps the
     /// offsets (unknown containers and zero offsets are dropped).
     fn refresh_scroll(&mut self) {
-        self.has_sticky = lode_layout::has_sticky(&self.layout);
+        self.has_viewport_effects = lode_layout::has_viewport_effects(&self.layout);
         let list = lode_layout::scroll_containers(&self.layout);
         self.scroll_order = list.iter().map(|c| c.node).collect();
         self.scrollers = list.into_iter().map(|c| (c.node, c)).collect();
@@ -3087,12 +3087,12 @@ impl FrameDoc {
         let scrolled = (!self.offsets.is_empty())
             .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
-        let sticky = self.has_sticky.then(|| {
+        let sticky = self.has_viewport_effects.then(|| {
             let at = Point {
                 x: self.scroll_x,
                 y: self.scroll_y,
             };
-            lode_layout::apply_sticky(tree, at)
+            lode_layout::viewport_for_paint(tree, at)
         });
         let tree = sticky.as_ref().unwrap_or(tree);
         (self.list, self.hits) = lode_paint::build_display_list_with_frames(
