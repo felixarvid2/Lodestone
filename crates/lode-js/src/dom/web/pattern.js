@@ -1,12 +1,14 @@
 (function(match){
     "use strict";
+    // Private collections are used only through methods taken before any page script.
+    const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
     const URLCtor=URL,keys=["protocol","username","password","hostname","port","pathname","search","hash"];
-    const slots=new WeakMap(),def=Object.defineProperty,str=String;
+    const slots=new WeakMap(),def=Object.defineProperty,str=String,bare=Object.setPrototypeOf;
     const bad=()=>{throw new TypeError("Invalid URLPattern")};
     const limit=v=>{v=str(v);if(v.length>8192)bad();return v};
     const esc=s=>s.replace(/[\\^$.*+?()[\]{}|]/g,"\\$&");
     function compile(s,k,ic){
-        const groups=[],segment=k==="pathname"?"[^/]+?":k==="hostname"?"[^.]+?":".+?";
+        const groups=bare([],null),segment=k==="pathname"?"[^/]+?":k==="hostname"?"[^.]+?":".+?";
         let i=0,number=0,source="^",custom=false;
         function group(){
             let out="",cls=false;
@@ -51,8 +53,9 @@
             const pre=esc(prefix),post=esc(suffix);
             if(atom===undefined){source+="(?:"+pre+post+")"+m;continue}
             name=name??str(number++);
-            if(groups.includes(name)||groups.length>=32)bad();
-            groups.push(name);
+            if(groups.length>=32)bad();
+            for(let j=0;j<groups.length;j++)if(groups[j]===name)bad();
+            groups[groups.length]=name;
             const repeat=m==="+"||m==="*";
             const body=repeat?"(?:"+atom+")(?:"+post+pre+"(?:"+atom+"))*":atom;
             source+="(?:"+pre+"("+body+")"+post+")"+(m==="?"||m==="*"?"?":"");
@@ -60,7 +63,7 @@
         }
         source+="$";
         if(match(source,ic,undefined)!==groups.length)bad();
-        return {source,groups,custom};
+        return {__proto__:null,source,groups,custom};
     }
     function url(s,base){
         const u=base===undefined?new URLCtor(limit(s)):new URLCtor(limit(s),limit(base));
@@ -114,9 +117,10 @@
             if(!p)return url(input,base);
             input=split(limit(input),base);
         }else if(base!==undefined)bad();
-        const obj={},b=input.baseURL===undefined?null:url(input.baseURL);
+        const obj={__proto__:null},b=input.baseURL===undefined?null:url(input.baseURL);
         let inherit=!!b;
-        for(const k of keys){
+        for(let j=0;j<keys.length;j++){
+            const k=keys[j];
             let v=input[k];
             if(v===undefined){
                 obj[k]=inherit&&!(p&&(k==="username"||k==="password"))?b[k]:p?"*":"";
@@ -139,34 +143,35 @@
         constructor(input={},base,options){
             if(base!==null&&typeof base==="object"){options=base;base=undefined}
             const values=parts(input,base,true),ic=!!options?.ignoreCase;
-            const state={ic,values,hasRegExpGroups:false};
+            const state={__proto__:null,ic,values,hasRegExpGroups:false};
             let n=0;
-            for(const k of keys){
+            for(let j=0;j<keys.length;j++){
+                const k=keys[j];
                 n+=values[k].length;if(n>4096)bad();
                 state[k]=compile(values[k],k,ic);
                 if(state[k].custom)state.hasRegExpGroups=true;
             }
-            slots.set(this,state);
+            weakSet(slots,this,state);
         }
-        get hasRegExpGroups(){return slots.get(this).hasRegExpGroups}
+        get hasRegExpGroups(){return weakGet(slots,this).hasRegExpGroups}
         test(input={},base){return exec(this,input,base)!==null}
         exec(input={},base){return exec(this,input,base)}
     }
     function exec(self,input,base){
-        const s=slots.get(self);
+        const s=weakGet(slots,self);
         if(!s||typeof input!=="string"&&base!==undefined)bad();
         let data;
         try{data=parts(input,base,false)}catch{return null}
         const result={inputs:base===undefined?[input]:[input,base]};
-        for(const k of keys){
-            const r=s[k],v=match(r.source,s.ic,data[k]);
+        for(let j=0;j<keys.length;j++){
+            const k=keys[j],r=s[k],v=match(r.source,s.ic,data[k]);
             if(!v)return null;
-            const groups=Object.create(null);
-            r.groups.forEach((g,i)=>groups[g]=v[i]);
+            const groups=bare({},null);
+            for(let i=0;i<r.groups.length;i++)groups[r.groups[i]]=v[i];
             result[k]={input:data[k],groups};
         }
         return result;
     }
-    for(const k of keys)def(URLPattern.prototype,k,{__proto__:null,get(){return slots.get(this).values[k]},enumerable:true});
+    for(const k of keys)def(URLPattern.prototype,k,{__proto__:null,get(){return weakGet(slots,this).values[k]},enumerable:true});
     def(globalThis,"URLPattern",{__proto__:null,value:URLPattern,writable:true,configurable:true});
 })

@@ -15,8 +15,9 @@
 //! A kept box is used only where generating it again would give the same box, field for field
 //! except the tree-order keys (which are set anew on every box of the subtree). For every element
 //! of the subtree, box generation checks what generating it reads: the element has the same style
-//! allocation; it has no `::first-letter` or `::first-line` style (a container no `::before` or
-//! `::after` either; an inline block's are checked below) and is not a replaced element, form control or closed `details` (the checks box generation itself
+//! allocation; it has no `::first-letter` or `::first-line` style (its `::before` and `::after`
+//! are checked below, a container's as part of its first and last runs) and is not a replaced
+//! element, form control or closed `details` (the checks box generation itself
 //! makes for these); a container's element children that generate boxes are the elements of its
 //! child boxes in the same order, and its text children are all collapsible white space under a
 //! style that collapses and wraps it (which is what makes such text generate nothing between
@@ -25,7 +26,12 @@
 //! as an inline block's items are (below), up to the next child that is a block, its items must
 //! still not be blank (a blank run gets no anonymous block; text changes without a new node), and
 //! the anonymous block's style is compared by value with the one made from the container's
-//! style (it has no provenance). A container with `::before` or `::after` is not kept. An inline
+//! style (it has no provenance). A container's own `::before` is the start of its first run and
+//! its `::after` the end of its last (the run that reaches the end of its children), checked as
+//! an inline block's are (below); where that run has no anonymous block (it is blank), they must
+//! generate nothing now (`Builder::generates_nothing`). Its `::after` is computed with its last
+//! run, before its child blocks are checked: these change no counter and compute no quotes
+//! (below), so the order changes no text. An inline
 //! block's
 //! items are walked against its DOM subtree as `collect` would push them (`Builder::
 //! same_inline_content`): each text child (of the block or of an inline descendant) is the next
@@ -84,8 +90,10 @@
 //! (`counters::MAX_DYNAMIC_BYTES`); it is computed only while there is room for a whole string,
 //! so that what it takes does not depend on the order. A failed check puts the quote depth and
 //! the budget back before the box is generated. A run between a container's blocks that would
-//! be blank but for computed generated text is generated again (its new text may be blank,
-//! which gives no anonymous block). No item is left over.
+//! be blank but for computed generated text is kept only when some of that text is not blank
+//! with its new text (`group_from` makes no anonymous block of a blank run; the run's other
+//! items are those box generation makes now, so their blankness is the same). No item is left
+//! over.
 //! Below the subtree's
 //! root, the elements (inline ones included) also have no counter properties, are not `li`,
 //! `ol`, `ul` or `menu` (which reset, set or increment `list-item` implicitly) and are not list

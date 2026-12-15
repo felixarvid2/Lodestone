@@ -286,6 +286,320 @@ fn list_items_and_floats_in_block_formatting_contexts_follow_edits() {
     assert!(v.page.as_ref().unwrap().layout_cache.reused_boxes() > 0);
 }
 
+/// Lists in containers reused whole (`lode_layout` container cache: a list item's outside marker
+/// and inside marker text are keys of the entry): edits before and inside the lists renumber the
+/// items of a later container without changing its boxes (one counter runs through every
+/// section), change `start`, `value`, `::marker` content and the marker position, and every
+/// pass is checked against a layout from scratch. A quiet pass after each edit reuses the
+/// unchanged sections whole.
+#[test]
+fn lists_in_reused_containers_follow_renumbering_edits() {
+    let mut html = String::from(
+        "<style>body{counter-reset:list-item} .in{list-style-position:inside}\
+         .lr{list-style-type:lower-roman} .m::marker{content:counter(list-item) \") \"}\
+         .sq{list-style-type:square} div.l{margin:2px 0}</style>",
+    );
+    for s in 0..4 {
+        let class = ["", "in", "lr", "m"][s];
+        html.push_str(&format!("<section><h2>Part {s}</h2><div class=l>"));
+        for i in 0..3 {
+            html.push_str(&format!(
+                "<li class=\"{class}\">Item {i} of part {s} with <em>emphasis</em></li>"
+            ));
+        }
+        html.push_str("</div><ol>");
+        for i in 0..2 {
+            html.push_str(&format!("<li>Step {i} of part {s}</li>"));
+        }
+        html.push_str("</ol></section>");
+    }
+    html.push_str("<p>last</p>");
+    let mut v = loaded(&html);
+    type Edit = fn(&mut super::DomEditor<'_>);
+    let edits: [Edit; 9] = [
+        |d| {
+            // An item in front: every item of a loose list after it is one more.
+            let div = d.elements_by_tag("div")[0];
+            let li = d.create_element("li");
+            let t = d.create_text("new first");
+            d.append_child(li, t);
+            let first = d.children(div)[0];
+            assert!(d.insert_before(div, li, Some(first)));
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[0];
+            d.detach(li);
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[1];
+            d.set_attribute(li, "value", "40");
+        },
+        |d| {
+            let ol = d.elements_by_tag("ol")[0];
+            d.set_attribute(ol, "start", "7");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[2];
+            d.set_attribute(li, "class", "in");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[4];
+            d.set_attribute(li, "class", "m");
+        },
+        |d| {
+            let body = d.elements_by_tag("body")[0];
+            d.set_attribute(body, "style", "counter-reset:list-item 20");
+        },
+        |d| {
+            let li = d.elements_by_tag("li")[0];
+            d.set_attribute(li, "class", "sq");
+        },
+        |d| {
+            // A whole section moved to the end.
+            let body = d.elements_by_tag("body")[0];
+            let s = d.elements_by_tag("section")[0];
+            assert!(d.append_child(body, s));
+        },
+    ];
+    for (step, edit) in edits.into_iter().enumerate() {
+        v.mutate(edit);
+        v.pump(Instant::now());
+        verify(&v, step);
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            let p = *d.elements_by_tag("p").last().unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, if step % 2 == 0 { "last again" } else { "last" }));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        // The four sections, whole.
+        assert!(
+            reused_containers(&v) - before >= 4,
+            "after edit {step}: {} containers reused",
+            reused_containers(&v) - before
+        );
+    }
+}
+
+/// The handle of the element with id `id` in the page of `v`.
+fn handle(v: &View, id: &str) -> crate::NodeHandle {
+    let doc = &v.page.as_ref().unwrap().document;
+    let n = doc
+        .descendants(doc.root())
+        .find(|&n| doc.element(n).and_then(|e| e.id()) == Some(id))
+        .unwrap();
+    crate::NodeHandle::of(n)
+}
+
+/// `overflow: auto` and `scroll` boxes reused whole by the `lode_layout` container cache while
+/// the user and script scroll them: a view with the cache and one laid out from scratch on every
+/// pass get the same input and edits (the content of a scrolled box shrinks, so its offset is
+/// clamped; a box stops and starts scrolling; text changes inside and around), and after each
+/// their layouts, scroll offsets, scrollbars and display lists (scrolled content, scrollbars)
+/// are equal.
+#[test]
+fn scrolled_auto_and_scroll_containers_follow_edits() {
+    let mut html = String::from(
+        "<style>body{margin:0} .a{overflow:auto;height:40px} .s{overflow:scroll;height:30px}\
+         .h{overflow:hidden;height:30px} p{margin:2px 0}</style>",
+    );
+    for s in 0..4 {
+        html.push_str(&format!("<div id=a{s} class=a>"));
+        for p in 0..4 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of box {s} with a few words.</p>"
+            ));
+        }
+        html.push_str(&format!("</div><div id=s{s} class=s>"));
+        for p in 0..3 {
+            html.push_str(&format!("<p>Line {p} of the scrolling box {s}.</p>"));
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("<p id=last>last</p>");
+    let mut views = [loaded(&html), loaded(&html)];
+    views[1].page.as_mut().unwrap().layout_cache = lode_layout::LayoutCache::new();
+    let same = |views: &[View; 2], step: usize| {
+        let [a, b] = views;
+        // Each against a layout from scratch, painted with its scroll offsets.
+        verify(a, step);
+        verify(b, step);
+        let (pa, pb) = (a.page.as_ref().unwrap(), b.page.as_ref().unwrap());
+        assert!(pa.layout == pb.layout, "after edit {step}: layouts differ");
+        assert_eq!(pa.offsets, pb.offsets, "after edit {step}");
+        assert_eq!(
+            format!("{:?}", a.scrollbars()),
+            format!("{:?}", b.scrollbars()),
+            "after edit {step}"
+        );
+        assert!(
+            pa.display_list == pb.display_list,
+            "after edit {step}: {}",
+            super::first_debug_difference(&pa.display_list, &pb.display_list)
+        );
+    };
+    for v in &mut views {
+        v.pump(Instant::now());
+        // The user scrolls the first `auto` box (at the top of the page) with the wheel, and
+        // script scrolls the second `scroll` box.
+        v.send_input(super::InputEvent::WheelAt {
+            x: 20.0,
+            y: 20.0,
+            delta_x: 0.0,
+            delta_y: 25.0,
+        });
+        let s1 = handle(v, "s1");
+        assert!(v.set_scroll_offset_of(s1, 0.0, 12.0).is_some());
+        v.pump(Instant::now());
+    }
+    let a0 = handle(&views[0], "a0");
+    assert!(views[0].scroll_offset_of(a0).unwrap().1 > 0.0);
+    same(&views, 0);
+    type Edit = fn(&mut super::DomEditor<'_>);
+    let edits: [Edit; 7] = [
+        |d| {
+            let p = d.element_by_id("last").unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, "last again"));
+        },
+        |d| {
+            // A text edit in the scrolled `auto` box.
+            let a = d.element_by_id("a0").unwrap();
+            let p = d.children(a)[1];
+            let t = d.children(p)[0];
+            assert!(d.set_text(
+                t,
+                "a longer paragraph that wraps onto more lines than before"
+            ));
+        },
+        |d| {
+            // Its content shrinks: the offset is clamped.
+            let a = d.element_by_id("a0").unwrap();
+            for p in d.children(a).into_iter().skip(1) {
+                d.detach(p);
+            }
+        },
+        |d| {
+            let s = d.element_by_id("s1").unwrap();
+            d.set_attribute(s, "class", "h");
+        },
+        |d| {
+            let s = d.element_by_id("s1").unwrap();
+            d.set_attribute(s, "class", "a");
+        },
+        |d| {
+            let s = d.element_by_id("s2").unwrap();
+            d.remove_attribute(s, "class");
+        },
+        |d| {
+            let p = d.element_by_id("last").unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, "last"));
+        },
+    ];
+    for (step, edit) in edits.into_iter().enumerate() {
+        for v in &mut views {
+            v.mutate(edit);
+            v.pump(Instant::now());
+            // More wheel input after the edit.
+            v.send_input(super::InputEvent::WheelAt {
+                x: 20.0,
+                y: 20.0,
+                delta_x: 0.0,
+                delta_y: if step % 2 == 0 { 7.0 } else { -4.0 },
+            });
+            v.pump(Instant::now());
+        }
+        same(&views, step + 1);
+    }
+    assert!(reused_containers(&views[0]) >= 6);
+    assert_eq!(reused_containers(&views[1]), 0);
+}
+
+/// Containers with their own `::before` and `::after` (`lode_layout` box reuse keeps them with
+/// the container and computes their text again; the container cache keys generated text by
+/// value): sections numbered by their `::before`, notes with an `attr()` `::after`, edits that
+/// renumber, change attributes, make the generated text blank or empty and move sections, every
+/// pass checked against a layout from scratch, and a quiet pass after each reusing boxes.
+#[test]
+fn containers_with_their_own_pseudo_elements_follow_edits() {
+    let mut html = String::from(
+        "<style>body{counter-reset:sec}section{counter-increment:sec}\
+         section::before{content:\"Part \" counter(sec)}\
+         .box::before{content:attr(title)}.box::after{content:\" [\" attr(data-k) \"]\"}\
+         .q::before{content:open-quote}.q::after{content:close-quote}</style>",
+    );
+    for s in 0..4 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><div class=box title=T{s} data-k=k{s}>"
+        ));
+        for p in 0..2 {
+            html.push_str(&format!("<p>Paragraph {p} of the box in section {s}.</p>"));
+        }
+        html.push_str(&format!(
+            "</div><p>After the box of section {s}.</p></section>"
+        ));
+    }
+    html.push_str("<p>last</p>");
+    let mut v = loaded(&html);
+    type Edit = fn(&mut super::DomEditor<'_>);
+    let edits: [Edit; 9] = [
+        |d| {
+            let s = d.elements_by_tag("section")[0];
+            d.detach(s);
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[1];
+            d.set_attribute(div, "data-k", "a longer key");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[0];
+            d.set_attribute(div, "title", " ");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[0];
+            d.remove_attribute(div, "title");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[0];
+            d.set_attribute(div, "title", "Back");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[2];
+            d.set_attribute(div, "class", "box q");
+        },
+        |d| {
+            let body = d.elements_by_tag("body")[0];
+            let s = d.elements_by_tag("section")[0];
+            assert!(d.append_child(body, s));
+        },
+        |d| {
+            let body = d.elements_by_tag("body")[0];
+            d.set_attribute(body, "style", "counter-reset:sec 10");
+        },
+        |d| {
+            let div = d.elements_by_tag("div")[1];
+            d.remove_attribute(div, "data-k");
+        },
+    ];
+    for (step, edit) in edits.into_iter().enumerate() {
+        v.mutate(edit);
+        v.pump(Instant::now());
+        verify(&v, step);
+        let before = v.page.as_ref().unwrap().layout_cache.reused_boxes();
+        v.mutate(|d| {
+            let p = *d.elements_by_tag("p").last().unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, if step % 2 == 0 { "last again" } else { "last" }));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        let kept = v.page.as_ref().unwrap().layout_cache.reused_boxes() - before;
+        assert!(kept >= 12, "after edit {step}: {kept} boxes reused");
+    }
+}
+
 /// Generated text that reads counters, quotes and attributes (`lode_layout` box reuse keeps
 /// such boxes and computes the text again at the box's place): headings numbered with
 /// `counter()` and `counters()`, quotes in paragraphs and in `q` elements, `attr()` text. The
@@ -1933,6 +2247,73 @@ fn measure_one_edit_in_a_page_with_lists_and_floats() {
                 "<div class={class}><div class=f></div><p>Paragraph beside the float in \
                  section {s}, with enough words to wrap around it.</p><p>Another paragraph \
                  of section {s}.</p></div>"
+            ));
+        }
+        html.push_str("</section>");
+    }
+    measure_one_edit(&html);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_scroll_containers() {
+    // As `measure_one_edit_in_a_nested_page`, but each section holds an `overflow: auto` box of
+    // a fixed height with three paragraphs (its content overflows it) and an `overflow: scroll`
+    // box with two, as feeds, code samples and side panels do.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}.auto{overflow:auto;height:60px}\
+         .scroll{overflow:scroll;max-height:80px;border:1px solid #ccc}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><p>Introduction to section {s} with enough words \
+             to wrap a couple of lines.</p><div class=auto>"
+        ));
+        for p in 0..3 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} in the scrolled box of section {s}, with enough words to \
+                 wrap a couple of lines.</p>"
+            ));
+        }
+        html.push_str("</div><div class=scroll>");
+        for p in 0..2 {
+            html.push_str(&format!(
+                "<p>Line {p} of the <em>always scrolling</em> box of section {s}.</p>"
+            ));
+        }
+        html.push_str(&format!(
+            "</div><p>Closing paragraph of section {s}.</p><p>Another closing paragraph.</p>\
+             </section>"
+        ));
+    }
+    measure_one_edit(&html);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_container_pseudo_elements() {
+    // As `measure_one_edit_in_a_nested_page`, but each section is numbered by its own `::before`
+    // (`counter()` of a counter the sections increment) and holds a box of three paragraphs with
+    // a `::before` string and an `::after` of `attr()`, as notes, asides and callouts are marked.
+    let mut html = String::from(
+        "<style>body{counter-reset:sec}section{margin:8px;padding:4px;counter-increment:sec}\
+         section::before{content:\"Part \" counter(sec)}.box{margin:4px;padding:2px}\
+         .box::before{content:\"Note: \"}.box::after{content:\" [\" attr(data-k) \"]\"}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><div class=box data-k=n{s}>"
+        ));
+        for p in 0..3 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of the note in section {s}, with enough words to wrap a \
+                 couple of lines.</p>"
+            ));
+        }
+        html.push_str("</div>");
+        for p in 0..5 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of section {s} with enough words to wrap a couple of lines.</p>"
             ));
         }
         html.push_str("</section>");

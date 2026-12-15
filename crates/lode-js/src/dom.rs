@@ -664,6 +664,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         })?
         .root();
     let protos = Rc::new(interfaces::install(ctx)?);
+    collections::install(ctx)?;
     let shared = Shared::new(ctx, doc, protos.clone(), true);
     events::finish_install(ctx, &shared)?;
     let doc_obj = wrap(&shared, root)?;
