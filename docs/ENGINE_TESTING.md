@@ -1395,7 +1395,8 @@ fail), a `counter-reset` on a root's `::before` whose counter ends with the root
 of it refused; leaving the frame out makes the debug comparison of counter states fail), a reset
 on an inline element's `::before` refused and an `inline-block` reading a counter after a change
 refused. `block_reuse.rs` checks a `hidden` root with a float, loose text and `text-overflow:
-ellipsis` and a section holding a `clip` container with a clipping paragraph reused whole, an
+ellipsis` and a section holding a `clip` container with a clipping paragraph reused whole (with
+a script scroll offset on the `hidden` root, the scrolled trees and scroll frames compared), an
 `auto` and a `scroll` root and a `clip` root with a float refused, text edits in both, and the
 `hidden` container that stops clipping (its float then reaches the content after it); every pass
 also compares the scroll containers with a fresh layout's. The `flow-root` test now expects its
@@ -1409,9 +1410,13 @@ clipping, a `flow-root` box that becomes one). `lode-fuzz relayout` now draws pa
 inline elements whose `::before` and `::after` increment, set and reset counters (`hn`, `hr`,
 `hs`), and its block formatting contexts also as `overflow: hidden` with an ellipsis, `clip`
 and `auto` containers with loose text; its container class edit also picks those. On the
-final code, `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions
-(every kept box compared with one generated again, counter and quote state included) 300
-iterations for seeds 1 and 3.
+final code, with temporary counters, 300 debug iterations took 23 and 32 `hidden` roots from
+the container cache (6 and 19 with floats), 16 and 23 entries holding a `clip` box, and applied
+133 and 118 pseudo-element `counter-increment`s or `counter-set`s and 150 and 99
+`counter-reset`s in checks (seeds 1 and 3), 0 failures. `lode-fuzz relayout --iterations 2000`
+passes for seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions (every kept box
+compared with one generated again, counter and quote state included) 300 iterations for seeds
+1 and 3.
 
 ## Commands
 

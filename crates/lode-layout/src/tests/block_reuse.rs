@@ -1589,14 +1589,26 @@ fn clipping_containers_are_reused_whole() {
     let last = d.el(body, "p", block());
     let t = d.text(last, "last");
     let cache = LayoutCache::with_block_reuse();
+    let root = roots[0];
     let layout = |d: &Doc, cache: &LayoutCache| {
         let containers = cache.reused_containers();
         let (cached, fresh) = (layout_cached_at(d, 200., cache), uncached_at(d, 200.));
         assert!(cached == fresh);
-        assert_eq!(
-            crate::scroll_containers(&cached),
-            crate::scroll_containers(&fresh)
-        );
+        let scrolled = crate::scroll_containers(&cached);
+        assert_eq!(scrolled, crate::scroll_containers(&fresh));
+        // A script scroll offset of the `hidden` root (its content overflows it below, until it
+        // stops clipping) is applied to the laid-out tree: the scrolled trees and their scroll
+        // frames are equal too.
+        if let Some(hidden) = scrolled.iter().find(|c| c.node == root) {
+            assert!(hidden.max_y() > 0.);
+            let offsets = [(root, (0., 9.))].into_iter().collect();
+            let (cached, fresh) = (
+                crate::apply_scroll(&cached, &offsets),
+                crate::apply_scroll(&fresh, &offsets),
+            );
+            assert!(cached == fresh);
+            assert_eq!(crate::scroll_frames(&cached), crate::scroll_frames(&fresh));
+        }
         cache.reused_containers() - containers
     };
     layout(&d, &cache);

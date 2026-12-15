@@ -717,12 +717,12 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 // copied from the boxes on a hit, also into the atomic inline boxes on the lines):
 //
 // - no box of the subtree is a float (but see below), a spanner, out of flow, a list item,
-//   replaced, multicolumn,
-//   a scroll container (but see below; `overflow: clip` is none), clamped, sized by a keyword, or holds a first line, a marker or inline
-//   content other than text items, inline boxes, line breaks and the atomic inlines of
-//   [`plain_atomic`] (images, and `inline-block`s of such inline content without atomic inlines
-//   of their own; no generated text or marker of an out-of-flow box; an anonymous block holding
-//   such content is a text block laid out in place, see [`anonymous_items`]):
+//   replaced, multicolumn, a scroll container (but see below; `overflow: clip` makes none),
+//   clamped, sized by a keyword, or holds a first line, a marker or inline content other than
+//   text items, inline boxes, line breaks and the atomic inlines of [`plain_atomic`] (images,
+//   and `inline-block`s of such inline content without atomic inlines of their own; no
+//   generated text or marker of an out-of-flow box; an anonymous block holding such content is
+//   a text block laid out in place, see [`anonymous_items`]):
 //   nothing inside reads or writes the floats of the formatting context, the out-of-flow boxes,
 //   the counters or the flex and grid budgets, and the result has no pending out-of-flow boxes
 //   (an inline box's relative offset reads the containing block, which these inputs fix). The
@@ -1007,8 +1007,8 @@ fn plain_atomic(a: &AtomicItem, block: &SharedStyle) -> bool {
 }
 
 /// The text block of a box inside a plain container (not a spanner, and not a float unless
-/// `floats` says the entry's root establishes a block formatting context; there, not a block with `overflow`
-/// other than `visible` either, and laid out in place after the first float): see
+/// `floats` says the entry's root establishes a block formatting context; there, not a block
+/// with `overflow` other than `visible` either, and laid out in place after the first float): see
 /// [`TextBlock`]. A block of one text item that is not laid out in its own frame (a link's text,
 /// with its underline) is laid out in place, and so is an anonymous block ([`anonymous_items`]).
 fn plain_leaf<'b, T: TextSystem>(
@@ -1049,8 +1049,8 @@ fn plain_leaf<'b, T: TextSystem>(
 }
 
 /// Whether `b` may be looked up or stored as a container entry: a plain container (or a
-/// `flow-root` or `overflow: hidden` one, which may hold floats, see the section comment) laid out where no float of
-/// the formatting context can reach it.
+/// `flow-root` or `overflow: hidden` one, which may hold floats, see the section comment) laid
+/// out where no float of the formatting context can reach it.
 pub(crate) fn container_root<T: TextSystem>(engine: &BlockLayout<'_, T>, b: &BoxNode) -> bool {
     plain_container(b, true).is_some() && engine.floats.borrow().is_empty()
 }
@@ -1061,8 +1061,8 @@ enum Floats {
     /// The entry's root does not establish a block formatting context: no float may be in its
     /// subtree (one would reach the content after it).
     None,
-    /// In the block formatting context of a `flow-root` or `overflow: hidden` root, before its first float in tree
-    /// order: the floats of the context are empty when the block is laid out.
+    /// In the block formatting context of a `flow-root` or `overflow: hidden` root, before its
+    /// first float in tree order: the floats of the context are empty when the block is laid out.
     Before,
     /// After a float of that context (or the float itself): laid out in place.
     After,
@@ -1080,11 +1080,11 @@ fn walk<'b, T: TextSystem>(
     l: &mut LayoutBox,
     mut leaf: impl FnMut(TextBlock<'b>, &mut LayoutBox) -> bool,
 ) -> Option<usize> {
-    // A `flow-root` or `overflow: hidden` root establishes a block formatting context: the floats of its subtree are
-    // its own (it takes the floats around it, which are none at a container entry's root, see
-    // [`container_root`], and gives them back after its content), so they may be in an entry. Its
-    // subtree is walked in tree order, the order of its layout, so that a text block laid out
-    // with a float of the context before it is known to be one.
+    // A `flow-root` or `overflow: hidden` root establishes a block formatting context: the
+    // floats of its subtree are its own (it takes the floats around it, which are none at a
+    // container entry's root, see [`container_root`], and gives them back after its content), so
+    // they may be in an entry. Its subtree is walked in tree order, the order of its layout, so
+    // that a text block laid out with a float of the context before it is known to be one.
     let mut floats = if bfc_root(&b.style) {
         Floats::Before
     } else {
