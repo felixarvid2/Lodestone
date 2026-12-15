@@ -176,6 +176,28 @@ partial answer.
 against), so keep per-item work small. `this` of a collection method may be the proxy: use
 `this_collection`.
 
+## JavaScript shims
+
+Some bindings are trusted JavaScript (`dom/**/*.js`, `user_timing.js`) evaluated by Rust. Page code
+runs in the same realm and can change `Object.prototype` before a shim's function is called, so any
+object a shim hands to an engine operation that reads it with `[[Get]]` has no prototype:
+
+- every `Proxy` handler (`new ProxyCtor(target, {__proto__: null, get(t, k, r) {...}})`): a missing
+  trap is looked up on the handler, and an inherited one would be page code called with the
+  internal target;
+- every property descriptor passed to `Object.defineProperty` / `defineProperties` /
+  `Reflect.defineProperty` and every descriptor a `getOwnPropertyDescriptor` trap returns
+  (`{__proto__: null, value, ...}`; a forwarded `Reflect.getOwnPropertyDescriptor` result gets its
+  prototype set to `null`), and the descriptor a `defineProperty` trap receives before the trap reads
+  it (the engine makes a fresh one with `Object.prototype`);
+- lookup tables indexed by a page-chosen name that gate a check (canvas `options`).
+
+A trap that forwards a write passes on the receiver (`Reflect.set(t, k, v, receiver)`), so that a
+setter sees the public object rather than the target. `crates/lode-js/tests/inherited_traps.rs`
+puts recording trap functions and descriptor-key accessors on `Object.prototype` and exercises each
+proxy-backed object; extend it when adding one. Lazily installed shims follow the stricter rules in
+[JS_GATE.md](JS_GATE.md) ("Lazy bindings").
+
 ## Tests
 
 Script in, DOM state or value out. In `crates/lode-js/tests/`:
