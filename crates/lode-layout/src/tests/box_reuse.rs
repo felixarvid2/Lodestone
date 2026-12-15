@@ -881,3 +881,173 @@ fn changed_images_are_not_reused() {
         assert_eq!(reused(&d, &cache), 1, "{what}");
     }
 }
+
+fn list_item(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    let mut s = block();
+    s.display = Display::ListItem;
+    f(&mut s);
+    s
+}
+
+/// A body with an `ol` of three decimal items with outside markers and a `ul` of two disc items
+/// with inside markers, each item holding a line of text with an `em`: (the `ol`, its items, the
+/// `ul`, its items).
+fn two_lists(d: &mut Doc) -> (NodeId, Vec<NodeId>, NodeId, Vec<NodeId>) {
+    let (_, body) = d.html_body();
+    let ol = d.el(body, "ol", block());
+    let ul = d.el(body, "ul", block());
+    let mut items = [Vec::new(), Vec::new()];
+    for (i, (list, inside)) in [(ol, false), (ul, true)].into_iter().enumerate() {
+        for k in 0..3 - i {
+            let li = d.el(
+                list,
+                "li",
+                list_item(|s| {
+                    if inside {
+                        s.list_style_position = lode_css::ListStylePosition::Inside;
+                        s.list_style_type = lode_css::ListStyleType::Disc;
+                    } else {
+                        s.list_style_type = lode_css::ListStyleType::Decimal;
+                    }
+                }),
+            );
+            d.text(li, &format!("item {k} "));
+            let em = d.el(li, "em", inline());
+            d.text(em, "words");
+            items[i].push(li);
+        }
+    }
+    let [a, b] = items;
+    (ol, a, ul, b)
+}
+
+/// The text of the marker of the list item `li`: its outside marker, or the first fragment of
+/// its first line.
+fn marker_text(d: &Doc, li: NodeId) -> String {
+    let tree = uncached_at(d, 200.);
+    let b = super::get(&tree, li);
+    match &b.marker {
+        Some(crate::list::ListMarker::Text(t)) => t.text.to_string(),
+        Some(crate::list::ListMarker::Bullet { .. }) => "bullet".into(),
+        None => b.lines[0].fragments[0].text.to_string(),
+    }
+}
+
+#[test]
+fn list_items_are_kept_and_get_their_markers_anew() {
+    let mut d = Doc::new();
+    let (ol, items, ul, inside) = two_lists(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // Every item; the lists themselves hold list items and are generated again.
+    assert_eq!(reused(&d, &cache), 5);
+    // An item removed: the others are reused and renumbered.
+    d.doc.detach(items[0]);
+    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(marker_text(&d, items[1]), "1. ");
+    assert_eq!(marker_text(&d, items[2]), "2. ");
+    // An item inserted in front: the others are reused and numbered after it.
+    let li = d.doc.create_element("li", vec![]);
+    d.doc.insert_before(ol, li, Some(items[1])).unwrap();
+    d.styles.set(
+        li,
+        list_item(|s| s.list_style_type = lode_css::ListStyleType::Decimal),
+    );
+    d.text(li, "new");
+    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(marker_text(&d, items[2]), "3. ");
+    assert_eq!(reused(&d, &cache), 5);
+    // An inside marker is the start of the item's first line, put back on the reused box.
+    assert!(marker_text(&d, inside[0]).starts_with('\u{2022}'));
+    let li = d.doc.create_element("li", vec![]);
+    d.doc.append_child(ul, li).unwrap();
+    d.styles.set(
+        li,
+        list_item(|s| {
+            s.list_style_position = lode_css::ListStylePosition::Inside;
+            s.list_style_type = lode_css::ListStyleType::Disc;
+        }),
+    );
+    d.text(li, "last");
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(reused(&d, &cache), 6);
+}
+
+/// Edits that change a list item's marker or box: the item is generated again, or reused with
+/// the marker of its new place; every layout equals one from scratch.
+#[test]
+fn changed_list_items_are_not_reused() {
+    type Edit = fn(&mut Doc, &[NodeId], &[NodeId]);
+    let edits: [(&str, Edit, u64); 6] = [
+        (
+            "list-style-type",
+            |d, items, _| {
+                d.styles.set(
+                    items[1],
+                    list_item(|s| s.list_style_type = lode_css::ListStyleType::UpperRoman),
+                );
+            },
+            4,
+        ),
+        (
+            "list-style-position",
+            |d, items, _| {
+                d.styles.set(
+                    items[1],
+                    list_item(|s| {
+                        s.list_style_type = lode_css::ListStyleType::Decimal;
+                        s.list_style_position = lode_css::ListStylePosition::Inside;
+                    }),
+                );
+            },
+            4,
+        ),
+        (
+            "a counter-reset on the list",
+            |d, items, _| {
+                let ol = d.doc.node(items[0]).parent().unwrap();
+                d.styles.set(
+                    ol,
+                    with(|s| {
+                        s.display = Display::Block;
+                        s.counter_reset = vec![lode_css::CounterOp {
+                            name: "list-item".into(),
+                            value: 6,
+                        }];
+                    }),
+                );
+            },
+            5,
+        ),
+        (
+            "a ::marker style",
+            |d, _, inside| {
+                let mut s = inline();
+                s.color = Color::rgb(200, 0, 0);
+                d.styles.set_pseudo(inside[0], PseudoElement::Marker, s);
+            },
+            5,
+        ),
+        (
+            "an item that is no longer a list item",
+            |d, items, _| d.styles.set(items[0], block()),
+            4,
+        ),
+        (
+            "a block in an item with an inside marker",
+            |d, _, inside| {
+                d.el(inside[0], "div", block());
+            },
+            4,
+        ),
+    ];
+    for (what, edit, after) in edits {
+        let mut d = Doc::new();
+        let (_, items, _, inside) = two_lists(&mut d);
+        let cache = LayoutCache::with_block_reuse();
+        reused(&d, &cache);
+        assert_eq!(reused(&d, &cache), 5, "{what}");
+        edit(&mut d, &items, &inside);
+        assert_eq!(reused(&d, &cache), after, "{what}");
+    }
+}
