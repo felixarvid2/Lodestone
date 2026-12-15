@@ -1,6 +1,8 @@
-//! CSSOM only receives inline and explicitly constructed source. External
-//! response bytes never enter the realm, even after a redirect.
-use super::{events, illegal, this_document};
+//! CSSOM receives inline and explicitly constructed source, and the text of an external
+//! `<link>` sheet only when the core attests that its fetch result (after redirects) is
+//! origin-clean for this document (`LayoutHost::link_sheet_text`). Any other external sheet
+//! throws `SecurityError` on `cssRules`, `insertRule` and `deleteRule`.
+use super::{events, illegal, this_document, this_element};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
 
 fn quota(ctx: &Context) -> boa_engine::JsError {
@@ -70,7 +72,16 @@ fn adopt(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     shared.doc_mut()?.set_adopted_styles(sheets);
     Ok(JsValue::undefined())
 }
+/// The origin-clean text of a `<link>` sheet, or `null` (pending, failed, not clean, no host).
+fn link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
+    let text = super::cssom::query(&shared, |host, doc| host.link_sheet_text(doc, id))
+        .ok()
+        .flatten();
+    Ok(text.map_or_else(JsValue::null, |t| JsString::from(t).into()))
+}
+
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    super::platform::factory(ctx, include_str!("sheets.js"), &[split, adopt])?;
+    super::platform::factory(ctx, include_str!("sheets.js"), &[split, adopt, link_text])?;
     Ok(())
 }

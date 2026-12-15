@@ -121,10 +121,24 @@ pub(crate) enum FetchMode {
     Async,
 }
 
+/// A sheet that arrived, with the result of its fetch (see [`SheetCache::link_sheet`]).
+#[derive(Debug)]
+pub(crate) struct LoadedSheet {
+    pub(crate) text: Arc<str>,
+    /// The URL of the response after redirects (fragment removed).
+    pub(crate) final_url: Url,
+    /// Whether the response is CORS-same-origin with the document URL's origin: every URL of
+    /// the redirect chain same-origin with it in `no-cors` mode, or a `cors`-mode fetch that
+    /// passed the CORS check of every cross-origin hop, or a `data:` URL. A `file:` sheet is
+    /// never clean (fail closed). Callers also require the document's real origin to be that
+    /// of its URL, so a sandboxed (opaque) document has no clean sheets.
+    pub(crate) clean: bool,
+}
+
 /// The outcome of fetching one URL.
 #[derive(Clone, Debug)]
 enum Fetched {
-    Text(Arc<str>),
+    Text(Arc<LoadedSheet>),
     Failed,
     Blocked,
     /// On the worker pool, not arrived yet (never stored in the results).
@@ -151,7 +165,8 @@ pub(crate) struct SheetResult {
 }
 
 enum SheetOutcome {
-    Bytes(Vec<u8>),
+    /// The body, the final URL and the origin-clean flag (see [`LoadedSheet::clean`]).
+    Bytes(Vec<u8>, Url, bool),
     Failed,
     /// The resource policy blocked the request or a redirect hop.
     Blocked,
@@ -252,14 +267,14 @@ impl SheetCache {
         self.in_flight = self.in_flight.saturating_sub(1);
         let fetched = match result.outcome {
             // The workers ran in parallel, so the page budget is checked here.
-            SheetOutcome::Bytes(bytes)
+            SheetOutcome::Bytes(bytes, final_url, clean)
                 if self.bytes.saturating_add(bytes.len() as u64)
                     <= limits::MAX_SUBRESOURCE_TOTAL_BYTES =>
             {
                 self.bytes += bytes.len() as u64;
-                Fetched::Text(decode(&bytes))
+                loaded(&bytes, final_url, clean)
             }
-            SheetOutcome::Bytes(_) | SheetOutcome::Failed => Fetched::Failed,
+            SheetOutcome::Bytes(..) | SheetOutcome::Failed => Fetched::Failed,
             SheetOutcome::Blocked => {
                 self.blocked.push(result.url.clone());
                 Fetched::Blocked
@@ -455,25 +470,79 @@ fn resolve(base: &Url, reference: &str) -> Option<Url> {
     Some(url)
 }
 
+/// The cache key of a stylesheet `<link>` (`rel`, `type` and `href` checked, `disabled` not):
+/// its URL resolved against `base` and its CORS mode (`<link crossorigin>`: the sheet, and what
+/// it imports, is fetched in `cors` mode).
+fn link_key(el: &lode_dom::ElementData, base: &Url) -> Option<Key> {
+    if !el.attr("rel").is_some_and(rel_is_stylesheet) {
+        return None;
+    }
+    if let Some(ty) = el.attr("type") {
+        let ty = ty.trim_matches(|c: char| c.is_ascii_whitespace());
+        if !ty.is_empty() && !ty.eq_ignore_ascii_case("text/css") {
+            return None;
+        }
+    }
+    let url = el.attr("href").and_then(|h| resolve(base, h))?;
+    Some((url, CrossOrigin::from_attr(el.attr("crossorigin"))))
+}
+
+impl SheetCache {
+    /// The loaded sheet of the stylesheet `<link>` `node` as the cache holds it now, `None` when
+    /// it is not a usable stylesheet link or its sheet is pending, failed or blocked.
+    pub(crate) fn link_sheet(
+        &self,
+        document: &Document,
+        node: NodeId,
+        base: &Url,
+    ) -> Option<Arc<LoadedSheet>> {
+        let el = document.element(node)?;
+        if el.attr("disabled").is_some() {
+            return None;
+        }
+        match self.results.get(&link_key(el, base)?)? {
+            Fetched::Text(sheet) => Some(sheet.clone()),
+            _ => None,
+        }
+    }
+
+    /// The text of the stylesheet `<link>` `node` if script in a document of origin `origin`
+    /// may read it (CSSOM): the sheet has arrived, is origin-clean ([`LoadedSheet::clean`]) and
+    /// `origin` is the origin of the document URL (so an opaque, sandboxed document reads none).
+    pub(crate) fn readable_link_text(
+        &self,
+        document: &Document,
+        node: NodeId,
+        base: &Url,
+        origin: &lode_net::Origin,
+    ) -> Option<Arc<str>> {
+        if origin.is_opaque() || *origin != lode_net::Origin::of(&self.document_url) {
+            return None;
+        }
+        let sheet = self.link_sheet(document, node, base)?;
+        sheet.clean.then(|| sheet.text.clone())
+    }
+
+    /// The loaded sheet for `url` fetched in mode `cors` (links and imports), for tests.
+    #[cfg(test)]
+    pub(crate) fn loaded(&self, url: &Url, cors: CrossOrigin) -> Option<Arc<LoadedSheet>> {
+        match self.results.get(&(url.clone(), cors))? {
+            Fetched::Text(sheet) => Some(sheet.clone()),
+            _ => None,
+        }
+    }
+}
+
 impl Loader<'_, '_> {
     /// The sheets of one `<link>` element (none if it is not a usable stylesheet link).
     fn link(&mut self, document: &Document, node: NodeId) -> Vec<Stylesheet> {
         let Some(el) = document.element(node) else {
             return Vec::new();
         };
-        if !el.attr("rel").is_some_and(rel_is_stylesheet) || el.attr("disabled").is_some() {
+        if el.attr("disabled").is_some() {
             return Vec::new();
         }
-        if let Some(ty) = el.attr("type") {
-            let ty = ty.trim_matches(|c: char| c.is_ascii_whitespace());
-            if !ty.is_empty() && !ty.eq_ignore_ascii_case("text/css") {
-                return Vec::new();
-            }
-        }
-        let Some(url) = el
-            .attr("href")
-            .and_then(|h| resolve(self.services.base_url, h))
-        else {
+        let Some((url, cors)) = link_key(el, self.services.base_url) else {
             return Vec::new();
         };
         self.stats.links += 1;
@@ -482,8 +551,6 @@ impl Loader<'_, '_> {
             source: self.services.document_url.clone(),
             policy: crate::referrer::element_policy(el, self.services.referrer_policy),
         };
-        // `<link crossorigin>`: the sheet (and what it imports) is fetched in `cors` mode.
-        let cors = CrossOrigin::from_attr(el.attr("crossorigin"));
         let mut out = Vec::new();
         self.load_sheet(
             &url,
@@ -532,7 +599,7 @@ impl Loader<'_, '_> {
             self.stats.imports_skipped += 1;
             return;
         }
-        let text = match self.fetch(url, cors, referrer) {
+        let loaded = match self.fetch(url, cors, referrer) {
             Fetched::Text(t) => t,
             Fetched::Failed => {
                 self.stats.failed += 1;
@@ -549,11 +616,14 @@ impl Loader<'_, '_> {
             }
         };
         self.stats.applied += 1;
-        // `url()` in the sheet resolves against the sheet's own URL.
-        let sheet = lode_css::parse_stylesheet_with_base(&text, Origin::Author, gates, Some(url));
+        // `url()` and `@import` in the sheet resolve against the sheet's location: the URL of
+        // its response, after redirects (CSSOM, "location").
+        let base = &loaded.final_url;
+        let sheet =
+            lode_css::parse_stylesheet_with_base(&loaded.text, Origin::Author, gates, Some(base));
         stack.push(url.clone());
         for import in sheet.imports() {
-            let Some(target) = resolve(url, &import.href) else {
+            let Some(target) = resolve(base, &import.href) else {
                 continue;
             };
             if depth >= MAX_IMPORT_DEPTH {
@@ -584,7 +654,7 @@ impl Loader<'_, '_> {
         }
         let result = self.fetch_uncached(url, cors, referrer);
         match &result {
-            Fetched::Text(t) => self.cache.bytes += t.len() as u64,
+            Fetched::Text(t) => self.cache.bytes += t.text.len() as u64,
             Fetched::Blocked => self.cache.blocked.push(url.clone()),
             Fetched::Failed => {}
             // Recorded in `pending`, not in the results.
@@ -613,18 +683,20 @@ impl Loader<'_, '_> {
         if !policy_allows(policy, doc, &fetch_url, false, cors) {
             return Fetched::Blocked;
         }
-        let bytes = match fetch_url.scheme() {
+        let (bytes, final_url, clean) = match fetch_url.scheme() {
+            // Fetch: a `data:` response is basic (same-origin), so the sheet is clean.
             "data" => {
                 match lode_net::data_url::decode_data_url(&fetch_url, limits::MAX_STYLESHEET_BYTES)
                 {
-                    Ok(d) => d.body,
+                    Ok(d) => (d.body, fetch_url.clone(), true),
                     Err(_) => return Fetched::Failed,
                 }
             }
             // A `file:` response has no CORS headers: a CORS-enabled request for it fails.
+            // `file:` origins are opaque: the sheet is never clean (fail closed).
             "file" if self.services.allow_file && !cors.is_cors() => {
                 match lode_net::file::read_file(&fetch_url, limits::MAX_STYLESHEET_BYTES) {
-                    Ok(b) => b,
+                    Ok(b) => (b, fetch_url.clone(), false),
                     Err(_) => return Fetched::Failed,
                 }
             }
@@ -652,8 +724,18 @@ impl Loader<'_, '_> {
         {
             return Fetched::Failed;
         }
-        Fetched::Text(decode(&bytes))
+        loaded(&bytes, final_url, clean)
     }
+}
+
+/// A [`Fetched::Text`] from the response bytes.
+fn loaded(bytes: &[u8], mut final_url: Url, clean: bool) -> Fetched {
+    final_url.set_fragment(None);
+    Fetched::Text(Arc::new(LoadedSheet {
+        text: decode(bytes),
+        final_url,
+        clean,
+    }))
 }
 
 /// Whether the embedder's resource policy lets the page load `url`.
@@ -702,7 +784,7 @@ fn sheet_job(
                 None,
                 (cancel.clone(), &referrer, cors),
             ) {
-                Ok(bytes) => SheetOutcome::Bytes(bytes),
+                Ok((bytes, final_url, clean)) => SheetOutcome::Bytes(bytes, final_url, clean),
                 Err(true) => SheetOutcome::Blocked,
                 Err(false) => SheetOutcome::Failed,
             }
@@ -724,6 +806,7 @@ fn sheet_job(
 /// Fetches an `http(s)` sheet for the document at `doc.0` in the page at `doc.1` through
 /// `fetcher` (redirects followed, `policy` asked for every hop). `timeout` replaces the default total timeout. `Err(true)` when the resource policy
 /// blocked a redirect hop, `Err(false)` for any other failure (status, type, size, network).
+/// On success: the body, the final URL and the origin-clean flag ([`LoadedSheet::clean`]).
 fn fetch_network_body(
     fetcher: &dyn Fetcher,
     policy: Option<&dyn ResourcePolicy>,
@@ -731,7 +814,7 @@ fn fetch_network_body(
     url: &Url,
     timeout: Option<Duration>,
     (cancel, referrer, cors): (CancelToken, &NavReferrer, CrossOrigin),
-) -> Result<Vec<u8>, bool> {
+) -> Result<(Vec<u8>, Url, bool), bool> {
     if timeout.is_some_and(|t| t.is_zero()) {
         return Err(false);
     }
@@ -770,7 +853,19 @@ fn fetch_network_body(
     if !lode_net::sniff::stylesheet_allowed(response.content_type(), response.nosniff()) {
         return Err(false);
     }
-    response.read_body().map_err(|_| false)
+    // In `cors` mode the driver CORS-checked every cross-origin response (redirects included)
+    // and failed the fetch otherwise. In `no-cors` mode one cross-origin URL anywhere in the
+    // chain makes the response opaque, even if a later hop returns to the document's origin.
+    let doc_origin = lode_net::Origin::of(doc);
+    let clean = !doc_origin.is_opaque()
+        && (cors.is_cors()
+            || response
+                .chain
+                .iter()
+                .chain([&response.url])
+                .all(|u| lode_net::Origin::of(u) == doc_origin));
+    let body = response.read_body().map_err(|_| false)?;
+    Ok((body, response.url, clean))
 }
 
 /// Sheet bytes as text: UTF-8 without a BOM, bad sequences replaced.
@@ -825,6 +920,60 @@ mod tests {
                 Box::new(std::io::Cursor::new(b"p{color:red}".to_vec())),
             ))
         }
+    }
+
+    #[test]
+    fn the_cache_keeps_the_final_url_and_the_origin_clean_flag() {
+        let mock = lode_net::MockFetcher::new();
+        let css = [("Content-Type", "text/css")];
+        mock.respond("https://a.test/top.css", 200, &css, b"@import '/same.css'; @import 'https://b.test/x.css'; @import '/back.css';")
+            .respond("https://a.test/same.css", 200, &css, b"p{}")
+            .respond("https://b.test/x.css", 200, &css, b"p{}")
+            // Same origin, then another origin, then back: still opaque.
+            .respond("https://a.test/back.css", 302, &[("Location", "https://b.test/hop.css")], b"")
+            .respond("https://b.test/hop.css", 302, &[("Location", "https://a.test/end.css")], b"")
+            .respond("https://a.test/end.css", 200, &css, b"p{}");
+        let html = "<link rel=stylesheet href=/top.css><link rel=stylesheet href='data:text/css,p{}'>";
+        let document = lode_html::parse_document(html).document;
+        let doc_url = Url::parse("https://a.test/page").unwrap();
+        let fetcher: Arc<dyn Fetcher> = Arc::new(mock);
+        let csp = lode_net::Csp::default();
+        let services = SheetServices {
+            document_url: &doc_url,
+            top_level_url: None,
+            base_url: &doc_url,
+            allow_file: false,
+            fetcher: Some(&fetcher),
+            policy: None,
+            referrer_policy: ReferrerPolicy::Default,
+            csp: &csp,
+        };
+        let mut cache = SheetCache::new(&doc_url, None);
+        let page = author_sheets(
+            &document,
+            &services,
+            &mut cache,
+            FetchMode::Inline(Duration::from_secs(10)),
+        );
+        assert_eq!(page.stats.applied, 5, "{:?}", page.stats);
+        let get = |u: &str| cache.loaded(&Url::parse(u).unwrap(), CrossOrigin::None).unwrap();
+        assert!(get("https://a.test/top.css").clean);
+        assert!(get("https://a.test/same.css").clean);
+        assert!(!get("https://b.test/x.css").clean, "a cross-origin import");
+        let back = get("https://a.test/back.css");
+        assert!(!back.clean, "a redirect through another origin");
+        assert_eq!(back.final_url.as_str(), "https://a.test/end.css");
+        assert!(get("data:text/css,p{}").clean);
+        // The CSSOM query: by link node, and only for the document URL's own origin.
+        let links: Vec<NodeId> = document
+            .descendants(document.root())
+            .filter(|&n| document.is_element(n, "link"))
+            .collect();
+        let origin = lode_net::Origin::of(&doc_url);
+        assert!(cache.readable_link_text(&document, links[0], &doc_url, &origin).is_some());
+        assert!(cache.readable_link_text(&document, links[1], &doc_url, &origin).is_some());
+        let opaque = lode_net::Origin::opaque();
+        assert!(cache.readable_link_text(&document, links[0], &doc_url, &opaque).is_none());
     }
 
     #[test]

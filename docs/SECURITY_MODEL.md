@@ -1459,9 +1459,27 @@ Known remaining gaps (not fixed, by decision or scope):
 
 ### Script-visible stylesheets
 
-External rules remain opaque. The cache holds decoded text but does not attest
-to the final origin-clean flag after redirects. Only inline and constructed
-rules are readable. The host checks a constructed sheet as a nonce-less inline
+The sheet cache (`lodestone::stylesheets`) keeps, for every fetched sheet (links
+and imports), its text, its final URL after redirects and an origin-clean flag.
+A sheet is origin-clean when every URL of its redirect chain is same-origin with
+the document URL's origin in `no-cors` mode, or when it was fetched in `cors`
+mode (`<link crossorigin>`), where the redirect driver CORS-checks every
+cross-origin response and fails the sheet otherwise. One cross-origin hop makes
+a `no-cors` sheet opaque even when a later hop returns to the document's origin.
+`data:` sheets are clean; `file:` sheets never are (fail closed). `url()` and
+`@import` in a fetched sheet resolve against its final URL.
+
+CSSOM reads of a `<link>` sheet go through `LayoutHost::link_sheet_text`, which
+returns the text only for an arrived, clean entry, and only when the document's
+real origin is that of its URL (a sandboxed, opaque document reads none). Every
+other case (pending, failed, blocked, CORS rejected, cross-origin without CORS, a
+host without the query, such as the parse-time host) throws `SecurityError` on
+`cssRules`, `insertRule` and `deleteRule`, and on edits through rule objects
+taken earlier, rechecked at each mutation. Clean link sheets are read-only for
+now (`NotSupportedError`). `CSSImportRule.styleSheet` is always `null`, so an
+imported sheet's rules are never exposed, whatever its origin; `href` is the
+request URL, not the final URL. Inline and constructed rules are readable. The
+host checks a constructed sheet as a nonce-less inline
 style under the document CSP. It cannot load imports. Each CSSOM sheet is
 limited to 256 KiB and each rule list to 1024 rules with 16 levels of nesting.
 A document adopts up to 64 sheets totaling 1 MiB.
