@@ -2,10 +2,12 @@
 // commit writes to the origin and a failed upgrade leaves the old schema intact.
 (function(store){
     "use strict";
+    // Private collections are used only through methods taken before any page script.
+    const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
     const def=Object.defineProperty, str=String, clone=structuredClone, queue=globalThis.queueMicrotask??(f=>Promise.resolve().then(f)),
         E=DOMException, EventCtor=Event, token={}, state=new WeakMap(),handlers=new WeakMap();
     const dispatch=Function.call.bind(EventTarget.prototype.dispatchEvent);
-    const set=(o,s)=>state.set(o,s), get=o=>state.get(o)??fail("InvalidStateError");
+    const set=(o,s)=>weakSet(state,o,s), get=o=>weakGet(state,o)??fail("InvalidStateError");
     function fail(name){throw new E("IndexedDB operation failed",name)}
     const quota=()=>fail("QuotaExceededError"),dataError=()=>fail("DataError");
     function nameOf(v){const s=str(v);if(s.length>256)quota();return s}
@@ -108,9 +110,9 @@
     function event(target,name,cancelable=false){return dispatch(target,new EventCtor(name,{cancelable}))}
     function attributes(proto,types){
         for(const type of types.split(" "))def(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
-            get(){return handlers.get(this)?.[type]??null},
+            get(){return weakGet(handlers,this)?.[type]??null},
             set(v){
-                let h=handlers.get(this);if(!h){h=Object.create(null);handlers.set(this,h)}
+                let h=weakGet(handlers,this);if(!h){h=Object.create(null);weakSet(handlers,this,h)}
                 if(h[type])this.removeEventListener(type,h[type]);
                 h[type]=typeof v==="function"?v:null;
                 if(h[type])this.addEventListener(type,h[type]);

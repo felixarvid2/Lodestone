@@ -1925,9 +1925,24 @@ on the documents that scripts can create and modify.
   never called as traps with an internal target (the `adoptedStyleSheets` array, a rule's style
   declaration, a storage object, the native object behind an `HTMLCollection` or `NodeList`) and do not change what a shim defines (for example a writable
   `ImageData.data`) or let a canvas setter skip its validation (`tests/inherited_traps.rs`; rules in
-  [design/JS_BINDINGS.md](design/JS_BINDINGS.md)). Not covered: shims still read built-ins such as
-  `Reflect.get` and `Function.prototype.bind` when page code calls them (only lazy installs read
-  nothing replaceable, see [design/JS_GATE.md](design/JS_GATE.md)).
+  [design/JS_BINDINGS.md](design/JS_BINDINGS.md)). Built-ins a page replaces after the shims are
+  installed (`Array.prototype` methods, iterators and index accessors, `Function.prototype.bind`,
+  `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) and a
+  superclass a page swaps under a derived interface never receive an internal object from the
+  audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
+  fonts, SVG, patterns, validation, timeline, channels and the `IndexedDB` private maps): they call
+  originals captured before any page script and loop by index over prototype-less internal arrays
+  and records (`tests/call_time_builtins.rs`; timeline, channels and `IndexedDB` are not reachable
+  from that test's context). Exception: `FontFaceSetLoadEvent` still hands its `{fontfaces}`
+  record, built fresh for each event and holding only public faces, to a swapped `Event` and to
+  `Array.from`. The other shims have not been audited for this yet; several of them (cookie,
+  reader, transfer, media, blob, `IndexedDB` events) pass `super(type, init)` the same way. The
+  `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
+  `length` writes as to assignments, and the canvas option lists and the payload handed to the
+  painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not
+  covered: shims still call such built-ins on objects the page already holds and on temporary
+  values that carry no binding state (strings, fresh regular expressions); see
+  [design/JS_GATE.md](design/JS_GATE.md) for the stricter rules of a lazy install.
 
 ### Scripting in `lodestone` (`lodestone::script`, `lode-html` script hook, D16)
 

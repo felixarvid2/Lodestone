@@ -3,7 +3,7 @@
     const bind = fn => Function.call.bind(fn);
     const get = bind(WeakMap.prototype.get), set = bind(WeakMap.prototype.set);
     const define = Object.defineProperty, descriptor = Object.getOwnPropertyDescriptor;
-    const create = Object.create, fallback = Reflect.get, has = Reflect.has;
+    const create = Object.create, fallback = Reflect.get, has = Reflect.has, bare = Object.setPrototypeOf;
     const names = bind(Element.prototype.getAttributeNames);
     const read = bind(Element.prototype.getAttribute);
     const lower = bind(String.prototype.toLowerCase), split = bind(String.prototype.split);
@@ -60,7 +60,7 @@
             for(const k in s.entries) if(read(s.el,k)===null){delete s.entries[k];--s.count;}
         }
         const attr=create(Attr.prototype);
-        set(attrs,attr,{el:s.el,name,last:value});
+        set(attrs,attr,{__proto__:null,el:s.el,name,last:value});
         if(s.count<1024){s.entries[name]=attr;++s.count;}
         return attr;
     }
@@ -73,7 +73,7 @@
     class NamedNodeMap {
         constructor(){throw new ErrorCtor("Illegal constructor");}
         get length(){return names(state(maps,this).el).length;}
-        item(i){const s=state(maps,this);return item(s,names(s.el)[i>>>0]);}
+        item(i){const s=state(maps,this);return item(s,at(names(s.el),i>>>0));}
         getNamedItem(key){return named(state(maps,this),stringify(key));}
         *[Symbol.iterator](){
             const s=state(maps,this),all=names(s.el);
@@ -81,18 +81,20 @@
         }
     }
     const index = k => typeof k==="string" && k!=="4294967295" && stringify(k>>>0)===k;
+    // An element of a fresh array of names, without reading past its end.
+    const at = (a,i) => i<a.length ? a[i] : undefined;
     const byElement=new WeakMap();
     define(Element.prototype,"attributes",{__proto__:null,enumerable:true,configurable:true,get(){
         let map=get(byElement,this);
         if(map)return map;
         names(this);
-        const s={el:this,entries:create(null),count:0};
-        const lookup=k=>index(k)?item(s,names(s.el)[k]):named(s,k);
+        const s={__proto__:null,el:this,entries:create(null),count:0};
+        const lookup=k=>index(k)?item(s,at(names(s.el),k>>>0)):named(s,k);
         map=new ProxyCtor(create(NamedNodeMap.prototype),{__proto__:null,
             get(t,k,r){return typeof k!=="string"||has(t,k)?fallback(t,k,r):lookup(k)??undefined;},
             has(t,k){return has(t,k)||(typeof k==="string" && lookup(k)!==null);},
             ownKeys(){
-                const a=names(s.el), keys=[];
+                const a=names(s.el), keys=bare([],null);
                 for(let i=0;i<a.length;++i)keys[i]=stringify(i);
                 return keys;
             },

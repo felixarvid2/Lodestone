@@ -2,7 +2,9 @@
 // submission and selectors lives in the document, not on script-settable fields.
 (function(op,owner,collection){
     "use strict";
-    const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String, E=DOMException;
+    // Private collections are used only through methods taken before any page script.
+    const weakSetHas=Function.call.bind(WeakSet.prototype.has),weakSetAdd=Function.call.bind(WeakSet.prototype.add),weakSetDelete=Function.call.bind(WeakSet.prototype.delete);
+    const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String, E=DOMException, bare=Object.setPrototypeOf;
     const get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set);
     const attr=bind(Element.prototype.getAttribute),dispatch=bind(EventTarget.prototype.dispatchEvent);
     const focus=bind(HTMLElement.prototype.focus), EventCtor=Event;
@@ -24,12 +26,16 @@
     };
     const validating=new WeakSet();
     function check(el,report,form=false,interactive=false){
-        if(validating.has(el))return false;
-        validating.add(el);
+        if(weakSetHas(validating,el))return false;
+        weakSetAdd(validating,el);
         try{
             let first=null,valid=true;
-            const list=form?Array.from(collection(el,0)):[el];
-            for(const c of list){
+            // A snapshot, without prototype: invalid event listeners may change the form.
+            const list=bare([],null);
+            if(form){const all=collection(el,0),n=all.length;for(let i=0;i<n;i++)list[i]=all[i];}
+            else list[0]=el;
+            for(let i=0;i<list.length;i++){
+                const c=list[i];
                 if(!op(c,1))continue;
                 if(interactive)op(c,9);
                 if(!op(c,0))continue;
@@ -38,7 +44,7 @@
             }
             if(first&&report){op(first,4);focus(first)}
             return valid;
-        }finally{validating.delete(el)}
+        }finally{weakSetDelete(validating,el)}
     }
     const form=HTMLFormElement.prototype,input=HTMLInputElement.prototype;
     const request=bind(form.requestSubmit);

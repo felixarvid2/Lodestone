@@ -6,59 +6,76 @@
 // Installed lazily (lazy.rs): until the function returns, read built-ins only
 // from the primordials record `P`, define on shared objects only through
 // `share`, use descriptors without prototype and index own elements instead
-// of iterating.
+// of iterating. At call time too, internal objects (state records, rule
+// arrays, the adoptedStyleSheets target, a rule's inner style declaration)
+// reach only built-ins from `P`: state records and internal arrays have no
+// prototype, and no method is called on them (see JS_BINDINGS.md).
 (function (P, share, split, adopt, linkText, setLinkText) {
     "use strict";
     const states=new P.WeakMap(), links=new P.WeakMap(), lists=new P.WeakMap(), adopted=new P.WeakMap();
     const get=P.weakMapGet, set=P.weakMapSet;
-    const define=P.defineProperty, from=P.arrayFrom, str=P.String;
-    const Exception=P.DOMException, Invalid=P.TypeError, ProxyCtor=P.Proxy, token={};
+    const define=P.defineProperty, str=P.String, own=P.hasOwn, setProto=P.setPrototypeOf;
+    const rget=P.reflectGet, rset=P.reflectSet, rdef=P.reflectDefineProperty, rdel=P.reflectDeleteProperty;
+    const apply=P.reflectApply;
+    const Exception=P.DOMException, Invalid=P.TypeError, ProxyCtor=P.Proxy, token={__proto__:null};
     const fail=name=>{throw new Exception(name,name);};
     const state=o=>{const s=get(states,o);if(!s)throw new Invalid("Illegal invocation");return s;};
     const prop=(o,k,get,set)=>share(o,k,{__proto__:null,get,set,enumerable:true,configurable:true});
     const expose=(k,value)=>share(P.global,k,{__proto__:null,value,writable:true,configurable:true});
-    const text=items=>items.map(r=>r.cssText).join("\n");
+    // Internal arrays have no prototype: a read past the end or a write of a new index runs no
+    // page code. They are changed only by index (push, insertAt, removeAt).
+    const array=()=>setProto([],null);
+    const push=(a,v)=>{a[a.length]=v;};
+    function insertAt(a,i,v){for(let j=a.length;j>i;j--)a[j]=a[j-1];a[i]=v;}
+    function removeAt(a,i){const v=a[i];for(let j=i;j+1<a.length;j++)a[j]=a[j+1];a.length=a.length-1;return v;}
+    function includes(a,v){for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;}
+    // A rule or list object, made without running a constructor: `super(...)` in a derived class
+    // calls whatever the page made its parent, which must not get the state record.
+    const make=(Class,s)=>{const o=setProto({},Class.prototype);set(states,o,s);return o;};
+    const isIndex=k=>typeof k==="string" && k!=="4294967295" && str(k>>>0)===k;
     const cap=s=>{if(s.length>262144)fail("QuotaExceededError");return s;};
     class CSSRuleList {
-        constructor(t){if(t!==token)throw new Invalid("Illegal constructor");}
+        constructor(){throw new Invalid("Illegal constructor");}
         get length(){return state(this).items().length;}
         item(i){return state(this).items()[i>>>0]??null;}
-        [P.iterator](){return state(this).items()[Symbol.iterator]();}
+        [P.iterator](){return P.arrayValues(state(this).items());}
     }
     class StyleSheetList extends CSSRuleList {}
     function list(Class,items){
-        const target=new Class(token);
+        const target=setProto({},Class.prototype);
         const obj=new ProxyCtor(target,{__proto__:null,get(t,k,r){
-            if(typeof k==="string" && str(k>>>0)===k)return items()[k>>>0];
-            return Reflect.get(t,k,r);
+            if(isIndex(k))return items()[k>>>0];
+            return rget(t,k,r);
         }});
-        set(states,obj,{items});return obj;
+        set(states,obj,{__proto__:null,items});return obj;
     }
     class MediaList {
-        constructor(t,read,write){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,{read,write});}
+        constructor(t,read,write){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,{__proto__:null,read,write});}
         get mediaText(){return state(this).read();}
         set mediaText(v){state(this).write(str(v));}
         get length(){return this.mediaText?this.mediaText.split(",").length:0;}
         item(i){return this.mediaText.split(",")[i>>>0]?.trim()||null;}
         toString(){return this.mediaText;}
     }
-    function sync(doc,array){
-        if(array.length>64)fail("QuotaExceededError");
-        const values=[];
-        for(const sheet of array){
-            const s=state(sheet);
+    // The text of each enabled sheet of `sheets`, after checking that each is a constructed
+    // sheet of `doc`.
+    function styles(doc,sheets){
+        if(sheets.length>64)fail("QuotaExceededError");
+        const values=array();
+        for(let i=0;i<sheets.length;i++){
+            const s=state(sheets[i]);
             if(!s.constructed || s.doc!==doc)fail("NotAllowedError");
             if(s.disabled)continue;
             const css=text(s.rules);
-            values.push(cap(s.mediaText?"@media "+s.mediaText+" { "+css+" }":css));
+            push(values,cap(s.mediaText?"@media "+s.mediaText+" { "+css+" }":css));
         }
-        adopt(doc,values);
+        return values;
     }
     function change(s){
         if(s.constructed){
             cap(text(s.rules));
-            const arr=get(adopted,s.doc);
-            if(arr && arr.includes(s.sheet))sync(s.doc,arr);
+            const a=get(adopted,s.doc);
+            if(a && includes(a.list,s.sheet))adopt(s.doc,styles(s.doc,a.list));
         }else{
             if(s.external){
                 // The core rechecks: the link may have changed to a sheet that is not clean.
@@ -79,7 +96,7 @@
             if(s.last!==css){
                 cap(css);
                 try{s.rules=parse(css,s,null,0,false);}
-                catch(e){if(e.name!=="SyntaxError")throw e;s.rules=[];}
+                catch(e){if(e.name!=="SyntaxError")throw e;s.rules=array();}
                 s.last=css;
             }
             return s.rules;
@@ -87,28 +104,38 @@
         if(!s.constructed && s.last!==s.owner.textContent){
             const css=cap(s.owner.textContent);
             try{s.rules=parse(css,s,null,0,false);}
-            catch(e){if(e.name!=="SyntaxError")throw e;s.rules=[];}
+            catch(e){if(e.name!=="SyntaxError")throw e;s.rules=array();}
             s.last=css;
         }
         return s.rules;
     }
     class CSSRule {
-        constructor(t,s){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,s);}
+        constructor(){throw new Invalid("Illegal constructor");}
         get parentStyleSheet(){return state(this).sheet.sheet;}
         get parentRule(){return state(this).parent;}
         get type(){return state(this).type;}
-        get cssText(){
-            const s=state(this);
-            if(s.body===null)return s.head+";";
-            const body=s.rules?text(s.rules):s.style?s.style.cssText:s.body;
-            return s.head+" { "+body+" }";
-        }
+        get cssText(){return serialize(state(this));}
     }
+    function serialize(s){
+        if(s.body===null)return s.head+";";
+        const body=s.rules?text(s.rules):s.style?s.inner.cssText:s.body;
+        return s.head+" { "+body+" }";
+    }
+    function text(rules){
+        let out="";
+        for(let i=0;i<rules.length;i++)out+=(i?"\n":"")+serialize(state(rules[i]));
+        return out;
+    }
+    // The members of the inner declaration that are read with it as receiver (and the methods
+    // bound to it); every other name is read with the public object as receiver, so that a page
+    // accessor (on Object.prototype, a symbol, `constructor`) never receives the inner one.
+    const members={__proto__:null,length:1,cssText:1,getPropertyValue:1,getPropertyPriority:1,
+        setProperty:2,removeProperty:2,item:1};
     function declaration(rule){
         const s=state(rule);
         if(s.style)return s.style;
         // Reuse the engine's CSSStyleDeclaration parser and property mapping.
-        const holder=s.sheet.doc.createElement("span"), style=holder.style;
+        const holder=P.createElement(s.sheet.doc,"span"), style=P.styleOf(holder);
         style.cssText=s.body;
         function write(fn){
             const old=style.cssText;
@@ -116,13 +143,16 @@
             try{change(s.sheet);}catch(e){style.cssText=old;throw e;}
             return result;
         }
+        s.inner=style;
         s.style=new ProxyCtor(style,{__proto__:null,
-            get(t,k){
+            get(t,k,r){
                 if(k==="parentRule")return rule;
-                const v=t[k];
+                if(typeof k==="string"?k==="constructor" || !own(members,k) && k in P.ObjectPrototype:k!==P.iterator)
+                    return rget(t,k,r);
+                const v=rget(t,k,t);
                 if(typeof v!=="function")return v;
-                if(k==="setProperty"||k==="removeProperty")return (...args)=>write(()=>v.apply(t,args));
-                return v.bind(t);
+                if(members[k]===2)return (...args)=>write(()=>apply(v,t,args));
+                return P.bind(v,t);
             },
             set(t,k,v){write(()=>{t[k]=v;});return true;}
         });
@@ -145,9 +175,11 @@
     class CSSFontFaceRule extends CSSRule {
         get style(){
             const s=state(this),body=s.body;
-            if(!s.descriptors)s.descriptors=Object.freeze({
+            if(!s.descriptors)s.descriptors=P.freeze({
                 cssText:body,getPropertyValue(k){
-                    for(const decl of body.split(";")){
+                    const decls=body.split(";");
+                    for(let j=0;j<decls.length;j++){
+                        const decl=decls[j];
                         const i=decl.indexOf(":");
                         if(i>=0 && decl.slice(0,i).trim().toLowerCase()===str(k).toLowerCase())return decl.slice(i+1).trim();
                     }
@@ -174,10 +206,10 @@
     P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
     function parse(css,s,parent,depth,strict){
         if(depth>16)fail("QuotaExceededError");
-        const parts=split(cap(css)),out=[];
+        const parts=split(cap(css)),out=array();
+        const keyframe=parent!==null && state(parent).type===7;
         for(let i=0;i<parts.length;i+=4){
             const name=parts[i],head=parts[i+1],body=parts[i+2];
-            const keyframe=parent instanceof CSSKeyframesRule;
             if(!keyframe && (!parts[i+3] || !head)){
                 if(strict)fail("SyntaxError");
                 continue;
@@ -186,16 +218,17 @@
                 if(strict)fail("SyntaxError");
                 continue;
             }
-            const [Class,type]=keyframe?[CSSRule,8]:classes.get(name)??[CSSRule,0];
-            const info={sheet:s,parent,type,head,body,depth};
-            const rule=new Class(token,info);
+            const entry=keyframe?undefined:P.mapGet(classes,name);
+            const Class=entry?entry[0]:CSSRule, type=entry?entry[1]:keyframe?8:0;
+            const info={__proto__:null,sheet:s,parent,type,head,body,depth};
+            const rule=make(Class,info);
             if(type===4||type===7){
                 if(body===null)fail("SyntaxError");
                 info.rules=parse(body,s,rule,depth+1,strict);
                 info.list=list(CSSRuleList,()=>info.rules);
-                if(type===4)info.media=new MediaList(token,()=>rule.conditionText,v=>{info.head="@media "+cap(v);change(s);});
+                if(type===4)info.media=new MediaList(token,()=>info.head.slice(6).trim(),v=>{info.head="@media "+cap(v);change(s);});
             }
-            out.push(rule);
+            push(out,rule);
         }
         return out;
     }
@@ -206,24 +239,26 @@
         if(rules.length>=1024)fail("QuotaExceededError");
         const entries=parse(source,s,parent,parent?state(parent).depth+1:0,true);
         if(entries.length!==1)fail("SyntaxError");
-        if(entries[0].type===3 && rules.slice(0,i).some(r=>r.type!==3))fail("HierarchyRequestError");
-        rules.splice(i,0,entries[0]);
-        try{change(s);}catch(e){rules.splice(i,1);throw e;}
+        if(state(entries[0]).type===3)
+            for(let j=0;j<i;j++)if(state(rules[j]).type!==3)fail("HierarchyRequestError");
+        insertAt(rules,i,entries[0]);
+        try{change(s);}catch(e){removeAt(rules,i);throw e;}
         return i;
     }
     function remove(s,parent,index){
         const rules=parent?state(parent).rules:refresh(s),i=index>>>0;
         if(i>=rules.length)fail("IndexSizeError");
-        const [r]=rules.splice(i,1);
-        try{change(s);}catch(e){rules.splice(i,0,r);throw e;}
+        const r=removeAt(rules,i);
+        try{change(s);}catch(e){insertAt(rules,i,r);throw e;}
     }
     class CSSStyleSheet {
-        constructor(options={},owner=null,external=false){
+        constructor(options=undefined,owner=null,external=false){
             const constructed=options!==token;
             if(constructed){owner=null;external=false;}
             const doc=owner?.ownerDocument??document;
-            const s={sheet:this,doc,constructed,owner,external,last:null,rules:[],disabled:!!options?.disabled,
-                     mediaText:str(options?.media??"")};
+            const s={__proto__:null,sheet:this,doc,constructed,owner,external,last:null,rules:array(),
+                     disabled:constructed && !!options?.disabled,
+                     mediaText:constructed?str(options?.media??""):""};
             set(states,this,s);
             s.list=list(CSSRuleList,()=>refresh(s));
             s.media=new MediaList(token,()=>owner?owner.getAttribute("media")??"":s.mediaText,v=>{
@@ -263,7 +298,7 @@
         define(CSSRule,kinds[i],{__proto__:null,value:kinds[i+1],enumerable:true});
     function linked(node){
         const external=node instanceof HTMLLinkElement;
-        if(!node.isConnected || (external && !/(^|\s)stylesheet(\s|$)/i.test(node.rel)))return null;
+        if(!node.isConnected || (external && P.regexpExec(/(^|\s)stylesheet(\s|$)/i,str(node.rel))===null))return null;
         if(!get(links,node))set(links,node,new CSSStyleSheet(token,node,external));
         return get(links,node);
     }
@@ -275,25 +310,84 @@
             function(v){this.toggleAttribute("disabled",!!v);});
     }
     prop(P.DocumentPrototype,"styleSheets",function(){
-        if(!get(lists,this))set(lists,this,list(StyleSheetList,()=>
-            from(this.querySelectorAll("style,link")).map(linked).filter(Boolean)));
-        return get(lists,this);
+        const doc=this;
+        if(!get(lists,doc))set(lists,doc,list(StyleSheetList,()=>{
+            const nodes=doc.querySelectorAll("style,link"),out=array();
+            for(let i=0;i<nodes.length;i++){const sheet=linked(nodes[i]);if(sheet)push(out,sheet);}
+            return out;
+        }));
+        return get(lists,doc);
     });
+    // `document.adoptedStyleSheets`: an observable array (WebIDL). The proxy target is the list
+    // itself, a dense array that only these traps change, by defining or deleting own properties
+    // after the checks and the sync to the document have passed. A list replaced by a later
+    // assignment keeps its checks but no longer syncs.
+    const slot=value=>({__proto__:null,value,writable:true,enumerable:true,configurable:true});
+    function observe(doc,list){
+        const a={__proto__:null,list,proxy:null};
+        // `sheets` (an internal array) becomes the content of the list.
+        function commit(sheets){
+            const values=styles(doc,sheets);
+            if(get(adopted,doc)===a)adopt(doc,values);
+        }
+        function put(i,v){
+            if(i>list.length)return false;
+            if(i>=64)fail("QuotaExceededError");
+            const next=array();
+            for(let j=0;j<list.length;j++)next[j]=list[j];
+            next[i]=v;
+            commit(next);
+            return rdef(list,i,slot(v));
+        }
+        function resize(v){
+            const n=v>>>0;
+            if(n!==+v)throw new P.RangeError("Invalid array length");
+            if(n>list.length)return false;
+            if(n<list.length){
+                const next=array();
+                for(let j=0;j<n;j++)next[j]=list[j];
+                commit(next);
+                list.length=n;
+            }
+            return true;
+        }
+        a.proxy=new ProxyCtor(list,{__proto__:null,
+            set(t,k,v,r){
+                if(isIndex(k))return put(k>>>0,v);
+                if(k==="length")return resize(v);
+                return rset(t,k,v,r);
+            },
+            defineProperty(t,k,d){
+                setProto(d,null); // A fresh copy made by the engine: read only what the caller gave.
+                if(!isIndex(k) && k!=="length")return rdef(t,k,d);
+                if(own(d,"get")||own(d,"set"))return false;
+                if(k==="length"){
+                    if(d.configurable===true||d.enumerable===true||d.writable===false)return false;
+                    return own(d,"value")?resize(d.value):true;
+                }
+                if(d.configurable===false||d.enumerable===false||d.writable===false)return false;
+                return own(d,"value")?put(k>>>0,d.value):true;
+            },
+            deleteProperty(t,k){
+                if(k==="length")return false;
+                if(!isIndex(k))return rdel(t,k);
+                return (k>>>0)+1===list.length && resize(k>>>0);
+            },
+            preventExtensions(){return false;}
+        });
+        set(adopted,doc,a);
+        return a;
+    }
     function assign(doc,values){
-        const arr=[];
-        for(const v of values){if(arr.length>=64)fail("QuotaExceededError");arr.push(v);}
-        sync(doc,arr);
-        const proxy=new ProxyCtor(arr,{__proto__:null,set(t,k,v){
-            const next=t.slice();
-            if(k==="length" && v>64 || typeof k==="string" && str(k>>>0)===k && (k>>>0)>=64)fail("QuotaExceededError");
-            next[k]=v;
-            if(get(adopted,doc)===proxy)sync(doc,next);
-            t[k]=v;return true;
-        }});
-        set(adopted,doc,proxy);
+        const list=[];
+        for(const v of values){if(list.length>=64)fail("QuotaExceededError");rdef(list,list.length,slot(v));}
+        adopt(doc,styles(doc,list));
+        observe(doc,list);
     }
     prop(P.DocumentPrototype,"adoptedStyleSheets",function(){
-        if(!get(adopted,this))assign(this,[]);
-        return get(adopted,this);
+        const a=get(adopted,this);
+        if(a)return a.proxy;
+        adopt(this,array()); // Checks the receiver.
+        return observe(this,[]).proxy;
     },function(v){assign(this,v);});
 })

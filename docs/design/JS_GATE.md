@@ -382,8 +382,10 @@ original receiver, so accessors and assignments behave as before). Invariants, t
   `lazy.js` and to each binding as an argument. A lazy binding reads nothing else while it
   installs: descriptors are prototype-less (`{__proto__: null, ...}`), loops index own elements of
   array literals (no `for`-`of`, spread or destructuring), maps are filled through the uncurried
-  `Map.prototype.set`. Built-ins its functions use later, when page code calls them, are read as
-  before; an eager install has the same call-time behaviour. The test replaces
+  `Map.prototype.set`. Built-ins its functions use later, when page code calls them, follow the
+  call-time rule of [JS_BINDINGS.md](JS_BINDINGS.md) ("JavaScript shims"): any that receive an
+  internal object come from the record too (`sheets.js`); an eager install has the same call-time
+  behaviour. The test replaces
   `Function.prototype.call`, `bind` and `apply`, `Object.defineProperty` and the other `Object` and
   `Reflect` statics, `WeakMap` and `Map` methods, `Array.prototype.push`, `Symbol.iterator`,
   `Array.from`, the `Symbol`, `Map`, `Proxy`, `WeakMap`, `String`, `TypeError`, `DOMException` and
