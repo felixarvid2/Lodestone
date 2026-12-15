@@ -688,5 +688,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     permissions::install(ctx)?;
     timeline::install(ctx)?;
     channels::install(ctx)?;
+    storage::install_indexed(ctx)?;
     Ok(shared)
 }

@@ -94,7 +94,7 @@ pub(super) fn request(headers: Headers) -> Result<Headers, Failure> {
     Ok(out)
 }
 
-fn safe(name: &str, value: &str) -> bool {
+pub(super) fn safe(name: &str, value: &str) -> bool {
     if value.len() > 128 {
         return false;
     }

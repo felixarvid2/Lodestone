@@ -1427,3 +1427,80 @@ fn secure_context_and_response_compression_streams() {
         assert_eq!(wait(&mut insecure, 1), ["false undefined"]);
     })
 }
+
+#[test]
+fn keepalive_and_beacon_share_a_byte_limit_and_the_fetch_host() {
+    big_stack(|| {
+        let (mut v, m) = setup("<p>send</p>");
+        let endpoint = "https://a.test/ping";
+        m.respond(endpoint, 200, &[], b"ok");
+        assert!(v.evaluate_script(
+            r#"
+ const r=new Request('/ping',{method:"POST",body:"x".repeat(65534),keepalive:true});
+ console.log(r.keepalive,r.clone().keepalive);
+ fetch(r).then(()=>console.log('done'));
+ console.log(navigator.sendBeacon('/ping','é'),navigator.sendBeacon('/ping','y'));
+ fetch('/ping',{method:'POST',body:'z',keepalive:true}).catch(e=>console.log(e.name));
+ "#
+        ));
+        let lines = wait(&mut v, 4);
+        assert_eq!(&lines[..2], ["true true", "true false"]);
+        assert!(lines.contains(&"TypeError".into()) && lines.contains(&"done".into()));
+        assert_eq!(
+            run(
+                &mut v,
+                "console.log(navigator.sendBeacon('/ping',new Uint8Array(65537)),navigator.sendBeacon('/ping','released'))"
+            ),
+            ["false true"]
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while m.calls().len() < 4 {
+            assert!(Instant::now() < deadline);
+            v.pump(Instant::now());
+        }
+        let calls = m.calls();
+        assert!(
+            calls
+                .iter()
+                .skip(1)
+                .all(|c| c.method == Method::Post && c.url.as_str() == endpoint)
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.body.as_deref() == Some("é".as_bytes()))
+        );
+    });
+}
+#[test]
+fn beacons_use_connect_src_and_cross_origin_json_needs_a_preflight() {
+    big_stack(|| {
+        for blocked in [true, false] {
+            let (mut v, m) = setup(if blocked {
+                "<meta http-equiv=content-security-policy content=\"connect-src 'self'\">"
+            } else {
+                "<p>ok"
+            });
+            m.respond(API, 200, &[], b"denied")
+                .respond("https://a.test/sync", 200, &[], b"sync");
+            assert!(v.evaluate_script(r#"console.log(navigator.sendBeacon('https://b.test/api',new Blob(['{}'],{type:'application/json'})));fetch('/sync').then(()=>console.log('sync'))"#));
+            assert_eq!(wait(&mut v, 2), ["true", "sync"]);
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while v.pending_subresources() > 0 {
+                assert!(Instant::now() < deadline);
+                v.pump(Instant::now());
+            }
+            let calls = m.calls();
+            let methods: Vec<_> = calls
+                .iter()
+                .filter(|c| c.url.as_str() == API)
+                .map(|c| c.method)
+                .collect();
+            if blocked {
+                assert!(methods.is_empty())
+            } else {
+                assert_eq!(methods, [Method::Options])
+            }
+        }
+    });
+}
