@@ -17,9 +17,10 @@ const PAGE: &str = "https://a.test/page";
 const HTML: (&str, &str) = ("Content-Type", "text/html");
 
 /// A stale prototype slot after a lazy global was installed: the reviewer's trigger. The global
-/// is `o`'s prototype; the flush at the checkpoint after `URLPattern` redefines its placeholders.
+/// is `o`'s prototype; the flush at the checkpoint after `ImageData` (canvas, a lazy binding)
+/// redefines its placeholders.
 const LAZY_GLOBAL: &str = "const o = Object.create(window); window.zzz = 1; \
-    const f = () => o.zzz; f(); f(); URLPattern; setTimeout(f);";
+    const f = () => o.zzz; f(); f(); ImageData; setTimeout(f);";
 
 /// The same Boa bug with no lazy binding: the page turns its own prototype accessor into a data
 /// property after a site cached a property found after it.
