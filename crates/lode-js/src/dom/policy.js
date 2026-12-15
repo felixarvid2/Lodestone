@@ -48,18 +48,25 @@
         }
         takeRecords(){return drain(read(this))}
     }
+    function record(type,url,body){
+        const report=P.freeze({type,url,body,toJSON(){return {type:this.type,url:this.url,body:this.body}}});
+        if(history.length===64){for(let j=1;j<64;j++)history[j-1]=history[j];history.length=63}
+        history[history.length]=report;
+        for(let j=0;j<observers.length;j++)add(read(observers[j]),report);
+    }
     function flush(){
         const rows=take();
         for(let i=0;i<rows.length;i+=2){
             const directive=rows[i],blocked=rows[i+1],url=P.page.URL;
+            if(directive==="deprecation"){
+                record("deprecation",url,P.freeze({id:blocked,message:"Document.execCommand is deprecated.",anticipatedRemoval:null,sourceFile:null,lineNumber:null,columnNumber:null}));
+                continue;
+            }
             const data={__proto__:null,documentURI:url,referrer:P.page.referrer,blockedURI:blocked,violatedDirective:directive,
                 effectiveDirective:directive,disposition:"enforce",bubbles:true};
             const body=P.freeze({documentURL:url,referrer:data.referrer,blockedURL:blocked,effectiveDirective:directive,
                 disposition:"enforce",sample:null,sourceFile:null,lineNumber:null,columnNumber:null,statusCode:0,originalPolicy:""});
-            const report=P.freeze({type:"csp-violation",url,body,toJSON(){return {type:this.type,url:this.url,body:this.body}}});
-            if(history.length===64){for(let j=1;j<64;j++)history[j-1]=history[j];history.length=63}
-            history[history.length]=report;
-            for(let j=0;j<observers.length;j++)add(read(observers[j]),report);
+            record("csp-violation",url,body);
             P.dispatchEvent(P.page,new SecurityPolicyViolationEvent("securitypolicyviolation",data));
         }
         deliver();

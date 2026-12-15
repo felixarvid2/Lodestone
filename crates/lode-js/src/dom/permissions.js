@@ -66,6 +66,7 @@
     }});
     const exec=bind(Document.prototype.execCommand??doc.execCommand);
     def(doc,"execCommand",{__proto__:null,configurable:true,writable:true,value:function(command,ui,value){
+        ask("deprecatedExecCommand");
         if(str(command).toLowerCase()!=="copy")return exec(this,command,ui,value);
         if(!ask("active"))return false;
         const el=doc.activeElement??doc.body,data=new DataTransfer();

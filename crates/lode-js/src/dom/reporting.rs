@@ -46,6 +46,14 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
 
 #[derive(Default)]
 struct Violations(RefCell<Vec<(&'static str, String)>>);
+pub(super) fn deprecated_exec(ctx: &Context) {
+    if let Some(q) = ctx.get_data::<Violations>()
+        && q.0.borrow().len() < 64
+    {
+        q.0.borrow_mut()
+            .push(("deprecation", "DocumentExecCommand".into()));
+    }
+}
 pub(crate) fn eval_denied(ctx: &Context) {
     if let Some(q) = ctx.get_data::<Violations>()
         && q.0.borrow().len() < 64

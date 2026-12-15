@@ -1300,7 +1300,8 @@ use the stylesheet parser, with script registrations following the other author 
 the constructed stylesheet gate. Style queries fall back to the computed registered initial value.
 
 SecurityPolicyViolationEvent and ReportingObserver deliver local script, style, image,
-connection and compilation denials. Missing per-policy metadata and samples stay empty.
+connection and compilation denials. The observer also records use of the deprecated
+execCommand API. Missing per-policy metadata and samples stay empty.
 Trusted Types provides the factory and brands. The engine does not yet enforce Trusted Types
 directives. Both core contracts are tracked in part 17. Sanitizer removes foreign trees,
 active and raw-text containers, templates and custom elements even if explicitly requested.

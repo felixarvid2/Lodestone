@@ -203,6 +203,10 @@ fn permission(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     };
     let enabled = ctx.get_data::<Access>().is_some_and(|h| h.fullscreen);
     match string(0).as_str() {
+        "deprecatedExecCommand" => {
+            super::reporting::deprecated_exec(ctx);
+            Ok(JsValue::undefined())
+        }
         "active" => Ok(ctx.get_data::<Access>().is_some_and(active).into()),
         "ever" => Ok(ctx
             .get_data::<Access>()

@@ -2647,3 +2647,20 @@ fn speech_needs_real_activation_and_aria_notifications_are_rate_limited() {
         assert_eq!(messages(&settle(&mut no)), ["not-allowed"]);
     })
 }
+
+#[test]
+fn deprecations_are_local_buffered_and_separate_from_csp_reports() {
+    big_stack(|| {
+        let (mut v, mut ev) = load(
+            true,
+            r#"<body><script>
+        const observer=new ReportingObserver(r=>console.log(r[0].type,r[0].body.id),{types:["deprecation"]});
+        observer.observe();document.execCommand("unsupported");
+        </script>"#,
+        );
+        ev.extend(settle(&mut v));
+        assert_eq!(messages(&ev), ["deprecation DocumentExecCommand"]);
+        v.evaluate_script("observer.disconnect();const late=new ReportingObserver(()=>{}, {buffered:true,types:['deprecation']});late.observe();console.log(late.takeRecords().length,late.takeRecords().length)");
+        assert_eq!(messages(&settle(&mut v)), ["1 0"]);
+    })
+}

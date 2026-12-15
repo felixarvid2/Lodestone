@@ -2356,7 +2356,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   through the same skipped-subtree state, including matches split across text nodes.
 - [ ] (claude session) Preserve CSP reporting metadata at the exact refusing policy, including
   original policy, report-sample opt-in, source locations and status. Expose bounded events for
-  later style changes, deprecations and eval failures. Supply samples only when authorized.
+  later style changes and eval failures. Supply samples only when authorized.
   The script-side observer currently receives redacted refusal details. Do not send reports.
 - [ ] (claude session) Parse trusted-types and require-trusted-types-for 'script' in the policy
   core. Expose policy creation and sink checks (HTML insertion and parsing, document.write,
