@@ -2232,7 +2232,7 @@ impl View {
             // those transitions start in this update, with their start values shown.
             let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(page.author.iter());
-            let old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+            let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
             (page.styles, page.layout, _, _) = style_and_layout_animated(
                 &page.document,
                 &sheets,
@@ -2244,7 +2244,7 @@ impl View {
                 Anim::Live {
                     transitions: &mut page.transitions,
                     now: self.anim_now,
-                    old,
+                    old: &mut old,
                 },
             );
             // A `@media`-gated `@font-face` may apply at the new size.
@@ -2254,7 +2254,7 @@ impl View {
                 &page.styles.used_font_families(),
             ) {
                 page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
-                let old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+                let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
                 (page.styles, page.layout, _, _) = style_and_layout_animated(
                     &page.document,
                     &sheets,
@@ -2266,7 +2266,7 @@ impl View {
                     Anim::Live {
                         transitions: &mut page.transitions,
                         now: self.anim_now,
-                        old,
+                        old: &mut old,
                     },
                 );
             }
@@ -3997,7 +3997,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         }
     }
     if full {
-        let old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+        let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
         (page.styles, page.layout, _, _) = style_and_layout_animated(
             &page.document,
             &sheets,
@@ -4009,7 +4009,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             Anim::Live {
                 transitions: &mut page.transitions,
                 now: env.anim_now,
-                old,
+                old: &mut old,
             },
         );
         // A restyle may start using a family that has a declared `@font-face`.
@@ -4019,7 +4019,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &page.styles.used_font_families(),
         ) {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
-            let old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+            let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
             (page.styles, page.layout, _, _) = style_and_layout_animated(
                 &page.document,
                 &sheets,
@@ -4031,7 +4031,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 Anim::Live {
                     transitions: &mut page.transitions,
                     now: env.anim_now,
-                    old,
+                    old: &mut old,
                 },
             );
         }
@@ -4112,7 +4112,7 @@ enum Anim<'a> {
         now: Option<Instant>,
         /// The styles the restyle replaces: the before-change styles of transitions (see
         /// [`lode_css::StyledDocument::keep_before_change`]).
-        old: lode_css::StyledDocument,
+        old: &'a mut lode_css::StyledDocument,
     },
 }
 
@@ -4205,24 +4205,38 @@ fn style_and_layout_animated(
         if last {
             return (styles, layout, style_time, layout_time);
         }
-        let mut next = lode_css::ContainerSizes::new();
-        for (node, w, h) in lode_layout::container_sizes(&layout) {
-            next.insert(node, w, h);
-        }
-        if next == sizes {
-            if settle(&mut anim, &mut styles, &sizes) {
-                let t = Instant::now();
-                (layout, _) = lode_layout::layout_with_images(
-                    document,
-                    &styles,
-                    fonts,
-                    size,
-                    Some(cache),
-                    images,
-                );
-                layout_time += t.elapsed();
+        let container_sizes = |layout: &lode_layout::LayoutTree| {
+            let mut next = lode_css::ContainerSizes::new();
+            for (node, w, h) in lode_layout::container_sizes(layout) {
+                next.insert(node, w, h);
             }
-            return (styles, layout, style_time, layout_time);
+            next
+        };
+        let mut next = container_sizes(&layout);
+        if next == sizes {
+            if !settle(&mut anim, &mut styles, &sizes) {
+                return (styles, layout, style_time, layout_time);
+            }
+            // Animated values changed: lay out again (one more pass), and restyle again if the
+            // container sizes moved.
+            pass += 1;
+            let t = Instant::now();
+            (layout, _) = lode_layout::layout_with_images(
+                document,
+                &styles,
+                fonts,
+                size,
+                Some(cache),
+                images,
+            );
+            layout_time += t.elapsed();
+            if pass >= MAX_STYLE_LAYOUT_PASSES {
+                return (styles, layout, style_time, layout_time);
+            }
+            next = container_sizes(&layout);
+            if next == sizes {
+                return (styles, layout, style_time, layout_time);
+            }
         }
         sizes = next;
     }
