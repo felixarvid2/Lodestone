@@ -1305,6 +1305,20 @@ Trusted Types provides the factory and brands. The engine does not yet enforce T
 directives. Both core contracts are tracked in part 17. Sanitizer removes foreign trees,
 active and raw-text containers, templates and custom elements even if explicitly requested.
 
+### Host integrations and upload streams
+
+ARIA references are filtered to the same root. ElementInternals defaults remain separate
+from author attributes. The embedding application receives ariaNotify, speech and gamepad
+requests as WebPermission events. Gamepad samples use fixed-point thousandths and a real
+button press flag. The host can notify a view using gamepads_changed and speech_voices_changed.
+The headless host provides no devices or voices and speech yields a not-allowed error. The
+synchronous host grant acknowledges speech. Completion is delivered at a microtask checkpoint.
+There is no hardware driver, speech clock or synthesized audio in the engine.
+
+Request signals follow the source's reason independently of event cancellation. Byte reads
+return copies. Upload streams require duplex half, consume Uint8Array chunks once and
+finish before dispatch. Fetch policy, CORS, forbidden headers and transport stay in the core.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

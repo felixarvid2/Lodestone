@@ -24,6 +24,10 @@ pub(super) static TYPED_EXTRAS: Binding = Binding {
     source: include_str!("typed_extras.js"),
     hooks: &[],
 };
+pub(super) static PERIPHERALS: Binding = Binding {
+    source: include_str!("peripherals.js"),
+    hooks: &[super::peripherals::host, super::lazy::later],
+};
 pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()> {
     let g = ctx.global_object();
     let t = &p.extra_html["track"];
@@ -91,6 +95,34 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
             (&g, "CSSScale", HIDDEN),
             (&g, "CSSRotate", HIDDEN),
         ],
+    )?;
+    let nav = g
+        .get(boa_engine::js_string!("Navigator"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?
+        .get(boa_engine::js_string!("prototype"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    ctx.insert_data(super::peripherals::State::default());
+    lazy.defer_with(
+        ctx,
+        &PERIPHERALS,
+        &[
+            (&g, "Gamepad", HIDDEN),
+            (&g, "GamepadEvent", HIDDEN),
+            (&g, "GamepadButton", HIDDEN),
+            (&g, "GamepadHapticActuator", HIDDEN),
+            (&g, "SpeechSynthesis", HIDDEN),
+            (&g, "SpeechSynthesisVoice", HIDDEN),
+            (&g, "SpeechSynthesisUtterance", HIDDEN),
+            (&g, "SpeechSynthesisEvent", HIDDEN),
+            (&g, "SpeechSynthesisErrorEvent", HIDDEN),
+            (&nav, "getGamepads", METHOD),
+            (&g, "speechSynthesis", super::lazy::READ_ONLY),
+            (&p.document, "ariaNotify", METHOD),
+            (&p.element, "ariaNotify", METHOD),
+        ],
+        Some(nav.clone().into()),
     )?;
     Ok(())
 }

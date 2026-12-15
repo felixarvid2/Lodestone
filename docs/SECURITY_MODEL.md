@@ -1982,6 +1982,22 @@ no privileges. HTML sanitization uses the parser's 16 KiB input bound and up to 
 names of 128 units each within a 16,384-unit configuration. The isolated tree is cleaned before
 import. No configuration enables foreign content, active markup, event attributes or script URLs.
 
+### Accessibility, peripherals, speech and stream uploads
+
+All host requests use the document permission handler and its 128-request budget.
+Announcements accept 1,024 bytes and eight messages per second. Headless announcements
+are dropped. Gamepads require a secure context and a host-confirmed physical button press.
+At most four slots with 128-byte IDs, 16 axes and 32 buttons are sampled. Axes and button
+values are clamped. Haptics need a reported actuator and an explicit grant and stop at
+5,000 ms. Speech accepts 32 voices with 128-byte names, 64-byte languages and 256-byte URIs.
+Each utterance takes at most 8,192 bytes of text. The queue holds 16 entries. Speaking
+consumes transient native activation. No synthetic event can supply it.
+
+Fetch accepts up to 16 concurrent half-duplex body reads, each bounded to 4,096 byte chunks
+and 1 MiB total. The body is buffered before passing to the core for validation and dispatch.
+Streaming bodies cannot use keepalive or no-cors. Keepalive and beacons share the existing
+65,536-byte in-flight budget. Each signal supports up to 256 dependent request signals.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

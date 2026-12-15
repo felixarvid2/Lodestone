@@ -3552,21 +3552,21 @@ tasks come first.
   `CSSNumericValue` arithmetic and `to`/`toSum` with unit conversion, `CSSMathValue` subclasses,
   `CSSTransformValue` with `toMatrix()`, `CSSImageValue` and `CSSUnparsedValue`. Property grammar
   stays in `lode-css`. Tests in `lode-js`.
-- [ ] (claimed: claude) Accessibility reflection: ARIA element reflection (`ariaLabelledByElements`,
+- [x] (claimed: claude) Accessibility reflection: ARIA element reflection (`ariaLabelledByElements`,
   `ariaDescribedByElements`, `ariaActiveDescendantElement`, `ariaControlsElements` and the rest,
   scoped as the spec says), ARIA reflection on `ElementInternals` used as the default semantics of
   custom elements, and `ariaNotify` handed to the host's accessibility bridge through a
   `ViewEvent` (dropped without a host, capped in length and rate). Tests in `lode-js`.
-- [ ] (claimed: claude) Gamepads: `navigator.getGamepads()`, `gamepadconnected`/`gamepaddisconnected`, `Gamepad`
+- [x] (claimed: claude) Gamepads: `navigator.getGamepads()`, `gamepadconnected`/`gamepaddisconnected`, `Gamepad`
   (`id`, `index`, `mapping`, `axes`, `buttons`, `timestamp`) and `vibrationActuator` through host
   `ViewEvent`s, refused by default; secure contexts only; no gamepad is exposed until the page
   has seen a button press from real input; capped snapshot size. Tests through `lodestone`.
-- [ ] (claimed: claude) Speech synthesis: `speechSynthesis` (`speak`, `cancel`, `pause`, `resume`, `getVoices`,
+- [x] (claimed: claude) Speech synthesis: `speechSynthesis` (`speak`, `cancel`, `pause`, `resume`, `getVoices`,
   `pending`, `speaking`, `paused`, `voiceschanged`) and `SpeechSynthesisUtterance` with its
   events, through host `ViewEvent`s, refused by default (utterances end with an `error` event
   `not-allowed`); `speak` needs transient activation; caps on text length and queue size. Tests
   through `lodestone`.
-- [ ] (claimed: claude) Fetch body and request gaps, where missing: `Response.json()` (static), `bytes()` on bodies,
+- [x] (claimed: claude) Fetch body and request gaps, where missing: `Response.json()` (static), `bytes()` on bodies,
   `Request` `duplex: "half"` with a `ReadableStream` body sent whole (the core has no upload
   streaming; capped like other bodies), `keepalive` with the spec's 64 KiB in-flight cap,
   `Request.signal` following the init signal, and `AbortSignal.timeout` rejecting with

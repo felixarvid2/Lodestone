@@ -114,6 +114,7 @@ pub mod navigation;
 mod node;
 mod numeric;
 pub(crate) mod observer;
+mod peripherals;
 mod platform;
 mod touch;
 mod xpath;

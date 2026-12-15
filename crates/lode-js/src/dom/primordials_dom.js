@@ -12,6 +12,7 @@
     record.Blob = Blob;
     record.blobArrayBuffer = base.uncurry(Blob.prototype.arrayBuffer);
     record.Event = Event;
+    record.sendWindow=base.bind(globalThis.dispatchEvent,globalThis);
     record.track=HTMLTrackElement.prototype;
     record.media=HTMLMediaElement.prototype;
     record.decodeURIText=decodeURIComponent;

@@ -71,7 +71,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CanvasRenderingContext2D", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
+    const lazy = ["CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSRule", "CSSRuleList",
@@ -107,7 +107,7 @@ const SHAPES: &str = r#"(() => {
             "w" + d.writable : "get" + typeof d.get + "set" + typeof d.set;
         return k + "=" + v + "e" + d.enumerable + "c" + d.configurable;
     };
-    const out = [], g = Object.getOwnPropertyNames(globalThis);
+    const out = [], g = Object.getOwnPropertyNames(globalThis).slice(START, START+64);
     out.push("global:" + g.map(k => shape(globalThis, k)).join(","));
     for (const n of g) {
         const d = Object.getOwnPropertyDescriptor(globalThis, n);
@@ -120,7 +120,19 @@ const SHAPES: &str = r#"(() => {
 })()"#;
 
 /// Uses every lazy binding once, so that all of them are installed.
-const TOUCH: &str = "typeof CSSTransformValue + typeof TrustedHTML + typeof ReportingObserver + typeof Sanitizer + typeof TextTrack + typeof ImageData + typeof CSSRule + typeof indexedDB + typeof URLPattern + \
+// Inspect the complete surface in bounded runs. Each run keeps the ordinary
+// page deadline, including on contended debug builds.
+fn shapes(c: &mut Page) -> Vec<String> {
+    let count = text(c, "String(Object.getOwnPropertyNames(globalThis).length)")
+        .parse::<usize>()
+        .unwrap();
+    (0..count)
+        .step_by(64)
+        .map(|start| text(c, &SHAPES.replace("START", &start.to_string())))
+        .collect()
+}
+
+const TOUCH: &str = "typeof Gamepad + typeof CSSTransformValue + typeof TrustedHTML + typeof ReportingObserver + typeof Sanitizer + typeof TextTrack + typeof ImageData + typeof CSSRule + typeof indexedDB + typeof URLPattern + \
                      typeof WritableStream + typeof IntersectionObserver + typeof XPathResult + typeof Intl";
 
 #[test]
@@ -152,7 +164,7 @@ fn a_lazy_install_gives_the_surface_of_an_eager_install() {
         );
         lazy.eval(TOUCH).unwrap();
         eager.eval(TOUCH).unwrap();
-        assert_eq!(text(&mut lazy, SHAPES), text(&mut eager, SHAPES));
+        assert_eq!(shapes(&mut lazy), shapes(&mut eager));
 
         // The properties on the object the first use was on become data properties at the
         // microtask checkpoint after it (the others at once); they serve the binding until then.
@@ -371,7 +383,7 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
                 assert_eq!(lazy.eval(src), want, "{src}");
                 lazy.eval(TOUCH).unwrap();
                 eager.eval(TOUCH).unwrap();
-                assert_eq!(text(&mut lazy, SHAPES), text(&mut eager, SHAPES), "{src}");
+                assert_eq!(shapes(&mut lazy), shapes(&mut eager), "{src}");
             } else {
                 assert_eq!(lazy.eval(src), Ok(Value::String("functionfunction".into())));
             }
@@ -512,6 +524,7 @@ fn installing_never_calls_page_code() {
             "typeof ReportingObserver",
             "typeof TrustedHTML",
             "typeof CSSTransformValue",
+            "typeof Gamepad",
             "typeof DecompressionStream",
             "typeof XPathResult",
             "typeof Intl",
@@ -582,7 +595,7 @@ fn an_install_that_fails_runs_again_and_leaves_no_partial_surface() {
         }
         assert_eq!(ok, Some(Value::String("function".into())));
         lazy.eval(TOUCH).unwrap();
-        assert_eq!(text(&mut lazy, SHAPES), text(&mut eager, SHAPES));
+        assert_eq!(shapes(&mut lazy), shapes(&mut eager));
         assert_eq!(
             text(
                 &mut lazy,

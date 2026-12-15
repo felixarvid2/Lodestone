@@ -227,3 +227,17 @@ map.delete("font-family");ok(!map.has("font-family"),"delete");map.clear();ok(!m
 ok(CSS.in(1).add(CSS.px(4)).toSum("px").values[0].value===100,"sum");"###,
     );
 }
+#[test]
+fn aria_references_are_scoped_and_notifications_bounded() {
+    check(
+        r###"
+a.ariaControlsElements=[b];ok(a.ariaControlsElements[0]===b,"scope");b.remove();ok(!a.ariaControlsElements.length,"disconnected");
+m.append(b);ok(a.ariaControlsElements[0]===b,"reconnected");a.setAttribute("aria-controls","b");ok(a.ariaControlsElements[0]===b,"id");
+class Note extends HTMLElement{constructor(){super();this.i=this.attachInternals()}}customElements.define("x-note",Note);
+const note=d.createElement("x-note");m.append(note);note.i.ariaLabel="default";note.i.ariaLabelledByElements=[b];note.ariaLabel="label";
+ok(note.i.ariaLabel==="default"&&note.i.ariaLabelledByElements[0]===b&&note.ariaLabel==="label","defaults");
+d.ariaNotify("done");a.ariaNotify("hello",{priority:"high"});
+throws("QuotaExceededError",()=>d.ariaNotify("x".repeat(1025)));
+ok(navigator.getGamepads().length===0,"no host");"###,
+    );
+}

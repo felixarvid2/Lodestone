@@ -2550,3 +2550,100 @@ fn registered_property_initial_and_cascade_paint() {
         assert_eq!(px(&v.render(), 10, 10), BLUE);
     })
 }
+
+#[test]
+fn gamepads_require_secure_host_input_and_snapshot_limits() {
+    big_stack(|| {
+        use lodestone::{GamepadSnapshot, WebDecision as D, WebRequest as R};
+        let body = r#"<script>
+        addEventListener("gamepadconnected",e=>console.log("connected",e.gamepad.index));
+        addEventListener("gamepaddisconnected",e=>console.log("gone",e.gamepad.connected));
+        console.log(navigator.getGamepads().length);
+        </script>"#;
+        let step = std::rc::Rc::new(std::cell::Cell::new(0));
+        let stage = step.clone();
+        let mut v = hosted_page(body, move |r| match r {
+            R::Gamepads => D::Gamepads(if stage.get() == 2 {
+                vec![]
+            } else {
+                vec![
+                    GamepadSnapshot {
+                        id: "pad".into(),
+                        standard: true,
+                        index: 0,
+                        buttons: vec![800],
+                        axes: vec![-1500, 500],
+                        vibration: true,
+                        button_press: stage.get() == 1,
+                        ..Default::default()
+                    },
+                    GamepadSnapshot {
+                        index: 1,
+                        buttons: vec![1000; 33],
+                        button_press: true,
+                        ..Default::default()
+                    },
+                ]
+            }),
+            R::GamepadPulse {
+                index: 0,
+                duration_ms: 5000,
+                strong: 1000,
+                ..
+            } => D::Grant,
+            _ => D::Deny,
+        });
+        assert_eq!(messages(&settle(&mut v)), ["0"]);
+        step.set(1);
+        v.gamepads_changed();
+        v.evaluate_script("const pads=navigator.getGamepads(),pad=pads[0];console.log(pads.length,pad.mapping,pad.axes[0],pad.buttons[0].pressed);pad.vibrationActuator.playEffect('dual-rumble',{duration:9000,strongMagnitude:2}).then(x=>console.log(x))");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["connected 0", "1 standard -1 true", "complete"]
+        );
+        step.set(2);
+        v.gamepads_changed();
+        assert_eq!(messages(&settle(&mut v)), ["gone false"]);
+    })
+}
+#[test]
+fn speech_needs_real_activation_and_aria_notifications_are_rate_limited() {
+    big_stack(|| {
+        use lodestone::{SpeechVoice, WebDecision as D, WebRequest as R};
+        let body = r#"<style>body{margin:0}button{display:block;width:120px;height:50px}</style><button>Speak</button><script>
+        const s=speechSynthesis,u=new SpeechSynthesisUtterance("Hi");
+        s.onvoiceschanged=()=>console.log("changed");
+        console.log(s.getVoices().length);
+        u.onstart=()=>console.log("start",s.speaking);u.onend=e=>console.log(e.type,e.charIndex,s.speaking);
+        u.onerror=e=>console.log(e.error);
+        document.querySelector("button").onclick=()=>s.speak(u);
+        document.querySelector("button").click();
+        for(let i=0;i<10;i++)document.ariaNotify("hello",{priority:"high"});
+        </script>"#;
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = count.clone();
+        let mut v = hosted_page(body, move |r| match r {
+            R::SpeechVoices => D::Voices(vec![SpeechVoice {
+                name: "voice".into(),
+                lang: "en".into(),
+                uri: "local".into(),
+                local: true,
+                default: true,
+            }]),
+            R::Speak { text, .. } if text == "Hi" => D::Grant,
+            R::AriaNotify { text, high: true } if text == "hello" => {
+                seen.set(seen.get() + 1);
+                D::Grant
+            }
+            _ => D::Deny,
+        });
+        assert_eq!(messages(&settle(&mut v)), ["1", "changed", "not-allowed"]);
+        assert_eq!(count.get(), 8);
+        click_at(&mut v, 5., 5.);
+        assert_eq!(messages(&settle(&mut v)), ["start true", "end 2 false"]);
+        let mut no = hosted_page(body, |_| D::Deny);
+        settle(&mut no);
+        click_at(&mut no, 5., 5.);
+        assert_eq!(messages(&settle(&mut no)), ["not-allowed"]);
+    })
+}

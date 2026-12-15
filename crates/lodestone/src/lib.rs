@@ -102,7 +102,9 @@ mod stylesheets;
 mod submit;
 mod transitions;
 mod windows;
-pub use lode_js::dom::permissions::{Decision as WebDecision, PickedFile, Request as WebRequest};
+pub use lode_js::dom::permissions::{
+    Decision as WebDecision, GamepadSnapshot, PickedFile, Request as WebRequest, SpeechVoice,
+};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -2352,6 +2354,17 @@ impl View {
             self.run_in_page(|host, doc| host.update_online(doc, online));
             self.wake();
         }
+    }
+
+    /// Notify the page of a host-side input or voice availability change.
+    /// Only the permission handler can supply the actual data.
+    pub fn gamepads_changed(&mut self) {
+        self.run_in_page(|host, doc| host.run_page_script(doc, "navigator.getGamepads()"));
+        self.wake();
+    }
+    pub fn speech_voices_changed(&mut self) {
+        self.run_in_page(|host, doc| host.run_page_script(doc, "speechSynthesis.getVoices()"));
+        self.wake();
     }
 
     /// Change visibility without starting a navigation or changing focus.

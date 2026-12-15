@@ -350,9 +350,39 @@
         if(isView(item))return copyBuffer(item.buffer,item.byteOffset,item.byteOffset+item.byteLength);
         return extract(item,h);
     }
+    const listenAbort=bind(EventTarget.prototype.addEventListener),removeAbort=bind(EventTarget.prototype.removeEventListener);
+    const setBytes=bind(Bytes.prototype.set);
+    const byteCount=bind(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Bytes.prototype),"byteLength").get);
+    let uploads=0;
+    async function bufferStream(s){
+        const api=streamApi(),signal=s.raw.signal;
+        if(s.used||locked(s.stream)||api.disturbed(s.stream)||uploads>=16)throw new Type("Unavailable request stream");
+        checkAbort(signal);
+        const reader=api.reader(s.stream);
+        s.used=true;uploads++;
+        const pieces=bare([],null);
+        let total=0;
+        const stop=reason=>{try{api.cancel(reader,reason).catch(()=>{})}catch{}};
+        const abort=()=>{try{checkAbort(signal)}catch(e){stop(e)}};
+        try{
+            listenAbort(signal,"abort",abort);
+            for(;;){
+                const part=await api.read(reader);checkAbort(signal);
+                if(part.done)break;
+                if(!isView(part.value)||!(part.value instanceof Bytes))throw new Type("Expected Uint8Array");
+                const length=byteCount(part.value);
+                if(pieces.length>=4096||length>1048576-total)throw new Type("Request stream limit");
+                add(pieces,new Bytes(part.value));total+=length;
+            }
+            const out=new Bytes(total);let index=0;
+            for(let i=0;i<pieces.length;i++){setBytes(out,pieces[i],index);index+=byteCount(pieces[i])}
+            return out.buffer;
+        }catch(e){stop(e);throw e}
+        finally{uploads--;removeAbort(signal,"abort",abort);api.release(reader)}
+    }
     function makeRequest(target,input,init,clone) {
         const previous=get(requests,input);
-        if (previous?.used) throw new Type("Body already used");
+        if (previous?.used||previous?.stream&&(locked(previous.stream)||streamApi().disturbed(previous.stream))) throw new Type("Body already used");
         if (init == null) init={__proto__:null};
         if (typeof init !== "object") throw new Type("Invalid request options");
         const fields=init.headers;
@@ -360,12 +390,21 @@
         const item=init.body;
         const keepalive=!!(init.keepalive??previous?.keepalive);
         if(item instanceof BlobCtor&&!keepalive)throw new Type("Blob upload requires keepalive");
-        const body=item==null ? previous?.body ?? null : keepalive?upload(item,h):extract(item,h);
+        const duplex=init.duplex;
+        if(duplex!==undefined&&duplex!=="half")throw new Type("Invalid duplex");
+        const supplied=item!=null&&typeof item==="object"&&streamApi().readable(item);
+        let stream=supplied?item:item==null&&previous?.upload?previous.stream:null;
+        if(stream&&(keepalive||supplied&&duplex!=="half"||locked(stream)||streamApi().disturbed(stream)))throw new Type("Invalid request stream");
+        const body=stream?new AB(0):item==null?previous?.body??null:upload(item,h);
         const options={__proto__:null,method:init.method,mode:init.mode,credentials:init.credentials,
             signal:init.signal,headers:get(headerData,h).list,body};
         const raw=new RawRequest(previous ? previous.raw : input,options);
+        if(stream&&raw.mode==="no-cors")throw new Type("Stream needs CORS mode");
+        if(stream&&!supplied&&clone){
+            const branches=streamApi().tee(stream);previous.stream=branches[0];stream=branches[1];
+        }
         if (previous && item==null && body!==null && !clone) previous.used=true;
-        set(requests,target,{__proto__:null,raw,headers:requestHeaders(raw),body,used:false,keepalive});
+        set(requests,target,{__proto__:null,raw,headers:requestHeaders(raw),body,stream,upload:!!stream,used:false,keepalive});
     }
     class Request {
         constructor(input,init = undefined) {
@@ -385,7 +424,9 @@
         get referrerPolicy(){return ""}
         get integrity(){return ""}
         get keepalive(){return required(requests,this).keepalive}
-        get bodyUsed(){return required(requests,this).used}
+        get duplex(){return "half"}
+        get bodyUsed(){const s=required(requests,this);return s.used||!!s.stream&&streamApi().disturbed(s.stream)}
+        get body(){return bodyStream(required(requests,this))}
         clone(){
             required(requests,this);
             const out=create(Request.prototype);
@@ -414,7 +455,7 @@
         if (body!=null && (status===204 || status===205 || status===304)) throw new Type("Status forbids a body");
         const headers=responseHeaders(init?.headers,false);
         if (json && find(headers,"content-type")===null) edit(headers,"content-type","application/json","set");
-        const value=body instanceof BlobCtor?body:extract(body,headers);
+        const value=body instanceof BlobCtor?body:upload(body,headers);
         if (value instanceof BlobCtor && blobType(value) && find(headers,"content-type")===null)
             edit(headers,"content-type",blobType(value),"set");
         set(responses,target,{__proto__:null,status,statusText,type:"default",url:"",redirected:false,
@@ -430,23 +471,7 @@
         get redirected(){return required(responses,this).redirected}
         get headers(){return required(responses,this).headers}
         get bodyUsed(){return required(responses,this).used}
-        get body(){
-            const s=required(responses,this);
-            if(s.stream)return s.stream;
-            if(s.body===null)return null;
-            // Only already filtered, complete responses reach this point.
-            s.stream=new (streamApi().ReadableStream)({__proto__:null,type:"bytes",
-                start(c){s.controller=c},
-                async pull(c){
-                    const body=consume(s,true);
-                    const bytes=body instanceof BlobCtor?new Bytes(await blobBuffer(body)):new Bytes(copyBuffer(body,0));
-                    if(bytes.byteLength)c.enqueue(bytes);
-                    c.close();
-                },
-                cancel(){s.used=true;s.body=null}
-            },{__proto__:null,highWaterMark:0});
-            return s.stream;
-        }
+        get body(){return bodyStream(required(responses,this))}
         clone(){
             const s=required(responses,this);
             if (s.used || (s.stream&&locked(s.stream))) throw new Type("Body already used");
@@ -474,6 +499,22 @@
                 headers:responseHeaders({__proto__:null,location},true),body:null,used:false});
         }
     }
+    function bodyStream(s){
+            if(s.stream)return s.stream;
+            if(s.body===null)return null;
+            // Only already filtered, complete responses reach this point.
+            s.stream=new (streamApi().ReadableStream)({__proto__:null,type:"bytes",
+                start(c){s.controller=c},
+                async pull(c){
+                    const body=consume(s,true);
+                    const bytes=body instanceof BlobCtor?new Bytes(await blobBuffer(body)):new Bytes(copyBuffer(body,0));
+                    if(bytes.byteLength)c.enqueue(bytes);
+                    c.close();
+                },
+                cancel(){s.used=true;s.body=null}
+            },{__proto__:null,highWaterMark:0});
+            return s.stream;
+        }
     // The shared byte buffer is never exposed. A clone can be consumed independently.
     function consume(s,streamRead=false) {
         if (s.used || (!streamRead&&s.stream&&locked(s.stream))) throw new Type("Body already used");
@@ -485,6 +526,7 @@
         return typeof body==="string" ? encode(body).buffer : body;
     }
     function readText(s) {
+        if(s.upload)return bufferStream(s).then(decodeText);
         const data=consume(s);
         return data instanceof BlobCtor?blobText(data):decodeText(data);
     }
@@ -506,10 +548,14 @@
             },
             async blob(){
                 const s=required(store,this);
-                return new BlobCtor([consume(s)],{__proto__:null,type:find(s.headers,"content-type")??""});
+                return new BlobCtor([s.upload?await bufferStream(s):consume(s)],{__proto__:null,type:find(s.headers,"content-type")??""});
+            },
+            async bytes(){
+                const s=required(store,this),data=s.upload?await bufferStream(s):consume(s);
+                return new Bytes(data instanceof BlobCtor?await blobBuffer(data):copyBuffer(data,0));
             },
             async arrayBuffer(){
-                const data=consume(required(store,this));
+                const s=required(store,this),data=s.upload?await bufferStream(s):consume(s);
                 return data instanceof BlobCtor?blobBuffer(data):copyBuffer(data,0);
             }
         };
@@ -532,9 +578,15 @@
         501:"Not Implemented",502:"Bad Gateway",503:"Service Unavailable",504:"Gateway Timeout"};
     async function fetch(input,init=undefined) {
         if (!arguments.length) throw new Type("Expected a request or URL");
-        const req=new Request(input,init), raw=get(requests,req).raw;
+        const req=new Request(input,init),state=get(requests,req);
+        let raw=state.raw;
         checkAbort(raw.signal);
-        const result=await start(raw,undefined,get(requests,req).keepalive);
+        if(state.upload){
+            const payload=await bufferStream(state);
+            checkAbort(raw.signal);
+            raw=new RawRequest(raw,{__proto__:null,body:payload});
+        }
+        const result=await start(raw,undefined,state.keepalive);
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
         return makeResponse({__proto__:null,status,statusText:phrases[status] || "",type:result.type,url:result.url,

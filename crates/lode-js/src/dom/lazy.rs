@@ -72,6 +72,7 @@ static BINDINGS: &[&Binding] = &[
     &super::geometry::LAYOUT_OBSERVERS,
     &super::xpath::BINDING,
     &super::extras::TRACKS,
+    &super::extras::PERIPHERALS,
     &super::extras::TYPED_EXTRAS,
     &super::extras::TRUSTED,
     &super::extras::POLICY,
@@ -239,7 +240,7 @@ pub(super) fn capture(ctx: &mut Context, source: &'static str) -> JsResult<JsVal
 }
 
 /// `later(f)`: calls `f` from a promise job.
-fn later(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn later(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let f = args
         .get_or_undefined(0)
         .as_callable()

@@ -780,3 +780,21 @@ fn bindings_fire_events_without_a_swapped_parent() {
         );
     });
 }
+
+#[test]
+fn byte_reads_and_request_signals() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        let c = event_loop.js_mut();
+        c.eval(r#"
+        globalThis.bodyResult="waiting";
+        (async()=>{
+          const a=new AbortController(),r=new Request('/x',{signal:a.signal,method:'POST',body:'hé'});
+          const distinct=r.signal!==a.signal;a.abort("done");
+          const json=Response.json({a:1});
+          const copy=new Response(new Uint8Array([255,0,1]));
+          bodyResult=[distinct,r.signal.reason,(await r.bytes()).join('/'),(await json.json()).a,(await copy.bytes()).join('/')].join(',');
+        })().catch(e=>bodyResult=e.name+' '+e.message);true"#).unwrap();
+        assert_eq!(text(c, "bodyResult"), "true,done,104/195/169,1,255/0/1");
+    })
+}

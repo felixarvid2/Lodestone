@@ -24,7 +24,16 @@
         if (s.reason !== undefined) return;
         s.reason = reason === undefined ? new Exception("Aborted", "AbortError") : reason;
         cancel(signal, s.reason);
+        // A JS listener cannot interrupt propagation to requests. Set the
+        // reasons before notifying the source's listeners, then dispatch in order.
+        const dependents=s.dependents;
+        s.dependents=null;
+        if(dependents)for(let i=0;i<dependents.length;i++){
+            const d=state(dependents[i]);d.reason=s.reason;d.source=null;
+            cancel(dependents[i],s.reason);
+        }
         dispatch(signal, new EventCtor("abort"));
+        if(dependents)for(let i=0;i<dependents.length;i++)dispatch(dependents[i],new EventCtor("abort"));
     }
     class AbortSignal extends EventTarget {
         constructor(token) {
@@ -91,5 +100,16 @@
         get signal() { return signalOf(this); }
         abort(reason) { abort(signalOf(this), reason); }
     }
-    return [AbortController, AbortSignal, signal => state(signal).reason, () => new AbortSignal(key)];
+    function follow(source){
+        const target=new AbortSignal(key);
+        if(source===undefined)return target;
+        const from=state(source),root=from.source??source,r=state(root);
+        if(r.reason!==undefined){abort(target,r.reason);return target}
+        state(target).source=root;
+        const dependents=r.dependents??=bare([],null);
+        if(dependents.length>=256)throw new Exception("Dependent signal limit","QuotaExceededError");
+        dependents[dependents.length]=target;
+        return target;
+    }
+    return [AbortController, AbortSignal, signal => state(signal).reason, follow];
 })

@@ -12,6 +12,29 @@ use std::{
 pub enum Request {
     Query(String),
     FindInPage,
+    AriaNotify {
+        text: String,
+        high: bool,
+    },
+    Gamepads,
+    GamepadPulse {
+        index: u8,
+        duration_ms: u16,
+        strong: u16,
+        weak: u16,
+    },
+    SpeechVoices,
+    Speak {
+        text: String,
+        lang: String,
+        voice: String,
+        rate_milli: u16,
+        pitch_milli: u16,
+        volume_milli: u16,
+    },
+    SpeechCancel,
+    SpeechPause,
+    SpeechResume,
     ReadClipboard,
     WriteClipboard(String),
     WriteClipboardPng(Vec<u8>),
@@ -66,10 +89,33 @@ pub enum Decision {
         longitude_e7: i32,
         accuracy_mm: u32,
     },
+    Gamepads(Vec<GamepadSnapshot>),
+    Voices(Vec<SpeechVoice>),
     Unavailable,
     Timeout,
     Cancel,
     Files(Vec<PickedFile>),
+}
+/// Host input only. Values are fixed-point thousandths. button_press means
+/// this document received a real button press since the previous sample.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct GamepadSnapshot {
+    pub index: u8,
+    pub id: String,
+    pub standard: bool,
+    pub timestamp_ms: u64,
+    pub axes: Vec<i16>,
+    pub buttons: Vec<u16>,
+    pub button_press: bool,
+    pub vibration: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeechVoice {
+    pub name: String,
+    pub lang: String,
+    pub uri: String,
+    pub local: bool,
+    pub default: bool,
 }
 /// Bytes supplied explicitly by an embedder. No paths or native handles.
 #[derive(Clone, Debug, PartialEq, Eq)]
