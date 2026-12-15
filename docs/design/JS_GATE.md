@@ -393,7 +393,7 @@ and additions do not, `once` listeners are removed before they run, `stopPropaga
 `stopImmediatePropagation`, `preventDefault` (a no-op for non-cancelable events and inside
 `passive` listeners), `cancelBubble` and `returnValue`, `composedPath`, and re-dispatching an event
 that is being dispatched throws `InvalidStateError`. Event interfaces: `Event`, `CustomEvent`,
-`UIEvent`, `MouseEvent`, `PointerEvent`, `WheelEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent` (constructors read their
+`UIEvent`, `MouseEvent`, `PointerEvent`, `WheelEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `TransitionEvent` (constructors read their
 dictionaries as WebIDL does and subclass through `new.target`). `isTrusted` is a prototype getter
 (a deviation: it is an own, unforgeable property in browsers).
 

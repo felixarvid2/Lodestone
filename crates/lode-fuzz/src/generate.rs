@@ -1763,6 +1763,17 @@ p:nth-child(odd of .cap) { text-indent: 4px } [data-k] p { font-size: 12.5px }
 [dir=rtl] p { text-align: end }
 ";
 
+/// `transition` declarations with short durations and delays (some negative) on the common
+/// elements, for the properties the classes of [`RELAYOUT_CSS`] change: added to some
+/// [`relayout_doc`] documents only.
+pub const RELAYOUT_TRANSITION_CSS: &str = "
+p, li, section, article, span, em, b, div { transition: width 40ms linear, margin-bottom 30ms \
+10ms, padding 25ms ease-in, letter-spacing 35ms -10ms steps(3), word-spacing 30ms, text-indent \
+20ms cubic-bezier(.2, 1.6, .8, -.5), opacity 45ms, top 25ms, border-width 20ms, color 30ms, \
+visibility 30ms, margin-left 15ms }
+.op0 { transition: opacity 50ms -20ms }
+";
+
 /// Rules with `:has()` on tagged anchors, which the incremental restyle handles by restyling the
 /// anchors above a change: added to some [`relayout_doc`] documents only.
 pub const RELAYOUT_HAS_CSS: &str = "
@@ -1876,6 +1887,13 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     }
     if rng.chance(50) {
         s.push_str(RELAYOUT_COMBINATOR_CSS);
+    }
+    // CSS transitions with durations of a few frames: edits start, retarget, reverse and cancel
+    // them, and the frames between edits show the animated values.
+    match rng.below(10) {
+        0..=2 => s.push_str(RELAYOUT_TRANSITION_CSS),
+        3 => s.push_str("* { transition: all 30ms 5ms linear }"),
+        _ => {}
     }
     s.push_str("</style><body");
     if rng.chance(30) {
