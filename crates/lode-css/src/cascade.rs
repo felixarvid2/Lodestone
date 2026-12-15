@@ -1584,6 +1584,11 @@ fn compute_element_into(
         Act::Value(Value::TextDecorationSkipInk(v)) => *v,
         Act::Initial | Act::Value(_) => TextDecorationSkipInk::Auto,
     };
+    s.initial_letter = match act(cascaded, Prop::InitialLetter) {
+        Act::Inherit => parent.initial_letter,
+        Act::Value(Value::InitialLetter(v)) => *v,
+        Act::Initial | Act::Value(_) => None,
+    };
     s.hanging_punctuation = match act(cascaded, Prop::HangingPunctuation) {
         Act::Inherit => parent.hanging_punctuation,
         Act::Value(Value::HangingPunctuation(v)) => *v,
@@ -2515,9 +2520,10 @@ const MARKER_PROPS: [Prop; 21] = [
 /// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
-/// `text-transform`, `line-height`, `letter-spacing` and `word-spacing`. (`float` and
-/// `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 61] = [
+/// `text-transform`, `line-height`, `letter-spacing`, `word-spacing` and `initial-letter`.
+/// (`float` is not supported.)
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 62] = [
+    Prop::InitialLetter,
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,

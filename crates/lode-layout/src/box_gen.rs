@@ -593,7 +593,7 @@ impl Builder<'_> {
         if !self.control_children(el, style, &mut children) {
             self.collect(el, style, 1.0, depth, &mut children);
         }
-        let (mut content, abs) = group_from(&mut children, style, self.doc);
+        let (mut content, mut abs) = group_from(&mut children, style, self.doc);
         // `group_from` emptied the list: keep it for the next container.
         let mut spare = self.spare.borrow_mut();
         if children.is_empty()
@@ -603,7 +603,7 @@ impl Builder<'_> {
             spare.push(children);
         }
         drop(spare);
-        crate::first_letter::apply(self.doc, self.styles, el, &mut content);
+        crate::first_letter::apply(self.doc, self.styles, el, style, &mut content, &mut abs);
         let first_line = crate::first_line::apply(self.doc, self.styles, el, &mut content);
         BoxNode {
             kind,
@@ -2436,7 +2436,7 @@ fn boxed_anonymous(style: &ComputedStyle) -> SharedStyle {
 
 /// [`boxed_anonymous`], not shared.
 #[inline(never)]
-fn anonymous_style(style: &ComputedStyle) -> ComputedStyle {
+pub(crate) fn anonymous_style(style: &ComputedStyle) -> ComputedStyle {
     let mut s = ComputedStyle::inherit_from(style);
     if style.overflow_x != lode_css::Overflow::Visible {
         s.text_overflow = style.text_overflow;

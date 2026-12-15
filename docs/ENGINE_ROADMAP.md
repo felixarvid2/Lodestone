@@ -1565,6 +1565,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   character's width (so `allow-end` is rarely used); `first` / `last` apply to the first / last
   line of the block, not of each inline element; right-to-left and bidi lines and a character
   next to an inline element's padding or border hang nothing.
+- `initial-letter: normal | <number [1,∞]> <integer [1,∞]>?` (CSS Inline Layout 3 §3.1) on
+  `::first-letter` (drop caps): **Partial**, not inherited; the sink defaults to the size rounded
+  up; size and sink are clamped to 100 (`MAX_INITIAL_LETTER_LINES`). The letter (the whole
+  `::first-letter` unit) becomes a float on the inline-start side before the lines
+  (`lode-layout/src/first_letter.rs`, `drop_cap`), so the lines beside it are shortened like
+  beside any float. Its font size is `fs + (size - 1) * lh` (`fs`, `lh`: the font size and line
+  height of the text, `normal` taken as 1.2em) and its margin box is `sink` lines tall with the
+  letter at the bottom, so the letter ends on line `sink`; with `size` above `sink` it is as tall
+  as the letter. Deviations: no alignment by the font's cap height and baseline (it is exact only
+  for fonts whose cap height is about 1em, like Ahem), a `font-size` on the `::first-letter` is
+  ignored, the letter is a float (it overflows a paragraph shorter than the letter and is not
+  part of the paragraph's height), `initial-letter-align`, `initial-letter-wrap` and
+  `-webkit-initial-letter` are not supported.
 - `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
   decoration uses the value of the element that declared it. A line is cut into segments
   between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:

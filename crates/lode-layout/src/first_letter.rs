@@ -32,11 +32,17 @@
 
 use std::sync::Arc;
 
-use lode_css::{Display, StyledDocument, WhiteSpaceCollapse};
+use lode_css::{
+    ComputedStyle, Direction, Display, Float, InitialLetter, LengthPercentageAuto, LineHeight,
+    SharedStyle, StyledDocument, WhiteSpaceCollapse,
+};
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
-use crate::box_gen::{BoxContent, InlineItem, boxed_text_style, has_inline_box, open_item};
+use crate::box_gen::{
+    AbsChild, BoxContent, BoxNode, InlineItem, anonymous_style, boxed_text_style, has_inline_box,
+    open_item,
+};
 
 /// How the search for the first letter ended.
 enum Outcome {
@@ -50,9 +56,16 @@ enum Outcome {
 
 /// Wraps the first letter of `el`'s content (see the module docs), if `el` has a
 /// `::first-letter` style.
-pub(crate) fn apply(doc: &Document, styles: &StyledDocument, el: NodeId, content: &mut BoxContent) {
+pub(crate) fn apply(
+    doc: &Document,
+    styles: &StyledDocument,
+    el: NodeId,
+    style: &ComputedStyle,
+    content: &mut BoxContent,
+    abs: &mut Vec<AbsChild>,
+) {
     if styles.has_first_letter(el) {
-        search(doc, styles, el, content);
+        search(doc, styles, el, style, content, abs);
     }
 }
 
@@ -60,10 +73,32 @@ fn search(
     doc: &Document,
     styles: &StyledDocument,
     el: NodeId,
+    container: &ComputedStyle,
     content: &mut BoxContent,
+    abs: &mut Vec<AbsChild>,
 ) -> Outcome {
     match content {
-        BoxContent::Inline(items) => in_items(doc, styles, el, items),
+        BoxContent::Inline(items) => {
+            let mut cap = None;
+            let outcome = in_items(doc, styles, el, items, &mut cap);
+            if let Some(float) = cap {
+                // The drop cap is a float before an anonymous block with the lines. The
+                // out-of-flow boxes (and their markers in the lines) go with the lines.
+                let anon = BoxNode {
+                    first_line: None,
+                    kind: BoxKind::AnonymousBlock,
+                    node: None,
+                    order: 0,
+                    style: SharedStyle::new(anonymous_style(container)),
+                    content: BoxContent::Inline(std::mem::take(items)),
+                    extra: None,
+                    abs: std::mem::take(abs),
+                    inline_relative: None,
+                };
+                *content = BoxContent::Blocks(vec![float, anon]);
+            }
+            outcome
+        }
         BoxContent::Blocks(blocks) => {
             for b in blocks {
                 // A float is out of flow: it is not the block's first line.
@@ -75,7 +110,7 @@ fn search(
                 if !plain {
                     return Outcome::Stop;
                 }
-                match search(doc, styles, el, &mut b.content) {
+                match search(doc, styles, el, &b.style, &mut b.content, &mut b.abs) {
                     Outcome::Empty => {}
                     done => return done,
                 }
@@ -90,6 +125,7 @@ fn in_items(
     styles: &StyledDocument,
     el: NodeId,
     items: &mut Vec<InlineItem>,
+    cap: &mut Option<BoxNode>,
 ) -> Outcome {
     for i in 0..items.len() {
         let (node, style, generated, line_style) = match &items[i] {
@@ -155,6 +191,21 @@ fn in_items(
             ));
         }
         let mut out: Vec<InlineItem> = Vec::with_capacity(6);
+        if let Some(il) = fl.initial_letter {
+            // A drop cap: the letter leaves the line for a float (see [`drop_cap`]); the white
+            // space before it is collapsed away at the start of the line anyway.
+            *cap = Some(drop_cap(el, &fl, il, style, alpha, letter));
+            if let Some((n, st, fls, t)) = rest {
+                out.push(InlineItem::Text {
+                    node: n,
+                    style: st,
+                    generated: Some(t.into()),
+                    first_line: fls,
+                });
+            }
+            items.splice(i..i + consumed, out);
+            return Outcome::Done;
+        }
         if start > 0 {
             out.push(InlineItem::Text {
                 node,
@@ -191,6 +242,66 @@ fn in_items(
         return Outcome::Done;
     }
     Outcome::Empty
+}
+
+/// The float that holds the letter of an `initial-letter` (CSS Inline Layout 3 §3.1) with the
+/// `::first-letter` style `fl`, in a block whose text has the style `base`.
+///
+/// Deviations: the letter is a float on the inline-start side (the lines beside it are shortened
+/// like beside any float), not a raised or sunk inline box aligned by the font's cap height. Its
+/// font size is `fs + (size - 1) * lh` (`fs`: the font size of the text, `lh`: its line height,
+/// 1.2em for `line-height: normal`), so a font whose cap height is about 1em spans `size` lines;
+/// its line box is as tall, and its margin box is `sink` lines tall (the letter sits at the
+/// bottom of it, on the last sunk line), or as tall as the letter when `size` exceeds `sink`
+/// (more lines are then shortened). A `font-size` declared on the `::first-letter` is ignored.
+fn drop_cap(
+    el: NodeId,
+    fl: &ComputedStyle,
+    il: InitialLetter,
+    base: &ComputedStyle,
+    alpha: f32,
+    letter: Vec<(NodeId, String)>,
+) -> BoxNode {
+    let fs = base.font_size;
+    let lh = match base.line_height {
+        LineHeight::Px(p) if p.is_finite() && p > 0.0 => p,
+        _ => fs * 1.2,
+    };
+    let height = (il.size - 1.0) * lh + fs;
+    let mut st = fl.clone();
+    st.display = Display::Block;
+    st.float = if base.direction == Direction::Rtl {
+        Float::Right
+    } else {
+        Float::Left
+    };
+    st.font_size = height;
+    st.line_height = LineHeight::Px(height);
+    st.initial_letter = None;
+    let offset = (il.sink as f32 * lh - height).max(0.0);
+    if let LengthPercentageAuto::Px(m) = st.margin.top {
+        st.margin.top = LengthPercentageAuto::Px(m + offset);
+    }
+    let items = letter
+        .into_iter()
+        .map(|(n, t)| InlineItem::Text {
+            node: n,
+            style: boxed_text_style(&st, alpha),
+            generated: Some(t.into()),
+            first_line: None,
+        })
+        .collect();
+    BoxNode {
+        first_line: None,
+        kind: BoxKind::Block,
+        node: Some(el),
+        order: 0,
+        style: SharedStyle::new(st),
+        content: BoxContent::Inline(items),
+        extra: None,
+        abs: Vec::new(),
+        inline_relative: None,
+    }
 }
 
 fn text_of<'a>(

@@ -816,6 +816,10 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("initial-letter", |s, _| match s.initial_letter {
+        None => "normal".into(),
+        Some(l) => format!("{} {}", number(f64::from(l.size)), l.sink),
+    }),
     ("hanging-punctuation", |s, _| {
         let h = s.hanging_punctuation;
         let mut parts: Vec<&str> = Vec::new();

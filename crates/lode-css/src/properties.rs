@@ -250,9 +250,10 @@ pub(crate) enum Prop {
     TransitionDelay,
     TransitionBehavior,
     ColorScheme,
+    InitialLetter,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ColorScheme as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::InitialLetter as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -459,6 +460,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TransitionDelay,
     Prop::TransitionBehavior,
     Prop::ColorScheme,
+    Prop::InitialLetter,
 ];
 
 /// The `border-image` longhands.
@@ -880,6 +882,8 @@ pub(crate) enum Value {
     Appearance(crate::Appearance),
     /// `color-scheme`.
     ColorScheme(crate::ColorScheme),
+    /// `initial-letter`; `None` is `normal`.
+    InitialLetter(Option<crate::InitialLetter>),
 }
 
 /// Container names kept per element (`container-name: a b c ...`); a longer list is invalid.
@@ -1377,6 +1381,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "caret-color" => vec![Prop::CaretColor],
         "appearance" => vec![Prop::Appearance],
         "color-scheme" => vec![Prop::ColorScheme],
+        "initial-letter" => vec![Prop::InitialLetter],
         "transition-property" => vec![Prop::TransitionProperty],
         "transition-duration" => vec![Prop::TransitionDuration],
         "transition-timing-function" => vec![Prop::TransitionTimingFunction],
@@ -3073,6 +3078,31 @@ fn parse_decoration_line(toks: &[Token]) -> Option<TextDecorationLine> {
     (!toks.is_empty()).then_some(line)
 }
 
+/// `initial-letter` (CSS Inline Layout 3 §3.1): `normal | <number [1,∞]> <integer [1,∞]>?`.
+/// The sink defaults to the size rounded up. `None` is `normal`; the outer `None` is a parse
+/// failure. Size and sink are clamped to [`crate::MAX_INITIAL_LETTER_LINES`].
+fn parse_initial_letter(toks: &[Token]) -> Option<Option<crate::InitialLetter>> {
+    let max = f64::from(crate::MAX_INITIAL_LETTER_LINES);
+    let (size, sink) = match toks {
+        [t] if kw(t).as_deref() == Some("normal") => return Some(None),
+        [Token::Number { value, .. }] if value.is_finite() && *value >= 1.0 => (*value, None),
+        [
+            Token::Number { value, .. },
+            Token::Number {
+                value: s,
+                is_int: true,
+            },
+        ] if value.is_finite() && *value >= 1.0 && s.is_finite() && *s >= 1.0 => (*value, Some(*s)),
+        _ => return None,
+    };
+    let size = size.min(max);
+    let sink = sink.unwrap_or_else(|| size.ceil()).min(max);
+    Some(Some(crate::InitialLetter {
+        size: size as f32,
+        sink: sink as u32,
+    }))
+}
+
 /// `hanging-punctuation` (CSS Text 3 §8.2.1): `none | [first || [force-end | allow-end] || last]`.
 /// Each keyword at most once; `force-end` and `allow-end` exclude each other.
 fn parse_hanging_punctuation(toks: &[Token]) -> Option<crate::HangingPunctuation> {
@@ -4707,6 +4737,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 Value::TextDecorationSkipInk(v),
             );
         }
+        "initial-letter" => spec(
+            out,
+            Prop::InitialLetter,
+            Value::InitialLetter(parse_initial_letter(toks)?),
+        ),
         "hanging-punctuation" => spec(
             out,
             Prop::HangingPunctuation,

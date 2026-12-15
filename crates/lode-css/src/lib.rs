@@ -1760,6 +1760,19 @@ pub struct HangingPunctuation {
     pub end: HangingEnd,
 }
 
+/// The most lines `initial-letter` spans: size and sink are clamped to it, which bounds the
+/// font size and the height of a drop cap.
+pub const MAX_INITIAL_LETTER_LINES: u32 = 100;
+
+/// A computed `initial-letter` other than `normal` (CSS Inline Layout 3 §3.1), not inherited.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct InitialLetter {
+    /// How many lines the letter's cap height spans (a number >= 1).
+    pub size: f32,
+    /// The line whose baseline the letter sinks to (an integer >= 1).
+    pub sink: u32,
+}
+
 /// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
 /// 1em of the font the line is drawn with); lengths compute to px.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -2602,6 +2615,8 @@ pub struct ComputedStyle {
     pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// `hanging-punctuation` (inherited).
     pub hanging_punctuation: HangingPunctuation,
+    /// `initial-letter` (not inherited); `None` is `normal`.
+    pub initial_letter: Option<InitialLetter>,
     /// Inherited. `text-emphasis-style`.
     pub text_emphasis_style: TextEmphasisStyle,
     /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
@@ -2889,6 +2904,7 @@ impl Default for ComputedStyle {
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             hanging_punctuation: HangingPunctuation::default(),
+            initial_letter: None,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
             text_emphasis_position: TextEmphasisPosition::default(),
@@ -3480,6 +3496,7 @@ impl StyledDocument {
                 }
                 Prop::TextShadow => s.text_shadow = fl.text_shadow.clone(),
                 Prop::VerticalAlign => s.vertical_align = fl.vertical_align.clone(),
+                Prop::InitialLetter => s.initial_letter = fl.initial_letter,
                 Prop::TextDecorationLine
                 | Prop::TextDecorationColor
                 | Prop::TextDecorationStyle

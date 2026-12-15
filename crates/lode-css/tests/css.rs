@@ -7557,6 +7557,48 @@ fn stretch_robustness() {
     assert!(matches!(s.height, LengthPercentageAuto::Auto));
 }
 
+// ---------- initial-letter ----------
+
+#[test]
+fn initial_letter_parses_clamps_and_does_not_inherit() {
+    use lode_css::{InitialLetter as I, MAX_INITIAL_LETTER_LINES as MAX};
+    let il = |v: &str| one(&format!("initial-letter: {v}")).initial_letter;
+    assert_eq!(one("color: red").initial_letter, None);
+    assert_eq!(il("normal"), None);
+    assert_eq!(il("3"), Some(I { size: 3.0, sink: 3 }));
+    // The sink defaults to the size rounded up.
+    assert_eq!(il("2.5"), Some(I { size: 2.5, sink: 3 }));
+    assert_eq!(il("3 2"), Some(I { size: 3.0, sink: 2 }));
+    assert_eq!(il("1 1"), Some(I { size: 1.0, sink: 1 }));
+    // Huge values are clamped (bounded font size and height).
+    assert_eq!(
+        il("1e9 99999999"),
+        Some(I {
+            size: MAX as f32,
+            sink: MAX
+        })
+    );
+    // Invalid: below 1, fractional or zero sink, extra components, `normal` with a sink, junk.
+    for v in [
+        "", "0", "0.5", "-2", "2 0", "2 1.5", "2 -1", "2 2 2", "normal 2", "2 normal", "auto",
+        "2px", "2, 3",
+    ] {
+        let s = one(&format!("initial-letter: 4; initial-letter: {v}"));
+        assert_eq!(s.initial_letter, il("4"), "{v:?}");
+    }
+    for v in ["initial", "inherit", "unset"] {
+        let s = one(&format!("initial-letter: 4; initial-letter: {v}"));
+        assert_eq!(s.initial_letter, None, "{v}");
+    }
+    // Not inherited.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "initial-letter: 2")]);
+    let inner = el(&mut d, outer, "span", &[]);
+    let styles = styled_only_style(&d);
+    assert!(styles.get(outer).unwrap().initial_letter.is_some());
+    assert_eq!(styles.get(inner).unwrap().initial_letter, None);
+}
+
 // ---------- hanging-punctuation ----------
 
 #[test]
