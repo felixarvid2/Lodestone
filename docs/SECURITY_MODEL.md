@@ -1702,6 +1702,8 @@ PNG bytes take precedence and are limited to 1 MiB. The binding checks the PNG
 signature only. Hosts must treat the bytes as untrusted. External drops take up
 to 512 KiB of UTF-8 and 32 host files totalling at most 1 MiB. File names and MIME
 types have the same 255-byte limits and path checks as file selection.
+Protected drag events expose types only. File construction is deferred until the target
+accepts the drop by canceling dragover.
 A drag store has at most 64 items and 524288 UTF-16 code units. Earlier event facades close
 after dispatch. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
 
@@ -1909,7 +1911,8 @@ text code units. The internal JSON bridge accepts 8 Mi UTF-16 code units for
 escaping overhead. Submission checks the normalized entry list and the encoded
 request against the native 1 MiB limits. Associated controls have a combined
 4 MiB allowance for live values and restoration data, counting two bytes per
-text code unit, file sizes and 32 bytes per pair. Same-document history keeps
+text code unit including filenames, file sizes and 32 bytes per pair. File
+sizes come from internal blob data even if script overrides the size getter. Same-document history keeps
 up to 32 snapshots within another 4 MiB. The native custom-entry cap still applies.
 
 ### Numeric control conversion

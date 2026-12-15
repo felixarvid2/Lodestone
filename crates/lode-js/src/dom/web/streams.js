@@ -34,11 +34,13 @@
         if(!finite(weight)||weight<0)throw new RangeError("Invalid chunk size");
         let bytes=8;
         if(typeof value==="string")bytes=value.length*2;
-        if(value instanceof AB)bytes=byteLength(value);
         if(view(value)){
             let buffer;
             try{buffer=backing(value)}catch{buffer=dataBacking(value)}
             bytes=byteLength(buffer);
+        }else if(value!==null&&typeof value==="object"){
+            // A buffer keeps its byte cost even if its prototype changes.
+            try{bytes=byteLength(value)}catch{}
         }
         if(s.status!=="open")throw err();
         if(s.count>=1024||s.bytes+bytes>2097152)throw limit();
@@ -115,7 +117,7 @@
             if(s.reads.length>=1024)return reject(limit());
             if(s.auto){
                 if(s.readBytes+s.auto>cap)return reject(limit());
-                return pullInto(s,describe(new Bytes(s.auto)),1);
+                return pullInto(s,describe(new Bytes(s.auto)),1,true);
             }
             const request=deferred();s.reads[s.reads.length]=request;demand(s);
             return request.promise;
@@ -150,7 +152,7 @@
         if(d.filled%d.unit){const e=err();d.no(e);fail(s,e);return}
         try{
             const b=move(d.buffer);
-            const value=new d.ctor(b,d.offset,d.filled/d.unit);
+            const value=closed&&d.auto&&!d.filled?undefined:new d.ctor(b,d.offset,d.filled/d.unit);
             d.yes({done:closed&&d.filled===0,value});
         }catch(e){d.no(e);fail(s,e)}
     }
@@ -160,6 +162,10 @@
             if(!d.buffer){
                 shift(s.queue);release(s,item);shift(s.reads).yes({value:v,done:false});continue;
             }
+            if(d.handle){
+                d.handle.pending=null;d.handle=null;
+                d.buffer=move(d.buffer);
+            }
             const n=len(v);
             let take=min(n,d.capacity-d.filled);
             if(take+d.filled>=d.minimum)take-=(take+d.filled)%d.unit;
@@ -167,17 +173,20 @@
             writeBytes(new Bytes(d.buffer,d.offset+d.filled,take),source);
             d.filled+=take;
             if(take===n){shift(s.queue);release(s,item)}
-            else item.value=new Bytes(backing(v),offsetOf(v)+take,n-take);
+            else{
+                item.value=new Bytes(backing(v),offsetOf(v)+take,n-take);
+                item.weight-=take;s.weight-=take;
+            }
             if(d.filled>=d.minimum)finishRead(s,false);
         }
         if(!s.queue.length&&s.status==="closing")done(s);
         else demand(s);
     }
-    function pullInto(s,description,minimum){
+    function pullInto(s,description,minimum,auto=false){
         if(s.reads.length>=1024||s.readBytes+description.total>cap)return reject(limit());
         if(s.status==="error")return reject(s.reason);
         const d=deferred();
-        d.buffer=move(description.buffer);
+        d.buffer=move(description.buffer);d.auto=auto;
         d.offset=description.offset;d.total=description.total;d.unit=description.unit;
         d.capacity=description.capacity;d.ctor=description.ctor;d.minimum=minimum;d.filled=0;
         s.disturbed=true;s.readBytes+=d.total;s.reads[s.reads.length]=d;
@@ -222,7 +231,7 @@
             }
             return d.handle.object;
         }
-        get desiredSize(){const s=state(this);return s.status==="error"?null:s.status==="closed"?0:s.high-s.bytes}
+        get desiredSize(){const s=state(this);return s.status==="error"?null:s.status==="closed"?0:s.high-s.weight}
         enqueue(value){
             const s=state(this);if(s.status!=="open")throw err();
             const v=describe(value);
@@ -361,14 +370,23 @@
             return pair.readable;
         }
         tee(){
-            const byte=state(this).byte;
+            const original=state(this),byte=original.byte;
             const r=new ReadableStreamDefaultReader(this),controllers=bare([],null),cancelled=bare([false,false],null),reasons=[undefined,undefined];
+            // A tee with a BYOB consumer needs to pass read demand to
+            // pull-only byte sources. Use fresh storage so neither branch
+            // can hold the other branch's buffer across cancellation.
+            function read(i){
+                const d=state(controllers[i]).reads[0];
+                if(byte&&d?.buffer&&!original.queue.length)
+                    return pullInto(original,describe(new Bytes(d.capacity-d.filled)),1);
+                return r.read();
+            }
             let pending,ended=false;
             const source=i=>({__proto__:null,type:byte?"bytes":undefined,
                 start(c){controllers[i]=c},
                 pull(){
                     if(ended)return;
-                    if(!pending)pending=then(then(r.read(),item=>{
+                    if(!pending)pending=then(then(read(i),item=>{
                         pending=null;ended=item.done;
                         let second;
                         if(byte&&!ended&&!cancelled[0]&&!cancelled[1]){

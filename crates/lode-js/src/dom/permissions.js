@@ -10,7 +10,7 @@
     def(navigator,"permissions",{__proto__:null,value:{
         async query(descriptor){
             const name=str(descriptor.name);
-            if(!["clipboard-read","clipboard-write","geolocation","notifications"].includes(name))
+            if(name!=="clipboard-read"&&name!=="clipboard-write"&&name!=="geolocation"&&name!=="notifications")
                 throw new TypeError("Unknown permission");
             return new PermissionStatus(name,ask("query",name));
         }

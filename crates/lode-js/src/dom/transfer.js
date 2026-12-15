@@ -17,7 +17,7 @@
         constructor(t,k,index=-1){put(this,"kind",index<0?"string":"file");put(this,"type",k);set(slots,this,{__proto__:null,t,k,index})}
         getAsFile(){
             const h=mode(this),s=mode(h.t);
-            return h.index>=0&&s.access==="read"?s.store.files[h.index]??null:null;
+            return h.index>=0&&s.access==="read"?s.store.files[h.index]?.file??null:null;
         }
         getAsString(cb){
             const {t,k}=mode(this),s=mode(t);
@@ -59,7 +59,7 @@
         get items(){return mode(this).list}
         get files(){
             const s=mode(this),out=[];
-            if(s.access==="read")for(let i=0;i<s.store.files.length;i++)put(out,i,s.store.files[i]);
+            if(s.access==="read")for(let i=0;i<s.store.files.length;i++)put(out,i,s.store.files[i].file);
             return freeze(out);
         }
         get types(){
@@ -127,7 +127,7 @@
         }else s.effect=effect;
         sync(t);
         try{
-            const ok=dispatch(el,new DragEvent(name,{bubbles:true,cancelable:name!=="dragend"&&name!=="dragleave",
+            const ok=dispatch(el,new DragEvent(name,{__proto__:null,bubbles:true,cancelable:name!=="dragend"&&name!=="dragleave",
                 clientX:x,clientY:y,relatedTarget:other??null,dataTransfer:t}));
             if(name==="dragover")effect=!ok&&permits(drag.allowed,s.effect)?s.effect:"none";
             return ok;
@@ -146,9 +146,21 @@
             try{
                 if(data)drag.entries[0]={__proto__:null,type:"text/plain",value:data};
                 if(files)for(let i=0;i<files.length;i+=4)
-                    drag.files[i/4]=new FileCtor([files[i+3]],files[i],{__proto__:null,type:files[i+1],lastModified:files[i+2]});
+                    drag.files[i/4]={__proto__:null,type:files[i+1],file:null};
                 leave(el,x,y);event(el,"dragover",x,y);
                 if(effect==="none"||!el.isConnected){leave(null,x,y);return false}
+                // During protected events only the MIME type is available.
+                // Construct files only once dragover has accepted the drop.
+                if(files)for(let i=0;i<files.length;i+=4){
+                    const parts={__proto__:null,[Symbol.iterator](){
+                        let done=false;
+                        return {__proto__:null,next(){
+                            if(done)return {__proto__:null,done:true};
+                            done=true;return {__proto__:null,value:files[i+3],done:false};
+                        }};
+                    }};
+                    drag.files[i/4].file=new FileCtor(parts,files[i],{__proto__:null,type:files[i+1],lastModified:files[i+2]});
+                }
                 event(el,"drop",x,y);return true;
             }finally{drag=null;over=null;effect="none"}
         }
@@ -157,7 +169,7 @@
             if(paste){t.setData("text",data);s.access="read"}
             try{
                 const ok=dispatch(el??document.body??document,new ClipboardEvent(paste?"paste":cmd,
-                    {bubbles:true,cancelable:true,clipboardData:t}));
+                    {__proto__:null,bubbles:true,cancelable:true,clipboardData:t}));
                 if(!ok)return t.getData("text");
             }finally{s.access="closed";sync(t)}
             return;

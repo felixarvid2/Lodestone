@@ -2273,6 +2273,26 @@ fn number_steps_use_the_same_scale_as_validation() {
 }
 
 #[test]
+fn rejected_drop_never_constructs_script_visible_files() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<div></div><script>
+          Object.defineProperty(File.prototype,"type",{get(){console.log("unexpected file");return "text/plain"}});
+          document.ondragover=e=>console.log(e.dataTransfer.items[0].type,e.dataTransfer.files.length);
+        </script>"#,
+        );
+        let file = lodestone::PickedFile {
+            name: "example.txt".into(),
+            content_type: "text/plain".into(),
+            bytes: vec![65],
+            last_modified: 0,
+        };
+        assert!(!v.drop_external(10., 10., "", vec![file]));
+        assert_eq!(messages(&settle(&mut v)), ["text/plain 0"]);
+    });
+}
+#[test]
 fn external_drop_keeps_files_protected_until_accepted() {
     big_stack(|| {
         let (mut v, _) = load(

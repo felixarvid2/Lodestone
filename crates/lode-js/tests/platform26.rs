@@ -189,3 +189,53 @@ fn encoding_streams_keep_boundary_state_and_reject_bad_bytes() {
 "###,
     );
 }
+#[test]
+fn custom_control_budgets_use_internal_file_metadata() {
+    check(
+        r###"
+ class Box extends HTMLElement{
+    static formAssociated=true;
+    constructor(){super();this.internals=this.attachInternals()}
+ }
+ const iter=Array.prototype[Symbol.iterator];
+ try {
+   Array.prototype[Symbol.iterator]=function(){throw Error("private array")};
+   customElements.define("test-box",Box);
+ } finally {Array.prototype[Symbol.iterator]=iter}
+ const file=new File([new Uint8Array(1048576)],"document");
+ Object.defineProperty(file,"size",{value:0});
+ for(let i=0;i<3;i++)new Box().internals.setFormValue(file);
+ throws("QuotaExceededError",()=>new Box().internals.setFormValue(file));
+"###,
+    );
+}
+#[test]
+fn byte_tee_forwards_buffer_demand_and_counts_queued_bytes() {
+    check(
+        r###"
+ let count=0;
+ const source=new ReadableStream({type:"bytes",pull(c){
+    const req=c.byobRequest;
+    ok(req&&req.view.length===4,"BYOB demand");
+    req.view[0]=++count;req.respond(1);
+    if(count===2)c.close();
+ }});
+ const [x,y]=source.tee(),left=x.getReader({mode:"byob"}),right=y.getReader();
+ for(let n=1;n<3;n++){
+   ok((await left.read(new Uint8Array(4))).value[0]===n,"read");
+   ok((await right.read()).value[0]===n,"sibling");
+ }
+ ok((await right.read()).done,"end");
+ let c;
+ const s=new ReadableStream({type:"bytes",start(controller){c=controller}}, {highWaterMark:8});
+ c.enqueue(new Uint8Array(new ArrayBuffer(512),4,5));
+ ok(c.desiredSize===3,"desired size only counts queued bytes");
+ const r=s.getReader({mode:"byob"});
+ await r.read(new Uint8Array(2));
+ ok(c.desiredSize===5,"partial read");
+ const old=new ArrayBuffer(2097153);
+ Object.setPrototypeOf(old,null);
+ throws("QuotaExceededError",()=>new ReadableStream({start(k){k.enqueue(old)}}));
+"###,
+    );
+}
