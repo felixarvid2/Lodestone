@@ -1906,7 +1906,10 @@ on the documents that scripts can create and modify.
   fonts, SVG, patterns, validation, timeline, channels and the `IndexedDB` private maps): they call
   originals captured before any page script and loop by index over prototype-less internal arrays
   and records (`tests/call_time_builtins.rs`; timeline, channels and `IndexedDB` are not reachable
-  from that test's context). The other shims have not been audited for this yet. The
+  from that test's context). Exception: `FontFaceSetLoadEvent` still hands its `{fontfaces}`
+  record, built fresh for each event and holding only public faces, to a swapped `Event` and to
+  `Array.from`. The other shims have not been audited for this yet; several of them (cookie,
+  reader, transfer, media, blob, `IndexedDB` events) pass `super(type, init)` the same way. The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the
   painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not
