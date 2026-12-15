@@ -798,3 +798,44 @@ fn byte_reads_and_request_signals() {
         assert_eq!(text(c, "bodyResult"), "true,done,104/195/169,1,255/0/1");
     })
 }
+
+#[test]
+fn private_upload_buffers_and_blob_parts_do_not_reach_page_hooks() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        let c = event_loop.js_mut();
+        c.eval(r#"
+        globalThis.answer="waiting";
+        (async()=>{
+            const bytes=new Uint8Array([9,0,255,1,7]), view=bytes.subarray(1,4);
+            const blob=new Blob([view],{type:"text/PLAIN"});
+            const file=new File([blob],"f",{type:"image/png",lastModified:1});
+            const data=new FormData(),result=new Response(blob);
+            let traps=0;
+            function forbidden(){traps++;throw Error("exposed")}
+            const prop=(o,k)=>Object.defineProperty(o,k,{get:forbidden,configurable:true});
+            for(const k of ["buffer","byteLength","byteOffset"])prop(view,k);
+            prop(bytes.buffer,"constructor");
+            prop(ArrayBuffer,Symbol.species);
+            prop(Object.getPrototypeOf(Uint8Array.prototype),"buffer");
+            Object.setPrototypeOf(File,forbidden);
+            Object.defineProperty(Array.prototype,Symbol.iterator,{value:forbidden});
+            const r=new Request("/bin",{method:"POST",body:view});
+            const copy=r.clone();
+            bytes.fill(0);
+            data.append("one",blob);
+            data.append("two",file,"new");
+            const f=structuredClone(file);
+            const roundtrip=await result.blob();
+            const sent=await r.bytes(),read=new Uint8Array(await copy.arrayBuffer());
+            const form=new Request("/form",{method:"POST",body:data});
+            answer=sent.join()+"|"+read.join()+"|"+data.get("one").name+"|"+data.get("two").name+
+                "|"+f.name+"|"+f.lastModified+"|"+roundtrip.type+"|"+(await roundtrip.bytes()).join()+
+                "|"+(await form.bytes()).includes(255)+"|"+traps;
+        })().catch(e=>answer=e.name+" "+e.message);true"#).unwrap();
+        assert_eq!(
+            text(c, "answer"),
+            "0,255,1|0,255,1|blob|new|f|1|text/plain|0,255,1|true|0"
+        );
+    })
+}
