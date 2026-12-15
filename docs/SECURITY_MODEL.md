@@ -971,7 +971,17 @@ for M3.2.
   BMP uses a bounded scanline decoder for uncompressed 1/4/8/24/32-bit images and RLE4/RLE8.
   It borrows the palette, validates offsets, limits each run to its row and writes one RGBA buffer.
   The reserved byte of 32-bit BI_RGB is ignored. PNG, JPEG, GIF and WebP decode (`image` 0.25 with no default features, D10: `png`, `jpeg`
-  (zune-jpeg), `gif`, `webp`); anything else, SVG included, is a broken image.
+  (zune-jpeg), `gif` and `webp`).
+- SVG images use `lode-svg`. Network images require `image/svg+xml` and the isolated XML
+  renderer verifies the root. The document sniffer is unchanged. No DTD, external reference,
+  embedded script, event handler, embedded document or network font runs or loads. Only ID
+  fragments in that image may resolve. Canvas uses the existing image origin check.
+  Limits per SVG are 1 MiB UTF-8, 8192 XML nodes, 4096 elements, 128 attributes per element,
+  depth 48, 16384 visits, 512 expansions, 65536 segment units, 16 KiB of shaped text,
+  128 style rules, 128 gradient stops and 8 MiB of repeated attribute and rule work. The
+  raster is at most 4096 px per axis and 4194304 pixels. Offscreen layers and masks together
+  have a 32 MiB budget. A separate 64 Mi-unit budget charges area and path scan work.
+  Stricter caller limits on input, dimensions, pixels and buffer allocation take precedence.
 - Per image (`lode_image::ImageLimits`, defaults from `lode_net::limits`): at most 16 MiB of encoded
   bytes (checked before a decoder exists), 16384 px per side and 2^25 px (checked from the
   **header** before any pixel buffer is allocated: a PNG claiming 100000 x 100000 fails without

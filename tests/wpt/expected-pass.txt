@@ -308,6 +308,7 @@ css/CSS2/lists/counter-reset-applies-to-001.xht
 css/CSS2/lists/counter-reset-applies-to-009.xht
 css/CSS2/lists/counter-reset-applies-to-013.xht
 css/CSS2/lists/counter-reset-visibility-001.xht
+css/CSS2/lists/list-style-021.xht
 css/CSS2/lists/list-style-applies-to-010.xht
 css/CSS2/lists/list-style-image-005.xht
 css/CSS2/lists/list-style-image-applies-to-004.xht
@@ -530,6 +531,12 @@ css/css-backgrounds/background-repeat-space-3.html
 css/css-backgrounds/background-repeat-space-7.html
 css/css-backgrounds/background-repeat/background-repeat-repeat-y.xht
 css/css-backgrounds/background-size-017.html
+css/css-backgrounds/background-size/vector/tall--auto-32px--percent-width-nonpercent-height-viewbox.html
+css/css-backgrounds/background-size/vector/tall--cover--omitted-width-nonpercent-height-viewbox.html
+css/css-backgrounds/background-size/vector/wide--auto--nonpercent-width-nonpercent-height.html
+css/css-backgrounds/background-size/vector/wide--auto-32px--percent-width-omitted-height-viewbox.html
+css/css-backgrounds/background-size/vector/wide--cover--nonpercent-width-nonpercent-height-viewbox.html
+css/css-backgrounds/background-size/vector/wide--cover--nonpercent-width-omitted-height-viewbox.html
 css/css-backgrounds/background-size/vector/zero-height-ratio-auto-5px.html
 css/css-backgrounds/background-size/vector/zero-height-ratio-cover.html
 css/css-backgrounds/background-size/vector/zero-ratio-no-dimensions-auto-auto.html

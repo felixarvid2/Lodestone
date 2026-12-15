@@ -27,6 +27,8 @@ pub const MAX_QUOTE_BYTES: usize = 256;
 /// One item of a `content` value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentItem {
+    /// A single image in generated content.
+    Image(Arc<str>),
     /// A string (adjacent strings are merged; at most [`MAX_CONTENT_BYTES`] in total).
     Text(Arc<str>),
     /// `counter(name, style)`: the innermost counter of that name.
@@ -210,7 +212,7 @@ fn parse_function(toks: &[Token], i: usize) -> Option<(ContentItem, usize)> {
 
 /// `content` (CSS Generated Content 3 §2): `normal` (`Some(None)`), `none` (`Some` of an empty
 /// list: no box, and no marker for `::marker`) or one or more of
-/// strings, `counter()`, `counters()`, `attr()` (name only) and the quote keywords. `url()`,
+/// strings, `counter()`, `counters()`, `attr()` (name only) and the quote keywords, or a single `url()`.
 /// `attr()` with a type or fallback, `image-set()` and everything else make the declaration
 /// invalid.
 pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>> {
@@ -220,6 +222,12 @@ pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>
             "none" => return Some(Some(Arc::from([]))),
             _ => {}
         }
+    }
+    if let Some((url, end)) = crate::background::url_at(toks, 0) {
+        if end != toks.len() || url.len() > MAX_CONTENT_BYTES {
+            return None;
+        }
+        return Some(Some(Arc::from([ContentItem::Image(url.into())])));
     }
     let mut items: Vec<ContentItem> = Vec::new();
     let mut used = 0usize;

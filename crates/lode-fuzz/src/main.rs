@@ -1,6 +1,6 @@
 //! Stable-toolchain fuzz driver.
 //!
-//! `lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L]
+//! `lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L]
 //! [--slow-ms MS] [--artifacts DIR]`
 //!
 //! Runs generated and byte-mutated inputs; on a panic or a slow input it writes the input to
@@ -154,6 +154,9 @@ fn corpus(target: &str) -> Vec<Vec<u8>> {
             .iter()
             .map(|s| s.as_bytes().to_vec())
             .collect(),
+        "svg" => (0..10)
+            .map(|i| generated(target, &mut Rng::new(0x5eed + i), 4096))
+            .collect(),
         "image_decode" => IMAGE_SEEDS
             .iter()
             .filter_map(|s| lode_net::data_url::forgiving_base64_decode(s.as_bytes(), 1 << 16).ok())
@@ -219,6 +222,22 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
         "script" | "relayout" => {
             let len = (1 + rng.below(24) as usize).min(max_len);
             (0..len).map(|_| rng.next_u32() as u8).collect()
+        }
+        "svg" => {
+            let mut d = String::from("M1 1");
+            for _ in 0..rng.below(12) {
+                let x = rng.below(35);
+                let y = rng.below(35);
+                d.push_str(&match rng.below(6) {
+                    0 => format!("A8 7 {x} 1 1 {y} 5"),
+                    1 => format!("Q1 3 {x} {y}"),
+                    2 => format!("s{x} 2 {y} 3"),
+                    3 => format!("T{x} {y}"),
+                    4 => format!("l-{x} {y}"),
+                    _ => format!("L{x} {y}"),
+                });
+            }
+            format!(r##"<svg viewBox="0 0 32 32"><defs><linearGradient id="a"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><path id="p" fill="url(#a)" stroke="black" d="{d}z"/><use href="#p" x="5"/></svg>"##).into_bytes()
         }
         "image_decode" => {
             // A format signature (or none) followed by random bytes: each decoder is chosen by
@@ -385,7 +404,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "error: {e}\nusage: lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
+                "error: {e}\nusage: lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
             );
             return ExitCode::from(2);
         }

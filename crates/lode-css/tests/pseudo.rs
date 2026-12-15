@@ -96,6 +96,17 @@ fn pseudo_element_boxes_need_a_string_content() {
 }
 
 #[test]
+fn single_url_content_has_a_distinct_image_item() {
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    for value in ["url(x.png)", "url('x.png')"] {
+        let st = only(&d, &format!("p::before {{ content: {value} }}"));
+        let style = st.pseudo(p, PseudoElement::Before).unwrap();
+        assert_eq!(style.content_image().map(AsRef::as_ref), Some("x.png"));
+    }
+}
+
+#[test]
 fn invalid_content_values_drop_the_declaration() {
     let b = PseudoElement::Before;
     for bad in [
@@ -111,8 +122,8 @@ fn invalid_content_values_drop_the_declaration() {
         "attr(title string)",
         "attr(title, string)",
         "attr(ns|title)",
-        "url(x.png)",
-        "url('x.png')",
+        "url(x.png) 'text'",
+        "url('x.png') url(y.png)",
         "linear-gradient(red, blue)",
         "open-quotes",
         "'a' none",

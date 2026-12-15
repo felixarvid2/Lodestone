@@ -1,0 +1,18 @@
+[package]
+name = "lode-svg"
+description = "Bounded SVG image rasterization for Lodestone."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lode-image.workspace = true
+lode-css.workspace = true
+lode-text.workspace = true
+roxmltree.workspace = true
+tiny-skia.workspace = true

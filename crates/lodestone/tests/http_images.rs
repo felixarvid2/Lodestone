@@ -522,3 +522,33 @@ fn the_in_flight_cap_queues_the_rest() {
     assert_eq!((s.decoded, s.pending), (total, 0));
     assert_eq!(finished(&v.drain_events()), 1);
 }
+
+#[test]
+fn svg_is_an_inert_image_and_requires_its_declared_network_type() {
+    let m = Arc::new(MockFetcher::new());
+    let svg = br#"<svg width="10" height="10" onload="fetch('/ignored')">
+        <script>fetch('/ignored')</script><style>@import url('/ignored')</style>
+        <rect width="10" height="10" fill="red"/><image href="/ignored"/>
+        <use href="https://a.test/ignored"/></svg>"#;
+    let a = "https://a.test/s.svg";
+    let b = "https://a.test/not.svg";
+    let guard = ("X-Content-Type-Options", "nosniff");
+    m.respond(
+        a,
+        200,
+        &[("Content-Type", "image/svg+xml; charset=utf-8"), guard],
+        svg,
+    )
+    .respond(b, 200, &[("Content-Type", "image/png"), guard], svg);
+    let mut v = view_with(Some(m.clone()), None);
+    v.load_html(
+        &img_page(&(block_img(a) + &block_img(b))),
+        Url::parse("https://a.test/").unwrap(),
+    );
+    settle(&mut v);
+    assert_eq!(m.calls().len(), 2);
+    let frame = v.render();
+    assert_eq!(px(&frame, 5, 5), RED);
+    assert_ne!(px(&frame, 5, 15), RED);
+    assert_eq!(v.image_stats().failed, 1);
+}

@@ -1875,6 +1875,24 @@ fn build_lists(
                 {
                     Some(ListMarker::Bullet { shape, rect, color }) => {
                         let rect = moved(*rect, at);
+                        if let Some(img) = b
+                            .style
+                            .list_style_image
+                            .as_ref()
+                            .and_then(|u| images.get(u))
+                        {
+                            out.push(
+                                DisplayItem::Image {
+                                    rect,
+                                    dest: rect,
+                                    rendering: b.style.image_rendering,
+                                    image: img.clone(),
+                                    radii: CornerRadii::default(),
+                                },
+                                Extent::of_rect(rect),
+                            );
+                            continue;
+                        }
                         out.push(
                             DisplayItem::Bullet {
                                 shape: *shape,
@@ -2057,9 +2075,11 @@ fn paint_head<'a>(
     // A replaced element's image fills the content box, above the background and border.
     if visible
         && paints
-        && let Some(lode_layout::ReplacedContent {
-            image: Some(image), ..
-        }) = &b.replaced
+        && let Some(image) = b
+            .style
+            .content_image()
+            .and_then(|u| images.get(u))
+            .or_else(|| b.replaced.as_ref()?.image.as_ref())
     {
         let content = dims.content;
         if content.width > 0.0 && content.height > 0.0 {

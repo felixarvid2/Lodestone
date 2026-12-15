@@ -160,8 +160,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   initial value); `image-orientation: none` shows the pixels and the intrinsic size as stored in
   the file (so a 90° or 270° orientation gives the transposed natural size).
   `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). Not supported: animated GIFs
-  (first frame only), `list-style-image`, `border-image` and `mask`
-  image sources, SVG images. `background-image: url()` works (not on inline elements' fragments).
+  (first frame only), `border-image` and `mask` URL sources.
+  Bounded SVG images work in `<img>`, CSS backgrounds, list markers, generated content and
+  canvas. See [the image subset](crates/lode-svg/README.md). Inline fragments lack backgrounds.
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
   integration points, `<![CDATA[`), but not rendered: the elements are laid out and painted as
   ordinary boxes. XHTML (`application/xhtml+xml`, `.xht`/`.xhtml`, `application/xml` with an XHTML root) is parsed as XML (CDATA, namespaces, the HTML named
@@ -179,7 +180,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import layer()`,
-  `url()` border images and `url()` in `mask-image` and `list-style-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
+  `url()` border images and `url()` in `mask-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
   `env()` and `attr()` outside `content` are not supported. `display: grid-lanes | inline-grid-lanes`,
   `grid-lanes-direction` and `fit-tolerance` parse and compute; column and row lanes are laid out (placement in the
   lowest lane run within the `fit-tolerance`, `dense` packing into a skipped space with `grid-auto-flow`,
@@ -217,7 +218,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells, `empty-cells`
   and `min-width` / `max-width` on cells and columns (no table wrapper box).
   Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only); an item's `aspect-ratio` gives its auto cross size from its main size, and `flex-basis: content` takes it from a definite cross size.
-  `list-style-image` is not supported. `line-clamp: auto` and the block-ellipsis forms of
+  Image markers use a one-em box. `line-clamp: auto` and the block-ellipsis forms of
   `line-clamp` are not supported (`text-wrap: balance` handles blocks of up to 6 lines and
   `text-wrap: pretty` the last line of blocks of up to 16 lines; `text-wrap: stable` lays out as
   `auto`).
@@ -238,7 +239,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). A vendored
-  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (846 pass; a
+  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (864 pass; a
   measuring tool, see `tests/wpt/README.md`).
 
 ## Security

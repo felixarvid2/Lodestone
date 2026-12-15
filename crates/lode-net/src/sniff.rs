@@ -29,7 +29,7 @@ pub enum DocumentType {
     Other(String),
 }
 
-/// Raster image formats the signature sniffer knows.
+/// Image formats accepted for image subresources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ImageKind {
@@ -38,6 +38,8 @@ pub enum ImageKind {
     Gif,
     Webp,
     Bmp,
+    /// Only in the image destination with a declared SVG MIME type.
+    Svg,
 }
 
 impl ImageKind {
@@ -48,6 +50,7 @@ impl ImageKind {
             ImageKind::Gif => "image/gif",
             ImageKind::Webp => "image/webp",
             ImageKind::Bmp => "image/bmp",
+            ImageKind::Svg => "image/svg+xml",
         }
     }
 }
@@ -201,7 +204,18 @@ pub fn sniff_document(content_type: Option<&str>, nosniff: bool, body: &[u8]) ->
 /// The signature decides, as in browsers (a mislabelled PNG is a PNG). With `nosniff` the
 /// declared type must additionally be an `image/*` type and agree with the signature.
 pub fn sniff_image(content_type: Option<&str>, nosniff: bool, body: &[u8]) -> Option<ImageKind> {
-    let kind = image_signature(&body[..body.len().min(SNIFF_BYTES)])?;
+    let head = &body[..body.len().min(SNIFF_BYTES)];
+    // Do not sniff XML into a document type or reinterpret a raster
+    // signature. The image-only decoder must still verify the XML root.
+    let kind = image_signature(head).or_else(|| {
+        let xml = head
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(head)
+            .trim_ascii_start();
+        (xml.starts_with(b"<")
+            && content_type.and_then(mime_essence).as_deref() == Some("image/svg+xml"))
+        .then_some(ImageKind::Svg)
+    })?;
     if nosniff {
         let essence = content_type.and_then(mime_essence)?;
         let declared = if essence == "image/jpg" {

@@ -2904,7 +2904,7 @@ default when no host answers.
   and `BroadcastChannel` between the same-origin contexts of one view (the page and its frames;
   origins from the core's frame contexts, opaque origins never match). Caps on open ports, queued
   messages and their bytes. Tests through `lodestone` with frames.
-- [ ] (claimed: claude) SVG images: a bounded SVG renderer (a new crate, `lode-svg`, parsing with
+- [x] (claimed: claude) SVG images: a bounded SVG renderer (a new crate, `lode-svg`, parsing with
   the existing `roxmltree`) used for `<img>`, CSS images (`background-image`, `list-style-image`,
   `content`) and canvas `drawImage`:
   - `svg`, `g`, `defs`, `use` of internal references, `symbol`, `rect`, `circle`, `ellipse`,

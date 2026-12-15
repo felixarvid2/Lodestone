@@ -799,7 +799,7 @@ uses the existing window task pump.
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
-`document` or globals: windows talk through `postMessage` only), `MessageEvent` as an interface
+`document` or globals: windows communicate by message passing), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, `SubmitEvent`, touch events, writable `Attr` objects,
 named property access on general HTML collections outside forms and options, `Object.keys` on collections,

@@ -2578,10 +2578,14 @@ fn list_style_shorthand() {
         list_style_of("list-style-position: inside; list-style: circle"),
         (Circle, Outside)
     );
-    // Invalid: duplicates, images, unknown words; the whole declaration is dropped.
+    // A URL can be paired with a fallback type. Duplicates and unknown words remain invalid.
     assert_eq!(list_style_of("list-style: disc square"), (Disc, Outside));
     assert_eq!(
         list_style_of("list-style: url(a.png) square"),
+        (Square, Outside)
+    );
+    assert_eq!(
+        list_style_of("list-style: url(a.png) url(b.png) square"),
         (Disc, Outside)
     );
     assert_eq!(list_style_of("list-style: square foo"), (Disc, Outside));

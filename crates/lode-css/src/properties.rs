@@ -103,6 +103,7 @@ pub(crate) enum Prop {
     WebkitBox,
     WebkitBoxOrient,
     ListStyleType,
+    ListStyleImage,
     ListStylePosition,
     TextDecorationLine,
     TextDecorationColor,
@@ -306,6 +307,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::WebkitBox,
     Prop::WebkitBoxOrient,
     Prop::ListStyleType,
+    Prop::ListStyleImage,
     Prop::ListStylePosition,
     Prop::TextDecorationLine,
     Prop::TextDecorationColor,
@@ -555,6 +557,7 @@ impl Prop {
                 | Prop::TabSize
                 | Prop::TextIndent
                 | Prop::ListStyleType
+                | Prop::ListStyleImage
                 | Prop::ListStylePosition
                 | Prop::Visibility
                 | Prop::ImageRendering
@@ -715,6 +718,7 @@ pub(crate) enum Value {
     Cursor(Cursor),
     UserSelect(UserSelect),
     ListStyleType(ListStyleType),
+    ListStyleImage(Option<Arc<str>>),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
     BoxDecorationBreak(crate::BoxDecorationBreak),
@@ -1303,7 +1307,12 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "hyphens" => vec![Prop::Hyphens],
         "list-style-type" => vec![Prop::ListStyleType],
         "list-style-position" => vec![Prop::ListStylePosition],
-        "list-style" => vec![Prop::ListStyleType, Prop::ListStylePosition],
+        "list-style-image" => vec![Prop::ListStyleImage],
+        "list-style" => vec![
+            Prop::ListStyleType,
+            Prop::ListStylePosition,
+            Prop::ListStyleImage,
+        ],
         "text-decoration" => vec![
             Prop::TextDecorationLine,
             Prop::TextDecorationColor,
@@ -1683,14 +1692,25 @@ fn list_style_position_kw(k: &str) -> Option<ListStylePosition> {
     }
 }
 
-/// `list-style: [type] [position] [image]` in any order. There is no image
-/// support, so a `none` that is not needed for the type only stands for
-/// `list-style-image: none`; `url()` and the like are invalid.
-fn parse_list_style(toks: &[Token]) -> Option<(ListStyleType, ListStylePosition)> {
+/// `list-style: [type] [position] [image]` in any order.
+fn parse_list_style(
+    toks: &[Token],
+) -> Option<(ListStyleType, ListStylePosition, Option<Arc<str>>)> {
+    let mut image = None;
     let mut ty = None;
     let mut pos = None;
     let mut nones = 0u8;
-    for t in toks {
+    let mut i = 0;
+    while i < toks.len() {
+        if let Some((url, next)) = crate::background::url_at(toks, i) {
+            if image.replace(Arc::from(url)).is_some() {
+                return None;
+            }
+            i = next;
+            continue;
+        }
+        let t = &toks[i];
+        i += 1;
         if let Some(k) = kw(t) {
             if k == "none" {
                 nones += 1;
@@ -1708,7 +1728,7 @@ fn parse_list_style(toks: &[Token]) -> Option<(ListStyleType, ListStylePosition)
         }
     }
     // `none` is the type and/or the image; with an explicit type it is the image.
-    let max_nones = if ty.is_some() { 1 } else { 2 };
+    let max_nones = 2 - u8::from(ty.is_some()) - u8::from(image.is_some());
     if nones > max_nones {
         return None;
     }
@@ -1717,7 +1737,7 @@ fn parse_list_style(toks: &[Token]) -> Option<(ListStyleType, ListStylePosition)
     } else {
         ListStyleType::Disc
     });
-    Some((ty, pos.unwrap_or(ListStylePosition::Outside)))
+    Some((ty, pos.unwrap_or(ListStylePosition::Outside), image))
 }
 
 fn parse_font_size(toks: &[Token]) -> Option<FontSizeValue> {
@@ -4614,12 +4634,25 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             let t = parse_list_style_type_token(one()?, true)?;
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));
         }
+        "list-style-image" => {
+            let image = if toks.len() == 1 && kw(&toks[0]).as_deref() == Some("none") {
+                None
+            } else {
+                let (url, end) = crate::background::url_at(toks, 0)?;
+                if end != toks.len() {
+                    return None;
+                }
+                Some(Arc::from(url))
+            };
+            spec(out, Prop::ListStyleImage, Value::ListStyleImage(image));
+        }
         "list-style-position" => {
             let p = list_style_position_kw(&kw(one()?)?)?;
             spec(out, Prop::ListStylePosition, Value::ListStylePosition(p));
         }
         "list-style" => {
-            let (t, p) = parse_list_style(toks)?;
+            let (t, p, image) = parse_list_style(toks)?;
+            spec(out, Prop::ListStyleImage, Value::ListStyleImage(image));
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));
             spec(out, Prop::ListStylePosition, Value::ListStylePosition(p));
         }

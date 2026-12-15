@@ -9,6 +9,7 @@ members = [
     "crates/lode-layout",
     "crates/lode-net",
     "crates/lode-image",
+    "crates/lode-svg",
     "crates/lode-js",
     "crates/lode-paint",
     "crates/lodestone",
@@ -31,6 +32,7 @@ lode-text = { path = "crates/lode-text" }
 lode-layout = { path = "crates/lode-layout" }
 lode-net = { path = "crates/lode-net" }
 lode-image = { path = "crates/lode-image" }
+lode-svg = { path = "crates/lode-svg" }
 lode-js = { path = "crates/lode-js" }
 lode-paint = { path = "crates/lode-paint" }
 lodestone = { path = "crates/lodestone" }
