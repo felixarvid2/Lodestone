@@ -192,7 +192,7 @@
                 else return;
                 for(let i=0;i<list.length && out.length<16384;++i)out.push(list[i]);
             });
-            def(out,"item",{value:i=>out[i>>>0]??null});return out;
+            def(out,"item",{__proto__:null,value:i=>out[i>>>0]??null});return out;
         }
         getBoundingClientRect(){
             const list=this.getClientRects();
@@ -203,7 +203,7 @@
         }
     }
     for(const [k,v] of Object.entries({START_TO_START:0,START_TO_END:1,END_TO_END:2,END_TO_START:3}))
-        for(const p of [Range,Range.prototype])def(p,k,{value:v,enumerable:true});
+        for(const p of [Range,Range.prototype])def(p,k,{__proto__:null,value:v,enumerable:true});
     class Selection {
         constructor(t,doc){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,{doc,range:null,queued:false});}
         get rangeCount(){return state(this).range?1:0;}
@@ -245,7 +245,7 @@
         if(!get(selections,this))set(selections,this,new Selection(token,this));
         return get(selections,this);
     }
-    function install(p,k,value){def(p,k,{value,writable:true,configurable:true});}
+    function install(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true});}
     install(window,"Range",Range);install(window,"Selection",Selection);
     install(Document.prototype,"createRange",function(){return new Range(token,this);});
     install(Document.prototype,"getSelection",selection);
@@ -341,5 +341,5 @@
     }
     for(const ctor of [StaticRange,Highlight,HighlightRegistry])install(window,ctor.name,ctor);
     if(!window.CSS)install(window,"CSS",{});
-    def(window.CSS,"highlights",{value:new HighlightRegistry(token),configurable:true,enumerable:true});
+    def(window.CSS,"highlights",{__proto__:null,value:new HighlightRegistry(token),configurable:true,enumerable:true});
 })

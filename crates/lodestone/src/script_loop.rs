@@ -171,7 +171,11 @@ impl ScriptHost {
             }
             let mut started = 0usize;
             while !el.is_poisoned() {
-                if started >= MAX_TASKS_PER_PUMP || start.elapsed() >= TICK_BUDGET {
+                // At least one task per pump: the flushes above count against the budget, and
+                // under load they alone can use it up, so a due timer would wait for a pump
+                // that may not come.
+                if started >= MAX_TASKS_PER_PUMP || (started > 0 && start.elapsed() >= TICK_BUDGET)
+                {
                     // Out of budget: is there anything left that is due?
                     more_now = self.fetch.as_ref().is_some_and(|f| f.has_ready())
                         || el.queued_tasks() > 0

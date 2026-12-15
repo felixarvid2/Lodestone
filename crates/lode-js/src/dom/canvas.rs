@@ -5,7 +5,7 @@ mod draw;
 use super::{Shared, cssom::query, illegal, this_element};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use boa_engine::{
-    Context, JsResult, JsString, JsValue,
+    Context, JsObject, JsResult, JsString, JsValue,
     object::builtins::{JsArray, JsArrayBuffer, JsTypedArray, JsUint8ClampedArray},
 };
 use lode_image::{DecodedImage, ImageLimits};
@@ -235,13 +235,37 @@ fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsArray::from_iter(bounds.map(|v| JsValue::from(f64::from(v))), ctx).into())
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+/// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
+/// never calls into the binding.
+pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("canvas.js"),
+    hooks: &[meta, valid, paint, pixels, bitmap::path, bitmap::create],
+};
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    canvas: &JsObject,
+) -> JsResult<()> {
     super::platform::factory(ctx, include_str!("svg.js"), &[bbox])?;
     bitmap::install(ctx);
-    super::platform::factory(
+    let global = ctx.global_object();
+    lazy.defer(
         ctx,
-        include_str!("canvas.js"),
-        &[meta, valid, paint, pixels, bitmap::path, bitmap::create],
-    )?;
-    Ok(())
+        &BINDING,
+        &[
+            (canvas, "width", false),
+            (canvas, "height", false),
+            (canvas, "getContext", false),
+            (canvas, "toDataURL", false),
+            (canvas, "toBlob", false),
+            (&global, "CanvasRenderingContext2D", false),
+            (&global, "ImageData", false),
+            (&global, "CanvasGradient", false),
+            (&global, "Path2D", false),
+            (&global, "CanvasPattern", false),
+            (&global, "ImageBitmap", false),
+            (&global, "createImageBitmap", false),
+        ],
+    )
 }

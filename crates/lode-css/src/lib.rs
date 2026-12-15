@@ -3176,6 +3176,10 @@ pub struct StyledDocument {
     /// The styles elements with a `transition-*` style had before they were restyled, until
     /// `Transitions::after_style` takes them.
     before_change: HashMap<NodeId, SharedStyle>,
+    /// The styles of the document this one replaced (a full restyle, see
+    /// [`StyledDocument::keep_before_change`]), until `Transitions::after_style` takes them: the
+    /// before-change styles of the elements the cascade did not note in `before_change`.
+    prior: Vec<Option<(u32, SharedStyle)>>,
     /// Elements the cascade recomputed with a `transition-*` style before or after, until
     /// `Transitions::after_style` takes them; `restyled_all` when every element must be
     /// examined (a new document, or the list overflowed).
@@ -3321,6 +3325,7 @@ impl StyledDocument {
             anim_base: HashMap::new(),
             has_transitions: false,
             before_change: HashMap::new(),
+            prior: Vec::new(),
             restyled: Vec::new(),
             restyled_all: true,
         }
@@ -3352,8 +3357,31 @@ impl StyledDocument {
         let all = std::mem::replace(&mut self.restyled_all, false);
         (std::mem::take(&mut self.restyled), all)
     }
-    pub(crate) fn take_before_change(&mut self) -> HashMap<NodeId, SharedStyle> {
-        std::mem::take(&mut self.before_change)
+    pub(crate) fn take_before_change(&mut self) -> transition::BeforeChange {
+        transition::BeforeChange::new(
+            std::mem::take(&mut self.before_change),
+            std::mem::take(&mut self.prior),
+        )
+    }
+    /// Keeps the styles of `old`, the document a full restyle replaces with this one, as the
+    /// before-change styles of CSS transitions: a property whose value the full restyle (a
+    /// sheet change, container queries, a resize) changes then transitions from its old value,
+    /// as after an incremental restyle. Before-change styles `old` still held come first. Does
+    /// nothing (and costs nothing) when this document has no transition style.
+    pub fn keep_before_change(&mut self, old: &mut StyledDocument) {
+        if !self.has_transitions {
+            return;
+        }
+        let mut kept = std::mem::take(&mut old.before_change);
+        for (el, style) in self.before_change.drain() {
+            kept.entry(el).or_insert(style);
+        }
+        self.before_change = kept;
+        self.prior = if old.prior.is_empty() {
+            std::mem::take(&mut old.styles)
+        } else {
+            std::mem::take(&mut old.prior)
+        };
     }
     /// The after-change value of `p` on `el` when an animated value replaced it.
     pub(crate) fn anim_base(&self, el: NodeId, p: properties::Prop) -> Option<&AnimValue> {

@@ -1,15 +1,20 @@
 // Canvas state belongs to the JS context. The DOM owns the bitmap, taint
 // state and dimension revision. Path coordinates are frozen when added.
-(function(meta,valid,paint,pixels,svgPath,bitmap){
+// Installed lazily (lazy.rs): until the function returns, read built-ins only
+// from the primordials record `P`, define on shared objects only through
+// `expose`, use descriptors without prototype and index own elements instead
+// of iterating.
+(function(P,expose,meta,valid,paint,pixels,svgPath,bitmap){
     "use strict";
-    const def=Object.defineProperty, bind=f=>Function.call.bind(f), stringify=JSON.stringify;
-    const E=DOMException,T=TypeError, str=String, finite=Number.isFinite, pi=Math.PI;
-    const get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set);
-    const contexts=new WeakMap(),states=new WeakMap(),gradients=new WeakMap(),key={};
-    const Clamped=Uint8ClampedArray, CP=HTMLCanvasElement.prototype,BlobCtor=Blob;
-    const paths=new WeakMap(),patterns=new WeakMap(),bitmaps=new WeakMap();
-    const parse=JSON.parse,blobBuffer=bind(Blob.prototype.arrayBuffer);
-    const queue=globalThis.queueMicrotask??(f=>Promise.resolve().then(f));
+    const def=P.defineProperty, stringify=P.stringify;
+    const E=P.DOMException,T=P.TypeError, str=P.String, finite=P.isFinite, pi=P.PI;
+    const get=P.weakMapGet,set=P.weakMapSet;
+    const contexts=new P.WeakMap(),states=new P.WeakMap(),gradients=new P.WeakMap(),key={};
+    const Clamped=P.Uint8ClampedArray, CP=P.HTMLCanvasElementPrototype;
+    const paths=new P.WeakMap(),patterns=new P.WeakMap(),bitmaps=new P.WeakMap(),BlobCtor=P.Blob;
+    const parse=P.parse,blobBuffer=P.blobArrayBuffer;
+    // Call time only: the fallback (a context without an event loop) reads `Promise` then.
+    const queue=P.queueMicrotask??(f=>Promise.resolve().then(f));
     function matrix(t={}){
         const m=[t.a??t.m11??1,t.b??t.m12??0,t.c??t.m21??0,t.d??t.m22??1,t.e??t.m41??0,t.f??t.m42??0].map(Number);
         if(!m.every(finite))throw new T("Invalid matrix");return m;
@@ -86,8 +91,8 @@
             else {width=a>>>0;height=b>>>0}
             dimensions(width,height);
             if(!Number.isInteger(height)||data&&data.length!==width*height*4)fail("IndexSizeError");
-            def(this,"width",{value:width});def(this,"height",{value:height});
-            def(this,"data",{value:data??new Clamped(width*height*4)});
+            def(this,"width",{__proto__:null,value:width});def(this,"height",{__proto__:null,value:height});
+            def(this,"data",{__proto__:null,value:data??new Clamped(width*height*4)});
         }
     }
     function defaults(){
@@ -265,11 +270,14 @@
             pixels(this.canvas,x|0,y|0,data.width,data.height,data.data);
         }
     }
-    const options={lineCap:["butt","round","square"],lineJoin:["miter","bevel","round"],
+    const options={__proto__:null,lineCap:["butt","round","square"],lineJoin:["miter","bevel","round"],
         globalCompositeOperation:["source-over"],textAlign:["start","end","left","right","center"],
         textBaseline:["top","middle","bottom","alphabetic","hanging","ideographic"]};
-    for(const name of ["fillStyle","strokeStyle","font","globalAlpha","lineWidth","miterLimit","lineDashOffset",...Object.keys(options)])
-        def(CanvasRenderingContext2D.prototype,name,{configurable:true,get(){return state(this).d[name]},set(value){
+    const plain=["fillStyle","strokeStyle","font","globalAlpha","lineWidth","miterLimit","lineDashOffset"];
+    const listed=P.keys(options);
+    for(let i=0;i<plain.length+listed.length;i++){
+        const name=i<plain.length?plain[i]:listed[i-plain.length];
+        def(CanvasRenderingContext2D.prototype,name,{__proto__:null,configurable:true,get(){return state(this).d[name]},set(value){
             if(options[name]){if(!options[name].includes(value))return}
             else if(name==="font"){value=str(value);if(value.length>1024||!/[\d]px\s+/i.test(value))return}
             else if(name.endsWith("Style")){if(!get(gradients,value)&&!get(patterns,value)&&!valid(value))return}
@@ -279,21 +287,28 @@
             }
             state(this).d[name]=value;
         }});
-    for(const [k,i] of [["width",0],["height",1]])
-        def(CP,k,{configurable:true,get(){return meta(this)[i]},set(n){this.setAttribute(k,n>>>0)}});
-    def(CP,"getContext",{value:function(type){
+    }
+    const sizes=["width","height"];
+    for(let i=0;i<2;i++){
+        const k=sizes[i];
+        expose(CP,k,{__proto__:null,configurable:true,get(){return meta(this)[i]},set(n){this.setAttribute(k,n>>>0)}});
+    }
+    expose(CP,"getContext",{__proto__:null,value:function(type){
         if(type!=="2d")return null;
         if(!get(contexts,this))set(contexts,this,new CanvasRenderingContext2D(key,this));
         return get(contexts,this);
     },writable:true,configurable:true});
-    def(CP,"toDataURL",{value:function(){return pixels(this)},writable:true,configurable:true});
-    def(CP,"toBlob",{configurable:true,writable:true,value:function(callback){
+    expose(CP,"toDataURL",{__proto__:null,value:function(){return pixels(this)},writable:true,configurable:true});
+    expose(CP,"toBlob",{__proto__:null,configurable:true,writable:true,value:function(callback){
         if(typeof callback!=="function")throw new T("Missing callback");
         const data=pixels(this,true);
         queue(()=>{let blob=null;if(data)try{blob=new BlobCtor([data],{type:"image/png"})}catch{}callback(blob)});
     }});
-    for(const k of ["moveTo","lineTo","closePath","quadraticCurveTo","bezierCurveTo","arc","arcTo","ellipse","rect","roundRect"])
-        def(Path2D.prototype,k,{value:CanvasRenderingContext2D.prototype[k],writable:true,configurable:true});
-    for(const ctor of [CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap])
-        def(globalThis,ctor.name,{value:ctor,configurable:true,writable:true});
+    const drawing=["moveTo","lineTo","closePath","quadraticCurveTo","bezierCurveTo","arc","arcTo","ellipse","rect","roundRect"];
+    for(let i=0;i<drawing.length;i++)
+        def(Path2D.prototype,drawing[i],{__proto__:null,value:CanvasRenderingContext2D.prototype[drawing[i]],writable:true,configurable:true});
+    const ctors=[CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap];
+    const names=["CanvasRenderingContext2D","ImageData","CanvasGradient","Path2D","CanvasPattern","ImageBitmap","createImageBitmap"];
+    for(let i=0;i<ctors.length;i++)
+        expose(P.global,names[i],{__proto__:null,value:ctors[i],configurable:true,writable:true});
 })

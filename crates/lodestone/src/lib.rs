@@ -2250,8 +2250,11 @@ impl View {
                 .reselect(&page.document, self.viewport.style_viewport());
             page.images.svg_sheets(&page.document, &page.author);
             // Viewport units resolve against the new size, so styles are recomputed first.
+            // Values that depend on the viewport may have changed under a transition style:
+            // those transitions start in this update, with their start values shown.
             let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(page.author.iter());
+            let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
             (page.styles, page.layout, _, _) = style_and_layout_animated(
                 &page.document,
                 &sheets,
@@ -2260,7 +2263,11 @@ impl View {
                 self.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
-                page.transitions.overrides(),
+                Anim::Live {
+                    transitions: &mut page.transitions,
+                    now: self.anim_now,
+                    old: &mut old,
+                },
             );
             // A `@media`-gated `@font-face` may apply at the new size.
             if page.fonts.update(
@@ -2269,6 +2276,7 @@ impl View {
                 &page.styles.used_font_families(),
             ) {
                 page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
+                let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
                 (page.styles, page.layout, _, _) = style_and_layout_animated(
                     &page.document,
                     &sheets,
@@ -2277,24 +2285,11 @@ impl View {
                     self.viewport.css_size(),
                     None,
                     (&page.layout_cache, &page.images.by_node),
-                    page.transitions.overrides(),
-                );
-            }
-            // Values that depend on the viewport may have changed under a transition style:
-            // those transitions start in this update, with their start values shown.
-            if transitions::after_style(page, self.anim_now) {
-                let mut sheets: Vec<&lode_css::Stylesheet> =
-                    vec![lode_css::user_agent_stylesheet()];
-                sheets.extend(page.author.iter());
-                (page.styles, page.layout, _, _) = style_and_layout_animated(
-                    &page.document,
-                    &sheets,
-                    &page.fonts.ctx,
-                    self.viewport.style_viewport(),
-                    self.viewport.css_size(),
-                    None,
-                    (&page.layout_cache, &page.images.by_node),
-                    page.transitions.overrides(),
+                    Anim::Live {
+                        transitions: &mut page.transitions,
+                        now: self.anim_now,
+                        old: &mut old,
+                    },
                 );
             }
             page.refresh_scroll();
@@ -3674,7 +3669,7 @@ impl View {
         }
         page.blocked_at_build = loaded.newly_blocked;
         // The first styles: what later style changes transition from.
-        transitions::after_style(&mut page, None);
+        transitions::first_styles(&mut page);
         page.refresh_scroll();
         if page.sheet_cache.pending() > 0 {
             page.render_block = Some(started + stylesheets::BLOCKING_TIMEOUT);
@@ -3854,15 +3849,11 @@ impl FlushEnv {
 
 /// The one coalesced rendering update on `page` (see [`View::flush_rendering`] for the contract):
 /// run by the view and, through the page lease, by a script that reads geometry.
+///
+/// The transitions that the update's style changes start or cancel are decided after the restyle
+/// and before the layout (see [`transitions::settle`]): one restyle pass for their elements, one
+/// layout, one `FrameInvalidated`.
 fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
-    if flush_page_once(page, env, notify) && transitions::after_style(page, env.anim_now) {
-        // Transitions started or were cancelled: their elements show the animated values.
-        flush_page_once(page, env, notify);
-    }
-}
-
-/// [`flush_page`] without the transitions; returns whether styles may have changed.
-fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
     // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
     // rebuild the page's display list around it, even when the page's own tree is clean.
     if page.frames_stale {
@@ -3929,7 +3920,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
         }
     }
     if page.dirty.is_clean() {
-        return false;
+        return;
     }
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
@@ -3999,6 +3990,32 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
             page.transitions.overrides(),
         )
     };
+    // The transitions of the style changes are decided before the layout, and the elements
+    // whose animated values changed are restyled now: the update lays out once.
+    let mut outcome = outcome;
+    if let Some(o) = &mut outcome {
+        let inputs = transitions::RestyleInputs {
+            doc: &page.document,
+            sheets: &sheets,
+            viewport: env.viewport.style_viewport(),
+            fonts: &fonts::FontUnits::new(&page.fonts.ctx),
+        };
+        match transitions::settle(
+            &inputs,
+            &mut page.styles,
+            &mut page.transitions,
+            env.anim_now,
+        ) {
+            transitions::Settled::Unchanged => {}
+            transitions::Settled::Restyled(t) => {
+                o.kind = o.kind.max(t.kind);
+                o.changes.extend(t.changes);
+                o.recomputed += t.recomputed;
+            }
+            // The full restyle below applies the new animated values.
+            transitions::Settled::RestyleAll => outcome = None,
+        }
+    }
     // Whether the whole document is restyled (and laid out) or only laid out again.
     let mut full = match &outcome {
         // An incremental restyle that gave up asks for a full one, also for text edits alone
@@ -4015,7 +4032,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
         if !layout_needed && o.kind < lode_css::ChangeKind::Layout {
             if o.kind == lode_css::ChangeKind::None {
                 // The styles came out as they were: nothing to lay out or paint.
-                return true;
+                return;
             }
             let nodes: std::collections::HashSet<lode_dom::NodeId> =
                 o.changes.iter().map(|(n, _)| *n).collect();
@@ -4027,7 +4044,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
                 if notify {
                     env.invalidate_frame(page);
                 }
-                return true;
+                return;
             }
         }
         // A restyle may start using a family that has a declared `@font-face`: then the
@@ -4044,6 +4061,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
         }
     }
     if full {
+        let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
         (page.styles, page.layout, _, _) = style_and_layout_animated(
             &page.document,
             &sheets,
@@ -4052,7 +4070,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
             env.viewport.css_size(),
             None,
             (&page.layout_cache, &page.images.by_node),
-            page.transitions.overrides(),
+            Anim::Live {
+                transitions: &mut page.transitions,
+                now: env.anim_now,
+                old: &mut old,
+            },
         );
         // A restyle may start using a family that has a declared `@font-face`.
         if page.fonts.update(
@@ -4061,6 +4083,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
             &page.styles.used_font_families(),
         ) {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
+            let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
             (page.styles, page.layout, _, _) = style_and_layout_animated(
                 &page.document,
                 &sheets,
@@ -4069,7 +4092,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
                 env.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
-                page.transitions.overrides(),
+                Anim::Live {
+                    transitions: &mut page.transitions,
+                    now: env.anim_now,
+                    old: &mut old,
+                },
             );
         }
         env.counters.restyles += 1;
@@ -4098,7 +4125,6 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) -> bool {
     if notify {
         env.invalidate_frame(page);
     }
-    true
 }
 
 /// Most style + layout passes for one document with `@container` rules or container query
@@ -4136,11 +4162,29 @@ fn style_and_layout(
         size,
         stages,
         cache,
-        &lode_css::Overrides::default(),
+        Anim::Fixed(&lode_css::Overrides::default()),
     )
 }
 
-/// [`style_and_layout`] with the animated values of running transitions.
+/// The animated values a full restyle applies: fixed ones, or the page's transitions, which a
+/// rendering update also starts or cancels before its layout (see [`transitions::settle`]).
+enum Anim<'a> {
+    Fixed(&'a lode_css::Overrides),
+    Live {
+        transitions: &'a mut lode_css::Transitions,
+        /// The time of the style change (see [`View::anim_now`]).
+        now: Option<Instant>,
+        /// The styles the restyle replaces: the before-change styles of transitions (see
+        /// [`lode_css::StyledDocument::keep_before_change`]).
+        old: &'a mut lode_css::StyledDocument,
+    },
+}
+
+/// [`style_and_layout`] with animated values. With [`Anim::Live`] the transitions are decided
+/// once the styles are final, before their layout: the elements whose animated values changed
+/// are restyled and the one layout shows them. A document with container queries decides them
+/// after the passes converged (its styles are only final then), and lays out once more if an
+/// animated value changed.
 #[allow(clippy::too_many_arguments)]
 fn style_and_layout_animated(
     document: &lode_dom::Document,
@@ -4150,7 +4194,7 @@ fn style_and_layout_animated(
     size: Size,
     mut stages: Option<&mut lode_layout::LayoutTimings>,
     (cache, images): (&lode_layout::LayoutCache, &lode_layout::ImageMap),
-    anim: &lode_css::Overrides,
+    mut anim: Anim<'_>,
 ) -> (
     lode_css::StyledDocument,
     lode_layout::LayoutTree,
@@ -4160,36 +4204,103 @@ fn style_and_layout_animated(
     use std::time::Instant;
     let (mut style_time, mut layout_time) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
     let queries = lode_css::needs_container_pass(document, sheets);
+    let units = crate::fonts::FontUnits::new(fonts);
     let mut sizes = lode_css::ContainerSizes::new();
     let mut pass = 0;
+    // Decides the transitions of `styles` (see `transitions::settle`); whether any animated
+    // value changed.
+    let settle = |anim: &mut Anim<'_>,
+                  styles: &mut lode_css::StyledDocument,
+                  sizes: &lode_css::ContainerSizes|
+     -> bool {
+        let Anim::Live {
+            transitions,
+            now,
+            old,
+        } = anim
+        else {
+            return false;
+        };
+        styles.keep_before_change(old);
+        let inputs = transitions::RestyleInputs {
+            doc: document,
+            sheets,
+            viewport,
+            fonts: &units,
+        };
+        match transitions::settle(&inputs, styles, transitions, *now) {
+            transitions::Settled::Unchanged => false,
+            transitions::Settled::Restyled(_) => true,
+            transitions::Settled::RestyleAll => {
+                *styles = lode_css::compute_styles_animated(
+                    document,
+                    sheets,
+                    viewport,
+                    sizes,
+                    &units,
+                    transitions.overrides(),
+                );
+                true
+            }
+        }
+    };
     loop {
         pass += 1;
         let t = Instant::now();
-        let styles = lode_css::compute_styles_animated(
-            document,
-            sheets,
-            viewport,
-            &sizes,
-            &crate::fonts::FontUnits::new(fonts),
-            anim,
+        let overrides = match &anim {
+            Anim::Fixed(o) => *o,
+            Anim::Live { transitions, .. } => transitions.overrides(),
+        };
+        let mut styles = lode_css::compute_styles_animated(
+            document, sheets, viewport, &sizes, &units, overrides,
         );
+        let last = !queries || pass >= MAX_STYLE_LAYOUT_PASSES;
+        if last {
+            settle(&mut anim, &mut styles, &sizes);
+        }
         style_time += t.elapsed();
         let t = Instant::now();
-        let (layout, timings) =
+        let (mut layout, timings) =
             lode_layout::layout_with_images(document, &styles, fonts, size, Some(cache), images);
         if let Some(acc) = stages.as_deref_mut() {
             acc.accumulate(&timings);
         }
         layout_time += t.elapsed();
-        if !queries || pass >= MAX_STYLE_LAYOUT_PASSES {
+        if last {
             return (styles, layout, style_time, layout_time);
         }
-        let mut next = lode_css::ContainerSizes::new();
-        for (node, w, h) in lode_layout::container_sizes(&layout) {
-            next.insert(node, w, h);
-        }
+        let container_sizes = |layout: &lode_layout::LayoutTree| {
+            let mut next = lode_css::ContainerSizes::new();
+            for (node, w, h) in lode_layout::container_sizes(layout) {
+                next.insert(node, w, h);
+            }
+            next
+        };
+        let mut next = container_sizes(&layout);
         if next == sizes {
-            return (styles, layout, style_time, layout_time);
+            if !settle(&mut anim, &mut styles, &sizes) {
+                return (styles, layout, style_time, layout_time);
+            }
+            // Animated values changed: lay out again (one more pass), and restyle again if the
+            // container sizes moved.
+            pass += 1;
+            let t = Instant::now();
+            (layout, _) = lode_layout::layout_with_images(
+                document,
+                &styles,
+                fonts,
+                size,
+                Some(cache),
+                images,
+            );
+            layout_time += t.elapsed();
+            if pass >= MAX_STYLE_LAYOUT_PASSES {
+                return (styles, layout, style_time, layout_time);
+            }
+            next = container_sizes(&layout);
+            if next == sizes {
+                return (styles, layout, style_time, layout_time);
+            }
         }
         sizes = next;
     }

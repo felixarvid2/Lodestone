@@ -26,18 +26,18 @@
     }
     function lists(e,o){
         for(const k of ["touches","changedTouches","targetTouches"])
-            define(e,k,{value:new TouchList(o[k]),enumerable:true});
+            define(e,k,{__proto__:null,value:new TouchList(o[k]),enumerable:true});
         for(const k of ["ctrlKey","shiftKey","altKey","metaKey"])
-            define(e,k,{value:!!o[k],enumerable:true});
+            define(e,k,{__proto__:null,value:!!o[k],enumerable:true});
     }
     class TouchEvent extends UIEvent{
         constructor(t,o={}){super(t,o);lists(this,o)}
     }
     for(const ctor of [Touch,TouchList,TouchEvent])
-        define(globalThis,ctor.name,{value:ctor,writable:true,configurable:true});
+        define(globalThis,ctor.name,{__proto__:null,value:ctor,writable:true,configurable:true});
     return function(e,rows,delta){
         function point([identifier,target,x,y,scrollY,force]){
-            return new Touch({identifier,target,clientX:x,clientY:y,screenX:x,screenY:y,
+            return new Touch({__proto__:null,identifier,target,clientX:x,clientY:y,screenX:x,screenY:y,
                 pageX:x,pageY:y+scrollY,radiusX:1,radiusY:1,force});
         }
         const change=point(delta), touches=[],targetTouches=[];
@@ -47,6 +47,6 @@
             if(t.target===change.target)targetTouches.push(t);
         }
         setProto(e,TouchEvent.prototype);
-        lists(e,{touches,targetTouches,changedTouches:[change]});
+        lists(e,{__proto__:null,touches,targetTouches,changedTouches:[change]});
     };
 })

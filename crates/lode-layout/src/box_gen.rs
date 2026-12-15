@@ -281,6 +281,10 @@ pub(crate) fn build_root(
         spare: RefCell::new(Vec::new()),
         use_budget: Cell::new(MAX_USE_EXPANSIONS),
         checks_left: Cell::new(crate::box_reuse::MAX_CHECKS),
+        kept_root: Cell::new(None),
+        render_state: Cell::new(None),
+        saved_counters: RefCell::new(None),
+        root_frame: Cell::new(false),
         ids: OnceCell::new(),
     };
     builder.enter(root, style);
@@ -454,6 +458,21 @@ struct Builder<'a> {
     /// How many more boxes [`Builder::check_kept`] may check in this box generation (see
     /// [`crate::box_reuse::MAX_CHECKS`]); none left, kept boxes are not used.
     checks_left: Cell<usize>,
+    /// The element whose kept box [`Builder::check_kept`] checks: generated text with quotes is
+    /// computed only in the walk of its own inline content, which is in tree order (see
+    /// [`Builder::generated_text`]).
+    kept_root: Cell<Option<NodeId>>,
+    /// The quote depth and computed text budget before the first generated text that is not
+    /// strings only was computed in the current check (see [`Builder::reused`]).
+    render_state: Cell<Option<(usize, usize)>>,
+    /// The whole counter state before the first `::before` or `::after` with counter properties
+    /// of its own applied them in the current check (see [`Builder::generated_text`]), for
+    /// [`Builder::reused`] to put back when the check fails.
+    saved_counters: RefCell<Option<Counters>>,
+    /// Whether the current check entered the counter frame of the kept root's children (for a
+    /// `counter-reset` of the root's own `::before` or `::after`), which [`Builder::reused`]
+    /// leaves when the check succeeds.
+    root_frame: Cell<bool>,
     /// The first element in tree order with each `id`, for SVG `<use>` references (see
     /// [`Builder::element_by_id`]). Built on the first lookup, so a document without `<use>`
     /// never pays for it. The ids are page-controlled, so the map keeps std's randomly keyed
@@ -1595,30 +1614,53 @@ impl Builder<'_> {
             return None;
         }
         let mut b = kept.borrow_mut().take(c)?;
+        #[cfg(debug_assertions)]
+        let before = self.counters.borrow().clone();
         match self.check_kept(c, cs, depth, &mut b) {
             Ok(n) => {
+                self.render_state.set(None);
+                if self.saved_counters.borrow().is_some() {
+                    *self.saved_counters.borrow_mut() = None;
+                    // The frame of the root's children, which generating it leaves after its
+                    // `::after`.
+                    if self.root_frame.replace(false) {
+                        self.counters.borrow_mut().exit_frame();
+                    }
+                }
                 kept.borrow_mut().hits += n;
-                // The box generated again must be the reused box, and generating it must not
-                // change the counter and quote state (which is put back either way, so that a
-                // change shows in the layout too). The subtree's elements are not in the store
-                // on their own, so nothing else changes.
+                // The box generated again must be the reused box, and generating it must leave
+                // the counter and quote state the check left (the state after the check is put
+                // back either way, so that a difference shows in the layout too). The subtree's
+                // elements are not in the store on their own, so nothing else changes.
                 #[cfg(debug_assertions)]
                 {
-                    let before = self.counters.borrow().clone();
+                    let checked = self.counters.replace(before);
                     let fresh = self.block(c, cs, depth);
-                    let after = self.counters.replace(before);
+                    let after = self.counters.replace(checked);
                     debug_assert!(
                         crate::box_reuse::same_box(&b, &fresh),
                         "the reused box of {c:?} differs from the box generated again"
                     );
                     debug_assert!(
                         self.counters.borrow().same_state(&after),
-                        "generating the reused box of {c:?} again changes the counters"
+                        "generating the reused box of {c:?} again changes the counters otherwise"
                     );
                 }
                 Some(b)
             }
             Err(failed) => {
+                // The check computes generated text, which changes the quote depth and the
+                // computed text budget as generating the box does: put back when the check
+                // fails (the box is then generated, which changes them again).
+                // So are the counters a pseudo-element's counter properties changed (and the frame
+                // the check entered).
+                if let Some(saved) = self.saved_counters.borrow_mut().take() {
+                    self.root_frame.set(false);
+                    *self.counters.borrow_mut() = saved;
+                }
+                if let Some(state) = self.render_state.take() {
+                    self.counters.borrow_mut().set_render_state(state);
+                }
                 // The elements from a child of `c` down to the one that failed: their boxes
                 // matched the document, so they are the boxes' path too.
                 let mut path: Vec<NodeId> = std::iter::once(failed)
@@ -1642,6 +1684,7 @@ impl Builder<'_> {
         depth: usize,
         b: &mut BoxNode,
     ) -> Result<u64, NodeId> {
+        self.kept_root.set(Some(c));
         let mut n = 0u64;
         // About a nesting level's children: growing from a few slots was a tenth of the cost.
         let mut stack = Vec::with_capacity(32);
@@ -1701,8 +1744,13 @@ impl Builder<'_> {
                         let BoxContent::Inline(items) = &mut ab.content else {
                             return Err(el);
                         };
-                        // `group_from` makes no anonymous block of a blank run.
-                        if items.iter().all(|i| blank_item(i, self.doc)) {
+                        // `group_from` makes no anonymous block of a blank run. Generated text
+                        // that is computed again may be blank now: a run that is blank but for
+                        // it is generated again.
+                        if items
+                            .iter()
+                            .all(|i| blank_item(i, self.doc) || dynamic_generated(i))
+                        {
                             return Err(el);
                         }
                         let Some((next, rest)) =
@@ -2016,10 +2064,21 @@ impl Builder<'_> {
     /// What [`Builder::generated`] pushes for the `which` pseudo-element of `el` (with style
     /// `ps`), whose inline content has opacity `alpha`, as far as a kept block's check goes:
     /// `Some(None)` when it generates nothing, `Some(Some((text, opacity)))` for an inline text
-    /// run of strings only (the content that reads no counter, quote or attribute: `attr()`
-    /// reads the element, not its style) with no counter properties of its own, no inline box
-    /// and no first-line style, which is one text item of the element with the style derived
-    /// from `ps` with that opacity (see [`same_generated_item`]), `None` for anything else.
+    /// run with no inline box and no first-line style (and counter properties of its own only
+    /// where [`Builder::counter_ops`] applies them), which
+    /// is one text item of the element with the style derived from `ps` with that opacity (see
+    /// [`same_generated_item`]), `None` for anything else. The text is computed now, as
+    /// [`Builder::generated`] computes it, from the counter and quote state at this point and
+    /// the element's attributes: `content` may hold strings, `attr()`, `counter()` and
+    /// `counters()` of counters in scope (whose reading instantiates nothing, so it does not
+    /// depend on the counter frames, which the check does not enter; and the kept subtree
+    /// changes no counter but through the counter properties of pseudo-elements in the root's
+    /// own content, so the values are those at its place), and quotes in the walk of the
+    /// kept root's own inline content ([`Builder::in_root_content`]), which is in tree order: a quote
+    /// changes the quote depth for what follows. Computed text needs room for a whole string in
+    /// the document's budget, so that what it takes does not depend on the order of the walk.
+    /// The quote depth and the budget before the first computed text of a check are saved in
+    /// [`Builder::render_state`], for [`Builder::reused`] to put back when the check fails.
     #[inline(never)]
     fn generated_text(
         &self,
@@ -2036,25 +2095,134 @@ impl Builder<'_> {
         }
         if ps.display != Display::Inline
             || has_inline_box(ps)
-            || !ps.counter_reset.is_empty()
-            || !ps.counter_increment.is_empty()
-            || !ps.counter_set.is_empty()
             || self.styles.first_line_pseudo(el, which).is_some()
-            || !content
-                .iter()
-                .all(|i| matches!(i, lode_css::ContentItem::Text(_)))
         {
             return None;
         }
-        // Strings only: the text does not depend on the counter or quote state.
-        let text = self
-            .counters
-            .borrow_mut()
-            .render(content, &ps.quotes, |_| None);
+        let ops = !ps.counter_reset.is_empty()
+            || !ps.counter_increment.is_empty()
+            || !ps.counter_set.is_empty();
+        if ops && !self.counter_ops(el, ps) {
+            return None;
+        }
+        let mut state = self.counters.borrow_mut();
+        let mut strings = true;
+        for i in content.iter() {
+            use lode_css::ContentItem as C;
+            let ok = match i {
+                C::Text(_) => continue,
+                C::Attr(_) => true,
+                C::Counter { name, .. } | C::Counters { name, .. } => state.in_scope(name),
+                C::OpenQuote | C::CloseQuote | C::NoOpenQuote | C::NoCloseQuote => {
+                    if let Some(kept) = self.kept
+                        && let Ok(mut kept) = kept.try_borrow_mut()
+                    {
+                        kept.quotes = true;
+                    }
+                    self.in_root_content(el)
+                }
+                C::Image(_) => false,
+            };
+            if !ok {
+                return None;
+            }
+            strings = false;
+        }
+        // Once counter properties changed counters in this check, only the walk of the root's
+        // own content (in tree order) may read them: the rest of the check comes after it.
+        if !strings && !ops && self.saved_counters.borrow().is_some() && !self.in_root_content(el) {
+            return None;
+        }
+        if !strings {
+            if state.dynamic_room() < lode_css::MAX_CONTENT_BYTES {
+                return None;
+            }
+            if self.render_state.get().is_none() {
+                self.render_state.set(Some(state.render_state()));
+            }
+        }
+        let element = self.doc.element(el);
+        let text = state.render(content, &ps.quotes, |n| element.and_then(|e| e.attr(n)));
         if text.is_empty() {
             return Some(None);
         }
         Some(Some((text, alpha * ps.opacity.clamp(0.0, 1.0))))
+    }
+
+    /// Applies the counter properties of the `::before` or `::after` (style `ps`) of `el` in the
+    /// check of a kept box, as [`Builder::generated`] applies them at that point, when that can
+    /// be done exactly: in the walk of the kept root's own inline content
+    /// ([`Builder::in_root_content`], in tree order, which is the order they change the
+    /// counters in), with `counter-reset` only on the root's own pseudo-elements (whose counter
+    /// frame, that of the root's children, the check enters here once and
+    /// [`Builder::reused`] leaves; an inline element's frame is not entered), and every counter
+    /// that `counter-increment` and `counter-set` name in scope after the reset (else applying
+    /// them instantiates one in the current frame). The counter state before the first such
+    /// change in a check is saved ([`Builder::saved_counters`]) and put back if the check fails.
+    /// `false` (nothing applied) when the properties cannot be applied so.
+    #[cold]
+    #[inline(never)]
+    fn counter_ops(&self, el: NodeId, ps: &SharedStyle) -> bool {
+        if let Some(kept) = self.kept
+            && let Ok(mut kept) = kept.try_borrow_mut()
+        {
+            kept.quotes = true;
+        }
+        let root = self.kept_root.get() == Some(el);
+        if !self.in_root_content(el) || (!ps.counter_reset.is_empty() && !root) {
+            return false;
+        }
+        let reset = |n: &str| ps.counter_reset.iter().any(|o| &*o.name == n);
+        {
+            let state = self.counters.borrow();
+            if !ps
+                .counter_increment
+                .iter()
+                .chain(&ps.counter_set)
+                .all(|o| reset(&o.name) || state.in_scope(&o.name))
+            {
+                return false;
+            }
+            if self.saved_counters.borrow().is_none() {
+                *self.saved_counters.borrow_mut() = Some(state.clone());
+            }
+        }
+        let mut state = self.counters.borrow_mut();
+        if !ps.counter_reset.is_empty() && !self.root_frame.replace(true) {
+            state.enter_frame();
+        }
+        // `ListInfo` of an inline pseudo-element: no implicit `list-item` change.
+        state.apply(
+            &ps.counter_reset,
+            &ps.counter_increment,
+            &ps.counter_set,
+            &crate::counters::ListInfo::default(),
+        );
+        true
+    }
+
+    /// Whether the element `el`, whose generated text the check of a kept box computes, is the
+    /// kept root ([`Builder::kept_root`]) or an inline element of its inline content: the walk
+    /// of that content is the first of the check and in tree order (the boxes of inline-blocks
+    /// and of a container's blocks are checked after it, and a container's runs before its
+    /// blocks). The elements up to the root are `display: inline` (the walk descends only into
+    /// those; an `inline-block` or a block is the root of a walk of its own).
+    #[cold]
+    fn in_root_content(&self, el: NodeId) -> bool {
+        let Some(root) = self.kept_root.get() else {
+            return false;
+        };
+        std::iter::once(el)
+            .chain(self.doc.ancestors(el))
+            .take(MAX_DEPTH)
+            .find(|&a| {
+                a == root
+                    || self
+                        .styles
+                        .shared(a)
+                        .is_none_or(|s| s.display != Display::Inline)
+            })
+            == Some(root)
     }
 
     /// Whether `el` (with style `cs`) generates a plain block's box: an HTML `block` or
@@ -2187,6 +2355,12 @@ impl Builder<'_> {
         let element = self.doc.element(el);
         if ps.display == Display::None || element.is_some_and(|e| e.name == "br") {
             return;
+        }
+        if let Some(kept) = self.kept
+            && order_dependent(ps)
+            && let Ok(mut kept) = kept.try_borrow_mut()
+        {
+            kept.quotes = true;
         }
         // The pseudo-element is a box in tree order: its counter properties apply, then its
         // content is evaluated against the counters and quote depth at this point.
@@ -2959,8 +3133,10 @@ fn open_positioned(run: &[InlineItem]) -> Option<(lode_css::Position, Option<i32
     })
 }
 
-/// Whether `item` is the text item of the `::before` or `::after` of `el` with style `ps`, text
-/// `text` and opacity `opacity` (see [`Builder::generated_text`]).
+/// Whether `item` is the text item of the `::before` or `::after` of `el` with style `ps` and
+/// opacity `opacity` (see [`Builder::generated_text`]), which then gets the text `text`: the
+/// text box generation computes now (the kept one may be of other counter values, quotes or
+/// attributes; it is never compared).
 fn same_generated_item(
     item: Option<&mut InlineItem>,
     el: NodeId,
@@ -2968,8 +3144,7 @@ fn same_generated_item(
     text: &str,
     opacity: f32,
 ) -> bool {
-    matches!(
-        item,
+    match item {
         Some(InlineItem::Text {
             node,
             style,
@@ -2977,9 +3152,56 @@ fn same_generated_item(
             first_line: None,
         }) if *node == el
             && style.opacity.to_bits() == opacity.to_bits()
-            && style.origin().is_some_and(|o| SharedStyle::ptr_eq(o, ps))
-            && **g == *text
-    )
+            && style.origin().is_some_and(|o| SharedStyle::ptr_eq(o, ps)) =>
+        {
+            if **g != *text {
+                *g = Arc::from(text);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether `item` is generated text whose `content` is not only strings (its text is computed
+/// again when its box is taken, see [`Builder::generated_text`], so it may be blank or not
+/// then).
+fn dynamic_generated(item: &InlineItem) -> bool {
+    matches!(item, InlineItem::Text { generated: Some(_), style, .. }
+        if style.origin().is_some_and(|o| !strings_only(o)))
+}
+
+/// Whether the `content` of the pseudo-element style `ps` is strings only (or none).
+pub(crate) fn strings_only(ps: &ComputedStyle) -> bool {
+    ps.content.as_ref().is_none_or(|c| {
+        c.iter()
+            .all(|i| matches!(i, lode_css::ContentItem::Text(_)))
+    })
+}
+
+/// Whether the pseudo-element style `ps` changes the counter or quote state when its text is
+/// computed: counter properties, or quotes in its `content` (only the walk of a kept root's own
+/// inline content, in tree order, computes them, see [`crate::box_reuse`]).
+pub(crate) fn order_dependent(ps: &ComputedStyle) -> bool {
+    !ps.counter_reset.is_empty()
+        || !ps.counter_increment.is_empty()
+        || !ps.counter_set.is_empty()
+        || has_quotes(ps)
+}
+
+/// Whether the `content` of the pseudo-element style `ps` has quotes.
+pub(crate) fn has_quotes(ps: &ComputedStyle) -> bool {
+    ps.content.as_ref().is_some_and(|c| {
+        c.iter().any(|i| {
+            matches!(
+                i,
+                lode_css::ContentItem::OpenQuote
+                    | lode_css::ContentItem::CloseQuote
+                    | lode_css::ContentItem::NoOpenQuote
+                    | lode_css::ContentItem::NoCloseQuote
+            )
+        })
+    })
 }
 
 /// Whether the inline item `i` leaves a run of such items blank: such a run between blocks gets

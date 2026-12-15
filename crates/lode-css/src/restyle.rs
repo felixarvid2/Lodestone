@@ -67,6 +67,10 @@ pub struct DirtyRoot {
     pub subtree: bool,
     /// The text inside the element changed (a text node child, not the element's attributes).
     pub text: bool,
+    /// The element's own style must be recomputed whatever else is recorded: its animated
+    /// values changed (see `transition.rs`). A root that records only a text edit is otherwise
+    /// skipped when no selector reads text.
+    pub own: bool,
 }
 
 /// What kind of change a [`DirtyRoot`] describes, for [`DirtyRoot::new`] and the builders.
@@ -78,6 +82,8 @@ pub enum DirtyKind {
     State,
     Subtree,
     Text,
+    /// See [`DirtyRoot::own`].
+    Own,
 }
 
 impl DirtyRoot {
@@ -89,6 +95,7 @@ impl DirtyRoot {
             state: false,
             subtree: false,
             text: false,
+            own: false,
         }
     }
 
@@ -115,6 +122,7 @@ impl DirtyRoot {
             DirtyKind::State => self.state = true,
             DirtyKind::Subtree => self.subtree = true,
             DirtyKind::Text => self.text = true,
+            DirtyKind::Own => self.own = true,
         }
         self
     }
@@ -133,6 +141,7 @@ impl DirtyRoot {
         self.state |= other.state;
         self.subtree |= other.subtree;
         self.text |= other.text;
+        self.own |= other.own;
     }
 }
 
@@ -344,7 +353,7 @@ pub fn restyle_animated(
     if !inc.features.text
         && roots
             .iter()
-            .all(|r| r.text && r.attrs.is_empty() && !r.state && !r.subtree)
+            .all(|r| r.text && r.attrs.is_empty() && !r.state && !r.subtree && !r.own)
         && !roots.iter().any(|r| under_auto_direction(doc, r.node))
     {
         return Some(RestyleOutcome::default());
@@ -364,7 +373,7 @@ pub fn restyle_animated(
             continue;
         }
         let node = r.node;
-        let text_only = r.text && r.attrs.is_empty() && !r.state && !r.subtree;
+        let text_only = r.text && r.attrs.is_empty() && !r.state && !r.subtree && !r.own;
         if !text_only || features.text {
             plan.add(node, Scope::SelfOnly);
         }

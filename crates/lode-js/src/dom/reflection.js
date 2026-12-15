@@ -9,7 +9,9 @@
     const apply = Reflect.apply, define = Object.defineProperty, ProxyCtor = Proxy;
     const fallback = Reflect.get, has = Reflect.has, descriptor = Reflect.getOwnPropertyDescriptor;
     const ownKeys = Reflect.ownKeys, removeKey = Reflect.deleteProperty, reflectSet = Reflect.set;
-    const defineKey = Reflect.defineProperty;
+    const defineKey = Reflect.defineProperty, setProto = Reflect.setPrototypeOf;
+    // A trap result the engine reads as a descriptor: without prototype, so only own fields count.
+    const own = (t,k) => { const d = descriptor(t,k); if (d !== undefined) setProto(d,null); return d; };
     const OwnerError = TypeError, Exception = DOMException;
     const map = bind(Array.prototype.map), arrayKeys = bind(Array.prototype.keys);
     const arrayValues = bind(Array.prototype.values), arrayEntries = bind(Array.prototype.entries);
@@ -44,7 +46,7 @@
             for (let i = 0; i < values.length; ++i) apply(callback, receiver, [values[i], i, this]);
         }
     }
-    define(DOMTokenList.prototype, Symbol.iterator, {value:DOMTokenList.prototype.values, configurable:true, writable:true});
+    define(DOMTokenList.prototype, Symbol.iterator, {__proto__:null,value:DOMTokenList.prototype.values, configurable:true, writable:true});
     const create = Object.create;
     function classList() {
         get(this, "class"); // Check the receiver, even on a cache hit.
@@ -52,18 +54,18 @@
         if (list) return list;
         const node = this;
         const at = k => apply(tokens, node, ["item", k]);
-        list = new ProxyCtor(create(DOMTokenList.prototype), {
+        list = new ProxyCtor(create(DOMTokenList.prototype), {__proto__:null,
             get(t,k,r) { return isIndex(k) ? at(k) ?? undefined : fallback(t,k,r); },
             has(t,k) { return isIndex(k) ? at(k) !== null : has(t,k); },
             set(t,k,v,r) { return !isIndex(k) && reflectSet(t,k,v,r); },
-            defineProperty(t,k,d) { return !isIndex(k) && defineKey(t,k,d); },
+            defineProperty(t,k,d) { setProto(d,null); return !isIndex(k) && defineKey(t,k,d); },
             deleteProperty(t,k) { return isIndex(k) ? at(k) === null : removeKey(t,k); },
             preventExtensions() { return false; },
             ownKeys(t) { return [...map(items(list), (_,i)=>stringify(i)), ...ownKeys(t)]; },
             getOwnPropertyDescriptor(t,k) {
-                if (!isIndex(k)) return descriptor(t,k);
+                if (!isIndex(k)) return own(t,k);
                 const value = at(k);
-                if (value !== null) return {value, enumerable:true, configurable:true, writable:false};
+                if (value !== null) return {__proto__:null, value, enumerable:true, configurable:true, writable:false};
             }
         });
         save(owners, list, node);
@@ -109,11 +111,12 @@
             set(node, name, v);
             return true;
         }
-        data = new ProxyCtor(create(DOMStringMap.prototype), {
+        data = new ProxyCtor(create(DOMStringMap.prototype), {__proto__:null,
             get(t,k,r) { return read(k) ?? fallback(t,k,r); },
             has(t,k) { return read(k) !== null || has(t,k); },
-            set(t,k,v) { return typeof k === "symbol" ? reflectSet(t,k,v) : write(k,v); },
+            set(t,k,v,r) { return typeof k === "symbol" ? reflectSet(t,k,v,r) : write(k,v); },
             defineProperty(t,k,d) {
+                setProto(d,null); // A fresh copy made by the engine: read only what the caller gave.
                 if (typeof k === "symbol") return defineKey(t,k,d);
                 if ("get" in d || "set" in d || d.configurable === false) return false;
                 return write(k,d.value);
@@ -128,14 +131,14 @@
             ownKeys(t) { return [...map(apply(dataNames,node,[]),property), ...ownKeys(t)]; },
             getOwnPropertyDescriptor(t,k) {
                 const value = read(k);
-                return value === null ? descriptor(t,k) : {value, enumerable:true, configurable:true, writable:true};
+                return value === null ? own(t,k) : {__proto__:null, value, enumerable:true, configurable:true, writable:true};
             }
         });
         save(maps,node,data);
         return data;
     }
-    define(Element.prototype, "classList", {get:classList, set(v){set(this,"class",v)}, configurable:true, enumerable:true});
-    define(HTMLElement.prototype, "dataset", {get:dataset, configurable:true, enumerable:true});
-    define(globalThis, "DOMTokenList", {value:DOMTokenList, writable:true, configurable:true});
-    define(globalThis, "DOMStringMap", {value:DOMStringMap, writable:true, configurable:true});
+    define(Element.prototype, "classList", {__proto__:null,get:classList, set(v){set(this,"class",v)}, configurable:true, enumerable:true});
+    define(HTMLElement.prototype, "dataset", {__proto__:null,get:dataset, configurable:true, enumerable:true});
+    define(globalThis, "DOMTokenList", {__proto__:null,value:DOMTokenList, writable:true, configurable:true});
+    define(globalThis, "DOMStringMap", {__proto__:null,value:DOMStringMap, writable:true, configurable:true});
 })

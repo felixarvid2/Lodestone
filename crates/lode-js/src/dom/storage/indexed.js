@@ -11,8 +11,8 @@
     function nameOf(v){const s=str(v);if(s.length>256)quota();return s}
     function names(a){
         const list=a.map(x=>typeof x==="string"?x:x.name).sort();
-        def(list,"contains",{value:n=>list.includes(str(n))});
-        def(list,"item",{value:i=>list[i]??null});
+        def(list,"contains",{__proto__:null,value:n=>list.includes(str(n))});
+        def(list,"item",{__proto__:null,value:i=>list[i]??null});
         return Object.freeze(list);
     }
     function key(v,depth=0,budget={left:256,bytes:8192}){
@@ -88,7 +88,7 @@
             const name=parts[i];
             if(!obj||typeof obj!=="object")dataError();
             if(i===parts.length-1||!Object.hasOwn(obj,name))
-                def(obj,name,{value:i===parts.length-1?k:{},configurable:true,enumerable:true,writable:true});
+                def(obj,name,{__proto__:null,value:i===parts.length-1?k:{},configurable:true,enumerable:true,writable:true});
             obj=obj[name];
         }
     }
@@ -107,7 +107,7 @@
     }
     function event(target,name,cancelable=false){return dispatch(target,new EventCtor(name,{cancelable}))}
     function attributes(proto,types){
-        for(const type of types.split(" "))def(proto,"on"+type,{enumerable:true,configurable:true,
+        for(const type of types.split(" "))def(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
             get(){return handlers.get(this)?.[type]??null},
             set(v){
                 let h=handlers.get(this);if(!h){h=Object.create(null);handlers.set(this,h)}
@@ -496,6 +496,6 @@
         cmp(a,b){return cmp(key(a),key(b))}
     }
     for(const c of [IDBKeyRange,IDBFactory,IDBVersionChangeEvent,IDBDatabase,IDBTransaction,IDBObjectStore,IDBIndex,IDBRequest,
-        IDBOpenDBRequest,IDBCursor,IDBCursorWithValue])def(globalThis,c.name,{value:c,writable:true,configurable:true});
-    def(globalThis,"indexedDB",{value:new IDBFactory(token),configurable:true});
+        IDBOpenDBRequest,IDBCursor,IDBCursorWithValue])def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
+    def(globalThis,"indexedDB",{__proto__:null,value:new IDBFactory(token),configurable:true});
 })
