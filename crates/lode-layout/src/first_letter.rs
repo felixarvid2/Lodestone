@@ -36,7 +36,7 @@ use lode_css::{Display, StyledDocument, WhiteSpaceCollapse};
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
-use crate::box_gen::{BoxContent, InlineItem, boxed_text_style, has_inline_box, open_item};
+use crate::box_gen::{BoxContent, InlineItem, boxed_letter_text_style, has_inline_box, open_item};
 
 /// How the search for the first letter ended.
 enum Outcome {
@@ -171,9 +171,11 @@ fn in_items(
         for (n, t) in letter {
             out.push(InlineItem::Text {
                 node: n,
-                style: boxed_text_style(&fl, alpha),
+                style: boxed_letter_text_style(&fl, alpha),
                 generated: Some(t.into()),
-                first_line: fl_in_line.as_ref().map(|f| boxed_text_style(f, alpha)),
+                first_line: fl_in_line
+                    .as_ref()
+                    .map(|f| boxed_letter_text_style(f, alpha)),
             });
         }
         if boxed {

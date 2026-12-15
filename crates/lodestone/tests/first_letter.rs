@@ -269,3 +269,72 @@ fn first_letter_underline_offset_applies_to_its_own_underline() {
         "offset underline {a} should sit below the default {b}"
     );
 }
+
+#[test]
+fn initial_letter_sizes_the_letter_to_two_lines_and_indents_them() {
+    let css = "p { margin: 0; font-size: 16px; line-height: 20px; width: 130px; color: black }
+               p::first-letter { initial-letter: 2; color: red }";
+    let tree = layout_tree(
+        css,
+        "<p>H aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll</p>",
+    );
+    fn find_p(b: &LayoutBox) -> Option<&LayoutBox> {
+        if b.node.is_some() && b.lines.len() > 2 {
+            return Some(b);
+        }
+        b.children.iter().find_map(find_p)
+    }
+    let p = find_p(tree.root.as_ref().unwrap()).expect("paragraph");
+    let letter = &p.lines[0].fragments[0];
+    assert_eq!(letter.text.as_ref(), "H");
+    assert!(letter.font_size > 30.0, "font size {}", letter.font_size);
+    // The cap's baseline is below the first line's ordinary baseline.
+    assert!(letter.origin.y > p.lines[0].baseline + 5.0);
+    // The next line starts to the right of the cap; a later line starts at the left edge.
+    assert!(
+        p.lines[1].fragments[0].origin.x > 5.0,
+        "{}",
+        p.lines[1].fragments[0].origin.x
+    );
+    let later = p
+        .lines
+        .iter()
+        .skip(1)
+        .any(|l| l.fragments.first().is_some_and(|f| f.origin.x < 0.5));
+    assert!(later, "no line after the cap returns to the left edge");
+}
+
+fn red_rows(f: &Frame) -> Option<(u32, u32)> {
+    let mut min = u32::MAX;
+    let mut max = 0;
+    for y in 0..f.height {
+        for x in 0..f.width {
+            let i = ((y * f.width + x) * 4) as usize;
+            if f.rgba[i] > 200 && f.rgba[i + 1] < 60 && f.rgba[i + 2] < 60 {
+                min = min.min(y);
+                max = max.max(y);
+            }
+        }
+    }
+    (min != u32::MAX).then_some((min, max))
+}
+
+#[test]
+fn initial_letter_paints_a_taller_red_cap() {
+    let body = "<p>H aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk</p>";
+    let big = render(
+        "p { margin: 0; font-size: 16px; line-height: 20px; width: 130px; color: #000 }
+         p::first-letter { initial-letter: 2; color: red }",
+        body,
+    );
+    let (a, b) = red_rows(&big).expect("a red cap");
+    assert!(b - a > 22, "cap rows {a}..{b}");
+    let small = render(
+        "p { margin: 0; font-size: 16px; line-height: 20px; width: 130px; color: #000 }
+         p::first-letter { color: red }",
+        body,
+    );
+    let (c, d) = red_rows(&small).expect("a red letter");
+    assert!(d - c < 20, "small rows {c}..{d}");
+    assert!(b - a > (d - c) + 8, "big {a}..{b} vs small {c}..{d}");
+}

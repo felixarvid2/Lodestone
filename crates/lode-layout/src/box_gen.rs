@@ -2697,6 +2697,15 @@ pub(crate) fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> SharedStyle
     SharedStyle::new(text_style(style, alpha))
 }
 
+/// [`boxed_text_style`] for a `::first-letter` box: it keeps the non-inherited
+/// `initial-letter` value that layout reads for a drop cap.
+#[inline(never)]
+pub(crate) fn boxed_letter_text_style(style: &ComputedStyle, alpha: f32) -> SharedStyle {
+    let mut s = text_style(style, alpha);
+    s.initial_letter = style.initial_letter;
+    SharedStyle::new(s)
+}
+
 /// [`boxed_text_style`] of a shared element style, derived from it (see
 /// [`SharedStyle::derived`]): the text items of an element whose style is kept across passes
 /// compare equal without a field comparison.

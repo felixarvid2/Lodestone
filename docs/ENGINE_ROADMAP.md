@@ -214,9 +214,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     line in an inline box (leading and trailing punctuation included, preceding white space skipped,
     `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
     items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
-    text-decoration, text-shadow, vertical-align, background, margin, padding, border and
-    border-radius; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
-    and fullwidth forms is not recognised.
+    text-decoration, text-shadow, vertical-align, background, margin, padding, border,
+    border-radius and `initial-letter` (drop caps, see below); no `float` drop caps, and
+    punctuation of scripts beyond Latin, General Punctuation, CJK and fullwidth forms is not
+    recognised.
     `::first-line` (also `:first-line`; CSS Pseudo 4 §2.1, CSS 2.1 §5.12.1) styles the first
     formatted line of a block container (`block`, `list-item`, `flow-root`, `inline-block`,
     `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
@@ -1565,6 +1566,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   character's width (so `allow-end` is rarely used); `first` / `last` apply to the first / last
   line of the block, not of each inline element; right-to-left and bidi lines and a character
   next to an inline element's padding or border hang nothing.
+- `initial-letter: normal | <number [1,∞]> <integer [1,∞]>?` (CSS Inline Layout 3 §3.1) on
+  `::first-letter`: **Partial**. The letter's font size scales its content height (`ascent +
+  descent`, the closest metric to cap height the engine has) to `size` lines of the block's
+  `line-height` (clamped to `MAX_FONT_SIZE`, 10 000 px); its top is `(sink - size)` lines
+  below the block's top, so it spans `size` lines and the following `sink` lines wrap beside
+  it like a left float in that inline formatting context. Its line box keeps the normal height
+  and baseline and the block does not grow to contain the cap. A missing sink defaults to the
+  size rounded up; both are capped at `MAX_INITIAL_LETTER_LINES` (1 000 000). Deviations: the
+  cap's baseline follows the scaled font's ascent, not a cap-height metric; the drop cap is
+  not applied in right-to-left or bidi paragraphs; a `::first-letter` box's padding, border
+  and margin are not added to the synthetic float, so following lines clear only the
+  letter's advance; `text-overflow: ellipsis` and `text-wrap` balancing use the cap's lines as
+  laid out.
 - `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
   decoration uses the value of the element that declared it. A line is cut into segments
   between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:

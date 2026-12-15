@@ -178,7 +178,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   strings, matched against the element's content language (the nearest `lang` or `xml:lang`
   attribute) with the RFC 4647 extended filtering algorithm. `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
-  `::first-letter` and `::first-line` are supported).
+  `::first-letter` (with `initial-letter` drop caps in left-to-right text) and `::first-line` are
+  supported).
   `@import layer()`,
   `url()` border images and `url()` in `mask-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
   `env()` and `attr()` outside `content` are not supported. `display: grid-lanes | inline-grid-lanes`,

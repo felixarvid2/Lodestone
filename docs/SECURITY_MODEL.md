@@ -520,6 +520,7 @@ In place or being built:
   one-byte masks, and a shadow whose masks would exceed 2^26 pixels (`MAX_SHADOW_PIXELS`) is not
   painted. Blur cost is linear in the mask size (three box passes in each direction, no
   per-radius cost). Non-finite offsets, spreads and blurs are treated as 0.
+- `initial-letter` (`lode-css` `properties.rs`, `lode-layout` `inline.rs`): the declaration's tokens are parsed in one pass; `size` and `sink` are capped at `MAX_INITIAL_LETTER_LINES` (1 000 000). The letter is found in one scan of the inline items, its font size is clamped to `MAX_FONT_SIZE` (10 000 px), and its coordinates, height and float extent are clamped to `MAX_COORD` (±1e9 px) by `finite`. The synthetic cap float is added once to the inline context's copy of the float list (at most `MAX_FLOATS` = 128, counted in every float scan like the others) and never to the block formatting context's floats, so it cannot make a block's height or work grow; the letter is shaped at most once per line layout.
 - `text-shadow`: at most 16 layers per text (the `box-shadow` cap, `lode_css::MAX_BOX_SHADOWS`,
   the first ones are kept) and the blur radius is capped at 100 CSS px like `box-shadow`
   (`lode_paint::MAX_SHADOW_BLUR`; the display-list extent, `lode_paint::text_shadow_bounds`, uses

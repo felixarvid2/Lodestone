@@ -105,8 +105,8 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, Overflow, OverflowWrap,
-    TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
+    ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, MAX_FONT_SIZE, Overflow,
+    OverflowWrap, TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
     TextDecorationThickness, TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
@@ -216,7 +216,28 @@ fn layout_lines<T: TextSystem>(
     let track = items
         .iter()
         .any(|i| matches!(i, InlineItem::Open(o) if o.abs.is_some()));
+    // A drop cap (`initial-letter` on `::first-letter`) in a left-to-right block.
+    let initial = if block_style.direction == Direction::Rtl {
+        None
+    } else {
+        find_initial_letter(items, first_line)
+    };
     let make = |atomics, probe| {
+        let strut = vertical_metrics(engine.text, block_style);
+        let drop = initial.map(|(first, end, il)| {
+            let (size, sink) = match il {
+                lode_css::InitialLetter::Drop { size, sink } => (size, sink),
+                lode_css::InitialLetter::Normal => unreachable!(),
+            };
+            DropCap {
+                first,
+                end,
+                size,
+                sink,
+                line_height: strut.line_height,
+                float: false,
+            }
+        });
         let mut cx = InlineContext {
             items,
             text: engine.text,
@@ -234,7 +255,7 @@ fn layout_lines<T: TextSystem>(
             shaping_open: Vec::new(),
             open: Vec::new(),
             carry: Vec::new(),
-            strut: vertical_metrics(engine.text, block_style),
+            strut,
             first_strut: first_line.map(|f| vertical_metrics(engine.text, &f.style)),
             first_line,
             probe,
@@ -256,6 +277,7 @@ fn layout_lines<T: TextSystem>(
             range: (x, finite(x + width)),
             line_ext: 0.0,
             floats: floats.clone(),
+            drop,
             cap: None,
             abort_after: usize::MAX,
             force_break: None,
@@ -521,6 +543,40 @@ fn pretty_lines<'a, T: TextSystem + 'a>(
         break;
     }
     (best, statics)
+}
+
+/// The drop cap among `items` (a `::first-letter` box whose `initial-letter` is not `normal`):
+/// the range of its letter text items and the value. The letter's pieces are the text items
+/// whose effective style (the first-line style when first-line styling is active) has one; they
+/// are consecutive in `items`.
+fn find_initial_letter(
+    items: &[InlineItem],
+    first_line: Option<&FirstLine>,
+) -> Option<(usize, usize, lode_css::InitialLetter)> {
+    let mut found: Option<(usize, usize, lode_css::InitialLetter)> = None;
+    for (i, item) in items.iter().enumerate() {
+        let InlineItem::Text {
+            style,
+            first_line: fl,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        let s = if first_line.is_some() {
+            fl.as_deref().unwrap_or(style)
+        } else {
+            style
+        };
+        if s.initial_letter == lode_css::InitialLetter::Normal {
+            continue;
+        }
+        match &mut found {
+            Some((_, end, _)) => *end = i + 1,
+            None => found = Some((i, i + 1, s.initial_letter)),
+        }
+    }
+    found
 }
 
 /// The index of the item behind `item`, which is `items.len() + index` for the first-line style
@@ -883,6 +939,23 @@ struct Piece {
 /// OpenType features as `(tag, value)`, in the order they apply.
 type FeatureList = Vec<([u8; 4], u32)>;
 
+/// A drop cap (`initial-letter` on a `::first-letter` box): the letter's text items, its
+/// size and sink in lines, and the font it is scaled to (see [`InlineContext::item_font`]).
+struct DropCap {
+    /// Index of the first letter text item in the block's inline items.
+    first: usize,
+    /// Index after the last letter text item.
+    end: usize,
+    /// The number of lines the letter spans.
+    size: f32,
+    /// The number of lines the letter sinks into the block.
+    sink: u32,
+    /// The block's used `line-height` in px (the height of one line it spans).
+    line_height: f32,
+    /// Whether the synthetic float that shortens the following lines has been added.
+    float: bool,
+}
+
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],
     text: &'a T,
@@ -955,6 +1028,8 @@ struct InlineContext<'a, T> {
     /// The horizontal range `(left, right)` of the line being built: the content box minus the
     /// margin boxes of the floats beside the line (see [`Self::refresh_range`]).
     range: (f32, f32),
+    /// The drop cap of the block, when the first letter has a non-normal `initial-letter`.
+    drop: Option<DropCap>,
     /// The height of the tallest atomic inline on the line being built, once it exceeds the
     /// strut: the floats beside the line are those that intersect this extent (0 when none).
     line_ext: f32,
@@ -1159,6 +1234,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             return *f;
         }
         let f = match self.item_style(item) {
+            Some(style) if self.is_cap_item(item) => self.cap_font(style),
             Some(style) => vertical_metrics(self.text, style),
             None => self.cur_strut(),
         };
@@ -1166,6 +1242,60 @@ impl<T: TextSystem> InlineContext<'_, T> {
             *slot = Some(f);
         }
         f
+    }
+
+    /// Whether the drop cap's synthetic layout is active: a drop cap in a plain left-to-right
+    /// paragraph (right-to-left and bidi paragraphs are not supported).
+    fn cap_active(&self) -> bool {
+        self.drop.is_some() && !self.rtl && self.bidi.is_none()
+    }
+
+    /// Whether `item` (which may be a first-line item index) is a text item of the drop cap's
+    /// letter.
+    fn is_cap_item(&self, item: usize) -> bool {
+        if !self.cap_active() {
+            return false;
+        }
+        let Some(cap) = &self.drop else {
+            return false;
+        };
+        let real = self.real(item);
+        real >= cap.first && real < cap.end
+    }
+
+    /// The font of the drop cap's letter: the letter's font scaled so that its content height
+    /// (`ascent + descent`, the closest metric to cap height the engine has) spans `size` lines
+    /// of the block's `line-height`. Its line metrics stay those of the strut so the line box
+    /// keeps its normal height and baseline; the fragment is placed at the cap's own baseline
+    /// (see [`Self::finish_line`]).
+    fn cap_font(&self, style: &ComputedStyle) -> ItemFont {
+        let base = vertical_metrics(self.text, style);
+        let Some(cap) = &self.drop else {
+            return base;
+        };
+        let target = finite(cap.size * cap.line_height);
+        let content = finite(base.ascent + base.descent);
+        let size = if content > 0.0 && target > 0.0 {
+            finite(base.size * target / content).clamp(0.0, MAX_FONT_SIZE)
+        } else {
+            base.size
+        };
+        let m = self.text.metrics(base.font, size);
+        let line = self.cur_strut();
+        ItemFont {
+            font: base.font,
+            size,
+            above: line.above,
+            below: line.below,
+            ascent: finite(m.ascent),
+            descent: finite(m.descent),
+            line_height: target,
+            x_height: if base.size > 0.0 {
+                finite(base.x_height * (size / base.size))
+            } else {
+                0.0
+            },
+        }
     }
 
     /// Computes the OpenType features of `item`'s style for [`Self::item_features`], once per
@@ -2196,6 +2326,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// `carry`, start edges left at the end of the line (no content follows them on it) are taken
     /// off and returned for the next line.
     fn finish_line(&mut self, para: &str, mut pieces: Vec<Piece>, carry: bool) -> Vec<Piece> {
+        let first_line = self.lines.is_empty();
         // Hanging spaces after the last content go; end edges after them stay.
         let last_content = pieces.iter().rposition(|p| !p.hang && p.edge == Edge::None);
         let mut index = 0;
@@ -2475,6 +2606,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 k.and_then(|k| rel.get(k).copied()).unwrap_or((0.0, 0.0))
             })
             .collect();
+        let mut cap_box: Option<(f32, f32, f32)> = None;
+        let mut cap_width = 0.0f32;
         for (run_index, (item, text, glyphs, width, small, _)) in runs.drain(..).enumerate() {
             let base = align.baseline(align.runs.get(run_index).copied());
             if let Some(xs) = &xs {
@@ -2575,6 +2708,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 continue;
             };
             let f = self.item_font(item);
+            let is_cap = self.is_cap_item(item);
+            let cap_span = if is_cap {
+                self.drop.as_ref().map(|cap| {
+                    let top = finite(self.y + (cap.sink as f32 - cap.size) * cap.line_height);
+                    let bottom = finite(top + cap.size * cap.line_height);
+                    cap_width = finite(cap_width + width);
+                    (finite(top + f.ascent), top, bottom)
+                })
+            } else {
+                None
+            };
+            let base = match cap_span {
+                Some((baseline, _, _)) => baseline,
+                None => base,
+            };
             let ink_size = if small {
                 f.size * SMALL_CAPS_SCALE
             } else {
@@ -2619,6 +2767,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 && (dx != 0.0 || dy != 0.0)
             {
                 crate::coords::shift_fragment(&mut fragment, dx, dy);
+            }
+            if let Some((_, top, bottom)) = cap_span {
+                cap_box = Some((fragment.origin.x, top, bottom));
             }
             fragments.push(fragment);
             pen = finite(pen + width);
@@ -2792,6 +2943,24 @@ impl<T: TextSystem> InlineContext<'_, T> {
             atomics,
             inline_boxes: boxes,
         });
+        // The drop cap shortens the lines after the first that overlap it like a left float,
+        // in this inline formatting context only (the block does not grow to contain it).
+        if first_line
+            && !self.probe
+            && let Some((x, top, bottom)) = cap_box
+        {
+            let add = match self.drop.as_mut() {
+                Some(cap) if !cap.float => {
+                    cap.float = true;
+                    true
+                }
+                _ => false,
+            };
+            if add {
+                self.floats
+                    .add_initial(lode_css::Float::Left, x, cap_width, top, bottom);
+            }
+        }
         self.y = finite(self.y + height);
         self.line_ext = 0.0;
         self.refresh_range();

@@ -1761,6 +1761,27 @@ pub struct HangingPunctuation {
     pub end: HangingEnd,
 }
 
+/// Most lines an `initial-letter` size or sink can span (`MAX_INITIAL_LETTER_LINES`, see
+/// `docs/SECURITY_MODEL.md`).
+pub const MAX_INITIAL_LETTER_LINES: u32 = 1_000_000;
+
+/// `initial-letter` (CSS Inline Layout 3 §3.1), not inherited. Applies to `::first-letter`.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum InitialLetter {
+    /// No drop cap.
+    #[default]
+    Normal,
+    /// A drop cap spanning `size` lines and sinking `sink` lines into the block.
+    Drop {
+        /// The number of lines the letter spans (1..=[`MAX_INITIAL_LETTER_LINES`], may be
+        /// fractional).
+        size: f32,
+        /// The number of lines the letter sinks into the block
+        /// (1..=[`MAX_INITIAL_LETTER_LINES`]).
+        sink: u32,
+    },
+}
+
 /// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
 /// 1em of the font the line is drawn with); lengths compute to px.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -2605,6 +2626,8 @@ pub struct ComputedStyle {
     pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// `hanging-punctuation` (inherited).
     pub hanging_punctuation: HangingPunctuation,
+    /// `initial-letter` (not inherited): the drop cap of a `::first-letter` box.
+    pub initial_letter: InitialLetter,
     /// Inherited. `text-emphasis-style`.
     pub text_emphasis_style: TextEmphasisStyle,
     /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
@@ -2894,6 +2917,7 @@ impl Default for ComputedStyle {
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             hanging_punctuation: HangingPunctuation::default(),
+            initial_letter: InitialLetter::Normal,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
             text_emphasis_position: TextEmphasisPosition::default(),
@@ -3568,6 +3592,7 @@ impl StyledDocument {
                 Prop::TextDecorationSkipInk => {
                     s.text_decoration_skip_ink = fl.text_decoration_skip_ink
                 }
+                Prop::InitialLetter => s.initial_letter = fl.initial_letter,
                 Prop::TextShadow => s.text_shadow = fl.text_shadow.clone(),
                 Prop::VerticalAlign => s.vertical_align = fl.vertical_align.clone(),
                 Prop::TextDecorationLine

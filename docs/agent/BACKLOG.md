@@ -2276,9 +2276,15 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   `lode-layout` `inline.rs` (`hanging_widths`): the glyph is excluded from alignment and
   justification and drawn outside the line box. Deviation (documented in the roadmap): line
   breaking still counts the hanging glyph. Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs`.
-- [ ] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
+- [x] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
   to span N lines and sink it, with the following lines wrapping around it like a float. Layout
   tests with Ahem (the letter's box and the inline offset of lines 1 to N) and a pixel test.
+  Done: parsed, computed, capped at `MAX_INITIAL_LETTER_LINES`, serialized, and cascaded for
+  `::first-letter`; the letter's font size scales its content height (`ascent + descent`; no cap
+  height metric) to `size` lines of the block's `line-height`, its top is `(sink - size)` lines
+  from the block top and the next `sink` lines shorten beside it with an inline-context-only left
+  float (the block does not grow). Tests: `lode-css/tests/css.rs`,
+  `lode-layout/src/tests/initial_letter.rs`, `crates/lodestone/tests/first_letter.rs`.
 - [ ] `contain-intrinsic-size` (and the `-width`/`-height`/logical longhands, `auto <length>`) and
   `content-visibility: visible | hidden | auto`: `hidden` skips the subtree's painting and uses the
   contain-intrinsic size with size containment; `auto` paints only when the box intersects the

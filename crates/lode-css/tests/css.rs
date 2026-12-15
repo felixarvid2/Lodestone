@@ -7630,3 +7630,90 @@ fn hanging_punctuation_parses_and_inherits() {
     assert!(s.get(inner).unwrap().hanging_punctuation.first);
     assert!(!s.get(own).unwrap().hanging_punctuation.first);
 }
+
+// ---------- initial-letter ----------
+
+#[test]
+fn initial_letter_parses_computes_and_clamps() {
+    use lode_css::InitialLetter as I;
+    let il = |v: &str| one(&format!("initial-letter: {v}")).initial_letter;
+    assert_eq!(one("color: red").initial_letter, I::Normal);
+    assert_eq!(il("normal"), I::Normal);
+    assert_eq!(il("2"), I::Drop { size: 2.0, sink: 2 });
+    // Fractional size: the sink defaults to the ceiling.
+    assert_eq!(il("1.5"), I::Drop { size: 1.5, sink: 2 });
+    assert_eq!(il("2.5 3"), I::Drop { size: 2.5, sink: 3 });
+    assert_eq!(il("3 2"), I::Drop { size: 3.0, sink: 2 });
+    assert_eq!(il("2 5"), I::Drop { size: 2.0, sink: 5 });
+    // Capped at MAX_INITIAL_LETTER_LINES.
+    let m = lode_css::MAX_INITIAL_LETTER_LINES as f32;
+    assert_eq!(
+        il("9999999"),
+        I::Drop {
+            size: m,
+            sink: lode_css::MAX_INITIAL_LETTER_LINES
+        }
+    );
+    assert_eq!(
+        il("2 9999999"),
+        I::Drop {
+            size: 2.0,
+            sink: lode_css::MAX_INITIAL_LETTER_LINES
+        }
+    );
+    // Invalid: a size below 1, a non-integer or zero sink, extra components, normal with a
+    // sink, other units and functions.
+    for v in [
+        "", "auto", "0", "-1", "0.5", "0 1", "1 0", "1 1.5", "2.5 2.5", "2 3 4", "normal 2",
+        "2 normal", "2 px", "2 2px", "calc(2)", "2, 3", "foo",
+    ] {
+        let s = one(&format!("initial-letter: 3; initial-letter: {v}"));
+        assert_eq!(s.initial_letter, I::Drop { size: 3.0, sink: 3 }, "{v:?}");
+    }
+    // CSS-wide keywords reset and inherit.
+    for v in ["initial", "unset"] {
+        let s = one(&format!("initial-letter: 3; initial-letter: {v}"));
+        assert_eq!(s.initial_letter, I::Normal, "{v}");
+    }
+    assert_eq!(
+        one("initial-letter: 3; initial-letter: inherit").initial_letter,
+        I::Normal
+    );
+}
+
+#[test]
+fn initial_letter_is_not_inherited_and_serializes() {
+    use lode_css::InitialLetter as I;
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "display: block; initial-letter: 3 2")],
+    );
+    let inner = el(&mut d, outer, "span", &[("style", "color: red")]);
+    let own = el(&mut d, outer, "b", &[("style", "initial-letter: normal")]);
+    let s = styled_only_style(&d);
+    assert_eq!(
+        s.get(outer).unwrap().initial_letter,
+        I::Drop { size: 3.0, sink: 2 }
+    );
+    assert_eq!(s.get(inner).unwrap().initial_letter, I::Normal);
+    assert_eq!(s.get(own).unwrap().initial_letter, I::Normal);
+    let value =
+        |style: &ComputedStyle| computed_property_value(style, "initial-letter", None).unwrap();
+    assert_eq!(value(&ComputedStyle::default()), "normal");
+    assert_eq!(value(&one("initial-letter: 2")), "2 2");
+    assert_eq!(value(&one("initial-letter: 2.5")), "2.5 3");
+    assert_eq!(value(&one("initial-letter: 3 2")), "3 2");
+    // The ::first-letter cascade takes it; it does not inherit from the element.
+    let css = author("div::first-letter { initial-letter: 4 }");
+    let st = compute_styles(&d, &[&css]);
+    let fl = st.first_letter_style(outer, s.get(outer).unwrap()).unwrap();
+    assert_eq!(fl.initial_letter, I::Drop { size: 4.0, sink: 4 });
+    // Without a declaration the letter style keeps the initial value.
+    let css = author("div::first-letter { color: red }");
+    let st = compute_styles(&d, &[&css]);
+    let fl = st.first_letter_style(outer, s.get(outer).unwrap()).unwrap();
+    assert_eq!(fl.initial_letter, I::Normal);
+}
