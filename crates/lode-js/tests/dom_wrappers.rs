@@ -951,3 +951,48 @@ fn node_list_iterators_only_wrap_the_nodes_they_return() {
     assert_eq!(c.tracked_wrappers(), initial);
     assert!(!f.doc.borrow().is_pinned(first));
 }
+
+#[test]
+fn enumerating_distinct_collection_names_obeys_the_text_limit() {
+    let f = fixture();
+    {
+        let mut d = f.doc.borrow_mut();
+        // 16 MiB of unique IDs, plus the single byte "a" of the
+        // existing paragraph. Each individual ID is within its limit.
+        for ch in b'A'..=b'P' {
+            let value = char::from(ch).to_string().repeat(1 << 20);
+            let e = d.create_element("i", vec![Attribute::new("id", value)]);
+            d.append_child(f.body, e).unwrap();
+        }
+    }
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval("var list=document.body.children;try{Reflect.ownKeys(list);false}catch(e){e.name}"),
+        s("QuotaExceededError")
+    );
+    assert_eq!(
+        c.eval("list.length===17 && list[0]===list.a && list[16].localName==='i'"),
+        Ok(Value::Bool(true))
+    );
+}
+
+#[test]
+fn enumerated_names_survive_host_edits_and_released_slots() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval("var names=document.body.children;Object.getOwnPropertyNames(names).join()"),
+        s("0,a")
+    );
+    c.collect_garbage();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.detach(f.a);
+        d.take_mutations();
+        d.collect();
+        assert!(!d.contains(f.a));
+        let e = d.create_element("i", vec![Attribute::new("id", "fresh")]);
+        d.append_child(f.body, e).unwrap();
+    }
+    assert_eq!(c.eval("!('a' in names) && !Object.hasOwn(names,'a') && names.fresh===names[0] && Object.getOwnPropertyNames(names).join()==='0,fresh'"),Ok(Value::Bool(true)));
+}

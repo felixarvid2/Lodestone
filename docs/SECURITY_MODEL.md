@@ -2170,6 +2170,11 @@ on the documents that scripts can create and modify.
 - Text: one text or comment node holds at most 16 MiB (`MAX_TEXT_BYTES`); more is
   `QuotaExceededError`. Element names for `createElement` are at most 1024 bytes
   (`InvalidCharacterError`).
+- HTMLCollection key enumeration counts each distinct nonempty ID or HTML name
+  once, including names hidden by other properties. More than 16 MiB of UTF-8 name
+  data in one enumeration throws `QuotaExceededError` before returning any keys.
+  Indexed and individual named reads remain available. A realm can retain one
+  collection's first-match index at a time. It holds no document or node pins.
 - Tree depth: an insertion (`appendChild`, `insertBefore`, `replaceChild`, a text node added by
   `textContent`) that would make the tree deeper than 512 nodes (`MAX_TREE_DEPTH`, the HTML parser's
   open-element cap, and layout is recursive) is a `HierarchyRequestError` and changes nothing. The
