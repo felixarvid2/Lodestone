@@ -426,6 +426,10 @@ lists the shared properties in definition order. Examples include
   the original request and response operations. Even when the public property is replaced,
   the private XHR path uses the same checked fetch and filtered responses. Private replies
   have no inherited promise hooks. The public fetch still resolves with a Response.
+- `timeline.js` installs PerformanceObserver and the timeline methods on the
+  original performance object. The first read drains the bounded native buffer,
+  using the initial document URL even after same-document navigation. Neither
+  a paint nor a call to `performance.now()` installs the binding.
 - `permissions.js` installs the clipboard, permission snapshots, activation and
   fullscreen interfaces as a group. Permanent getters on the original navigator
   and document stay read-only before and after the first use. Editing gives the

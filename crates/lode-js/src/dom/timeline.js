@@ -1,24 +1,17 @@
 // Separate buffers keep a page that fills Resource Timing from evicting
 // User Timing marks. Native records have already passed the origin filter.
-(function(takeNative){
+(function(P,expose,C,takeNative,initialURL){
     "use strict";
-    // Private collections are used only through methods taken before any page script.
-    const mapGet=Function.call.bind(Map.prototype.get),mapSet=Function.call.bind(Map.prototype.set),mapHas=Function.call.bind(Map.prototype.has),mapDelete=Function.call.bind(Map.prototype.delete);
-    const mapSize=Function.call.bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get);
-    const mapEntries=Function.call.bind(Map.prototype.entries),mapNext=Function.call.bind(Object.getPrototypeOf(new Map().entries()).next);
-    const setHas=Function.call.bind(Set.prototype.has),setAdd=Function.call.bind(Set.prototype.add),setClear=Function.call.bind(Set.prototype.clear);
-    // Calls fn(observer, state) for each observer, in order.
-    const eachObserver=fn=>{const it=mapEntries(observers);for(let r=mapNext(it);!r.done;r=mapNext(it))fn(r.value[0],r.value[1]);};
-    if(typeof performance==="undefined")return;
-    const p=performance, def=Object.defineProperty, freeze=Object.freeze, str=String;
-    const mark=p.mark, measure=p.measure, user=p.getEntries;
-    const queue=queueMicrotask, observers=new Map(), E=Event, SetCtor=Set, arrayFrom=Array.from;
+    const p=C.p, def=P.defineProperty, freeze=P.freeze, str=P.String, apply=P.reflectApply;
+    const mark=C.mark, measure=C.measure, user=C.user;
+    const queue=P.queueMicrotask, observers=new P.Map(), E=P.Event;
+    const slots=new P.WeakMap(), Type=P.TypeError, Exception=P.DOMException;
+    const set=P.weakMapSet, get=P.weakMapGet;
     const supported=freeze(["mark","measure","navigation","paint","resource"]);
     // The entry buffers, the observers' pending lists and the batches built from them are
     // internal: prototype-less, read and written by index, and handed to no method the page can
     // replace (the entries in them are public).
-    const bare=Object.setPrototypeOf, max=Math.max, min=Math.min, toNumber=Number;
-    const sort=Function.call.bind(Array.prototype.sort), apply=Reflect.apply;
+    const bare=P.setPrototypeOf, max=C.max, min=C.min, toNumber=C.number, sort=P.sort;
     const buffer=()=>bare([],null), add=(a,v)=>{a[a.length]=v};
     const kinds=bare(["mark","measure","navigation","paint","resource"],null);
     const known=t=>{for(let i=0;i<kinds.length;i++)if(kinds[i]===t)return true;return false};
@@ -41,25 +34,42 @@
     class PerformanceResourceTiming extends PerformanceEntry{}
     class PerformanceNavigationTiming extends PerformanceResourceTiming{}
     class PerformancePaintTiming extends PerformanceEntry{}
+    const lists=new P.WeakMap();
+    function listOf(o){
+        const list=get(lists,o);
+        if(!list)throw new Type("Illegal invocation");
+        return list;
+    }
     class PerformanceObserverEntryList{
-        constructor(list){this.list=list}
-        getEntries(){return select(this.list,()=>true)}
-        getEntriesByType(type){return select(this.list,e=>e.entryType===str(type))}
-        getEntriesByName(name,type){return select(this.list,e=>e.name===str(name)&&(type===undefined||e.entryType===str(type)))}
+        constructor(){throw new Type("Illegal constructor")}
+        getEntries(){return select(listOf(this),()=>true)}
+        getEntriesByType(type){
+            const list=listOf(this), key=str(type);
+            return select(list,e=>e.entryType===key);
+        }
+        getEntriesByName(name,type){
+            const list=listOf(this), key=str(name), kind=type===undefined?undefined:str(type);
+            return select(list,e=>e.name===key&&(kind===undefined||e.entryType===kind));
+        }
     }
     function enqueue(s,e){
-        if(!setHas(s.types,e.entryType)||s.list.length>=512)return;
-        def(s.list,s.list.length,{__proto__:null,value:e,writable:true,enumerable:true,configurable:true});
+        if(!s.types[e.entryType]||s.list.length>=512)return;
+        add(s.list,e);
         if(!pending){
             pending=true;
             queue(()=>{
                 pending=false;
                 const records=buffer();
-                eachObserver((o,s)=>{if(s.list.length){add(records,o);add(records,s.callback);add(records,take(s))}});
+                C.each(observers,(s,o)=>{
+                    if(s.list.length){add(records,o);add(records,s);add(records,take(s))}
+                });
                 for(let i=0;i<records.length;i+=3){
-                    const o=records[i],callback=records[i+1],list=records[i+2];
-                    if(!mapHas(observers,o))continue;
-                    try{apply(callback,o,[new PerformanceObserverEntryList(list),o])}catch(e){queue(()=>{throw e})}
+                    const o=records[i],s=records[i+1];
+                    // An earlier callback can disconnect and re-register a later observer.
+                    if(P.mapGet(observers,o)!==s)continue;
+                    const list=P.create(PerformanceObserverEntryList.prototype);
+                    set(lists,list,records[i+2]);
+                    try{apply(s.callback,o,[list,o])}catch(e){queue(()=>{throw e})}
                 }
             });
         }
@@ -67,53 +77,87 @@
     // The pending entries of an observer, as a new public array; empties its list.
     function take(s){const a=s.list;s.list=buffer();return select(a,()=>true)}
     function emit(e){
-        eachObserver((_,s)=>enqueue(s,e));
+        C.each(observers,s=>enqueue(s,e));
         return e;
     }
+    function observer(o){
+        const slot=get(slots,o);
+        if(!slot)throw new Type("Illegal invocation");
+        return slot;
+    }
+    function quota(){throw new Exception("Observer limit","QuotaExceededError")}
     class PerformanceObserver{
         constructor(callback){
-            if(typeof callback!=="function")throw new TypeError("Expected callback");
-            this.callback=callback;
+            if(typeof callback!=="function")throw new Type("Expected callback");
+            set(slots,this,{__proto__:null,callback,one:undefined});
         }
         static get supportedEntryTypes(){return supported}
         observe(options={}){
-            const one=options.type!==undefined;
-            if(one===(options.entryTypes!==undefined)||!one&&options.buffered!==undefined)
-                throw new TypeError("Specify type or entryTypes");
-            if(!mapHas(observers,this)&&mapSize(observers)>=64)throw new DOMException("Observer limit","QuotaExceededError");
+            const slot=observer(this);
+            const type=options.type, items=options.entryTypes, buffered=options.buffered;
+            const one=type!==undefined;
+            if(one===(items!==undefined)||!one&&buffered!==undefined)
+                throw new Type("Specify type or entryTypes");
+            // Caller-provided iterables and coercions can re-enter; finish
+            // conversion before reading the registration or charging a slot.
+            const types={__proto__:null};
+            let any=false,key;
+            if(one){
+                key=str(type);
+                any=known(key);
+            }else{
+                let count=0;
+                for(const item of items){
+                    if(++count>128)quota();
+                    const t=str(item);
+                    if(known(t)){types[t]=true;any=true}
+                }
+            }
+            if(slot.one!==undefined&&slot.one!==one)
+                throw new Exception("Cannot switch observation mode","InvalidModificationError");
+            if(!any)return;
+            let s=P.mapGet(observers,this);
+            if(!s&&C.size(observers)>=64)quota();
             drain();
-            const s=mapGet(observers,this)??{__proto__:null,types:new SetCtor(),list:buffer(),callback:this.callback,one};
-            if(s.one!==one)throw new DOMException("Cannot switch observation mode","InvalidModificationError");
-            const types=one?bare([str(options.type)],null):bare(arrayFrom(options.entryTypes,str),null);
-            if(!one)setClear(s.types);
-            for(let i=0;i<types.length;i++)if(known(types[i]))setAdd(s.types,types[i]);
-            mapSet(observers,this,s);
-            if(options.buffered){
+            slot.one=one;
+            if(!s){
+                s={__proto__:null,types,list:buffer(),callback:slot.callback};
+                P.mapSet(observers,this,s);
+            }
+            if(one)s.types[key]=true;
+            else s.types=types;
+            if(buffered){
                 const all=entries();
                 for(let i=0;i<all.length;i++){
                     const e=all[i];
-                    if(e.entryType===types[0]&&(e!==navigation||loaded))enqueue(s,e);
+                    if(e.entryType===key&&(e!==navigation||loaded))enqueue(s,e);
                 }
             }
         }
-        disconnect(){mapDelete(observers,this)}
+        disconnect(){observer(this);P.mapDelete(observers,this)}
         takeRecords(){
-            const s=mapGet(observers,this);
-            return s?take(s):[];
+            observer(this);
+            const s=P.mapGet(observers,this);
+            if(!s)return [];
+            drain();
+            return take(s);
         }
     }
-    for(const c of [PerformanceObserver,PerformanceObserverEntryList,PerformanceEntry,PerformanceResourceTiming,
-        PerformanceNavigationTiming,PerformancePaintTiming])
-        def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
+    const classes=[PerformanceObserver,PerformanceObserverEntryList,PerformanceEntry,PerformanceResourceTiming,
+        PerformanceNavigationTiming,PerformancePaintTiming];
+    for(let i=0;i<classes.length;i++){
+        const c=classes[i];
+        expose(P.global,c.name,{__proto__:null,value:c,writable:true,configurable:true});
+    }
     // Copies own fields with defineProperty: Object.assign would run setters the page put on
     // Object.prototype with the new entry.
-    const keysOf=Object.keys;
+    const keysOf=P.keys;
     const fill=(o,props)=>{
         const k=keysOf(props);
         for(let i=0;i<k.length;i++)def(o,k[i],{__proto__:null,value:props[k[i]],writable:true,enumerable:true,configurable:true});
         return o;
     };
-    const create=Object.create;
+    const create=P.create;
     const make=(ctor,props)=>freeze(fill(create(ctor.prototype),props));
     function record(name,initiatorType,startTime,end,size,status){
         const nav=initiatorType==="navigation", responseEnd=max(startTime,end);
@@ -131,14 +175,24 @@
         }
         return make(PerformanceResourceTiming,obj);
     }
-    const target=new EventTarget();
-    for(const k of ["addEventListener","removeEventListener","dispatchEvent"])
-        def(p,k,{__proto__:null,value:target[k].bind(target),configurable:true});
+    const target=new P.EventTarget();
+    let handler=null;
+    const events={
+        addEventListener(type,fn,opts){drain();return P.addEventListener(target,type,fn,opts)},
+        removeEventListener(type,fn,opts){return P.removeEventListener(target,type,fn,opts)},
+        dispatchEvent(ev){return P.dispatchEvent(target,ev)}
+    };
+    const names=keysOf(events);
+    for(let i=0;i<names.length;i++){
+        const k=names[i];
+        expose(p,k,{__proto__:null,value:events[k],configurable:true});
+    }
+    expose(p,"onresourcetimingbufferfull",{__proto__:null,configurable:true,
+        get(){return handler},
+        set(fn){drain();handler=typeof fn==="function"?fn:null}
+    });
     function drain(){
-        if(!navigation){
-            const url=typeof location==="undefined"?"about:blank":location.href;
-            navigation=record(url,"navigation",0,0,0,0);
-        }
+        if(!navigation)navigation=record(initialURL(),"navigation",0,0,0,0);
         const batch=takeNative();
         for(let i=0;i<batch.length;i++){
             const item=batch[i],name=item[0],kind=item[1],size=item[2],status=item[3],start=item[4],end=item[5];
@@ -161,8 +215,8 @@
                     full=true;
                     queue(()=>{
                         const ev=new E("resourcetimingbufferfull");
-                        target.dispatchEvent(ev);
-                        if(typeof p.onresourcetimingbufferfull==="function")p.onresourcetimingbufferfull(ev);
+                        P.dispatchEvent(target,ev);
+                        if(handler)apply(handler,p,[ev]);
                     });
                 }
             }
@@ -187,9 +241,13 @@
         getEntries:entries,
         getEntriesByType(type){return byType(str(type))},
         getEntriesByName(name,type){return byType(type===undefined?undefined:str(type),str(name))},
-        setResourceTimingBufferSize(n){capacity=min(1024,toNumber(n)>>>0);full=false},
+        setResourceTimingBufferSize(n){const size=toNumber(n)>>>0;drain();capacity=min(1024,size);full=false},
         clearResourceTimings(){drain();resources=buffer();full=false}
     };
-    for(const k of Object.keys(methods))def(p,k,{__proto__:null,value:methods[k],writable:true,configurable:true});
-    def(globalThis,"__lodeTiming",{__proto__:null,value:drain});
+    const keys=keysOf(methods);
+    for(let i=0;i<keys.length;i++){
+        const k=keys[i];
+        expose(p,k,{__proto__:null,value:methods[k],writable:true,configurable:true});
+    }
+    return drain;
 })

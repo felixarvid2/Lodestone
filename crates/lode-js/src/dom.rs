@@ -823,7 +823,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     let editing = interaction::install(ctx)?;
     permissions::install(ctx, &lazy, &protos.element, editing, ranges)?;
     capture::install(ctx)?;
-    timeline::install(ctx)?;
+    timeline::install(ctx, &lazy)?;
     xpath::install(ctx, &lazy, &protos, nodes)?;
     channels::install(ctx)?;
     storage::install_indexed(ctx, &lazy)?;

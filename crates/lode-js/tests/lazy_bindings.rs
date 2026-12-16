@@ -76,7 +76,8 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
+    const lazy = ["PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceResourceTiming",
+        "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
         "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
         "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
@@ -168,6 +169,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof PerformanceObserver",
         "typeof VisualViewport",
         "typeof DOMMatrix",
         "typeof FontFace",
@@ -375,6 +377,11 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof PerformanceObserver+typeof PerformanceObserverEntryList+typeof PerformancePaintTiming",
+        "performance.getEntries()[0] instanceof PerformanceNavigationTiming ? typeof PerformanceEntry : 'bad'",
+        "performance.getEntries=3; typeof PerformanceResourceTiming+performance.getEntries",
+        "delete performance.measure; typeof performance.removeEventListener + typeof performance.measure",
+        "performance.onresourcetimingbufferfull=()=>0; typeof performance.onresourcetimingbufferfull",
         "typeof visualViewport.width + typeof scrollX",
         "typeof document.body.clientWidth",
         "String(document.body.getClientRects().length)",
@@ -621,6 +628,9 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof PerformanceObserver",
+            "typeof PerformanceNavigationTiming",
+            "performance.getEntries()",
             "typeof visualViewport.width",
             "typeof VisualViewport",
             // This bare realm has no layout lease. A layout read installs
@@ -976,4 +986,130 @@ fn permanent_host_accessors_survive_freezing_and_reject_writes_before_first_use(
             );
         }
     })
+}
+
+#[test]
+fn unused_timings_stay_native_and_a_late_observer_gets_only_requested_history() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.record_timing("a", "script");
+        c.record_timing("first-paint", "paint");
+        c.record_timing("loadEventEnd", "milestone");
+        assert!(c.flush_timeline().is_none());
+        let pending =
+            r#"typeof Object.getOwnPropertyDescriptor(globalThis,"PerformanceObserver").get"#;
+        assert_eq!(c.eval(pending), Ok(Value::String("function".into())));
+        c.eval(
+            r#"
+            const saved=performance.getEntriesByName;
+            delete performance.getEntriesByName;
+            Object.freeze(performance);
+            let got=[];
+            const obs=new PerformanceObserver(list=>{
+                list.list=[];
+                got.push(list.getEntries().map(e=>e.name).join());
+            });
+            obs.callback=()=>got.push("replaced");
+            obs.observe({type:"resource"});
+            obs.observe({type:"paint",buffered:true});
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            c.eval("got.join()"),
+            Ok(Value::String("first-paint".into()))
+        );
+        c.record_timing("b", "script");
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval("got.join()"),
+            Ok(Value::String("first-paint,b".into()))
+        );
+        assert_eq!(
+            c.eval("saved('a').length===1 && !('getEntriesByName' in performance)"),
+            Ok(Value::Bool(true))
+        );
+    });
+}
+
+#[test]
+fn performance_observer_converts_options_once_and_bounds_registration() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let result = text(
+            &mut page,
+            r#"(()=>{
+            const obs=new PerformanceObserver(()=>{});
+            let n=0, closed=false;
+            const err=fn=>{try{fn()}catch(e){return e.name}};
+            const brand=err(()=>obs.observe.call({}, {type:"paint"}));
+            const limit=err(()=>obs.observe({entryTypes:(function*(){
+                try{for(let i=0;i<130;i++)yield "mark"}finally{closed=true}
+            })()}));
+            obs.observe({get type(){n++;return "mark"}, get buffered(){n++;return false}});
+            performance.mark("a");
+            const count=obs.takeRecords().length;
+            obs.disconnect();
+            return [brand,limit,closed,n,count,err(()=>obs.observe({entryTypes:["mark"]}))].join();
+        })()"#,
+        );
+        assert_eq!(
+            result,
+            "TypeError,QuotaExceededError,true,2,1,InvalidModificationError"
+        );
+    });
+}
+
+#[test]
+fn timeline_limits_and_reentrant_delivery_apply_to_current_registrations() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+            let log=[];
+            const empty=new PerformanceObserver(()=>{});
+            const first=new PerformanceObserver(()=>{
+                first.disconnect();
+                second.disconnect();
+                second.observe({type:"mark"});
+                performance.mark("next");
+            });
+            const second=new PerformanceObserver(list=>log.push(list.getEntries()[0].name));
+            first.observe({type:"mark"});
+            second.observe({type:"mark"});
+            for(let i=0;i<62;i++)new PerformanceObserver(()=>{}).observe({type:"paint"});
+            empty.observe({type:"unsupported"});
+            try{empty.observe({type:"measure"})}catch(e){log.push(e.name)}
+            Map.prototype.forEach=()=>{throw 0};
+            WeakMap.prototype.get=()=>{throw 0};
+            globalThis.queueMicrotask=()=>{throw 0};
+            performance.mark("old");
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            c.eval("log.join()"),
+            Ok(Value::String("QuotaExceededError,next".into()))
+        );
+        c.eval(
+            r#"
+            performance.setResourceTimingBufferSize(1);
+            performance.addEventListener("resourcetimingbufferfull",()=>log.push("listener"));
+            performance.onresourcetimingbufferfull=()=>log.push("handler");
+            EventTarget.prototype.dispatchEvent=()=>{throw 0};
+        "#,
+        )
+        .unwrap();
+        c.record_timing("a", "script");
+        c.record_timing("b", "script");
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval("log.join()"),
+            Ok(Value::String(
+                "QuotaExceededError,next,listener,handler".into()
+            ))
+        );
+    });
 }

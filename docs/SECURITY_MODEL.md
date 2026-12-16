@@ -1732,7 +1732,11 @@ after dispatch. Editor traversal stops at 8192 nodes and a single insertion at 6
 
 ### Performance timeline and messaging
 
-A realm has up to 64 PerformanceObservers with 512 queued entries each. The resource
+A realm has up to 64 registered PerformanceObservers with 512 queued entries each.
+One observe call accepts at most 128 entry type names, including unknown and
+duplicate types. Conversion stops and throws QuotaExceededError on the next item.
+Until first use the native queue retains early timings, reserving eight slots
+for navigation milestones and paint. The resource
 buffer defaults to 250 and setResourceTimingBufferSize is clamped at 1024. Native batches
 have at most 512 entries with names up to 4096 bytes. Times retain the coarse clock resolution.
 No unfiltered response headers reach the timeline.
