@@ -1038,7 +1038,9 @@ option lists. Only the option collection permits indexed writes. An index is a
 virtual property, so the collections reject `preventExtensions`.
 HTMLCollection also exposes the first match for a nonempty ID or HTML
 `name` in collection order. Indices and existing properties take precedence.
-Use `namedItem` for names such as `length` or `item`. Named lookups do not
+Use `namedItem` for names such as `length` or `item`. Visible names appear as
+read-only, non-enumerable own properties after the indices. Enumerating
+all keys is subject to the 16 MiB name budget in SECURITY_MODEL.md. Named lookups do not
 apply to NodeList or RadioNodeList. Parent, child and
 sibling navigation, `contains`, `matches` and `closest` work on detached trees too.
 Selector matching shares the cascade matcher and its work budgets. `:scope` stays

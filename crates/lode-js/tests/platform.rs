@@ -1688,3 +1688,105 @@ fn dom_collection_methods_validate_the_interface_before_arguments() {
     "###,
     );
 }
+
+#[test]
+fn html_collection_names_are_non_enumerable_own_properties() {
+    check(
+        r###"
+
+    a.setAttribute("name","also");b.setAttribute("name","also");
+    const list=m.children, sym=Symbol("s");
+    list.extra=8;list[sym]=3;
+    const keys=Reflect.ownKeys(list);
+    ok(keys.slice(0,-1).join()==="0,1,a,also,b,extra" && keys.at(-1)===sym,"order");
+    ok(Object.keys(list).join()==="0,1,extra","non-enumerable");
+    const desc=Object.getOwnPropertyDescriptor(list,"also");
+    ok(desc && desc.value===a && !desc.enumerable && !desc.writable && desc.configurable,"named descriptor");
+    ok(!Reflect.set(list,"also",10) && !Reflect.deleteProperty(list,"a"),"immutable");
+    ok(!Reflect.defineProperty(list,"b",{value:0}) && list.b===b,"define");
+    a.remove();ok(Object.getOwnPropertyDescriptor(list,"also").value===b && !Object.hasOwn(list,"a"),"first removed");
+    b.id="extra";ok(list.extra===8 && list.namedItem("extra")===b,"expando wins");
+    delete list.extra;ok(list.extra===b && !Object.keys(list).includes("extra"),"visible again");
+    "###,
+    );
+}
+
+#[test]
+fn html_collection_named_keys_follow_filter_edits_and_prototype_shadowing() {
+    check(
+        r###"
+
+    const l=m.getElementsByTagName("*"), proto=HTMLCollection.prototype;
+    a.setAttribute("name","item");b.id="length";
+    ok(Object.getOwnPropertyNames(l).join()==="0,1,a","initial");
+    a.id="constructor";b.id="02";b.setAttribute("name","__proto__");
+    ok(Object.getOwnPropertyNames(l).join()==="0,1,02","ignore builtins");
+    Object.defineProperty(proto,"02",{configurable:true,get(){return this}});
+    ok(!Object.hasOwn(l,"02") && l["02"]===l && l.namedItem("02")===b,"shadowed");
+    delete proto["02"];ok(Object.hasOwn(l,"02") && l["02"]===b,"unshadowed");
+    const d2=new DOMParser().parseFromString("<main></main>","text/html");
+    d2.adoptNode(m);a.id="new";b.id="0";
+    ok(!Object.hasOwn(l,"02") && l.new===a && l.namedItem("0")===b,"adopted");
+    ok(Object.getOwnPropertyNames(l).join()==="0,1,new" && l[0]===a,"numeric name");
+    "###,
+    );
+}
+
+#[test]
+fn named_descriptors_on_specialized_lists_return_public_controls() {
+    check(
+        r###"
+
+    m.innerHTML='<form><select name=pet><option id=dog>dog</option></select><input name=g id=r type=radio><input name=g type=radio></form>';
+    const f=m.firstChild, c=f.elements, s=c.pet, options=s.options;
+    const desc=Object.getOwnPropertyDescriptor(c,"g");
+    ok(desc && desc.value instanceof RadioNodeList && desc.value.length===2 && !desc.enumerable,"group");
+    ok(Object.getOwnPropertyNames(c).join()==="0,1,2,pet,r,g" && Object.keys(c).join()==="0,1,2","names");
+    ok(Object.getOwnPropertyDescriptor(options,"dog").value===s[0],"option");
+    ok(!Reflect.set(c,"g",7) && !Reflect.deleteProperty(options,"dog"),"writes");
+    c[2].remove();ok(Object.getOwnPropertyDescriptor(c,"g").value===c[1],"single control");
+    ok(!Object.getOwnPropertyNames(desc.value).includes("r"),"radio only indices");
+    "###,
+    );
+}
+
+#[test]
+fn enumeration_stays_consistent_during_public_prototype_lookups() {
+    check(
+        r###"
+
+    const l=m.children, old=Object.getPrototypeOf(l);
+    let once=true;
+    Object.setPrototypeOf(l,new Proxy(old,{has(t,k){
+        if(k==="b" && once){
+            once=false;
+            a.id="new";
+            Object.defineProperty(l,"a",{value:5,enumerable:true,configurable:true});
+        }
+        return Reflect.has(t,k);
+    }}));
+    const own=Reflect.ownKeys(l);
+    ok(!once && own.join()==="0,1,b,a" && l.a===5,"unique");
+    ok(l.new===a && Object.hasOwn(l,"new") && !Object.keys(l).includes("new"),"invalidation");
+    Object.setPrototypeOf(l,old);
+    ok(Object.getOwnPropertyNames(l).join()==="0,1,new,b,a","tree order");
+    "###,
+    );
+}
+
+#[test]
+fn named_option_descriptors_follow_selection_and_attribute_changes() {
+    check(
+        r###"
+
+    m.innerHTML='<select><option id=first selected>First</option><option id=last>Last</option></select>';
+    const sel=m.firstChild, active=sel.selectedOptions, all=sel.options;
+    ok(Object.getOwnPropertyNames(active).join()==="0,first","before");
+    sel.selectedIndex=1;
+    ok(!Object.hasOwn(active,"first") && Object.hasOwn(active,"last") && active.last===all[1],"selection");
+    ok(Object.getOwnPropertyNames(all).join()==="0,1,first,last","options");
+    all[1].id="updated";ok(!("last" in all) && Object.hasOwn(all,"updated") && all.updated===active[0],"rename");
+    ok(Object.getOwnPropertyNames(active).join()==="0,updated","after");
+    "###,
+    );
+}

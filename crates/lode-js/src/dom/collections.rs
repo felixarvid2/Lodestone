@@ -16,6 +16,7 @@
 
 mod cursor;
 mod indexed;
+mod names;
 
 pub(super) mod radio;
 pub(super) mod snapshot;
@@ -37,6 +38,7 @@ use super::{Builder, Shared, getter, illegal, method, type_error, wrap};
 /// `Reflect.get` (a page may replace the global one later).
 struct Unwrap {
     handler: std::cell::OnceCell<JsObject>,
+    names: names::Last,
     targets: JsWeakMap,
     reflect_get: JsObject,
 }
@@ -74,6 +76,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     indexed::install(ctx)?;
     ctx.insert_data(Rc::new(Unwrap {
         handler: std::cell::OnceCell::new(),
+        names: names::Last::default(),
         targets,
         reflect_get,
     }));
@@ -255,6 +258,8 @@ enum Collection {
         src: Source,
         #[unsafe_ignore_trace]
         cursor: cursor::Cursor,
+        #[unsafe_ignore_trace]
+        names: names::Slot,
     },
     Static(
         #[unsafe_ignore_trace] snapshot::Snapshot,
@@ -289,11 +294,21 @@ impl Collection {
     }
 
     fn named(&self, name: &str) -> JsResult<Option<(Rc<Shared>, NodeId)>> {
-        if name.is_empty() || matches!(self, Self::Static(..)) {
+        let Self::Live {
+            root, src, names, ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        if name.is_empty() {
             return Ok(None);
         }
-        let (shared, found) = self.read(|doc, mut nodes| {
-            nodes.find(|&id| {
+        let (id, shared) = super::this_wrapper(root)?;
+        let found = super::read(&shared, id, |doc| {
+            if let Some(hit) = names.lookup(&shared, id, doc, name) {
+                return hit;
+            }
+            src.iter(doc, id, None).find(|&id| {
                 doc.element(id).is_some_and(|e| {
                     e.id() == Some(name)
                         || e.namespace == Namespace::Html && e.attr("name") == Some(name)
@@ -454,10 +469,7 @@ fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     if let PropertyKey::Index(i) = &key {
         return Ok(item_value(&target, i.get() as usize)?.unwrap_or_default());
     }
-    if matches!(key, PropertyKey::String(_))
-        && !target.has_property(key.clone(), ctx)?
-        && let Some((s, node)) = named_element(&target, &key)?
-    {
+    if let Some((s, node)) = names::visible(&target, &key, ctx)? {
         return wrap(&s, node);
     }
     // The receiver is the proxy, the platform object, not the target: a page accessor on the
@@ -511,6 +523,7 @@ pub(super) fn live_list(
             root: wrap(shared, root)?,
             src,
             cursor: cursor::Cursor::default(),
+            names: names::Slot::default(),
         },
     )
 }

@@ -185,6 +185,13 @@ The private interface tag determines whether the list supports named lookup and
 whether `length`, `item` and `namedItem` accept the receiver. Check it before
 converting arguments. Never infer it from the public prototype, the current
 contents or whether the list uses the static representation.
+A named property is visible only if the name does not shadow an index, an
+expando or an inherited member. The own-key list uses collection order, ID
+before HTML name, and keeps only the first occurrence. Collect candidates
+before checking visibility because a prototype lookup can run page code.
+Descriptor reads for an enumeration can reuse one first-match table per
+realm. A form association or selection change can leave the tree revision
+unchanged, so these lists recheck the current state.
 The specialized form proxies follow the same rules except for option writes, which
 go through the select edit hook. Create a list with `new_by_tag_name`,
 `new_by_class_name` or `new_static_list`; to add another live query add a `Source` variant and its
