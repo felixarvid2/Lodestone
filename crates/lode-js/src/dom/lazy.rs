@@ -21,7 +21,9 @@
 //!   accessors on `Object.prototype`; none of them is called (`tests/lazy_bindings.rs`).
 //! - **Same result as an eager install.** The definitions are collected first and applied with
 //!   complete descriptors, so the attributes are the eager ones. A placeholder the page deleted or
-//!   replaced before the install keeps the page's choice; one it made non-configurable (by
+//!   replaced before the install keeps the page's choice. Saved getters and setters for actual
+//!   accessors serve their original descriptor, including when a page changes only the other
+//!   accessor before the install. A placeholder the page made non-configurable (by
 //!   freezing or sealing the prototype) stays and serves the binding's definition. The surfaces
 //!   are checked against an eager install by a test ([`set_eager_bindings`]). The differences
 //!   that stay: before its first use a lazy property reads as an accessor in

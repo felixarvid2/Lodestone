@@ -47,16 +47,23 @@
     // (when `hasExtra`) a value captured for it by trusted code. Returns `ensure`, which installs
     // the binding and returns what it returned: for trusted code only (the host keeps it).
     return function defer(id, targets, keys, flags, now, record, hasExtra, extra) {
-        const n = targets.length, getters = { __proto__: null }, stubs = { __proto__: null };
+        const n = targets.length, stubs = { __proto__: null };
+        const getters = { __proto__: null }, setters = { __proto__: null };
         let exports;
         // Definitions for placeholders the page made non-configurable (`Object.freeze` or `seal`
         // of the prototype before the first use): the placeholder stays and serves them.
         const kept = { __proto__: null };
         let done = false;
+        // A saved getter or setter for a real accessor always forwards to
+        // its original descriptor. The page can replace either half.
+        function accessor(i) {
+            return kept[i] !== undefined && has(kept[i], "get");
+        }
         function ours(i) {
             const d = current(targets[i], keys[i]);
             if (d === undefined) return false;
-            return flags[i] & 4 ? d.value === stubs[i] : d.get === getters[i];
+            if (flags[i] & 4) return d.value === stubs[i];
+            return d.get === getters[i] && (!accessor(i) || d.set === setters[i]);
         }
         // Definitions waiting for `flush`: the properties on the object whose placeholder
         // triggered the install, and those on the global object. Boa's inline caches record the
@@ -96,7 +103,7 @@
                     if (targets[j] !== t[i] || keys[j] !== k[i]) continue;
                     // The stand-in forwards to `kept`, also when the page saved it and then
                     // replaced or deleted the method (a wrapper calling the saved original).
-                    if (flags[j] & 4) kept[j] = d[i];
+                    if ((flags[j] & 4) || has(d[i], "get")) kept[j] = d[i];
                     // A placeholder the page deleted or replaced keeps the page's choice, as after
                     // an eager install.
                     if (!ours(j)) break;
@@ -160,17 +167,18 @@
             }
             const get = function () {
                 install(target);
-                if (ours(i)) return read(i, this);
+                if (accessor(i) || ours(i)) return read(i, this);
                 return rget(target, key, this);
             };
             const set = function (value) {
                 install(target);
-                if (ours(i)) return write(i, this, value);
+                if (accessor(i) || ours(i)) return write(i, this, value);
                 rset(target, key, value, this);
             };
             getters[i] = get;
+            if (!(flags[i] & 2)) setters[i] = set;
             def(target, key, {
-                __proto__: null, get, set: flags[i] & 2 ? undefined : set,
+                __proto__: null, get, set: setters[i],
                 enumerable: !!(flags[i] & 1), configurable: !(flags[i] & 8),
             });
         }
