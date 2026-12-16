@@ -2202,3 +2202,25 @@ fn nested_signal_cancellation_reaches_an_inflight_request_before_observers() {
         assert_eq!(wait(&mut v, 2), ["during stop stop", "rejected stop"]);
     });
 }
+
+#[test]
+fn late_timeline_keeps_the_navigation_url_across_history_edits() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p>visible</p><script>console.log('ready')</script>");
+        assert_eq!(wait(&mut v, 1), ["ready"]);
+        let _ = v.render();
+        let logs = run(
+            &mut v,
+            r#"
+            history.replaceState(null,"","/changed");
+            const observer=new PerformanceObserver(list=>{
+                console.log(list.getEntriesByType("navigation")[0].name,
+                    list.getEntriesByType("paint").length, location.pathname);
+            });
+            observer.observe({type:"navigation",buffered:true});
+            observer.observe({type:"paint",buffered:true});
+        "#,
+        );
+        assert_eq!(logs, [format!("{PAGE} 2 /changed")]);
+    });
+}

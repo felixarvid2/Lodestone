@@ -1,6 +1,9 @@
 //! Timings cross the VM boundary as filtered records, never response objects.
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
+};
 
 struct Entry {
     name: String,
@@ -12,6 +15,9 @@ struct Entry {
 }
 #[derive(Default)]
 struct Timeline {
+    // A same-document change before first use must not rename the navigation.
+    url: OnceCell<String>,
+    active: Cell<bool>,
     entries: RefCell<Vec<Entry>>,
     fetches: RefCell<HashMap<u64, (String, f64)>>,
 }
@@ -80,7 +86,9 @@ impl crate::JsContext {
     }
     pub fn flush_timeline(&mut self) -> Option<Result<crate::Value, crate::JsError>> {
         let t = self.ctx.get_data::<Timeline>()?;
-        if t.entries.borrow().is_empty() {
+        // Until a consumer asks for timings, leave filtered records in the
+        // bounded native buffer. Rendering alone must not install a JS API.
+        if !t.active.get() || t.entries.borrow().is_empty() {
             return None;
         }
         Some(self.eval("__lodeTiming()"))
@@ -89,7 +97,10 @@ impl crate::JsContext {
 fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let entries = ctx
         .get_data::<Timeline>()
-        .map(|t| t.entries.take())
+        .map(|t| {
+            t.active.set(true);
+            t.entries.take()
+        })
         .unwrap_or_default();
     let mut list = Vec::new();
     for e in entries {
@@ -108,8 +119,67 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     }
     Ok(JsArray::from_iter(list, ctx).into())
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+pub(super) fn set_url(ctx: &Context, url: &url::Url) {
+    if let Some(t) = ctx.get_data::<Timeline>() {
+        t.url.get_or_init(|| url.as_str().to_owned());
+    }
+}
+
+fn initial_url(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let name = ctx
+        .get_data::<Timeline>()
+        .and_then(|t| t.url.get())
+        .map_or("about:blank", String::as_str);
+    Ok(JsString::from(name).into())
+}
+
+pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("timeline.js"),
+    hooks: &[take, initial_url],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<()> {
+    use super::lazy::{self, HIDDEN, METHOD, READ_ONLY};
+    let g = ctx.global_object();
+    let Some(p) = g
+        .get(boa_engine::js_string!("performance"), ctx)?
+        .as_object()
+    else {
+        return Ok(());
+    };
     ctx.insert_data(Timeline::default());
-    super::platform::factory(ctx, include_str!("timeline.js"), &[take])?;
-    Ok(())
+    let original = lazy::capture(
+        ctx,
+        r#"Object.freeze({__proto__:null,
+        p:performance,mark:performance.mark,measure:performance.measure,user:performance.getEntries,
+        min:Math.min,max:Math.max,number:Number,
+        each:Function.call.bind(Map.prototype.forEach),
+        size:Function.call.bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get)
+    })"#,
+    )?;
+    let ensure = lazy.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&g, "PerformanceObserver", HIDDEN),
+            (&g, "PerformanceObserverEntryList", HIDDEN),
+            (&g, "PerformanceEntry", HIDDEN),
+            (&g, "PerformanceResourceTiming", HIDDEN),
+            (&g, "PerformanceNavigationTiming", HIDDEN),
+            (&g, "PerformancePaintTiming", HIDDEN),
+            (&p, "addEventListener", READ_ONLY),
+            (&p, "removeEventListener", READ_ONLY),
+            (&p, "dispatchEvent", READ_ONLY),
+            (&p, "onresourcetimingbufferfull", HIDDEN),
+            (&p, "mark", METHOD),
+            (&p, "measure", METHOD),
+            (&p, "getEntries", METHOD),
+            (&p, "getEntriesByType", METHOD),
+            (&p, "getEntriesByName", METHOD),
+            (&p, "setResourceTimingBufferSize", METHOD),
+            (&p, "clearResourceTimings", METHOD),
+        ],
+        Some(original),
+    )?;
+    lazy::delivery(ctx, "__lodeTiming", ensure)
 }
