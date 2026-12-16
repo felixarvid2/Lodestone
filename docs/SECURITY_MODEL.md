@@ -1720,6 +1720,12 @@ at most once per pump.
 The document retains at most 4,096 custom errors of 4,096 bytes and 4,096 associated
 elements. Their aggregate submission values have a 1 MiB budget and at most 1,024
 entries per control. Each custom state set has up to 64 names of 128 bytes.
+Its backing set is private so a borrowed Set method cannot skip those checks.
+Submission and restoration snapshots together use at most 4 MiB per realm
+(32 bytes per pair, two per UTF-16 unit plus file bytes, with a shared
+submission and state list charged once). Same-document history keeps at most
+32 of those snapshots within a separate 4 MiB budget, including 32 bytes per
+saved control. Oldest snapshots are evicted first.
 Form patterns use a linear matcher, 1,024 bytes of source, nesting 32 and 32 KiB of
 compiled state. Pattern matching rejects values over 65,536 bytes. Unsupported or
 invalid patterns are ignored. Validation shares the existing bounded control scan.

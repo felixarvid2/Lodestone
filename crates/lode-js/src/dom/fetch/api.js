@@ -235,7 +235,7 @@
         const controls=form.elements;
         for(let i=0;i<controls.length;i++){
             const c=controls[i],name=c.getAttribute("name");
-            const entries=customEntries?.(c);
+            const entries=customEntries(c);
             if(entries){
                 for(let j=0;j<entries.length;j++){
                     const pair=entries[j];if(pair[0])formEdit(fd,pair[0],pair[1],"append");
@@ -665,5 +665,16 @@
         responseHeaders:accessor(Response,"headers"),responseStatus:accessor(Response,"status"),
         responseStatusText:accessor(Response,"statusText"),responseUrl:accessor(Response,"url")
     });
-    return {__proto__:null,xhr,submit};
+    // Only branded FormData reaches here. Edits replace the list and
+    // never mutate a pair. History and the control each own their list.
+    function formSnapshot(value){
+        const data=get(formData,value);
+        return data?copy(data.list):null;
+    }
+    function restoreForm(entries){
+        const result=new FormData();
+        get(formData,result).list=copy(entries);
+        return result;
+    }
+    return {__proto__:null,xhr,submit,formSnapshot,restoreForm};
 })
