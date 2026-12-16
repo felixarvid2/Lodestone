@@ -27,6 +27,21 @@ pub const MAX_ANCESTOR_STEPS: usize = 512;
 /// Characters of a control's text (a value, a label, a textarea's content) that are used.
 pub const MAX_CONTROL_CHARS: usize = 2000;
 
+/// Script can choose an explicit direction even for a collapsed selection.
+/// Editor changes derive it from the live anchor and caret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionDirection {
+    None,
+    Forward,
+    Backward,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SelectionAnchor {
+    index: usize,
+    direction: Option<SelectionDirection>,
+}
+
 /// The edited state of the form controls of one document: values of text fields and
 /// textareas, checkedness of checkboxes and radios, the chosen option of a `select`, and the
 /// caret (a character index into the value) and the selection anchor next to it (the caret is the
@@ -42,7 +57,7 @@ pub struct FormState {
     files: std::collections::HashSet<NodeId>,
     edited: Option<(NodeId, String)>,
     carets: HashMap<NodeId, usize>,
-    anchors: HashMap<NodeId, usize>,
+    anchors: HashMap<NodeId, SelectionAnchor>,
 }
 
 impl FormState {
@@ -284,6 +299,39 @@ impl Document {
         }
     }
 
+    /// Store script direction alongside the anchor so reset, collection and
+    /// subsequent user edits cannot leave stale metadata on a JS wrapper.
+    pub fn set_directed_selection(
+        &mut self,
+        node: NodeId,
+        start: usize,
+        end: usize,
+        direction: SelectionDirection,
+    ) {
+        let start = start.min(end);
+        let (anchor, caret) = if direction == SelectionDirection::Backward {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        self.set_text_selection(node, anchor, caret);
+        if let Some(a) = self.form.anchors.get_mut(&node) {
+            a.direction = Some(direction);
+        }
+    }
+
+    /// The selection direction exposed by text controls.
+    pub fn control_direction(&self, node: NodeId) -> SelectionDirection {
+        if let Some(d) = self.form.anchors.get(&node).and_then(|a| a.direction) {
+            return d;
+        }
+        match self.control_anchor(node).cmp(&self.control_caret(node)) {
+            std::cmp::Ordering::Greater => SelectionDirection::Backward,
+            std::cmp::Ordering::Less => SelectionDirection::Forward,
+            std::cmp::Ordering::Equal => SelectionDirection::None,
+        }
+    }
+
     /// The caret of the text field or textarea `node` as a character index into its value
     /// (the end of the value if it was never placed).
     pub fn control_caret(&self, node: NodeId) -> usize {
@@ -297,6 +345,9 @@ impl Document {
         if text_kind(self, node).is_some() {
             let len = current_text(self, node).chars().count();
             self.form.carets.insert(node, caret.min(len));
+            if let Some(a) = self.form.anchors.get_mut(&node) {
+                a.direction = None;
+            }
         }
     }
 
@@ -307,7 +358,7 @@ impl Document {
         self.form
             .anchors
             .get(&node)
-            .map_or_else(|| self.control_caret(node), |&a| a.min(len))
+            .map_or_else(|| self.control_caret(node), |a| a.index.min(len))
     }
 
     /// Places (`Some`, clamped) or removes the selection anchor. Nothing is logged: like the
@@ -316,7 +367,13 @@ impl Document {
         match anchor {
             Some(a) if text_kind(self, node).is_some() => {
                 let len = current_text(self, node).chars().count();
-                self.form.anchors.insert(node, a.min(len));
+                self.form.anchors.insert(
+                    node,
+                    SelectionAnchor {
+                        index: a.min(len),
+                        direction: None,
+                    },
+                );
             }
             _ => {
                 self.form.anchors.remove(&node);
@@ -1893,6 +1950,26 @@ mod tests {
         d.set_control_anchor(t, Some(0));
         d.clear_control_anchors();
         assert_eq!(d.control_anchor(t), d.control_caret(t));
+    }
+
+    #[test]
+    fn explicit_selection_direction_expires_with_the_editor_state() {
+        use SelectionDirection::{Backward, Forward, None as Undirected};
+        let (mut d, r) = root();
+        let t = el(&mut d, r, "input", &[("value", "abc")]);
+        d.set_directed_selection(t, 0, 2, Undirected);
+        assert_eq!(d.control_direction(t), Undirected);
+        assert_eq!(d.control_selection(t), Some((0, 2)));
+        d.set_control_caret(t, 1);
+        assert_eq!(d.control_direction(t), Forward);
+        d.set_directed_selection(t, 2, 2, Backward);
+        assert_eq!(d.control_direction(t), Backward);
+        d.set_control_value(t, "xy");
+        assert_eq!(d.control_direction(t), Undirected);
+        d.set_directed_selection(t, 1, 2, Backward);
+        assert_eq!((d.control_anchor(t), d.control_caret(t)), (2, 1));
+        d.reset_control(t);
+        assert_eq!(d.control_direction(t), Undirected);
     }
 
     #[test]

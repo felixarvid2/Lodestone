@@ -731,7 +731,9 @@ documents and XML parsing through this API remain unsupported.
 form owner. `form.reset()` dispatches a cancelable event and restores the default state.
 Selectedness is separate from the `selected` attribute. The selection API converts UTF-16
 indices to the character offsets used by the editor. An offset inside a surrogate pair
-snaps to the preceding character boundary. `focus()` and `blur()` update document focus.
+snaps to the preceding character boundary, including for range replacement. Direction lives
+with the editor anchor and clears on a new value or reset. Repeating a selection does not
+queue another notification. `focus()` and `blur()` update document focus.
 The View emits bubbling `input` events for edits. Text controls commit on blur or
 single-line Enter, while toggles, selects and sliders commit each change. Assigning a
 value in script is silent.
