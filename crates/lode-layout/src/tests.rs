@@ -45,6 +45,7 @@ mod aspect;
 mod bfc;
 mod block_reuse;
 mod box_reuse;
+mod contain_intrinsic;
 mod coords;
 mod emphasis;
 mod float_lines;
