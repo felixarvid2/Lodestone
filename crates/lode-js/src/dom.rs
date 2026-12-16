@@ -814,7 +814,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     web::install_context(ctx)?;
     fetch::install_signals(ctx)?;
     sheets::install(ctx, &lazy, &protos)?;
-    custom::install(ctx)?;
+    custom::install(ctx, &lazy)?;
     markup::xml::install(ctx)?;
     dialogs::install(ctx)?;
     layers::install(ctx)?;

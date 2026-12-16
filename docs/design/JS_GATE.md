@@ -422,10 +422,17 @@ lists the shared properties in definition order. Examples include
 - `reader.js` installs `FileReader` and `ProgressEvent` together. A private driver retained
   by XHR installs them at the first progress event if necessary. File reads use the original
   Blob byte operation at a microtask checkpoint and check the read identity after each event.
-- `fetch/xhr.js` installs `XMLHttpRequest` independently. Attaching the network captures
-  the original request and response operations. Even when the public property is replaced,
-  the private XHR path uses the same checked fetch and filtered responses. Private replies
-  have no inherited promise hooks. The public fetch still resolves with a Response.
+- Attaching the network captures the private transport, abort, binary and text
+  operations in `fetch/capture.js`. The first use of Fetch, FormData, sendBeacon,
+  XHR or the form submission driver installs `fetch/api.js`. The latter two
+  use a private installer even when the page removed the public classes.
+  Only using XHR installs `fetch/xhr.js`. Its request and response operations
+  are captured before exposing the new classes. Private replies have no
+  inherited promise hooks. The public fetch still resolves with a Response.
+- `custom.js` installs the registry on first access to `customElements` or
+  `CustomElementRegistry`. Only the first successful definition connects the
+  registry to the construction, adoption and reaction hooks. References saved
+  before that point keep working, including when their prototypes are frozen.
 - `timeline.js` installs PerformanceObserver and the timeline methods on the
   original performance object. The first read drains the bounded native buffer,
   using the initial document URL even after same-document navigation. Neither
@@ -572,11 +579,10 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
 - **What stays eager, and why.** `walk.js` and
   traversal (only the core DOM operations that other shims bind at
   install), the native `DOMRect` and `getBoundingClientRect` operations captured by ranges
-  and observers, `fetch/api.js` (entered from Rust when
-  a response arrives), and custom elements (`custom.js`
-  redefines the core `HTMLElement` constructor, `Element.prototype` `localName` and `tagName`
-  and `document.createElement`, so every page reaches it). Each would need its readers changed to
-  go through `ensure` first, or a split of the binding.
+  and observers, the native transport and completion callback in `fetch.rs`,
+  and the shared DOM entry points in `custom_core.js`.
+  These include `HTMLElement`, `localName`, `tagName`, `createElement`, `cloneNode`,
+  `importNode` and `adoptNode`. They delegate to the registry after activation.
 
 ### Wired in (D16)
 
