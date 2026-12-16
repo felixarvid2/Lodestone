@@ -1182,6 +1182,7 @@ fn attribute_limit_reclaims_removed_and_collected_entries_before_refusing() {
         for i in 0..1024 {
             d.set_attribute(f.a, &format!("data-k{i}"), "v");
         }
+        d.set_attribute(f.a, "last-untracked", "v");
     }
     assert_eq!(
         c.eval(
@@ -1194,6 +1195,20 @@ fn attribute_limit_reclaims_removed_and_collected_entries_before_refusing() {
         "#
         ),
         s("QuotaExceededError,v,true")
+    );
+    // A map removal must return a wrapper. On exhaustion leave the
+    // attribute intact. The string-only API needs no extra slot.
+    assert_eq!(
+        c.eval(
+            r#"
+            let removeError;
+            try{map.removeNamedItem("last-untracked")}catch(e){removeError=e.name}
+            const kept=el.hasAttribute("last-untracked");
+            el.removeAttributeNS(null,"last-untracked");
+            [removeError,kept,el.hasAttribute("last-untracked")].join()
+        "#
+        ),
+        s("QuotaExceededError,true,false")
     );
     assert_eq!(
         c.eval("el.removeAttribute('id'); const next=map[1023]; [refs[0].value,next.name].join()"),

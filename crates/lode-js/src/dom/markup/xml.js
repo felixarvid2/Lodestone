@@ -95,4 +95,9 @@
         if(arguments.length<2)throw new Invalid("Expected namespace and local name");
         return op("attribute",this,string(ns??""),string(local));
     });
+    method(E,"removeAttributeNS",function(ns,local){
+        op("element",this);
+        if(arguments.length<2)throw new Invalid("Expected namespace and local name");
+        return op("removeAttribute",this,string(ns??""),string(local));
+    });
 })

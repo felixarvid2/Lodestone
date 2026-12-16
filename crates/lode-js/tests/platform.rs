@@ -2789,3 +2789,101 @@ fn foreign_qualified_names_obey_the_existing_attribute_quota() {
     "###,
     );
 }
+
+#[test]
+fn attribute_node_removal_requires_the_current_handle_and_not_just_the_name() {
+    check(
+        r###"
+        const attr=a.attributes.id, other=b.attributes.id;
+        const mo=new MutationObserver(()=>{});
+        mo.observe(a,{attributes:true,attributeOldValue:true});
+        throws("NotFoundError",()=>a.removeAttributeNode(other));
+        throws("TypeError",()=>a.removeAttributeNode({name:"id",ownerElement:a}));
+        throws("TypeError",()=>a.removeAttributeNode(null));
+        throws("TypeError",()=>a.removeAttributeNode.call(d,attr));
+        ok(mo.takeRecords().length===0&&a.attributes.id===attr,"preflight");
+        ok(a.removeAttributeNode(attr)===attr&&attr.ownerElement===null&&attr.value==="a","removed object");
+        a.id="new";
+        throws("NotFoundError",()=>a.removeAttributeNode(attr));
+        ok(a.attributes.id!==attr&&a.id==="new","detached");
+        const rs=mo.takeRecords();
+        ok(rs.length===2&&rs[0].oldValue==="a"&&rs[1].oldValue===null&&rs[0].attributeName==="id","exactly once");
+        mo.disconnect();
+    "###,
+    );
+}
+
+#[test]
+fn map_removal_returns_detached_attributes_and_preserves_surviving_names() {
+    check(
+        r###"
+        const e=new DOMParser().parseFromString('<r xmlns:p="u"><x p:k="a" k="b" p:K="c"/></r>',"application/xml").documentElement.firstChild;
+        const map=e.attributes,first=map[0],local=map[1],upper=map[2];
+        throws("NotFoundError",()=>map.removeNamedItem("K"));
+        throws("NotFoundError",()=>map.removeNamedItemNS("other","k"));
+        ok(map.removeNamedItemNS("u","k")===first&&first.value==="a"&&first.ownerElement===null,"ns");
+        ok(map[0]===local&&map[1]===upper&&map.length===2,"indexes");
+        ok(map.removeNamedItem("p:K")===upper&&upper.value==="c"&&upper.namespaceURI==="u","qualified");
+        const y=e.removeAttributeNS(null,"k");
+        ok(y===undefined&&local.ownerElement===null&&map.length===0,"local");
+        ok(e.removeAttributeNS("u","missing")===undefined,"missing");
+        throws("NotFoundError",()=>map.removeNamedItem("k"));
+    "###,
+    );
+}
+
+#[test]
+fn attribute_removers_use_captured_operations_and_convert_before_lookup() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument();
+        let calls=0;
+        const arg=(to,name)=>({toString(){++calls;to.adoptNode(m);return name}});
+        const map=a.attributes, id=map.id;
+        const elemRemove=Element.prototype.removeAttributeNode;
+        const nsRemove=Element.prototype.removeAttributeNS;
+        const byName=NamedNodeMap.prototype.removeNamedItem;
+        const byNs=NamedNodeMap.prototype.removeNamedItemNS;
+        function trap(){throw Error("page hook")}
+        Element.prototype.removeAttribute=trap;
+        Element.prototype.getAttributeNode=trap;
+        NamedNodeMap.prototype.getNamedItemNS=trap;
+        Object.defineProperty(Attr.prototype,"name",{get:trap});
+        Object.defineProperty(Attr.prototype,"ownerElement",{get:trap});
+        for(const [f,self] of [[nsRemove,a],[byNs,map]]){
+            throws("TypeError",()=>f.call(self,arg(other,"")));
+            throws("TypeError",()=>f.call({},arg(other,""),"x"));
+        }
+        throws("TypeError",()=>byName.call({},arg(other,"")));
+        ok(calls===0,"no coercion");
+        ok(byName.call(map,arg(other,"ID"))===id&&id.ownerDocument===other&&a.id==="","name");
+        a.id="v";
+        ok(byNs.call(map,arg(d,""),arg(other,"id")).value==="v"&&a.id==="","namespace");
+        a.id="last";
+        nsRemove.call(a,null,arg(d,"id"));
+        ok(!a.hasAttribute("id")&&a.ownerDocument===d&&calls===4,"element");
+        const bId=b.attributes.id;
+        ok(elemRemove.call(b,bId)===bId&&b.id==="","handle");
+    "###,
+    );
+}
+
+#[test]
+fn removing_a_missing_content_attribute_preserves_the_idl_handler() {
+    check(
+        r###"
+        let n=0;
+        const fn=()=>{++n};
+        a.onclick=fn;
+        a.removeAttribute("onclick");
+        a.removeAttributeNS(null,"onclick");
+        a.dispatchEvent(new Event("click"));
+        ok(n===1&&a.onclick===fn,"retained");
+        a.setAttribute("onclick","void 0");
+        a.onclick=fn;
+        a.attributes.removeNamedItem("ONCLICK");
+        a.dispatchEvent(new Event("click"));
+        ok(n===1&&a.onclick===null,"removed");
+    "###,
+    );
+}

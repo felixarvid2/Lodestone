@@ -337,8 +337,18 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             (e.namespace == Namespace::Xml && !prefix.is_empty()).then(|| prefix.to_owned()),
         ));
     }
-    if matches!(action.as_str(), "attribute" | "hasAttribute") {
+    if matches!(
+        action.as_str(),
+        "attribute" | "hasAttribute" | "removeAttribute"
+    ) {
         let attr = find_attribute(&doc, id, e, &text(2), &text(3));
+        if action == "removeAttribute" {
+            if let Some(name) = attr.map(Attribute::qualified_name) {
+                drop(doc);
+                dom::node::remove_named_attribute(&shared, id, &name)?;
+            }
+            return Ok(JsValue::undefined());
+        }
         if action == "hasAttribute" {
             return Ok(attr.is_some().into());
         }
@@ -395,6 +405,7 @@ pub(in crate::dom) fn install(
             (element, "lookupNamespaceURI", METHOD),
             (element, "hasAttributeNS", METHOD),
             (element, "getAttributeNS", METHOD),
+            (element, "removeAttributeNS", METHOD),
         ],
         Some(ops),
     )?;

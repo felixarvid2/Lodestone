@@ -490,7 +490,7 @@ lists the shared properties in definition order. Examples include
   Every read checks the current tree scope. Removed and collected targets
   cannot be replaced by a later element reusing the same node slot.
 - `attributes.js` installs `Element.attributes`, `getAttributeNode`, `getAttributeNodeNS`,
-  `Attr` and `NamedNodeMap` together.
+  `removeAttributeNode`, `Attr` and `NamedNodeMap` together.
   `traversal.js` captures the attribute operations when attaching the document. XPath uses
   the same private attribute cache. Ordinary node queries need no attribute wrappers.
 - `iterators.js` installs `TreeWalker`, `NodeIterator`, `NodeFilter` and both document factories.
@@ -1043,8 +1043,12 @@ levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scri
 
 ### DOM traversal, mutation and document lifecycle
 
-The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a read-only
-`NamedNodeMap`. The two `getAttributeNode` methods, map lookups and XPath share
+The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a live
+`NamedNodeMap` with read-only indices and names. `removeNamedItem` and
+`removeNamedItemNS` return the detached attribute or throw `NotFoundError`.
+`removeAttributeNode` requires the attached object itself. `removeAttributeNS`
+does nothing for an absent attribute and requires no attribute wrapper.
+The two `getAttributeNode` methods, map lookups and XPath share
 a weak cache of up to 1,024 live, attached wrappers per element. Only an embedder can
 supply more attributes. Creating a wrapper over this limit throws `QuotaExceededError`
 until a slot is freed. Existing objects and ordinary string reads still work.
