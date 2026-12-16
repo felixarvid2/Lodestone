@@ -135,7 +135,7 @@ fn initial_url(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("timeline.js"),
-    hooks: &[take, initial_url, super::event_handlers::buffer_handler],
+    hooks: &[take, initial_url, super::event_handlers::target_handler],
 };
 
 pub(super) fn install(

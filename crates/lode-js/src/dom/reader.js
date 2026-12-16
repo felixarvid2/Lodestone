@@ -1,6 +1,6 @@
 // Installed on demand. Only the private Blob byte hook supplies data.
 // XHR reaches progressEvent through the same per-realm installation.
-(function(P,share,K,base64,blob,binary,charset){
+(function(P,share,K,base64,blob,binary,charset,handler){
     "use strict";
     const slots=new P.WeakMap(), progress=new P.WeakMap();
     const get=P.weakMapGet, set=P.weakMapSet;
@@ -78,7 +78,7 @@
         });
     }
     class FileReader extends P.EventTarget{
-        constructor(){super();set(slots,this,{__proto__:null,ready:0,id:0,result:null,error:null,handlers:{__proto__:null}})}
+        constructor(){super();set(slots,this,{__proto__:null,ready:0,id:0,result:null,error:null})}
         get readyState(){return state(this).ready}
         get result(){return state(this).result}
         get error(){return state(this).error}
@@ -105,13 +105,8 @@
     for(let i=0;i<types.length;i++){
         const type=types[i];
         define(FileReader.prototype,"on"+type,{__proto__:null,configurable:true,enumerable:true,
-            get(){return state(this).handlers[type]??null},
-            set(fn){
-                const h=state(this).handlers;
-                if(h[type])P.removeEventListener(this,type,h[type]);
-                h[type]=typeof fn==="function"?fn:null;
-                if(h[type])P.addEventListener(this,type,fn);
-            }
+            get(){state(this);return handler(this,type)},
+            set(fn){state(this);handler(this,type,fn)}
         });
     }
     share(P.global,"FileReader",{__proto__:null,value:FileReader,writable:true,configurable:true});

@@ -404,33 +404,40 @@ fn this_handler(this: &JsValue, ty: &str, ctx: &mut Context) -> JsResult<(Recv, 
             .ok_or_else(illegal)?;
             Ok((Recv::Key(owner), shared))
         }
-        Recv::Obj(_) if ty == BUFFER_FULL => Ok((recv, shared)),
         Recv::Obj(_) => Err(illegal()),
     }
 }
 
-const BUFFER_FULL: &str = "resourcetimingbufferfull";
-
-/// Only the private timeline binding passes its original Performance target.
-/// Reassigning keeps the listener's position and updates its script origin.
-/// Clearing it removes the listener, even during dispatch.
-pub(super) fn buffer_handler(
+/// The private Performance, FileReader and XHR bindings supply a branded
+/// EventTarget and a fixed event name. They have no content attributes.
+/// Removing a handler frees its slot, even during dispatch.
+pub(super) fn target_handler(
     _: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
-    let (target, values) = args.split_first().ok_or_else(illegal)?;
+    let [target, name, values @ ..] = args else {
+        return Err(illegal());
+    };
+    let (recv, shared) = events::this_recv(target, ctx)?;
+    if !matches!(recv, Recv::Obj(_)) {
+        return Err(illegal());
+    }
+    let ty = name
+        .as_string()
+        .ok_or_else(illegal)?
+        .to_std_string_escaped();
     if values.is_empty() {
-        return handler_get(BUFFER_FULL, target, ctx);
+        return read_handler(&shared, &recv, &ty, ctx);
     }
-    if values[0].as_callable().is_some() {
-        return handler_set(BUFFER_FULL, target, values, ctx);
+    if let Some(f) = values[0].as_callable() {
+        let value = HandlerValue::Func(f, Origin(shared.events.current_location()));
+        return write_handler(&shared, &recv, &ty, value);
     }
-    let (recv, shared) = this_handler(target, BUFFER_FULL, ctx)?;
     let removed = events::read_list(&shared, &recv, |listeners| {
         listeners
             .iter()
-            .find(|l| &*l.ty == BUFFER_FULL && matches!(l.cb, Cb::Handler(_)))
+            .find(|l| *l.ty == ty && matches!(l.cb, Cb::Handler(_)))
             .map(|l| l.removed.clone())
     });
     if let Some(flag) = removed {
@@ -442,10 +449,19 @@ pub(super) fn buffer_handler(
 fn handler_get(ty: &'static str, this: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
     let (recv, shared) = this_handler(this, ty, ctx)?;
     ensure_for_dispatch(&shared, &recv, ty);
-    let cell = events::read_list(&shared, &recv, |l| handler_cell(l, ty));
+    read_handler(&shared, &recv, ty, ctx)
+}
+
+fn read_handler(
+    shared: &Rc<Shared>,
+    recv: &Recv,
+    ty: &str,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let cell = events::read_list(shared, recv, |l| handler_cell(l, ty));
     match cell {
         None => Ok(JsValue::null()),
-        Some(c) => Ok(resolve(&shared, ctx, &c)?.map_or_else(JsValue::null, JsValue::from)),
+        Some(c) => Ok(resolve(shared, ctx, &c)?.map_or_else(JsValue::null, JsValue::from)),
     }
 }
 
@@ -462,11 +478,20 @@ fn handler_set(
         None => HandlerValue::None,
     };
     ensure_for_dispatch(&shared, &recv, ty);
-    let existing = events::read_list(&shared, &recv, |l| handler_cell(l, ty));
+    write_handler(&shared, &recv, ty, value)
+}
+
+fn write_handler(
+    shared: &Rc<Shared>,
+    recv: &Recv,
+    ty: &str,
+    value: HandlerValue,
+) -> JsResult<JsValue> {
+    let existing = events::read_list(shared, recv, |l| handler_cell(l, ty));
     match existing {
         Some(c) => *c.borrow_mut() = value,
         None if matches!(value, HandlerValue::None) => {}
-        None => events::push_listener(&shared, &recv, new_handler(ty, value))?,
+        None => events::push_listener(shared, recv, new_handler(ty, value))?,
     }
     Ok(JsValue::undefined())
 }

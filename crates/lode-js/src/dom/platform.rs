@@ -51,6 +51,7 @@ pub(super) static READER: lazy::Binding = lazy::Binding {
         super::web::blob_bytes,
         super::web::binary,
         super::mime::charset,
+        super::event_handlers::target_handler,
     ],
 };
 
