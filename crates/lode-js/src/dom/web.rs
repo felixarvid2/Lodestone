@@ -7,6 +7,17 @@ pub(super) fn blob_bytes(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsRes
     blob::read_blob(a, ctx)
 }
 
+fn binary_string(bytes: Vec<u8>) -> JsValue {
+    JsString::from(bytes.into_iter().map(char::from).collect::<String>()).into()
+}
+
+pub(super) fn binary(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(binary_string(encoding::bytes(
+        args.first().ok_or_else(illegal)?,
+        ctx,
+    )?))
+}
+
 pub(super) fn data_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let b = encoding::bytes(args.first().ok_or_else(illegal)?, ctx)?;
     Ok(JsString::from(BASE64_STANDARD.encode(b)).into())
@@ -126,7 +137,7 @@ fn atob(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
     );
     let decoded = engine.decode(bytes).map_err(|_| invalid())?;
-    Ok(JsString::from(decoded.into_iter().map(char::from).collect::<String>()).into())
+    Ok(binary_string(decoded))
 }
 
 fn structured_clone(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

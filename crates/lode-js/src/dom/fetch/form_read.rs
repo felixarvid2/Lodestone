@@ -5,6 +5,7 @@ use super::{
     FormPart, MAX_BODY_BYTES, MAX_FORM_PARTS, MAX_HEADER_BYTES, MAX_HEADER_PAIRS, illegal, text,
     type_error,
 };
+use crate::dom::mime::{fields, parameters, token, trim};
 use boa_engine::{
     Context, JsResult, JsString, JsValue,
     object::builtins::{JsArray, JsArrayBuffer},
@@ -86,62 +87,6 @@ fn parse(body: &[u8], ty: &str) -> Option<Vec<FormPart>> {
         return None;
     }
     multipart(body, format!("--{boundary}").as_bytes())
-}
-
-fn trim(s: &str) -> &str {
-    s.trim_matches([' ', '\t'])
-}
-
-fn fields(s: &str) -> (&str, &str) {
-    let (main, params) = s.split_at(s.find(';').unwrap_or(s.len()));
-    (trim(main), params)
-}
-
-fn token(v: &str) -> bool {
-    !v.is_empty()
-        && v.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+.^_\x60|~-".contains(&b))
-}
-
-/// Read parameters in one pass. Quoted semicolons and escaped quotes
-/// belong to the value. No map or duplicate search over unknown keys.
-fn parameters(mut rest: &str, mut visit: impl FnMut(&str, String) -> Option<()>) -> Option<()> {
-    while !rest.is_empty() {
-        rest = rest.strip_prefix(';')?.trim_start_matches([' ', '\t']);
-        if rest.is_empty() {
-            break;
-        }
-        let end = rest.find(['=', ';'])?;
-        let key = trim(&rest[..end]);
-        if !token(key) {
-            return None;
-        }
-        rest = rest[end..]
-            .strip_prefix('=')?
-            .trim_start_matches([' ', '\t']);
-        let value = if let Some(quoted) = rest.strip_prefix('"') {
-            let mut chars = quoted.chars();
-            let mut out = String::new();
-            loop {
-                match chars.next()? {
-                    '"' => break,
-                    '\\' => out.push(chars.next()?),
-                    c => out.push(c),
-                }
-            }
-            rest = chars.as_str().trim_start_matches([' ', '\t']);
-            out
-        } else {
-            let value;
-            (value, rest) = fields(rest);
-            if !token(value) {
-                return None;
-            }
-            value.to_owned()
-        };
-        visit(key, value)?;
-    }
-    Some(())
 }
 
 struct PartHeader {

@@ -1186,8 +1186,11 @@ Script selections are not painted.
 object can contain 1 MiB from up to 4096 parts. Slices count toward the
 16 MiB per-context total until collection. `FileReader` completes at a
 microtask checkpoint with one progress sample per successful buffered read.
-`Response.blob()` uses only the bytes and Content-Type visible to Fetch.
-Binary uploads await the core support tracked in part 17.
+`readAsText` uses the existing TextDecoder. A UTF-8 or UTF-16 byte order mark
+wins over the explicit encoding label, then a Blob charset and finally UTF-8.
+`readAsBinaryString` returns one code unit per byte. `Response.blob()` uses
+only bytes and Content-Type visible to Fetch. Binary request bodies go through
+the Fetch host, including multipart file parts.
 
 `URL.createObjectURL(blob)` copies the blob's bytes and type into the document's
 `blob:` URL store in the core (`lode_net::blob`, one store per document, owned by
