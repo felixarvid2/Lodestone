@@ -107,25 +107,39 @@ pub(super) fn flush(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("custom.js"),
+    hooks: &[watch, name, take],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<()> {
+    use super::lazy::{HIDDEN, READ_ONLY};
     ctx.insert_data(Documents::default());
     let source = format!(
-        "(function(w,n,t,...hooks){{const validation=({})(...hooks);({})(validation.host);({})(w,n,t,validation)}})",
+        "(function(n,...hooks){{const validation=({})(...hooks);({})(validation.host);return ({})(n,validation)}})",
         include_str!("validation.js"),
         include_str!("aria.js"),
-        include_str!("custom.js")
+        include_str!("custom_core.js")
     );
-    factory(
+    let core = factory(
         ctx,
         &source,
         &[
-            watch,
             name,
-            take,
             validity,
             super::forms::owner,
             super::forms::collection,
         ],
+    )?;
+    let global = ctx.global_object();
+    lazy.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&global, "CustomElementRegistry", HIDDEN),
+            (&global, "customElements", READ_ONLY),
+        ],
+        Some(core),
     )?;
     Ok(())
 }

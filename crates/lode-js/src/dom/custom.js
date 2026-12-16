@@ -1,29 +1,24 @@
-// Autonomous custom elements. Only native HTML wrappers can be upgraded.
-// Pin successful instances so the wrapper cache cannot lose their prototypes.
-(function(watch,local,take,controls){
+// The per-document registry and reactions. The eager DOM entry points
+// only use this record once a definition has been accepted.
+(function(P,expose,C,watch,local,take){
     "use strict";
-    const bind=f=>Function.call.bind(f), apply=Reflect.apply, construct=Reflect.construct;
-    const def=Object.defineProperty, desc=Object.getOwnPropertyDescriptor, setProto=Object.setPrototypeOf;
-    const N=Node.prototype,E=Element.prototype,D=Document.prototype, H=globalThis.HTMLElement;
-    const getter=(p,k)=>bind(desc(p,k).get);
-    const type=getter(N,"nodeType"), owner=getter(N,"ownerDocument"), connected=getter(N,"isConnected");
-    const first=getter(N,"firstChild"), next=getter(N,"nextSibling"), nodeName=getter(N,"nodeName");
-    const attr=bind(E.getAttribute), names=bind(E.getAttributeNames);
-    const create=bind(D.createElement), clone=bind(N.cloneNode), copy=bind(D.importNode), adopt=bind(D.adoptNode);
-    const str=String, Exception=DOMException, Type=TypeError, P=Promise, page=document;
-    const get=bind(Map.prototype.get), set=bind(Map.prototype.set), remove=bind(Map.prototype.delete);
-    const size=getter(Map.prototype,"size"), includes=bind(Array.prototype.includes), push=bind(Array.prototype.push);
-    const defs=new Map(), ctors=new Map(), instances=new Map(), waiting=new Map();
+    const apply=P.reflectApply, construct=C.construct, setProto=P.setPrototypeOf;
+    const type=C.type, owner=C.owner, connected=C.connected, first=C.first, next=C.next;
+    const attr=P.attr, names=C.names, create=C.create, controls=C.controls;
+    const str=P.String, Exception=P.DOMException, Type=P.TypeError, page=P.page;
+    const get=P.mapGet, set=P.mapSet, remove=P.mapDelete;
+    const size=C.size, includes=C.includes, push=P.arrayPush;
+    const defs=new P.Map(), ctors=new P.Map(), instances=new P.Map(), waiting=new P.Map();
     const reserved=["annotation-xml","color-profile","font-face","font-face-src","font-face-uri",
         "font-face-format","font-face-name","missing-glyph"];
     const validChars=/^[a-z][-.0-9_a-z\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c-\u200d\u203f-\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}]*$/u;
     // validChars is internal: matched with the original exec, never the page's test.
-    const exec=bind(RegExp.prototype.exec), contains=bind(String.prototype.includes);
+    const exec=P.regexpExec, contains=C.contains;
     function valid(name){return contains(name,"-") && exec(validChars,name)!==null && !includes(reserved,name)}
     const limit=()=>new Exception("Custom element limit","QuotaExceededError");
     const duplicate=()=>new Exception("Unsupported or duplicate definition","NotSupportedError");
     let depth=0, building=null, defining=false;
-    const report=e=>{try{console.error(e)}catch{}};
+    const report=e=>{try{C.report?.(e)}catch{}};
     function invoke(el,key,args){
         const d=get(instances,el);
         if(!d||!d[key]||depth>=12)return;
@@ -31,14 +26,10 @@
         depth++;
         try{apply(d[key],el,args)}catch(e){report(e)}finally{depth--}
     }
-    function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true,enumerable:true})}
-    def(E,"localName",{__proto__:null,get(){return local(this,true)},configurable:true});
-    def(E,"tagName",{__proto__:null,get(){return nodeName(this)},configurable:true});
-
     // super() consumes the pending wrapper once. Direct new C() instead
     // allocates an HTML node of the name registered for new.target.
-    function HTMLElement(){
-        const d=get(ctors,new.target);
+    function build(ctor){
+        const d=get(ctors,ctor);
         if(!d)throw new Type("Illegal constructor");
         if(building && building.d===d){
             if(building.used)throw new Type("Already constructed");
@@ -54,13 +45,6 @@
         controls.init(el,d.associated);
         return el;
     }
-    HTMLElement.prototype=H.prototype;
-    setProto(HTMLElement,Element);
-    for(const ctor of [HTMLInputElement,HTMLTextAreaElement,HTMLSelectElement,HTMLOptionElement,
-        HTMLButtonElement,HTMLFormElement,HTMLTemplateElement,HTMLScriptElement,HTMLStyleElement,
-        HTMLLinkElement,HTMLIFrameElement,HTMLDialogElement,HTMLCanvasElement])setProto(ctor,HTMLElement);
-    def(H.prototype,"constructor",{__proto__:null,value:HTMLElement,configurable:true,writable:true});
-    def(globalThis,"HTMLElement",{__proto__:null,value:HTMLElement,writable:true,configurable:true});
 
     function upgrade(el){
         if(!size(defs)||type(el)!==1||get(instances,el)!==undefined)return;
@@ -115,41 +99,27 @@
         }
         controls.sync(invoke);
     }
-    def(globalThis,"__lodeFormHistory",{__proto__:null,value:(from,to,kind)=>controls.transition(from,to,kind,invoke)});
-    def(globalThis,"__lodeCustom",{__proto__:null,value:deliver});
-    method(D,"createElement",function(name){
-        const el=arguments.length?create(this,name):create(this);
-        if(this===page)upgrade(el);
-        return el;
-    });
-    method(D,"importNode",function(n,deep=false){
-        const el=copy(this,n,deep);
-        if(this===page)upgradeTree(el);
-        return el;
-    });
-    method(N,"cloneNode",function(deep=false){
-        const el=clone(this,deep);
-        if(owner(el)===page)upgradeTree(el);
-        return el;
-    });
-    method(D,"adoptNode",function(n){
-        const old=owner(n), moved=old!==this && size(instances)?tree(n,e=>!!get(instances,e)):[];
-        const attached=connected(n), el=adopt(this,n);
+    function adopt(doc,n){
+        const old=owner(n), moved=old!==doc && size(instances)?tree(n,e=>!!get(instances,e)):[];
+        const attached=connected(n), el=C.adopt(doc,n);
         for(let i=0;i<moved.length;i++)watch(moved[i]);
         deliver();
         for(let i=0;i<moved.length;i++){
             if(attached)invoke(moved[i],"disconnectedCallback",[]);
-            invoke(moved[i],"adoptedCallback",[old,this]);
+            invoke(moved[i],"adoptedCallback",[old,doc]);
         }
         return el;
-    });
-
+    }
+    const operations={__proto__:null,invoke,deliver,build,upgrade,upgradeTree,adopt};
+    function check(o){if(o!==registry)throw new Type("Illegal invocation")}
+    const reject=error=>new C.Promise((_,fail)=>fail(error));
     const token={};
     const callbacks=setProto(["connectedCallback","disconnectedCallback","adoptedCallback","attributeChangedCallback",
         "formAssociatedCallback","formResetCallback","formDisabledCallback","formStateRestoreCallback"],null);
     class CustomElementRegistry{
         constructor(t){if(t!==token)throw new Type("Illegal constructor")}
         define(name,ctor,options={}){
+            check(this);
             name=str(name);
             if(!valid(name))throw new Exception("Invalid custom element name","SyntaxError");
             if(typeof ctor!=="function")throw new Type("Expected constructor");
@@ -175,27 +145,29 @@
                 }
             }finally{defining=false}
             set(defs,name,d);set(ctors,ctor,d);watch(page,name);
+            C.connect(operations);
             upgradeTree(page,name);
             const pending=get(waiting,name);
             if(pending){remove(waiting,name);pending.resolve(ctor)}
         }
-        get(name){return get(defs,str(name))?.ctor}
-        getName(ctor){return get(ctors,ctor)?.name??null}
+        get(name){check(this);return get(defs,str(name))?.ctor}
+        getName(ctor){check(this);return get(ctors,ctor)?.name??null}
         whenDefined(name){
-            name=str(name);
-            if(!valid(name))return P.reject(new Exception("Invalid custom element name","SyntaxError"));
+            try{check(this);name=str(name)}catch(e){return reject(e)}
+            if(!valid(name))return reject(new Exception("Invalid custom element name","SyntaxError"));
             const d=get(defs,name);
-            if(d)return P.resolve(d.ctor);
+            if(d)return new C.Promise(resolve=>resolve(d.ctor));
             let record=get(waiting,name);
             if(!record){
-                if(size(waiting)>=256||name.length>1024)return P.reject(limit());
-                record={__proto__:null};record.promise=new P(resolve=>{record.resolve=resolve});
+                if(size(waiting)>=256||name.length>1024)return reject(limit());
+                record={__proto__:null};record.promise=new C.Promise(resolve=>{record.resolve=resolve});
                 set(waiting,name,record);
             }
             return record.promise;
         }
-        upgrade(root){upgradeTree(root)}
+        upgrade(root){check(this);upgradeTree(root)}
     }
-    def(globalThis,"CustomElementRegistry",{__proto__:null,value:CustomElementRegistry,writable:true,configurable:true});
-    def(globalThis,"customElements",{__proto__:null,value:new CustomElementRegistry(token),configurable:true});
+    const registry=new CustomElementRegistry(token);
+    expose(P.global,"CustomElementRegistry",{__proto__:null,value:CustomElementRegistry,writable:true,configurable:true});
+    expose(P.global,"customElements",{__proto__:null,value:registry,configurable:true});
 })

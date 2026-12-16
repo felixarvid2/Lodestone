@@ -82,6 +82,7 @@ static BINDINGS: &[&Binding] = &[
     &super::platform::READER,
     &super::permissions::BINDING,
     &super::timeline::BINDING,
+    &super::custom::BINDING,
     &super::fetch::TASKS,
     &super::fetch::XHR,
     &super::fetch::EVENT_SOURCE,

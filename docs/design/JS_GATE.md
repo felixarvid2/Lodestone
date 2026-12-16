@@ -426,6 +426,10 @@ lists the shared properties in definition order. Examples include
   the original request and response operations. Even when the public property is replaced,
   the private XHR path uses the same checked fetch and filtered responses. Private replies
   have no inherited promise hooks. The public fetch still resolves with a Response.
+- `custom.js` installs the registry on first access to `customElements` or
+  `CustomElementRegistry`. Only the first successful definition connects the
+  registry to the construction, adoption and reaction hooks. References saved
+  before that point keep working, including when their prototypes are frozen.
 - `timeline.js` installs PerformanceObserver and the timeline methods on the
   original performance object. The first read drains the bounded native buffer,
   using the initial document URL even after same-document navigation. Neither
@@ -573,10 +577,9 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   traversal (only the core DOM operations that other shims bind at
   install), the native `DOMRect` and `getBoundingClientRect` operations captured by ranges
   and observers, `fetch/api.js` (entered from Rust when
-  a response arrives), and custom elements (`custom.js`
-  redefines the core `HTMLElement` constructor, `Element.prototype` `localName` and `tagName`
-  and `document.createElement`, so every page reaches it). Each would need its readers changed to
-  go through `ensure` first, or a split of the binding.
+  a response arrives), and the shared DOM entry points in `custom_core.js`.
+  These include `HTMLElement`, `localName`, `tagName`, `createElement`, `cloneNode`,
+  `importNode` and `adoptNode`. They delegate to the registry after activation.
 
 ### Wired in (D16)
 

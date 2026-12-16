@@ -76,7 +76,8 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceResourceTiming",
+    const lazy = ["CustomElementRegistry","customElements",
+        "PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceResourceTiming",
         "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
         "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
         "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
@@ -169,6 +170,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof CustomElementRegistry",
         "typeof PerformanceObserver",
         "typeof VisualViewport",
         "typeof DOMMatrix",
@@ -377,6 +379,9 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof customElements + typeof CustomElementRegistry",
+        "delete window.customElements; typeof CustomElementRegistry + typeof window.customElements",
+        "CustomElementRegistry=7; typeof customElements.define + CustomElementRegistry",
         "typeof PerformanceObserver+typeof PerformanceObserverEntryList+typeof PerformancePaintTiming",
         "performance.getEntries()[0] instanceof PerformanceNavigationTiming ? typeof PerformanceEntry : 'bad'",
         "performance.getEntries=3; typeof PerformanceResourceTiming+performance.getEntries",
@@ -628,6 +633,8 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof CustomElementRegistry",
+            "typeof customElements",
             "typeof PerformanceObserver",
             "typeof PerformanceNavigationTiming",
             "performance.getEntries()",
@@ -1113,5 +1120,39 @@ fn timeline_limits_and_reentrant_delivery_apply_to_current_registrations() {
                 "QuotaExceededError,next,listener,handler".into()
             ))
         );
+    });
+}
+
+#[test]
+fn normal_creation_clone_adoption_and_form_reset_do_not_install_the_registry() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        let pending = r#"typeof Object.getOwnPropertyDescriptor(globalThis,"customElements").get"#;
+        c.eval(
+            r#"
+            const create=document.createElement.bind(document);
+            const el=create("x-original"), clone=el.cloneNode.bind(el);
+            const imported=document.importNode(el);
+            document.body.appendChild(document.adoptNode(el));
+            create("form").reset();
+            class Original extends HTMLElement {}
+            Object.freeze(HTMLElement.prototype);
+            Object.freeze(Document.prototype);
+            Object.freeze(Node.prototype);
+            __lodeCustom();
+        "#,
+        )
+        .unwrap();
+        assert_eq!(c.eval(pending), Ok(Value::String("function".into())));
+        c.eval(
+            r#"
+            customElements.define("x-original",Original);
+            customElements.upgrade(imported);
+        "#,
+        )
+        .unwrap();
+        assert_eq!(c.eval("el instanceof Original && imported instanceof Original && clone() instanceof Original && create('x-original') instanceof Original"),Ok(Value::Bool(true)));
+        assert_eq!(c.eval(pending), Ok(Value::String("undefined".into())));
     });
 }

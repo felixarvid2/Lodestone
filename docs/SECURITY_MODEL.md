@@ -1638,6 +1638,10 @@ document. Rules:
   `@font-face`, frames and navigation of any window to a `blob:` URL (`check_request`
   refuses the scheme for those destinations; the navigation rule is "refused entirely").
 
+### Custom element registry
+
+Registry methods check for the original per-document receiver. An object
+inheriting its prototype cannot define elements or trigger upgrades.
 The registry allows 256 definitions, 256 outstanding names and 256 observed
 attribute names per definition. Names for registration are limited to 1024
 UTF-16 units. Each realm retains up to 4096 custom instances or failed
