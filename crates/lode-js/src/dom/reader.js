@@ -1,11 +1,13 @@
-(function(base64){
+// Installed on demand. Only the private Blob byte hook supplies data.
+// XHR reaches progressEvent through the same per-realm installation.
+(function(P,share,K,base64,blob){
     "use strict";
-    const bind=f=>Function.call.bind(f), slots=new WeakMap(), progress=new WeakMap();
-    const get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
-    const dispatch=bind(EventTarget.prototype.dispatchEvent), EventCtor=Event, define=Object.defineProperty;
-    const bytes=bind(Blob.prototype.arrayBuffer), size=bind(Object.getOwnPropertyDescriptor(Blob.prototype,"size").get);
-    const mime=bind(Object.getOwnPropertyDescriptor(Blob.prototype,"type").get), Decode=TextDecoder;
-    const decode=bind(Decode.prototype.decode), Exception=DOMException, construct=Reflect.construct;
+    const slots=new P.WeakMap(), progress=new P.WeakMap();
+    const get=P.weakMapGet, set=P.weakMapSet;
+    const dispatch=P.dispatchEvent, EventCtor=P.Event, define=P.defineProperty;
+    const size=K.size, mime=K.mime, Decode=K.Decoder, decode=K.decode;
+    const Exception=P.DOMException, construct=K.construct;
+    const queue=P.queueMicrotask??(async f=>{await 0;f()});
     class ProgressEvent extends EventCtor {
         constructor(type,init={}) {
             super(type,init);
@@ -26,7 +28,7 @@
     }
     function state(reader){
         const s=get(slots,reader);
-        if (!s) throw new TypeError("Illegal invocation");
+        if (!s) throw new P.TypeError("Illegal invocation");
         return s;
     }
     function fire(reader,type,loaded=0,total=0){
@@ -38,13 +40,14 @@
         s.ready=1; s.result=s.error=null;
         const id=++s.id;
         // A listener can abort and start another read, including at loadstart.
-        bytes(file).then(buffer=>{
+        queue(()=>{
             if(s.id!==id)return;
             fire(r,"loadstart",0,total);
             if(s.id!==id)return;
             fire(r,"progress",total,total);
             if(s.id!==id)return;
             try{
+                const buffer=blob(file,true)[1];
                 if(mode==="text"){
                     let decoder;
                     try{decoder=new Decode(encoding)}catch{decoder=new Decode()}
@@ -58,12 +61,12 @@
             if(s.id===id)fire(r,"loadend",total,total);
         });
     }
-    class FileReader extends EventTarget{
+    class FileReader extends P.EventTarget{
         constructor(){super();set(slots,this,{__proto__:null,ready:0,id:0,result:null,error:null,handlers:{__proto__:null}})}
         get readyState(){return state(this).ready}
         get result(){return state(this).result}
         get error(){return state(this).error}
-        readAsText(blob,encoding){start(this,blob,"text",encoding===undefined?undefined:String(encoding))}
+        readAsText(blob,encoding){start(this,blob,"text",encoding===undefined?undefined:P.String(encoding))}
         readAsArrayBuffer(blob){start(this,blob,"buffer")}
         readAsDataURL(blob){start(this,blob,"url")}
         abort(){
@@ -76,18 +79,25 @@
             if(s.id===id)fire(this,"loadend");
         }
     }
-    for(const [name,value] of [["EMPTY",0],["LOADING",1],["DONE",2]])
-        for(const target of [FileReader,FileReader.prototype])define(target,name,{__proto__:null,value,enumerable:true});
-    for(const type of ["loadstart","progress","load","error","abort","loadend"])
+    const names=["EMPTY","LOADING","DONE"];
+    for(let i=0;i<names.length;i++){
+        const d={__proto__:null,value:i,enumerable:true};
+        define(FileReader,names[i],d);define(FileReader.prototype,names[i],d);
+    }
+    const types=["loadstart","progress","load","error","abort","loadend"];
+    for(let i=0;i<types.length;i++){
+        const type=types[i];
         define(FileReader.prototype,"on"+type,{__proto__:null,configurable:true,enumerable:true,
             get(){return state(this).handlers[type]??null},
             set(fn){
                 const h=state(this).handlers;
-                if(h[type])this.removeEventListener(type,h[type]);
+                if(h[type])P.removeEventListener(this,type,h[type]);
                 h[type]=typeof fn==="function"?fn:null;
-                if(h[type])this.addEventListener(type,fn);
+                if(h[type])P.addEventListener(this,type,fn);
             }
         });
-    for(const ctor of [FileReader,ProgressEvent])define(globalThis,ctor.name,{__proto__:null,value:ctor,writable:true,configurable:true});
-    define(globalThis,"__lodeProgressEvent",{__proto__:null,value:progressEvent});
+    }
+    share(P.global,"FileReader",{__proto__:null,value:FileReader,writable:true,configurable:true});
+    share(P.global,"ProgressEvent",{__proto__:null,value:ProgressEvent,writable:true,configurable:true});
+    return progressEvent;
 })

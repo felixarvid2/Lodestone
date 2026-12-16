@@ -107,13 +107,18 @@
             if(s.again){s.again=false;demand(s)}
         },e=>fail(s,e));
     }
+    // Public read() yields ordinary records. Reads made by Fetch stay off
+    // Object.prototype.then until the bytes have passed the upload checks.
+    function readResult(s,value,done){
+        return s.upload?{__proto__:null,value,done}:{value,done};
+    }
     class ReadableStreamDefaultController{
         constructor(t,s){if(t!==token)throw err();remember(this,ReadableStreamDefaultController,s)}
         get desiredSize(){const s=state(this,ReadableStreamDefaultController);return s.status==="error"?null:s.status==="closed"?0:s.high-s.weight}
         enqueue(value){
             const s=state(this,ReadableStreamDefaultController);
             if(s.status!=="open")throw err();
-            if(s.reads.length)shift(s.reads).yes({value,done:false});
+            if(s.reads.length)shift(s.reads).yes(readResult(s,value,false));
             else{
                 try{const item=reserve(s,value);push(s.queue,item)}catch(e){fail(s,e);throw e}
             }
@@ -145,11 +150,11 @@
             if(!s)return reject(err());
             s.disturbed=true;
             if(s.status==="error")return reject(s.reason);
-            if(s.status==="closed")return resolve({value:undefined,done:true});
+            if(s.status==="closed")return resolve(readResult(s,undefined,true));
             if(s.queue.length){
                 const item=shift(s.queue);release(s,item);
                 if(!s.queue.length&&s.status==="closing")done(s);else demand(s);
-                return resolve({value:item.value,done:false});
+                return resolve(readResult(s,item.value,false));
             }
             if(s.reads.length>=1024)return reject(limit());
             if(s.auto){
@@ -182,21 +187,21 @@
     }
     function finishRead(s,closed){
         const d=shift(s.reads);
-        if(!d.buffer){d.yes({done:closed,value:undefined});return}
+        if(!d.buffer){d.yes(readResult(s,undefined,closed));return}
         s.readBytes-=d.total;
         if(d.handle){d.handle.closed=closed;d.handle.pending=null}
         if(d.filled%d.unit){const e=err();d.no(e);fail(s,e);return}
         try{
             const b=move(d.buffer);
             const value=closed&&d.auto&&!d.filled?undefined:new d.ctor(b,d.offset,d.filled/d.unit);
-            d.yes({done:closed&&d.filled===0,value});
+            d.yes(readResult(s,value,closed&&d.filled===0));
         }catch(e){d.no(e);fail(s,e)}
     }
     function fill(s){
         while(s.queue.length&&s.reads.length){
             const item=s.queue[0],d=s.reads[0],v=item.value;
             if(!d.buffer){
-                shift(s.queue);release(s,item);shift(s.reads).yes({value:v,done:false});continue;
+                shift(s.queue);release(s,item);shift(s.reads).yes(readResult(s,v,false));continue;
             }
             if(d.handle){
                 d.handle.pending=null;d.handle=null;
@@ -307,7 +312,7 @@
             const d=shift(s.reads);if(d.handle)d.handle.pending=null;
             d.no(err());
         }
-        s.readBytes=0;s.lock=null;v.data=null;
+        s.readBytes=0;s.lock=null;s.upload=false;v.data=null;
     }
     // Trusted producers (tee, Blob, text, compression and the transform
     // algorithm) must not call a page replacement with a private controller.
@@ -648,7 +653,11 @@
           stopUpload=ReadableStreamDefaultReader.prototype.cancel,releaseUpload=ReadableStreamDefaultReader.prototype.releaseLock;
     return {__proto__:null,ReadableStream,TransformStream,locked:s=>C.reflectApply(lockedGet,s,[]),
         readable:s=>!!lookup(s,ReadableStream),disturbed:s=>!!state(s,ReadableStream).disturbed,
-        tee:s=>C.reflectApply(tee,s,[]),reader:s=>C.reflectApply(reader,s,[]),
+        tee:s=>C.reflectApply(tee,s,[]),reader(s){
+            const r=C.reflectApply(reader,s,[]);
+            state(s,ReadableStream).upload=true;
+            return r;
+        },
         read:r=>C.reflectApply(read,r,[]),cancel:(r,e)=>C.reflectApply(stopUpload,r,[e]),release:r=>C.reflectApply(releaseUpload,r,[]),
-        enqueue:enqueueOutput};
+        enqueue:enqueueOutput,enqueueByte,finishByte,watch};
 })

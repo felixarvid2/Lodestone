@@ -402,6 +402,13 @@ lists the shared properties in definition order. Examples include
   `CaretPosition`, `StaticRange`, `Highlight`, `HighlightRegistry` and `CSS.highlights` together.
   They share private position handles. Editing binds the original document method stubs before
   the first page script, so it can start selection work even after the page replaces them.
+- `reader.js` installs `FileReader` and `ProgressEvent` together. A private driver retained
+  by XHR installs them at the first progress event if necessary. File reads use the original
+  Blob byte operation at a microtask checkpoint and check the read identity after each event.
+- `fetch/xhr.js` installs `XMLHttpRequest` independently. Attaching the network captures
+  the original request and response operations. Even when the public property is replaced,
+  the private XHR path uses the same checked fetch and filtered responses. Private replies
+  have no inherited promise hooks. The public fetch still resolves with a Response.
 
 At the point of the install sequence where the binding used to be evaluated, each of these
 properties gets a configurable placeholder with the property's final enumerability (declared with
@@ -535,8 +542,7 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
 - **What stays eager, and why.** `walk.js` and
   traversal (only the core DOM operations that other shims bind at
   install), `geometry` (`DOMRect` and friends are captured for ranges and observers and used
-  by layout code), `reader.js` and `xhr.js` (`reader.js` defines `ProgressEvent`, which `xhr.js`
-  reads at install; XHR shares fetch's request machinery), `fetch/api.js` (entered from Rust when
+  by layout code), `fetch/api.js` (entered from Rust when
   a response arrives), fonts and idle (entered from Rust by `__lodeFonts` and
   `__lodeIdle` whatever the page does), and custom elements (`custom.js`
   redefines the core `HTMLElement` constructor, `Element.prototype` `localName` and `tagName`

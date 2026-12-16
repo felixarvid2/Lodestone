@@ -44,6 +44,47 @@ pub(super) static ITERATORS: lazy::Binding = lazy::Binding {
     hooks: &[super::positions::create, super::positions::access],
 };
 
+pub(super) static READER: lazy::Binding = lazy::Binding {
+    source: include_str!("reader.js"),
+    hooks: &[super::web::data_url, super::web::blob_bytes],
+};
+
+const READER_CAPTURE: &str = r#"(function(){
+    "use strict";
+    const bind=f=>Function.call.bind(f),getter=k=>bind(Object.getOwnPropertyDescriptor(Blob.prototype,k).get);
+    return Object.freeze({__proto__:null,size:getter("size"),mime:getter("type"),
+        Decoder:TextDecoder,decode:bind(TextDecoder.prototype.decode),construct:Reflect.construct});
+})()"#;
+
+fn install_reader(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
+    let captured = lazy::capture(ctx, READER_CAPTURE)?;
+    let global = ctx.global_object();
+    let ensure = lazy.defer_with(
+        ctx,
+        &READER,
+        &[
+            (&global, "FileReader", lazy::HIDDEN),
+            (&global, "ProgressEvent", lazy::HIDDEN),
+        ],
+        Some(captured),
+    )?;
+    // Preserve the non-writable driver that XHR binds before page scripts.
+    let progress = lazy::capture(
+        ctx,
+        r#"(function(ensure){
+        return function progressEvent(type,loaded=0,total=0){return ensure()(type,loaded,total)};
+    })"#,
+    )?
+    .as_callable()
+    .ok_or_else(illegal)?
+    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
+    ctx.register_global_property(
+        boa_engine::js_string!("__lodeProgressEvent"),
+        progress,
+        boa_engine::property::Attribute::empty(),
+    )
+}
+
 pub(super) static RANGES: lazy::Binding = lazy::Binding {
     source: include_str!("ranges.js"),
     hooks: &[
@@ -148,7 +189,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
     )?;
     super::image::install(ctx)?;
     super::idle::install(ctx)?;
-    factory(ctx, include_str!("reader.js"), &[super::web::data_url])?;
+    install_reader(ctx, lazy)?;
     Ok(())
 }
 

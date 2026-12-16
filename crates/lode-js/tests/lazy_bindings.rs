@@ -86,7 +86,7 @@ const NAMES: &str = r#"(() => {
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
-        "Screen", "ScreenOrientation", "Range", "Selection", "CaretPosition", "getSelection",
+        "Screen", "ScreenOrientation", "FileReader", "ProgressEvent", "XMLHttpRequest", "Range", "Selection", "CaretPosition", "getSelection",
         "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
@@ -177,6 +177,8 @@ fn touch(c: &mut Page) {
         "typeof TreeWalker",
         "typeof matchMedia",
         "typeof Range",
+        "typeof FileReader",
+        "typeof XMLHttpRequest",
     ] {
         text(c, src);
     }
@@ -431,6 +433,11 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
          String(f.call(document).collapsed) + typeof document.createRange",
         "Range = 1; String(document.createRange().collapsed) + Range",
         "delete window.Selection; typeof getSelection() + typeof Selection",
+        "String(new FileReader().readyState) + (new ProgressEvent('start') instanceof Event)",
+        "delete window.FileReader; typeof ProgressEvent + typeof window.FileReader",
+        "ProgressEvent = 8; typeof FileReader + ProgressEvent",
+        "String(new XMLHttpRequest().readyState) + typeof XMLHttpRequest.prototype.open",
+        "delete window.ProgressEvent; typeof __lodeProgressEvent('load') + typeof ProgressEvent",
         // Boa's inline caches: a site that installed a binding is used again.
         "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
         "let r = 0; for (let i = 0; i < 3; i++) r += new CSSStyleSheet().cssRules.length + IDBKeyRange.only(i).lower; String(r)",
@@ -607,6 +614,10 @@ fn installing_never_calls_page_code() {
             "typeof CSS.highlights",
             "typeof Range",
             "typeof document.createRange().collapsed",
+            "typeof FileReader",
+            "typeof ProgressEvent",
+            "typeof __lodeProgressEvent('load')",
+            "typeof XMLHttpRequest",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {

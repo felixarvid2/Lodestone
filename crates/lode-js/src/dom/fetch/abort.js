@@ -120,7 +120,7 @@
         return target;
     }
     // Followers are aborted by their root. Charge all of them to that same
-    // list, and release a slot as soon as pipeTo settles without aborting.
+    // list, and release the slot when a pipe or upload settles.
     function watchPipe(signal,stop){
         const s=state(signal),root=s.source?state(s.source):s;
         if(root.reason!==undefined){stop(root.reason);return null}
