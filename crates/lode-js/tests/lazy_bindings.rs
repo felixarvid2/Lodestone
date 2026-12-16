@@ -76,7 +76,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+    const lazy = ["ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
@@ -174,6 +174,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof ValidityState",
         "typeof document.body.ariaLabel",
         "typeof CompositionEvent",
         "typeof ToggleEvent",
@@ -394,6 +395,10 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
         "typeof PromiseRejectionEvent",
+        "const f=document.createElement('form'); f.noValidate=true; String(f.checkValidity())+f.noValidate",
+        "const i=document.createElement('input');i.setCustomValidity('x'); String(i.validity.customError)+i.validationMessage",
+        "const t=document.createElement('textarea');t.maxLength=4; String(t.maxLength)+typeof ValidityState",
+        "delete HTMLInputElement.prototype.validity;typeof ValidityState+typeof document.createElement('input').validity",
         "document.body.ariaLabel='one';document.body.ariaLabel+document.body.role",
         "document.body.ariaControlsElements=[document.body];String(document.body.ariaControlsElements[0]===document.body)",
         "delete Element.prototype.ariaLabel;typeof document.body.role + typeof document.body.ariaLabel",
@@ -587,6 +592,7 @@ fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
     on_big_stack(|| {
         let cases = [
             "Object.freeze(Element.prototype); String(document.body.hasPointerCapture(77))",
+            "Object.freeze(HTMLInputElement.prototype);const input=document.createElement('input');input.minLength=2;String(input.validity.valid)+input.minLength",
             "Object.freeze(Element.prototype); document.body.ariaLabel='v'; document.body.ariaLabel",
             "Object.freeze(HTMLDialogElement.prototype);const d=document.createElement('dialog');d.returnValue='v';d.returnValue",
             "Object.freeze(TouchList.prototype); String(new TouchList().item(0))",
@@ -683,6 +689,8 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof ValidityState",
+            "typeof document.createElement('input').validity",
             "typeof document.body.ariaLabel",
             "typeof document.body.ariaControlsElements",
             "typeof CompositionEvent",
