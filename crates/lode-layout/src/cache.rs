@@ -6,7 +6,8 @@
 //! with one font, size, `letter-spacing`, `word-spacing`, OpenType features and direction. Each
 //! slice is already shaped on its own, without the text around it, so its shaping is a pure
 //! function of exactly those inputs: a hit is the very value shaping would produce and a cached
-//! layout is identical to an uncached one.
+//! layout is identical to an uncached one, except for the last remembered sizes of
+//! `contain-intrinsic-size: auto <length>` (see [`LayoutCache::remember_last_sizes`]).
 //!
 //! **Entries are keyed by the text itself**, not by where it is: the same word in another node,
 //! or again in the same node, with the same font and settings, is shaped once (in the first
@@ -30,6 +31,7 @@
 //! the limit, lookups keep working on what is there. [`LayoutCache::with_block_reuse`]
 //! additionally enables the separately bounded cache of normal-flow text blocks.
 
+use lode_dom::NodeId;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
@@ -46,6 +48,10 @@ pub const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Estimated per-entry cost besides glyphs and text: key (with its stored hash), value, hash
 /// table slack and the header of the shared glyph slice.
 const ENTRY_OVERHEAD: usize = 96;
+
+/// Most last remembered sizes kept per cache (`contain-intrinsic-size: auto <length>`, CSS
+/// Sizing 4 §5.1); documented in `docs/SECURITY_MODEL.md`.
+pub const MAX_LAST_SIZES: usize = 4096;
 
 /// How a slice of text was shaped (the text itself is hashed with it, see
 /// [`LayoutCache::hash_key`], and compared on every hit).
@@ -167,6 +173,9 @@ pub struct LayoutCache {
     pub(crate) boxes: Option<RefCell<crate::box_reuse::Store>>,
     /// Blocks the last pass with this cache laid out itself (see [`LayoutCache::laid_out_blocks`]).
     pub(crate) laid_out_blocks: std::cell::Cell<usize>,
+    /// The last remembered content-box size `(width, height)` in px of boxes whose style has
+    /// `contain-intrinsic-*: auto` (see [`LayoutCache::remember_last_sizes`]).
+    last_sizes: RefCell<HashMap<NodeId, (f32, f32)>>,
 }
 
 impl LayoutCache {
@@ -213,9 +222,46 @@ impl LayoutCache {
         self.laid_out_blocks.get()
     }
 
+    /// The last remembered content-box `(width, height)` of `node`, if a previous layout with
+    /// this cache recorded one.
+    pub(crate) fn last_size(&self, node: NodeId) -> Option<(f32, f32)> {
+        self.last_sizes.borrow().get(&node).copied()
+    }
+
+    /// Records the content-box size of every box of `root` whose style has
+    /// `contain-intrinsic-width` / `-height: auto <length>` (CSS Sizing 4 §5.1). At most
+    /// [`MAX_LAST_SIZES`] nodes are kept; past it new nodes are not added (existing ones
+    /// update). Iterative.
+    pub(crate) fn remember_last_sizes(&self, root: Option<&crate::LayoutBox>) {
+        let Some(root) = root else { return };
+        let mut map = self.last_sizes.borrow_mut();
+        let mut stack = vec![root];
+        while let Some(b) = stack.pop() {
+            if let Some(n) = b.node
+                && (b.style.contain_intrinsic_width.is_auto()
+                    || b.style.contain_intrinsic_height.is_auto())
+                && (map.len() < MAX_LAST_SIZES || map.contains_key(&n))
+            {
+                let c = b.dimensions.content;
+                map.insert(
+                    n,
+                    (
+                        crate::text_system::non_negative(crate::text_system::finite(c.width)),
+                        crate::text_system::non_negative(crate::text_system::finite(c.height)),
+                    ),
+                );
+            }
+            for line in &b.lines {
+                stack.extend(line.atomics.iter().map(|a| &a.layout));
+            }
+            stack.extend(b.children.iter());
+        }
+    }
+
     /// Drops everything (call when the document is rebuilt).
     pub fn clear(&self) {
         *self.store.borrow_mut() = Store::default();
+        self.last_sizes.borrow_mut().clear();
         if let Some(blocks) = &self.blocks {
             *blocks.borrow_mut() = Default::default();
         }
@@ -236,6 +282,9 @@ impl LayoutCache {
         if let Some(blocks) = &self.blocks {
             blocks.borrow_mut().forget(nodes);
         }
+        self.last_sizes
+            .borrow_mut()
+            .retain(|n, _| !nodes.contains(&(n.index() as u32)));
     }
 
     /// Number of cached shaped slices.

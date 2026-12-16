@@ -434,7 +434,12 @@ In place or being built:
     cannot change output. It holds glyph ids and advances only, never a shaping plan (web fonts'
     plans stay unkept, as `lode-text` decides).
     A slice of more than 65 535 bytes or glyphs, a glyph with an offset or a cluster beyond 65 535
-    is not stored. The cache is dropped with the page (a rebuild starts empty).
+    is not stored. The cache also keeps the last remembered content-box size of at most
+    `lode_layout::MAX_LAST_SIZES` = 4096 nodes whose style has `contain-intrinsic-width` /
+    `-height: auto <length>`, updated from the laid-out tree after each layout; past the cap new
+    nodes are not added (existing entries update), and the sizes are only layout inputs, so a
+    dropped or stale entry falls back to the specified length. The cache is dropped with the page
+    (a rebuild starts empty).
   - Top-level pages also retain up to 8192 normal-flow text blocks and at most 32 MiB
     estimated owned data for reuse. Each text input is at most 16 KiB. Entries share
     reference-counted styles with the page but are charged for each at its full size. Unused entries are evicted after

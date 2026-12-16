@@ -13,8 +13,9 @@
 //!
 //! Handled: `margin-*`, `padding-*`, `inset-*`, `scroll-{margin,padding}-*`,
 //! `border-{inline,block}[-start|-end][-width|-style|-color]`,
-//! `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}` and
-//! `[min-|max-]{inline,block}-size`. A two-value shorthand (`margin-inline:
+//! `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
+//! `[min-|max-]{inline,block}-size` and `contain-intrinsic-{inline,block}-size`. A two-value
+//! shorthand (`margin-inline:
 //! 1px 2px`) is split into its components before `var()` substitution, so a `var()` that expands
 //! to two values inside such a shorthand is invalid at computed-value time.
 //!
@@ -74,6 +75,9 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
         "min-block-size" => Some("min-height"),
         "max-inline-size" => Some("max-width"),
         "max-block-size" => Some("max-height"),
+        // Writing mode is horizontal-tb, so inline is the horizontal axis in either direction.
+        "contain-intrinsic-inline-size" => Some("contain-intrinsic-width"),
+        "contain-intrinsic-block-size" => Some("contain-intrinsic-height"),
         _ => None,
     };
     if let Some(p) = physical_size {

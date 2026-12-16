@@ -136,7 +136,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
-  `{,min-,max-}{inline,block}-size` and the `inset` shorthand. Writing mode is always
+  `{,min-,max-}{inline,block}-size`, `contain-intrinsic-{inline,block}-size` and the `inset`
+  shorthand. Writing mode is always
   `horizontal-tb`: block-start/-end are top/bottom, `inline-size` is `width`, `overflow-inline`
   and `overflow-block` are `overflow-x` and `overflow-y`, and those names are rewritten when
   parsing. The inline axis depends on `direction` (inline-start is left under `ltr`, right under
@@ -152,8 +153,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   direction is used, because their direction is resolved from the text after the cascade; a
   `direction` set with `var()` counts as inherited; a two-value logical shorthand with `var()` is
   split before substitution, so a `var()` holding two values is invalid at computed-value time.
-  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, `contain-intrinsic-*`,
-  vertical writing modes.
+  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, vertical writing
+  modes.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
@@ -1742,6 +1743,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   are invalid there; for a block in normal flow `auto` is already the stretch-fit inline size).
   `stretch()` in an orthogonal (vertical) writing mode is not supported, as there is no vertical
   writing mode.
+- `contain-intrinsic-size`, `contain-intrinsic-width`, `contain-intrinsic-height` and the logical
+  `contain-intrinsic-inline-size` / `contain-intrinsic-block-size` (CSS Sizing 4 §5.1, CSS
+  Containment 2): **Partial**. `none | <length> | auto <length>`: non-negative lengths and
+  `calc()` (no percentages); `auto` without a length, `none` with a value and `none` in the
+  shorthand with another value are invalid. On a box with inline size containment
+  (`container-type: inline-size | size`, `content-visibility: hidden`) the intrinsic inline size
+  (shrink-to-fit, `fit-content`, flex basis, grid track contributions) is
+  `contain-intrinsic-width` (0 for `none`), not the content; on a box with block size
+  containment (`container-type: size`, `content-visibility: hidden`) an `auto` height is
+  `contain-intrinsic-height` (0 for `none`), clamped by `min-height` / `max-height`, and the
+  block-axis size keywords use it. `auto <length>` uses the box's last remembered content-box
+  size, recorded after each layout with a `LayoutCache` (at most 4096 nodes per cache) for every
+  box whose style has an `auto` value, and the length when there is none. A definite
+  `width` / `height` still wins. **Deviations:** the last remembered size lives in the layout
+  cache, so a layout without a cache (`lode_layout::layout`) always uses the length; the
+  `contain` property (`contain: size`) is not supported.
+- `content-visibility: visible | hidden | auto` (CSS Containment 2 §4): **Partial**. `hidden`
+  generates the principal box with no children (no box, line, marker, generated content or
+  out-of-flow descendants), applies layout containment (a block formatting context and
+  containing block) and size containment in both axes, sizing with `contain-intrinsic-size`.
+  `auto` keeps layout and geometry and omits its contents only from distant paint and hit tests
+  when its border box is outside the viewport plus one viewport of overscan; the box is a
+  containing block and a formatting context root. **Deviations:** there is no
+  `contentvisibilityautostatechange` event; `auto` does not apply size containment or
+  `contain-intrinsic-size` (its content is always laid out).
 - `visibility: visible | hidden | collapse`: **Implemented** (flex items: not supported). Inherited;
   `collapse` computes to `collapse`, paints like `hidden` and, on table rows, row groups, columns
   and column groups, removes the track (CSS 2.1 §17.5.5): it is sized like the others, then takes

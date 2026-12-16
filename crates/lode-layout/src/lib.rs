@@ -554,9 +554,10 @@ pub fn layout(
 /// [`layout`] that reuses and fills `cache`: shaped text that does not depend on the width is
 /// kept between calls, so laying out the same document again (a resize) shapes nothing that is
 /// unchanged. The tree is identical to the one [`layout`] returns, whatever the cache holds
-/// (an entry is used only for exactly the text and font it was made for, see [`LayoutCache`]).
-/// Use one cache per document and one `FontContext` for its whole life; clear it when the
-/// document is rebuilt.
+/// (an entry is used only for exactly the text and font it was made for, see [`LayoutCache`]),
+/// except that `contain-intrinsic-width` / `-height: auto <length>` uses the last remembered
+/// size the cache kept from its previous layout instead of the length. Use one cache per
+/// document and one `FontContext` for its whole life; clear it when the document is rebuilt.
 pub fn layout_cached(
     doc: &lode_dom::Document,
     styles: &lode_css::StyledDocument,
@@ -729,6 +730,9 @@ pub(crate) fn layout_images<T: TextSystem>(
         let own = content_origin(r, Point::default());
         scroll::content_extent(r, own).map_or(0.0, |(_, _, x1, _)| x1)
     });
+    if let Some(cache) = cache {
+        cache.remember_last_sizes(root.as_ref());
+    }
     let document_height = viewport.height.max(non_negative(content_bottom));
     let document_width = viewport.width.max(non_negative(content_right));
     LayoutTree {

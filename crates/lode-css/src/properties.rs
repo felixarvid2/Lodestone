@@ -254,9 +254,11 @@ pub(crate) enum Prop {
     TransitionDelay,
     TransitionBehavior,
     ColorScheme,
+    ContainIntrinsicWidth,
+    ContainIntrinsicHeight,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ColorScheme as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ContainIntrinsicHeight as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -467,6 +469,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TransitionDelay,
     Prop::TransitionBehavior,
     Prop::ColorScheme,
+    Prop::ContainIntrinsicWidth,
+    Prop::ContainIntrinsicHeight,
 ];
 
 /// The `border-image` longhands.
@@ -693,6 +697,15 @@ fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
     }))
 }
 
+/// One `contain-intrinsic-width` / `contain-intrinsic-height` value: `none`, a `<length>`,
+/// or `auto <length>`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecContainIntrinsic {
+    None,
+    Length(Lp),
+    Auto(Lp),
+}
+
 /// A specified value for one longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
@@ -786,6 +799,7 @@ pub(crate) enum Value {
     BorderCollapse(BorderCollapse),
     CaptionSide(CaptionSide),
     ContentVisibility(crate::ContentVisibility),
+    ContainIntrinsic(SpecContainIntrinsic),
     TableLayout(TableLayout),
     EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
@@ -1273,6 +1287,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-collapse" => vec![Prop::BorderCollapse],
         "caption-side" => vec![Prop::CaptionSide],
         "content-visibility" => vec![Prop::ContentVisibility],
+        "contain-intrinsic-width" => vec![Prop::ContainIntrinsicWidth],
+        "contain-intrinsic-height" => vec![Prop::ContainIntrinsicHeight],
+        "contain-intrinsic-size" => vec![Prop::ContainIntrinsicWidth, Prop::ContainIntrinsicHeight],
         "table-layout" => vec![Prop::TableLayout],
         "empty-cells" => vec![Prop::EmptyCells],
         "text-indent" => vec![Prop::TextIndent],
@@ -3365,6 +3382,63 @@ fn parse_color_scheme(toks: &[Token]) -> Option<crate::ColorScheme> {
     })
 }
 
+/// `contain-intrinsic-width` / `-height`: `none | <length> | auto <length>`.
+fn parse_contain_intrinsic(toks: &[Token]) -> Option<SpecContainIntrinsic> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(SpecContainIntrinsic::None);
+    }
+    if let Some(first) = toks.first()
+        && kw(first).as_deref() == Some("auto")
+    {
+        return Some(SpecContainIntrinsic::Auto(parse_length_only(
+            &toks[1..],
+            false,
+        )?));
+    }
+    Some(SpecContainIntrinsic::Length(parse_length_only(
+        toks, false,
+    )?))
+}
+
+/// `contain-intrinsic-size`: `none` or one or two `<length>` / `auto <length>` values
+/// (width, then height; one sets both).
+fn parse_contain_intrinsic_pair(
+    toks: &[Token],
+) -> Option<(SpecContainIntrinsic, SpecContainIntrinsic)> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some((SpecContainIntrinsic::None, SpecContainIntrinsic::None));
+    }
+    let parts = components(toks)?;
+    let mut vals: Vec<SpecContainIntrinsic> = Vec::new();
+    let mut i = 0;
+    while i < parts.len() {
+        if vals.len() == 2 {
+            return None;
+        }
+        let part = parts[i];
+        let auto = matches!(part, [t] if kw(t).as_deref() == Some("auto"));
+        if auto {
+            let next = *parts.get(i + 1)?;
+            vals.push(SpecContainIntrinsic::Auto(parse_length_only(next, false)?));
+            i += 2;
+        } else {
+            vals.push(SpecContainIntrinsic::Length(parse_length_only(
+                part, false,
+            )?));
+            i += 1;
+        }
+    }
+    match vals.as_slice() {
+        [a] => Some((a.clone(), a.clone())),
+        [a, b] => Some((a.clone(), b.clone())),
+        _ => None,
+    }
+}
+
 /// `overflow`: one or two keywords, `<x> [<y>]`; a single keyword sets both axes.
 fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
     match toks {
@@ -4646,6 +4720,25 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::ContentVisibility, Value::ContentVisibility(v));
+        }
+        "contain-intrinsic-width" => spec(
+            out,
+            Prop::ContainIntrinsicWidth,
+            Value::ContainIntrinsic(parse_contain_intrinsic(toks)?),
+        ),
+        "contain-intrinsic-height" => spec(
+            out,
+            Prop::ContainIntrinsicHeight,
+            Value::ContainIntrinsic(parse_contain_intrinsic(toks)?),
+        ),
+        "contain-intrinsic-size" => {
+            let (w, h) = parse_contain_intrinsic_pair(toks)?;
+            spec(out, Prop::ContainIntrinsicWidth, Value::ContainIntrinsic(w));
+            spec(
+                out,
+                Prop::ContainIntrinsicHeight,
+                Value::ContainIntrinsic(h),
+            );
         }
         "table-layout" => {
             let v = match kw(one()?)?.as_str() {

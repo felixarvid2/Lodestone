@@ -155,6 +155,14 @@ fn percent(v: f32) -> String {
     format!("{}%", number(f64::from(v)))
 }
 
+fn contain_intrinsic(v: crate::ContainIntrinsicSize) -> String {
+    match v {
+        crate::ContainIntrinsicSize::None => "none".into(),
+        crate::ContainIntrinsicSize::Length(l) => px(l),
+        crate::ContainIntrinsicSize::Auto(l) => format!("auto {}", px(l)),
+    }
+}
+
 /// `rgb(r, g, b)` or `rgba(r, g, b, a)`.
 pub fn color(c: Color) -> String {
     if c.a == 255 {
@@ -744,6 +752,12 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("column-width", |s, _| {
         s.column_width.map_or_else(|| "auto".into(), px)
+    }),
+    ("contain-intrinsic-height", |s, _| {
+        contain_intrinsic(s.contain_intrinsic_height)
+    }),
+    ("contain-intrinsic-width", |s, _| {
+        contain_intrinsic(s.contain_intrinsic_width)
     }),
     ("container-name", |s, _| {
         if s.container_name.is_empty() {
@@ -1577,6 +1591,8 @@ mod tests {
             ("column-rule-width", "3px"),
             ("column-span", "none"),
             ("column-width", "auto"),
+            ("contain-intrinsic-height", "none"),
+            ("contain-intrinsic-width", "none"),
             ("container-name", "none"),
             ("container-type", "normal"),
             ("content", "normal"),

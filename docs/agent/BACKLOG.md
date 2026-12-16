@@ -2290,11 +2290,22 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   across nested blocks; a `::first-letter` box's padding or background stays on the line.
   Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs`, `lodestone/tests/first_letter.rs`
   (Ahem pixels), `lode-fuzz/tests/regressions.rs`.
-- [ ] `contain-intrinsic-size` (and the `-width`/`-height`/logical longhands, `auto <length>`) and
+- [x] `contain-intrinsic-size` (and the `-width`/`-height`/logical longhands, `auto <length>`) and
   `content-visibility: visible | hidden | auto`: `hidden` skips the subtree's painting and uses the
   contain-intrinsic size with size containment; `auto` paints only when the box intersects the
   viewport plus a margin (static check at paint time; document that there is no
   `contentvisibilityautostatechange` event). Layout and pixel tests.
+  Done: `ContainIntrinsicSize` (`none | <length> | auto <length>`), the width/height longhands,
+  logical mapping, cascade and `getComputedStyle` serialization; `lode-layout` sizes size-contained
+  `inline-size` / `size` containers and `content-visibility: hidden` boxes from
+  `contain-intrinsic-width` / `-height` (0 for `none`, clamped by `min-*` / `max-*`), and the
+  existing `hidden` / `auto` painting rules stay (`auto` is a static viewport check in paint with
+  no `contentvisibilityautostatechange` event). `auto <length>` uses the last remembered
+  content-box size kept by `LayoutCache` (at most 4096 nodes), else the length. Deviations
+  documented: the last remembered size needs a layout cache, `auto` does not apply size
+  containment, and `contain` is not supported. Tests: `lode-css/tests/contain_intrinsic.rs`,
+  `lode-layout/src/tests.rs`, `lodestone/tests/contain_intrinsic_size.rs` (pixels),
+  `lode-fuzz/tests/regressions.rs`.
 - [ ] `scroll-snap-type` and `scroll-snap-align` / `scroll-snap-stop` on scroll containers: after a
   wheel or keyboard scroll in `lodestone`, settle on the nearest snap position (`mandatory` always,
   `proximity` within a threshold), also for fragment navigation. Tests through the `lodestone` API

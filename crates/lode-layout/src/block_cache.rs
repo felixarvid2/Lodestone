@@ -277,6 +277,8 @@ fn other_lists_empty(s: &ComputedStyle) -> bool {
         && s.counter_reset.is_empty()
         && s.counter_increment.is_empty()
         && s.counter_set.is_empty()
+        && !s.contain_intrinsic_width.is_auto()
+        && !s.contain_intrinsic_height.is_auto()
 }
 
 /// Whether the text style is derived from a style other than the block's, such as that of a

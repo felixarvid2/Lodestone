@@ -18,8 +18,8 @@ use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
-    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecSize, SpecTemplate, SpecTrack,
-    ThicknessValue, Value,
+    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecContainIntrinsic, SpecSize,
+    SpecTemplate, SpecTrack, ThicknessValue, Value,
 };
 use crate::registered::Registry;
 use crate::scope::ScopeTracker;
@@ -36,15 +36,15 @@ use crate::{
     BackgroundLayerStyle, BackgroundRepeat, BackgroundRepeatStyle, BackgroundSize,
     BackgroundSizeDim, BlendMode, BorderCollapse, BorderImage, BorderImageOutset, BorderImageSlice,
     BorderImageWidth, BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Clear, Color,
-    ColorScheme, ComputedStyle, CornerRadius, Cursor, Direction, Display, Edges, EmptyCells,
-    FilterFunction, FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float, FontKerning,
-    FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap,
-    Gradient, GradientPoint, GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens,
-    ImageOrientation, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin,
-    Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement,
-    ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet,
-    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    ColorScheme, ComputedStyle, ContainIntrinsicSize, CornerRadius, Cursor, Direction, Display,
+    Edges, EmptyCells, FilterFunction, FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float,
+    FontKerning, FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures,
+    FontVariantNumeric, Gap, Gradient, GradientPoint, GridAutoFlow, GridLanesDirection, GridLine,
+    GridPlacement, Hyphens, ImageOrientation, ImageRendering, JustifyContent, LengthPercentage,
+    LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode,
+    Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position,
+    PseudoElement, ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument,
+    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
     TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
     TextEmphasisStyle, TextOverflow, TextShadow, TextTransform, TextTransformExtra,
     TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
@@ -1550,6 +1550,31 @@ fn compute_element_into(
         Act::Value(Value::ContentVisibility(v)) => *v,
         _ => crate::ContentVisibility::Visible,
     };
+    let contain_intrinsic = |act: Act<'_>, parent_v: ContainIntrinsicSize| match act {
+        Act::Inherit => parent_v,
+        Act::Initial => ContainIntrinsicSize::None,
+        Act::Value(Value::ContainIntrinsic(v)) => {
+            let px = |l: &Lp| match l {
+                Lp::Len(l) => clamp_non_negative(l.resolve(&ctx)),
+                Lp::Calc(c) => clamp_non_negative(calc_px(c, &ctx, 0.0)),
+                Lp::Percent(_) => 0.0,
+            };
+            match v {
+                SpecContainIntrinsic::None => ContainIntrinsicSize::None,
+                SpecContainIntrinsic::Length(l) => ContainIntrinsicSize::Length(px(l)),
+                SpecContainIntrinsic::Auto(l) => ContainIntrinsicSize::Auto(px(l)),
+            }
+        }
+        Act::Value(_) => parent_v,
+    };
+    s.contain_intrinsic_width = contain_intrinsic(
+        act(cascaded, Prop::ContainIntrinsicWidth),
+        parent.contain_intrinsic_width,
+    );
+    s.contain_intrinsic_height = contain_intrinsic(
+        act(cascaded, Prop::ContainIntrinsicHeight),
+        parent.contain_intrinsic_height,
+    );
     s.table_layout = match act(cascaded, Prop::TableLayout) {
         Act::Inherit => parent.table_layout,
         Act::Initial => TableLayout::Auto,

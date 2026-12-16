@@ -215,6 +215,18 @@ fn find(b: &LayoutBox, node: NodeId) -> Option<&LayoutBox> {
     b.children.iter().find_map(|c| find(c, node))
 }
 
+/// Like [`find`], also descending into atomic inline boxes on lines.
+fn find_deep(b: &LayoutBox, node: NodeId) -> Option<&LayoutBox> {
+    if b.node == Some(node) {
+        return Some(b);
+    }
+    b.lines
+        .iter()
+        .flat_map(|l| &l.atomics)
+        .find_map(|a| find_deep(&a.layout, node))
+        .or_else(|| b.children.iter().find_map(|c| find_deep(c, node)))
+}
+
 fn get(tree: &LayoutTree, node: NodeId) -> &LayoutBox {
     find(tree.root.as_ref().expect("root box"), node).expect("box for node")
 }
@@ -10499,6 +10511,300 @@ fn content_visibility_auto_omits_contents_only_from_the_distant_paint_tree() {
     assert!(find(root, child).is_none());
     assert!(find(near.root.as_ref().unwrap(), child).is_some());
     assert_eq!(tree, near);
+}
+
+#[test]
+fn contain_intrinsic_size_sizes_a_hidden_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let hidden = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            content_visibility: lode_css::ContentVisibility::Hidden,
+            contain_intrinsic_width: lode_css::ContainIntrinsicSize::Length(120.),
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize::Length(40.),
+            padding: Edges {
+                top: LP::Px(5.),
+                right: LP::Px(5.),
+                bottom: LP::Px(5.),
+                left: LP::Px(5.),
+            },
+            border_width: Edges {
+                top: 2.,
+                right: 2.,
+                bottom: 2.,
+                left: 2.,
+            },
+            ..block()
+        },
+    );
+    let child = d.el(hidden, "div", sized(700.));
+    d.text(hidden, "hidden");
+    let after = d.el(body, "div", sized(20.));
+    let tree = d.layout();
+    let root = tree.root.as_ref().unwrap();
+    let h = find(root, hidden).unwrap();
+    // A block-level box fills its containing block horizontally; its auto height is the
+    // content-box `contain-intrinsic-height` (40px), not the 700px child.
+    assert_eq!(h.dimensions.content.height, 40.);
+    // `width: auto` fills the containing block (the border box is the viewport width).
+    assert_eq!(h.dimensions.border_box().width, VIEWPORT.width);
+    assert!(find(root, child).is_none());
+    assert_eq!(h.dimensions.border_box().height, 40. + 10. + 4.);
+    let a = find(root, after).unwrap();
+    assert_eq!(a.dimensions.content.y, 54.);
+}
+
+#[test]
+fn contain_intrinsic_size_sizes_shrink_to_fit_boxes() {
+    for display in [Display::InlineBlock, Display::Block] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let float = display == Display::Block;
+        let hidden = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                display,
+                float: if float {
+                    lode_css::Float::Left
+                } else {
+                    lode_css::Float::None
+                },
+                content_visibility: lode_css::ContentVisibility::Hidden,
+                contain_intrinsic_width: lode_css::ContainIntrinsicSize::Length(120.),
+                contain_intrinsic_height: lode_css::ContainIntrinsicSize::Length(40.),
+                ..block()
+            },
+        );
+        d.el(hidden, "div", sized(700.));
+        let tree = d.layout();
+        let root = tree.root.as_ref().unwrap();
+        let h = find_deep(root, hidden).unwrap();
+        assert_eq!(h.dimensions.content.width, 120., "{display:?}");
+        assert_eq!(h.dimensions.content.height, 40., "{display:?}");
+    }
+}
+
+#[test]
+fn hidden_flex_and_grid_boxes_use_the_intrinsic_height() {
+    for display in [
+        Display::Block,
+        Display::Flex,
+        Display::Grid,
+        Display::FlowRoot,
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let hidden = d.el(
+            body,
+            "section",
+            ComputedStyle {
+                display,
+                content_visibility: lode_css::ContentVisibility::Hidden,
+                contain_intrinsic_height: lode_css::ContainIntrinsicSize::Length(30.),
+                ..block()
+            },
+        );
+        d.el(hidden, "div", sized(700.));
+        let tree = d.layout();
+        let b = get(&tree, hidden);
+        assert_eq!(b.dimensions.content.height, 30., "{display:?}");
+    }
+}
+
+#[test]
+fn contain_intrinsic_size_auto_uses_the_length() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let hidden = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            content_visibility: lode_css::ContentVisibility::Hidden,
+            contain_intrinsic_width: lode_css::ContainIntrinsicSize::Auto(90.),
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize::Auto(50.),
+            ..block()
+        },
+    );
+    d.el(hidden, "div", sized(700.));
+    let tree = d.layout();
+    let h = find_deep(tree.root.as_ref().unwrap(), hidden).unwrap();
+    assert_eq!(h.dimensions.content.width, 90.);
+    assert_eq!(h.dimensions.content.height, 50.);
+}
+
+#[test]
+fn contain_intrinsic_size_applies_only_under_size_containment() {
+    // No containment: the box ignores both values.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let plain = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            contain_intrinsic_width: lode_css::ContainIntrinsicSize::Length(120.),
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize::Length(40.),
+            ..block()
+        },
+    );
+    d.el(plain, "div", sized(70.));
+    let tree = d.layout();
+    assert_eq!(get(&tree, plain).dimensions.content.height, 70.);
+
+    // `container-type: inline-size` contains only the inline axis: the width is the
+    // intrinsic width, the auto height is the content's (70px), not the 40px.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let inline = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            container_type: lode_css::ContainerType::InlineSize,
+            contain_intrinsic_width: lode_css::ContainIntrinsicSize::Length(90.),
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize::Length(40.),
+            ..block()
+        },
+    );
+    d.el(inline, "div", sized(70.));
+    let tree = d.layout();
+    let b = find_deep(tree.root.as_ref().unwrap(), inline).unwrap();
+    assert_eq!(b.dimensions.content.width, 90.);
+    assert_eq!(b.dimensions.content.height, 70.);
+
+    // `container-type: size` contains both axes.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let contained = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            container_type: lode_css::ContainerType::Size,
+            contain_intrinsic_width: lode_css::ContainIntrinsicSize::Length(90.),
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize::Length(40.),
+            ..block()
+        },
+    );
+    d.el(contained, "div", sized(70.));
+    let tree = d.layout();
+    let b = find_deep(tree.root.as_ref().unwrap(), contained).unwrap();
+    assert_eq!(b.dimensions.content.width, 90.);
+    assert_eq!(b.dimensions.content.height, 40.);
+}
+
+#[test]
+fn contain_intrinsic_size_auto_uses_the_last_remembered_size() {
+    // A first layout without size containment records the box's content-box size (40 x 70).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let visible = ComputedStyle {
+        display: Display::InlineBlock,
+        contain_intrinsic_width: lode_css::ContainIntrinsicSize::Auto(90.),
+        contain_intrinsic_height: lode_css::ContainIntrinsicSize::Auto(50.),
+        ..block()
+    };
+    let hidden = ComputedStyle {
+        content_visibility: lode_css::ContentVisibility::Hidden,
+        ..visible.clone()
+    };
+    let node = d.el(body, "div", visible.clone());
+    let child = d.el(
+        node,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(40.),
+            height: LPA::Px(70.),
+            ..block()
+        },
+    );
+    let _ = child;
+    let cache = crate::LayoutCache::new();
+    let first = layout_with(&d.doc, &d.styles, &FakeText, VIEWPORT, Some(&cache));
+    let b = find_deep(first.root.as_ref().unwrap(), node).unwrap();
+    assert_eq!(b.dimensions.content.width, 40.);
+    assert_eq!(b.dimensions.content.height, 70.);
+
+    // The same cache then sizes the hidden box from the remembered size, not the fallback
+    // lengths (90 x 50).
+    d.styles.set(node, hidden);
+    let second = layout_with(&d.doc, &d.styles, &FakeText, VIEWPORT, Some(&cache));
+    let b = find_deep(second.root.as_ref().unwrap(), node).unwrap();
+    assert_eq!(b.dimensions.content.width, 40.);
+    assert_eq!(b.dimensions.content.height, 70.);
+
+    // A fresh cache has no remembered size: the fallback lengths are used.
+    let fresh = crate::LayoutCache::new();
+    let third = layout_with(&d.doc, &d.styles, &FakeText, VIEWPORT, Some(&fresh));
+    let b = find_deep(third.root.as_ref().unwrap(), node).unwrap();
+    assert_eq!(b.dimensions.content.width, 90.);
+    assert_eq!(b.dimensions.content.height, 50.);
+}
+
+#[test]
+fn contain_intrinsic_size_is_clamped_and_overridden_by_sizes() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let hidden = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            content_visibility: lode_css::ContentVisibility::Hidden,
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize::Length(40.),
+            // A definite height wins over the intrinsic size.
+            height: LPA::Px(25.),
+            ..block()
+        },
+    );
+    d.el(hidden, "div", sized(700.));
+    let tree = d.layout();
+    assert_eq!(get(&tree, hidden).dimensions.content.height, 25.);
+
+    // `min-height` / `max-height` clamp the intrinsic height.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let min = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            content_visibility: lode_css::ContentVisibility::Hidden,
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize::Length(40.),
+            min_height: LPA::Px(60.),
+            ..block()
+        },
+    );
+    let max = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            content_visibility: lode_css::ContentVisibility::Hidden,
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize::Length(40.),
+            max_height: LPA::Px(30.),
+            ..block()
+        },
+    );
+    let tree = d.layout();
+    assert_eq!(get(&tree, min).dimensions.content.height, 60.);
+    assert_eq!(get(&tree, max).dimensions.content.height, 30.);
+
+    // `none` keeps the intrinsic height 0.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let none = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            content_visibility: lode_css::ContentVisibility::Hidden,
+            contain_intrinsic_height: lode_css::ContainIntrinsicSize::None,
+            ..block()
+        },
+    );
+    d.el(none, "div", sized(700.));
+    let tree = d.layout();
+    assert_eq!(get(&tree, none).dimensions.content.height, 0.);
 }
 
 #[test]

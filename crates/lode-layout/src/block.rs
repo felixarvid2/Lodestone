@@ -2406,7 +2406,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             st.baseline = Some(cut.baseline);
             st.pending = CollapsedMargin::default();
         }
-        let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0;
+        // Size containment (`container-type: size` and `content-visibility: hidden`, CSS
+        // Containment 2 §3): an `auto` height ignores the contents, which overflow, and is the
+        // `contain-intrinsic-height` length (0 for `none`; CSS Sizing 4 §5.1).
+        let contained = b.style.size_contained_block();
+        let last_h = b.node.and_then(|n| self.cache?.last_size(n)).map(|s| s.1);
+        let intrinsic_h = b
+            .style
+            .contained_intrinsic_height_with(last_h)
+            .unwrap_or(0.0);
+        let zero_height = g.specified_height.is_none_or(|h| h == 0.0)
+            && g.min_h == 0.0
+            && !(contained && intrinsic_h > 0.0);
         if !st.has_content && !g.separated_top && !g.separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
             // children) all adjoin.
@@ -2436,11 +2447,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
         let (cursor, pending) = (st.cursor, st.pending);
-        // Size containment (`container-type: size`, CSS Containment 2 §3): an `auto` height
-        // ignores the contents, which overflow.
-        let contained = b.style.container_type == lode_css::ContainerType::Size;
         let (height, margin_out) = match g.specified_height {
-            None if contained => (g.clamp_h(0.0), CollapsedMargin::new(g.mb)),
+            None if contained => (g.clamp_h(intrinsic_h), CollapsedMargin::new(g.mb)),
             Some(hgt) => (
                 ratio_grown_height(g, hgt, cursor + pending.resolve() - content_y),
                 CollapsedMargin::new(g.mb),
@@ -2473,7 +2481,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // (CSS Box Sizing 3 §3.2).
         let height = if g.has_intrinsic_height() {
             let content_h = if contained {
-                0.0
+                intrinsic_h
             } else {
                 let mut h = if g.separated_bottom {
                     finite(cursor + pending.resolve() - content_y)

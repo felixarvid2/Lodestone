@@ -916,6 +916,30 @@ pub enum ContentVisibility {
     Auto,
 }
 
+/// `contain-intrinsic-width` / `contain-intrinsic-height` (CSS Sizing 4 §5.1), in px:
+/// `None` is `none`, `Length(v)` a `<length>`, and `Auto(v)` `auto <length>`.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub enum ContainIntrinsicSize {
+    #[default]
+    None,
+    Length(f32),
+    Auto(f32),
+}
+
+impl ContainIntrinsicSize {
+    /// The px size, or `None` for `none`.
+    pub fn length(self) -> Option<f32> {
+        match self {
+            ContainIntrinsicSize::None => None,
+            ContainIntrinsicSize::Length(v) | ContainIntrinsicSize::Auto(v) => Some(v),
+        }
+    }
+    /// Whether the value is `auto <length>`.
+    pub fn is_auto(self) -> bool {
+        matches!(self, ContainIntrinsicSize::Auto(_))
+    }
+}
+
 /// `table-layout` (CSS 2.1 §17.5.2); not inherited.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum TableLayout {
@@ -2545,6 +2569,11 @@ pub struct ComputedStyle {
     pub table_layout: TableLayout,
     /// Not inherited. Auto keeps geometry available for scrolling and search.
     pub content_visibility: ContentVisibility,
+    /// `contain-intrinsic-width` (CSS Sizing 4 §5.1), in px; not inherited. Used as the
+    /// element's intrinsic inline size when size containment applies.
+    pub contain_intrinsic_width: ContainIntrinsicSize,
+    /// `contain-intrinsic-height` (CSS Sizing 4 §5.1), in px; not inherited.
+    pub contain_intrinsic_height: ContainIntrinsicSize,
     /// Inherited; applies to table cells.
     pub empty_cells: EmptyCells,
     /// First-line indent of a block container; percentages are of its content width. May be
@@ -2885,6 +2914,8 @@ impl Default for ComputedStyle {
             caption_side: CaptionSide::Top,
             table_layout: TableLayout::Auto,
             content_visibility: ContentVisibility::Visible,
+            contain_intrinsic_width: ContainIntrinsicSize::None,
+            contain_intrinsic_height: ContainIntrinsicSize::None,
             empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,
@@ -3010,6 +3041,47 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// Whether size containment applies to the inline axis (CSS Containment 2 §3): `container-type`
+    /// other than `normal`, or `content-visibility: hidden`.
+    pub fn size_contained_inline(&self) -> bool {
+        self.container_type != ContainerType::Normal
+            || self.content_visibility == ContentVisibility::Hidden
+    }
+    /// Whether size containment applies to the block axis: `container-type: size`, or
+    /// `content-visibility: hidden`.
+    pub fn size_contained_block(&self) -> bool {
+        self.container_type == ContainerType::Size
+            || self.content_visibility == ContentVisibility::Hidden
+    }
+    /// The intrinsic inline size (content-box px) of a size-contained box: the
+    /// `contain-intrinsic-width` length, or 0 for `none`. `auto <length>` uses `last` (the
+    /// box's last remembered width) when there is one, else its length. `None` when no inline
+    /// size containment applies.
+    pub fn contained_intrinsic_width_with(&self, last: Option<f32>) -> Option<f32> {
+        self.size_contained_inline()
+            .then(|| match self.contain_intrinsic_width {
+                ContainIntrinsicSize::Auto(fallback) => last.unwrap_or(fallback),
+                v => v.length().unwrap_or(0.0),
+            })
+    }
+    /// The intrinsic inline size without a last remembered size.
+    pub fn contained_intrinsic_width(&self) -> Option<f32> {
+        self.contained_intrinsic_width_with(None)
+    }
+    /// The intrinsic block size (content-box px) of a size-contained box; `None` when no block
+    /// size containment applies. `auto <length>` uses `last` when there is one.
+    pub fn contained_intrinsic_height_with(&self, last: Option<f32>) -> Option<f32> {
+        self.size_contained_block()
+            .then(|| match self.contain_intrinsic_height {
+                ContainIntrinsicSize::Auto(fallback) => last.unwrap_or(fallback),
+                v => v.length().unwrap_or(0.0),
+            })
+    }
+    /// The intrinsic block size without a last remembered size.
+    pub fn contained_intrinsic_height(&self) -> Option<f32> {
+        self.contained_intrinsic_height_with(None)
+    }
+
     /// A single generated image. URL resolution is shared with background images.
     pub fn content_image(&self) -> Option<&Arc<str>> {
         if let Some([ContentItem::Image(url)]) = self.content.as_deref() {

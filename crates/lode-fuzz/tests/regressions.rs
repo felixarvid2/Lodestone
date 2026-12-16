@@ -694,3 +694,24 @@ fn initial_letter_hostile_drop_caps() {
     run_all("initial letter huge", &page(css, &body));
     fuzz_css(css.as_bytes());
 }
+
+/// `contain-intrinsic-size` (CSS Sizing 4 §5.1) with huge, negative and fractional lengths,
+/// nested calc(), `auto <length>`, the logical longhands and `content-visibility` hidden and
+/// auto stays bounded and panic-free.
+#[test]
+fn contain_intrinsic_size_hostile_values() {
+    let css = "div{contain-intrinsic-size:1000000px 1000000px;content-visibility:hidden}\
+               div>div{contain-intrinsic-size:auto 1e30px;\
+                       contain-intrinsic-inline-size:calc(10px + 20px);\
+                       contain-intrinsic-block-size:0.5px}\
+               section{content-visibility:auto;contain-intrinsic-size:auto 40px;width:min-content}\
+               span{display:inline-block;contain-intrinsic-size:1e20px 1e20px;\
+                     container-type:size}";
+    let body = format!(
+        "<div>{}</div><section><div style='height:200px'>x</div></section>\
+         <span>y</span>",
+        nest("div", "contain-intrinsic-size:auto 5px", 20, "word")
+    );
+    run_all("contain intrinsic size", &page(css, &body));
+    fuzz_css(css.as_bytes());
+}
