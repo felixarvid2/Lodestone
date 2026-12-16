@@ -142,6 +142,10 @@ pub struct ReplacedContent {
     pub density: f32,
 }
 
+/// Words of the bitset of selected options of a list box (512 options, the scan cap of
+/// `lode_dom::forms::MAX_SCAN_NODES`).
+pub const LIST_BOX_SELECTED_WORDS: usize = 8;
+
 /// What a form control paints that has no content to lay out: the box of a checkbox or radio
 /// button (a replaced box sized by the UA stylesheet, 13 x 13 px) and the arrow of a `select`
 /// (HTML §15.5). The state comes from the attributes; `disabled` greys the mark.
@@ -158,6 +162,16 @@ pub enum ControlMark {
     /// The drop-down arrow at the right edge of a `select` box.
     SelectArrow {
         disabled: bool,
+    },
+    /// The highlight behind the selected rows of a list box `select` (`multiple`, or `size`
+    /// above 1). `rows` is its display size, `selected` has bit `i` set when option `i` (in
+    /// tree order) is selected (at most [`LIST_BOX_SELECTED_WORDS`] words, i.e. 512 options,
+    /// the options of the scan cap), and `row_height_milli` is the height of one row in
+    /// thousandths of a CSS px (set by layout from the first line).
+    ListBox {
+        rows: u16,
+        selected: [u64; LIST_BOX_SELECTED_WORDS],
+        row_height_milli: u32,
     },
     /// A `progress` bar: the fill in thousandths of the track, `None` when indeterminate (a
     /// static partial bar, no animation).

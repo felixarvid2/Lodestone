@@ -91,6 +91,60 @@ fn click_on(v: &mut View, id: &str) {
     click(v, x, y);
 }
 
+fn key_with(v: &mut View, k: Key, modifiers: Modifiers) {
+    for pressed in [true, false] {
+        v.send_input(InputEvent::Key {
+            key: k,
+            modifiers,
+            pressed,
+        });
+    }
+}
+
+/// The bounding pixels `(x0, y0, x1, y1)` of `h`, inclusive, found by hit testing a scan.
+fn bounds(v: &View, h: NodeHandle) -> (f32, f32, f32, f32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, 0f32, 0f32);
+    for y in 0..200 {
+        for x in 0..400 {
+            if v.hit_test(x as f32, y as f32).is_some_and(|r| r.node == h) {
+                x0 = x0.min(x as f32);
+                y0 = y0.min(y as f32);
+                x1 = x1.max(x as f32);
+                y1 = y1.max(y as f32);
+            }
+        }
+    }
+    assert!(x1 > 0.0, "element not hit anywhere");
+    (x0, y0, x1, y1)
+}
+
+/// Clicks row `row` of the `rows` rows of the list box `id` (1px border, rows of 16px).
+fn click_row(v: &mut View, id: &str, row: u32, rows: u32, modifiers: Modifiers) {
+    let h = node(v, id);
+    let (x0, y0, x1, y1) = bounds(v, h);
+    let x = (x0 + x1) / 2.0;
+    let row_h = (y1 - y0 - 1.0) / rows as f32;
+    let y = y0 + 1.0 + (row as f32 + 0.5) * row_h;
+    for down in [true, false] {
+        let (button, x, y) = (PointerButton::Primary, x, y);
+        v.send_input(if down {
+            InputEvent::PointerDown {
+                x,
+                y,
+                button,
+                modifiers,
+            }
+        } else {
+            InputEvent::PointerUp {
+                x,
+                y,
+                button,
+                modifiers,
+            }
+        });
+    }
+}
+
 fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * f.width + x) * 4) as usize;
     [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
@@ -313,6 +367,69 @@ fn radio_group_is_exclusive_and_scoped_to_its_form() {
     // Space on a focused radio checks it.
     click_on(&mut v, "a");
     assert_eq!(st(&v), [true, false, true, false, true]);
+}
+
+#[test]
+fn list_box_click_shift_ctrl_and_arrows_select_options() {
+    let mut v = view(
+        "<select id=s multiple size=5 style='width:200px'>\
+         <option id=a value=1>One<option id=b value=2>Two\
+         <option id=c value=3>Three<option id=d value=4 disabled>Four\
+         <option id=e value=5>Five</select>",
+    );
+    let (a, b, c, d, e) = (
+        node(&mut v, "a"),
+        node(&mut v, "b"),
+        node(&mut v, "c"),
+        node(&mut v, "d"),
+        node(&mut v, "e"),
+    );
+    let s = node(&mut v, "s");
+    let states = |v: &View| [a, b, c, d, e].map(|n| v.is_checked(n).unwrap());
+    let none = Modifiers::default();
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    // A click selects one option.
+    click_row(&mut v, "s", 1, 5, none);
+    assert_eq!(states(&v), [false, true, false, false, false]);
+    assert_eq!(v.form_value(s).as_deref(), Some("2"));
+    // Ctrl + click adds an option and toggles it off again.
+    click_row(&mut v, "s", 2, 5, ctrl);
+    assert_eq!(states(&v), [false, true, true, false, false]);
+    click_row(&mut v, "s", 1, 5, ctrl);
+    assert_eq!(states(&v), [false, false, true, false, false]);
+    // A disabled option cannot be selected.
+    click_row(&mut v, "s", 3, 5, none);
+    assert_eq!(states(&v), [false, false, true, false, false]);
+    // Shift + click selects the range from the anchor (skipping the disabled option).
+    click_row(&mut v, "s", 0, 5, none);
+    click_row(&mut v, "s", 4, 5, shift);
+    assert_eq!(states(&v), [true, true, true, false, true]);
+    // Arrow keys move one enabled option at a time, replacing the selection.
+    click_row(&mut v, "s", 1, 5, none);
+    assert_eq!(states(&v), [false, true, false, false, false]);
+    key_with(&mut v, Key::ArrowDown, none);
+    assert_eq!(states(&v), [false, false, true, false, false]);
+    key_with(&mut v, Key::ArrowDown, none);
+    assert_eq!(
+        states(&v),
+        [false, false, false, false, true],
+        "skips disabled"
+    );
+    key_with(&mut v, Key::ArrowUp, none);
+    assert_eq!(states(&v), [false, false, true, false, false]);
+    // Shift + arrow extends from the anchor.
+    click_row(&mut v, "s", 0, 5, none);
+    key_with(&mut v, Key::ArrowDown, shift);
+    assert_eq!(states(&v), [true, true, false, false, false]);
+    key_with(&mut v, Key::ArrowDown, shift);
+    assert_eq!(states(&v), [true, true, true, false, false]);
 }
 
 #[test]

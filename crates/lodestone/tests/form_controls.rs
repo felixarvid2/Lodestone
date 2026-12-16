@@ -463,6 +463,55 @@ fn select_shows_the_selected_option() {
     assert!(w > 20 && h > 10);
 }
 
+fn blueish(p: [u8; 4]) -> bool {
+    p[2] > 220 && p[2] > p[0].saturating_add(30)
+}
+
+#[test]
+fn select_list_boxes_are_size_rows_high() {
+    let (_, one) = size("<select><option>One</select>");
+    let (_, one_size) = size("<select size=1><option>One</select>");
+    assert_eq!(one, one_size, "size=1 is a drop-down");
+    let (_, three) = size("<select size=3><option>One</select>");
+    let (_, four) = size("<select multiple><option>One</select>");
+    let (_, four_size) = size("<select multiple size=4><option>One</select>");
+    let (_, five) = size("<select size=5><option>One</select>");
+    assert_eq!(four, four_size, "multiple defaults to 4 rows");
+    assert!(
+        three > one && four > three && five > four,
+        "{one} {three} {four} {five}"
+    );
+    // Two more rows are two more lines of 16 px (1.2em at 13.333px).
+    assert!((five - three).abs_diff(32) <= 1, "{three} then {five}");
+}
+
+#[test]
+fn select_list_box_highlights_its_selected_rows() {
+    let (mut v, f) = render(
+        "<select id=s multiple style='width:200px'>\
+         <option value=1>One</option><option value=2 selected>Two</option>\
+         <option value=3>Three</option><option value=4>Four</option></select>",
+        300,
+        120,
+    );
+    let (_x0, y0, x1, y1) = bbox(&f);
+    let row = (y1 - y0 - 2) as f32 / 4.0;
+    let at = |f: &Frame, i: u32| {
+        let x = x1 - 12;
+        let y = (y0 as f32 + 1.0 + (i as f32 + 0.5) * row).round() as u32;
+        px(f, x, y)
+    };
+    assert!(!blueish(at(&f, 0)), "first row is not selected");
+    assert!(blueish(at(&f, 1)), "second row is selected");
+    assert!(!blueish(at(&f, 2)), "third row is not selected");
+    assert!(!blueish(at(&f, 3)), "blank row");
+    let s = v.mutate(|d| d.element_by_id("s")).flatten().unwrap();
+    assert!(v.set_form_value(s, "3"));
+    let f = v.render();
+    assert!(!blueish(at(&f, 1)), "second row cleared");
+    assert!(blueish(at(&f, 2)), "third row selected");
+}
+
 #[test]
 fn hidden_inputs_and_unknown_content_paint_nothing_and_hit_test_reports_controls() {
     let (_v, f) = render("<input type=hidden value=x><input type=HIDDEN>", 100, 40);
@@ -483,6 +532,10 @@ fn hostile_markup_stays_bounded() {
     let mut body = String::from("<select>");
     for i in 0..5000 {
         body.push_str(&format!("<option>{i}"));
+    }
+    body.push_str("</select><select multiple size=999999999>");
+    for i in 0..5000 {
+        body.push_str(&format!("<option selected>{i}"));
     }
     body.push_str("</select><form>");
     for _ in 0..3000 {

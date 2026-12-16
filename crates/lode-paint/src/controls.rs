@@ -30,6 +30,14 @@ const METER_BAD: Color = rgb(220, 50, 47);
 /// The unfilled part of a `range` track.
 const SLIDER_TRACK: Color = rgb(201, 201, 201);
 const SLIDER_TRACK_OFF: Color = rgb(225, 225, 225);
+/// The highlight behind a selected option of a list box: `#3390FF` at alpha 0.4, like the
+/// default selection highlight.
+const SELECTED: Color = Color {
+    r: 0x33,
+    g: 0x90,
+    b: 0xFF,
+    a: 0x66,
+};
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r, g, b, a: 255 }
@@ -253,6 +261,41 @@ pub(crate) fn items(mark: ControlMark, border: Rect, content: Rect) -> Vec<(Disp
                     height: 1.0,
                 };
                 out.push((DisplayItem::SolidRect { rect: r, color }, r));
+            }
+        }
+        ControlMark::ListBox {
+            rows,
+            selected,
+            row_height_milli,
+        } => {
+            // One highlight per selected row that fits in the content box (the rows are
+            // `rows` high, at most 1000, and only the first 512 options can be selected).
+            let h = row_height_milli as f32 / 1000.0;
+            let bottom = rect.y + rect.height;
+            let visible = usize::from(rows).min(selected.len() * 64);
+            if h > 0.0 && h.is_finite() {
+                for i in 0..visible {
+                    if selected[i / 64] & (1u64 << (i % 64)) == 0 {
+                        continue;
+                    }
+                    let y = rect.y + i as f32 * h;
+                    let end = (y + h).min(bottom);
+                    if end > y {
+                        let band = Rect {
+                            x: rect.x,
+                            y,
+                            width: rect.width,
+                            height: end - y,
+                        };
+                        out.push((
+                            DisplayItem::SolidRect {
+                                rect: band,
+                                color: SELECTED,
+                            },
+                            band,
+                        ));
+                    }
+                }
             }
         }
     }

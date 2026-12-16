@@ -2347,10 +2347,14 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   or placeholder within `min-*` / `max-*` and a `textarea`'s auto height fits its lines. `select`
   is always sized to its selected option (no separate fixed width). Tests:
   `lode-css/tests/form_states.rs`, `lodestone/tests/form_controls.rs`.
-- [ ] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
+- [x] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
   `multiple`), each option on its own line, selected options highlighted, and click, Shift+click,
   Ctrl+click and arrow-key selection through the `lodestone` input API; form submission sends every
   selected option. Layout, pixel and submission tests.
+  Done: list boxes show `select_display_size` rows (4 default with `multiple`, `line-height: 1.2`),
+  one option per line with no arrow, selected rows highlighted by `ControlMark::ListBox`; click,
+  Shift+click, Ctrl+click and Shift+arrow selection in `lodestone`; every selected option submitted
+  (list boxes allow several selected options with or without `multiple`).
 - [x] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,
   `min`/`max`/`step`, `minlength`/`maxlength` and `type=email|url` make a control invalid;
   `:valid`/`:invalid` (and `:user-valid`/`:user-invalid` after interaction) match; an implicit or

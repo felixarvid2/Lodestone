@@ -2298,8 +2298,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `:default`, `:indeterminate` (radio groups without a checked member, `progress` without `value`),
   `:read-only`, `:read-write` (also `contenteditable`), `:required`, `:optional`, all from the
   attributes. Hit testing reports the controls like any element. Caps: see "Form controls" in
-  SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
-  drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
+  SECURITY_MODEL.md. Not done: the drop-down pop-up, list box scrolling (list boxes are in part 6),
+  `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
   borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
   `:valid` / `:invalid` / `:in-range`, `:user-valid`. `field-sizing: fixed | content` (CSS UI 4, not
   inherited) is parsed, computed and serialized: with `content` on `input`, `textarea` or
@@ -2337,6 +2337,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `showModal`, the top layer and `::backdrop` (no script), `form method=dialog` (still refused),
   date / time pickers (`date`, `time`, `datetime-local`, `month`, `week` stay text fields), `datalist`,
   vertical sliders, tick marks, animation of the indeterminate bar, right-to-left key direction.
+- Form controls, phase C part 6 (list boxes: `<select multiple>` and `<select size=N>`, N > 1;
+  `lode-dom::forms`, `lode-css`, `box_gen`, `lode-paint::controls`, `crates/lodestone/src/forms.rs`):
+  **Done** (partial). A list box is `select` with `multiple` or `size` above 1; its display size is
+  `size` when positive, else 4 with `multiple` (`select_display_size`, at most 1000), and it allows
+  several selected options (with or without `multiple`). A presentational hint gives it
+  `line-height: 1.2`, `height: calc(<rows * 1.2>em + 2px)` (the UA borders) and `padding: 0 4px`
+  (no arrow room); each option is one line (white space preserved, no wrapping, empty labels use a
+  no-break space), with no drop-down arrow. Selected options are highlighted across the content
+  box by `ControlMark::ListBox` (a bitset of at most 512 options and the row height from the
+  first line; rows past the display size are clipped by `overflow: hidden`, no scrolling).
+  Plain click or arrow keys select one enabled option, Ctrl/Meta + click toggles one, Shift + click
+  or Shift + arrow selects the range from the anchor (skipping disabled options); each change
+  emits `FormControlChanged`. Form submission sends every selected option. Options and
+  optgroups in a list box show unless an author rule gives them `display: none`; a hidden option
+  keeps its row blank (so lines stay indexed to options, a deviation from CSS). An author
+  `height` or `line-height` supersedes the 1.2em-per-row hint (the highlights still follow the
+  line height). Not done: scrolling list boxes, shadow content from the selected option,
+  `<optgroup>` labels, the drop-down pop-up and `<option>` styling.
 - Form controls, phase C part 2 (editing and toggling, `lode-dom::forms::FormState`,
   `crates/lodestone/src/forms.rs`): **Done** (partial). User state lives in a map inside the
   `Document` that the forms readers prefer over the attributes (value, checkedness, selected

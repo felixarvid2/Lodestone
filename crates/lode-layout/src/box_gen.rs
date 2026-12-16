@@ -60,15 +60,15 @@ use std::sync::Arc;
 
 use lode_css::{
     BorderCollapse, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto,
-    ListStylePosition, Position, PseudoElement, SharedStyle, StyledDocument, VerticalAlign,
-    WhiteSpaceCollapse,
+    ListStylePosition, Position, PseudoElement, SharedStyle, StyledDocument, TextWrapMode,
+    VerticalAlign, WhiteSpaceCollapse,
 };
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
 use crate::counters::Counters;
 use crate::list::{BulletShape, MarkerSpec, list_info, marker_spec};
-use crate::replaced::{ControlMark, ImageMap, ReplacedContent};
+use crate::replaced::{ControlMark, ImageMap, LIST_BOX_SELECTED_WORDS, ReplacedContent};
 use crate::table_grid::{MAX_TABLE_COLUMNS, collapse_table};
 use crate::whitespace::is_collapsible_ws;
 
@@ -635,7 +635,7 @@ impl Builder<'_> {
             order: self.order(el),
             style: boxed_clone(style),
             content,
-            extra: self.select_arrow(el).map(|m| Box::new(BoxExtra::Decor(m))),
+            extra: self.select_decor(el).map(|m| Box::new(BoxExtra::Decor(m))),
             abs,
             first_line,
             inline_relative: None,
@@ -730,24 +730,81 @@ impl Builder<'_> {
         }
     }
 
-    /// The arrow of a `select` drop-down (a list box has none).
-    fn select_arrow(&self, el: NodeId) -> Option<ControlMark> {
+    /// Whether option `option` of the list box `select` shows: neither it nor its `optgroup`
+    /// ancestor has `display: none` (the author's rule; the UA sheet shows them in a list box).
+    fn option_visible(&self, select: NodeId, option: NodeId) -> bool {
+        if self
+            .styles
+            .shared(option)
+            .is_some_and(|s| s.display == Display::None)
+        {
+            return false;
+        }
+        !self
+            .doc
+            .ancestors(option)
+            .take(lode_dom::forms::MAX_ANCESTOR_STEPS)
+            .take_while(|&a| a != select)
+            .any(|a| {
+                self.doc.element(a).is_some_and(|e| {
+                    e.namespace == lode_dom::Namespace::Html && e.name == "optgroup"
+                }) && self
+                    .styles
+                    .shared(a)
+                    .is_some_and(|s| s.display == Display::None)
+            })
+    }
+
+    /// The mark of a `select`: its drop-down arrow, or the selected rows of a list box.
+    fn select_decor(&self, el: NodeId) -> Option<ControlMark> {
         let d = self.doc.element(el)?;
-        (d.namespace == lode_dom::Namespace::Html
-            && d.name == "select"
-            && !lode_dom::forms::select_is_list_box(d))
-        .then(|| ControlMark::SelectArrow {
-            disabled: lode_dom::forms::is_disabled(self.doc, el),
+        if d.namespace != lode_dom::Namespace::Html || d.name != "select" {
+            return None;
+        }
+        if !lode_dom::forms::select_is_list_box(d) {
+            return Some(ControlMark::SelectArrow {
+                disabled: lode_dom::forms::is_disabled(self.doc, el),
+            });
+        }
+        let opts = lode_dom::forms::options(self.doc, el);
+        let mut selected = [0u64; LIST_BOX_SELECTED_WORDS];
+        let mut chosen = lode_dom::forms::selected_options(self.doc, el)
+            .into_iter()
+            .peekable();
+        for (i, &o) in opts.iter().enumerate() {
+            if i >= LIST_BOX_SELECTED_WORDS * 64 {
+                break;
+            }
+            if chosen.peek() == Some(&o) {
+                if self.option_visible(el, o) {
+                    selected[i / 64] |= 1u64 << (i % 64);
+                }
+                chosen.next();
+            }
+        }
+        Some(ControlMark::ListBox {
+            rows: lode_dom::forms::select_display_size(d).min(u32::from(u16::MAX)) as u16,
+            selected,
+            row_height_milli: 0,
         })
     }
 
     /// The content of a text field, push button, `textarea` or `select` (HTML §15.5): one text
-    /// item with what the control shows ([`lode_dom::forms::control_text`], bounded). A
+    /// item with what the control shows ([`lode_dom::forms::control_text`], bounded). A list box
+    /// is one text item per option, a forced line break apart, and no arrow. A
     /// placeholder takes its style from `::placeholder` (color, font properties and opacity);
     /// without a matching rule it keeps the default grey. Returns false for other elements,
     /// which lay out their children.
     #[inline(never)]
     fn control_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
+        if let Some(d) = self.doc.element(el)
+            && d.namespace == lode_dom::Namespace::Html
+            && d.name == "select"
+            && lode_dom::forms::select_is_list_box(d)
+        {
+            self.list_box_children(el, style, out);
+            return true;
+        }
         let Some(ct) = lode_dom::forms::control_text(self.doc, el) else {
             return false;
         };
@@ -792,6 +849,50 @@ impl Builder<'_> {
             }));
         }
         true
+    }
+
+    /// The rows of a list box `select` (HTML §15.5): one text item per option in tree order
+    /// ([`lode_dom::forms::options`], at most [`lode_dom::forms::MAX_SCAN_NODES`] options),
+    /// forced line breaks between them. An empty label (and a select without options) uses a
+    /// no-break space so its line exists; the text style keeps white space and never wraps, so
+    /// each option stays on one line (and line `i` is option `i`). A hidden option (its or its
+    /// `optgroup`'s `display: none`) keeps an empty line so the line and option indices stay
+    /// aligned (its row is blank, a deviation from CSS `display: none`). The label is bounded
+    /// by [`lode_dom::forms::option_label`].
+    #[inline(never)]
+    fn list_box_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) {
+        let ts = list_box_text_style(style);
+        let opts = lode_dom::forms::options(self.doc, el);
+        if opts.is_empty() {
+            out.push(Child::Inline(InlineItem::Text {
+                node: el,
+                style: ts,
+                generated: Some(Arc::from("\u{A0}")),
+                first_line: None,
+            }));
+            return;
+        }
+        for (i, &o) in opts.iter().enumerate() {
+            if i > 0 {
+                out.push(Child::Inline(InlineItem::LineBreak));
+            }
+            let label = if self.option_visible(el, o) {
+                lode_dom::forms::option_label(self.doc, o)
+            } else {
+                String::new()
+            };
+            let text: Arc<str> = if label.is_empty() {
+                Arc::from("\u{A0}")
+            } else {
+                Arc::from(label)
+            };
+            out.push(Child::Inline(InlineItem::Text {
+                node: el,
+                style: ts.clone(),
+                generated: Some(text),
+                first_line: None,
+            }));
+        }
     }
 
     /// A table, row group or row: its children fixed up for `level` (see [`fix_children`]).
@@ -2309,7 +2410,7 @@ impl Builder<'_> {
     /// Whether `el` (with style `cs`) generates a plain block's box: an HTML `block` or
     /// `flow-root` element (below the root of a kept subtree also `inline-block`, the box of an
     /// atomic inline) that is not a replaced element, form control or closed `details`
-    /// (`check_mark`, `img`, `control_children`, `select_arrow`, `closed_details`: any other
+    /// (`check_mark`, `img`, `control_children`, `select_decor`, `closed_details`: any other
     /// element is none of these, whatever its attributes), with no `::first-letter` or
     /// `::first-line` style (its `::before` and `::after` are checked by the walk of its inline
     /// content, or of a container's first and last runs). Below the root of a kept subtree,
@@ -2349,7 +2450,7 @@ impl Builder<'_> {
         debug_assert!(
             !plain
                 || (self.check_mark(el).is_none()
-                    && self.select_arrow(el).is_none()
+                    && self.select_decor(el).is_none()
                     && self.closed_details(el).is_none()
                     && lode_dom::forms::control_text(self.doc, el).is_none())
         );
@@ -2787,6 +2888,19 @@ fn text_style(style: &ComputedStyle, alpha: f32) -> ComputedStyle {
     // keep the cap the pseudo-element's rule set (layout shapes and places it).
     s.initial_letter = style.initial_letter;
     s
+}
+
+/// The text style of the option rows of a list box `select`: its text style, with white space
+/// preserved and no wrapping, so every option is one line.
+#[inline(never)]
+fn list_box_text_style(style: &SharedStyle) -> SharedStyle {
+    const LIST_BOX_TEXT_STYLE: u64 = 2 << 32;
+    SharedStyle::derived(style, LIST_BOX_TEXT_STYLE, |s| {
+        let mut t = text_style(s, 1.0);
+        t.white_space_collapse = WhiteSpaceCollapse::Preserve;
+        t.text_wrap_mode = TextWrapMode::Nowrap;
+        t
+    })
 }
 
 /// Puts the inside marker `item` of the list item `b` at the start of its first line: of the

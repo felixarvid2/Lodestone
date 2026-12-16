@@ -291,11 +291,67 @@ fn select_shows_the_selected_option_or_the_first() {
         b.replaced.and_then(|r| r.control),
         Some(ControlMark::SelectArrow { disabled: false })
     );
-    // A `multiple` list box has no implicit selection and no arrow.
+    // A `multiple` list box has no implicit selection and no arrow: its options are one
+    // per line and it paints the selected row highlight mark instead.
     let b = layout_control("select", &[("multiple", "")], |_| {}, opts(None));
-    // Empty, but still one line high (a no-break space).
-    assert_eq!(line_texts(&b), ["\u{a0}"]);
-    assert!(b.replaced.is_none());
+    assert_eq!(line_texts(&b), ["One", "Two", "Three"]);
+    assert_eq!(
+        b.replaced.and_then(|r| r.control),
+        Some(ControlMark::ListBox {
+            rows: 4,
+            selected: [0; 8],
+            row_height_milli: 19200,
+        })
+    );
+}
+
+#[test]
+fn list_box_shows_each_option_on_its_own_line_and_marks_the_selected_rows() {
+    let b = layout_control(
+        "select",
+        &[("multiple", ""), ("size", "3")],
+        |s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(3.0 * 19.2);
+        },
+        |d, n| {
+            for (i, label) in ["One", "", "Three", "Four"].into_iter().enumerate() {
+                let selected = matches!(i, 0 | 3);
+                let attrs: &[(&str, &str)] = if selected { &[("selected", "")] } else { &[] };
+                let o = control(d, n, "option", attrs, ComputedStyle::default());
+                if !label.is_empty() {
+                    d.text(o, label);
+                }
+            }
+            let g = control(
+                d,
+                n,
+                "optgroup",
+                &[("label", "g")],
+                ComputedStyle::default(),
+            );
+            let o = control(
+                d,
+                g,
+                "option",
+                &[("selected", "")],
+                ComputedStyle::default(),
+            );
+            d.text(o, "Five");
+        },
+    );
+    assert_eq!(line_texts(&b), ["One", "\u{a0}", "Three", "Four", "Five"]);
+    assert_eq!(b.dimensions.content.height, 3.0 * 19.2);
+    let mut selected = [0u64; 8];
+    selected[0] = (1 << 0) | (1 << 3) | (1 << 4);
+    assert_eq!(
+        b.replaced.and_then(|r| r.control),
+        Some(ControlMark::ListBox {
+            rows: 3,
+            selected,
+            row_height_milli: 19200,
+        })
+    );
 }
 
 #[test]

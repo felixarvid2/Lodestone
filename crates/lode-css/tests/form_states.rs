@@ -184,6 +184,33 @@ fn textarea_cols_and_rows() {
 }
 
 #[test]
+fn select_list_box_is_size_rows_high() {
+    let h = |attrs: &[(&str, &str)]| px(style_of("select", attrs).height);
+    // A drop-down (and `size=1`) keeps its one-line auto height and arrow room.
+    for attrs in [&[][..], &[("size", "1")], &[("size", "0")]] {
+        let s = style_of("select", attrs);
+        assert_eq!(s.height, LengthPercentageAuto::Auto);
+        assert_eq!(s.padding.right, LengthPercentage::Px(22.0));
+    }
+    let unit = (h(&[("size", "5")]) - h(&[("size", "2")])) / 3.0;
+    assert!((unit - 16.0).abs() < 0.1, "row height {unit}");
+    // `multiple` defaults to 4 rows; an explicit `size` wins.
+    assert!((h(&[("multiple", "")]) - h(&[("size", "4")])).abs() < 0.01);
+    assert!((h(&[("multiple", ""), ("size", "2")]) - h(&[("size", "2")])).abs() < 0.01);
+    let s = style_of("select", &[("size", "3")]);
+    assert!(matches!(s.line_height, LineHeight::Px(v) if (v - unit).abs() < 0.01));
+    assert_eq!(s.padding.left, LengthPercentage::Px(4.0));
+    assert_eq!(s.padding.right, LengthPercentage::Px(4.0));
+    assert_eq!(s.padding.top, LengthPercentage::Px(0.0));
+    // An author padding wins over the hint.
+    let (mut d, b) = body();
+    let n = el(&mut d, b, "select", &[("multiple", "")]);
+    let sheet = parse_stylesheet("select { padding: 10px }", Origin::Author);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(st.get(n).unwrap().padding.left, LengthPercentage::Px(10.0));
+}
+
+#[test]
 fn field_sizing_content_drops_the_size_hints_but_not_author_width() {
     let (mut d, b) = body();
     let i = el(&mut d, b, "input", &[("size", "10")]);

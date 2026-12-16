@@ -2540,6 +2540,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> BlockResult<'b> {
         let marker = self.marker(b, &dims, st.first_baseline);
         let abs = st.abs;
+        let mut replaced = b.paint_content();
+        // The rows of a list box are its lines: the first line's height is the row height of
+        // the highlight behind selected options (in thousandths of a pixel, capped).
+        if let Some(r) = replaced.as_mut()
+            && let Some(crate::replaced::ControlMark::ListBox {
+                row_height_milli, ..
+            }) = r.control.as_mut()
+            && let Some(line) = st.lines.first()
+            && line.rect.height.is_finite()
+            && line.rect.height > 0.0
+        {
+            *row_height_milli = (line.rect.height * 1000.0).round().clamp(0.0, 4_000_000.0) as u32;
+        }
         BlockResult {
             layout: LayoutBox {
                 kind: b.kind,
@@ -2550,7 +2563,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 children: st.children,
                 lines: st.lines.into(),
                 marker,
-                replaced: b.paint_content(),
+                replaced,
             },
             baseline: st.baseline,
             margin_out,

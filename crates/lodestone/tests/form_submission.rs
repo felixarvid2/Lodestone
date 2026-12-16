@@ -167,6 +167,32 @@ fn get_submission_replaces_the_query_and_keeps_the_fragment() {
 }
 
 #[test]
+fn list_boxes_submit_every_selected_option() {
+    let (mut v, mock) = setup(
+        "<form action=/s>\
+         <select name=m multiple>\
+          <option value=1 selected>One</option>\
+          <option value=2>Two</option>\
+          <option value=3 selected>Three</option></select>\
+         <select name=n size=3>\
+          <option value=a>A</option>\
+          <option value=b selected>B</option>\
+          <option value=c selected>C</option>\
+          <option value=d>D</option></select>\
+         <button id=go>Go</button></form>",
+    );
+    ok_page(&mock, "https://example.test/s?m=1&m=3&n=b&n=c", "R");
+    click_on(&mut v, "go");
+    let seen = calls(&mock);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, Method::Get);
+    assert_eq!(
+        seen[0].url.as_str(),
+        "https://example.test/s?m=1&m=3&n=b&n=c"
+    );
+}
+
+#[test]
 fn an_empty_action_is_the_document_url_and_get_is_the_default() {
     let (mut v, mock) = setup("<form><input id=q name=q value=1><button id=go>Go</button></form>");
     ok_page(&mock, "https://example.test/dir/page.html?q=1", "Same");

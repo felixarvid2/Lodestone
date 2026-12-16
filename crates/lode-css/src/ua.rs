@@ -141,6 +141,11 @@ dialog {
   border: solid; padding: 1em; background-color: #fff; color: #000
 }
 option, optgroup { display: none }
+/* Options and optgroups of a list box (`select` with `size` or `multiple`) show; an author
+   `display: none` (on the option or its optgroup) still hides them. */
+select[size] option, select[size] optgroup, select[multiple] option, select[multiple] optgroup {
+  display: block
+}
 input:disabled, textarea:disabled, select:disabled { color: #545454; background-color: #ebebeb; cursor: default }
 button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, input[type=button i]:disabled {
   color: #545454; background-color: #efefef; border-color: #cfcfcf; cursor: default

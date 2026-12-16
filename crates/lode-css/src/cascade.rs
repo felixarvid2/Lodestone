@@ -2880,6 +2880,10 @@ fn is_block_container(d: Display) -> bool {
 /// a length), and the size of form controls: a text field's `size` (default 20) is
 /// `width: <size>ch` and a `textarea`'s `cols` (default 20) / `rows` (default 2) are
 /// `width: <cols>ch` and `height: <rows * 1.2>em` (the UA `line-height` of a textarea is 1.2).
+/// A list box `select` (`multiple`, or `size` above 1) has its display size rows (4 with
+/// `multiple` and no usable `size`): `line-height: 1.2`, `height: calc(<rows * 1.2>em + 2px)`
+/// (the UA 1px borders) and `padding: 0 4px` (no drop-down arrow room), so its content box
+/// holds the rows.
 /// Browsers use the font's average character width; `ch` (the advance of `0`) is the engine's
 /// approximation. Values are positive integers (zero and garbage fall back to the default) and
 /// are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`].
@@ -2943,6 +2947,14 @@ fn presentational_hint_css(
             css.push_str(&format!(
                 "width:{cols}ch;height:{}em;",
                 f64::from(rows) * 1.2
+            ));
+        }
+        "select" if html && lode_dom::forms::select_is_list_box(data) => {
+            let rows = lode_dom::forms::select_display_size(data);
+            let tenths = rows * 12;
+            let em = format!("{}.{}", tenths / 10, tenths % 10);
+            css.push_str(&format!(
+                "line-height:1.2;height:calc({em}em + 2px);padding:0 4px;"
             ));
         }
         _ => {}

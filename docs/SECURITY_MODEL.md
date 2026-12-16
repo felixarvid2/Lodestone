@@ -1388,6 +1388,19 @@ characters (inside the 2000-character `MAX_CONTROL_CHARS` budget). A slider drag
 per pointer move. File inputs have no filesystem access. Only the host can supply picker bytes.
 See "Host devices and pickers" for limits and multipart handling.
 
+Part 6 (list boxes, `<select multiple>` and `<select size=N>`;
+`lode_dom::forms`, `lode_css`, `lode_layout`, `lode_paint::controls`, `lodestone::forms`):
+- `size` is parsed from at most 9 leading ASCII digits and clamped to `MAX_SELECT_ROWS` (1000), so
+  the display rows and the height hint are bounded; the selected options are a bitset of
+  `LIST_BOX_SELECTED_WORDS` × 64 = 512 options (the `MAX_SCAN_NODES` cap of `options`), and the
+  highlight paints at most 512 row rectangles, each clipped to the content box.
+- A list box lays out at most 512 option lines (`options`); each label is capped at
+  `MAX_CONTROL_CHARS` (2000) characters, so its text is bounded by 512 × 2000 characters; a
+  missing or empty label is one no-break space. An option scan, `selected_options`, toggling and
+  range selection each visit at most 512 options; a click finds the select's box in one layout
+  walk and maps it to one line of at most 512 lines. The layout mark stores the first line's
+  height in thousandths, clamped to 4 000 000 (4000 px).
+
 ### Text selection (`lodestone`)
 
 - At most 250 000 text fragments of a document take part in selection (`selection::MAX_RUNS`); later

@@ -111,6 +111,15 @@ impl Target {
     }
 }
 
+/// The anchor and focus options of a list box `select` (the anchor stays on `Shift` + click or
+/// `Shift` + arrow, the focus moves).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SelectCursor {
+    pub(crate) select: NodeId,
+    pub(crate) anchor: NodeId,
+    pub(crate) focus: NodeId,
+}
+
 /// The view's pointer bookkeeping.
 #[derive(Default)]
 pub(crate) struct PointerState {
@@ -151,6 +160,8 @@ pub(crate) struct PointerState {
     pub(crate) field_drag: Option<NodeId>,
     /// The scrollbar thumb being dragged (see the `scrollbar` module).
     pub(crate) bar_drag: Option<crate::scrollbar::BarDrag>,
+    /// The anchor and focus of the last list box selection (see `forms`).
+    pub(crate) select_cursor: Option<SelectCursor>,
 }
 
 impl PointerState {
@@ -385,7 +396,7 @@ impl View {
             if pressed {
                 self.edit_place(x, y, false);
             }
-            self.forms_press(target.as_ref().map(|t| t.element), x, y);
+            self.forms_press(target.as_ref().map(|t| t.element), x, y, modifiers);
             self.details_press(x, y);
             self.pointer.image_press = target.as_ref().map(|t| t.element);
         }

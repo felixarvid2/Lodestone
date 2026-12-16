@@ -70,8 +70,12 @@
 //!   (`#rrggbb`, default `#000000`) and is submitted, but clicking does nothing: there is no
 //!   native widget. Scripted inputs use the embedder picker and expose file data
 //!   through FormData. Native form navigation still refuses multipart POST.
-//! - **Select**: ArrowUp and ArrowDown on a focused drop-down or single-selection list box select
-//!   the previous or next option that is not disabled. There is no pop-up.
+//! - **Select**: ArrowUp and ArrowDown on a focused drop-down or list box select the previous
+//!   or next option that is not disabled. In a list box (`multiple`, or `size` above 1) a primary
+//!   press selects the option whose row is under the pointer, Ctrl or Meta + press toggles that
+//!   option, Shift + press selects the range from the anchor to it, and Shift + ArrowUp / Down
+//!   extends the range from the anchor. The anchor and focus are kept with the pointer state
+//!   (`SelectCursor`). There is no pop-up and list boxes do not scroll.
 //! - The keys above are consumed: they do not scroll the page. Keys that do nothing in the
 //!   focused control (PageUp, PageDown, ...) still scroll.
 //! - **Caret**: a 1 CSS px wide line in the text colour, as high as the line, painted over the
@@ -522,7 +526,7 @@ impl View {
                     Key::ArrowDown => 1,
                     _ => return false,
                 };
-                self.step_select(node, step);
+                self.step_select(node, step, modifiers.shift);
                 true
             }
             Control::Text { number: true, .. }
@@ -854,33 +858,151 @@ impl View {
         self.set_range(node, p.min + frac * (p.max - p.min));
     }
 
-    fn step_select(&mut self, select: NodeId, step: isize) {
+    fn step_select(&mut self, select: NodeId, step: isize, shift: bool) {
+        let (list_box, cursor, target) = {
+            let Some(page) = self.page.as_ref() else {
+                return;
+            };
+            let doc = &page.document;
+            let opts = f::options(doc, select);
+            let list_box = doc.element(select).is_some_and(f::select_is_list_box);
+            let cursor = self.pointer.select_cursor.filter(|c| {
+                c.select == select && opts.contains(&c.anchor) && opts.contains(&c.focus)
+            });
+            let cur = if list_box {
+                cursor
+                    .map(|c| c.focus)
+                    .or_else(|| f::selected_options(doc, select).first().copied())
+            } else {
+                f::selected_options(doc, select).first().copied()
+            };
+            let at = cur.and_then(|c| opts.iter().position(|&o| o == c));
+            let enabled = |o: &&NodeId| !f::is_disabled(doc, **o);
+            let target = match (at, step) {
+                (Some(i), s) if s < 0 => opts[..i].iter().rev().find(enabled).copied(),
+                (Some(i), _) => opts[i + 1..].iter().find(enabled).copied(),
+                (None, s) if s < 0 => opts.iter().rev().find(enabled).copied(),
+                (None, _) => opts.iter().find(enabled).copied(),
+            };
+            (list_box, cursor, target)
+        };
+        let Some(o) = target else {
+            return;
+        };
         let Some(page) = self.page.as_mut() else {
             return;
         };
         let doc = &mut page.document;
-        let opts = f::options(doc, select);
-        let cur = f::selected_options(doc, select).first().copied();
-        let at = cur.and_then(|c| opts.iter().position(|&o| o == c));
-        let enabled = |o: &&NodeId| !f::is_disabled(doc, **o);
-        let target = match (at, step) {
-            (Some(i), s) if s < 0 => opts[..i].iter().rev().find(enabled).copied(),
-            (Some(i), _) => opts[i + 1..].iter().find(enabled).copied(),
-            (None, s) if s < 0 => opts.iter().rev().find(enabled).copied(),
-            (None, _) => opts.iter().find(enabled).copied(),
+        let changed = if list_box {
+            let anchor = cursor.map(|c| c.anchor).unwrap_or(o);
+            let changed = if shift {
+                doc.set_control_range_selected(select, anchor, o)
+            } else {
+                doc.set_control_selected(select, o)
+            };
+            self.pointer.select_cursor = Some(crate::pointer::SelectCursor {
+                select,
+                anchor: if shift { anchor } else { o },
+                focus: o,
+            });
+            changed
+        } else {
+            if self
+                .pointer
+                .select_cursor
+                .is_some_and(|c| c.select == select)
+            {
+                self.pointer.select_cursor = None;
+            }
+            doc.set_control_selected(select, o)
         };
-        if let Some(o) = target
-            && doc.set_control_selected(select, o)
-        {
+        if changed {
+            self.control_changed(select);
+        }
+    }
+
+    /// The option of the list box `select` whose row lies under the viewport y `y`: one of
+    /// its lines (the rows never wrap) in the layout as painted; `None` off every row.
+    fn option_at(&self, select: NodeId, y: f32) -> Option<NodeId> {
+        let page = self.page.as_ref()?;
+        let opts = f::options(&page.document, select);
+        if opts.is_empty() || !y.is_finite() {
+            return None;
+        }
+        let scroll_y = self.scroll_y;
+        let idx = page.with_paint_tree(scroll_y, |tree| {
+            let (bx, own) = find_box(tree.root.as_ref()?, select, Point::default())?;
+            let dy = y + scroll_y;
+            let idx = bx.lines.iter().position(|line| {
+                let top = own.y + line.rect.y;
+                dy >= top && dy < top + line.rect.height
+            })?;
+            (idx < opts.len()).then_some(idx)
+        })?;
+        opts.get(idx).copied()
+    }
+
+    /// A click (with `Shift` or `Ctrl`/`Meta` held) or arrow on the list box `select` selects
+    /// `option`: plain click or arrow replaces the selection, `Ctrl`/`Meta` + click toggles
+    /// `option`, `Shift` extends from the anchor. The rows are looked up by line index (see
+    /// [`Self::option_at`]).
+    fn click_select_option(&mut self, select: NodeId, option: NodeId, modifiers: Modifiers) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let doc = &page.document;
+        let opts = f::options(doc, select);
+        if !opts.contains(&option) || f::is_disabled(doc, option) {
+            return;
+        }
+        let cursor = self
+            .pointer
+            .select_cursor
+            .filter(|c| c.select == select && opts.contains(&c.anchor) && opts.contains(&c.focus));
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let doc = &mut page.document;
+        let changed = if modifiers.shift {
+            let anchor = cursor.map(|c| c.anchor).unwrap_or(option);
+            self.pointer.select_cursor = Some(crate::pointer::SelectCursor {
+                select,
+                anchor,
+                focus: option,
+            });
+            doc.set_control_range_selected(select, anchor, option)
+        } else if modifiers.ctrl || modifiers.meta {
+            self.pointer.select_cursor = Some(crate::pointer::SelectCursor {
+                select,
+                anchor: option,
+                focus: option,
+            });
+            doc.toggle_control_selected(select, option)
+        } else {
+            self.pointer.select_cursor = Some(crate::pointer::SelectCursor {
+                select,
+                anchor: option,
+                focus: option,
+            });
+            doc.set_control_selected(select, option)
+        };
+        if changed {
             self.control_changed(select);
         }
     }
 
     /// A primary press at the element `target` (after focus moved) at the viewport point
-    /// `(x, y)`: remembers the control, button or label the click will activate and, in a
-    /// focused text control, puts the caret at the pointer (a double click selects the word, a
-    /// triple click the line) and starts a drag selection.
-    pub(crate) fn forms_press(&mut self, target: Option<NodeId>, x: f32, y: f32) {
+    /// `(x, y)`: remembers the control, button or label the click will activate, selects the
+    /// option of a list box under the point, and in a focused text control puts the caret at
+    /// the pointer (a double click selects the word, a triple click the line) and starts a drag
+    /// selection.
+    pub(crate) fn forms_press(
+        &mut self,
+        target: Option<NodeId>,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    ) {
         self.pointer.control_press = None;
         self.pointer.field_drag = None;
         let (Some(page), Some(t)) = (self.page.as_ref(), target) else {
@@ -888,6 +1010,17 @@ impl View {
         };
         self.pointer.control_press = click_target(&page.document, t);
         self.pointer.range_drag = None;
+        let list_box = page.document.element(t).is_some_and(|d| {
+            d.namespace == lode_dom::Namespace::Html
+                && d.name == "select"
+                && f::select_is_list_box(d)
+        });
+        if list_box {
+            if let Some(o) = self.option_at(t, y) {
+                self.click_select_option(t, o, modifiers);
+            }
+            return;
+        }
         if classify(&page.document, t) == Some(Control::Range) {
             self.pointer.range_drag = Some(t);
             self.set_range_from_x(t, x);
