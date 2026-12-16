@@ -7,7 +7,8 @@
 # before the agent ran, so edits by the agent cannot change them mid-run).
 # Optional: AGENT_TIME_LIMIT (default 80m), AGENT_MAX_TURNS (400), AGENT_REPAIR_ROUNDS (2), and
 # FORCED_TASK (an escalated task the agent must do instead of picking one), and NEXT_TASK (the
-# task choose.py picked for a normal DeepSeek run; it applies the skip and dependency markers).
+# task choose.py picked for a normal DeepSeek run; it applies the skip, dependency and lane rules),
+# AGENT_LANE and AGENT_LANES (parallel agents; choose.py verify refuses another lane's task).
 set -euo pipefail
 
 time_limit="${AGENT_TIME_LIMIT:-80m}"
@@ -71,6 +72,13 @@ rules) picked this task. Take it, unless recent-failures.md shows that it failed
 step 1 of \"Your task this run\"):
 
 $NEXT_TASK"
+  case "${AGENT_LANES:-}" in
+    *,*) prompt="$prompt
+
+Another agent works on other backlog tasks in parallel, so the chosen task may not be the first
+unchecked one. Do not take a different task: if this one failed twice, split it into smaller tasks
+and do the first. The checks refuse a change that ticks a task outside this agent's lane." ;;
+  esac
 fi
 
 status=failed

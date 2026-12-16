@@ -101,6 +101,78 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(self.decide(["junk", {"labels": "x"}, {}])[0], "deepseek")
 
 
+LANES = ["openscale", "runcomputer"]
+MANY = "# B\n\n" + "".join("- [ ] Task number %d.\n" % i for i in range(40))
+
+
+class LaneTest(unittest.TestCase):
+    def test_every_task_has_exactly_one_lane(self):
+        tasks = list(choose.eligible_tasks(MANY))
+        owners = {lane: [t for t in tasks if choose.in_lane(t, lane, LANES)] for lane in LANES}
+        self.assertEqual(sorted(owners["openscale"] + owners["runcomputer"]), sorted(tasks))
+        self.assertFalse(set(owners["openscale"]) & set(owners["runcomputer"]))
+        # Both lanes get work from a backlog of any size.
+        self.assertTrue(owners["openscale"] and owners["runcomputer"])
+
+    def test_each_lane_takes_its_own_first_task(self):
+        first = {lane: choose.first_open_task(MANY, lane, LANES) for lane in LANES}
+        self.assertNotEqual(first["openscale"], first["runcomputer"])
+        for lane, task in first.items():
+            self.assertEqual(choose.lane_of(task, LANES), lane)
+            self.assertEqual(choose.decide(MANY, [], False, 3, now=NOW, lane=lane, lanes=LANES),
+                             ("deepseek", task))
+
+    def test_one_lane_or_none_takes_every_task(self):
+        expected = choose.first_open_task(MANY)
+        self.assertEqual(choose.first_open_task(MANY, "openscale", ["openscale"]), expected)
+        self.assertEqual(choose.first_open_task(MANY, None, LANES), expected)
+        self.assertEqual(choose.parse_lanes(" openscale, ,runcomputer "), LANES)
+        self.assertEqual(choose.parse_lanes(None), [])
+
+    def test_a_lane_without_tasks_idles(self):
+        task = choose.first_open_task(MANY, "openscale", LANES)
+        only = "# B\n\n- [ ] %s\n" % task
+        self.assertEqual(choose.decide(only, [], False, 3, now=NOW, lane="runcomputer", lanes=LANES),
+                         ("idle", ""))
+        self.assertEqual(choose.decide(only, [], False, 3, now=NOW, lane="openscale", lanes=LANES),
+                         ("deepseek", task))
+        # An empty queue is refilled by the first lane only.
+        empty = "# B\n\n- [x] Done.\n"
+        self.assertEqual(choose.decide(empty, [], False, 3, now=NOW, lane="openscale", lanes=LANES),
+                         ("deepseek", ""))
+        self.assertEqual(choose.decide(empty, [], False, 3, now=NOW, lane="runcomputer", lanes=LANES),
+                         ("idle", ""))
+
+    def test_verify_refuses_another_lanes_task(self):
+        task = choose.first_open_task(MANY, "runcomputer", LANES)
+        done = MANY.replace("- [ ] " + task, "- [x] " + task)
+        self.assertEqual(choose.completed_task(MANY, done, lane="runcomputer", lanes=LANES), task)
+        with self.assertRaisesRegex(ValueError, "lane"):
+            choose.completed_task(MANY, done, lane="openscale", lanes=LANES)
+        # Without lanes, or with a single one, any eligible task is accepted as before.
+        self.assertEqual(choose.completed_task(MANY, done), task)
+        self.assertEqual(choose.completed_task(MANY, done, lane="openscale", lanes=["openscale"]), task)
+
+    def test_decide_cli_reads_the_lane(self):
+        import json
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            backlog, prs = os.path.join(tmp, "B.md"), os.path.join(tmp, "prs.json")
+            with open(backlog, "w") as f:
+                f.write(MANY)
+            with open(prs, "w") as f:
+                json.dump([], f)
+            env = dict(os.environ)
+            env.pop("GITHUB_OUTPUT", None)
+            for lane in LANES:
+                out = subprocess.check_output(
+                    [sys.executable, "-I", os.path.join(os.path.dirname(__file__), "choose.py"),
+                     "decide", "--backlog", backlog, "--prs", prs, "--lane", lane,
+                     "--lanes", ",".join(LANES)], encoding="utf-8", env=env)
+                self.assertIn("task=" + choose.first_open_task(MANY, lane, LANES) + "\n", out)
+
+
 class CompletionTest(unittest.TestCase):
     def test_wrapped_task_report_must_match_the_original_description(self):
         before = "- [ ] Row lanes\n  size the rows and\n  place items.\n- [ ] Other task\n"

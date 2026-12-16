@@ -5,6 +5,13 @@ The next task is the first unchecked one (`- [ ] ...`) that is not marked `(clai
 `(claude session)`, and that is not marked `(after: NAME)` while some unchecked task is still marked
 `(tag: NAME)` (a dependency: the bindings wait for the JavaScript foundation).
 
+Lanes: several agents can run in parallel, one per lane (a model provider; the repository variable
+DEEPSEEK_LANES lists them, in order). Each task belongs to exactly one lane, chosen by its marker key,
+so two agents never take the same task; with one lane every task is that lane's. `decide` takes only
+tasks of the given lane and answers `mode=idle` when the lane has none (only the first lane may
+refill an empty queue from the roadmap), and `verify` refuses a change that ticks another lane's task (read from the
+AGENT_LANE and AGENT_LANES environment variables, unset meaning a single lane).
+
 A task is escalated to Claude when DeepSeek's PRs for it were closed without merging at least
 twice (PRs closed only because they conflicted with main, labelled `conflict`, do not count),
 Claude has not tried it yet, an Anthropic API key is configured, and fewer than the daily
@@ -17,7 +24,8 @@ Usage:
   choose.py verify BASE AGENT_OUT
       Check the staged backlog and PR metadata. Print the task for the PR marker.
   choose.py decide --backlog BACKLOG.md --prs prs.json [--cap N] [--has-key true|false]
-      Print `mode=deepseek|claude` and `task=...` lines (also appended to $GITHUB_OUTPUT).
+                   [--lane NAME --lanes NAME,NAME]
+      Print `mode=deepseek|claude|idle` and `task=...` lines (also appended to $GITHUB_OUTPUT).
       prs.json is `gh pr list --label deepseek --state all --json
       number,state,mergedAt,labels,body,createdAt`.
 """
@@ -55,6 +63,21 @@ def task_key(text):
     return hashlib.sha256(normalize(text).encode("utf-8")).hexdigest()[:16]
 
 
+def parse_lanes(text):
+    return [l for l in (part.strip() for part in (text or "").split(",")) if l]
+
+
+def lane_of(task, lanes):
+    """The lane that owns a task: a stable split by the task's marker key."""
+    if len(lanes) < 2:
+        return lanes[0] if lanes else None
+    return lanes[int(task_key(task), 16) % len(lanes)]
+
+
+def in_lane(task, lane, lanes):
+    return not lane or len(lanes) < 2 or lane_of(task, lanes) == lane
+
+
 def eligible_tasks(backlog_text):
     """Read skip and dependency markers from each task's first line."""
     open_lines = [l for l in backlog_text.splitlines() if OPEN_TASK.match(l)]
@@ -67,8 +90,8 @@ def eligible_tasks(backlog_text):
         yield normalize(line)
 
 
-def first_open_task(backlog_text):
-    return next(eligible_tasks(backlog_text), None)
+def first_open_task(backlog_text, lane=None, lanes=()):
+    return next((t for t in eligible_tasks(backlog_text) if in_lane(t, lane, lanes)), None)
 
 
 def full_description(backlog, task):
@@ -86,7 +109,7 @@ def full_description(backlog, task):
     return None
 
 
-def completed_task(before, after, reported="", forced=""):
+def completed_task(before, after, reported="", forced="", lane=None, lanes=()):
     """Track the original task even when split or when the agent skipped a failed task."""
     def tasks(text, pattern):
         return {normalize(line) for line in text.splitlines() if pattern.match(line)}
@@ -103,6 +126,8 @@ def completed_task(before, after, reported="", forced=""):
         task = next(iter(removed))
         if task not in eligible_tasks(before):
             raise ValueError("The completed task is reserved or has an open dependency.")
+        if not forced and not in_lane(task, lane, lanes):
+            raise ValueError("The completed task belongs to another agent's lane; take only the chosen task.")
     else:
         # PROMPT.md allows seeding a completely empty queue from the roadmap.
         if len(checked) != 1:
@@ -123,7 +148,8 @@ def staged_task(base, out):
 
     report = out / "TASK.txt"
     reported = report.read_text(encoding="utf-8").partition("\n")[0].strip() if report.exists() else ""
-    return completed_task(backlog(base), backlog(""), reported, os.getenv("FORCED_TASK"))
+    return completed_task(backlog(base), backlog(""), reported, os.getenv("FORCED_TASK"),
+                          os.getenv("AGENT_LANE"), parse_lanes(os.getenv("AGENT_LANES")))
 
 
 def verify_metadata(out):
@@ -153,9 +179,14 @@ def parse_time(s):
         return None
 
 
-def decide(backlog_text, prs, has_key, cap, now=None):
+def decide(backlog_text, prs, has_key, cap, now=None, lane=None, lanes=()):
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    task = first_open_task(backlog_text)
+    task = first_open_task(backlog_text, lane, lanes)
+    if not task and lane and len(lanes) > 1:
+        # Nothing for this lane: the other lanes' tasks are theirs, and only the first lane refills an
+        # empty queue, so parallel agents never do the same work.
+        if first_open_task(backlog_text) or lane != lanes[0]:
+            return "idle", ""
     if not task or not has_key or cap <= 0:
         return "deepseek", task or ""
     key = task_key(task)
@@ -188,6 +219,8 @@ def main(argv=None):
     d.add_argument("--prs", required=True)
     d.add_argument("--cap", type=int, default=3)
     d.add_argument("--has-key", default="false")
+    d.add_argument("--lane", default="")
+    d.add_argument("--lanes", default="")
     args = ap.parse_args(argv)
 
     if args.cmd == "key":
@@ -214,7 +247,8 @@ def main(argv=None):
             prs = []
     except (OSError, ValueError):
         prs = []
-    mode, task = decide(backlog, prs, args.has_key == "true", args.cap)
+    mode, task = decide(backlog, prs, args.has_key == "true", args.cap,
+                        lane=args.lane or None, lanes=parse_lanes(args.lanes))
     task = task.replace("\n", " ")[:500]
     lines = f"mode={mode}\ntask={task}\n"
     sys.stdout.write(lines)

@@ -18,7 +18,7 @@ mode="${MODE:-deepseek}"
 verdict="${REVIEW_VERDICT:-error}"
 case "$mode" in
   claude) agent_name="Claude agent (escalated task)" ;;
-  *) agent_name="DeepSeek agent" ;;
+  *) agent_name="DeepSeek agent${AGENT_LANE:+ (lane $AGENT_LANE)}" ;;
 esac
 
 git config user.name "Lodestone ${agent_name%% (*}"
