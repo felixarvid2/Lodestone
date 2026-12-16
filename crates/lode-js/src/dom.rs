@@ -235,6 +235,7 @@ struct WrapCell {
 
 /// The prototype objects the wrappers and the host-created objects need.
 struct Protos {
+    attributes: traversal::Attributes,
     node: JsObject,
     element: JsObject,
     svg_element: JsObject,
@@ -807,7 +808,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     media::install(ctx, &lazy)?;
     geometry::install(ctx, &lazy)?;
     forms::install(ctx)?;
-    platform::install(ctx, &lazy, &protos)?;
+    let nodes = platform::install(ctx, &lazy, &protos)?;
     reporting::install(ctx)?;
     touch::install(ctx)?;
     web::install_context(ctx)?;
@@ -823,7 +824,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     permissions::install(ctx)?;
     capture::install(ctx)?;
     timeline::install(ctx)?;
-    xpath::install(ctx, &lazy, &protos)?;
+    xpath::install(ctx, &lazy, &protos, nodes)?;
     channels::install(ctx)?;
     storage::install_indexed(ctx, &lazy)?;
     extras::install(ctx, &lazy, &protos)?;

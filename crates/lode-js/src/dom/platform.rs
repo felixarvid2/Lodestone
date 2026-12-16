@@ -121,7 +121,7 @@ const RANGE_CAPTURE: &str = r#"(function(){
     });
 })()"#;
 
-pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsResult<()> {
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsResult<JsValue> {
     factory(
         ctx,
         include_str!("navigator.js"),
@@ -152,7 +152,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
             (&global, "NodeIterator", lazy::ENUMERABLE),
             (&global, "NodeFilter", lazy::ENUMERABLE),
         ],
-        Some(nodes),
+        Some(nodes.clone()),
     )?;
     let css = global
         .get(boa_engine::js_string!("CSS"), ctx)?
@@ -190,7 +190,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
     super::image::install(ctx)?;
     super::idle::install(ctx)?;
     install_reader(ctx, lazy)?;
-    Ok(())
+    Ok(nodes)
 }
 
 #[derive(Default)]

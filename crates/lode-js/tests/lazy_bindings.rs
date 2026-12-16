@@ -86,7 +86,7 @@ const NAMES: &str = r#"(() => {
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
-        "Screen", "ScreenOrientation", "FileReader", "ProgressEvent", "XMLHttpRequest", "Range", "Selection", "CaretPosition", "getSelection",
+        "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "Range", "Selection", "CaretPosition", "getSelection",
         "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
@@ -173,6 +173,7 @@ fn touch(c: &mut Page) {
         "typeof WritableStream",
         "typeof IntersectionObserver",
         "typeof XPathResult",
+        "typeof Attr",
         "typeof Intl",
         "typeof TreeWalker",
         "typeof matchMedia",
@@ -433,6 +434,10 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
          String(f.call(document).collapsed) + typeof document.createRange",
         "Range = 1; String(document.createRange().collapsed) + Range",
         "delete window.Selection; typeof getSelection() + typeof Selection",
+        "delete window.Attr; typeof document.documentElement.attributes.item + typeof Attr",
+        "NamedNodeMap = 3; typeof document.body.attributes.item + NamedNodeMap",
+        "String(document.body.attributes instanceof NamedNodeMap) + typeof Attr",
+        "const p=Element.prototype; delete p.attributes; typeof p.attributes + typeof NamedNodeMap",
         "String(new FileReader().readyState) + (new ProgressEvent('start') instanceof Event)",
         "delete window.FileReader; typeof ProgressEvent + typeof window.FileReader",
         "ProgressEvent = 8; typeof FileReader + ProgressEvent",
@@ -603,6 +608,9 @@ fn installing_never_calls_page_code() {
             "typeof Gamepad",
             "typeof DecompressionStream",
             "typeof XPathResult",
+            "typeof NamedNodeMap",
+            "typeof Attr",
+            "typeof canvas.attributes",
             "typeof Intl",
             "typeof blob.stream",
             "blob.stream()",

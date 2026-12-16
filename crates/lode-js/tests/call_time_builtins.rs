@@ -1383,3 +1383,73 @@ fn only_a_progress_event_installs_the_reader_for_xhr() {
         assert_eq!(text(c, probe), "undefined,undefined,function");
     });
 }
+
+#[test]
+fn xpath_uses_original_navigation_and_attribute_slots() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            const d=document,p=d.getElementById('p');
+            p.setAttribute('lang','en-US');
+            let calls=0;
+            function trap(){calls++;throw Error("page hook")}
+            function getter(o,k){Object.defineProperty(o,k,{configurable:true,get:trap})}
+            for(const [o,keys] of [[Node.prototype,['nodeType','firstChild','previousSibling','nextSibling',
+                    'ownerDocument','parentNode','textContent','nodeName']],
+                    [Element.prototype,['attributes','localName']]]) {
+                for(const k of keys)if(Object.getOwnPropertyDescriptor(o,k)?.configurable)getter(o,k);
+            }
+            for(const name of ["contains","getRootNode","compareDocumentPosition"])Node.prototype[name]=trap;
+            for(const name of ["getAttribute","getAttributeNames","lookupNamespaceURI"])Element.prototype[name]=trap;
+            Document.prototype.getElementById=trap;
+            getter(Object.prototype,"ownerElement");
+            const q=(s,n=d,t=0)=>d.evaluate(s,n,null,t);
+            const id=q("//p/@id",d,9).singleNodeValue;
+            getter(id,"name");getter(id,"localName");getter(id,"value");
+            getter(id,"nodeType");getter(id,"ownerElement");
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[q("count(//p[@id='p'])").numberValue,q("string(id('p'))").stringValue,
+                q("name(.)",id).stringValue,q("string(.)",id).stringValue,
+                q("name(..)",id).stringValue,q("lang('en')",id).booleanValue,
+                q("name(following::*[1])",id).stringValue,
+                q("name(//li[1]/preceding::p[1])").stringValue,
+                q("count(//li[1]/preceding::ul)").numberValue,
+                q("name(//li[1]/../preceding-sibling::*[1])").stringValue,
+                q("string(//li[1]/following-sibling::li[1])").stringValue,
+                q("//p/@id | //p/@title",p,7).snapshotItem(0)===id,calls].join("|")"#
+            ),
+            "1|x|id|p|p|true|ul|p|0|p|2|true|0"
+        );
+    });
+}
+
+#[test]
+fn named_node_map_and_xpath_share_private_wrappers_on_first_use() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            const d=document;
+            const xml=new DOMParser().parseFromString('<r xmlns:f="urn:t"><p f:k="v"/></r>',"application/xml");
+            const x=xml.documentElement.firstChild;
+            const check=k=>typeof Object.getOwnPropertyDescriptor(globalThis,k).get;
+            const before=check('Attr');
+            const count=xml.evaluate("count(//p)",xml).numberValue;
+            const after=check("NamedNodeMap");
+            const a=xml.evaluate("//p/@f:k",xml,()=>"urn:t",9).singleNodeValue;
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[before,count,after,check("Attr"),x.attributes instanceof NamedNodeMap,
+                a instanceof Attr,a===x.attributes.item(0),a.ownerDocument===xml,
+                a.nodeName,a.prefix,a.localName,a.nodeValue].join("|")"#
+            ),
+            "function|1|function|undefined|true|true|true|true|f:k|f|k|v"
+        );
+    });
+}

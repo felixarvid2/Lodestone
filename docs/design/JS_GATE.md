@@ -391,6 +391,9 @@ lists the shared properties in definition order. Examples include
   `CompressionStream`, `DecompressionStream`).
 - `web/pattern.js`: `URLPattern`.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `attributes.js` installs `Element.attributes`, `Attr` and `NamedNodeMap` together.
+  `traversal.js` captures the attribute operations when attaching the document. XPath uses
+  the same private attribute cache. Ordinary node queries need no attribute wrappers.
 - `iterators.js` installs `TreeWalker`, `NodeIterator`, `NodeFilter` and both document factories.
   The factories are enumerable prototype methods. The core node methods in `walk.js` return
   frozen, private accessors for navigation. Neither ARIA nor a document load needs an iterator.
@@ -1312,7 +1315,9 @@ The lazy Intl subset uses embedded English formatting, deterministic comparisons
 segmentation. Locale negotiation resolves to en-US. Full ICU tailoring, calendars and time
 zones are outside this subset. XPath supports HTML case folding, predicates, axes, scalar
 expressions, namespace resolvers and all ten result kinds. There are no variables or namespace
-axis. Iterators observe document revisions independently of the observer queue.
+axis. Iterators observe document revisions independently of the observer queue. XPath
+uses the original DOM getters and attribute slots for traversal, name tests and string values.
+Attribute nodes precede the owner's children and use the owner's revision for invalidation.
 
 Created documents have no browsing context. Opening a document resets listeners and children
 without navigating. Controls coalesce selection notifications. Command buttons dispatch a

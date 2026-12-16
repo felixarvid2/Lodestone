@@ -70,6 +70,7 @@ static BINDINGS: &[&Binding] = &[
     &super::web::PATTERN,
     &super::web::INTL,
     &super::geometry::LAYOUT_OBSERVERS,
+    &super::traversal::ATTRIBUTES,
     &super::xpath::BINDING,
     &super::platform::ITERATORS,
     &super::platform::RANGES,
