@@ -2556,8 +2556,6 @@ fn read_form_data_round_trips_binary_files_without_calling_page_constructors() {
                 fd.append("a","last");
                 const req=new Request("/",{method:"POST",body:fd}), copy=req.clone();
                 const response=new Response(await copy.blob());
-                // Use the original boundary even though the File API lowercases Blob.type.
-                response.headers.set("content-type",req.headers.get("content-type"));
                 let calls=0;
                 File=Blob=FormData=D.prototype.append=Headers.prototype.get=()=>{calls++;throw Error("unexpected")};
                 const first=await req.formData(), second=await response.formData();
@@ -2686,5 +2684,134 @@ fn read_form_data_rejects_an_oversized_network_response_after_consumption() {
         "#,
         );
         assert_eq!(lines, ["200 TypeError true"]);
+    });
+}
+
+#[test]
+fn buffered_body_is_present_after_consumption_even_with_lazy_stream_access() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const response=new Response("hello");
+                const early=response.clone(), view=early.body;
+                const request=new Request("/",{method:"POST",body:""});
+                const empty=new Response(null);
+                await early.text();await response.text();await request.bytes();await empty.text();
+                const late=response.body;
+                let clone;
+                try{response.clone()}catch(e){clone=e.name}
+                console.log(response.bodyUsed,late instanceof ReadableStream,late===response.body,
+                    view===early.body,view.locked,(await view.getReader().read()).done,
+                    request.bodyUsed,request.body instanceof ReadableStream,empty.bodyUsed,empty.body,clone);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            out,
+            ["true true true true false true true true false null TypeError"]
+        );
+    });
+}
+
+#[test]
+fn buffered_request_can_replace_used_or_locked_body_without_reusing_it() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/send", 200, &[], b"ok");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const a=new Request("/send",{method:"POST",body:"old"});
+                const before=a.body, hold=before.getReader();
+                const b=new Request(a,{body:"first"});
+                const old=await hold.read();hold.releaseLock();
+                let denied;
+                try{new Request(a)}catch(e){denied=e.name}
+                const r=await fetch(a,{body:"replacement",headers:{Cookie:"never=sent"}});
+                console.log(await b.text(),new TextDecoder().decode(old.value),denied,a.bodyUsed,await r.text());
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(out, ["first old TypeError true ok"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].body.as_deref(), Some(&b"replacement"[..]));
+        assert_eq!(header(&calls[1], "cookie"), None);
+    });
+}
+
+#[test]
+fn buffered_request_checks_body_again_after_option_conversion_and_before_transport() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const make=()=>new Request("/send",{method:"POST",body:"old"});
+                const a=make(), b=make(), c=make();
+                let read, reader, failure1, failure2;
+                try{new Request(a,{get method(){read=a.text();return "POST"}})}catch(e){failure1=e.name}
+                try{new Request(b,{method:{toString(){reader=b.body.getReader();return "POST"}}})}
+                catch(e){failure2=e.name}
+                reader.releaseLock();
+                const view=c.body, copy=new Request(c);
+                console.log(failure1,await read,failure2,await b.text(),c.bodyUsed,
+                    c.body===view,(await view.getReader().read()).done,await copy.text());
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(out, ["TypeError old TypeError old true true true old"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn buffered_request_constant_accessors_check_the_receiver() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            const props=["duplex","cache","redirect","destination","referrer","referrerPolicy","integrity"];
+            const r=new Request("/");
+            let errors=0;
+            for(const prop of props){
+                const get=Object.getOwnPropertyDescriptor(Request.prototype,prop).get;
+                try{get.call({})}catch(e){if(e instanceof TypeError)errors++}
+            }
+            console.log(errors,props.map(k=>r[k]).join("/"));
+        "#,
+        );
+        assert_eq!(out, ["7 half/default/follow//about:client//"]);
+    });
+}
+
+#[test]
+fn buffered_body_streams_cannot_be_uploaded_again_after_direct_consumption() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const first=new Response("early"), last=new Response("late");
+                const view=first.body;
+                await first.blob();await last.arrayBuffer();
+                const errors=[];
+                for(const body of [view,last.body]){
+                    try{new Request("/",{method:"POST",duplex:"half",body})}
+                    catch(e){errors.push(e.name)}
+                }
+                console.log(errors.join(","),view.locked,last.body.locked,(await last.body.getReader().read()).done);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(out, ["TypeError,TypeError false false true"]);
+        assert_eq!(mock.calls().len(), 1);
     });
 }

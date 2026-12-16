@@ -399,14 +399,23 @@
             if(reader){uploads--;api.release(reader)}
         }
     }
+    function unavailable(s){
+        return s.used||!!s.stream&&(locked(s.stream)||streamApi().disturbed(s.stream));
+    }
+    function usedBuffer(s){
+        s.used=true;
+        s.body=null;
+        if(s.controller)streamApi().finishConsumed(s.controller);
+    }
     function makeRequest(target,input,init,clone) {
         const previous=get(requests,input);
-        if (previous?.used||previous?.stream&&(locked(previous.stream)||streamApi().disturbed(previous.stream))) throw new Type("Body already used");
         if (init == null) init={__proto__:null};
         if (typeof init !== "object") throw new Type("Invalid request options");
         const fields=init.headers;
         const h=fields===undefined && previous ? copied(get(headerData,previous.headers).list,"none") : new Headers(fields);
         const item=init.body;
+        const inherit=previous&&item==null;
+        if(inherit&&unavailable(previous))throw new Type("Body already used");
         const keepalive=!!(init.keepalive??previous?.keepalive);
         const duplex=init.duplex;
         if(duplex!==undefined&&duplex!=="half")throw new Type("Invalid duplex");
@@ -417,11 +426,16 @@
         const options={__proto__:null,method:init.method,mode:init.mode,credentials:init.credentials,
             signal:init.signal,headers:get(headerData,h).list,body};
         const raw=new RawRequest(previous ? previous.raw : input,options);
+        // Option getters and conversions can consume or lock the source.
+        if(inherit&&unavailable(previous))throw new Type("Body already used");
         if(stream&&raw.mode==="no-cors")throw new Type("Stream needs CORS mode");
         if(stream&&!supplied&&clone){
             const branches=streamApi().tee(stream);previous.stream=branches[0];stream=branches[1];
         }
-        if (previous && item==null && body!==null && !clone) previous.used=true;
+        if(inherit&&body!==null&&!clone){
+            if(previous.upload)previous.used=true;
+            else usedBuffer(previous);
+        }
         set(requests,target,{__proto__:null,raw,headers:requestHeaders(raw),body,stream,upload:!!stream,used:false,keepalive});
     }
     class Request {
@@ -435,14 +449,14 @@
         get credentials(){return required(requests,this).raw.credentials}
         get headers(){return required(requests,this).headers}
         get signal(){return required(requests,this).raw.signal}
-        get cache(){return "default"}
-        get redirect(){return "follow"}
-        get destination(){return ""}
-        get referrer(){return "about:client"}
-        get referrerPolicy(){return ""}
-        get integrity(){return ""}
+        get cache(){required(requests,this);return "default"}
+        get redirect(){required(requests,this);return "follow"}
+        get destination(){required(requests,this);return ""}
+        get referrer(){required(requests,this);return "about:client"}
+        get referrerPolicy(){required(requests,this);return ""}
+        get integrity(){required(requests,this);return ""}
         get keepalive(){return required(requests,this).keepalive}
-        get duplex(){return "half"}
+        get duplex(){required(requests,this);return "half"}
         get bodyUsed(){const s=required(requests,this);return s.used||!!s.stream&&streamApi().disturbed(s.stream)}
         get body(){return bodyStream(required(requests,this))}
         clone(){
@@ -492,7 +506,7 @@
         get body(){return bodyStream(required(responses,this))}
         clone(){
             const s=required(responses,this);
-            if (s.used || (s.stream&&locked(s.stream))) throw new Type("Body already used");
+            if (unavailable(s)) throw new Type("Body already used");
             const from=get(headerData,s.headers);
             const headers=copied(from.list,from.guard==="immutable"?"immutable":"response");
             return makeResponse({__proto__:null,...s,headers,stream:null,controller:null});
@@ -522,7 +536,7 @@
     }
     function bodyStream(s){
         if(s.stream)return s.stream;
-        if(s.body===null)return null;
+        if(s.body===null&&!s.used)return null;
         const api=streamApi();
         // Only already filtered, complete responses reach this point.
         s.stream=new api.ReadableStream({__proto__:null,type:"bytes",
@@ -534,16 +548,18 @@
             },
             cancel(){s.used=true;s.body=null}
         },{__proto__:null,highWaterMark:0});
+        // A consumed body still has a stream even if this is its first
+        // access. Only a null body should return null.
+        if(s.used)api.finishConsumed(s.controller);
         return s.stream;
     }
     // The shared byte buffer is never exposed. A clone can be consumed independently.
     function consume(s,streamRead=false) {
-        if (s.used || (!streamRead&&s.stream&&locked(s.stream))) throw new Type("Body already used");
+        if (streamRead?s.used:unavailable(s)) throw new Type("Body already used");
         if (s.body===null) return new AB(0);
-        s.used=true;
-        if(!streamRead&&s.controller)streamApi().finishByte(s.controller);
         const body=s.body;
-        s.body=null;
+        if(streamRead){s.used=true;s.body=null}
+        else usedBuffer(s);
         return typeof body==="string" ? bufferOf(encode(body)) : body;
     }
     function readText(data) {

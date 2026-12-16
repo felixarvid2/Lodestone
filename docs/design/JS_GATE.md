@@ -961,6 +961,10 @@ multipart form starting with a boundary line. It preserves duplicate names, UTF-
 and binary files in entry order. File parts with no type default to `text/plain`.
 Malformed multipart data, missing or unsupported media types and oversized form bodies
 reject with `TypeError`. Form parsing does not enable multipart navigation.
+A consumed buffered body keeps a closed, disturbed stream, even on first access after
+reading. Local buffered reads leave it unlocked. A null body still has no stream.
+An explicit replacement body can be supplied for a request with a locked or used
+body. An attempt to inherit that body fails before transport.
 Constructed responses support `Response.json`, `Response.redirect` and `Response.error`.
 An HTTP error status resolves normally. A network or access failure rejects with TypeError.
 

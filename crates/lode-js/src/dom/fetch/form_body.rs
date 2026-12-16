@@ -40,7 +40,9 @@ pub enum FormPart {
 pub fn encode_form_data(parts: &[FormPart]) -> Result<(Vec<u8>, String), Failure> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|_| Failure::Network)?;
-    let mut boundary = String::from("----LodestoneFormBoundary");
+    // The File API lowercases Blob.type, parameters included. Preserve
+    // the case-sensitive delimiter when a Fetch body goes through blob().
+    let mut boundary = String::from("----lodestoneformboundary");
     for b in random {
         boundary.push_str(&format!("{b:02x}"));
     }
@@ -306,6 +308,7 @@ mod tests {
         let (_, a) = encode_form_data(&[]).unwrap();
         let (_, b) = encode_form_data(&[]).unwrap();
         assert_ne!(a, b);
+        assert_eq!(a, a.to_ascii_lowercase());
         assert!(a.len() <= "multipart/form-data; boundary=".len() + 70);
     }
 }
