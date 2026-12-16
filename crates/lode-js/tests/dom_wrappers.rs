@@ -738,3 +738,92 @@ fn live_collections_retain_the_current_root_only() {
     assert!(d.collect() >= 4);
     assert!(d.get(id).is_none());
 }
+
+#[test]
+fn shared_static_members_survive_nested_moves_and_release_their_pins() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        r#"
+        var one=document.querySelectorAll("b"), two=document.querySelectorAll("p,b");
+        (function() {
+            const parent=document.getElementById("a");
+            const dest=new DOMParser().parseFromString("<main/>","text/html");
+            dest.adoptNode(parent);
+        })()
+    "#,
+    )
+    .unwrap();
+    // The nested b had no wrapper during adoption. The original component
+    // must be collectible even while the two result sets are reachable.
+    c.collect_garbage();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.take_mutations();
+        assert!(!d.is_pinned(f.a));
+        assert!(!d.is_pinned(f.b));
+        assert!(d.collect() >= 4);
+    }
+    assert_eq!(c.eval(r#"
+        (function(){
+            const b=one.item(0), parent=two[0];
+            if(b!==two[1] || b.parentElement!==parent || parent.ownerDocument===document)return false;
+            document.body.appendChild(document.adoptNode(parent));
+            return b===one[0] && b.ownerDocument===document && two[1]===b;
+        })()
+    "#),Ok(Value::Bool(true)));
+    c.eval("two=null; document.getElementById('a').remove(); true")
+        .unwrap();
+    c.collect_garbage();
+    let id = {
+        let mut d = f.doc.borrow_mut();
+        d.take_mutations();
+        d.collect();
+        (0..d.len())
+            .filter_map(|i| d.id_at(i))
+            .find(|&n| d.is_element(n, "b"))
+            .unwrap()
+    };
+    assert!(f.doc.borrow().is_pinned(id));
+    assert_eq!(c.eval("one[0].textContent"), s("bold"));
+    c.eval("one=null; true").unwrap();
+    c.collect_garbage();
+    let mut d = f.doc.borrow_mut();
+    assert!(!d.is_pinned(id));
+    d.collect();
+    assert!(d.get(id).is_none());
+}
+
+#[test]
+fn overlapping_snapshots_pin_matches_without_building_node_wrappers() {
+    let f = fixture();
+    let ids = {
+        let mut d = f.doc.borrow_mut();
+        (0..2048)
+            .map(|_| {
+                let n = d.create_element("span", vec![]);
+                d.append_child(f.a, n).unwrap();
+                n
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut c = ctx_with(&f);
+    let initial = c.tracked_wrappers();
+    assert_eq!(c.eval("var a1=document.querySelectorAll('span'),a2=document.querySelectorAll('p span');a1.length+a2.length"),Ok(Value::Number(4096.)));
+    assert_eq!(c.tracked_wrappers(), initial);
+    c.eval("document.getElementById('a').remove();a1=null;true")
+        .unwrap();
+    c.collect_garbage();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.take_mutations();
+        d.collect();
+        assert!(ids.iter().all(|&id| d.is_pinned(id)));
+    }
+    assert_eq!(c.eval("a2[2047].tagName"), s("SPAN"));
+    c.eval("a2=null;true").unwrap();
+    c.collect_garbage();
+    let mut d = f.doc.borrow_mut();
+    d.collect();
+    assert!(ids.iter().all(|&id| d.get(id).is_none()));
+}

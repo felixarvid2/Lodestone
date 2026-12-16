@@ -1,4 +1,4 @@
-//! `HTMLCollection` (live) and `NodeList` (static).
+//! Live HTMLCollection views and live or static NodeList views.
 //!
 //! Both are the same native object, [`Collection`], behind a `Proxy` whose `get` and `has` traps
 //! give it indexed access (`list[0]`, `2 in list`); everything else is the interface prototype.
@@ -19,6 +19,7 @@
 //! every node of a static one), see the module documentation of [`crate::dom`].
 
 pub(super) mod radio;
+pub(super) mod snapshot;
 
 use std::rc::Rc;
 
@@ -188,27 +189,14 @@ impl Source {
 /// A live list keeps its root wrapper, which already owns a document pin.
 /// Adoption updates this exact wrapper, including for a nested root. A
 /// snapshot pins just its matches without creating all of their wrappers.
-#[derive(Trace, JsData)]
-pub(super) enum Collection {
+#[derive(Trace, Finalize, JsData)]
+enum Collection {
     Live {
         root: JsValue,
         #[unsafe_ignore_trace]
         src: Source,
     },
-    Static {
-        #[unsafe_ignore_trace]
-        shared: Rc<Shared>,
-        #[unsafe_ignore_trace]
-        ids: Vec<NodeId>,
-    },
-}
-
-impl Finalize for Collection {
-    fn finalize(&self) {
-        if let Self::Static { shared, ids } = self {
-            shared.release_later(ids);
-        }
-    }
+    Static(#[unsafe_ignore_trace] snapshot::Snapshot),
 }
 
 impl Collection {
@@ -224,15 +212,12 @@ impl Collection {
                 let result = super::read(&shared, id, |d| f(d, src.iter(d, id)))?;
                 Ok((shared, result))
             }
-            Self::Static { shared, ids } => {
-                let doc = shared.doc()?;
-                Ok((shared.clone(), f(&doc, Box::new(ids.iter().copied()))))
-            }
+            Self::Static(_) => Err(illegal()),
         }
     }
 
     fn named(&self, name: &str) -> JsResult<Option<(Rc<Shared>, NodeId)>> {
-        if name.is_empty() {
+        if name.is_empty() || matches!(self, Self::Static(_)) {
             return Ok(None);
         }
         let (shared, found) = self.read(|doc, mut nodes| {
@@ -247,7 +232,10 @@ impl Collection {
     }
 
     fn len(&self) -> JsResult<usize> {
-        Ok(self.read(|_, nodes| nodes.count())?.1)
+        match self {
+            Self::Static(list) => Ok(list.members()?.len()),
+            Self::Live { .. } => Ok(self.read(|_, nodes| nodes.count())?.1),
+        }
     }
 }
 
@@ -348,11 +336,17 @@ fn with_collection<R>(
 
 /// The wrapper of the `i`-th node, or `None` when there is none.
 fn item_value(target: &JsObject, i: usize) -> JsResult<Option<JsValue>> {
-    let (shared, id) = {
+    let found = {
         let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
-        c.read(|_, mut nodes| nodes.nth(i))?
+        match &*c {
+            Collection::Static(list) => list.members()?.get(i).map(|p| p.resolve()).transpose()?,
+            Collection::Live { .. } => {
+                let (shared, node) = c.read(|_, mut nodes| nodes.nth(i))?;
+                node.map(|id| (shared, id))
+            }
+        }
     };
-    id.map(|id| wrap(&shared, id)).transpose()
+    found.map(|(shared, id)| wrap(&shared, id)).transpose()
 }
 
 // Form and options collections expose non-shadowing ID/name properties.
@@ -502,10 +496,7 @@ pub(super) fn new_by_class_name(
         return make(
             ctx,
             &shared.protos.html_collection,
-            Collection::Static {
-                shared: shared.clone(),
-                ids: Vec::new(),
-            },
+            Collection::Static(snapshot::Snapshot::new(shared, Vec::new())?),
         );
     }
     live_list(ctx, shared, root, Source::Class { classes }, true)
@@ -517,23 +508,8 @@ pub(super) fn new_static_list(
     shared: &Rc<Shared>,
     ids: Vec<NodeId>,
 ) -> JsResult<JsValue> {
-    {
-        let mut doc = shared.doc_mut()?;
-        if ids.iter().any(|&id| doc.get(id).is_none()) {
-            return Err(shared.stale());
-        }
-        for &id in &ids {
-            doc.pin(id);
-        }
-    }
-    make(
-        ctx,
-        &shared.protos.node_list,
-        Collection::Static {
-            shared: shared.clone(),
-            ids,
-        },
-    )
+    let snapshot = snapshot::Snapshot::new(shared, ids)?;
+    make(ctx, &shared.protos.node_list, Collection::Static(snapshot))
 }
 
 fn length(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -552,16 +528,25 @@ fn item(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
 }
 
 /// The nodes as an array of wrappers (the snapshot iterators and `forEach` walk).
-fn snapshot(this: &JsValue, ctx: &mut Context) -> JsResult<(Rc<Shared>, Vec<NodeId>)> {
-    with_collection(this, ctx, |c| c.read(|_, nodes| nodes.collect()))
+fn snapshot(this: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsValue>> {
+    with_collection(this, ctx, |c| match c {
+        Collection::Static(list) => list
+            .members()?
+            .iter()
+            .map(|member| {
+                let (shared, id) = member.resolve()?;
+                wrap(&shared, id)
+            })
+            .collect(),
+        Collection::Live { .. } => {
+            let (shared, ids) = c.read(|_, nodes| nodes.collect::<Vec<_>>())?;
+            ids.into_iter().map(|id| wrap(&shared, id)).collect()
+        }
+    })
 }
 
 fn values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (shared, ids) = snapshot(this, ctx)?;
-    let items = ids
-        .into_iter()
-        .map(|id| wrap(&shared, id))
-        .collect::<JsResult<Vec<_>>>()?;
+    let items = snapshot(this, ctx)?;
     let array = JsArray::from_iter(items, ctx);
     let values = ctx.intrinsics().objects().array_prototype_values();
     values.call(&array.into(), &[], ctx)
@@ -574,9 +559,8 @@ fn for_each(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         ));
     };
     let this_arg = args.get(1).cloned().unwrap_or_default();
-    let (shared, ids) = snapshot(this, ctx)?;
-    for (i, id) in ids.into_iter().enumerate() {
-        let node = wrap(&shared, id)?;
+    // An earlier callback can move a later node to another arena.
+    for (i, node) in snapshot(this, ctx)?.into_iter().enumerate() {
         callback.call(
             &this_arg,
             &[node, JsValue::from(i as f64), this.clone()],

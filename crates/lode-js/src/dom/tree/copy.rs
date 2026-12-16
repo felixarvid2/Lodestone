@@ -223,6 +223,7 @@ pub(super) fn transfer(
     if adopt {
         from.detach(id);
         for ((old, _, _), &new) in nodes.into_iter().zip(&ids) {
+            source.snapshots.transfer(old, &dest, &mut to, new);
             let Some(weak) = source.map.borrow_mut().remove(&old) else {
                 continue;
             };

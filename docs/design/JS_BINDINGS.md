@@ -136,9 +136,12 @@ lookup and for wrapping the result. `adoptNode` can change both the document and
 node ID of the root, including when an ancestor moves.
 
 Code that retains bare node IDs across calls must pin them at creation and queue the
-unpins for the next sweep. Static lists use `doc.pin(id)` and
-`shared.release_later(&ids)` to do that without creating wrappers for every match.
-A finalizer must never borrow the document.
+unpins for the next sweep. Static lists share a pin per distinct match. Their fixed
+membership can span multiple documents after adoption, even if a nested match has
+never had a wrapper. The per-document index holds only weak references. A transfer
+moves the pin to the new ID, and dropping the last member reference queues the
+unpin with `release_later`. Neither operation runs script. A finalizer must never
+borrow the document.
 
 ## Errors
 
