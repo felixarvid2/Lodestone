@@ -2583,9 +2583,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   the other bindings, which eager shims or Rust read when they install (the core
   operations in walk and traversal, geometry, fonts, idle, custom elements).
   Streams, layout observers, media queries, screen, the TreeWalker and NodeIterator factories,
-  ranges, selection, caret position, highlights, FileReader, ProgressEvent and XMLHttpRequest
-  are now lazy. Reading viewport dimensions
-  does not install query objects. Editing saves the selection factories without calling them.
+  ranges, selection, caret position, highlights, FileReader, ProgressEvent, XMLHttpRequest,
+  Attr and NamedNodeMap are now lazy. Reading viewport dimensions does not install query
+  objects. Editing saves the selection factories without calling them.
 - [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
   option tables, and the native collections' proxy built with a prototype-less handler (see
   "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
@@ -2627,7 +2627,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   interruption is independent of event dispatch, with at most 256 active subscriptions per
   root signal shared by pipes and uploads. Fetch and XHR keep the original network promises,
   response records and upload reads private. FileReader copies Blob bytes at the microtask
-  checkpoint without consulting page promise hooks.
+  checkpoint without consulting page promise hooks. XPath shares the walker's captured node
+  operations and the attribute map's private wrapper cache.
   Left: the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
 

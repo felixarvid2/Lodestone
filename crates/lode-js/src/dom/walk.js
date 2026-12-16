@@ -104,7 +104,6 @@
         edit(this,slice(s,0,offset),offset,s.length-offset,0,tail);
         return tail;
     });
-    // The lazy iterator binding needs the original node getters even when
-    // the page replaces them before creating its first walker.
-    return Object.freeze({__proto__:null,type,parent,first,last,next,previous,call});
+    // The lazy iterator and XPath bindings share the original node getters.
+    return Object.freeze({__proto__:null,type,parent,first,last,next,previous,call,owner,name,cmp:bind(compare),root});
 })
