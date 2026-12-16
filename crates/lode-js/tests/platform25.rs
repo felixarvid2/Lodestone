@@ -461,3 +461,79 @@ fn form_collections_use_install_time_primitives_on_first_access() {
     "###,
     );
 }
+
+#[test]
+fn option_scan_rejects_unreadable_padding_without_creating_hidden_nodes() {
+    check(
+        r#"
+        const s=d.createElement("select"), l=s.options;
+        s.length=512;
+        const last=l[511], o=new Option("extra");
+        s.selectedIndex=511;
+        const changes=new MutationObserver(()=>{});
+        changes.observe(s,{childList:true,subtree:true});
+        for(let i=0;i<3;i++){
+            throws("QuotaExceededError",()=>s.length=513);
+            throws("QuotaExceededError",()=>l.length=10000);
+            throws("QuotaExceededError",()=>l[512]=o);
+            throws("QuotaExceededError",()=>s[513]=o);
+            throws("QuotaExceededError",()=>s.add(o,0));
+            l.length=512;
+        }
+        ok(s.childNodes.length===512 && !o.parentNode && changes.takeRecords().length===0,"partial growth");
+        ok(last.selected && last.index===511 && l.selectedIndex===511,"selection changed");
+        l.add(last,0);
+        ok(last.index===0 && last.selected && s.length===512,"move at capacity");
+        l[511]=o; o.selected=true;
+        ok(l.length===512 && s[511]===o && s.value==="extra","replace at capacity");
+        l.length=2;s.length=512;l.length=0;
+        ok(!s.firstChild && s.selectedIndex===-1,"shrink after growth");
+        "#,
+    );
+}
+
+#[test]
+fn option_scan_charges_text_groups_and_their_children_before_mutating() {
+    check(
+        r#"
+        const s=d.createElement("select"), l=s.options;
+        const g=d.createElement("optgroup"), pick=new Option("pick","value");
+        g.append(" ",pick);s.append(" ",g);
+        l.length=509;
+        ok(s.length===509 && s[508].index===508,"exact fit");
+        throws("QuotaExceededError",()=>s.length=510);
+        const next=new Option("new");
+        throws("QuotaExceededError",()=>l[509]=next);
+        throws("QuotaExceededError",()=>l.add(next,pick));
+        ok(!next.parentNode && s.length===509,"invisible option inserted");
+        s.add(pick);
+        ok(pick.index===508 && s.length===509,"move out of optgroup");
+        l.length=507;
+        const extra=d.createElement("optgroup");
+        extra.append(next,new Option("too much"));
+        throws("QuotaExceededError",()=>s.add(extra));
+        ok(extra.parentNode===null,"oversized group moved");
+        extra.lastChild.remove();
+        s.add(extra);
+        ok(next.index===507 && s[507]===next,"group at limit");
+        "#,
+    );
+}
+
+#[test]
+fn option_scan_detects_a_truncated_list_from_markup_before_changing_length() {
+    check(
+        r#"
+        const s=d.createElement("select");
+        s.innerHTML="<option></option>".repeat(513);
+        const l=s.options;
+        ok(l.length===512 && s.childNodes.length===513,"bounded option scan");
+        throws("QuotaExceededError",()=>l.length=513);
+        throws("QuotaExceededError",()=>s.length=1);
+        ok(s.childNodes.length===513,"partial shrink");
+        s.lastChild.remove();
+        l.length=1;
+        ok(s.length===1 && s.childNodes.length===1,"recovery");
+        "#,
+    );
+}
