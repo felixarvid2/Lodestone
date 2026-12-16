@@ -94,7 +94,7 @@ const NAMES: &str = r#"(() => {
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
         "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "EventSource", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
-        "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
+        "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
         "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
@@ -194,6 +194,7 @@ fn touch(c: &mut Page) {
         "typeof XMLHttpRequest",
         "typeof EventSource",
         "typeof scheduler",
+        "typeof crypto.subtle",
     ] {
         text(c, src);
     }
@@ -483,6 +484,9 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
         "delete navigator.locks; typeof TaskSignal + typeof navigator.locks",
         "TaskController = 5; typeof navigator.locks.request + TaskController",
         "delete window.scheduler; typeof Lock + typeof window.scheduler",
+        "String(crypto.subtle instanceof SubtleCrypto) + typeof CryptoKey",
+        "delete window.CryptoKey; typeof crypto.subtle + typeof window.CryptoKey",
+        "SubtleCrypto = 3; typeof CryptoKey + SubtleCrypto",
         "delete window.ProgressEvent; typeof __lodeProgressEvent('load') + typeof ProgressEvent",
         // Boa's inline caches: a site that installed a binding is used again.
         "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
@@ -695,6 +699,8 @@ fn installing_never_calls_page_code() {
             "typeof navigator.locks",
             "typeof TaskSignal",
             "typeof scheduler",
+            "typeof crypto.subtle",
+            "typeof CryptoKey",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {
@@ -898,4 +904,35 @@ fn css_and_canvas_install_geometry_only_when_they_need_a_matrix() {
             Ok(Value::Bool(false))
         );
     });
+}
+
+#[test]
+fn web_crypto_is_secure_only_and_remains_on_the_original_crypto_object() {
+    on_big_stack(|| {
+        for eager in [true, false] {
+            let mut plain = page_with_security(eager, Limits::default(), false);
+            assert_eq!(
+                text(
+                    &mut plain,
+                    r#"[typeof CryptoKey, typeof SubtleCrypto, "subtle" in crypto,
+                typeof crypto.getRandomValues].join()"#
+                ),
+                "undefined,undefined,false,function"
+            );
+            let mut c = context(eager, Limits::default());
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                const secureCrypto=crypto;
+                Object.defineProperty(globalThis,"crypto",{get(){throw Error("replaced global")}});
+                const service=secureCrypto.subtle;
+                [service===secureCrypto.subtle,service instanceof SubtleCrypto,typeof CryptoKey,
+                    Reflect.deleteProperty(secureCrypto,"subtle"),Reflect.set(secureCrypto,"subtle",3)].join()
+            "#
+                ),
+                "true,true,function,false,false"
+            );
+        }
+    })
 }

@@ -426,6 +426,9 @@ lists the shared properties in definition order. Examples include
   the original request and response operations. Even when the public property is replaced,
   the private XHR path uses the same checked fetch and filtered responses. Private replies
   have no inherited promise hooks. The public fetch still resolves with a Response.
+- Only secure contexts register the lazy `CryptoKey` and `SubtleCrypto` constructors.
+  The original crypto object's permanent read-only `subtle` getter shares the
+  same installer. Using `getRandomValues` does not install Web Crypto keys.
 - `tasks.js` installs Web Locks and, on pages with a timer clock, the scheduler
   on first use. It retains the original signal, priority, collection and promise
   operations. Using AbortController alone does not install these bindings.
@@ -1123,6 +1126,8 @@ each window ancestor. SubtleCrypto uses ring for SHA-1/256/384/512, HMAC (raw an
 JWK keys), PBKDF2 and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
 authenticated data and a 128-bit tag. Other tag lengths are rejected. Numeric key lengths
 and derived outputs use whole bytes. PBKDF2 runs synchronously under its work cap.
+The binding reads each JWK member once and checks a bounded copy of `key_ops`.
+Algorithm and usage snapshots are frozen. JWK export returns its own usage array.
 
 URLPattern supports URL and dictionary inputs, named, optional, repeated and wildcard
 groups, case folding and bounded regular expressions in the regex-lite subset. The URL

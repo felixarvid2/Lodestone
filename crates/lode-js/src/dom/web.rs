@@ -13,6 +13,7 @@ pub(super) fn data_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
 }
 mod crypto;
 mod subtle;
+pub(super) use subtle::SUBTLE;
 struct Secure(bool);
 pub(super) fn secure(ctx: &Context) -> bool {
     ctx.get_data::<Secure>().is_some_and(|s| s.0)
