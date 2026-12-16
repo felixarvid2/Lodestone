@@ -233,22 +233,45 @@ impl Source {
     }
 }
 
+// The interface is independent of the public prototype (which can change)
+// and of how membership is computed. In particular an empty class query
+// is an HTMLCollection even though it uses the static representation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Interface {
+    HtmlCollection,
+    NodeList,
+}
+
 /// A live list keeps its root wrapper, which already owns a document pin.
 /// Adoption updates this exact wrapper, including for a nested root. A
 /// snapshot pins just its matches without creating all of their wrappers.
 #[derive(Trace, Finalize, JsData)]
 enum Collection {
     Live {
+        #[unsafe_ignore_trace]
+        interface: Interface,
         root: JsValue,
         #[unsafe_ignore_trace]
         src: Source,
         #[unsafe_ignore_trace]
         cursor: cursor::Cursor,
     },
-    Static(#[unsafe_ignore_trace] snapshot::Snapshot),
+    Static(
+        #[unsafe_ignore_trace] snapshot::Snapshot,
+        #[unsafe_ignore_trace] Interface,
+    ),
 }
 
 impl Collection {
+    fn interface(&self) -> Interface {
+        match self {
+            Self::Static(_, kind)
+            | Self::Live {
+                interface: kind, ..
+            } => *kind,
+        }
+    }
+
     // Resolve the root after any argument conversions. Return the document
     // with the result so wrapping a node always uses the same arena.
     fn read<R>(
@@ -261,12 +284,12 @@ impl Collection {
                 let result = super::read(&shared, id, |d| f(d, src.iter(d, id, None)))?;
                 Ok((shared, result))
             }
-            Self::Static(_) => Err(illegal()),
+            Self::Static(..) => Err(illegal()),
         }
     }
 
     fn named(&self, name: &str) -> JsResult<Option<(Rc<Shared>, NodeId)>> {
-        if name.is_empty() || matches!(self, Self::Static(_)) {
+        if name.is_empty() || matches!(self, Self::Static(..)) {
             return Ok(None);
         }
         let (shared, found) = self.read(|doc, mut nodes| {
@@ -282,8 +305,10 @@ impl Collection {
 
     fn len(&self) -> JsResult<usize> {
         match self {
-            Self::Static(list) => Ok(list.members()?.len()),
-            Self::Live { root, src, cursor } => {
+            Self::Static(list, _) => Ok(list.members()?.len()),
+            Self::Live {
+                root, src, cursor, ..
+            } => {
                 let (id, shared) = super::this_wrapper(root)?;
                 super::read(&shared, id, |d| cursor.len(&shared, d, id, src))
             }
@@ -391,8 +416,12 @@ fn item_value(target: &JsObject, i: usize) -> JsResult<Option<JsValue>> {
     let found = {
         let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
         match &*c {
-            Collection::Static(list) => list.members()?.get(i).map(|p| p.resolve()).transpose()?,
-            Collection::Live { root, src, cursor } => {
+            Collection::Static(list, _) => {
+                list.members()?.get(i).map(|p| p.resolve()).transpose()?
+            }
+            Collection::Live {
+                root, src, cursor, ..
+            } => {
                 let (id, shared) = super::this_wrapper(root)?;
                 let node = super::read(&shared, id, |d| cursor.item(&shared, d, id, src, i))?;
                 node.map(|id| (shared, id))
@@ -402,23 +431,14 @@ fn item_value(target: &JsObject, i: usize) -> JsResult<Option<JsValue>> {
     found.map(|(shared, id)| wrap(&shared, id)).transpose()
 }
 
-// Form and options collections expose non-shadowing ID/name properties.
-fn named_control(target: &JsObject, key: &PropertyKey) -> JsResult<Option<(Rc<Shared>, NodeId)>> {
+// HTMLCollection exposes the first match in tree order. Never infer
+// named access from the query alone: a RadioNodeList also has named nodes.
+fn named_element(target: &JsObject, key: &PropertyKey) -> JsResult<Option<(Rc<Shared>, NodeId)>> {
     let PropertyKey::String(name) = key else {
         return Ok(None);
     };
     let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
-    if !matches!(
-        &*c,
-        Collection::Live {
-            src: Source::Controls
-                | Source::Options
-                | Source::Tag { .. }
-                | Source::Links
-                | Source::Html { .. },
-            ..
-        }
-    ) {
+    if c.interface() != Interface::HtmlCollection {
         return Ok(None);
     }
     c.named(&name.to_std_string_escaped())
@@ -436,7 +456,7 @@ fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     }
     if matches!(key, PropertyKey::String(_))
         && !target.has_property(key.clone(), ctx)?
-        && let Some((s, node)) = named_control(&target, &key)?
+        && let Some((s, node)) = named_element(&target, &key)?
     {
         return wrap(&s, node);
     }
@@ -466,7 +486,7 @@ fn trap_has(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         return Ok(JsValue::from((i.get() as usize) < c.len()?));
     }
     Ok(JsValue::from(
-        target.has_property(key.clone(), ctx)? || named_control(&target, &key)?.is_some(),
+        target.has_property(key.clone(), ctx)? || named_element(&target, &key)?.is_some(),
     ))
 }
 
@@ -478,15 +498,16 @@ pub(super) fn live_list(
     src: Source,
     html: bool,
 ) -> JsResult<JsValue> {
-    let proto = if html {
-        &shared.protos.html_collection
+    let (proto, interface) = if html {
+        (&shared.protos.html_collection, Interface::HtmlCollection)
     } else {
-        &shared.protos.node_list
+        (&shared.protos.node_list, Interface::NodeList)
     };
     make(
         ctx,
         proto,
         Collection::Live {
+            interface,
             root: wrap(shared, root)?,
             src,
             cursor: cursor::Cursor::default(),
@@ -552,7 +573,10 @@ pub(super) fn new_by_class_name(
         return make(
             ctx,
             &shared.protos.html_collection,
-            Collection::Static(snapshot::Snapshot::new(shared, Vec::new())?),
+            Collection::Static(
+                snapshot::Snapshot::new(shared, Vec::new())?,
+                Interface::HtmlCollection,
+            ),
         );
     }
     live_list(ctx, shared, root, Source::Class { classes }, true)
@@ -565,28 +589,53 @@ pub(super) fn new_static_list(
     ids: Vec<NodeId>,
 ) -> JsResult<JsValue> {
     let snapshot = snapshot::Snapshot::new(shared, ids)?;
-    make(ctx, &shared.protos.node_list, Collection::Static(snapshot))
+    make(
+        ctx,
+        &shared.protos.node_list,
+        Collection::Static(snapshot, Interface::NodeList),
+    )
 }
 
-fn length(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    with_collection(this, ctx, |c| Ok(JsValue::from(c.len()? as f64)))
-}
+impl Interface {
+    // Check the receiver before running a user-defined conversion.
+    fn receiver(self, this: &JsValue, ctx: &mut Context) -> JsResult<JsObject> {
+        let target = this_collection(this, ctx)?;
+        if target
+            .downcast_ref::<Collection>()
+            .ok_or_else(illegal)?
+            .interface()
+            != self
+        {
+            return Err(illegal());
+        }
+        Ok(target)
+    }
 
-fn item(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let Some(arg) = args.first() else {
-        return Err(type_error(
-            "Failed to execute 'item': 1 argument required, but only 0 present.",
-        ));
-    };
-    let index = arg.to_u32(ctx)?;
-    let t = this_collection(this, ctx)?;
-    Ok(item_value(&t, index as usize)?.unwrap_or_else(JsValue::null))
+    fn length(self, this: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
+        let target = self.receiver(this, ctx)?;
+        let len = target
+            .downcast_ref::<Collection>()
+            .ok_or_else(illegal)?
+            .len()?;
+        Ok(JsValue::from(len as f64))
+    }
+
+    fn item(self, this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        let t = self.receiver(this, ctx)?;
+        let Some(arg) = args.first() else {
+            return Err(type_error(
+                "Failed to execute 'item': 1 argument required, but only 0 present.",
+            ));
+        };
+        let index = arg.to_u32(ctx)?;
+        Ok(item_value(&t, index as usize)?.unwrap_or_else(JsValue::null))
+    }
 }
 
 /// Snapshot for HTMLCollection iteration, including state-dependent lists.
 fn snapshot(this: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsValue>> {
     with_collection(this, ctx, |c| match c {
-        Collection::Static(list) => list
+        Collection::Static(list, _) => list
             .members()?
             .iter()
             .map(|member| {
@@ -670,14 +719,19 @@ fn iterator_binding() -> boa_engine::object::FunctionBinding {
 
 /// `HTMLCollection.prototype`: `length`, `item` and iteration.
 pub(super) fn html_collection_members(b: &mut Builder<'_>) {
-    getter(b, "length", length);
-    method(b, "item", 1, item);
+    getter(b, "length", |t, _, ctx| {
+        Interface::HtmlCollection.length(t, ctx)
+    });
+    method(b, "item", 1, |t, a, ctx| {
+        Interface::HtmlCollection.item(t, a, ctx)
+    });
     method(b, "namedItem", 1, |this, args, ctx| {
+        let t = Interface::HtmlCollection.receiver(this, ctx)?;
         let name = super::arg_string_required(args, 0, ctx, "namedItem")?;
-        if name.is_empty() {
-            return Ok(JsValue::null());
-        }
-        let found = with_collection(this, ctx, |c| c.named(&name))?;
+        let found = t
+            .downcast_ref::<Collection>()
+            .ok_or_else(illegal)?
+            .named(&name)?;
         match found {
             Some((s, n)) => wrap(&s, n),
             None => Ok(JsValue::null()),
@@ -692,8 +746,10 @@ pub(super) fn html_collection_members(b: &mut Builder<'_>) {
 
 /// `NodeList.prototype`: indexed access, `forEach` and value iterators.
 pub(super) fn node_list_members(b: &mut Builder<'_>) {
-    getter(b, "length", length);
-    method(b, "item", 1, item);
+    getter(b, "length", |t, _, ctx| Interface::NodeList.length(t, ctx));
+    method(b, "item", 1, |t, a, ctx| {
+        Interface::NodeList.item(t, a, ctx)
+    });
     method(b, "forEach", 1, for_each);
     method(b, "keys", 0, keys);
     method(b, "entries", 0, entries);
