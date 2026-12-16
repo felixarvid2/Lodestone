@@ -1,10 +1,10 @@
 // A stream stays rooted until close() or a terminal error. Neither a forged
 // receiver nor a stale task can close another source or restart a closed one.
-(function (P, expose, open, close, take) {
+(function (P, expose, open, close, take, handler) {
     "use strict";
     const active = new P.Map(), sources = new P.WeakMap(), messages = new P.WeakMap();
     const define = P.defineProperty, str = P.String, set = P.weakMapSet;
-    const dispatch = P.dispatchEvent, listen = P.addEventListener, remove = P.removeEventListener;
+    const dispatch = P.dispatchEvent;
     function slot(map, receiver) {
         const value = P.weakMapGet(map, receiver);
         if (!value) throw new P.TypeError("Illegal invocation");
@@ -35,7 +35,7 @@
             const raw = str(url), credentials = !!options?.withCredentials;
             const opened = open(raw, credentials);
             const s = {__proto__:null, id:opened[0], url:opened[1], credentials,
-                ready:0, origin:"", handlers:{__proto__:null}};
+                ready:0, origin:""};
             set(sources, this, s);
             P.mapSet(active, s.id, this);
         }
@@ -60,21 +60,8 @@
         const type = types[i];
         define(EventSource.prototype, "on" + type, {__proto__:null,
             enumerable:true, configurable:true,
-            get() { return state(this).handlers[type]?.fn ?? null },
-            set(fn) {
-                const h = state(this).handlers;
-                if (typeof fn !== "function") {
-                    if (h[type]) remove(this, type, h[type].listener);
-                    h[type] = null;
-                } else if (h[type]) {
-                    h[type].fn = fn;
-                } else {
-                    const entry = {__proto__:null, fn,
-                        listener:e => P.reflectApply(entry.fn, this, [e])};
-                    listen(this, type, entry.listener);
-                    h[type] = entry;
-                }
-            },
+            get() { state(this); return handler(this, type) },
+            set(fn) { state(this); handler(this, type, fn) },
         });
     }
 

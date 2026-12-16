@@ -523,7 +523,8 @@ lists the shared properties in definition order. Examples include
 - `reader.js` installs `FileReader` and `ProgressEvent` together. A private driver retained
   by XHR installs them at the first progress event if necessary. File reads use the original
   Blob byte operation at a microtask checkpoint and check the read identity after each event.
-  FileReader, XHR and Performance use a private native hook for event handler properties.
+  FileReader, XHR, Performance, AbortSignal and EventSource share a private native
+  hook for event handler properties.
   Replacing a handler updates its script origin and keeps its place in the listener list,
   independent of addEventListener. Clearing the property releases the listener slot.
 - Attaching the network captures the private transport, abort, binary and text

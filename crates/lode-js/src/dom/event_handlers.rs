@@ -408,7 +408,7 @@ fn this_handler(this: &JsValue, ty: &str, ctx: &mut Context) -> JsResult<(Recv, 
     }
 }
 
-/// The private Performance, FileReader and XHR bindings supply a branded
+/// Private bindings supply their own branded, non-node
 /// EventTarget and a fixed event name. They have no content attributes.
 /// Removing a handler frees its slot, even during dispatch.
 pub(super) fn target_handler(
