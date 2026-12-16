@@ -330,10 +330,16 @@ fn record(
 pub(super) fn native(f: Native) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
         let result = f(this, args, ctx);
-        harvest(ctx)?;
-        super::custom::flush(ctx)?;
+        after_mutation(ctx)?;
         result
     })
+}
+
+/// Lazy native hooks that write the DOM must also finish the mutation
+/// before returning to script, in the same order as `native`.
+pub(super) fn after_mutation(ctx: &mut Context) -> JsResult<()> {
+    harvest(ctx)?;
+    super::custom::flush(ctx)
 }
 
 pub(crate) fn harvest(ctx: &mut Context) -> JsResult<()> {
