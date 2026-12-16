@@ -231,6 +231,105 @@ const PROBES: &[&str] = &[
             && t[0]==="fresh" && retained.value==="a"+n+" z"+m
             && retained.ownerElement===null && retained!==e.attributes.class;
     "#,
+    r#"
+        const doc=document.implementation.createHTMLDocument();
+        const p=document.createElement("p"), a=document.createElement("i");
+        p.append(a);
+        const arg=(to,s)=>({toString(){to.adoptNode(p);return s}});
+        p.insertAdjacentHTML(arg(doc,"beforeend"),"<b>"+n+"</b>");
+        const b=p.lastChild;
+        if(b===a||b.ownerDocument!==doc||b.textContent!==String(n))return false;
+        p.replaceChildren(b,arg(document,String(m)),a);
+        return p.firstChild===b&&p.lastChild===a&&a.ownerDocument===document
+            &&b.nextSibling.data===String(m)&&p.childNodes.length===3;
+    "#,
+    r#"
+        const doc=document.implementation.createHTMLDocument();
+        const p=document.createElement("p"), f=document.createDocumentFragment();
+        const text=document.createTextNode(String(n));
+        f.append(text);
+        p.append(String(m));
+        let code="";
+        try{p.replaceChildren(f,{toString(){doc.adoptNode(p);return "x"}})}
+        catch(e){code=e.name}
+        return code==="WrongDocumentError"&&p.textContent===String(m)&&p.ownerDocument===doc
+            &&f.firstChild===text&&text.ownerDocument===document;
+    "#,
+    r#"
+        const doc=document.implementation.createHTMLDocument();
+        const p=document.createElement("div");
+        p.innerHTML="<b>"+n+"</b><i>"+m+"</i>";
+        const it=document.createNodeIterator(p,1);
+        const a=p.firstChild,b=p.lastChild;
+        if(it.nextNode()!==p||it.nextNode()!==a)return false;
+        if((n+m)&1)it.previousNode();
+        doc.adoptNode(p);
+        if(it.referenceNode!==a)return false;
+        a.remove();
+        document.adoptNode(p);
+        return it.nextNode()===b&&it.previousNode()===b&&it.pointerBeforeReferenceNode;
+    "#,
+    r#"
+        const doc=document.implementation.createHTMLDocument();
+        const p=document.createElement("p"), t=document.createTextNode(String(m));
+        p.append(t);
+        const it=document.createNodeIterator(p,4,node=>{
+            if(node===t)doc.adoptNode(p);
+            return node===t?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP;
+        });
+        if(it.nextNode()!==t||it.referenceNode!==t||t.ownerDocument!==doc)return false;
+        t.replaceWith(String(n));
+        return it.referenceNode===p&&it.nextNode()===null;
+    "#,
+    r#"
+        const doc=new DOMParser().parseFromString('<r xmlns:p="u" p:Key="A" p:key="B"/>',"application/xml");
+        const e=doc.documentElement;
+        const upper=e.attributes["p:Key"],lower=e.attributes["p:key"];
+        e.setAttribute("p:key",String(m));
+        if(upper.value!=="A"||lower.value!==String(m)||e.attributes.length!==3)return false;
+        if(upper.compareDocumentPosition(lower)!==36||lower.compareDocumentPosition(upper)!==34)return false;
+        document.adoptNode(e);
+        if(n&1)e.removeAttributeNS("u","key");
+        else if(e.attributes.removeNamedItemNS("u","key")!==lower)return false;
+        return lower.ownerElement===null&&lower.value===String(m)
+            &&upper.ownerElement===e&&upper.ownerDocument===document&&e.attributes.length===2;
+    "#,
+    r#"
+        const p=document.createElement("p"),key="data-item"+n;
+        p.setAttribute(key,"a");
+        const map=p.attributes,old=map[key];
+        if(map.removeNamedItem(key)!==old)return false;
+        p.setAttribute(key,String(m));
+        let code="";
+        try{p.removeAttributeNode(old)}catch(e){code=e.name}
+        const live=map[key];
+        return code==="NotFoundError"&&live!==old&&old.ownerElement===null
+            &&p.removeAttributeNode(live)===live&&live.value===String(m)&&!map.length;
+    "#,
+    r#"
+        const x=document.createElementNS("http://www.w3.org/2000/svg","svg");
+        x.setAttribute("viewBox",String(n));
+        x.setAttribute("viewbox",String(m));
+        const copy=x.cloneNode(false);
+        if(copy.attributes.length!==2||!x.isEqualNode(copy))return false;
+        const key=(n&1)?"viewBox":"viewbox";
+        const attr=copy.attributes[key];
+        copy.toggleAttribute(key);
+        return copy.attributes.length===1 && !x.isEqualNode(copy)
+            && attr.value===String((n&1)?n:m)&&attr.ownerElement===null;
+    "#,
+    r#"
+        const e=document.createElement("p"),f=document.createDocumentFragment(),b=document.createTextNode(String(n));
+        e.id=String(m);
+        const attr=e.attributes.id;
+        f.append(b);
+        if(n&1)e.removeAttributeNode(attr);
+        let first="",second="";
+        try{e.appendChild(attr)}catch(err){first=err.name}
+        try{e.insertBefore(f,attr)}catch(err){second=err.name}
+        return first==="HierarchyRequestError"&&second==="NotFoundError"&&
+            !e.hasChildNodes()&&f.firstChild===b&&attr.value===String(m);
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {
