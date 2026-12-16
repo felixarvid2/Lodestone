@@ -15,7 +15,7 @@ pub mod canvas;
 pub mod custom;
 mod layers;
 pub mod validation;
-pub use layers::Layer;
+pub use layers::{InvokerTarget, Layer};
 pub mod forms;
 pub mod numeric;
 mod observations;
@@ -395,6 +395,7 @@ pub struct Document {
     tree_revision: u64,
     canvas_epochs: HashMap<NodeId, u32>,
     layers: Vec<(NodeId, Layer)>,
+    invoker_targets: HashMap<(NodeId, InvokerTarget), NodeId>,
     details_toggles: Vec<(NodeId, bool)>,
     custom: Option<Box<custom::Registry>>,
     positions: positions::Positions,
@@ -442,6 +443,7 @@ impl Document {
             tree_revision: 0,
             canvas_epochs: HashMap::new(),
             layers: vec![],
+            invoker_targets: HashMap::new(),
             details_toggles: vec![],
             custom: None,
             positions: Default::default(),
@@ -816,6 +818,7 @@ impl Document {
             self.canvases.remove(&id);
             self.validation.forget(id);
             self.canvas_epochs.remove(&id);
+            self.forget_invoker(id);
             self.forget_upgrade(id);
             let n = &mut self.nodes[id.index()];
             n.data = NodeData::Comment(String::new());
@@ -973,6 +976,8 @@ impl Document {
     pub fn set_attribute(&mut self, id: NodeId, name: &str, value: impl Into<String>) -> bool {
         let value = value.into();
         let lowered = name.to_ascii_lowercase();
+        // Attribute writes clear an explicit reference, including same-value writes.
+        self.clear_invoker_attribute(id, &lowered);
         let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
             return false;
         };
@@ -1042,6 +1047,7 @@ impl Document {
         match e.attrs.iter().position(|a| a.matches(name)) {
             Some(i) => {
                 let removed = e.attrs.remove(i);
+                self.clear_invoker_attribute(id, &removed.name);
                 self.record_detail(
                     Mutation::Attribute {
                         node: id,

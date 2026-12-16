@@ -1329,7 +1329,10 @@ Attribute nodes precede the owner's children and use the owner's revision for in
 
 Created documents have no browsing context. Opening a document resets listeners and children
 without navigating. Controls coalesce selection notifications. Command buttons dispatch a
-cancelable event from both pointer and keyboard activation. Fragment navigation and
+cancelable event from both pointer and keyboard activation. Explicit command and popover
+references apply only in the same tree. Rewriting or removing the corresponding attribute
+clears the reference, even for a same-value write. State-preserving moves retain open
+layers, focus and selection. Fragment navigation and
 host-approved searches across adjacent text nodes reveal hidden ancestors. Media reports unsupported playback and can list inline WebVTT cues from
 a text node or a percent-encoded text/vtt data URL. The media element skips an invalid source
 URL when selecting from children. Track and cue lists stay live across child, source and text

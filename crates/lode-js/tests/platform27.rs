@@ -645,3 +645,57 @@ fn sanitizer_counts_nested_configuration_before_mutating_a_target() {
 "###,
     );
 }
+
+#[test]
+fn invoker_targets_are_weak_scoped_references_with_attribute_fallback() {
+    check(
+        r###"
+ const t=d.createElement("button"),fragment=d.createDocumentFragment();
+ const other=d.createElement("p");other.id="a";fragment.append(t,other);
+ t.setAttribute("commandfor","a");
+ ok(t.commandForElement===other,"fragment");
+ t.commandForElement=a;
+ ok(t.commandForElement===null,"different root");
+ m.append(t);
+ ok(t.commandForElement===a&&t.getAttribute("commandfor")==="","moved");
+ t.setAttribute("commandfor","");
+ ok(t.commandForElement===null,"same-value clears reference");
+ t.commandForElement=a;t.setAttribute("commandfor","b");
+ ok(t.commandForElement===b,"changed attribute");
+ t.commandForElement=a;t.removeAttribute("commandfor");t.setAttribute("commandfor","");
+ ok(t.commandForElement===null,"cleared after removal");
+ t.popoverTargetElement=a;t.commandForElement=b;
+ ok(t.popoverTargetElement===a&&t.commandForElement===b,"independent");
+ t.setAttribute("popovertarget","b");ok(t.popoverTargetElement===b,"replaced popover");
+ t.popoverTargetElement=other;ok(t.popoverTargetElement===null,"scoped popover");
+ m.append(other);ok(t.popoverTargetElement===other,"reconnected");
+ t.commandForElement=null;ok(!t.hasAttribute("commandfor"),"removed");
+ throws("TypeError",()=>t.commandForElement={nodeType:1});
+ throws("TypeError",()=>t.popoverTargetElement=d.createTextNode("x"));
+ throws("TypeError",()=>new CommandEvent("command",{source:{nodeType:1}}));
+ const inert=d.implementation.createHTMLDocument("");
+ t.commandForElement=inert.body;ok(t.commandForElement===null,"inert");
+"###,
+    );
+}
+
+#[test]
+fn invoker_moves_do_not_trigger_removal_or_insertion_callbacks() {
+    check(
+        r###"
+ const parent=d.createElement("aside"),opener=d.createElement("button");
+ m.append(parent,opener);
+ let connected=0,disconnected=0;
+ class Item extends HTMLElement{
+    connectedCallback(){connected++} disconnectedCallback(){disconnected++}
+ }
+ customElements.define("x-move-keeping",Item);
+ const item=d.createElement("x-move-keeping");m.append(item);
+ await Promise.resolve();
+ parent.moveBefore(item,null);await Promise.resolve();
+ ok(connected===1&&disconnected===0,"reactions "+connected+","+disconnected);
+ throws("HierarchyRequestError",()=>parent.moveBefore(d.createElement("div"),null));
+ throws("NotFoundError",()=>parent.moveBefore(item,opener));
+"###,
+    );
+}
