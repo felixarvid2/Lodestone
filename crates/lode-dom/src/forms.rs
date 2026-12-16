@@ -80,6 +80,33 @@ impl FormState {
 }
 
 impl Document {
+    /// Move the edited state onto the fresh counterpart of an input or
+    /// textarea during cross-document adoption. The value is already bounded.
+    /// Moving it preserves dirty flags even when it equals the default, without
+    /// synthesizing attribute mutations. A pending blur belongs to the old view.
+    pub fn adopt_input_state(&mut self, old: NodeId, dest: &mut Document, new: NodeId) {
+        if !self.is_html_element(old)
+            || !(self.is_element(old, "input") || self.is_element(old, "textarea"))
+            || !dest.is_html_element(new)
+            || self.element(old).map(|e| &e.name) != dest.element(new).map(|e| &e.name)
+        {
+            return;
+        }
+        if let Some(value) = self.form.values.remove(&old) {
+            dest.form.values.insert(new, value);
+        }
+        if let Some(checked) = self.form.checked.remove(&old) {
+            dest.form.checked.insert(new, checked);
+        }
+        if let Some(caret) = self.form.carets.remove(&old) {
+            dest.form.carets.insert(new, caret);
+        }
+        if let Some(anchor) = self.form.anchors.remove(&old) {
+            dest.form.anchors.insert(new, anchor);
+        }
+        self.form.edited.take_if(|(node, _)| *node == old);
+    }
+
     /// Only the presence of files participates in validity. The page owns
     /// the actual bytes and names. Reset and leaving the file state drop this flag.
     pub fn files_selected(&self, n: NodeId) -> bool {
@@ -2003,6 +2030,29 @@ mod tests {
         assert!(matches_required(&d, o, false));
         assert!(!matches_required(&d, h, true) && !matches_required(&d, h, false));
         assert!(is_default(&d, s1) && !is_default(&d, s2));
+    }
+
+    #[test]
+    fn adoption_moves_even_an_equal_dirty_value_without_attribute_mutations() {
+        let (mut source, r) = root();
+        let old = el(&mut source, r, "input", &[("value", "initial")]);
+        assert!(source.set_control_value(old, "initial"));
+        source.mark_text_edit(old, "before".into());
+        let (mut dest, r) = root();
+        let new = el(&mut dest, r, "input", &[("value", "initial")]);
+        source.enable_mutation_log();
+        dest.enable_mutation_log();
+        source.adopt_input_state(old, &mut dest, new);
+        assert!(!source.has_pending_mutations());
+        assert!(!dest.has_pending_mutations());
+        assert!(!source.commit_text_edit(old));
+        assert!(!dest.commit_text_edit(new));
+        source.set_attribute(old, "value", "old");
+        dest.set_attribute(new, "value", "new");
+        assert_eq!(current_text(&source, old), "old");
+        assert_eq!(current_text(&dest, new), "initial");
+        dest.reset_control(new);
+        assert_eq!(current_text(&dest, new), "new");
     }
 
     #[test]

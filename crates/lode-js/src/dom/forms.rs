@@ -66,8 +66,11 @@ fn value_arg(shared: &Shared, args: &[JsValue], ctx: &mut Context) -> JsResult<S
 }
 
 fn set_input_value(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    // Web IDL checks the receiver first. String conversion can run script,
+    // change the input type and even move the control to another document.
+    let (_, owner) = control(this, "input")?;
+    let value = value_arg(&owner, args, ctx)?;
     let (id, shared) = control(this, "input")?;
-    let value = value_arg(&shared, args, ctx)?;
     let ty =
         read(&shared, id, |d| d.element(id).and_then(forms::input_type))?.ok_or_else(illegal)?;
     match ty {
@@ -114,8 +117,9 @@ pub(super) fn input_members(b: &mut Builder<'_>) {
             })
         },
         |this, args, ctx| {
-            let (id, shared) = control(this, "input")?;
+            control(this, "input")?;
             let value = arg_string(args, 0, ctx)?;
+            let (id, shared) = control(this, "input")?;
             set_named_attribute(&shared, id, "value", &value)?;
             Ok(JsValue::undefined())
         },
@@ -167,8 +171,9 @@ pub(super) fn textarea_members(b: &mut Builder<'_>) {
             read(&shared, id, |d| string(&forms::textarea_value(d, id)))
         },
         |this, args, ctx| {
+            let (_, owner) = control(this, "textarea")?;
+            let value = value_arg(&owner, args, ctx)?;
             let (id, shared) = control(this, "textarea")?;
-            let value = value_arg(&shared, args, ctx)?;
             shared.doc_mut()?.commit_text_edit(id);
             shared.doc_mut()?.set_control_value(id, &value);
             Ok(JsValue::undefined())

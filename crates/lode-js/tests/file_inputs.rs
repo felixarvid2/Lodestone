@@ -236,3 +236,94 @@ fn picking_is_user_interaction_but_file_list_assignment_is_not() {
         );
     });
 }
+
+#[test]
+fn cleared_file_state_follows_adoption_during_value_conversion() {
+    page(|c, _| {
+        check(
+            c,
+            r#"
+          const f=document.querySelector("input"), saved=f.files;
+          const d=new DOMParser().parseFromString("<p></p>","text/html");
+          let calls=0;
+          f.value={toString(){++calls;d.adoptNode(f);return ""}};
+          calls===1 && f.ownerDocument===d && !f.files.length && f.value==="" &&
+              f.validity.valueMissing && saved.item(0).name==="chosen.png"
+        "#,
+        );
+    });
+}
+
+#[test]
+fn text_and_default_values_are_written_to_the_adopted_control() {
+    page(|c, _| {
+        check(
+            c,
+            r#"
+          const other=new DOMParser().parseFromString("<p></p>","text/html");
+          const text=document.createElement("input"), area=document.createElement("textarea");
+          text.value={toString(){other.adoptNode(text);return "abc"}};
+          text.defaultValue={toString(){document.adoptNode(text);return "default"}};
+          area.value={toString(){other.adoptNode(area);return "line\n2"}};
+          area.defaultValue={toString(){document.adoptNode(area);return "reset"}};
+          text.ownerDocument===document && text.value==="abc" && text.defaultValue==="default" &&
+              area.ownerDocument===document && area.value==="line\n2" && area.defaultValue==="reset"
+        "#,
+        );
+    });
+}
+
+#[test]
+fn input_value_conversions_observe_the_final_type_and_leave_explicit_exceptions_intact() {
+    page(|c, _| {
+        check(
+            c,
+            r#"
+          const input=document.createElement("input");
+          const d=new DOMParser().parseFromString("<p></p>","text/html");
+          let error;
+          try{input.value={toString(){
+              d.adoptNode(input);input.type="file";return "unavailable";
+          }}}catch(e){error=e.name}
+          const original=document.querySelector("input"), saved=original.files, sentinel={};
+          let caught;
+          try{original.value={toString(){d.adoptNode(original);throw sentinel}}}catch(e){caught=e}
+          error==="InvalidStateError" && !input.files.length && original.files===saved &&
+            caught===sentinel && saved.length===1
+        "#,
+        );
+    });
+}
+
+#[test]
+fn adopted_inputs_keep_dirty_values_checkedness_and_selection_until_reset() {
+    page(|c, _| {
+        check(
+            c,
+            r#"
+          const f=document.createElement("form");
+          f.innerHTML="<input value='initial'><textarea>text</textarea><input type=checkbox checked>";
+          document.body.appendChild(f);
+          const [field,area,box]=f.elements;
+          field.value="ab🎉cd";field.setSelectionRange(1,4,"backward");
+          area.value="u\nv";area.setSelectionRange(1,2,"forward");
+          box.checked=false;
+          const d=new DOMParser().parseFromString("<p></p>","text/html");
+          d.adoptNode(f);
+          field.value==="ab🎉cd" && field.defaultValue==="initial" &&
+            field.selectionStart===1 && field.selectionEnd===4 && field.selectionDirection==="backward" &&
+            area.value==="u\nv" && area.selectionStart===1 && area.selectionEnd===2 &&
+            area.selectionDirection==="forward" && box.defaultChecked && !box.checked
+        "#,
+        );
+        check(
+            c,
+            r#"
+          document.body.appendChild(document.adoptNode(f));
+          const preserved=field.value==="ab🎉cd" && area.value==="u\nv" && !box.checked;
+          f.reset();
+          preserved && field.value==="initial" && area.value==="text" && box.checked
+        "#,
+        );
+    });
+}
