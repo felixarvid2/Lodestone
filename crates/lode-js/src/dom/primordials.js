@@ -60,6 +60,7 @@
         mapSet: uncurry(Map.prototype.set),
         Proxy,
         arrayFrom: Array.from,
+        arrayPush: uncurry(Array.prototype.push),
         arrayValues: uncurry(Array.prototype.values),
         iterator: Symbol.iterator,
         asyncIterator: Symbol.asyncIterator,

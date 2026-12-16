@@ -355,93 +355,95 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
-    on_big_stack(|| {
-        let cases = [
-            "typeof ImageData + typeof CanvasGradient",
-            "String(new ImageData(2, 1).data.length)",
-            "String(document.querySelector('canvas').width)",
-            "document.querySelector('canvas').height = 7; String(document.querySelector('canvas').getAttribute('height'))",
-            "typeof document.querySelector('canvas').getContext('2d').fillRect",
-            "typeof HTMLCanvasElement.prototype.toDataURL",
-            "const o = document.querySelector('canvas').transferControlToOffscreen(); \
-             typeof o.getContext('2d').fillRect + o.width + (o instanceof OffscreenCanvas)",
-            "String(new OffscreenCanvas(3, 2).height) + typeof OffscreenCanvasRenderingContext2D",
-            "typeof CSSGroupingRule + typeof CSSLayerBlockRule + typeof CSSLayerStatementRule + \
-             typeof CSSSupportsRule + typeof CSSContainerRule + typeof CSSPageRule",
-            "const s = new CSSStyleSheet(); s.replaceSync('@layer a { p {} } @supports (color: red) { p {} } @page { margin: 1cm }'); \
-             String(s.cssRules[0] instanceof CSSLayerBlockRule) + (s.cssRules[1] instanceof CSSSupportsRule) + \
-             (s.cssRules[2] instanceof CSSPageRule)",
-            "String(typeof CanvasRenderingContext2D === 'function' && document.querySelector('canvas').getContext('2d') instanceof CanvasRenderingContext2D)",
-            "window.ImageData = 5; String(ImageData) + Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext').writable",
-            "HTMLCanvasElement.prototype.getContext = 1; String(document.querySelector('canvas').getContext)",
-            "const c = document.querySelector('canvas'); c.getContext = 2; String(c.getContext) + Object.hasOwn(c, 'getContext') + typeof HTMLCanvasElement.prototype.getContext",
-            "delete window.ImageData; typeof CanvasGradient + ('ImageData' in window)",
-            "function ImageData() { return 1 } typeof CanvasGradient + String(ImageData())",
-            "var ImageData; typeof ImageData",
-            "String(document.styleSheets.length) + document.styleSheets[0].cssRules[0].selectorText",
-            "typeof CSSStyleSheet + new CSSStyleSheet().cssRules.length",
-            "document.adoptedStyleSheets = [new CSSStyleSheet()]; String(document.adoptedStyleSheets.length)",
-            "String(CSSRule.MEDIA_RULE) + typeof MediaList",
-            "const s = document.createElement('style'); s.textContent = 'a{}b{}'; document.body.append(s); String(s.sheet.cssRules.length) + s.disabled",
-            "String(document.querySelector('style').sheet instanceof CSSStyleSheet)",
-            "delete Document.prototype.styleSheets; typeof CSSRule + typeof document.styleSheets",
-            "const g = Object.getOwnPropertyDescriptor(globalThis, 'ImageData').get; typeof g.call(globalThis) + typeof g.call(globalThis)",
-            "typeof indexedDB.open + typeof IDBKeyRange.only(1).includes",
-            "String(indexedDB instanceof IDBFactory) + (IDBKeyRange.bound(1, 3).includes(2))",
-            "String(Object.getPrototypeOf(IDBRequest.prototype) === EventTarget.prototype) + ('onsuccess' in IDBRequest.prototype)",
-            "indexedDB = 1; typeof indexedDB",
-            "(function () { 'use strict'; try { indexedDB = 1; return 'no' } catch (e) { return e.name } })() + typeof indexedDB",
-            "const o = Object.create(window); (function () { 'use strict'; try { o.indexedDB = 1; return 'no' } catch (e) { return e.name } })() + Object.hasOwn(o, 'indexedDB')",
-            "window.IDBKeyRange = 2; String(IDBKeyRange) + typeof IDBCursor",
-            "delete window.indexedDB; typeof IDBFactory + ('indexedDB' in window)",
-            "var IDBIndex; typeof IDBIndex + typeof indexedDB",
-            "String(new URLPattern({ pathname: '/a/:id' }).exec('https://x.test/a/7').pathname.groups.id)",
-            "URLPattern = 1; typeof URLPattern + typeof ReadableStream",
-            "typeof new ReadableStream().getReader + typeof new CompressionStream('gzip').readable",
-            "String(new TextEncoderStream().writable instanceof WritableStream)",
-            "typeof new Blob(['a']).stream().getReader",
-            "typeof new ReadableStream({ type: 'bytes' }).getReader({ mode: 'byob' }).read + \
-             typeof ReadableByteStreamController + typeof ReadableStreamBYOBRequest",
-            "Blob.prototype.stream = 3; String(Blob.prototype.stream) + typeof ReadableStream",
-            "delete Blob.prototype.stream; typeof new Blob(['a']).stream + typeof ReadableStream",
-            "window.ReadableStream = 4; String(new Response('x').body instanceof TransformStream) + typeof new Response('x').body.getReader",
-            "delete window.ReadableStream; typeof new Request('https://a.test/', { method: 'POST', body: 'x' }).body.getReader",
-            "delete window.WritableStream; const b = new Response('x').body; typeof b.getReader + TransformStream.name",
-            "class ReadableStream {} String(new Response('x').bodyUsed)",
-            "const o = new ResizeObserver(() => {}); o.observe(document.body); typeof o.disconnect + typeof IntersectionObserver",
-            "String(new IntersectionObserver(() => {}, { threshold: [0.5, 0] }).thresholds)",
-            "typeof __lodeLayoutObservers() + typeof ResizeObserver",
-            "ResizeObserver = 1; typeof IntersectionObserver.prototype.observe",
-            "const w = document.createTreeWalker(document,1); w.nextNode().tagName + typeof NodeIterator",
-            "const i = document.createNodeIterator(document); String(i.referenceNode === i.nextNode()) + NodeFilter.FILTER_SKIP",
-            "delete Document.prototype.createTreeWalker; typeof NodeIterator + typeof document.createTreeWalker",
-            "const original = document.createTreeWalker; Document.prototype.createTreeWalker = 1; \
-             String(original.call(document,document).root === document) + document.createTreeWalker",
-            "TreeWalker = 1; typeof NodeFilter + TreeWalker",
-            "typeof matchMedia('all').matches + typeof screen.orientation",
-            "screen = 1; typeof screen + String(screen instanceof Screen)",
-            "const f=matchMedia; matchMedia=1; String(f('all') instanceof MediaQueryList)+matchMedia",
-            "delete window.Screen; typeof screen + typeof Screen",
-            "typeof __lodeMediaChange() + typeof MediaQueryList",
-            "String(document.getSelection() === getSelection()) + typeof StaticRange",
-            "typeof document.caretRangeFromPoint(1,1) + typeof Range",
-            "String(new Range().collapsed) + typeof Selection",
-            "String(CSS.highlights instanceof HighlightRegistry) + typeof document.createRange",
-            "CSS.highlights = 1; String(CSS.highlights instanceof HighlightRegistry)",
-            "const f = document.createRange; delete Document.prototype.createRange; \
-             String(f.call(document).collapsed) + typeof document.createRange",
-            "Range = 1; String(document.createRange().collapsed) + Range",
-            "delete window.Selection; typeof getSelection() + typeof Selection",
-            // Boa's inline caches: a site that installed a binding is used again.
-            "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
-            "let r = 0; for (let i = 0; i < 3; i++) r += new CSSStyleSheet().cssRules.length + IDBKeyRange.only(i).lower; String(r)",
-            "const c = document.querySelector('canvas'); let r = ''; for (let i = 0; i < 3; i++) r += c.width + typeof c.getContext; r",
-            "let r = ''; for (let i = 0; i < 3; i++) { window.ImageData = i; r += ImageData } r",
-            "let r = ''; for (let i = 0; i < 3; i++) r += typeof new OffscreenCanvas(1, 1).getContext + \
-             typeof HTMLCanvasElement.prototype.transferControlToOffscreen; r",
-            "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ReadableStream().locked + typeof new Blob([]).stream; r",
-        ];
-        for src in cases {
+    let cases = [
+        "typeof ImageData + typeof CanvasGradient",
+        "String(new ImageData(2, 1).data.length)",
+        "String(document.querySelector('canvas').width)",
+        "document.querySelector('canvas').height = 7; String(document.querySelector('canvas').getAttribute('height'))",
+        "typeof document.querySelector('canvas').getContext('2d').fillRect",
+        "typeof HTMLCanvasElement.prototype.toDataURL",
+        "const o = document.querySelector('canvas').transferControlToOffscreen(); \
+         typeof o.getContext('2d').fillRect + o.width + (o instanceof OffscreenCanvas)",
+        "String(new OffscreenCanvas(3, 2).height) + typeof OffscreenCanvasRenderingContext2D",
+        "typeof CSSGroupingRule + typeof CSSLayerBlockRule + typeof CSSLayerStatementRule + \
+         typeof CSSSupportsRule + typeof CSSContainerRule + typeof CSSPageRule",
+        "const s = new CSSStyleSheet(); s.replaceSync('@layer a { p {} } @supports (color: red) { p {} } @page { margin: 1cm }'); \
+         String(s.cssRules[0] instanceof CSSLayerBlockRule) + (s.cssRules[1] instanceof CSSSupportsRule) + \
+         (s.cssRules[2] instanceof CSSPageRule)",
+        "String(typeof CanvasRenderingContext2D === 'function' && document.querySelector('canvas').getContext('2d') instanceof CanvasRenderingContext2D)",
+        "window.ImageData = 5; String(ImageData) + Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext').writable",
+        "HTMLCanvasElement.prototype.getContext = 1; String(document.querySelector('canvas').getContext)",
+        "const c = document.querySelector('canvas'); c.getContext = 2; String(c.getContext) + Object.hasOwn(c, 'getContext') + typeof HTMLCanvasElement.prototype.getContext",
+        "delete window.ImageData; typeof CanvasGradient + ('ImageData' in window)",
+        "function ImageData() { return 1 } typeof CanvasGradient + String(ImageData())",
+        "var ImageData; typeof ImageData",
+        "String(document.styleSheets.length) + document.styleSheets[0].cssRules[0].selectorText",
+        "typeof CSSStyleSheet + new CSSStyleSheet().cssRules.length",
+        "document.adoptedStyleSheets = [new CSSStyleSheet()]; String(document.adoptedStyleSheets.length)",
+        "String(CSSRule.MEDIA_RULE) + typeof MediaList",
+        "const s = document.createElement('style'); s.textContent = 'a{}b{}'; document.body.append(s); String(s.sheet.cssRules.length) + s.disabled",
+        "String(document.querySelector('style').sheet instanceof CSSStyleSheet)",
+        "delete Document.prototype.styleSheets; typeof CSSRule + typeof document.styleSheets",
+        "const g = Object.getOwnPropertyDescriptor(globalThis, 'ImageData').get; typeof g.call(globalThis) + typeof g.call(globalThis)",
+        "typeof indexedDB.open + typeof IDBKeyRange.only(1).includes",
+        "String(indexedDB instanceof IDBFactory) + (IDBKeyRange.bound(1, 3).includes(2))",
+        "String(Object.getPrototypeOf(IDBRequest.prototype) === EventTarget.prototype) + ('onsuccess' in IDBRequest.prototype)",
+        "indexedDB = 1; typeof indexedDB",
+        "(function () { 'use strict'; try { indexedDB = 1; return 'no' } catch (e) { return e.name } })() + typeof indexedDB",
+        "const o = Object.create(window); (function () { 'use strict'; try { o.indexedDB = 1; return 'no' } catch (e) { return e.name } })() + Object.hasOwn(o, 'indexedDB')",
+        "window.IDBKeyRange = 2; String(IDBKeyRange) + typeof IDBCursor",
+        "delete window.indexedDB; typeof IDBFactory + ('indexedDB' in window)",
+        "var IDBIndex; typeof IDBIndex + typeof indexedDB",
+        "String(new URLPattern({ pathname: '/a/:id' }).exec('https://x.test/a/7').pathname.groups.id)",
+        "URLPattern = 1; typeof URLPattern + typeof ReadableStream",
+        "typeof new ReadableStream().getReader + typeof new CompressionStream('gzip').readable",
+        "String(new TextEncoderStream().writable instanceof WritableStream)",
+        "typeof new Blob(['a']).stream().getReader",
+        "typeof new ReadableStream({ type: 'bytes' }).getReader({ mode: 'byob' }).read + \
+         typeof ReadableByteStreamController + typeof ReadableStreamBYOBRequest",
+        "Blob.prototype.stream = 3; String(Blob.prototype.stream) + typeof ReadableStream",
+        "delete Blob.prototype.stream; typeof new Blob(['a']).stream + typeof ReadableStream",
+        "window.ReadableStream = 4; String(new Response('x').body instanceof TransformStream) + typeof new Response('x').body.getReader",
+        "delete window.ReadableStream; typeof new Request('https://a.test/', { method: 'POST', body: 'x' }).body.getReader",
+        "delete window.WritableStream; const b = new Response('x').body; typeof b.getReader + TransformStream.name",
+        "class ReadableStream {} String(new Response('x').bodyUsed)",
+        "const o = new ResizeObserver(() => {}); o.observe(document.body); typeof o.disconnect + typeof IntersectionObserver",
+        "String(new IntersectionObserver(() => {}, { threshold: [0.5, 0] }).thresholds)",
+        "typeof __lodeLayoutObservers() + typeof ResizeObserver",
+        "ResizeObserver = 1; typeof IntersectionObserver.prototype.observe",
+        "const w = document.createTreeWalker(document,1); w.nextNode().tagName + typeof NodeIterator",
+        "const i = document.createNodeIterator(document); String(i.referenceNode === i.nextNode()) + NodeFilter.FILTER_SKIP",
+        "delete Document.prototype.createTreeWalker; typeof NodeIterator + typeof document.createTreeWalker",
+        "const original = document.createTreeWalker; Document.prototype.createTreeWalker = 1; \
+         String(original.call(document,document).root === document) + document.createTreeWalker",
+        "TreeWalker = 1; typeof NodeFilter + TreeWalker",
+        "typeof matchMedia('all').matches + typeof screen.orientation",
+        "screen = 1; typeof screen + String(screen instanceof Screen)",
+        "const f=matchMedia; matchMedia=1; String(f('all') instanceof MediaQueryList)+matchMedia",
+        "delete window.Screen; typeof screen + typeof Screen",
+        "typeof __lodeMediaChange() + typeof MediaQueryList",
+        "String(document.getSelection() === getSelection()) + typeof StaticRange",
+        "typeof document.caretRangeFromPoint(1,1) + typeof Range",
+        "String(new Range().collapsed) + typeof Selection",
+        "String(CSS.highlights instanceof HighlightRegistry) + typeof document.createRange",
+        "CSS.highlights = 1; String(CSS.highlights instanceof HighlightRegistry)",
+        "const f = document.createRange; delete Document.prototype.createRange; \
+         String(f.call(document).collapsed) + typeof document.createRange",
+        "Range = 1; String(document.createRange().collapsed) + Range",
+        "delete window.Selection; typeof getSelection() + typeof Selection",
+        // Boa's inline caches: a site that installed a binding is used again.
+        "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
+        "let r = 0; for (let i = 0; i < 3; i++) r += new CSSStyleSheet().cssRules.length + IDBKeyRange.only(i).lower; String(r)",
+        "const c = document.querySelector('canvas'); let r = ''; for (let i = 0; i < 3; i++) r += c.width + typeof c.getContext; r",
+        "let r = ''; for (let i = 0; i < 3; i++) { window.ImageData = i; r += ImageData } r",
+        "let r = ''; for (let i = 0; i < 3; i++) r += typeof new OffscreenCanvas(1, 1).getContext + \
+         typeof HTMLCanvasElement.prototype.transferControlToOffscreen; r",
+        "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ReadableStream().locked + typeof new Blob([]).stream; r",
+    ];
+    for src in cases {
+        // Boa's heap is thread-local. Keep one pair of pages on it at a time,
+        // so collecting earlier cases never consumes a later script's deadline.
+        on_big_stack(move || {
             let mut eager = context(true, Limits::default());
             let mut lazy = context(false, Limits::default());
             let want = eager.eval(src);
@@ -454,8 +456,8 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             } else {
                 assert_eq!(lazy.eval(src), Ok(Value::String("functionfunction".into())));
             }
-        }
-    });
+        });
+    }
 }
 
 #[test]

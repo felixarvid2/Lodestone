@@ -2621,9 +2621,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   use captured node operations and private plans. Selection changes use the original task queue.
   URLSearchParams reads native live pairs by index. URLPattern parses through the native URL
   entry point and does not expose its temporary URL or component records to page getters.
-  Left: streams,
-  internal transformers in compression and streams,
-  `await`/`.then` on internal promises and the remaining uses of replaceable built-ins
+  Stream controllers, readers and writers check their brands. Built-in sources, transforms,
+  tees and pipes use captured operations and keep private promises off page accessors. Signal
+  interruption is independent of event dispatch, with at most 256 pipes per root signal.
+  Left: `await`/`.then` on internal promises in fetch, XHR and file reader, and the remaining
+  uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
 
 ## Engine work, part 18 (Claude sessions)

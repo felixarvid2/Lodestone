@@ -1663,6 +1663,15 @@ Default stream queues allow 1024 chunks and 2 MiB of string or binary
 storage per stream. A view charges its backing buffer. Object chunks are
 counted by reference. Up to 1024 reads may be pending at once.
 
+A root abort signal and its request followers can interrupt at most 256 active stream
+pipes in total. A pipe over this limit rejects with `QuotaExceededError` before acquiring
+locks. Completion and cancellation release the subscription. Interrupts use the private signal
+reason, independent of synthetic events, overridden listener methods and event propagation.
+Stream, reader, writer and controller brands are distinct. Built-in transforms and tees use
+the original controller methods. Stream job ordering uses private promises independently of
+changes to a writer's public promise. The implementation never pins a constructor on a
+promise supplied by a source, sink or transformer.
+
 ### Canvas 2D
 
 Canvas backing storage is limited to the image decoder's maximum side and pixel count,
@@ -2142,7 +2151,8 @@ on the documents that scripts can create and modify.
   superclass a page swaps under a derived interface never receive an internal object from the
   audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
   fonts, SVG, patterns, validation, channels, tree walking, ARIA, media, layout observers,
-  `URLSearchParams`, `URLPattern`, `IndexedDB` requests, transaction snapshots,
+  `URLSearchParams`, `URLPattern`, streams and compression transformers, `IndexedDB` requests,
+  transaction snapshots,
   keys and cursor state, fetch, `Headers`,
   `FormData`, `Request`, `Response`, XHR, abort signals, file reader, drag and clipboard data,
   blob, structured clone, cookie store, idle callbacks, user timing, the timeline's entry buffers,
@@ -2153,9 +2163,8 @@ on the documents that scripts can create and modify.
   events these bindings fire themselves (progress, font loading, cookie change, version change,
   drag, clipboard, toggle and composition) are made by the original
   parent constructor, and every init record they hand an event constructor has no prototype, so
-  that a parent the page swaps under the interface never runs. Not yet audited: the
-  use of `await` and `.then`
-  on internal promises (fetch, XHR, file reader). The
+  that a parent the page swaps under the interface never runs. The remaining promise audit
+  covers `await` and `.then` in fetch, XHR and file reader. The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the
   painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not

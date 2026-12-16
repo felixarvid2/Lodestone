@@ -32,7 +32,6 @@
     record.cut = base.uncurry(String.prototype.slice);
     record.sort = base.uncurry(Array.prototype.sort);
     record.arrayPrototype = Array.prototype;
-    record.arrayPush = base.uncurry(Array.prototype.push);
     record.arrayShift = base.uncurry(Array.prototype.shift);
     record.isInteger = Number.isInteger;
     record.isSafeInteger = Number.isSafeInteger;
