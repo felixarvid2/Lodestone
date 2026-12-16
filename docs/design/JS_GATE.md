@@ -1144,7 +1144,13 @@ for each subscribed query whose truth value changed. Both `onchange` and the leg
 false. These are compatibility values independent of the host. A document gets
 `pageshow` after load and `pagehide` on replacement, with `persisted` false.
 
-A node iterator follows removals. A walker keeps its current node. Ranges follow
+A node iterator follows removals and cross-document adoption of its root.
+Each document has 256 live iterator slots and a separate 256 live range slots.
+Adoption reserves every required iterator slot before copying any node. If the
+destination is full it throws `QuotaExceededError` without detaching the source.
+Importing a copy takes no iterator slots. If a filter removes a candidate it
+accepts, the caller gets that node and the iterator keeps its repaired position.
+A walker keeps its current node. Ranges follow
 DOM mutations and report text rects using layout glyph boundaries. Offsets count
 UTF-16 units. The scalar string representation replaces isolated surrogates.
 The single script selection is independent of the View's painted user selection.

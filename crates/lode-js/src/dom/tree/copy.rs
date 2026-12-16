@@ -211,6 +211,13 @@ pub(super) fn transfer(
         }
         i += 1;
     }
+    let cursors = if adopt {
+        source
+            .cursors
+            .reserve(&mut from, id, &dest, &mut to, nodes.iter().map(|n| n.0))?
+    } else {
+        Default::default()
+    };
     let mut ids = Vec::with_capacity(nodes.len());
     for &(n, parent, _) in &nodes {
         let copy = allocate(&mut to, from.data(n).clone());
@@ -222,6 +229,7 @@ pub(super) fn transfer(
     }
     if adopt {
         from.detach(id);
+        cursors.finish(&source, &dest, &mut to, &ids)?;
         // Capture the source removal while it still refers to the original
         // wrapper. Drain destination copy operations before moving any
         // registrations. Harvest only queues records, never runs callbacks.

@@ -1254,3 +1254,36 @@ fn token_cache_checks_for_host_edits_and_releases_the_element() {
     c.collect_garbage();
     assert!(!f.doc.borrow().is_pinned(f.a));
 }
+
+#[test]
+fn transferred_iterator_leaves_no_source_pins_and_releases_its_token_on_gc() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval("var dst=document.implementation.createHTMLDocument(), root=document.getElementById('a'), \
+                cursor=document.createNodeIterator(root); cursor.nextNode(); cursor.nextNode(); \
+                dst.adoptNode(root); cursor.referenceNode===root.firstChild"),
+        Ok(Value::Bool(true))
+    );
+    c.collect_garbage();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.take_mutations();
+        d.collect();
+        assert!(!d.contains(f.a));
+        assert!(!d.contains(f.text));
+    }
+    assert_eq!(
+        c.eval(
+            "var held=[];for(let i=0;i<255;++i)held.push(dst.createNodeIterator(dst)); \
+                cursor.referenceNode===root.firstChild && cursor.nextNode()===root.lastChild"
+        ),
+        Ok(Value::Bool(true))
+    );
+    c.eval("cursor=root=null;true").unwrap();
+    c.collect_garbage();
+    assert_eq!(
+        c.eval("dst.createNodeIterator(dst).nextNode()===dst"),
+        Ok(Value::Bool(true))
+    );
+}

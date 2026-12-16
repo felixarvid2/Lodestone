@@ -2598,3 +2598,117 @@ fn tree_edits_check_arguments_and_reject_attribute_nodes_without_stringifying() 
     "###,
     );
 }
+
+#[test]
+fn node_iterators_follow_their_root_and_reference_across_documents() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument();
+        const all=d.createNodeIterator(m), children=d.createNodeIterator(a);
+        const outside=d.createNodeIterator(d.body,1), walk=d.createTreeWalker(m);
+        ok(all.nextNode()===m&&all.nextNode()===a&&all.nextNode()===a.firstChild,"start");
+        ok(children.nextNode()===a&&children.nextNode()===a.firstChild,"descendant");
+        ok(children.previousNode()===a.firstChild&&children.pointerBeforeReferenceNode,"before");
+        ok(outside.nextNode()===d.body&&outside.nextNode()===m&&outside.nextNode()===a,"outside");
+        ok(walk.nextNode()===a,"walker");
+        other.adoptNode(m);
+        ok(all.referenceNode===a.firstChild&&!all.pointerBeforeReferenceNode,"current");
+        ok(children.referenceNode===a.firstChild&&children.nextNode()===a.firstChild,"nested");
+        ok(outside.referenceNode===d.body&&outside.nextNode()===null,"source");
+        ok(walk.nextNode()===a.firstChild&&all.nextNode()===b,"next");
+        b.remove();
+        ok(all.referenceNode===a.firstChild&&all.nextNode()===null,"removal");
+        d.adoptNode(m);
+        ok(all.previousNode()===a.firstChild&&children.previousNode()===a.firstChild,"back");
+        a.firstChild.remove();
+        ok(children.referenceNode===a&&all.referenceNode===a,"repair");
+    "###,
+    );
+}
+
+#[test]
+fn iterator_transfer_reserves_slots_before_any_adoption() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument(),held=[];
+        for(let i=0;i<255;++i)held.push(other.createNodeIterator(other.body));
+        const first=d.createNodeIterator(a),last=d.createNodeIterator(b);
+        const records=new MutationObserver(()=>{});
+        records.observe(d.body,{childList:true});
+        throws("QuotaExceededError",()=>other.adoptNode(m));
+        ok(m.parentNode===d.body&&m.ownerDocument===d&&a.ownerDocument===d,"source intact");
+        ok(first.nextNode()===a&&last.nextNode()===b&&records.takeRecords().length===0,"unchanged");
+        // import does not take a cursor, and the unused last slot is returned.
+        ok(other.importNode(m,true).ownerDocument===other,"import");
+        held.push(other.createNodeIterator(other));
+        throws("QuotaExceededError",()=>other.adoptNode(b));
+        ok(held[0].nextNode()===other.body&&held[255].nextNode()===other,"last slot");
+        records.disconnect();
+    "###,
+    );
+}
+
+#[test]
+fn an_iterator_can_move_its_own_root_from_inside_a_filter() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument();
+        let calls=0;
+        const it=d.createNodeIterator(m,1,node=>{
+            ++calls;
+            if(node===a)other.adoptNode(m);
+            if(node===b)d.adoptNode(m);
+            return node===m?3:1;
+        });
+        ok(it.nextNode()===a&&it.referenceNode===a&&a.ownerDocument===other,"to inert");
+        ok(it.nextNode()===b&&it.referenceNode===b&&b.ownerDocument===d,"back");
+        ok(it.nextNode()===null&&calls===3,"once");
+        b.remove();
+        ok(it.referenceNode===a.firstChild&&it.previousNode()===a,"removal after transfer");
+    "###,
+    );
+}
+
+#[test]
+fn iterator_factories_check_receiver_and_call_functions_as_web_idl_callbacks() {
+    check(
+        r###"
+        const f=NodeFilter;
+        let calls=0;
+        function callback(n){"use strict";ok(this===undefined,"callback this");return n===m?f.FILTER_SKIP:1}
+        const obj={acceptNode(n){ok(this===obj,"object this");return 1}};
+        for(const name of ["createNodeIterator","createTreeWalker"]){
+            const show={valueOf(){++calls;return 1}};
+            throws("TypeError",()=>d[name].call(a,m,show));
+            throws("TypeError",()=>d[name].call({},m,show));
+            throws("TypeError",()=>d[name].call(Object.create(Document.prototype),m,show));
+            ok(calls===0,"no coercion");
+            ok(d[name](m,1,callback).nextNode()===a,"function filter");
+            ok(d[name](m,1,obj).nextNode()!==null,"object filter");
+        }
+    "###,
+    );
+}
+
+#[test]
+fn a_filter_cannot_leave_an_iterator_outside_its_moved_tree() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument();
+        const it=d.createNodeIterator(m,1,n=>{
+            if(n===a)a.remove();
+            return 1;
+        });
+        ok(it.nextNode()===m&&it.nextNode()===a,"candidate");
+        ok(it.referenceNode===m&&a.parentNode===null,"same root");
+        other.adoptNode(m);
+        ok(it.nextNode()===b&&b.ownerDocument===other&&a.ownerDocument===d,"next");
+        const moved=other.createNodeIterator(m,1,n=>{
+            if(n===b)d.adoptNode(b);
+            return 1;
+        });
+        ok(moved.nextNode()===m&&moved.nextNode()===b&&moved.referenceNode===m,"transferred candidate");
+        ok(moved.nextNode()===null&&b.ownerDocument===d,"current tree");
+    "###,
+    );
+}
