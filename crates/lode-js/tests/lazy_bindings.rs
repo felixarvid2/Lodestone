@@ -1645,3 +1645,65 @@ fn resource_timing_stops_without_progress_and_allows_the_next_overflow_to_notify
         );
     });
 }
+
+#[test]
+fn user_timing_queries_and_observer_options_convert_in_order_before_registration() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(r#"
+            const order=[], rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+            const asKey=(v)=>({toString(){order.push(v);return v}});
+            let passed=false;
+            const obs=new PerformanceObserver(list=>{
+                passed=list.getEntriesByName("a","mark").length===1 &&
+                    rejects(()=>list.getEntriesByName()) && rejects(()=>list.getEntriesByType(Symbol()));
+            });
+            obs.observe({
+                get type(){order.push("type");return "mark"},
+                get entryTypes(){order.push("types");return undefined},
+                get buffered(){order.push("buffered");return false}
+            });
+            performance.mark("a");
+            performance.getEntriesByName(asKey("a"),asKey("mark"));
+            const errors=[()=>obs.observe({type:Symbol()}),
+                ()=>performance.getEntriesByName(),()=>performance.getEntriesByType(),
+                ()=>performance.setResourceTimingBufferSize(),()=>performance.setResourceTimingBufferSize(1n),
+                ()=>performance.getEntriesByType(Symbol())].every(rejects);
+        "#).unwrap();
+        assert_eq!(
+            c.eval("order.join()+'|'+passed+'|'+errors"),
+            Ok(Value::String("buffered,types,type,a,mark|true|true".into()))
+        );
+    });
+}
+
+#[test]
+fn user_timing_sequence_conversion_precedes_type_and_does_not_replace_a_registration_on_error() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        assert_eq!(
+            c.eval(
+                r#"
+          const events=[], observer=new PerformanceObserver(()=>{});
+          observer.observe({entryTypes:["measure"]});
+          try{
+              observer.observe({
+                  get entryTypes(){return [{toString(){events.push("item");return "mark"}}]},
+                  get type(){events.push("type");throw new Error("stop")}
+              });
+          }catch(e){events.push(e.message)}
+          try{observer.observe({entryTypes:"mark"})}catch(e){events.push(e.name)}
+          performance.mark("only a mark");
+          performance.measure("still observed");
+          events.push(observer.takeRecords().map(e=>e.name).join());
+          events.join()
+        "#
+            ),
+            Ok(Value::String(
+                "item,type,stop,TypeError,still observed".into()
+            ))
+        );
+    });
+}

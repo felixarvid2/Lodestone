@@ -2,23 +2,33 @@
 // through the mutable backing array. Script may clear entries to free space.
 (function (performance) {
     "use strict";
-    const now = performance.now, string = String, number = Number, finite = Number.isFinite;
+    const now = performance.now, StringCtor = String, finite = Number.isFinite;
     const clone = structuredClone, freeze = Object.freeze, define = Object.defineProperties;
     const Exception = DOMException, Invalid = TypeError;
     const push = Function.call.bind(Array.prototype.push), defineOne = Object.defineProperty;
     const sort = Function.call.bind(Array.prototype.sort);
     const entries = Object.create(null);
     entries.length = 0;
+    function string(value) {
+        if (typeof value === "symbol") throw new Invalid("Cannot convert symbol to string");
+        return StringCtor(value);
+    }
+    function required(value, count) {
+        if (!count) throw new Invalid("Missing entry name or type");
+        return string(value);
+    }
     function store(name, entryType, startTime, duration, detail) {
-        const copy = detail === undefined ? null : clone(detail);
+        // Options getters may already have filled the final slot. Do not
+        // clone arbitrary detail for an entry we cannot retain.
         if (entries.length >= 256 || name.length > 1024)
             throw new Exception("User Timing limit", "QuotaExceededError");
+        const copy = detail === undefined ? null : clone(detail);
         const entry = freeze({ name, entryType, startTime, duration, detail: copy });
         push(entries, entry);
         return entry;
     }
     function time(value) {
-        const n = number(value);
+        const n = +value;
         if (!finite(n) || n < 0) throw new Invalid("Invalid time");
         return n;
     }
@@ -31,29 +41,36 @@
         }
         throw new Exception("Unknown mark", "SyntaxError");
     }
-    function mark(name, options = {}) {
-        if (!arguments.length) throw new Invalid("Missing mark name");
-        name = string(name);
-        const start = options?.startTime;
-        return store(name, "mark", start === undefined ? now() : time(start), 0, options?.detail);
+    const object = v => v !== null && (typeof v === "object" || typeof v === "function");
+    const endpoint = v => v === undefined || typeof v === "number" ? v : string(v);
+    function mark(name, options = undefined) {
+        name = required(name, arguments.length);
+        if (options != null && !object(options)) throw new Invalid("Expected mark options");
+        const detail = options?.detail, start = options?.startTime;
+        return store(name, "mark", start === undefined ? now() : time(start), 0, detail);
     }
-    function measure(name, from, to) {
-        if (!arguments.length) throw new Invalid("Missing measure name");
-        name = string(name);
+    function measure(name, from = undefined, to = undefined) {
+        name = required(name, arguments.length);
         let duration, detail;
-        if (from && typeof from === "object") {
+        if (object(from)) {
+            // Web IDL converts dictionary members once in lexical order.
             const opts = from;
-            from = opts.start;
-            const end = opts.end;
-            duration = opts.duration;
             detail = opts.detail;
+            duration = opts.duration;
+            if (duration !== undefined) duration = time(duration);
+            const end = endpoint(opts.end);
+            from = endpoint(opts.start);
             if (from !== undefined || end !== undefined || duration !== undefined || detail !== undefined) {
                 if (to !== undefined || (from === undefined && end === undefined) ||
                     (from !== undefined && end !== undefined && duration !== undefined))
                     throw new Invalid("Invalid measure options");
                 to = end;
-                if (duration !== undefined) duration = time(duration);
-            }
+            } else if (to !== undefined) to = string(to);
+        } else {
+            // Positional arguments are mark names. Only dictionary endpoints
+            // can supply a numeric timestamp directly.
+            from = from == null ? undefined : string(from);
+            if (to !== undefined) to = string(to);
         }
         let start = from === undefined ? 0 : resolve(from);
         let end = to === undefined ? now() : resolve(to);
@@ -84,8 +101,8 @@
     }
     const methods = {mark, measure,
         getEntries() { return select(); },
-        getEntriesByName(name, type) { return select(type, string(name)); },
-        getEntriesByType(type) { return select(string(type)); },
+        getEntriesByName(name, type = undefined) { return select(type, required(name, arguments.length)); },
+        getEntriesByType(type) { return select(required(type, arguments.length)); },
         clearMarks(name) { select("mark", name, true); },
         clearMeasures(name) { select("measure", name, true); }
     };
