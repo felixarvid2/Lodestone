@@ -1542,6 +1542,14 @@ the control unless preventScroll is set. Autofocus runs once at page load.
 
 ### Part 26 – submission, layers and associated elements
 
+FormData(form, submitter) reads successful controls in tree order through
+the DOM's form-owner, disabled, checked and selected state. Script overrides
+of public properties cannot substitute another form, submitter or file list.
+Text retains its original line endings until encoding. The scan is limited
+to 10,000 controls. Before formdata dispatch the expanded list is limited to
+1,024 entries and a total of 1,048,576 UTF-16 units for strings, file names
+and MIME types plus file bytes. Encoded bodies have a separate byte limit.
+
 requestSubmit validates and dispatches SubmitEvent. Editing a formdata list
 affects that submission through the usual navigation planner. submit() skips
 events. The submitter can override method, encoding, action and validation.
