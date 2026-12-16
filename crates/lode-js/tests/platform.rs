@@ -805,3 +805,81 @@ fn xml_namespace_scopes_are_case_sensitive_and_default_namespaces_skip_attribute
     "###,
     );
 }
+
+#[test]
+fn table_edits_use_the_owner_document_and_survive_replaced_collection_members() {
+    check(
+        r###"
+        const doc=d.implementation.createHTMLDocument("Table"),table=doc.createElement("table");
+        doc.body.append(table);
+        const first=table.insertRow(),cell=first.insertCell(),rows=table.rows;
+        ok(first.ownerDocument===doc&&cell.ownerDocument===doc,"owner");
+        const last=table.createTFoot().insertRow();
+        function trap(){throw Error("unexpected table hook")}
+        HTMLCollection.prototype[Symbol.iterator]=Node.prototype.insertBefore=Element.prototype.remove=trap;
+        Object.defineProperty(HTMLCollection.prototype,"length",{get:trap});
+        Object.defineProperty(HTMLTableElement.prototype,"rows",{get:trap});
+        Object.defineProperty(Node.prototype,"firstChild",{get:trap});
+        Object.defineProperty(Element.prototype,"localName",{get:trap});
+        const head=table.createTHead(),row=head.insertRow(),middle=table.insertRow(1);
+        ok(rows[0]===row&&middle.rowIndex===1&&first.rowIndex===2&&last.rowIndex===3,"live order");
+        ok(first.sectionRowIndex===1&&cell.cellIndex===0,"positions");
+        first.insertCell(0);first.deleteCell(-1);ok(cell.cellIndex===-1,"detached");
+        table.deleteRow(0);ok(rows[0]===middle&&row.rowIndex===-1,"delete");
+        ok(table.createCaption()===table.caption,"caption");
+        table.deleteCaption();ok(!table.caption,"removed");
+    "###,
+    );
+}
+
+#[test]
+fn table_setters_cannot_lose_existing_sections_on_invalid_replacements() {
+    check(
+        r###"
+        const t=d.createElement("table"),head=t.createTHead(),foot=t.createTFoot();
+        const body=t.createTBody();
+        throws("HierarchyRequestError",()=>{t.tHead=body});
+        Object.defineProperty(body,"localName",{value:"thead"});
+        throws("HierarchyRequestError",()=>{t.tHead=body});
+        ok(t.tHead===head&&t.tFoot===foot,"wrong tag");
+        const outer=d.createElement("thead");outer.append(t);
+        throws("HierarchyRequestError",()=>{t.tHead=outer});
+        ok(t.tHead===head&&t.tFoot===foot&&t.parentElement===outer,"cycle");
+        let reads=0;
+        throws("TypeError",()=>HTMLTableElement.prototype.insertRow.call(body,{valueOf(){reads++;return 0}}));
+        ok(!reads,"brand first");
+        const row=t.insertRow();row.insertCell();
+        throws("TypeError",()=>t.deleteRow());
+        throws("TypeError",()=>row.deleteCell());
+        ok(row.cells.length===1&&t.rows.length===1,"required index");
+    "###,
+    );
+}
+
+#[test]
+fn table_live_positions_share_the_collection_order_without_page_iterators() {
+    check(
+        r###"
+        const t=d.createElement("table"),body=t.createTBody(),tail=t.createTFoot();
+        const raw=d.createElement("tr");t.append(raw);
+        const first=body.insertRow(),end=tail.insertRow(),direct=t.insertRow(1);
+        const header=t.createTHead(),r=header.insertRow();
+        const other=d.implementation.createHTMLDocument("elsewhere");
+        throws("WrongDocumentError",()=>{t.tHead=other.createElement("thead")});
+        ok(t.tHead===header&&r.parentElement===header,"unchanged");
+        const s=d.createElement("select");
+        s.innerHTML="<optgroup><option>one</option><option>two</option></optgroup>";
+        const opt=s.options[1];
+        const trap=()=>{throw Error("unexpected lookup")};
+        HTMLCollection.prototype[Symbol.iterator]=Element.prototype.closest=globalThis.parseInt=trap;
+        Math.min=Math.max=trap;
+        ok(r.rowIndex===0&&first.rowIndex===1&&direct.rowIndex===2&&raw.rowIndex===3&&end.rowIndex===4,"table order");
+        ok(first.sectionRowIndex===0&&direct.sectionRowIndex===2,"sections");
+        ok(opt.index===1,"option index");
+        const cell=direct.insertCell();cell.colSpan=5000;cell.rowSpan=0;
+        ok(cell.colSpan===1000&&cell.rowSpan===0,"span");
+        const loose=d.createElement("tbody"),detached=loose.insertRow();
+        ok(detached.rowIndex===-1&&detached.sectionRowIndex===0,"detached section");
+    "###,
+    );
+}

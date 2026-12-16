@@ -91,6 +91,7 @@ mod errors;
 pub mod fonts;
 pub mod interaction;
 pub mod permissions;
+mod tables;
 mod timeline;
 pub use document::ReadyState;
 mod channels;
@@ -809,6 +810,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     media::install(ctx, &lazy)?;
     geometry::install(ctx, &lazy, &protos.element)?;
     forms::install(ctx, &lazy, &protos)?;
+    tables::install(ctx, &lazy, &protos)?;
     let (nodes, ranges) = platform::install(ctx, &lazy, &protos)?;
     reporting::install(ctx, &lazy)?;
     touch::install(ctx, &lazy)?;

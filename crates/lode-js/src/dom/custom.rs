@@ -30,7 +30,7 @@ fn watch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     Ok(JsValue::undefined())
 }
 
-fn name(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+pub(super) fn name(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
     let doc = s.doc()?;
     let e = doc.element(id).ok_or_else(illegal)?;
