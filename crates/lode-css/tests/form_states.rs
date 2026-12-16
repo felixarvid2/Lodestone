@@ -184,6 +184,54 @@ fn textarea_cols_and_rows() {
 }
 
 #[test]
+fn field_sizing_content_drops_the_size_hints_but_not_author_width() {
+    let (mut d, b) = body();
+    let i = el(&mut d, b, "input", &[("size", "10")]);
+    let ta = el(&mut d, b, "textarea", &[("cols", "10"), ("rows", "4")]);
+    let author = el(&mut d, b, "input", &[("size", "10")]);
+    let sel = el(&mut d, b, "select", &[]);
+    let sheet = parse_stylesheet(
+        "input, textarea, select { field-sizing: content } \
+         .keep { width: 50px }",
+        Origin::Author,
+    );
+    d.set_attribute(author, "class", "keep");
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    let s = st.get(i).unwrap();
+    assert_eq!(s.field_sizing, FieldSizing::Content);
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    let s = st.get(ta).unwrap();
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    assert_eq!(s.height, LengthPercentageAuto::Auto);
+    // An author `width` still sets the size; only the `size` hint gives way.
+    assert_eq!(
+        st.get(author).unwrap().width,
+        LengthPercentageAuto::Px(50.0)
+    );
+    assert_eq!(st.get(sel).unwrap().field_sizing, FieldSizing::Content);
+    // `fixed` (the initial value) keeps the hints; without the rule the width is 10ch.
+    let fixed = el(&mut d, b, "input", &[("size", "10")]);
+    let default = parse_stylesheet("input { field-sizing: fixed }", Origin::Author);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &default]);
+    assert_eq!(st.get(fixed).unwrap().field_sizing, FieldSizing::Fixed);
+    assert!(matches!(
+        st.get(fixed).unwrap().width,
+        LengthPercentageAuto::Px(_)
+    ));
+    // Invalid values are dropped, leaving the initial `fixed`; an image keeps its hint.
+    let img = el(&mut d, b, "img", &[("width", "10")]);
+    let bad = parse_stylesheet(
+        "input, img { field-sizing: auto } img { field-sizing: content fixed }",
+        Origin::Author,
+    );
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &bad]);
+    let s = st.get(fixed).unwrap();
+    assert_eq!(s.field_sizing, FieldSizing::Fixed);
+    let s = st.get(img).unwrap();
+    assert_eq!(s.width, LengthPercentageAuto::Px(10.0));
+}
+
+#[test]
 fn ua_styles_of_controls() {
     assert_eq!(style_of("input", &[]).display, Display::InlineBlock);
     assert_eq!(style_of("select", &[]).display, Display::InlineBlock);

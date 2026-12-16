@@ -806,6 +806,13 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("field-sizing", |s, _| {
+        match s.field_sizing {
+            crate::FieldSizing::Fixed => "fixed",
+            crate::FieldSizing::Content => "content",
+        }
+        .into()
+    }),
     ("filter", |s, _| images::filters(s)),
     ("fit-tolerance", |s, _| grid::tolerance(s)),
     ("flex-basis", |s, _| flex_basis(s.flex_basis.clone())),
@@ -1703,6 +1710,7 @@ mod tests {
             ("border-top-style", "none"),
             ("border-top-color", "rgb(0, 0, 0)"),
             ("box-sizing", "content-box"),
+            ("field-sizing", "fixed"),
             ("top", "auto"),
             ("z-index", "auto"),
             ("overflow-x", "visible"),
@@ -1765,6 +1773,7 @@ mod tests {
             pointer_events: PointerEvents::None,
             cursor: Cursor::NotAllowed,
             box_sizing: crate::BoxSizing::BorderBox,
+            field_sizing: crate::FieldSizing::Content,
             ..ComputedStyle::default()
         };
         for (name, want) in [
@@ -1795,6 +1804,7 @@ mod tests {
             ("pointer-events", "none"),
             ("cursor", "not-allowed"),
             ("box-sizing", "border-box"),
+            ("field-sizing", "content"),
         ] {
             assert_eq!(get(&s, name), want, "{name}");
         }

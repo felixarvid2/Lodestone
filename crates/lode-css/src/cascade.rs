@@ -37,14 +37,14 @@ use crate::{
     BackgroundSizeDim, BlendMode, BorderCollapse, BorderImage, BorderImageOutset, BorderImageSlice,
     BorderImageWidth, BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Clear, Color,
     ColorScheme, ComputedStyle, CornerRadius, Cursor, Direction, Display, Edges, EmptyCells,
-    FilterFunction, FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float, FontKerning,
-    FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap,
-    Gradient, GradientPoint, GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens,
-    ImageOrientation, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin,
-    Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement,
-    ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet,
-    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    FieldSizing, FilterFunction, FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float,
+    FontKerning, FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures,
+    FontVariantNumeric, Gap, Gradient, GradientPoint, GridAutoFlow, GridLanesDirection, GridLine,
+    GridPlacement, Hyphens, ImageOrientation, ImageRendering, JustifyContent, LengthPercentage,
+    LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode,
+    Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position,
+    PseudoElement, ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument,
+    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
     TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
     TextEmphasisStyle, TextOverflow, TextShadow, TextTransform, TextTransformExtra,
     TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
@@ -2302,6 +2302,12 @@ fn compute_element_into(
         Act::Value(Value::BoxSizing(v)) => *v,
         Act::Value(_) => BoxSizing::ContentBox,
     };
+    s.field_sizing = match act(cascaded, Prop::FieldSizing) {
+        Act::Inherit => parent.field_sizing,
+        Act::Initial => FieldSizing::Fixed,
+        Act::Value(Value::FieldSizing(v)) => *v,
+        Act::Value(_) => FieldSizing::Fixed,
+    };
     s.box_decoration_break = match act(cascaded, Prop::BoxDecorationBreak) {
         Act::Inherit => parent.box_decoration_break,
         Act::Initial => crate::BoxDecorationBreak::Slice,
@@ -3038,7 +3044,7 @@ struct HistoryPos {
 }
 /// A longhand's declarations in cascade order, each with the declaration that wins for it at
 /// that point (`None`: no value, so the property is unset).
-type HistoryEntry<'a> = (HistoryPos, Option<&'a DeclKind>);
+type HistoryEntry<'a> = (HistoryPos, Option<&'a DeclKind>, bool);
 
 /// Most history entries one element's `revert` / `revert-layer` declarations look at together;
 /// past it they resolve as `unset`. Bounds the work of hostile sheets.
@@ -3069,17 +3075,17 @@ fn roll_back<'a>(
     pos: HistoryPos,
     to_origin: bool,
     steps: &mut usize,
-) -> Option<&'a DeclKind> {
+) -> Option<(&'a DeclKind, bool)> {
     if pos.ua {
         return None;
     }
-    for (p, d) in hist.iter().rev() {
+    for (p, d, hint) in hist.iter().rev() {
         if *steps == 0 {
             return None;
         }
         *steps -= 1;
         if p.ua || (!to_origin && p.layer < pos.layer) {
-            return *d;
+            return d.map(|d| (d, *hint));
         }
     }
     None
@@ -3088,12 +3094,16 @@ fn roll_back<'a>(
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
 /// `(hints, attr_decls)` are the presentational hints and the `style` attribute of the element.
+/// With `field_sizing` (the element is a form control whose hints include its default
+/// `size` / `cols` / `rows` size), a winning `field-sizing: content` drops the hint's
+/// `width` / `height` so the control sizes to its content instead (CSS UI 4).
 #[allow(clippy::too_many_arguments)]
 fn cascade_declarations(
     sheets: &[&Stylesheet],
     matched: &[Hit],
     layer_keys: &LayerKeys,
     (hints, attr_decls): (&[Declaration], &[Declaration]),
+    field_sizing: bool,
     env: &VarEnv<'_>,
     hasher: &RandomState,
     var_budget: &mut Budget,
@@ -3187,6 +3197,9 @@ fn cascade_declarations(
         Vec::new()
     };
     let mut steps = MAX_ROLLBACK_STEPS;
+    // Presentational hints are the inline-flagged declarations with specificity 0.
+    let is_hint = |key: &CascadeKey| key.1 && key.3 == (0, 0, 0);
+    let mut hint_winners = [false; PROP_COUNT];
     for (key, d, lo) in &applicable {
         let kind = match &d.kind {
             DeclKind::Logical(pair) => {
@@ -3201,17 +3214,28 @@ fn cascade_declarations(
         match kind {
             DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
                 let mut won = Some(kind);
+                let mut from_hint = is_hint(key);
                 if any_revert {
                     let pos = history_pos(key, *lo);
                     let hist = &mut history[*p as usize];
                     if let DeclKind::Longhand(_, v @ (DeclValue::Revert | DeclValue::RevertLayer)) =
                         kind
                     {
-                        won = roll_back(hist, pos, matches!(v, DeclValue::Revert), &mut steps);
+                        match roll_back(hist, pos, matches!(v, DeclValue::Revert), &mut steps) {
+                            Some((w, h)) => {
+                                won = Some(w);
+                                from_hint = h;
+                            }
+                            None => {
+                                won = None;
+                                from_hint = false;
+                            }
+                        }
                     }
-                    hist.push((pos, won));
+                    hist.push((pos, won, from_hint));
                 }
                 winners[*p as usize] = won;
+                hint_winners[*p as usize] = from_hint;
             }
             DeclKind::Custom(name, v) => custom.push((name, v)),
             DeclKind::Logical(_) => {}
@@ -3277,6 +3301,22 @@ fn cascade_declarations(
                 ))
             }
         };
+    }
+    // `field-sizing: content` on a form control replaces its default `size` / `cols` /
+    // `rows` size, so the control sizes to its value (or placeholder) (CSS UI 4).
+    if field_sizing {
+        let content = match &cascaded[Prop::FieldSizing as usize] {
+            Some(DeclValue::Specified(Value::FieldSizing(FieldSizing::Content))) => true,
+            Some(DeclValue::Inherit) => env.parent.field_sizing == FieldSizing::Content,
+            _ => false,
+        };
+        if content {
+            for p in [Prop::Width, Prop::Height] {
+                if hint_winners[p as usize] {
+                    cascaded[p as usize] = None;
+                }
+            }
+        }
     }
     (cascaded, vars)
 }
@@ -3666,6 +3706,10 @@ impl<'a, 'o> Pass<'a, 'o> {
             attr => attr,
         };
         let hint_css = presentational_hint_css(doc, el, data);
+        // Only form controls have a default size from their presentational hints that
+        // `field-sizing: content` replaces.
+        let field_sizing = data.namespace == lode_dom::Namespace::Html
+            && matches!(data.name.as_str(), "input" | "textarea" | "select");
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, None);
         cq.filter(sheets, &mut matched, vp, rem);
@@ -3729,6 +3773,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &matched,
                     &index.layer_keys,
                     (&hints, &attr_decls),
+                    field_sizing,
                     &VarEnv {
                         vars: parent_vars,
                         reg: &*registry,
@@ -3855,6 +3900,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
+                    false,
                     &VarEnv {
                         vars: &vars,
                         reg: &*registry,
@@ -3946,6 +3992,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 &matched,
                 &index.layer_keys,
                 (&[], &[]),
+                false,
                 &VarEnv {
                     vars: &vars,
                     reg: &*registry,
@@ -4008,6 +4055,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
+                    false,
                     &VarEnv {
                         vars: &vars,
                         reg: &*registry,
@@ -4067,6 +4115,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
+                    false,
                     &VarEnv {
                         vars: &vars,
                         reg: &*registry,
@@ -4123,6 +4172,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
+                    false,
                     &VarEnv {
                         vars: &vars,
                         reg: &*registry,
@@ -4183,6 +4233,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
+                    false,
                     &VarEnv {
                         vars: &vars,
                         reg: &*registry,
@@ -4248,6 +4299,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
+                    false,
                     &VarEnv {
                         vars: &vars,
                         reg: &*registry,

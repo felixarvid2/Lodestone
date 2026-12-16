@@ -23,9 +23,9 @@ use crate::values::{
 use crate::{
     AlignContent, AlignItems, BackgroundAttachment, BackgroundBox, BackgroundRepeat, BlendMode,
     BorderCollapse, BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display,
-    EmptyCells, FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning, FontSizeAdjust,
-    FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, GenericFamily,
-    GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
+    EmptyCells, FieldSizing, FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning,
+    FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric,
+    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
     ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
     MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
     OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarWidth, TableLayout, TextAlign,
@@ -88,6 +88,7 @@ pub(crate) enum Prop {
     MinHeight,
     MaxHeight,
     BoxSizing,
+    FieldSizing,
     BoxDecorationBreak,
     FontSize,
     FontWeight,
@@ -306,6 +307,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::MinHeight,
     Prop::MaxHeight,
     Prop::BoxSizing,
+    Prop::FieldSizing,
     Prop::BoxDecorationBreak,
     Prop::FontSize,
     Prop::FontWeight,
@@ -756,6 +758,7 @@ pub(crate) enum Value {
     ListStyleImage(Option<background::SpecImg>),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
+    FieldSizing(FieldSizing),
     BoxDecorationBreak(crate::BoxDecorationBreak),
     TextOverflow(TextOverflow),
     ScrollbarWidth(ScrollbarWidth),
@@ -1243,6 +1246,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "min-height" => vec![Prop::MinHeight],
         "max-height" => vec![Prop::MaxHeight],
         "box-sizing" => vec![Prop::BoxSizing],
+        "field-sizing" => vec![Prop::FieldSizing],
         "box-decoration-break" => vec![Prop::BoxDecorationBreak],
         "font-size" => vec![Prop::FontSize],
         "font-weight" => vec![Prop::FontWeight],
@@ -4217,6 +4221,14 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::BoxSizing, Value::BoxSizing(b));
+        }
+        "field-sizing" => {
+            let v = match kw(one()?)?.as_str() {
+                "fixed" => FieldSizing::Fixed,
+                "content" => FieldSizing::Content,
+                _ => return None,
+            };
+            spec(out, Prop::FieldSizing, Value::FieldSizing(v));
         }
         "box-decoration-break" => {
             let b = match kw(one()?)?.as_str() {

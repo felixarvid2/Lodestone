@@ -250,6 +250,11 @@ note = "For block boxes; `stretch` and `stretch()` size the block axis (`height`
 demo = "boxmodel"
 
 [[category.feature]]
+name = "`field-sizing`"
+status = "partial"
+note = "`fixed | content` (not inherited) on `input`, `textarea` and `select`: with `content` the `size` / `cols` / `rows` presentational size hints give way (an author `width` / `height` still applies), so a text field shrinks to fit its value or placeholder and a `textarea` fits its lines, clamped by `min-width` / `max-width` and `min-height` / `max-height`. Not done: `select` is always sized to its selected option (no separate widest-option width under `fixed`), and an empty text field without a placeholder is one character wide (the no-break space that holds its line)"
+
+[[category.feature]]
 name = "Inline layout and line breaking (UAX #14)"
 status = "supported"
 demo = "text"

@@ -2338,9 +2338,15 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   that style, and `getComputedStyle(el, '::placeholder')` reads it. Tests:
   `lode-css/src/selector.rs`, `lode-css/tests/pseudo.rs`, `lode-layout/src/tests/forms.rs`,
   `lodestone/tests/form_controls.rs`, `lodestone/tests/cssom.rs`.
-- [ ] `field-sizing: fixed | content` for `input`, `textarea` and `select`: with `content` the control
+- [x] `field-sizing: fixed | content` for `input`, `textarea` and `select`: with `content` the control
   sizes to its value (or placeholder) within `min-*`/`max-*`. Layout tests of the control's width
   and height as the value changes through the mutation API.
+  Done: `field-sizing` parses, computes (not inherited, initial `fixed`) and serializes; with
+  `content` the cascade drops the `width` / `height` presentational hints from `size` / `cols` /
+  `rows` (author `width` / `height` still wins), so an inline-block control shrinks to its value
+  or placeholder within `min-*` / `max-*` and a `textarea`'s auto height fits its lines. `select`
+  is always sized to its selected option (no separate fixed width). Tests:
+  `lode-css/tests/form_states.rs`, `lodestone/tests/form_controls.rs`.
 - [ ] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
   `multiple`), each option on its own line, selected options highlighted, and click, Shift+click,
   Ctrl+click and arrow-key selection through the `lodestone` input API; form submission sends every
