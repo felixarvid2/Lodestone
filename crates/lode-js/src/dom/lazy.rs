@@ -85,6 +85,7 @@ static BINDINGS: &[&Binding] = &[
     &super::reflection::BINDING,
     &super::forms::BINDING,
     &super::tables::BINDING,
+    &super::elements::BINDING,
     &super::image::IMAGES,
     &super::image::PLAYBACK,
     &super::custom::VALIDATION,

@@ -425,3 +425,39 @@ fn option_insertion_cannot_cross_a_template_boundary() {
     "###,
     );
 }
+
+#[test]
+fn form_collections_use_install_time_primitives_on_first_access() {
+    check(
+        r###"
+
+    m.innerHTML='<form><select name=pet><option>cat</option></select><input name=g type=radio value=a checked><input name=g type=radio value=b></form>';
+    const f=m.firstChild,s=f.firstChild, bad=()=>{throw Error("page hook")};
+    const progress=d.createElement("progress");
+    const H=HTMLCollection,L=NodeList,I=HTMLOptionElement;
+    Object.freeze(HTMLFormElement.prototype);
+    Object.freeze(HTMLSelectElement.prototype);
+    Object.defineProperty(s,"options",{get:bad});
+    Object.defineProperty(f,"elements",{get:bad});
+    for(const n of ["HTMLCollection","NodeList","HTMLOptGroupElement","HTMLSelectElement",
+        "HTMLFormElement","HTMLDataListElement","HTMLTimeElement","HTMLProgressElement",
+        "HTMLOptionElement","HTMLMeterElement","HTMLDataElement","WeakMap","Proxy","TypeError"]){
+        Object.defineProperty(globalThis,n,{get:bad,configurable:true});
+    }
+    H.prototype.item=H.prototype.namedItem=L.prototype.item=bad;
+    Object.create=Reflect.has=Object.setPrototypeOf=Math.min=Number.isFinite=bad;
+    Element.prototype.getAttribute=Element.prototype.toggleAttribute=Document.prototype.createElement=bad;
+    ok(f.pet===s && s[0].text==="cat" && f.g.value==="a","first read");
+    const radios=f.g;
+    ok(radios instanceof RadioNodeList && radios instanceof L,"captured inheritance");
+    s[1]=new Option("dog","d",true,true);
+    ok(s.item(1) instanceof I && s.item(1).text==="dog","first write");
+    progress.max=4;progress.value=2;
+    Object.defineProperty(progress,"value",{get:bad});
+    Object.defineProperty(progress,"max",{get:bad});
+    ok(progress.position===0.5,"internal progress state");
+    const set=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(progress),"max").set;
+    try{set.call(f,{valueOf:bad});throw Error("accepted")}catch(e){if(e.name!=="TypeError")throw e}
+    "###,
+    );
+}

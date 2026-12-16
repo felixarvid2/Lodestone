@@ -12,7 +12,9 @@
         }});
     };
     cache(Node.prototype,"childNodes");
-    for (const key of ["forms","images","links","scripts"]) cache(Document.prototype,key);
+    for (const key of ["forms","images","links","scripts","anchors","embeds"]) cache(Document.prototype,key);
+    const embeds=descriptor(Document.prototype,"embeds").get;
+    define(Document.prototype,"plugins",{__proto__:null,configurable:true,enumerable:true,get:embeds});
     for (const p of [Element.prototype,Document.prototype,DocumentFragment.prototype]) cache(p,"children");
 
     // Attr wrappers have no arena id. Test both brands without consulting
