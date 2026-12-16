@@ -1,8 +1,8 @@
 // Lazily installed attribute wrappers. The original methods and cache
 // are captured when the node interfaces are created.
-(function(P,share,K,lookup){
+(function(P,share,K,lookup,watch,status){
     "use strict";
-    const {Node,E,create,has,names,read,owner,attrs}=K;
+    const {Node,E,create,has,names,read,attrs}=K;
     const get=P.weakMapGet,set=P.weakMapSet,maps=new P.WeakMap();
     const fallback=P.reflectGet,bare=P.setPrototypeOf,cut=P.stringSlice,indexOf=P.indexString;
     const stringify=P.String,ErrorCtor=P.TypeError,ProxyCtor=P.Proxy;
@@ -13,22 +13,30 @@
         return prefix===null?name:cut(name,prefix.length+1);
     }
     function namespace(attr){
-        const {el,name}=state(attrs,attr);
-        return lookup(el,"uri",name);
+        return status(attr,3);
     }
     function attrValue(attr){
         const s=state(attrs,attr);
-        return s.last=read(s.el,s.name)??s.last;
+        const value=status(attr,1);
+        if(value===null)return read(s.el,s.name);
+        s.el=null;
+        return value;
+    }
+    function ownerElement(attr){
+        const s=state(attrs,attr);
+        if(status(attr))s.el=null;
+        return s.el;
     }
     function state(map,obj) {
         const s=get(map,obj);
         if (!s) throw new ErrorCtor("Illegal invocation");
         return s;
     }
+    function ownerDocument(attr){return status(attr,2)}
     class Attr extends Node {
         constructor(){ throw new ErrorCtor("Illegal constructor"); }
-        get ownerElement(){const s=state(attrs,this);return read(s.el,s.name)===null ? null : s.el;}
-        get ownerDocument(){return owner(state(attrs,this).el)}
+        get ownerElement(){return ownerElement(this)}
+        get ownerDocument(){return ownerDocument(this)}
         get name(){return attrName(this)}
         get nodeName(){return attrName(this)}
         get localName(){return local(this)}
@@ -44,16 +52,11 @@
     }
     function item(s,name) {
         if (name==null) return null;
-        const value=read(s.el,name);
-        if (value===null) return null;
-        if (s.entries[name]) return s.entries[name];
-        if (s.count>=1024) {
-            for(const k in s.entries) if(read(s.el,k)===null){delete s.entries[k];--s.count;}
+        const attr=watch(s.el,name,Attr.prototype);
+        if(!get(attrs,attr)){
+            const prefix=indexOf(name,":")<0 ? null : lookup(s.el,"prefix",name);
+            set(attrs,attr,{__proto__:null,el:s.el,name,prefix});
         }
-        const attr=create(Attr.prototype);
-        const prefix=indexOf(name,":")<0 ? null : lookup(s.el,"prefix",name);
-        set(attrs,attr,{__proto__:null,el:s.el,name,prefix,last:value});
-        if(s.count<1024){s.entries[name]=attr;++s.count;}
         return attr;
     }
     function string(key){
@@ -95,7 +98,7 @@
         let map=get(byElement,el);
         if(map)return map;
         lookup(el);
-        const s={__proto__:null,el,entries:create(null),count:0};
+        const s={__proto__:null,el};
         const find=k=>index(k)?item(s,lookup(s.el,k>>>0)):named(s,k);
         map=new ProxyCtor(create(NamedNodeMap.prototype),{__proto__:null,
             get(t,k,r){return typeof k!=="string"||has(t,k)?fallback(t,k,r):find(k)??undefined;},
@@ -129,6 +132,6 @@
     share(P.global,"NamedNodeMap",{__proto__:null,value:NamedNodeMap,writable:true,configurable:true});
     share(P.global,"Attr",{__proto__:null,value:Attr,writable:true,configurable:true});
     // XPath reads the wrappers by name without consulting the public proxy.
-    return P.freeze({__proto__:null,prefix,local,namespace,attrValue,
+    return P.freeze({__proto__:null,prefix,local,namespace,attrValue,ownerElement,ownerDocument,
         at:(el,name)=>item(state(maps,attributes(el)),name)});
 })

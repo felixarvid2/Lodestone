@@ -1123,3 +1123,86 @@ fn starting_a_table_iterator_does_not_wrap_or_keep_all_the_rows_alive() {
     assert!(!d.contains(table));
     assert_eq!(c.tracked_wrappers(), initial);
 }
+
+#[test]
+fn retained_attribute_sees_host_removal_without_mutation_records() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval("const el=document.getElementById('a'), old=el.attributes.id; old.value"),
+        s("a")
+    );
+    {
+        let mut d = f.doc.borrow_mut();
+        assert!(d.set_attribute(f.a, "id", "final"));
+        assert!(d.remove_attribute(f.a, "ID"));
+        assert!(d.set_attribute(f.a, "id", "fresh"));
+    }
+    assert_eq!(
+        c.eval("[old.ownerElement===null,old.value,old!==el.attributes.id,el.attributes.id.value].join()"),
+        s("true,final,true,fresh")
+    );
+}
+
+#[test]
+fn live_attr_keeps_its_identity_across_gc_and_releases_a_former_owner() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var saved=document.getElementById('a').attributes[0]")
+        .unwrap();
+    c.collect_garbage();
+    assert!(f.doc.borrow().is_pinned(f.a));
+    assert_eq!(
+        c.eval("saved===saved.ownerElement.attributes.id && saved===saved.ownerElement.getAttributeNode('id')"),
+        Ok(Value::Bool(true))
+    );
+    {
+        let mut d = f.doc.borrow_mut();
+        d.detach(f.a);
+        d.remove_attribute(f.a, "id");
+    }
+    assert_eq!(c.eval("saved.ownerElement"), Ok(Value::Null));
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+    f.doc.borrow_mut().collect();
+    assert!(f.doc.borrow().get(f.a).is_none());
+    assert_eq!(c.eval("saved.value"), s("a"));
+    assert_eq!(
+        c.eval("saved.ownerDocument===document"),
+        Ok(Value::Bool(true))
+    );
+}
+
+#[test]
+fn attribute_limit_reclaims_removed_and_collected_entries_before_refusing() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    {
+        let mut d = f.doc.borrow_mut();
+        for i in 0..1024 {
+            d.set_attribute(f.a, &format!("data-k{i}"), "v");
+        }
+    }
+    assert_eq!(
+        c.eval(
+            r#"
+            const el=document.getElementById("a"), map=el.attributes, refs=[];
+            for(let i=0;i<1024;i++)refs.push(map[i]);
+            let error;
+            try{map.item(1024)}catch(e){error=e.name}
+            [error,el.getAttribute("data-k1023"),map[0]===refs[0]].join()
+        "#
+        ),
+        s("QuotaExceededError,v,true")
+    );
+    assert_eq!(
+        c.eval("el.removeAttribute('id'); const next=map[1023]; [refs[0].value,next.name].join()"),
+        s("a,data-k1022")
+    );
+    c.eval("refs.length=0").unwrap();
+    c.collect_garbage();
+    assert_eq!(
+        c.eval("[map[1024].name,next===map[1023]].join()"),
+        s("data-k1023,true")
+    );
+}

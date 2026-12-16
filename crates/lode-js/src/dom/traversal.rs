@@ -1,4 +1,7 @@
 //! Collection memoization is eager. Attribute wrappers are built on first use.
+mod watch;
+pub(super) use watch::Watched;
+
 use super::{illegal, lazy, markup::xml, string_or_null, this_element};
 use boa_engine::{Context, JsObject, JsResult, JsValue};
 use lode_dom::Namespace;
@@ -38,12 +41,6 @@ fn lookup(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
             });
             match op.as_str() {
                 "prefix" => return Ok(string_or_null(attr.and_then(|a| a.prefix.clone()))),
-                "uri" => {
-                    return Ok(string_or_null(
-                        attr.and_then(|a| xml::attribute_namespace(&doc, id, e, a))
-                            .map(str::to_owned),
-                    ));
-                }
                 "name" => attr,
                 _ => return Err(illegal()),
             }
@@ -54,12 +51,13 @@ fn lookup(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 
 pub(super) static ATTRIBUTES: lazy::Binding = lazy::Binding {
     source: include_str!("attributes.js"),
-    hooks: &[lookup],
+    hooks: &[lookup, watch::watch, watch::status],
 };
 
 pub(super) struct Attributes {
     pub ensure: JsObject,
     pub captured: JsValue,
+    namespaces: watch::Namespaces,
 }
 
 pub(super) fn install(ctx: &mut Context, element: &JsObject) -> JsResult<Attributes> {
@@ -81,5 +79,9 @@ pub(super) fn install(ctx: &mut Context, element: &JsObject) -> JsResult<Attribu
         ],
         Some(captured.clone()),
     )?;
-    Ok(Attributes { ensure, captured })
+    Ok(Attributes {
+        ensure,
+        captured,
+        namespaces: Default::default(),
+    })
 }

@@ -436,6 +436,8 @@ struct NodeWrapper {
     id: NodeId,
     #[unsafe_ignore_trace]
     shared: Rc<Shared>,
+    // Weak attribute wrappers, allocated on first use.
+    attributes: Option<Box<traversal::Watched>>,
     /// Keeps the weak map's target alive exactly as long as the wrapper.
     #[allow(dead_code)]
     cell: Gc<WrapCell>,
@@ -698,6 +700,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
         NodeWrapper {
             id,
             shared: shared.clone(),
+            attributes: None,
             cell: cell.clone(),
         },
     );

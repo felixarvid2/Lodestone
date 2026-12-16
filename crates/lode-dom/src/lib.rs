@@ -12,7 +12,9 @@
 //! attributes may carry a namespace prefix (`xlink`, `xml`, `xmlns`).
 
 mod aria;
+mod attribute_handles;
 pub use aria::MAX_ARIA_REFERENCES;
+pub use attribute_handles::AttributeHandle;
 pub mod canvas;
 pub mod custom;
 mod layers;
@@ -399,6 +401,7 @@ pub struct Document {
     layers: Vec<(NodeId, Layer)>,
     invoker_targets: HashMap<(NodeId, InvokerTarget), NodeId>,
     aria: aria::References,
+    attribute_handles: attribute_handles::Handles,
     details_toggles: Vec<(NodeId, bool)>,
     custom: Option<Box<custom::Registry>>,
     positions: positions::Positions,
@@ -448,6 +451,7 @@ impl Document {
             layers: vec![],
             invoker_targets: HashMap::new(),
             aria: aria::References::default(),
+            attribute_handles: attribute_handles::Handles::default(),
             details_toggles: vec![],
             custom: None,
             positions: Default::default(),
@@ -824,6 +828,7 @@ impl Document {
             self.canvas_epochs.remove(&id);
             self.forget_invoker(id);
             self.aria.forget(id);
+            self.attribute_handles.forget(id);
             self.forget_upgrade(id);
             let n = &mut self.nodes[id.index()];
             n.data = NodeData::Comment(String::new());
@@ -1064,6 +1069,7 @@ impl Document {
                     None,
                     None,
                 );
+                self.attribute_handles.remove(id, i, removed.value);
                 true
             }
             None => false,

@@ -241,6 +241,9 @@ pub(super) fn transfer(
             if let Some(mut w) = obj.downcast_mut::<NodeWrapper>() {
                 source.release_later(&[old]);
                 to.pin(new);
+                if let Some(attrs) = &mut w.attributes {
+                    attrs.adopt(&dest, &mut to, new);
+                }
                 w.id = new;
                 w.shared = dest.clone();
                 dest.map.borrow_mut().insert(new, weak);

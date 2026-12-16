@@ -34,5 +34,5 @@
     // replaces a public descriptor before the first attribute lookup.
     return Object.freeze({__proto__:null,Node,E:Element.prototype,create:Object.create,has:Reflect.has,
         names:bind(Element.prototype.getAttributeNames),read:bind(Element.prototype.getAttribute),
-        owner:bind(descriptor(Node.prototype,"ownerDocument").get),attrs});
+        attrs});
 })()

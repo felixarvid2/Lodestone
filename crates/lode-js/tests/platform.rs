@@ -2131,3 +2131,112 @@ fn namespace_queries_validate_the_interface_before_converting_arguments() {
     "###,
     );
 }
+
+#[test]
+fn detached_attributes_keep_last_value_across_reinsertion() {
+    check(
+        r###"
+        const attrs=a.attributes,id=attrs.id;
+        a.id="last";
+        a.removeAttribute("id");
+        a.id="current";
+        const fresh=attrs.id;
+        ok(id!==fresh && fresh===a.getAttributeNode("ID") && id.ownerElement===null,"identity");
+        ok(id.value==="last"&&id.nodeValue==="last"&&id.textContent==="last","value before removal");
+        ok(fresh.value==="current"&&fresh.ownerElement===a,"live");
+        a.lang="sv";a.title="label";
+        const lang=attrs.lang,title=attrs.title;
+        a.removeAttribute("id");
+        a.removeAttribute("lang");
+        a.setAttribute("lang","en");
+        ok(lang!==attrs.lang&&lang.value==="sv"&&title===attrs.item(0),"indices shifted");
+        ok(title.ownerElement===a&&title.value==="label","unrelated");
+        a.title="";
+        a.toggleAttribute("title",false);
+        a.toggleAttribute("title",true);
+        ok(title.value===""&&title.ownerElement===null&&attrs.title!==title,"empty");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_removal_and_adoption_freeze_the_correct_document() {
+    check(
+        r###"
+        const first=d.implementation.createHTMLDocument(),second=d.implementation.createHTMLDocument();
+        const old=a.getAttributeNode("id");
+        first.adoptNode(m);
+        a.id="from-first";
+        a.removeAttribute("id");
+        a.id="fresh";
+        const live=a.attributes[0];
+        second.adoptNode(m);
+        ok(old.ownerDocument===first&&old.ownerElement===null&&old.value==="from-first","moved before removal");
+        ok(live!==old&&live.ownerDocument===second&&live.ownerElement===a,"still attached");
+        const copy=second.importNode(a,true),other=copy.attributes.id;
+        copy.id="copy";copy.removeAttribute("id");
+        ok(live.value==="fresh"&&other.value==="copy"&&other!==live,"independent");
+        a.id="from-second";a.removeAttribute("id");d.adoptNode(m);
+        ok(live.ownerDocument===second&&live.value==="from-second"&&live.ownerElement===null,"removed before return");
+    "###,
+    );
+}
+
+#[test]
+fn detached_attribute_does_not_rejoin_xpath_or_follow_implicit_removal() {
+    check(
+        r###"
+        const first=d.createElement("details"),second=d.createElement("details");
+        first.setAttribute("name","g");second.setAttribute("name","g");
+        m.append(first,second);
+        first.setAttribute("open","a");
+        const before=first.getAttributeNode("open");
+        first.setAttribute("open","last");
+        second.setAttribute("open","");
+        ok(!first.hasAttribute("open")&&before.value==="last","core removal");
+        first.setAttribute("open","again");
+        ok(first.attributes.open!==before&&before.ownerElement===null,"new");
+        const x=d.evaluate("//p/@id",d,null,9).singleNodeValue;
+        ok(x===a.attributes.id,"initial XPath");
+        a.id="last";a.removeAttribute("id");a.id="new";
+        const y=d.evaluate("//p/@id",d,null,9).singleNodeValue;
+        ok(y!==x && y===a.attributes.id&&x.value==="last"&&y.value==="new","XPath");
+        ok(d.evaluate("count(..)",x,null,1).numberValue===0,"detached XPath parent");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_cache_churn_never_reuses_a_retained_entry() {
+    check(
+        r###"
+        const map=a.attributes;
+        const old=map[0];
+        for(let i=0;i<1100;i++){
+            const item=map[0];
+            a.id=String(i);
+            a.removeAttribute("id");
+            a.id="added";
+            ok(item!==map[0]&&item.value===String(i)&&item.ownerElement===null,"turn "+i);
+        }
+        ok(old.value==="0"&&map.length===1&&map.id===map[0],"last");
+    "###,
+    );
+}
+
+#[test]
+fn detached_namespaced_attribute_keeps_its_original_namespace() {
+    check(
+        r###"
+        const x=new DOMParser().parseFromString('<r xmlns:p="urn:one"><e p:k="a"/></r>',"application/xml");
+        const el=x.documentElement.firstChild, key=el.getAttributeNodeNS("urn:one","k");
+        el.removeAttribute("p:k");
+        el.setAttribute("p:k","plain");
+        const fresh=el.getAttributeNode("p:k");
+        ok(key!==fresh&&fresh.prefix===null&&fresh.namespaceURI===null,"current");
+        ok(key.ownerElement===null&&key.prefix==="p"&&key.localName==="k"&&key.namespaceURI==="urn:one","removed");
+        ok(x.evaluate("namespace-uri(.)",key,null,2).stringValue==="urn:one","XPath URI");
+        ok(x.evaluate("count(..)",key,null,1).numberValue===0,"XPath parent");
+    "###,
+    );
+}
