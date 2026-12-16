@@ -1453,3 +1453,39 @@ fn named_node_map_and_xpath_share_private_wrappers_on_first_use() {
         );
     });
 }
+
+#[test]
+fn media_selection_and_text_tracks_use_original_getters_and_event_targets() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            let calls=0;
+            function trap(){calls++;throw Error("unexpected hook")}
+            const v=document.createElement("video"),el=document.createElement("track");
+            const source=document.createElement("source");
+            source.src="https://b.test/a";v.append(source,el);
+            el.textContent="WEBVTT\n\n1\n00:01.000 --> 00:03.000\nseen\n";
+            el.kind="captions";
+            for(const [o,keys] of [[v,["firstElementChild","ownerDocument"]],[source,["localName","nextElementSibling"]],
+                [el,["localName","textContent","kind","label","srclang","id"]]]){
+                for(const k of keys)Object.defineProperty(o,k,{get:trap});
+            }
+            Array.prototype.includes=URL.prototype.toString=trap;
+            for(const C of [TextTrack,TextTrackList,VTTCue])Object.setPrototypeOf(C,trap);
+            for(const [C,k] of [[VTTCue,"text"],[TextTrack,"kind"],[TextTrackList,"0"]]){
+                const desc=Object.getOwnPropertyDescriptor(C.prototype,k);
+                Object.defineProperty(C.prototype,k,{...desc,set:trap});
+            }
+            const list=v.textTracks,track=el.track,first=track.cues[0];
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[v.currentSrc,v.preload,list[0]===track,track.kind,first instanceof VTTCue,
+            first.text,first.track===track,calls].join("|")"#
+            ),
+            "https://b.test/a|metadata|true|captions|true|seen|true|0"
+        );
+    });
+}

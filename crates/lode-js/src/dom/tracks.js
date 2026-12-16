@@ -1,18 +1,101 @@
-// Text tracks have no clock. Only inline WebVTT is parsed, never a network source.
-(function(P,share){
+// Text tracks have no playback clock. Only inline WebVTT is parsed.
+// Node access, event targets and the arrays behind both lists stay private.
+(function(P,share,K){
     "use strict";
-    const records=new P.WeakMap(),key={__proto__:null},read=o=>P.weakMapGet(records,o);
-    function save(o,v){P.weakMapSet(records,o,v);return v}
-    const arr=()=>P.setPrototypeOf([],null),str=P.String,cut=P.cut,index=P.indexString;
+    const slots=new P.WeakMap(),get=P.weakMapGet,set=P.weakMapSet;
+    const str=P.String,cut=P.cut,index=P.indexString,def=P.defineProperty;
+    const arr=()=>P.setPrototypeOf([],null);
+    const illegal=()=>{throw new P.TypeError("Illegal invocation")};
     const limit=()=>{throw new P.DOMException("Text track limit","QuotaExceededError")};
+    function state(o,type){
+        const s=get(slots,o);
+        if(!s||s.type!==type)illegal();
+        return s;
+    }
+    function save(o,s){set(slots,o,s);return o}
+    function target(C){return P.setPrototypeOf(new P.EventTarget(),C.prototype)}
+    function finite(n){n=+n;if(!P.isFinite(n))illegal();return n}
+    function bounded(s){s=str(s);if(s.length>65536)limit();return s}
+    function cue(o){return state(o,VTTCue)}
+    function resetCue(o,start,end,text,id){
+        if(id.length+text.length>65536)limit();
+        return save(o,{__proto__:null,type:VTTCue,id,start,end,text,track:null});
+    }
+    function order(a,b){
+        const x=cue(a),y=cue(b);
+        return x.start-y.start||y.end-x.end;
+    }
+    function ownerOf(c){
+        if(c.track)track(c.track);
+        return c.track;
+    }
+    function setTime(o,k,n){
+        const s=cue(o);n=finite(n);s[k]=n;
+        if(ownerOf(s))P.sort(state(s.track,TextTrack).items,order);
+    }
+    function setString(o,k,text){
+        const s=cue(o);text=bounded(text);
+        const delta=text.length-s[k].length;
+        if(s.id.length+s.text.length+delta>65536)limit();
+        if(ownerOf(s)){
+            const t=state(s.track,TextTrack);
+            if(t.units+delta>65536)limit();
+            t.units+=delta;
+        }
+        s[k]=text;
+    }
     class VTTCue extends P.EventTarget{
-        constructor(start,end,text){super();this.id="";this.startTime=+start;this.endTime=+end;this.text=str(text)}
+        constructor(start,end,text){
+            super();
+            if(arguments.length<3)illegal();
+            resetCue(this,finite(start),finite(end),bounded(text),"");
+        }
+        get track(){return ownerOf(cue(this))}
+        get id(){return cue(this).id}
+        set id(v){setString(this,"id",v)}
+        get startTime(){return cue(this).start}
+        set startTime(v){setTime(this,"start",v)}
+        get endTime(){return cue(this).end}
+        set endTime(v){setTime(this,"end",v)}
+        get text(){return cue(this).text}
+        set text(v){setString(this,"text",v)}
+    }
+    // A saved cue list remains live even when the owner switches its source.
+    const empty=arr();
+    function cueItems(o){
+        const s=state(o,TextTrackCueList);
+        return s.active?empty:track(s.owner).items;
     }
     class TextTrackCueList{
-        getCueById(id){for(let i=0;i<this.length;i++)if(this[i].id===str(id))return this[i];return null}
+        constructor(){illegal()}
+        get length(){return cueItems(this).length}
+        getCueById(id){
+            id=str(id);const a=cueItems(this);
+            for(let i=0;i<a.length;i++)if(cue(a[i]).id===id)return a[i];
+            return null;
+        }
         [P.iterator](){return P.arrayValues(this)}
     }
-    function cues(){const a=new TextTrackCueList();a.length=0;return a}
+    const numeric=k=>typeof k==="string"&&str(k>>>0)===k&&k!=="4294967295";
+    function cues(owner,active){
+        const proxy=new P.Proxy(P.create(TextTrackCueList.prototype),{__proto__:null,
+            get(t,k,r){return numeric(k)?cueItems(proxy)[k]:P.reflectGet(t,k,r)},
+            has(t,k){return numeric(k)?+k<cueItems(proxy).length:k in t},
+            ownKeys(){
+                const list=cueItems(proxy),keys=arr();
+                for(let i=0;i<list.length;i++)keys[i]=str(i);
+                return keys;
+            },
+            getOwnPropertyDescriptor(t,k){
+                if(numeric(k)){
+                    const value=cueItems(proxy)[k];
+                    if(value)return {__proto__:null,value,enumerable:true,configurable:true,writable:false};
+                }
+            },
+            set(){return false},defineProperty(){return false},deleteProperty(){return false},preventExtensions(){return false}
+        });
+        return save(proxy,{__proto__:null,type:TextTrackCueList,owner,active});
+    }
     function time(s){
         const m=P.regexpExec(/^(?:(\d{2,8}):)?([0-5]\d):([0-5]\d)\.(\d{3})$/,s);
         return m?+(m[1]||0)*3600+(+m[2])*60+(+m[3])+m[4]/1000:NaN;
@@ -24,73 +107,153 @@
             const a=p;while(p<s.length&&s[p]!=="\n"&&s[p]!=="\r")p++;
             const t=cut(s,a,p);if(s[p++]==="\r"&&s[p]==="\n")p++;return t;
         }
-        if(!P.regexpExec(/^\uFEFF?WEBVTT(?:[ \t]|$)/,line()))return null;
-        const out=cues();
+        const header=line();
+        if(!P.regexpExec(/^\uFEFF?WEBVTT(?:[ \t]|$)/,header)||index(header,"-->")>=0)return null;
+        const out=arr();
         while(p<s.length&&line()){}
         while(p<s.length){
             let h=line();if(!h)continue;
-            let id="";if(index(h,"-->")<0){id=h;h=line()}
+            if(P.regexpExec(/^(?:NOTE(?:[ \t]|$)|STYLE[ \t]*$|REGION[ \t]*$)/,h)){
+                while(p<s.length&&line()){}
+                continue;
+            }
+            let id="";
+            if(index(h,"-->")<0){
+                id=h;h=line();
+                if(!h)continue;
+            }
             const m=P.regexpExec(/^(\S+)[ \t]+-->[ \t]+(\S+)/,h);
             let text="",l;while(p<s.length&&(l=line()))text+=(text?"\n":"")+l;
-            if(!m||P.regexpExec(/^NOTE(?:[ \t]|$)/,id))continue;
+            if(!m)continue;
             const a=time(m[1]),b=time(m[2]);if(!(a<b))continue;
             if(out.length>=512)limit();
-            const c=new VTTCue(a,b,text);c.id=id;out[out.length++]=c;
+            out[out.length]=resetCue(target(VTTCue),a,b,text,id);
         }
-        return out;
+        return P.sort(out,order);
     }
-    class TextTrack extends P.EventTarget{
-        constructor(k,kind,label,language){
-            super();if(k!==key)throw new P.TypeError();
-            this.id="";this.kind=kind;this.label=label;this.language=language;this.mode="disabled";
-            this.cues=cues();this.activeCues=cues();this.oncuechange=null;
+    function refresh(s){
+        if(!s.node)return s;
+        const src=P.attr(s.node,"src")??"",v=src?"":K.text(s.node);
+        if(s.src===src&&s.v===v)return s;
+        if(src.length>196608)limit();
+        let data=v;
+        const match=P.regexpExec(/^data:text\/vtt(?:;charset=utf-8)?,/i,src);
+        if(match)try{data=P.decodeURIText(cut(src,match[0].length))}catch{}
+        // Parse into a temporary list before detaching any old cues.
+        const parsed=data?parse(data):null;
+        for(let i=0;i<s.items.length;i++)cue(s.items[i]).track=null;
+        s.items=parsed??arr();s.units=0;
+        for(let i=0;i<s.items.length;i++){
+            const c=cue(s.items[i]);c.track=s.track;s.units+=c.id.length+c.text.length;
         }
+        s.status=parsed?2:src||v?3:0;s.src=src;s.v=v;
+        return s;
+    }
+    function track(o){return refresh(state(o,TextTrack))}
+    function trackState(node,kind,label,language){
+        const t=target(TextTrack);
+        const s={__proto__:null,type:TextTrack,node,kind,label,language,track:t,
+            mode:node?"disabled":"hidden",items:arr(),units:0,
+            cues:cues(t,false),active:cues(t,true)};
+        save(t,s);
+        def(t,"oncuechange",{__proto__:null,value:null,writable:true,configurable:true,enumerable:true});
+        return s;
     }
     function record(n){
-        const src=P.attr(n,"src")??"",v=src?"":n.textContent;
-        let r=read(n);
-        if(!r)r=save(n,{__proto__:null,t:new TextTrack(key)});
-        const t=r.t;t.kind=n.kind;t.label=n.label;t.language=n.srclang;t.id=n.id;
-        if(r.src!==src||r.v!==v){
-            let data=v;
-            if(src.length>196608)limit();
-            const match=P.regexpExec(/^data:text\/vtt(?:;charset=utf-8)?,/i,src);
-            if(match)try{data=P.decodeURIText(cut(src,match[0].length))}catch{}
-            const parsed=data?parse(data):null;
-            t.cues=parsed??cues();r.status=parsed?2:src||v?3:0;r.src=src;r.v=v;
+        if(K.local(n)!=="track")illegal();
+        let s=get(slots,n);
+        if(!s){s=trackState(n);save(n,{__proto__:null,type:P.track,state:s})}
+        else s=state(n,P.track).state;
+        return refresh(s);
+    }
+    function detach(s,o){
+        for(let i=0;i<s.items.length;i++)if(s.items[i]===o){
+            for(let j=i+1;j<s.items.length;j++)s.items[j-1]=s.items[j];
+            s.items.length--;
+            const c=cue(o);c.track=null;s.units-=c.id.length+c.text.length;
+            return;
         }
-        return r;
+        throw new P.DOMException("Cue not in track","NotFoundError");
+    }
+    class TextTrack extends P.EventTarget{
+        constructor(){super();illegal()}
+        get id(){const s=track(this);return s.node?P.attr(s.node,"id")??"":""}
+        get kind(){const s=track(this);return s.node?K.kind(s.node):s.kind}
+        get label(){const s=track(this);return s.node?P.attr(s.node,"label")??"":s.label}
+        get language(){const s=track(this);return s.node?P.attr(s.node,"srclang")??"":s.language}
+        get mode(){return track(this).mode}
+        set mode(v){
+            v=str(v);
+            if(v==="showing"||v==="hidden"||v==="disabled")track(this).mode=v;
+        }
+        get cues(){return track(this).cues}
+        get activeCues(){return track(this).active}
+        addCue(o){
+            const s=track(this),c=cue(o);
+            if(ownerOf(c)===this)return;
+            const size=c.id.length+c.text.length;
+            if(s.items.length>=512||s.units+size>65536)limit();
+            if(c.track)detach(state(c.track,TextTrack),o);
+            c.track=this;s.units+=size;s.items[s.items.length]=o;
+            P.sort(s.items,order);
+        }
+        removeCue(o){cue(o);detach(track(this),o)}
+    }
+    function media(el){
+        const k=K.local(el);
+        if(k!=="video"&&k!=="audio")illegal();
+        let s=get(slots,el)?.media;
+        if(!s){
+            const list=target(TextTrackList);
+            s={__proto__:null,type:TextTrackList,added:arr(),list,el};
+            save(list,s);save(el,{__proto__:null,media:s});
+        }
+        return s;
+    }
+    function tracks(o){
+        const s=state(o,TextTrackList),out=arr();
+        for(let n=K.first(s.el);n;n=K.next(n)){
+            if(K.local(n)!=="track")continue;
+            if(out.length+s.added.length>=32)limit();
+            out[out.length]=record(n).track;
+        }
+        for(let j=0;j<s.added.length;j++)out[out.length]=s.added[j];
+        return out;
     }
     class TextTrackList extends P.EventTarget{
-        getTrackById(id){for(let i=0;i<this.length;i++)if(this[i].id===str(id))return this[i];return null}
+        constructor(){super();illegal()}
+        get length(){return tracks(this).length}
+        getTrackById(id){
+            id=str(id);const a=tracks(this);
+            for(let i=0;i<a.length;i++){
+                const n=track(a[i]).node;
+                if((n?P.attr(n,"id")??"":"")===id)return a[i];
+            }
+            return null;
+        }
         [P.iterator](){return P.arrayValues(this)}
     }
-    function tracks(el){
-        let s=read(el);
-        if(!s)s=save(el,{__proto__:null,added:arr(),list:new TextTrackList(),length:0});
-        const list=s.list;let i=0;
-        for(let n=el.firstElementChild;n;n=n.nextElementSibling){
-            if(n.localName!=="track")continue;
-            if(i+s.added.length>=32)limit();
-            list[i++]=record(n).t;
-        }
-        for(let j=0;j<s.added.length;j++)list[i++]=s.added[j];
-        while(s.length>i)delete list[--s.length];
-        list.length=s.length=i;return s;
-    }
+    // Keep the list a genuine EventTarget while providing live indexed access.
+    for(let i=0;i<32;i++)def(TextTrackList.prototype,i,{__proto__:null,configurable:true,
+        get(){return tracks(this)[i]}});
     function addTextTrack(kind,label="",language=""){
         kind=str(kind);
-        if(!P.regexpExec(/^(subtitles|captions|descriptions|chapters|metadata)$/,kind))throw new P.TypeError();
-        const t=new TextTrack(key,kind,str(label),str(language)),s=tracks(this);
-        if(s.length>=32)limit();t.mode="hidden";s.added[s.added.length]=t;
-        tracks(this);P.dispatchEvent(s.list,new P.Event("addtrack"));return t;
+        if(!P.regexpExec(/^(subtitles|captions|descriptions|chapters|metadata)$/,kind))illegal();
+        label=bounded(label);language=bounded(language);
+        const s=media(this);
+        if(tracks(s.list).length>=32)limit();
+        const t=trackState(null,kind,label,language).track;
+        s.added[s.added.length]=t;
+        const event=new P.Event("addtrack");
+        def(event,"track",{__proto__:null,value:t,enumerable:true});
+        P.dispatchEvent(s.list,event);return t;
     }
     const expose=(o,k,v)=>share(o,k,{__proto__:null,value:v,writable:true,configurable:true});
     const prop=(o,k,get)=>share(o,k,{__proto__:null,get,enumerable:true,configurable:true});
     expose(P.global,"TextTrack",TextTrack);expose(P.global,"TextTrackList",TextTrackList);
     expose(P.global,"VTTCue",VTTCue);expose(P.global,"TextTrackCueList",TextTrackCueList);
-    prop(P.track,"track",function(){return record(this).t});
+    prop(P.track,"track",function(){return record(this).track});
     prop(P.track,"readyState",function(){return record(this).status});
-    prop(P.media,"textTracks",function(){return tracks(this).list});
+    prop(P.media,"textTracks",function(){const s=media(this);tracks(s.list);return s.list});
     expose(P.media,"addTextTrack",addTextTrack);
 })

@@ -2089,3 +2089,35 @@ fn streamed_upload_and_blob_body_reads_use_original_byte_operations() {
         assert_eq!(m.calls()[1].body.as_deref(), Some(b"AB".as_slice()));
     });
 }
+
+#[test]
+fn media_selection_and_webvtt_do_not_request_playback_or_remote_tracks() {
+    big_stack(|| {
+        let (mut v, m) = setup("<p>no player</p>");
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+            const v=document.createElement("video"),bad=document.createElement("source");
+            const ok=document.createElement("source"),track=document.createElement("track");
+            bad.src="http://[";ok.src="/movie.mp4";
+            track.src="https://b.test/data.vtt";v.append(bad,ok,track);
+            document.body.append(v);
+            const list=v.textTracks,cues=track.track.cues;
+            v.load();console.log(v.currentSrc,v.networkState,track.readyState,list.length,cues.length);
+            track.src="data:text/vtt,"+encodeURIComponent("WEBVTT\n\n00:00.000 --> 00:01.000\nlocal\n");
+            console.log(cues[0].text,track.readyState);
+            v.src="/other.mp4";v.load();console.log(v.currentSrc);
+        "#
+            ),
+            [
+                "https://a.test/movie.mp4 3 3 1 0",
+                "local 2",
+                "https://a.test/other.mp4"
+            ]
+        );
+        v.pump(Instant::now());
+        assert_eq!(m.calls().len(), 1);
+        assert_eq!(m.calls()[0].url.as_str(), PAGE);
+    });
+}
