@@ -1514,6 +1514,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
     s.background_color = style.background_color;
     s.background_image = style.background_image.clone();
     s.background_urls = style.background_urls.clone();
+    s.background_sets = style.background_sets.clone();
     s.background_layers = style.background_layers.clone();
     s.background_color_clip = style.background_color_clip;
     LayoutBox {
@@ -1655,6 +1656,7 @@ fn hide_box_painting(style: &mut ComputedStyle) {
     style.background_color = Color::TRANSPARENT;
     style.background_image.clear();
     style.background_urls.clear();
+    style.background_sets.clear();
     style.background_layers.clear();
     style.box_shadow.clear();
     style.border_style = Edges::all(BorderStyle::None);

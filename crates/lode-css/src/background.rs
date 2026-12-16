@@ -234,12 +234,15 @@ pub(crate) fn parse_position_axis(toks: &[Token], horizontal: bool) -> Option<Ve
         .collect()
 }
 
-/// A specified `background-image` layer that is not `none`: a gradient or a `url()`.
+/// A specified `background-image` layer that is not `none`: a gradient, a `url()` or an
+/// `image-set()`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecImg {
     Gradient(SpecGradient),
     /// The URL as written (escapes resolved, not resolved against a base).
     Url(String),
+    /// An `image-set()` (options with no chosen option yet).
+    Set(crate::ImageSet),
 }
 
 /// A `url()` at `toks[i]`: the unquoted `url(a.png)` token, or `url(` + one string + `)`.
@@ -264,11 +267,19 @@ pub(crate) fn url_at(toks: &[Token], i: usize) -> Option<(String, usize)> {
 /// Longest `url()` (bytes) that is kept; a longer one makes the declaration invalid.
 pub(crate) const MAX_URL_LEN: usize = 8192;
 
-/// `background-image`: `[none | <gradient> | <url>]#`. `none` layers are `None`.
+/// `background-image`: `[none | <gradient> | <url> | <image-set()>]#`. `none` layers are
+/// `None`.
 pub(crate) fn parse_bg_image(toks: &[Token]) -> Option<Vec<Option<SpecImg>>> {
     let layers = layers_of(toks)?;
     let mut out = Vec::with_capacity(layers.len());
     for layer in layers {
+        if let Some((set, end)) = crate::image_set::parse_image_set_call(layer, 0) {
+            if end != layer.len() {
+                return None;
+            }
+            out.push(Some(SpecImg::Set(set)));
+            continue;
+        }
         if let Some((u, end)) = url_at(layer, 0) {
             if end != layer.len() {
                 return None;
@@ -332,6 +343,14 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
                 }
                 let (g, end) = parse_gradient_call(toks, i)?;
                 image = Some(Some(SpecImg::Gradient(g)));
+                i = end;
+            }
+            Token::Function(name) if crate::image_set::is_image_set_function(name) => {
+                if image.is_some() {
+                    return None;
+                }
+                let (s, end) = crate::image_set::parse_image_set_call(toks, i)?;
+                image = Some(Some(SpecImg::Set(s)));
                 i = end;
             }
             Token::Function(_) | Token::Url(_) if url_at(toks, i).is_some() => {

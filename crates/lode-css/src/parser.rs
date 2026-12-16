@@ -1337,8 +1337,9 @@ impl RuleParser<'_> {
 /// Resolves every `url(...)` of the token list against `base` (the sheet's own URL, or the
 /// document base URL for a `<style>` element), so that the declarations parsed from it carry
 /// absolute URLs and the cascade needs no per-sheet base. Both token forms are handled: the
-/// unquoted `url(a.png)` token and `url(` followed by a string. An empty URL (kept invalid by the
-/// property parsers) or one that does not resolve is left as written.
+/// unquoted `url(a.png)` token and `url(` followed by a string. Bare string candidates of
+/// `image-set()` are resolved too (one linear scan with a stack of open blocks). An empty URL
+/// (kept invalid by the property parsers) or one that does not resolve is left as written.
 pub(crate) fn absolutize_urls(toks: &mut [Token], base: &url::Url) {
     fn abs(base: &url::Url, u: &str) -> Option<String> {
         if u.is_empty() {
@@ -1381,6 +1382,63 @@ pub(crate) fn absolutize_urls(toks: &mut [Token], base: &url::Url) {
         let mut rebased = base.clone();
         rebased.set_path(&format!("{parent}/"));
         Some(rebased)
+    }
+    // Bare string candidates of `image-set()` are URLs too; resolve the string in image
+    // position (after `(` or a top-level comma), not the `type()` string of an option. One
+    // linear pass with a stack of open blocks keeps nested functions linear.
+    struct Frame {
+        image_set: bool,
+        expect_url: bool,
+    }
+    let mut stack: Vec<Frame> = Vec::new();
+    for t in toks.iter_mut() {
+        let top = stack.last_mut();
+        match t {
+            Token::Whitespace => {}
+            Token::Function(name) => {
+                if let Some(f) = top {
+                    f.expect_url = false;
+                }
+                stack.push(Frame {
+                    image_set: crate::image_set::is_image_set_function(name),
+                    expect_url: true,
+                });
+            }
+            Token::LParen | Token::LBracket | Token::LBrace => {
+                if let Some(f) = top {
+                    f.expect_url = false;
+                }
+                stack.push(Frame {
+                    image_set: false,
+                    expect_url: true,
+                });
+            }
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                stack.pop();
+            }
+            Token::Comma => {
+                if let Some(f) = top.filter(|f| f.image_set) {
+                    f.expect_url = true;
+                }
+            }
+            Token::String(u) => {
+                if let Some(f) = top
+                    && f.image_set
+                {
+                    if f.expect_url
+                        && let Some(a) = abs(base, u)
+                    {
+                        *u = a;
+                    }
+                    f.expect_url = false;
+                }
+            }
+            _ => {
+                if let Some(f) = top.filter(|f| f.image_set) {
+                    f.expect_url = false;
+                }
+            }
+        }
     }
     let mut i = 0;
     while i < toks.len() {

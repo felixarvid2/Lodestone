@@ -2318,10 +2318,17 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   of the scroll; fragment navigation takes the nearest). Programmatic scrolling and scrollbar
   dragging do not snap; page scrolling stays vertical. Tests: `lode-css/tests/scroll_snap.rs`,
   `lodestone/tests/scroll_snap.rs`, `lode-fuzz/tests/regressions.rs`.
-- [ ] `image-set()` (and `-webkit-image-set()`) in `background-image`, `content` and `list-style-image`:
+- [x] `image-set()` (and `-webkit-image-set()`) in `background-image`, `content` and `list-style-image`:
   pick the candidate whose resolution best matches the device pixel ratio (and a supported `type()`),
   and scale the intrinsic size by the chosen resolution. Tests for the chosen URL at ratios 1 and 2
   and the painted size of a `data:` PNG.
+  Done: `image-set()` and `-webkit-image-set()` parse `url()`/string candidates with a resolution
+  (`x`/`dppx`/`dpi`/`dpcm`, default 1x) and `type()` (bmp, png, jpeg, gif, webp, svg+xml), at most
+  64 options; the cascade picks the smallest resolution at least the device pixel ratio (else the
+  largest, first for duplicates) and stores it with the layer/content density; `background-image`
+  scales the intrinsic size by it (content placement too), and `getComputedStyle` serializes
+  `image-set(...)`; tests in `lode-css/tests/image_set.rs`, `lodestone/tests/background_images.rs`
+  and `lode-fuzz/tests/regressions.rs`.
 - [ ] `::placeholder`: a pseudo-element on text inputs and `textarea` that styles the placeholder text
   (colour, font, opacity; the UA default stays the grey colour used today). Selector, cascade and
   pixel tests.

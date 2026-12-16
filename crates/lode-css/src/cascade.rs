@@ -495,6 +495,14 @@ fn mask_list<T>(
     }
 }
 
+/// A computed `image-set()` whose option is chosen for `dpr`.
+fn select_image_set(set: &crate::ImageSet, dpr: f32) -> std::sync::Arc<crate::ImageSet> {
+    std::sync::Arc::new(crate::ImageSet {
+        options: set.options.clone(),
+        chosen: crate::image_set::select(&set.options, dpr),
+    })
+}
+
 /// The mask layers (CSS Masking 1 §6): `mask-image` sets the layer count, the other lists
 /// repeat or are truncated to it. Empty when no layer has an image. Not inherited.
 fn compute_mask(
@@ -1630,10 +1638,20 @@ fn compute_element_into(
         Act::Value(Value::ListStyleType(v)) => v.clone(),
         Act::Value(_) => parent.list_style_type.clone(),
     };
-    s.list_style_image = match act(cascaded, Prop::ListStyleImage) {
-        Act::Initial => None,
-        Act::Value(Value::ListStyleImage(v)) => v.clone(),
-        _ => parent.list_style_image.clone(),
+    (s.list_style_image, s.list_style_image_set) = match act(cascaded, Prop::ListStyleImage) {
+        Act::Initial => (None, None),
+        Act::Value(Value::ListStyleImage(v)) => match v {
+            Some(crate::background::SpecImg::Url(u)) => (Some(Arc::from(u.as_str())), None),
+            Some(crate::background::SpecImg::Set(set)) => {
+                let set = select_image_set(set, ctx.dpr);
+                (set.chosen().map(|o| o.url.clone()), Some(set))
+            }
+            _ => (None, None),
+        },
+        _ => (
+            parent.list_style_image.clone(),
+            parent.list_style_image_set.clone(),
+        ),
     };
     s.list_style_position = match act(cascaded, Prop::ListStylePosition) {
         Act::Inherit => parent.list_style_position,
@@ -2071,6 +2089,7 @@ fn compute_element_into(
     enum Img {
         Gradient(Gradient),
         Url(std::sync::Arc<str>),
+        Set(std::sync::Arc<crate::ImageSet>),
     }
     let images: Vec<Option<Img>> = match act(cascaded, Prop::BackgroundImage) {
         Act::Inherit => {
@@ -2082,6 +2101,8 @@ fn compute_element_into(
                 .map(|(i, l)| {
                     if l.has_image {
                         gradients.next().cloned().map(Img::Gradient)
+                    } else if let Some(set) = parent.background_sets.get(i).cloned().flatten() {
+                        Some(Img::Set(set))
                     } else {
                         parent
                             .background_urls
@@ -2101,6 +2122,9 @@ fn compute_element_into(
                         Img::Gradient(g.compute(&ctx, s.color, dark))
                     }
                     crate::background::SpecImg::Url(u) => Img::Url(u.as_str().into()),
+                    crate::background::SpecImg::Set(set) => {
+                        Img::Set(select_image_set(set, ctx.dpr))
+                    }
                 })
             })
             .collect(),
@@ -2161,6 +2185,10 @@ fn compute_element_into(
             let (y_percent, y_px) = at(&ys, i, (0.0, 0.0));
             BackgroundLayerStyle {
                 has_image: matches!(images.get(i), Some(Some(Img::Gradient(_)))),
+                image_density: match images.get(i) {
+                    Some(Some(Img::Set(set))) => set.chosen().map_or(1.0, |o| o.resolution),
+                    _ => 1.0,
+                },
                 size: at(
                     &sizes,
                     i,
@@ -2191,6 +2219,14 @@ fn compute_element_into(
         .iter()
         .map(|i| match i {
             Some(Img::Url(u)) => Some(u.clone()),
+            Some(Img::Set(set)) => set.chosen().map(|o| o.url.clone()),
+            _ => None,
+        })
+        .collect();
+    s.background_sets = images
+        .iter()
+        .map(|i| match i {
+            Some(Img::Set(set)) => Some(set.clone()),
             _ => None,
         })
         .collect();
@@ -2577,7 +2613,18 @@ fn compute_element_into(
     };
     s.content = match act(cascaded, Prop::Content) {
         Act::Inherit => parent.content.clone(),
-        Act::Value(Value::Content(c)) => c.clone(),
+        Act::Value(Value::Content(c)) => c.as_ref().map(|items| {
+            let items: Vec<crate::ContentItem> = items
+                .iter()
+                .map(|item| match item {
+                    crate::ContentItem::ImageSet(set) => {
+                        crate::ContentItem::ImageSet(select_image_set(set, ctx.dpr))
+                    }
+                    other => other.clone(),
+                })
+                .collect();
+            Arc::from(items)
+        }),
         Act::Initial | Act::Value(_) => None,
     };
     let counter_ops = |p: Prop, from: &Vec<crate::CounterOp>| match act(cascaded, p) {
@@ -2624,6 +2671,7 @@ const DYNAMIC_ITEM_COST: usize = 32;
 fn content_cost(i: &crate::ContentItem) -> usize {
     match i {
         crate::ContentItem::Text(t) | crate::ContentItem::Image(t) => t.len(),
+        crate::ContentItem::ImageSet(set) => set.bytes(),
         _ => DYNAMIC_ITEM_COST,
     }
 }

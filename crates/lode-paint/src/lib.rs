@@ -2098,12 +2098,16 @@ fn paint_head<'a>(
             out.push(
                 DisplayItem::Image {
                     rect: content,
-                    dest: image::placement(
-                        content,
-                        (image.width() as f32, image.height() as f32),
-                        b.style.object_fit,
-                        b.style.object_position,
-                    ),
+                    dest: {
+                        let d = b.style.content_image_density();
+                        let d = if d.is_finite() && d > 0.0 { d } else { 1.0 };
+                        image::placement(
+                            content,
+                            (image.width() as f32 / d, image.height() as f32 / d),
+                            b.style.object_fit,
+                            b.style.object_position,
+                        )
+                    },
                     rendering: b.style.image_rendering,
                     image: std::sync::Arc::clone(image),
                     radii,
@@ -2737,7 +2741,15 @@ fn image_layer_item(
     if !(clip.width > 0.0 && clip.height > 0.0) {
         return None;
     }
-    let intrinsic = (image.width() as f32, image.height() as f32);
+    let density = if layer.image_density.is_finite() && layer.image_density > 0.0 {
+        layer.image_density
+    } else {
+        1.0
+    };
+    let intrinsic = (
+        image.width() as f32 / density,
+        image.height() as f32 / density,
+    );
     let p = background::place_image(
         layer.size,
         layer.position,
@@ -2860,6 +2872,7 @@ fn default_layer() -> lode_css::BackgroundLayerStyle {
     use lode_css::{BackgroundRepeatStyle::Repeat, BackgroundSizeDim::Auto};
     lode_css::BackgroundLayerStyle {
         has_image: true,
+        image_density: 1.0,
         size: lode_css::BackgroundSize::Dims(Auto, Auto),
         position: lode_css::GradientPoint {
             x_percent: 0.0,

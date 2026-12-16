@@ -70,6 +70,7 @@ pub fn classify(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
     if !paints_background_image(old) && !paints_background_image(new) {
         same_but_paint.background_image = new.background_image.clone();
         same_but_paint.background_urls = new.background_urls.clone();
+        same_but_paint.background_sets = new.background_sets.clone();
         same_but_paint.background_layers = new.background_layers.clone();
     }
     if same_but_paint == *new {

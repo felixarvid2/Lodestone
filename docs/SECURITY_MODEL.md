@@ -622,6 +622,14 @@ In place or being built:
   layer pixel and depth caps like any other. A scaled `url()` image whose tiles all start on device
   pixels is painted tile by tile when there are at most 64 tiles per axis (else as one repeating
   pattern).
+  `image-set()` (in `background-image`, `content` and `list-style-image`): at most
+  `MAX_IMAGE_SET_OPTIONS` (64) `url()`/string candidates, each URL at most 8192 bytes and a
+  `type()` string at most `MAX_IMAGE_SET_TYPE_BYTES` (256) bytes; a resolution is a finite positive
+  `<dimension>` (converted to `f32`; a non-finite or non-positive result or an unknown unit is
+  invalid); a longer list or string is invalid. Selection is one linear pass over the options
+  plus one sort of at most 64 entries; the type string is compared as a MIME essence. Each option
+  keeps at most one URL and type string (at most 64 x 8448 bytes per value; `content` also
+  charges them against `MAX_CONTENT_BYTES`).
   `background-image: url()` layers: a `url()` longer than 8192 bytes is invalid; the images load
   through the `<img>` loader with its policy and page caps (1024 distinct URLs, 128 MiB encoded,
   512 MiB decoded, one decode per URL, the `url()`s collected from the layout tree after each

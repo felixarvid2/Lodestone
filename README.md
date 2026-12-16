@@ -159,7 +159,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   broken-image icon). The JPEG EXIF orientation is applied (`image-orientation: from-image`, the
   initial value); `image-orientation: none` shows the pixels and the intrinsic size as stored in
   the file (so a 90° or 270° orientation gives the transposed natural size).
-  `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). Not supported: animated GIFs
+  `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). `image-set()` (and `-webkit-image-set()`) in `background-image`, `content` and `list-style-image` picks the candidate for the device pixel ratio (and a supported `type()`), scales the intrinsic size by its resolution and is re-chosen when the pixel ratio changes. Not supported: animated GIFs
   (first frame only), `border-image` and `mask` URL sources.
   Bounded SVG images work in `<img>`, CSS backgrounds, list markers, generated content and
   canvas. See [the image subset](crates/lode-svg/README.md). Inline fragments lack backgrounds.
@@ -177,7 +177,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `:nth-child(An+B of S)` takes a complex selector list. `:lang()` takes a list of identifiers or
   strings, matched against the element's content language (the nearest `lang` or `xml:lang`
   attribute) with the RFC 4647 extended filtering algorithm. `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
-  `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
+  `::after` with `content` made of strings, counters, `attr()`, quotes and a single `url()` / `image-set()`, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import layer()`,
   `url()` border images and `url()` in `mask-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),

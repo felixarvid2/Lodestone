@@ -439,3 +439,89 @@ fn many_tiny_tiles_do_not_hang() {
     );
     assert_px(&v.render(), 50, 20, RED);
 }
+
+fn scaled_view(css_w: u32, css_h: u32, scale: f32) -> (Engine, View) {
+    let engine = Engine::new(EngineConfig::default());
+    let view = engine.create_view(
+        ViewConfig {
+            width: (css_w as f32 * scale) as u32,
+            height: (css_h as f32 * scale) as u32,
+            scale_factor: scale,
+        },
+        Box::new(AllowAll),
+    );
+    (engine, view)
+}
+
+#[test]
+fn image_set_picks_by_the_device_pixel_ratio_and_scales_the_intrinsic_size() {
+    let red = solid(20, 20, RED);
+    let blue = solid(40, 40, BLUE);
+    let css =
+        format!("background-image: image-set({red} 1x, {blue} 2x); background-repeat: no-repeat");
+    // At DPR 1 the 20 x 20 red image is chosen and keeps its 20 CSS px intrinsic size.
+    let (_e, mut v) = view(120, 60);
+    v.load_html(&page(&css), Url::parse("https://example.test/").unwrap());
+    let f = v.render();
+    assert_px(&f, 15, 15, RED);
+    assert_px(&f, 29, 29, RED);
+    assert_px(&f, 31, 15, WHITE);
+    assert_eq!(v.image_stats().decoded, 1);
+    // At DPR 2 the 40 x 40 blue image is chosen: its intrinsic size is 40 / 2 = 20 CSS
+    // px, painted as 40 x 40 device px, not 80 x 80.
+    let (_e, mut v) = scaled_view(120, 60, 2.0);
+    v.load_html(&page(&css), Url::parse("https://example.test/").unwrap());
+    let f = v.render();
+    assert_eq!((f.width, f.height), (240, 120));
+    assert_px(&f, 30, 30, BLUE);
+    assert_px(&f, 59, 59, BLUE);
+    assert_px(&f, 61, 30, WHITE);
+    assert_px(&f, 30, 61, WHITE);
+    assert_eq!(v.image_stats().decoded, 1);
+}
+
+fn close(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(x, y)| (i32::from(*x) - i32::from(y)).abs() <= 2)
+}
+
+#[test]
+fn image_set_in_content_and_list_style_image() {
+    let red = solid(12, 12, RED);
+    let blue = solid(24, 24, BLUE);
+    for (scale, want, other) in [(1.0f32, RED, BLUE), (2.0, BLUE, RED)] {
+        let css = format!(
+            "#gen::before {{ content: image-set({red} 1x, {blue} 2x); display: block; \
+             width: 12px; height: 12px }}\
+             li {{ margin: 0 0 0 24px; list-style-image: image-set({red} 1x, {blue} 2x); \
+             line-height: 12px; font-size: 12px }}"
+        );
+        let html = format!(
+            "<!DOCTYPE html><style>body{{margin:0}}{css}</style>\
+             <div id=gen></div><ul><li>x</li></ul>"
+        );
+        let (_e, mut v) = if scale == 1.0 {
+            view(120, 60)
+        } else {
+            scaled_view(120, 60, scale)
+        };
+        v.load_html(&html, Url::parse("https://example.test/").unwrap());
+        let f = v.render();
+        let (mut found, mut wrong) = (false, false);
+        for y in 0..f.height {
+            for x in 0..f.width {
+                let p = px(&f, x, y);
+                if close(p, want) {
+                    found = true;
+                }
+                if close(p, other) {
+                    wrong = true;
+                }
+            }
+        }
+        assert!(found, "the chosen image is painted at {scale}x");
+        assert!(!wrong, "another candidate is not painted at {scale}x");
+        assert_eq!(v.image_stats().decoded, 1, "one candidate is loaded");
+    }
+}
