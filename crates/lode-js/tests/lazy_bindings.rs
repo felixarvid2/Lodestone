@@ -76,7 +76,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["Touch","TouchList","TouchEvent",
+    const lazy = ["PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
@@ -174,6 +174,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof PromiseRejectionEvent",
         "typeof Touch",
         "typeof document.pointerLockElement",
         "typeof DataTransfer",
@@ -389,6 +390,8 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof PromiseRejectionEvent",
+        "delete window.PromiseRejectionEvent;__lodeRejections();typeof window.PromiseRejectionEvent",
         "typeof Touch+typeof TouchList+typeof TouchEvent",
         "delete window.TouchEvent;typeof Touch+typeof window.TouchEvent",
         "TouchList=42;typeof TouchEvent+TouchList",
@@ -663,6 +666,7 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof PromiseRejectionEvent",
             "typeof Touch",
             "typeof TouchEvent",
             "typeof TouchList",

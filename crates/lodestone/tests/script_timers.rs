@@ -905,3 +905,41 @@ fn post_task_reorders_only_scheduler_jobs_and_honors_abort() {
         assert_eq!(console(&v.drain_events()), ["later"]);
     })
 }
+
+#[test]
+fn rejection_delivery_survives_reparenting_and_preserves_cancellation_per_promise() {
+    big_stack(|| {
+        let mut v = view(true);
+        v.load_html(
+            r#"<script>
+            let hits=0;
+            const Base=PromiseRejectionEvent;
+            Object.setPrototypeOf(Base,class extends Event{
+                constructor(){super("wrong");hits++;throw Error("unexpected constructor")}
+            });
+            delete window.PromiseRejectionEvent;
+            onunhandledrejection=e=>{
+                console.log(e.type,e instanceof Base,e.promise===late,e.reason,e.cancelable,hits);
+                if(e.promise===late)e.preventDefault();
+            };
+            onrejectionhandled=e=>console.log(e.type,e.promise===late,e.reason,e.cancelable,hits);
+            const late=Promise.reject("silenced"), early=Promise.reject("visible");
+            setTimeout(()=>late.catch(()=>{}),0);
+        </script>"#,
+            url(),
+        );
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        assert_eq!(
+            console(&events),
+            [
+                "unhandledrejection true true silenced true 0",
+                "unhandledrejection true false visible true 0",
+                "rejectionhandled true silenced false 0"
+            ],
+            "{events:?}"
+        );
+        assert!(errors(&events).iter().any(|e| e.contains("visible")));
+        assert!(!errors(&events).iter().any(|e| e.contains("silenced")));
+    })
+}

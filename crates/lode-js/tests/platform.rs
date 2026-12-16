@@ -532,3 +532,17 @@ fn touch_fields_are_read_once_and_lists_have_a_private_brand() {
     "###,
     );
 }
+
+#[test]
+fn synthetic_rejections_do_not_read_the_promise_twice() {
+    check(
+        r###"
+        let calls=0;
+        const p=Promise.resolve("ok"), ev=new PromiseRejectionEvent("fake",{
+            get promise(){if(++calls>1)throw Error("read twice");return p},reason:a
+        });
+        ok(ev.promise===p&&ev.reason===a&&ev instanceof PromiseRejectionEvent&&!ev.isTrusted,"synthetic");
+        throws("TypeError",()=>new PromiseRejectionEvent("fake",{}));
+    "###,
+    );
+}

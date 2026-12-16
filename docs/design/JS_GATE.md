@@ -429,6 +429,10 @@ lists the shared properties in definition order. Examples include
   Only using XHR installs `fetch/xhr.js`. Its request and response operations
   are captured before exposing the new classes. Private replies have no
   inherited promise hooks. The public fetch still resolves with a Response.
+- `reporting.js` installs PromiseRejectionEvent on access or the first
+  rejection batch. Host events use the original Event constructor even if
+  the page replaces or reparents the public class. Only cancellation of
+  an unhandled event suppresses the corresponding host report.
 - `touch.js` installs Touch, TouchList and TouchEvent together. The first
   host touch also installs them if necessary. Only the public constructor
   consumes an iterable. The trusted path copies the bounded rows by index

@@ -809,7 +809,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     geometry::install(ctx, &lazy, &protos.element)?;
     forms::install(ctx)?;
     let (nodes, ranges) = platform::install(ctx, &lazy, &protos)?;
-    reporting::install(ctx)?;
+    reporting::install(ctx, &lazy)?;
     touch::install(ctx, &lazy)?;
     web::install_context(ctx)?;
     fetch::install_signals(ctx)?;
