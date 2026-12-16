@@ -2362,11 +2362,11 @@ impl View {
     /// Notify the page of a host-side input or voice availability change.
     /// Only the permission handler can supply the actual data.
     pub fn gamepads_changed(&mut self) {
-        self.run_in_page(|host, doc| host.run_page_script(doc, "navigator.getGamepads()"));
+        self.run_in_page(|host, doc| host.run_page_script(doc, "__lodeDeviceChange(false)"));
         self.wake();
     }
     pub fn speech_voices_changed(&mut self) {
-        self.run_in_page(|host, doc| host.run_page_script(doc, "speechSynthesis.getVoices()"));
+        self.run_in_page(|host, doc| host.run_page_script(doc, "__lodeDeviceChange(true)"));
         self.wake();
     }
 

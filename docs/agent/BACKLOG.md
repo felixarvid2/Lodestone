@@ -2628,7 +2628,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   root signal shared by pipes and uploads. Fetch and XHR keep the original network promises,
   response records and upload reads private. FileReader copies Blob bytes at the microtask
   checkpoint without consulting page promise hooks. XPath shares the walker's captured node
-  operations and the attribute map's private wrapper cache.
+  operations and the attribute map's private wrapper cache. Host gamepad and voice changes
+  use the original polling methods. Speech and gamepad events use the original Event even
+  when their public constructors have a different parent.
   Left: the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
 
