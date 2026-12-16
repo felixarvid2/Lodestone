@@ -89,6 +89,7 @@ input, textarea, select, button {
   cursor: text
 }
 input, textarea { background-color: #fff; border: 2px inset #767676; padding: 1px 2px; white-space: pre; overflow: hidden }
+input::placeholder, textarea::placeholder { color: #757575 }
 textarea { white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.2; padding: 2px; vertical-align: text-bottom }
 select { box-sizing: border-box; background-color: #fff; border: 1px solid #767676; border-radius: 4px;
   padding: 0px 22px 0px 4px; white-space: pre; overflow: hidden; cursor: default }

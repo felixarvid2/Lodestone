@@ -206,6 +206,106 @@ fn value_is_painted_and_placeholder_is_grey() {
 }
 
 #[test]
+fn placeholder_pseudo_element_styles_the_placeholder_text() {
+    let red = |p: [u8; 4]| p[0] > 180 && p[1] < 80 && p[2] < 80;
+    let (_v, f) = render(
+        "<style>input{width:200px;color:#000}\
+         input::placeholder{color:#f00}</style>\
+         <input placeholder='Name'>",
+        240,
+        40,
+    );
+    assert!(count_pixels(&f, red) > 5, "the placeholder is red");
+    assert_eq!(count_pixels(&f, dark), 0, "the element colour is not used");
+    // The element's own colour still paints its value.
+    let (_v, f) = render(
+        "<style>input{width:200px;color:#000}\
+         input::placeholder{color:#f00}</style>\
+         <input value='Name' placeholder='Name'>",
+        240,
+        40,
+    );
+    assert_eq!(count_pixels(&f, red), 0, "a value is not red");
+    assert!(count_pixels(&f, dark) > 5, "the value is black");
+    // `textarea::placeholder` styles a textarea's placeholder too.
+    let (_v, f) = render(
+        "<style>textarea{width:200px;height:40px}\
+         textarea::placeholder{color:#f00}</style>\
+         <textarea placeholder='Name'></textarea>",
+        240,
+        60,
+    );
+    assert!(count_pixels(&f, red) > 5, "the textarea placeholder is red");
+    // Without a rule the placeholder keeps the UA grey.
+    let (_v, f) = render("<input placeholder='Name' style='width:200px'>", 240, 40);
+    let grey = |p: [u8; 4]| (100..180).contains(&p[0]) && p[0] == p[1] && p[1] == p[2];
+    assert!(count_pixels(&f, grey) > 5);
+    assert_eq!(count_pixels(&f, red), 0);
+}
+
+#[test]
+fn placeholder_pseudo_element_font_size_changes_the_text() {
+    let dark = |p: [u8; 4]| p[0] < 60 && p[1] < 60 && p[2] < 60;
+    let (_v, small) = render(
+        "<style>input{width:200px} input::placeholder{color:#000}</style>\
+         <input placeholder='MMMM'>",
+        240,
+        100,
+    );
+    let (_v, big) = render(
+        "<style>input{width:200px} input::placeholder{color:#000;font-size:32px}</style>\
+         <input placeholder='MMMM'>",
+        240,
+        100,
+    );
+    let (s, b) = (inner_count(&small, dark), inner_count(&big, dark));
+    assert!(b > s * 2, "32px text covers more: {b} vs {s}");
+    // The value keeps the element's font size.
+    let (_v, value) = render(
+        "<style>input{width:200px;font-size:13.333px}\
+         input::placeholder{color:#000;font-size:32px}</style>\
+         <input value='MMMM' placeholder='MMMM'>",
+        240,
+        100,
+    );
+    assert_eq!(inner_count(&value, dark), s);
+}
+
+#[test]
+fn placeholder_pseudo_element_opacity_fades_the_text() {
+    let black = |p: [u8; 4]| p[0] < 100 && p[1] < 100 && p[2] < 100;
+    let (_v, solid) = render(
+        "<style>input{width:200px} input::placeholder{color:#000}</style>\
+         <input placeholder='Name'>",
+        240,
+        40,
+    );
+    let (_v, half) = render(
+        "<style>input{width:200px}\
+         input::placeholder{color:#000;opacity:0.5}</style>\
+         <input placeholder='Name'>",
+        240,
+        40,
+    );
+    // Black at 0.5 over white is grey 128: no dark pixels, many mid grey ones.
+    let mid = |p: [u8; 4]| (110..150).contains(&p[0]) && p[0] == p[1] && p[1] == p[2];
+    assert!(count_pixels(&solid, black) > 5);
+    assert_eq!(count_pixels(&half, black), 0);
+    assert!(count_pixels(&half, mid) > 5);
+    // The control's own opacity multiplies with the placeholder's: 0.5 * 0.5 leaves grey 191.
+    let (_v, both) = render(
+        "<style>input{width:200px;opacity:0.5}\
+         input::placeholder{color:#000;opacity:0.5}</style>\
+         <input placeholder='Name'>",
+        240,
+        40,
+    );
+    let quarter = |p: [u8; 4]| (175..210).contains(&p[0]) && p[0] == p[1] && p[1] == p[2];
+    assert_eq!(count_pixels(&both, black), 0);
+    assert!(count_pixels(&both, quarter) > 5, "0.25 opacity over white");
+}
+
+#[test]
 fn text_is_clipped_to_the_content_box() {
     let long = "W".repeat(500);
     let (_v, f) = render(&format!("<input size=5 value='{long}'>"), 400, 40);

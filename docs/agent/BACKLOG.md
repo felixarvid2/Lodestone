@@ -2329,9 +2329,15 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   scales the intrinsic size by it (content placement too), and `getComputedStyle` serializes
   `image-set(...)`; tests in `lode-css/tests/image_set.rs`, `lodestone/tests/background_images.rs`
   and `lode-fuzz/tests/regressions.rs`.
-- [ ] `::placeholder`: a pseudo-element on text inputs and `textarea` that styles the placeholder text
+- [x] `::placeholder`: a pseudo-element on text inputs and `textarea` that styles the placeholder text
   (colour, font, opacity; the UA default stays the grey colour used today). Selector, cascade and
   pixel tests.
+  Done: `::placeholder` parses (double colon only) and is cascaded for text fields and `textarea`
+  with `color`, the font properties and `opacity`, inheriting from the control; the UA sheet sets
+  `#757575` (`input::placeholder, textarea::placeholder`), layout draws the placeholder text with
+  that style, and `getComputedStyle(el, '::placeholder')` reads it. Tests:
+  `lode-css/src/selector.rs`, `lode-css/tests/pseudo.rs`, `lode-layout/src/tests/forms.rs`,
+  `lodestone/tests/form_controls.rs`, `lodestone/tests/cssom.rs`.
 - [ ] `field-sizing: fixed | content` for `input`, `textarea` and `select`: with `content` the control
   sizes to its value (or placeholder) within `min-*`/`max-*`. Layout tests of the control's width
   and height as the value changes through the mutation API.

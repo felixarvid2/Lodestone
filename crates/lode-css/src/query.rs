@@ -395,6 +395,7 @@ mod tests {
     fn pseudo_elements_select_nothing() {
         let d = doc();
         assert_eq!(q(&d, d.root(), "p::before"), Vec::<String>::new());
+        assert_eq!(q(&d, d.root(), "input::placeholder"), Vec::<String>::new());
         assert_eq!(q(&d, d.root(), "p::before, li.t"), ["l2"]);
     }
 

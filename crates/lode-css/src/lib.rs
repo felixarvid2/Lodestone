@@ -3311,7 +3311,8 @@ pub struct StyledDocument {
     /// a reused slot never shows the old owner's style.
     styles: Vec<Option<(u32, SharedStyle)>>,
     /// Styles of generated boxes by `(element, which)`; only pseudo-elements that
-    /// generate a box (`content` is a string and `display` is not `none`) are present.
+    /// generate a box (`content` is a string and `display` is not `none`) are present. Also
+    /// holds the `::placeholder` style of a text control when a rule matches it.
     pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
     /// `::first-letter` styles by element: the style computed against the element, and the
     /// longhands the `::first-letter` rules declared (see [`StyledDocument::first_letter_style`]).
@@ -3366,6 +3367,10 @@ impl PseudoSet {
         {
             return ChangeKind::BoxTree;
         }
+        // The placeholder text item holds a copy of its style: a change is laid out again.
+        if old.placeholder != new.placeholder {
+            return ChangeKind::Layout;
+        }
         let mut same_selection = old.clone();
         same_selection.selection = new.selection;
         same_selection.highlights.clone_from(&new.highlights);
@@ -3387,6 +3392,7 @@ pub(crate) struct PseudoSet {
     first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
     highlights: Option<HighlightStyles>,
+    placeholder: Option<SharedStyle>,
 }
 
 impl PseudoSet {
@@ -3397,6 +3403,7 @@ impl PseudoSet {
             PseudoElement::After => self.after.as_ref(),
             PseudoElement::Marker => self.marker.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
+            PseudoElement::Placeholder => self.placeholder.as_ref(),
             _ => None,
         }
     }
@@ -3469,6 +3476,11 @@ pub enum PseudoElement {
     /// The selected part of an element's text (CSS Pseudo-Elements 4 §3.2); only `color` and
     /// `background-color` apply (see [`StyledDocument::selection_style`]).
     Selection,
+    /// The placeholder text of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4). Only
+    /// `color`, the font properties and `opacity` apply; it inherits from the control. Present
+    /// whenever a rule matches a text field or `textarea` (see
+    /// [`StyledDocument::placeholder_style`]).
+    Placeholder,
     /// A named custom highlight. Index assigned by the stylesheet matcher.
     Highlight(u8),
     Backdrop,
@@ -3598,6 +3610,12 @@ impl StyledDocument {
     /// from its parent's). `None` when no rule matched.
     pub fn selection_style(&self, id: NodeId) -> Option<SelectionStyle> {
         self.selection.get(&id).copied()
+    }
+    /// The style of the `::placeholder` of the text control `id` ([`PseudoElement::Placeholder`]),
+    /// `None` when no rule matched it (layout then draws the default grey). Only the properties
+    /// that apply to `::placeholder` are cascaded; the rest are inherited or initial.
+    pub fn placeholder_style(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.pseudo(id, PseudoElement::Placeholder)
     }
     pub(crate) fn set_counter_styles(&mut self, styles: CounterStyles) {
         self.counter_styles = Arc::new(styles);
@@ -3981,6 +3999,7 @@ impl StyledDocument {
             first_letter: take(&mut self.first_letter, &i),
             selection: take(&mut self.selection, &i),
             highlights: take(&mut self.highlights, &i),
+            placeholder: take(&mut self.pseudo, &(i, PseudoElement::Placeholder)),
         }
     }
 
@@ -3995,6 +4014,7 @@ impl StyledDocument {
             first_letter: self.first_letter.get(&i).cloned(),
             selection: self.selection.get(&i).copied(),
             highlights: self.highlights.get(&i).cloned(),
+            placeholder: self.pseudo.get(&(i, PseudoElement::Placeholder)).cloned(),
         }
     }
 

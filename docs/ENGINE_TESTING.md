@@ -650,8 +650,8 @@ are still matched and computed per element. Under callgrind (`lode-shell --timin
 hits were not counted on this page), plus 17.7M for copying the
 shared styles (`ComputedStyle::clone`); `matching_rules` is unchanged (26.8M). Tests
 (`share_tests.rs`, 13): every test styles its document with and without sharing and compares
-every element's style, pseudo-element, first-letter, first-line and selection styles and
-custom properties (`Debug`, which tells `-0.0` from `0.0`); negative tests for classes,
+every element's style, pseudo-element, placeholder, first-letter, first-line and selection
+styles and custom properties (`Debug`, which tells `-0.0` from `0.0`); negative tests for classes,
 attribute selectors, structural and state pseudo-classes, the `style` attribute, hints (`img`
 `width`, `cellpadding`), parent results, custom properties, `dir=auto`, `::first-line`,
 pseudo-elements, `cq` units and the custom property budget running out midway; 12 generated

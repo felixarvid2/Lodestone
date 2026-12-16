@@ -742,13 +742,17 @@ impl Builder<'_> {
     }
 
     /// The content of a text field, push button, `textarea` or `select` (HTML §15.5): one text
-    /// item with what the control shows ([`lode_dom::forms::control_text`], bounded), grey for a
-    /// placeholder. Returns false for other elements, which lay out their children.
+    /// item with what the control shows ([`lode_dom::forms::control_text`], bounded). A
+    /// placeholder takes its style from `::placeholder` (color, font properties and opacity);
+    /// without a matching rule it keeps the default grey. Returns false for other elements,
+    /// which lay out their children.
     #[inline(never)]
     fn control_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
         let Some(ct) = lode_dom::forms::control_text(self.doc, el) else {
             return false;
         };
+        // Only a control showing actual placeholder text takes the `::placeholder` style.
+        let has_placeholder = ct.placeholder && !ct.text.is_empty();
         // An empty field, button or select keeps the height of one line (browsers give the inner
         // editor a line): a no-break space holds it, in any `white-space` mode.
         let text = if ct.text.is_empty() {
@@ -757,15 +761,29 @@ impl Builder<'_> {
             ct.text
         };
         {
-            let mut ts = boxed_text_style(style, 1.0);
-            if ct.placeholder {
-                ts.color = lode_css::Color {
-                    r: 117,
-                    g: 117,
-                    b: 117,
-                    a: 255,
-                };
-            }
+            let ts = match has_placeholder
+                .then(|| self.styles.placeholder_style(el))
+                .flatten()
+            {
+                Some(ps) => {
+                    // The placeholder's own opacity applies to its text; the control's opacity
+                    // still fades the whole box.
+                    let alpha = ps.opacity.clamp(0.0, 1.0);
+                    boxed_text_style(ps, alpha)
+                }
+                None => {
+                    let mut ts = boxed_text_style(style, 1.0);
+                    if ct.placeholder {
+                        ts.color = lode_css::Color {
+                            r: 117,
+                            g: 117,
+                            b: 117,
+                            a: 255,
+                        };
+                    }
+                    ts
+                }
+            };
             out.push(Child::Inline(InlineItem::Text {
                 node: el,
                 style: ts,

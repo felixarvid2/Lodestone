@@ -75,6 +75,92 @@ fn placeholder_paints_grey_only_while_the_value_is_empty() {
 }
 
 #[test]
+fn placeholder_uses_its_pseudo_element_style() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut s = ib();
+    s.width = LPA::Px(200.0);
+    let n = control(&mut d, p, "input", &[("placeholder", "Name")], s);
+    let mut ph = ib();
+    ph.color = Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    ph.font_size = 32.0;
+    ph.opacity = 0.5;
+    d.styles
+        .set_pseudo(n, lode_css::PseudoElement::Placeholder, ph);
+    let t = d.layout();
+    let b = get_any(&t, n);
+    assert_eq!(line_texts(b), ["Name"]);
+    let f = &b.lines[0].fragments[0];
+    assert_eq!(
+        f.color,
+        Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255
+        }
+    );
+    assert_eq!(f.font_size, 32.0);
+    assert_eq!(f.opacity, 0.5);
+    // Four characters at half the 32px size each: 4 * 16px.
+    assert_eq!(f.width, 64.0);
+    // The same control with a value shows the value with the element's style, not the
+    // placeholder's.
+    let mut d2 = Doc::new();
+    let (_, b2) = d2.html_body();
+    let p2 = para(&mut d2, b2, Some(400.0));
+    let n2 = control(
+        &mut d2,
+        p2,
+        "input",
+        &[("placeholder", "Name"), ("value", "Bob")],
+        ib_with(|s| s.width = LPA::Px(200.0)),
+    );
+    let mut ph = ib();
+    ph.color = Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    d2.styles
+        .set_pseudo(n2, lode_css::PseudoElement::Placeholder, ph);
+    let t2 = d2.layout();
+    let b2 = get_any(&t2, n2);
+    assert_eq!(line_texts(b2), ["Bob"]);
+    assert_ne!(b2.lines[0].fragments[0].color.r, 255);
+}
+
+#[test]
+fn placeholder_style_does_not_change_an_empty_control_without_placeholder_text() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let n = control(
+        &mut d,
+        p,
+        "input",
+        &[],
+        ib_with(|s| s.width = LPA::Px(200.0)),
+    );
+    let mut ph = ib();
+    ph.font_size = 32.0;
+    d.styles
+        .set_pseudo(n, lode_css::PseudoElement::Placeholder, ph);
+    let t = d.layout();
+    let b = get_any(&t, n);
+    let f = &b.lines[0].fragments[0];
+    // The no-break space that holds the line keeps the element's font, not the placeholder's.
+    assert_eq!(f.font_size, 16.0);
+}
+
+#[test]
 fn password_paints_bullets_and_buttons_their_label() {
     let b = layout_control(
         "input",
