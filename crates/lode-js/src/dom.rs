@@ -286,6 +286,8 @@ pub(crate) struct Shared {
     referrer: RefCell<String>,
     doc: Rc<RefCell<Document>>,
     map: RefCell<HashMap<NodeId, WeakGc<WrapCell>>>,
+    /// Static lists can follow an adopted node before its first wrapper exists.
+    snapshots: collections::snapshot::Pins,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
     scripts: RefCell<scripts::Created>,
@@ -321,6 +323,7 @@ impl Shared {
             referrer: RefCell::default(),
             doc,
             map: RefCell::new(HashMap::new()),
+            snapshots: Default::default(),
             released: RefCell::new(Vec::new()),
             scripts: RefCell::default(),
             protos,
@@ -369,6 +372,7 @@ impl Shared {
             }
         }
         self.map.borrow_mut().retain(|_, w| w.is_upgradable());
+        self.snapshots.sweep();
     }
 
     /// Attaches the page lease slot; false if one is attached already.

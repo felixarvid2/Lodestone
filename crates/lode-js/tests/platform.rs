@@ -1260,3 +1260,56 @@ fn live_lookup_argument_conversion_can_adopt_the_root() {
     "###,
     );
 }
+
+#[test]
+fn query_results_preserve_identity_across_partial_adoption() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    const result=m.querySelectorAll("p");
+    const first=a.firstChild; other.adoptNode(b);
+    ok(result.length===2 && result[0]===a && result.item(1)===b,"partial identity");
+    b.id="changed";
+    ok(result[1].ownerDocument===other && result[1].id==="changed","new owner");
+    let ids=[];result.forEach(n=>ids.push(n.id));
+    ok(ids.join()==="a,changed" && [...result][1]===b,"mixed documents");
+    other.adoptNode(a);
+    ok(result[0]===a && result[0].firstChild===first,"other root");
+    d.adoptNode(b);
+    ok(result[1]===b && result[1].ownerDocument===d,"second move");
+    "###,
+    );
+}
+
+#[test]
+fn mutation_node_lists_follow_old_nodes_after_adoption() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    const ob=new MutationObserver(()=>{});
+    ob.observe(m,{childList:true});
+    m.replaceChildren();
+    const removed=ob.takeRecords()[0].removedNodes;
+    other.adoptNode(a); other.adoptNode(b);
+    ok(removed.length===2 && removed[0]===a && removed[1]===b,"removed nodes");
+    d.adoptNode(a);
+    ok(removed[0]===a && removed[1]===b,"repeat");
+    "###,
+    );
+}
+
+#[test]
+fn node_list_for_each_keeps_identity_when_a_callback_adopts() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    const result=m.querySelectorAll("p");
+    let seen=[];
+    result.forEach((v,i)=>{if(!i)other.adoptNode(b);seen.push(v)});
+    ok(seen[0]===a && seen[1]===b,"updated during iteration");
+    "###,
+    );
+}
