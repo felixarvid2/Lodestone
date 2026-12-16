@@ -2694,6 +2694,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 
 ## Engine work, part 18 (Claude sessions)
 
+- [ ] (claude session) Release node wrappers retained after an uncaught exception
+  crosses a JavaScript call frame in Boa 0.22. See the pin test in `JS_GATE.md`.
+  Verify stack cleanup in the engine before taking a fix. Preserve global
+  declarations, error reporting, execution limits and ordinary exception delivery.
+
 - [x] (claude session) Contain engine panics: Boa 0.22's inline caches can index out of bounds
   (`vm/opcode/get/property.rs`) after page code turns a global or prototype accessor into a data
   property, also on main without any lazy binding, and the panic unwinds through the `View`. Wrap

@@ -1206,3 +1206,51 @@ fn attribute_limit_reclaims_removed_and_collected_entries_before_refusing() {
         s("data-k1023,true")
     );
 }
+
+#[test]
+fn token_cache_checks_for_host_edits_and_releases_the_element() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    f.doc.borrow_mut().set_attribute(f.a, "class", "x x y");
+    assert_eq!(
+        c.eval("var t=document.getElementById('a').classList, it=t.values(); [t.length,it.next().value].join()"),
+        s("2,x")
+    );
+    {
+        let mut d = f.doc.borrow_mut();
+        d.set_attribute(f.a, "class", "one two three");
+        assert!(!d.has_pending_mutations());
+        for expr in [
+            "t.length",
+            "t[0]",
+            "t.item(0)",
+            "t.contains('x')",
+            "Object.keys(t)",
+        ] {
+            // Catch inside the script so an uncaught call cannot leave
+            // this test's receiver on Boa 0.22's stack (see JS_GATE).
+            assert_eq!(
+                c.eval(&format!("try{{{expr};'missed'}}catch(e){{e.name}}")),
+                s("InvalidStateError"),
+                "{expr}"
+            );
+        }
+    }
+    assert_eq!(
+        c.eval("[t.length,t[0],it.next().value,t.contains('x'),Object.keys(t).join()].join()"),
+        s("3,one,two,false,0,1,2")
+    );
+    {
+        let mut d = f.doc.borrow_mut();
+        d.enable_mutation_log();
+        d.remove_attribute(f.a, "class");
+        d.take_mutations();
+    }
+    assert_eq!(
+        c.eval("t.length===0 && it.next().done && t.item(0)===null"),
+        Ok(Value::Bool(true))
+    );
+    c.eval("it=null;t=null;true").unwrap();
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}
