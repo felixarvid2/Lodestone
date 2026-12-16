@@ -114,6 +114,26 @@ fn token_writes_flush_custom_reactions_before_return_and_notify_before_later_pro
 }
 
 #[test]
+fn invoker_target_writes_queue_at_the_setter_including_removal_in_the_callback() {
+    check(
+        r#"
+        const button=document.createElement('button');
+        const mo=new MutationObserver(records=>{
+            out.push(records.map(r=>r.attributeName).join());
+            if (records.length===2) button.commandForElement=null;
+        });
+        mo.observe(button,{attributes:true});
+        Promise.resolve().then(()=>out.push('before'));
+        button.commandForElement=p;
+        Promise.resolve().then(()=>out.push('after'));
+        button.popoverTargetElement=p;
+        out.push('sync');
+    "#,
+        "sync|before|commandfor,popovertarget|after|commandfor",
+    );
+}
+
+#[test]
 fn disconnect_and_reobserve_replace_rules_without_replaying_edits() {
     check(
         r#"
