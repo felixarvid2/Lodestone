@@ -72,7 +72,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # Only a 404 means "not paused"; any other API error fails the gate, so the run stops.
         run: |
-          if ! tr ',' '\n' <<<"$AGENT_LANES" | tr -d ' ' | grep -qx "$AGENT_LANE"; then
+          # Only the two known lanes, spelled exactly: the agent step picks the token with a
+          # case-insensitive expression and the URL with a case-sensitive shell match.
+          case "$AGENT_LANE" in
+            openscale | runcomputer) ;;
+            *) echo "Unknown lane: $AGENT_LANE"; exit 1 ;;
+          esac
+          if ! tr ',' '\n' <<<"$AGENT_LANES" | tr -d ' ' | grep -Fqx -- "$AGENT_LANE"; then
             echo "Lane $AGENT_LANE is not in DEEPSEEK_LANES ($AGENT_LANES): not running."
             echo "paused=true" >> "$GITHUB_OUTPUT"
           elif out="$(gh api "repos/$GITHUB_REPOSITORY/contents/docs/agent/PAUSED?ref=main" --jq .path 2>&1)"; then
@@ -112,6 +118,10 @@ jobs:
       - id: base
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
+        with:
+          # One cache per lane: the agent runs its own commands, so a lane must never restore build
+          # output another lane's model could have written (its key would be in reach).
+          key: ${{ env.AGENT_LANE }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
@@ -155,7 +165,8 @@ jobs:
         run: |
           case "$AGENT_LANE" in
             runcomputer) url=https://api.runcomputer.id model="$RUNCOMPUTER_MODEL" ;;
-            *) url=https://api.openscale.so model="$AGENT_MODEL" ;;
+            openscale) url=https://api.openscale.so model="$AGENT_MODEL" ;;
+            *) echo "Unknown lane: $AGENT_LANE"; exit 1 ;;
           esac
           echo "Lane $AGENT_LANE: $model through $url" | tee -a "$GITHUB_STEP_SUMMARY"
           { echo "url=$url"; echo "model=$model"; } >> "$GITHUB_OUTPUT"
