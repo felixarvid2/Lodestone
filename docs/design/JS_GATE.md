@@ -399,6 +399,10 @@ lists the shared properties in definition order. Examples include
   script has read `visualViewport`. Resizing a window without observers needs no geometry
   binding. Forms, ranges and navigation bind method stand-ins without calling them.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `forms.js` installs the control reflectors, selection, numeric stepping,
+  focus, output and reset on first use. Reset walks a private bounded
+  snapshot of the form's controls. The original URL and text operations
+  remain available even if a page replaces the public descriptors.
 - `constraints.js` installs validity, control constraints and interactive
   submission on first use. Trusted activation and ElementInternals share
   its original submission and validation paths. The early form association

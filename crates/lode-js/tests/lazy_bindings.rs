@@ -174,6 +174,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof document.createElement('input').type",
         "typeof ValidityState",
         "typeof document.body.ariaLabel",
         "typeof CompositionEvent",
@@ -395,6 +396,11 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
         "typeof PromiseRejectionEvent",
+        "const x=document.createElement('input'); x.type='number';x.valueAsNumber=3;x.stepUp();String(x.valueAsNumber)",
+        "const x=document.createElement('textarea');x.setRangeText('hi');x.value+String(x.selectionEnd)",
+        "const o=document.createElement('output');o.value='two';o.value+o.defaultValue",
+        "document.body.focus();document.body.blur();typeof document.body.spellcheck",
+        "delete HTMLElement.prototype.focus;document.body.inputMode+typeof document.body.focus",
         "const f=document.createElement('form'); f.noValidate=true; String(f.checkValidity())+f.noValidate",
         "const i=document.createElement('input');i.setCustomValidity('x'); String(i.validity.customError)+i.validationMessage",
         "const t=document.createElement('textarea');t.maxLength=4; String(t.maxLength)+typeof ValidityState",
@@ -592,6 +598,7 @@ fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
     on_big_stack(|| {
         let cases = [
             "Object.freeze(Element.prototype); String(document.body.hasPointerCapture(77))",
+            "Object.freeze(HTMLInputElement.prototype);const field=document.createElement('input');field.type='text';field.placeholder='example';field.placeholder+field.type",
             "Object.freeze(HTMLInputElement.prototype);const input=document.createElement('input');input.minLength=2;String(input.validity.valid)+input.minLength",
             "Object.freeze(Element.prototype); document.body.ariaLabel='v'; document.body.ariaLabel",
             "Object.freeze(HTMLDialogElement.prototype);const d=document.createElement('dialog');d.returnValue='v';d.returnValue",
@@ -689,6 +696,9 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof document.body.inputMode",
+            "typeof document.createElement('input').labels",
+            "typeof document.createElement('input').type",
             "typeof ValidityState",
             "typeof document.createElement('input').validity",
             "typeof document.body.ariaLabel",
