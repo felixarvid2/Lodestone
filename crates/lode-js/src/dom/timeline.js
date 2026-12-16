@@ -29,7 +29,7 @@
         for(let i=0;i<a.length;i++)if(keep(a[i]))def(out,out.length,{__proto__:null,value:a[i],writable:true,enumerable:true,configurable:true});
         return sort(out,order);
     };
-    let capacity=250,resources=buffer(),navigation=null,paint=buffer(),pending=false;
+    let capacity=250,resourceDrops=0,resources=buffer(),navigation=null,paint=buffer(),pending=false;
     let loaded=false;
     const milestones={__proto__:null,domInteractive:0,domContentLoadedEventStart:0,domContentLoadedEventEnd:0,
         domComplete:0,loadEventStart:0,loadEventEnd:0};
@@ -91,7 +91,11 @@
                     if(P.mapGet(observers,o)!==s)continue;
                     const list=P.create(PerformanceObserverEntryList.prototype);
                     set(lists,list,records[i+2]);
-                    try{apply(s.callback,o,[list,o])}catch(e){queue(()=>{throw e})}
+                    // Only a callback consumes the report. Clear it before
+                    // invoking script so observe() can request another one.
+                    const options=s.report?{droppedEntriesCount:s.types.resource?resourceDrops:0}:{};
+                    s.report=false;
+                    try{apply(s.callback,o,[list,o,options])}catch(e){queue(()=>{throw e})}
                 }
             });
         }
@@ -140,8 +144,11 @@
                 throw new Type("Specify type or entryTypes");
             if(slot.one!==undefined&&slot.one!==one)
                 throw new Exception("Cannot switch observation mode","InvalidModificationError");
-            if(!any)return;
             let s=P.mapGet(observers,this);
+            if(!any){
+                if(s)s.report=true;
+                return;
+            }
             if(!s&&C.size(observers)>=64)quota();
             drain();
             slot.one=one;
@@ -149,6 +156,7 @@
                 s={__proto__:null,types,list:buffer(),callback:slot.callback};
                 P.mapSet(observers,this,s);
             }
+            s.report=true;
             if(one)s.types[key]=true;
             else s.types=types;
             if(buffered){
@@ -250,6 +258,9 @@
             add(resources,e);
             return;
         }
+        // Count misses at the primary buffer, even if a later notification
+        // recovers space. Delivery to interested observers is independent.
+        if(resources.length>=capacity)resourceDrops++;
         if(!overflow){
             overflow=buffer();
             queue(refill);

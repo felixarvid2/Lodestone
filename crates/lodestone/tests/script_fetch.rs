@@ -1355,11 +1355,12 @@ fn timeline_filters_cross_origin_sizes_and_delivers_buffered_entries() {
             &mut v,
             r#"
           po.disconnect();
-          const buff=new PerformanceObserver(list=>console.log(list.getEntriesByName('https://a.test/own').length,seen));
+          const buff=new PerformanceObserver((list,obs,options)=>console.log(
+              list.getEntriesByName('https://a.test/own').length,seen,options?.droppedEntriesCount));
           buff.observe({type:'resource',buffered:true});
         "#,
         );
-        assert_eq!(logs, ["1 2"]);
+        assert_eq!(logs, ["1 2 1"]);
     })
 }
 #[test]
