@@ -1430,3 +1430,66 @@ fn live_indices_resolve_the_root_again_after_argument_conversion() {
     "###,
     );
 }
+
+#[test]
+fn node_list_iteration_reads_the_current_item_until_exhausted() {
+    check(
+        r###"
+
+    const live=m.childNodes, fixed=m.querySelectorAll("p");
+    ok(live.values===live[Symbol.iterator] && fixed.values===fixed[Symbol.iterator],"alias");
+    ok(live.keys.length===0 && live.entries.length===0,"arity");
+    const keys=live.keys(),entries=live.entries(),values=live.values(),orig=fixed.entries();
+    ok(keys.next().value===0 && entries.next().value[1]===a && values.next().value===a,"first");
+    a.remove();m.append("text");
+    const pair=entries.next().value;
+    ok(keys.next().value===1 && pair[0]===1 && pair[1]===m.lastChild &&
+        values.next().value===m.lastChild,"after removal");
+    m.append(a);ok(entries.next().value[1]===a && values.next().value===a && keys.next().value===2,"append");
+    ok(keys.next().done && entries.next().done && values.next().done,"done");
+    m.append("extra");
+    ok(keys.next().done && entries.next().done && values.next().done,"stay done");
+    ok(orig.next().value[1]===a && orig.next().value[1]===b && orig.next().done,"static");
+    ok(m.children.keys===undefined && m.children.entries===undefined,"html surface");
+    "###,
+    );
+}
+
+#[test]
+fn node_list_iteration_survives_page_changes_and_checks_receivers() {
+    check(
+        r###"
+
+    const list=m.childNodes;
+    const trap=()=>{throw Error("unexpected lookup")};
+    const keys=NodeList.prototype.keys, entries=NodeList.prototype.entries;
+    Array.prototype.keys=Array.prototype.entries=Array.prototype.values=trap;
+    const it=entries.call(list), k=keys.call(list);
+    ok(it[Symbol.iterator]()===it && it.next().value[1]===a && k.next().value===0,"iterator");
+    throws("TypeError",()=>entries.call({}));
+    throws("TypeError",()=>keys.call(new Proxy(list,{get:trap})));
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    other.adoptNode(m);m.replaceChildren(b,a);
+    ok(it.next().value[1]===a,"iterator after adoption");
+    "###,
+    );
+}
+
+#[test]
+fn node_list_for_each_skips_removed_positions_and_uses_initial_length() {
+    check(
+        r###"
+
+    const list=m.childNodes, added=d.createElement("span"), t={};
+    const seen=[];
+    list.forEach(function(el,i,self){
+        ok(this===t && self===list,"receiver");seen.push(el);
+        if(!i){a.remove();m.append(added);m.append(a);}
+    },t);
+    ok(seen.length===2 && seen[0]===a && seen[1]===added,"replacement");
+    let hits=0;
+    list.forEach(()=>{hits++;m.replaceChildren()});
+    ok(hits===1,"shrink");
+    "###,
+    );
+}

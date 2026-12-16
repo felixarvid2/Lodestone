@@ -9,8 +9,8 @@
 //! the proxy as receiver, as for a platform object; `Object.getPrototypeOf(list)` is the interface
 //! prototype as usual; `Object.keys`,
 //! `Object.getOwnPropertyDescriptor(list, 0)` and `for ... in` do not see the indices (no
-//! `ownKeys` trap). Iteration (`values`, `Symbol.iterator`) walks a snapshot of the nodes taken
-//! when the iterator is created.
+//! `ownKeys` trap). NodeList iterators read each position on demand. HTMLCollection
+//! iteration takes a snapshot when the iterator is created.
 //!
 //! Live queries on tree structure and attributes can resume a forward index
 //! walk in the same revision. Other lists can depend on live form state and
@@ -42,6 +42,11 @@ struct Unwrap {
     reflect_get: JsObject,
 }
 
+struct Iterators {
+    keys: JsObject,
+    entries: JsObject,
+}
+
 /// Captures what [`this_collection`] and the `get` trap need; call before any page script.
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     if ctx.get_data::<Unwrap>().is_some() {
@@ -55,6 +60,17 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         .as_object()
         .ok_or_else(illegal)?
         .clone();
+    // Capture before the page can replace the Array prototype methods.
+    let array = ctx.intrinsics().constructors().array().prototype();
+    let keys = array
+        .get(js_string!("keys"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?;
+    let entries = array
+        .get(js_string!("entries"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?;
+    ctx.insert_data(Iterators { keys, entries });
     let targets = JsWeakMap::new(ctx);
     ctx.insert_data(Unwrap {
         targets,
@@ -564,7 +580,7 @@ fn item(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     Ok(item_value(&t, index as usize)?.unwrap_or_else(JsValue::null))
 }
 
-/// The nodes as an array of wrappers (the snapshot iterators and `forEach` walk).
+/// Snapshot for HTMLCollection iteration, including state-dependent lists.
 fn snapshot(this: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsValue>> {
     with_collection(this, ctx, |c| match c {
         Collection::Static(list) => list
@@ -582,22 +598,60 @@ fn snapshot(this: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsValue>> {
     })
 }
 
-fn values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+fn html_values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let items = snapshot(this, ctx)?;
     let array = JsArray::from_iter(items, ctx);
     let values = ctx.intrinsics().objects().array_prototype_values();
     values.call(&array.into(), &[], ctx)
 }
 
+// Pass the public list to the original Array iterators. They read length
+// and the next index on each step. No private target escapes, even if a
+// page changes the list prototype after creating the iterator.
+fn keys(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_collection(this, ctx)?;
+    let f = ctx
+        .get_data::<Iterators>()
+        .ok_or_else(illegal)?
+        .keys
+        .clone();
+    f.call(this, &[], ctx)
+}
+
+fn entries(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_collection(this, ctx)?;
+    let f = ctx
+        .get_data::<Iterators>()
+        .ok_or_else(illegal)?
+        .entries
+        .clone();
+    f.call(this, &[], ctx)
+}
+
+fn values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_collection(this, ctx)?;
+    let f = ctx.intrinsics().objects().array_prototype_values();
+    f.call(this, &[], ctx)
+}
+
 fn for_each(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let target = this_collection(this, ctx)?;
     let Some(callback) = args.first().and_then(JsValue::as_callable) else {
         return Err(type_error(
             "Failed to execute 'forEach' on 'NodeList': parameter 1 is not of type 'Function'.",
         ));
     };
     let this_arg = args.get(1).cloned().unwrap_or_default();
-    // An earlier callback can move a later node to another arena.
-    for (i, node) in snapshot(this, ctx)?.into_iter().enumerate() {
+    // Fix the initial length, but resolve each surviving position after
+    // earlier callbacks. Never borrow the list or document across script.
+    let len = target
+        .downcast_ref::<Collection>()
+        .ok_or_else(illegal)?
+        .len()?;
+    for i in 0..len {
+        let Some(node) = item_value(&target, i)? else {
+            break;
+        };
         callback.call(
             &this_arg,
             &[node, JsValue::from(i as f64), this.clone()],
@@ -627,21 +681,26 @@ pub(super) fn html_collection_members(b: &mut Builder<'_>) {
         }
     });
     b.method(
-        boa_engine::NativeFunction::from_fn_ptr(values),
+        NativeFunction::from_fn_ptr(html_values),
         iterator_binding(),
         0,
     );
 }
 
-/// `NodeList.prototype`: `length`, `item`, `forEach`, `values` and iteration.
+/// `NodeList.prototype`: indexed access, `forEach` and value iterators.
 pub(super) fn node_list_members(b: &mut Builder<'_>) {
     getter(b, "length", length);
     method(b, "item", 1, item);
     method(b, "forEach", 1, for_each);
-    method(b, "values", 0, values);
-    b.method(
-        boa_engine::NativeFunction::from_fn_ptr(values),
-        iterator_binding(),
-        0,
-    );
+    method(b, "keys", 0, keys);
+    method(b, "entries", 0, entries);
+    let values =
+        FunctionObjectBuilder::new(b.context().realm(), NativeFunction::from_fn_ptr(values))
+            .name(js_string!("values"))
+            .length(0)
+            .build();
+    let attr =
+        boa_engine::property::Attribute::WRITABLE | boa_engine::property::Attribute::CONFIGURABLE;
+    b.property(js_string!("values"), values.clone(), attr);
+    b.property(JsSymbol::iterator(), values, attr);
 }

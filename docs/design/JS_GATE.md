@@ -393,8 +393,8 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
   `setAttribute`, `removeAttribute`; `documentElement`, `getElementById`, `createElement`,
   `createTextNode`, `createComment`; `getElementsByTagName` and `getElementsByClassName` (live
   `HTMLCollection`: `length`, `item`, indexed access, iteration), `querySelector` and
-  `querySelectorAll` (static `NodeList`: `length`, `item`, indexed access, `forEach`, `values`,
-  iteration) on `Document` and `Element`, matched by the cascade's own selector matcher
+  `querySelectorAll` (static `NodeList`: `length`, `item`, indexed access, `forEach`, `keys`,
+  `values`, `entries`, iteration) on `Document` and `Element`, matched by the cascade's own selector matcher
   (`lode_css::SelectorList`; a bad selector is a `SyntaxError` `DOMException`; no stylesheet or layout
   is needed, interaction states come from the document); `appendChild`, `insertBefore`, `removeChild`,
   `replaceChild`, `remove` with the DOM Standard's pre-insertion validity (`HierarchyRequestError`,
@@ -1029,7 +1029,10 @@ levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scri
 ### DOM traversal, mutation and document lifecycle
 
 The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a read-only
-`NamedNodeMap`. `children` and `childNodes` are live collections. Parent, child and
+`NamedNodeMap`. `children` and `childNodes` are live collections. NodeList iterators
+read each position when advanced, so a change to `childNodes` affects the next step
+while query results keep their fixed membership. `forEach` uses the initial length
+and visits the positions that still exist. Parent, child and
 sibling navigation, `contains`, `matches` and `closest` work on detached trees too.
 Selector matching shares the cascade matcher and its work budgets. `:scope` stays
 bound to the starting element throughout `closest`.

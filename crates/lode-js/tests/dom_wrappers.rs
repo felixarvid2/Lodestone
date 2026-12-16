@@ -917,3 +917,37 @@ fn cached_lengths_and_indices_honor_exclusive_host_access() {
         assert!(c.eval(expr).is_err(), "{expr}");
     }
 }
+
+#[test]
+fn node_list_iterators_only_wrap_the_nodes_they_return() {
+    let f = fixture();
+    let first = {
+        let mut d = f.doc.borrow_mut();
+        let mut first = None;
+        for _ in 0..2048 {
+            let n = d.create_element("span", vec![]);
+            first.get_or_insert(n);
+            d.append_child(f.a, n).unwrap();
+        }
+        first.unwrap()
+    };
+    let mut c = ctx_with(&f);
+    let initial = c.tracked_wrappers();
+    assert_eq!(
+        c.eval("var result=document.querySelectorAll('span'), entries=result.entries(), values=result.values();Array.from(result.keys()).length"),
+        Ok(Value::Number(2048.0))
+    );
+    assert_eq!(c.tracked_wrappers(), initial);
+    c.eval("result=null;true").unwrap();
+    c.collect_garbage();
+    assert!(f.doc.borrow().is_pinned(first));
+    assert_eq!(
+        c.eval("var pair=entries.next().value;pair[0]===0 && pair[1]===values.next().value"),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(c.tracked_wrappers(), initial + 1);
+    c.eval("entries=values=pair=null;true").unwrap();
+    c.collect_garbage();
+    assert_eq!(c.tracked_wrappers(), initial);
+    assert!(!f.doc.borrow().is_pinned(first));
+}
