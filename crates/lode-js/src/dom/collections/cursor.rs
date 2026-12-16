@@ -50,7 +50,7 @@ impl Cursor {
         src: &Source,
     ) -> usize {
         if !src.tree_only() {
-            if let Some(ids) = src.control_ids(shared, d, root) {
+            if let Some(ids) = src.indexed_ids(shared, d, root) {
                 return ids.len();
             }
             return src.iter(shared, d, root, None).count();
@@ -70,7 +70,7 @@ impl Cursor {
         i: usize,
     ) -> Option<NodeId> {
         if !src.tree_only() {
-            if let Some(ids) = src.control_ids(shared, d, root) {
+            if let Some(ids) = src.indexed_ids(shared, d, root) {
                 return ids.get(i).copied();
             }
             return src.iter(shared, d, root, None).nth(i);
