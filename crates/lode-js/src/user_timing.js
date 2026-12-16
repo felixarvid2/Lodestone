@@ -17,14 +17,14 @@
         if (!count) throw new Invalid("Missing entry name or type");
         return string(value);
     }
-    function store(name, entryType, startTime, duration, detail) {
+    function store(name, entryType, startTime, duration, detail, record = true) {
         // Options getters may already have filled the final slot. Do not
         // clone arbitrary detail for an entry we cannot retain.
-        if (entries.length >= 256 || name.length > 1024)
+        if ((record && entries.length >= 256) || name.length > 1024)
             throw new Exception("User Timing limit", "QuotaExceededError");
         const copy = detail === undefined ? null : clone(detail);
         const entry = freeze({ name, entryType, startTime, duration, detail: copy });
-        push(entries, entry);
+        if (record) push(entries, entry);
         return entry;
     }
     function time(value) {
@@ -43,11 +43,13 @@
     }
     const object = v => v !== null && (typeof v === "object" || typeof v === "function");
     const endpoint = v => v === undefined || typeof v === "number" ? v : string(v);
-    function mark(name, options = undefined) {
-        name = required(name, arguments.length);
+    function buildMark(name, options, record) {
         if (options != null && !object(options)) throw new Invalid("Expected mark options");
         const detail = options?.detail, start = options?.startTime;
-        return store(name, "mark", start === undefined ? now() : time(start), 0, detail);
+        return store(name, "mark", start === undefined ? now() : time(start), 0, detail, record);
+    }
+    function mark(name, options = undefined) {
+        return buildMark(required(name, arguments.length), options, true);
     }
     function measure(name, from = undefined, to = undefined) {
         name = required(name, arguments.length);
@@ -108,4 +110,7 @@
     };
     for (const key of Object.keys(methods))
         define(performance, { [key]: {__proto__: null, value: methods[key], configurable: true, writable: true} });
+    // The DOM constructor uses the same conversions, limits and clone
+    // operation but never records the result in the User Timing buffer.
+    return (name, options) => buildMark(string(name), options, false);
 })(performance);

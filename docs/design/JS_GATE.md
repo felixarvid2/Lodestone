@@ -568,8 +568,8 @@ lists the shared properties in definition order. Examples include
   `CustomElementRegistry`. Only the first successful definition connects the
   registry to the construction, adoption and reaction hooks. References saved
   before that point keep working, including when their prototypes are frozen.
-- `timeline.js` installs PerformanceObserver and the timeline methods on the
-  original performance object. The first read drains the bounded native buffer,
+- `timeline.js` installs PerformanceObserver, PerformanceMark, PerformanceMeasure
+  and the timeline methods on the original performance object. The first read drains the bounded native buffer,
   using the initial document URL even after same-document navigation. Neither
   a paint nor a call to `performance.now()` installs the binding.
 - `permissions.js` installs the clipboard, permission snapshots, activation and
@@ -1332,6 +1332,12 @@ uses the top layer and exits on Escape or exitFullscreen. A second top layer pre
 The host manages the OS window. PermissionStatus is a snapshot.
 
 ### Performance timeline and messaging
+
+Recorded marks and measures retain one public PerformanceEntry object across
+queries and observer delivery. The timeline stores up to 256 user entries.
+`new PerformanceMark(name, options)` creates a detached mark without adding
+it to the timeline or notifying an observer. It uses the same limit of 1,024
+UTF-16 units for names and the same structured-clone limits for detail.
 
 PerformanceObserver reads User Timing, navigation, resource and paint entries on the
 performance.now clock. It supports entryTypes or type with buffered delivery. A pump delivers
