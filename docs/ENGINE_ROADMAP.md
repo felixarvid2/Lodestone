@@ -133,6 +133,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   so these settings have no visible effect.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
+- CSS Writing Modes 4 `writing-mode` and `text-orientation` (`lode-css`): **Partial**. Both are parsed,
+  inherited and serialized (SVG 1.1 aliases mapped, `sideways-*` invalid). Layout and painting are
+  still horizontal in every mode and logical properties still resolve as `horizontal-tb`; vertical
+  block and inline flow are planned in the backlog (part 28).
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,

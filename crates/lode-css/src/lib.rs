@@ -1071,6 +1071,33 @@ pub enum Direction {
     Rtl,
 }
 
+/// `writing-mode` (CSS Writing Modes 4 §3.1; inherited). The SVG 1.1 values are mapped to these
+/// at parse time (`lr`, `lr-tb`, `rl`, `rl-tb` to `horizontal-tb`; `tb`, `tb-rl` to
+/// `vertical-rl`). `sideways-rl` and `sideways-lr` are not supported.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum WritingMode {
+    #[default]
+    HorizontalTb,
+    VerticalRl,
+    VerticalLr,
+}
+
+impl WritingMode {
+    /// Whether the block flow direction is horizontal (the inline axis is vertical).
+    pub fn is_vertical(self) -> bool {
+        self != WritingMode::HorizontalTb
+    }
+}
+
+/// `text-orientation` (CSS Writing Modes 4 §5.1; inherited). Only affects vertical writing modes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextOrientation {
+    #[default]
+    Mixed,
+    Upright,
+    Sideways,
+}
+
 /// `unicode-bidi` (CSS Writing Modes 3 §2.4; not inherited).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum UnicodeBidi {
@@ -2592,6 +2619,10 @@ pub struct ComputedStyle {
     pub direction: Direction,
     /// Not inherited.
     pub unicode_bidi: UnicodeBidi,
+    /// `writing-mode`; computed and inherited. Layout is still horizontal in every mode.
+    pub writing_mode: WritingMode,
+    /// `text-orientation`; computed and inherited.
+    pub text_orientation: TextOrientation,
     /// `white-space-collapse` (inherited): decides collapsing; the `white-space` shorthand sets
     /// it together with `text-wrap-mode`.
     pub white_space_collapse: WhiteSpaceCollapse,
@@ -2990,6 +3021,8 @@ impl Default for ComputedStyle {
             text_align_last: TextAlignLast::Auto,
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
+            writing_mode: WritingMode::HorizontalTb,
+            text_orientation: TextOrientation::Mixed,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
             text_wrap_style: TextWrapStyle::Auto,

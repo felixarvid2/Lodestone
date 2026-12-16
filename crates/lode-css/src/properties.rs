@@ -29,9 +29,9 @@ use crate::{
     ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
     MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
     OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarWidth, TableLayout, TextAlign,
-    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
-    TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign,
-    Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
+    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOrientation, TextOverflow,
+    TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
+    VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -236,6 +236,8 @@ pub(crate) enum Prop {
     ContainerName,
     Direction,
     UnicodeBidi,
+    WritingMode,
+    TextOrientation,
     ObjectFit,
     ObjectPosition,
     ImageRendering,
@@ -455,6 +457,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ContainerName,
     Prop::Direction,
     Prop::UnicodeBidi,
+    Prop::WritingMode,
+    Prop::TextOrientation,
     Prop::ObjectFit,
     Prop::ObjectPosition,
     Prop::ImageRendering,
@@ -568,6 +572,8 @@ impl Prop {
                 | Prop::TextAlign
                 | Prop::TextAlignLast
                 | Prop::Direction
+                | Prop::WritingMode
+                | Prop::TextOrientation
                 | Prop::WhiteSpaceCollapse
                 | Prop::TextWrapMode
                 | Prop::TextWrapStyle
@@ -738,6 +744,8 @@ pub(crate) enum Value {
     TextAlignLast(TextAlignLast),
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
+    WritingMode(WritingMode),
+    TextOrientation(TextOrientation),
     WhiteSpaceCollapse(WhiteSpaceCollapse),
     TextWrapMode(TextWrapMode),
     TextWrapStyle(TextWrapStyle),
@@ -1272,6 +1280,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-align-last" => vec![Prop::TextAlignLast],
         "direction" => vec![Prop::Direction],
         "unicode-bidi" => vec![Prop::UnicodeBidi],
+        "writing-mode" => vec![Prop::WritingMode],
+        "text-orientation" => vec![Prop::TextOrientation],
         "white-space" => vec![Prop::WhiteSpaceCollapse, Prop::TextWrapMode],
         "white-space-collapse" => vec![Prop::WhiteSpaceCollapse],
         "text-wrap" => vec![Prop::TextWrapMode, Prop::TextWrapStyle],
@@ -4409,6 +4419,26 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::UnicodeBidi, Value::UnicodeBidi(b));
+        }
+        "writing-mode" => {
+            // CSS Writing Modes 4 §3.1. `sideways-rl` and `sideways-lr` are not supported (the
+            // declaration is invalid). The SVG 1.1 values map as the spec's table says.
+            let m = match kw(one()?)?.as_str() {
+                "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb" => WritingMode::HorizontalTb,
+                "vertical-rl" | "tb" | "tb-rl" => WritingMode::VerticalRl,
+                "vertical-lr" => WritingMode::VerticalLr,
+                _ => return None,
+            };
+            spec(out, Prop::WritingMode, Value::WritingMode(m));
+        }
+        "text-orientation" => {
+            let o = match kw(one()?)?.as_str() {
+                "mixed" => TextOrientation::Mixed,
+                "upright" => TextOrientation::Upright,
+                "sideways" => TextOrientation::Sideways,
+                _ => return None,
+            };
+            spec(out, Prop::TextOrientation, Value::TextOrientation(o));
         }
         "white-space" => {
             // `normal | pre | pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>`;

@@ -107,9 +107,9 @@ use crate::{
     Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, Gap, GenericFamily,
     Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, ListStylePosition,
     ListStyleType, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position, SizeKeyword,
-    TabSize, TextAlign, TextDecorationSkipInk, TextDecorationStyle, TextOverflow, TextTransform,
-    TransformFunction, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpaceCollapse,
-    WordBreak,
+    TabSize, TextAlign, TextDecorationSkipInk, TextDecorationStyle, TextOrientation, TextOverflow,
+    TextTransform, TransformFunction, UnicodeBidi, UserSelect, VerticalAlign, Visibility,
+    WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 
 /// The used values of a box (CSSOM §6.5: `width`, `height`, the margins, the paddings and the
@@ -1290,6 +1290,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("text-emphasis-style", |s, _| text::emphasis(s)),
     ("text-indent", |s, _| lp(s.text_indent.clone())),
+    ("text-orientation", |s, _| {
+        match s.text_orientation {
+            TextOrientation::Mixed => "mixed",
+            TextOrientation::Upright => "upright",
+            TextOrientation::Sideways => "sideways",
+        }
+        .into()
+    }),
     ("text-overflow", |s, _| {
         match s.text_overflow {
             TextOverflow::Clip => "clip",
@@ -1409,6 +1417,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("word-spacing", |s, _| spacing(s.word_spacing)),
+    ("writing-mode", |s, _| {
+        match s.writing_mode {
+            WritingMode::HorizontalTb => "horizontal-tb",
+            WritingMode::VerticalRl => "vertical-rl",
+            WritingMode::VerticalLr => "vertical-lr",
+        }
+        .into()
+    }),
     ("z-index", |s, _| {
         s.z_index.map_or("auto".into(), |z| z.to_string())
     }),
