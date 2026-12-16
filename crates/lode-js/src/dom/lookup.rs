@@ -1,5 +1,5 @@
-//! Lookup: `getElementById`, `getElementsByTagName`, `getElementsByClassName`, `querySelector`
-//! and `querySelectorAll`.
+//! Lookup: `getElementById`, `getElementsByTagName`, `getElementsByTagNameNS`,
+//! `getElementsByClassName`, `querySelector` and `querySelectorAll`.
 //!
 //! Selectors go through `lode_css::SelectorList`, the parser and matcher of the cascade, run over
 //! the bare document (see `lode_css::query` for what that supports: no computed-style
@@ -46,6 +46,39 @@ fn get_elements_by_tag_name(
     let name = arg_string_required(args, 0, ctx, "getElementsByTagName")?;
     let (id, shared) = this_parent_node(this)?;
     collections::new_by_tag_name(ctx, &shared, id, &name)
+}
+
+fn get_elements_by_tag_name_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+    document: bool,
+) -> JsResult<JsValue> {
+    let receiver = if document {
+        super::this_document
+    } else {
+        this_element
+    };
+    receiver(this)?;
+    if args.len() < 2 {
+        return Err(super::type_error(
+            "getElementsByTagNameNS requires a namespace and a local name",
+        ));
+    }
+    let uri = if args[0].is_null_or_undefined() {
+        String::new()
+    } else {
+        arg_string(args, 0, ctx)?
+    };
+    let local = arg_string(args, 1, ctx)?;
+    let (id, shared) = receiver(this)?;
+    collections::live_list(
+        ctx,
+        &shared,
+        id,
+        collections::Source::Namespace { uri, local },
+        true,
+    )
 }
 
 fn get_elements_by_class_name(
@@ -132,6 +165,9 @@ fn parent_node_members(b: &mut Builder<'_>) {
 /// `Element.prototype`: the lookup methods.
 pub(super) fn element_members(b: &mut Builder<'_>) {
     parent_node_members(b);
+    method(b, "getElementsByTagNameNS", 2, |t, a, c| {
+        get_elements_by_tag_name_ns(t, a, c, false)
+    });
     method(b, "matches", 1, |t, a, c| closest(t, a, c, false));
     method(b, "closest", 1, |t, a, c| closest(t, a, c, true));
 }
@@ -140,6 +176,9 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
 pub(super) fn document_members(b: &mut Builder<'_>) {
     method(b, "getElementById", 1, get_element_by_id);
     parent_node_members(b);
+    method(b, "getElementsByTagNameNS", 2, |t, a, c| {
+        get_elements_by_tag_name_ns(t, a, c, true)
+    });
 }
 
 pub(super) fn fragment_members(b: &mut Builder<'_>) {
