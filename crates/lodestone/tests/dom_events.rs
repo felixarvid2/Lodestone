@@ -3586,3 +3586,49 @@ fn beforeinput_can_move_the_live_selection_but_cannot_redirect_the_edit_outside_
         );
     });
 }
+
+#[test]
+fn picked_files_restyle_controls_and_owners_without_attribute_records() {
+    big_stack(|| {
+        use lodestone::{PickedFile, WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html>
+            <style>
+                body{margin:0} input{display:block;height:50px}
+                input:invalid{width:111px} input:valid{width:141px}
+                form:invalid{width:161px} form:valid{width:191px}
+            </style>
+            <form><input type=file name=a required><input type=file name=b required></form>
+            <script>
+                const [a,b]=document.querySelectorAll("input"), form=a.form;
+                const read=()=>console.log(getComputedStyle(b).width,
+                    getComputedStyle(form).width, b.validity.valueMissing);
+                new MutationObserver(()=>console.log("unexpected attribute"))
+                    .observe(form,{attributes:true,subtree:true});
+            </script>"#,
+            |r| match r {
+                R::Picker { .. } => D::Files(vec![PickedFile {
+                    name: "x".into(),
+                    content_type: "text/plain".into(),
+                    last_modified: 17,
+                    bytes: vec![97],
+                }]),
+                _ => D::Deny,
+            },
+        );
+        settle(&mut v);
+        click_row(&mut v, 0);
+        settle(&mut v);
+        for (code, expected) in [
+            ("read()", "111px 161px true"),
+            ("b.files=a.files;read()", "141px 191px false"),
+            ("b.value='';read()", "111px 161px true"),
+            ("b.files=a.files;read()", "141px 191px false"),
+            ("form.reset();read()", "111px 161px true"),
+        ] {
+            v.evaluate_script(code);
+            let events = settle(&mut v);
+            assert_eq!(messages(&events), [expected], "{code}: {events:?}");
+        }
+    });
+}
