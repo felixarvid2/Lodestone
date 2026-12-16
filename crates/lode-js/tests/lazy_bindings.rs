@@ -1558,3 +1558,90 @@ fn a_wrapped_getter_can_delegate_after_the_first_script() {
         }
     });
 }
+
+#[test]
+fn resource_timing_refills_with_the_original_entries_after_a_listener_grows_the_buffer() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          const seen=[], notices=[];
+          performance.setResourceTimingBufferSize(1);
+          const observer=new PerformanceObserver(l=>seen.push(...l.getEntries()));
+          observer.observe({type:"resource"});
+          performance.addEventListener("resourcetimingbufferfull",()=>{
+              notices.push(performance.getEntriesByType("resource").length);
+              performance.setResourceTimingBufferSize(3);
+          });
+        "#,
+        )
+        .unwrap();
+        for name in ["a", "b", "c"] {
+            c.record_timing(name, "script");
+        }
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval(
+                r#"
+          const saved=performance.getEntriesByType("resource");
+          notices.join()==="1" && seen.length===3 && saved.length===3 &&
+          saved.every((v,i)=>v===seen[i]) && saved.map(v=>v.name).join()==="a,b,c"
+        "#
+            ),
+            Ok(Value::Bool(true))
+        );
+    });
+}
+
+#[test]
+fn resource_timing_clear_in_the_handler_preserves_waiting_records_in_order() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          const received=[];
+          const names=()=>performance.getEntriesByType("resource").map(e=>e.name).join();
+          performance.setResourceTimingBufferSize(1);
+          performance.onresourcetimingbufferfull=()=>{
+              received.push(names());
+              performance.clearResourceTimings();
+          };
+        "#,
+        )
+        .unwrap();
+        for name in ["one", "two", "three"] {
+            c.record_timing(name, "img");
+        }
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval("received.join()+'|'+names()"),
+            Ok(Value::String("one,two|three".into()))
+        );
+    });
+}
+
+#[test]
+fn resource_timing_stops_without_progress_and_allows_the_next_overflow_to_notify() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          let notices=0;
+          performance.setResourceTimingBufferSize(0);
+          performance.onresourcetimingbufferfull=()=>{++notices};
+        "#,
+        )
+        .unwrap();
+        for name in ["first", "next"] {
+            c.record_timing(name, "script");
+            c.flush_timeline().unwrap().unwrap();
+        }
+        assert_eq!(
+            c.eval("notices===2 && !performance.getEntriesByType('resource').length"),
+            Ok(Value::Bool(true))
+        );
+    });
+}

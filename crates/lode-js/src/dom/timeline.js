@@ -21,7 +21,7 @@
         for(let i=0;i<a.length;i++)if(keep(a[i]))def(out,out.length,{__proto__:null,value:a[i],writable:true,enumerable:true,configurable:true});
         return sort(out,order);
     };
-    let capacity=250,resources=buffer(),full=false,navigation=null,paint=buffer(),pending=false;
+    let capacity=250,resources=buffer(),navigation=null,paint=buffer(),pending=false;
     let loaded=false;
     const milestones={__proto__:null,domInteractive:0,domContentLoadedEventStart:0,domContentLoadedEventEnd:0,
         domComplete:0,loadEventStart:0,loadEventEnd:0};
@@ -191,6 +191,38 @@
         get(){return handler},
         set(fn){drain();handler=typeof fn==="function"?fn:null}
     });
+    // Resource Timing maintains a secondary buffer while its notification
+    // is pending. Observers already received these entries. Never emit again.
+    let overflow=null;
+    function refill(){
+        const waiting=overflow;
+        let i=0;
+        try{
+            while(i<waiting.length){
+                if(resources.length>=capacity){
+                    const ev=new E("resourcetimingbufferfull");
+                    P.dispatchEvent(target,ev);
+                    if(handler)apply(handler,p,[ev]);
+                }
+                // A listener may have cleared or enlarged the primary buffer.
+                // Without progress discard the rest of this batch.
+                if(resources.length>=capacity)break;
+                while(i<waiting.length&&resources.length<capacity)add(resources,waiting[i++]);
+            }
+        }finally{overflow=null}
+    }
+    function keepResource(e){
+        if(!overflow&&resources.length<capacity){
+            add(resources,e);
+            return;
+        }
+        if(!overflow){
+            overflow=buffer();
+            queue(refill);
+        }
+        // Also bound work if notifications synchronously append more entries.
+        if(overflow.length<512)add(overflow,e);
+    }
     function drain(){
         if(!navigation)navigation=record(initialURL(),"navigation",0,0,0,0);
         const batch=takeNative();
@@ -210,15 +242,7 @@
             }else{
                 const e=record(name,kind,min(end,start),end,size,status);
                 emit(e);
-                if(resources.length<capacity)add(resources,e);
-                else if(!full){
-                    full=true;
-                    queue(()=>{
-                        const ev=new E("resourcetimingbufferfull");
-                        P.dispatchEvent(target,ev);
-                        if(handler)apply(handler,p,[ev]);
-                    });
-                }
+                keepResource(e);
             }
         }
     }
@@ -241,8 +265,8 @@
         getEntries:entries,
         getEntriesByType(type){return byType(str(type))},
         getEntriesByName(name,type){return byType(type===undefined?undefined:str(type),str(name))},
-        setResourceTimingBufferSize(n){const size=toNumber(n)>>>0;drain();capacity=min(1024,size);full=false},
-        clearResourceTimings(){drain();resources=buffer();full=false}
+        setResourceTimingBufferSize(n){const size=toNumber(n)>>>0;drain();capacity=min(1024,size)},
+        clearResourceTimings(){drain();resources=buffer()}
     };
     const keys=keysOf(methods);
     for(let i=0;i<keys.length;i++){
