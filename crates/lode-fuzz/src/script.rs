@@ -173,6 +173,64 @@ const PROBES: &[&str] = &[
         return rs.length===2&&rs[0].target===t&&rs[1].target===t
             &&rs[0].oldValue===old&&rs[1].oldValue===old+n;
     "#,
+    r#"
+        const e=document.createElement("b"), map=e.attributes, name="data-k"+n;
+        e.id="i"+n;
+        e.setAttribute(name,String(n));
+        e.setAttribute("length",String(m));
+        const first=map[name], it=map[Symbol.iterator]();
+        if(it.next().value!==map.id || Object.keys(map).join()!=="0,1,2")return false;
+        e.setAttribute(name,String(m));
+        e.removeAttribute(name);
+        e.setAttribute(name,"new");
+        const desc=Object.getOwnPropertyDescriptor(map,name);
+        return first.ownerElement===null && first.value===String(m)
+            && desc.value===map[2] && !desc.enumerable && !desc.writable
+            && desc.value!==first && it.next().value===e.getAttributeNode("length")
+            && map.length===3 && !Object.hasOwn(map,"length");
+    "#,
+    r#"
+        const other=document.implementation.createHTMLDocument();
+        const e=document.createElement("p");
+        e.id="a"+n;
+        e.title="b"+m;
+        const id=e.attributes.id, title=e.attributes.title;
+        e.setAttribute("id",{toString(){other.adoptNode(e);return "v"+m}});
+        if(id.value!=="v"+m || id.compareDocumentPosition(title)!==36)return false;
+        e.removeAttribute("id");
+        document.adoptNode(e);
+        e.id="a"+n;
+        const pos=id.compareDocumentPosition(title);
+        return (pos===35||pos===37)&&id.ownerDocument===other&&title.ownerDocument===document
+            && id!==e.attributes.id && id.getRootNode()===id && !e.contains(id);
+    "#,
+    r#"
+        const xml=new DOMParser().parseFromString('<r xmlns:p="urn:p"><p:k p:id="x"/><k/></r>',"application/xml");
+        const list=xml.getElementsByTagNameNS("urn:p","k");
+        const e=list[0], attr=e.getAttributeNodeNS("urn:p","id");
+        if(attr!==e.attributes["p:id"]||attr.namespaceURI!=="urn:p")return false;
+        const copy=xml.createElementNS("urn:p","q:k");
+        copy.setAttribute("id","name"+n);
+        if(m&1) e.before(copy); else e.after(copy);
+        e.removeAttribute("p:id");
+        return list.length===2 && list.item(m&1)===e && attr.ownerElement===null
+            && attr.value==="x" && attr.namespaceURI==="urn:p" && !e.hasAttributes();
+    "#,
+    r#"
+        const e=document.createElement("i");
+        e.className="first a"+n+" a"+n+" end";
+        const t=e.classList, it=t.entries();
+        if(t.length!==3||it.next().value[1]!=="first")return false;
+        const retained=e.attributes.class;
+        t.remove("first");
+        t.replace("end","z"+m);
+        const next=it.next().value;
+        e.removeAttribute("class");
+        t.add("fresh");
+        return next[0]===1 && next[1]==="z"+m && it.next().done
+            && t[0]==="fresh" && retained.value==="a"+n+" z"+m
+            && retained.ownerElement===null && retained!==e.attributes.class;
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {
@@ -340,8 +398,12 @@ fn check_tree(doc: &Document) {
 
 #[test]
 fn every_binding_is_checked_before_and_after_dom_edits() {
-    for probe in 0..PROBES.len() as u8 {
-        fuzz_script(&[probe | 0xf0, 0, 11, 12, 13, probe]);
+    let count = u8::try_from(PROBES.len()).unwrap();
+    for probe in 0..count {
+        // Keep both ends on this probe even when the number of probes
+        // does not divide 256. Exercise different high nibbles.
+        let upper = probe + (u8::MAX - probe) / count * count;
+        fuzz_script(&[upper, 0, 11, 12, 13, probe]);
     }
 }
 

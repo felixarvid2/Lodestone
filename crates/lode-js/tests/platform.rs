@@ -2431,3 +2431,68 @@ fn node_getters_accept_attributes_and_attr_getters_enforce_their_brand() {
     "###,
     );
 }
+
+#[test]
+fn named_node_map_named_properties_are_live_and_legacy_unenumerable() {
+    check(
+        r###"
+        const attrs=a.attributes,desc=k=>Object.getOwnPropertyDescriptor(attrs,k);
+        a.title="a";a.setAttribute("data-local","x");
+        ok(Reflect.ownKeys(attrs).join()==="0,1,2,id,title,data-local","own keys");
+        ok(Object.keys(attrs).join()==="0,1,2","enumeration");
+        const title=desc("title");
+        ok(title.value===attrs.item(1)&&!title.enumerable&&!title.writable&&title.configurable,"named");
+        ok(desc("1").value===attrs.title&&desc("1").enumerable,"index");
+        ok(!("TITLE" in attrs)&&attrs.TITLE===undefined&&desc("TITLE")===undefined,"exact property");
+        ok(attrs.getNamedItem("TITLE")===attrs.title,"folded HTML method");
+        ok(!Reflect.set(attrs,"title","bad")&&!Reflect.deleteProperty(attrs,"title"),"read only");
+        a.removeAttribute("title");
+        ok(!Object.hasOwn(attrs,"title")&&attrs.title===undefined&&title.value.ownerElement===null,"removed");
+        a.title="b";
+        ok(attrs.title!==title.value&&desc("title").value.value==="b","new");
+        ok(Object.getOwnPropertyNames(attrs).join()==="0,1,2,id,data-local,title","order");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_names_do_not_replace_builtin_or_inherited_properties() {
+    check(
+        r###"
+        for(const key of ["item","getNamedItem","length","constructor","__proto__","toString"])a.setAttribute(key,"v");
+        const attrs=a.attributes;
+        ok(attrs.length===7&&typeof attrs.item==="function"&&typeof attrs.getNamedItem==="function","methods");
+        ok(!Object.hasOwn(attrs,"item")&&!Object.hasOwn(attrs,"__proto__")&&!Object.hasOwn(attrs,"length"),"hidden");
+        ok(attrs.getNamedItem("item")===attrs[1]&&attrs.getNamedItem("constructor")===attrs[4],"reachable");
+        ok(attrs.__proto__===NamedNodeMap.prototype&&attrs.constructor===NamedNodeMap,"prototype");
+        const proto=Object.create(NamedNodeMap.prototype);
+        Object.defineProperty(proto,"0",{get(){throw Error("index trap")}});
+        Object.defineProperty(proto,"id",{get(){return this===attrs?"own getter":"wrong receiver"}});
+        Object.setPrototypeOf(attrs,proto);
+        ok(attrs[0]===attrs.item(0)&&attrs.id==="own getter"&&!Object.hasOwn(attrs,"id"),"shadow");
+        ok(!Reflect.ownKeys(attrs).includes("id")&&"id" in attrs,"visibility");
+        Object.setPrototypeOf(attrs,NamedNodeMap.prototype);
+        ok(Object.hasOwn(attrs,"id")&&attrs.id===attrs[0],"restored");
+    "###,
+    );
+}
+
+#[test]
+fn named_node_map_uses_qualified_spelling_in_xml_and_handles_reentrant_visibility() {
+    check(
+        r###"
+        const x=new DOMParser().parseFromString('<r xmlns:p="urn:t"><e p:Key="v" Second="ok"/></r>',"application/xml");
+        const e=x.documentElement.firstChild,attrs=e.attributes;
+        ok(Reflect.ownKeys(attrs).join()==="0,1,p:Key,Second","XML names");
+        ok(attrs["p:Key"]===e.getAttributeNodeNS("urn:t","Key")&&!Object.hasOwn(attrs,"p:key"),"qualified");
+        const p=NamedNodeMap.prototype;
+        let calls=0;
+        Object.setPrototypeOf(attrs,new Proxy(p,{has(t,k){
+            if(k==="Second"){calls++;e.removeAttribute("Second")}
+            return Reflect.has(t,k);
+        }}));
+        ok(Object.getOwnPropertyDescriptor(attrs,"Second")===undefined&&calls===1,"removed by has");
+        ok(attrs.length===1&&attrs[0].value==="v","current order");
+    "###,
+    );
+}

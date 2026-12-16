@@ -1063,7 +1063,10 @@ its namespace, local name and value without reading page-defined properties.
 Namespace-aware lookups, including
 `hasAttributeNS` and `getNamedItemNS`, match the local name exactly and use the same
 namespace resolver as `getAttributeNS`. Indexed map access and iteration read the
-current attribute order. `getElementsByTagNameNS` on documents and elements returns
+current attribute order. `Object.keys` lists the indices. `Reflect.ownKeys` also
+lists visible attribute names in their original spelling. These names are
+non-enumerable and cannot shadow prototype members. `getNamedItem` still finds
+a shadowed attribute and folds ASCII case on HTML elements. `getElementsByTagNameNS` on documents and elements returns
 a live HTMLCollection in tree order. It reads namespaces as `namespaceURI` does,
 compares local names case-sensitively even in HTML and accepts a wildcard for
 either argument. `children` and `childNodes` are live collections. HTMLCollection
