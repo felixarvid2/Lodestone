@@ -1281,6 +1281,13 @@ with full-string matching. Time and date controls retain their text-field behavi
 
 `static formAssociated` opts an autonomous element into form ownership, validation,
 reset and disabled callbacks. `attachInternals()` also exposes `states` for `:state()`.
+Cross-document adoption moves validation errors, interaction flags, custom
+states and form association, including submitted entries. Before detaching
+the subtree, the destination checks its existing limits of 4,096 nodes per
+registry (errors, custom states and associations) and 1 MiB of custom entry
+data (UTF-8 strings plus 16 bytes per entry). A transfer that would exceed
+a limit throws QuotaExceededError. Importing markup copies none of this state.
+
 FormData retains files and form entry lists use the filename for text encodings.
 The navigation host still disallows multipart submissions. Same-document
 history traversal calls `formStateRestoreCallback` for connected controls with

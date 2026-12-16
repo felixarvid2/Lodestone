@@ -214,6 +214,9 @@ pub(super) fn transfer(
         }
         i += 1;
     }
+    if adopt && !to.can_adopt_validation(&from, nodes.iter().map(|n| n.0)) {
+        return Err(dest.exc("QuotaExceededError", "Form control limit"));
+    }
     let cursors = if adopt {
         source
             .cursors
@@ -231,6 +234,11 @@ pub(super) fn transfer(
         ids.push(copy);
     }
     if adopt {
+        // Both documents have been exclusively borrowed since preflight.
+        let moved = nodes.iter().map(|n| n.0).zip(ids.iter().copied());
+        if !to.adopt_validation(&mut from, moved) {
+            return Err(dest.exc("QuotaExceededError", "Form control limit"));
+        }
         from.detach(id);
         cursors.finish(&source, &dest, &mut to, &ids)?;
         for (&(old, _, _), &new) in nodes.iter().zip(&ids) {
