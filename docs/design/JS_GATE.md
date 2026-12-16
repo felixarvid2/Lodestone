@@ -1323,8 +1323,11 @@ Created documents have no browsing context. Opening a document resets listeners 
 without navigating. Controls coalesce selection notifications. Command buttons dispatch a
 cancelable event from both pointer and keyboard activation. Fragment navigation and
 host-approved searches across adjacent text nodes reveal hidden ancestors. Media reports unsupported playback and can list inline WebVTT cues from
-a text node or a percent-encoded text/vtt data URL. No playback clock or external track fetch
-runs. Image status, reselection and completion use the view's existing image loader.
+a text node or a percent-encoded text/vtt data URL. The media element skips an invalid source
+URL when selecting from children. Track and cue lists stay live across child, source and text
+edits. Scripted cue insertion, removal and timing edits preserve cue order. With no playback
+clock, activeCues stays empty and no cuechange is dispatched. External tracks are not fetched.
+The WebVTT subset skips NOTE, STYLE and REGION blocks. Cue settings are not rendered. Image status, reselection and completion use the view's existing image loader.
 
 ### Canvas, CSSOM and local security notifications
 

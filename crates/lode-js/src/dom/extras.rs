@@ -46,7 +46,17 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
     let g = ctx.global_object();
     let t = &p.extra_html["track"];
     let m = p.extra_html["video"].prototype().ok_or_else(illegal)?;
-    lazy.defer(
+    let captured = super::lazy::capture(
+        ctx,
+        r#"(function(){
+        const get=(p,k)=>Function.call.bind(Object.getOwnPropertyDescriptor(p,k).get);
+        const E=Element.prototype;
+        return Object.freeze({__proto__:null,local:get(E,"localName"),
+            first:get(E,"firstElementChild"),next:get(E,"nextElementSibling"),
+            text:get(Node.prototype,"textContent"),kind:get(HTMLTrackElement.prototype,"kind")});
+    })()"#,
+    )?;
+    lazy.defer_with(
         ctx,
         &TRACKS,
         &[
@@ -59,6 +69,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
             (&m, "textTracks", ENUMERABLE),
             (&m, "addTextTrack", METHOD),
         ],
+        Some(captured),
     )?;
     let doc = g
         .get(boa_engine::js_string!("Document"), ctx)?

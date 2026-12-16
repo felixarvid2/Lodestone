@@ -1990,7 +1990,10 @@ of node IDs bounded by the lowercased query length. Block boundaries reset the m
 Headless views refuse search through this entry point. Auto content uses one extra viewport
 on every edge for paint and hit testing. Its geometry stays in the normal layout budget.
 Media selection requests no playback bytes. Inline text tracks take up to 196,608 encoded
-units and 65,536 decoded units, 512 cues per track and 32 tracks per media list. At most 128
+units and 65,536 decoded units, 512 cues per track and 32 tracks per media list. Script-created
+tracks use the same limits. A track holds at most 65,536 UTF-16 units of cue identifiers and
+text combined, including edits. A label or language passed to addTextTrack takes up to 65,536
+units each. A refused insertion leaves the cue with its previous owner. At most 128
 image decode waits are queued. Only the image loader decides which candidate is decoded.
 
 ### Canvas effects, CSS registrations and in-page reports

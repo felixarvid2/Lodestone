@@ -320,3 +320,69 @@ fn xpath_result_kinds_and_resolver_callbacks() {
 "###,
     );
 }
+
+#[test]
+fn text_tracks_and_cues_stay_live_across_edits_without_a_clock() {
+    check(
+        r###"
+ const v=d.createElement('video'),list=v.textTracks,el=d.createElement('track');
+ ok(list.length===0,"empty");v.append(el);
+ const track=el.track, cues=track.cues;
+ ok(list.length===1&&list[0]===track&&cues.length===0,"insert");
+ el.id="cc";el.kind="CAPTIONS";el.label="English";el.srclang="en";
+ ok(list.getTrackById("cc")===track&&track.id==="cc"&&track.kind==="captions"
+    &&track.label==="English"&&track.language==="en","metadata");
+ let changes=0;track.addEventListener("cuechange",()=>changes++);
+ el.textContent="\ufeffWEBVTT\r\n\r\nNOTE\r\n\r\norphan\r\n\r\nsecond\r\n00:03.000 --> 00:04.000 align:start\r\nb\r\n\r\nfirst\r\n00:01.000 --> 00:03.000\r\na";
+ ok(cues===track.cues&&cues.length===2&&[...cues].map(x=>x.id).join()==="first,second","live ordering");
+ const first=cues.getCueById("first");
+ ok(first instanceof VTTCue&&first.track===track&&first.text==="a","owner");
+ ok(Object.keys(cues).join()==="0,1"&&!Reflect.set(cues,"0","bad"),"read only");
+ track.mode="showing";ok(track.activeCues.length===0&&!changes,"no clock");
+ el.src="https://b.test/ignored.vtt";
+ ok(cues.length===0&&first.track===null&&el.readyState===3,"source changed");
+ el.removeAttribute("src");ok(cues.length===2&&el.readyState===2,"restored");
+ el.remove();ok(list.length===0&&list[0]===undefined,"detach");
+ v.append(el);ok([...list][0]===track,"identity");
+ let added=null;list.addEventListener("addtrack",e=>added=e.track);
+ const other=v.addTextTrack("chapters");
+ ok(added===other&&list[1]===other,"addtrack");
+ const c=new VTTCue(1,3,"a"),e=new VTTCue(1,4,"b");
+ other.addCue(c);other.addCue(e);other.addCue(c);
+ ok(other.cues.length===2&&other.cues[0]===e,"end time tie");
+ c.startTime=0;ok(other.cues[0]===c,"start time edit");
+ track.addCue(c);ok(other.cues.length===1&&c.track===track&&cues[0]===c,"transfer");
+ throws("NotFoundError",()=>other.removeCue(c));
+ track.removeCue(c);ok(c.track===null&&cues.length===2,"remove cue");
+ ok(changes===0,"no cuechange");
+"###,
+    );
+}
+
+#[test]
+fn vtt_limits_hold_for_inline_and_programmatic_tracks() {
+    check(
+        r###"
+ const t=d.createElement("track"),video=d.createElement("video");
+ const line="00:01.000 --> 00:02.000\nx\n\n";
+ t.textContent="WEBVTT\n\n"+line.repeat(512);
+ const list=t.track.cues;ok(list.length===512,"exact cue cap");
+ throws("QuotaExceededError",()=>t.track.addCue(new VTTCue(1,2,"x")));
+ t.textContent+=line;
+ throws("QuotaExceededError",()=>list.length);
+ t.textContent="WEBVTT\n\n"+line;ok(list.length===1,"recovers");
+ const tr=video.addTextTrack("chapters"),c=new VTTCue(0,2,"a".repeat(65536));
+ tr.addCue(c);
+ throws("QuotaExceededError",()=>c.id="b");
+ throws("QuotaExceededError",()=>tr.addCue(new VTTCue(1,2,"x")));
+ ok(c.id===""&&tr.cues.length===1,"no partial write");
+ tr.removeCue(c);tr.addCue(new VTTCue(1,2,"x"));
+ const tracks=video.textTracks;
+ for(let i=0;i<31;i++)video.addTextTrack("subtitles");
+ ok(tracks.length===32,"exact track cap");
+ throws("QuotaExceededError",()=>video.addTextTrack("captions"));
+ throws("TypeError",()=>tr.addCue(Object.create(VTTCue.prototype)));
+ throws("TypeError",()=>new VTTCue(Infinity,1,"bad"));
+"###,
+    );
+}

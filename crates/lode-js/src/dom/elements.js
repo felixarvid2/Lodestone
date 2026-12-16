@@ -83,7 +83,7 @@
         },function(v){attr(this,name,v>>>0)});
     }
     reflect(cell,"headers");reflect(cell,"abbr");
-    prop(cell,"scope",function(){const v=lower(get(this,"scope")??"");return ["row","col","rowgroup","colgroup"].includes(v)?v:""},function(v){attr(this,"scope",v)});
+    prop(cell,"scope",function(){const v=lower(get(this,"scope")??"");return includes(["row","col","rowgroup","colgroup"],v)?v:""},function(v){attr(this,"scope",v)});
 
     const sel=HTMLSelectElement.prototype, opt=HTMLOptionElement.prototype;
     const group=HTMLOptGroupElement.prototype, form=HTMLFormElement.prototype;
@@ -203,13 +203,18 @@
     },function(v){attr(this,"value",positive(v))});
     prop(progress,"position",function(){return has(this,"value")?this.value/this.max:-1});
     const media=HTMLMediaElement.prototype, video=HTMLVideoElement.prototype;
+    const includes=bind(Array.prototype.includes);
+    const firstSource=bind(desc(Element.prototype,"firstElementChild").get);
+    const nextSource=bind(desc(Element.prototype,"nextElementSibling").get);
+    const nodeName=bind(desc(Node.prototype,"nodeName").get);
+    const baseURI=bind(desc(Node.prototype,"baseURI").get),urlText=bind(URL.prototype.toString);
     reflect(video,"playsInline",true);
     for(const k of ["type","media","srcset","sizes"])reflect(HTMLSourceElement.prototype,k);
     const track=HTMLTrackElement.prototype;
     for(const k of ["srclang","label"])reflect(track,k);
     prop(track,"kind",function(){
         const k=lower(get(this,"kind")??"subtitles");
-        return ["subtitles","captions","descriptions","chapters","metadata"].includes(k)?k:"metadata";
+        return includes(["subtitles","captions","descriptions","chapters","metadata"],k)?k:"metadata";
     },function(v){attr(this,"kind",v)});
     for(const [name,n] of [["NONE",0],["LOADING",1],["LOADED",2],["ERROR",3]])
         for(const p of [track,HTMLTrackElement])define(p,name,{__proto__:null,value:n});
@@ -219,11 +224,13 @@
     const URLType=URL,reporting=new WeakSet(),loading=new WeakSet(),active=bind(WeakSet.prototype.has),begin=bind(WeakSet.prototype.add),end=bind(WeakSet.prototype.delete);
     function candidate(el){
         let s=get(el,"src");
-        if(s===null)for(let child=el.firstElementChild;child;child=child.nextElementSibling){
-            if(child.localName==="source"&&get(child,"src")){s=get(child,"src");break}
+        if(s===null)for(let child=firstSource(el);child;child=nextSource(child)){
+            if(lower(nodeName(child))!=="source")continue;
+            const src=get(child,"src");if(!src)continue;
+            try{return urlText(new URLType(src,baseURI(el)))}catch{}
         }
         if(!s)return "";
-        try{return new URLType(s,el.ownerDocument.baseURI).href}catch{return ""}
+        try{return urlText(new URLType(s,baseURI(el)))}catch{return ""}
     }
     prop(media,"currentSrc",function(){return candidate(this)});
     const mutate=new WeakMap(),volumes=new WeakMap(),times=new WeakMap(),errors=new WeakMap();
@@ -233,7 +240,7 @@
     for(const [p,k] of [[media,"src"],[video,"poster"],[track,"src"],[HTMLSourceElement.prototype,"src"]])
         prop(p,k,function(){
             const v=get(this,k);if(v===null)return "";
-            try{return new URLType(v,this.ownerDocument.baseURI).href}catch{return v}
+            try{return urlText(new URLType(v,baseURI(this)))}catch{return v}
         },function(v){attr(this,k,v)});
     for(const p of [media,HTMLImageElement.prototype]){
         prop(p,"crossOrigin",function(){
@@ -241,12 +248,12 @@
             return v===null?null:lower(v)==="use-credentials"?"use-credentials":"anonymous";
         },function(v){if(v==null)this.removeAttribute("crossorigin");else attr(this,"crossorigin",v)});
     }
-    prop(media,"preload",function(){const v=lower(get(this,"preload")??"metadata");return v===""?"auto":["metadata","none","auto"].includes(v)?v:"metadata"},function(v){attr(this,"preload",v)});
-    prop(media,"muted",function(){return read(mutate,this)??this.defaultMuted},function(v){save(mutate,this,!!v)});
+    prop(media,"preload",function(){const v=lower(get(this,"preload")??"metadata");return v===""?"auto":includes(["metadata","none","auto"],v)?v:"metadata"},function(v){attr(this,"preload",v)});
+    prop(media,"muted",function(){return read(mutate,this)??has(this,"muted")},function(v){save(mutate,this,!!v)});
     prop(media,"volume",function(){return read(volumes,this)??1},function(v){
         v=+v;if(!(v>=0&&v<=1))throw new error("Invalid volume","IndexSizeError");save(volumes,this,v)
     });
-    prop(media,"currentTime",function(){return read(times,this)??0},function(v){v=+v;if(!Number.isFinite(v))throw new TypeError("Invalid time");save(times,this,v)});
+    prop(media,"currentTime",function(){return read(times,this)??0},function(v){v=+v;if(!finite(v))throw new TypeError("Invalid time");save(times,this,v)});
     for(const k of ["videoWidth","videoHeight"])prop(video,k,()=>0);
     for(const [k,v] of [["paused",true],["ended",false],["readyState",0]])prop(media,k,()=>v);
     prop(media,"networkState",function(){return active(loading,this)?2:read(errors,this)?3:0});
