@@ -93,8 +93,42 @@
                 if(typeof k==="symbol"||C.has(t,k))return P.reflectGet(t,k,r);
                 return (options?C.named(l,k):controls(el,k))??undefined;
             },
-            has(t,k){return C.has(t,k)||(typeof k==="string"&&C.has(l,k))},
-            set(t,k,v,r){return options&&C.numeric(k)?setIndex(el,k>>>0,v):P.reflectSet(t,k,v,r)}
+            has(t,k){
+                if(C.numeric(k))return C.has(l,k);
+                return C.has(t,k)||(typeof k==="string"&&C.has(l,k));
+            },
+            set(t,k,v,r){
+                if(C.numeric(k))return options&&setIndex(el,k>>>0,v);
+                return P.reflectSet(t,k,v,r);
+            },
+            ownKeys(t){
+                // Only real expandos live on t. Do not fetch a wrapper
+                // for every option just to count its indices.
+                const out=proto([],null),len=C.lengthOf(l),extra=P.reflectOwnKeys(t);
+                for(let i=0;i<len;++i)out[i]=str(i);
+                for(let i=0;i<extra.length;++i)out[len+i]=extra[i];
+                return out;
+            },
+            getOwnPropertyDescriptor(t,k){
+                if(!C.numeric(k)){
+                    const desc=P.getOwnPropertyDescriptor(t,k);
+                    return desc&&proto(desc,null);
+                }
+                const value=C.item(l,k>>>0);
+                if(value!==null)return {__proto__:null,value,writable:options,enumerable:true,configurable:true};
+            },
+            defineProperty(t,k,desc){
+                proto(desc,null);
+                if(!C.numeric(k))return P.reflectDefineProperty(t,k,desc);
+                // Reject incompatible descriptors before changing the DOM.
+                if(!options||!P.hasOwn(desc,"value")||desc.configurable===false||
+                    desc.enumerable===false||desc.writable===false)return false;
+                return setIndex(el,k>>>0,desc.value);
+            },
+            deleteProperty(t,k){
+                return C.numeric(k)?!C.has(l,k):P.reflectDeleteProperty(t,k);
+            },
+            preventExtensions(){return false}
         });
         save(owners,p,el);save(collections,p,l);alias(p,l);return p;
     }

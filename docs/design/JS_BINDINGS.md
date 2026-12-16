@@ -177,7 +177,12 @@ partial answer.
 ## Collections
 
 `HTMLCollection` (live) and `NodeList` (static) are `collections::Collection` objects behind a
-`Proxy` that provides `list[i]` and `i in list`. Create one with `new_by_tag_name`,
+`Proxy` that provides `list[i]`, `i in list` and enumerable own indices. A private
+handler shared within the realm is allocated on first use. Virtual slots must never
+collide with real expandos. Reject indexed definitions and writes on a read-only
+list, deletion of a present index and attempts to make the proxy non-extensible.
+The specialized form proxies follow the same rules except for option writes, which
+go through the select edit hook. Create a list with `new_by_tag_name`,
 `new_by_class_name` or `new_static_list`; to add another live query add a `Source` variant and its
 `matches` arm. The proxy's handler has no prototype (built with the intrinsic `Proxy` constructor,
 not `JsProxy::builder`, whose handler inherits from `Object.prototype`; see "JavaScript shims").
@@ -279,5 +284,5 @@ default `Limits`; do not raise them to make a test pass.
 `DocumentFragment` and `template.content`, `Attr`/`attributes`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`,
 `id`/`className`/`classList`, `style`, `HTMLCollection.namedItem`, named access,
-`Object.keys` on collections, `CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,
+`CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,
 `document.title`. Each is a normal addition following this page.

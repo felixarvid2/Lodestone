@@ -1032,7 +1032,10 @@ The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a rea
 `NamedNodeMap`. `children` and `childNodes` are live collections. NodeList iterators
 read each position when advanced, so a change to `childNodes` affects the next step
 while query results keep their fixed membership. `forEach` uses the initial length
-and visits the positions that still exist. Parent, child and
+and visits the positions that still exist. `Object.keys`, `for...in` and property
+descriptors reflect the current indices of NodeList, HTMLCollection, form controls and
+option lists. Only the option collection permits indexed writes. An index is a
+virtual property, so the collections reject `preventExtensions`. Parent, child and
 sibling navigation, `contains`, `matches` and `closest` work on detached trees too.
 Selector matching shares the cascade matcher and its work budgets. `:scope` stays
 bound to the starting element throughout `closest`.
@@ -1602,7 +1605,7 @@ Synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows communicate by message passing), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, writable `Attr` objects,
-named property access on general HTML collections outside forms and options, `Object.keys` on collections,
+named property access on general HTML collections outside forms and options,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 

@@ -1,15 +1,13 @@
 //! Live HTMLCollection views and live or static NodeList views.
 //!
-//! Both are the same native object, [`Collection`], behind a `Proxy` whose `get` and `has` traps
-//! give it indexed access (`list[0]`, `2 in list`); everything else is the interface prototype.
+//! Each collection has one native target behind a Proxy. Its traps provide
+//! indexed reads, membership and reflection for the current matches.
 //! Boa has no exotic-object hook a crate that forbids `unsafe` can use, so the proxy is the
 //! mechanism. Consequences: methods run with `this` set to the proxy, and [`this_collection`]
 //! finds the real object in a per-context weak map from proxy to target (never by a property
 //! read, which a page `Proxy` passed as `this` would see); a page accessor on the prototype gets
 //! the proxy as receiver, as for a platform object; `Object.getPrototypeOf(list)` is the interface
-//! prototype as usual; `Object.keys`,
-//! `Object.getOwnPropertyDescriptor(list, 0)` and `for ... in` do not see the indices (no
-//! `ownKeys` trap). NodeList iterators read each position on demand. HTMLCollection
+//! prototype as usual. NodeList iterators read each position on demand. HTMLCollection
 //! iteration takes a snapshot when the iterator is created.
 //!
 //! Live queries on tree structure and attributes can resume a forward index
@@ -17,6 +15,7 @@
 //! always recompute. See [`cursor`] for the invalidation rules.
 
 mod cursor;
+mod indexed;
 
 pub(super) mod radio;
 pub(super) mod snapshot;
@@ -36,8 +35,8 @@ use super::{Builder, Shared, getter, illegal, method, type_error, wrap};
 
 /// Per context, made before any page script: the collection behind each proxy, and the original
 /// `Reflect.get` (a page may replace the global one later).
-#[derive(Clone)]
 struct Unwrap {
+    handler: std::cell::OnceCell<JsObject>,
     targets: JsWeakMap,
     reflect_get: JsObject,
 }
@@ -49,7 +48,7 @@ struct Iterators {
 
 /// Captures what [`this_collection`] and the `get` trap need; call before any page script.
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    if ctx.get_data::<Unwrap>().is_some() {
+    if ctx.get_data::<Rc<Unwrap>>().is_some() {
         return Ok(());
     }
     let reflect_get = ctx
@@ -72,15 +71,17 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         .ok_or_else(illegal)?;
     ctx.insert_data(Iterators { keys, entries });
     let targets = JsWeakMap::new(ctx);
-    ctx.insert_data(Unwrap {
+    indexed::install(ctx)?;
+    ctx.insert_data(Rc::new(Unwrap {
+        handler: std::cell::OnceCell::new(),
         targets,
         reflect_get,
-    });
+    }));
     Ok(())
 }
 
-fn unwrap_data(ctx: &Context) -> JsResult<Unwrap> {
-    ctx.get_data::<Unwrap>().cloned().ok_or_else(illegal)
+fn unwrap_data(ctx: &Context) -> JsResult<Rc<Unwrap>> {
+    ctx.get_data::<Rc<Unwrap>>().cloned().ok_or_else(illegal)
 }
 
 /// What a collection contains.
@@ -442,8 +443,8 @@ fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     // The receiver is the proxy, the platform object, not the target: a page accessor on the
     // prototype chain must not get the collection behind it.
     let receiver = args.get(2).cloned().unwrap_or_default();
-    let reflect_get = unwrap_data(ctx)?.reflect_get;
-    reflect_get.call(
+    let data = unwrap_data(ctx)?;
+    data.reflect_get.call(
         &JsValue::undefined(),
         &[target.clone().into(), raw, receiver],
         ctx,
@@ -495,24 +496,26 @@ pub(super) fn live_list(
 
 fn make(ctx: &mut Context, proto: &JsObject, data: Collection) -> JsResult<JsValue> {
     let target = JsObject::from_proto_and_data(proto.clone(), data);
-    // Not `JsProxy::builder`: its handler inherits from `Object.prototype`, where page code could
-    // put the traps left out here (`ownKeys`, `getOwnPropertyDescriptor`, ...) and get the target.
-    let handler = JsObject::with_null_proto();
-    let get = FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(trap_get))
-        .length(3)
-        .build();
-    handler.create_data_property_or_throw(js_string!("get"), get, ctx)?;
-    let has = FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(trap_has))
-        .length(2)
-        .build();
-    handler.create_data_property_or_throw(js_string!("has"), has, ctx)?;
+    // A single private handler per realm. No trap uses its receiver.
+    // Build it on demand, with no inherited properties.
+    let registry = unwrap_data(ctx)?;
+    let handler = if let Some(handler) = registry.handler.get() {
+        handler.clone()
+    } else {
+        let handler = indexed::handler(ctx)?;
+        registry
+            .handler
+            .set(handler.clone())
+            .map_err(|_| illegal())?;
+        handler
+    };
     let proxy = ctx
         .intrinsics()
         .constructors()
         .proxy()
         .constructor()
         .construct(&[target.clone().into(), handler.into()], None, ctx)?;
-    unwrap_data(ctx)?.targets.set(&proxy, target.into(), ctx)?;
+    registry.targets.set(&proxy, target.into(), ctx)?;
     Ok(proxy.into())
 }
 
