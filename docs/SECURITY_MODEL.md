@@ -2294,6 +2294,25 @@ these facts:
   `AbortController` cancels by request, `View::stop` cancels outstanding requests, and
   replacing the page cancels its workers without resolving into the new realm. Network
   errors reject with a generic TypeError. Script deadlines and job caps apply on delivery.
+- **EventSource.** Each document may keep two HTTP(S) sources, including sources
+  waiting to reconnect. Each occupies one of the eight script Fetch slots. Each GET,
+  including a retry, spends one of the 256 attempts. The worker uses the same URL
+  policy, embedder hook, CSP, mixed content, CORS, credentials and redirect checks
+  as Fetch. The HTTP cache neither supplies nor buffers these responses. Only a
+  successful 200 `text/event-stream` can open. The 2 MiB decoded body cap and
+  normal read and total deadlines apply to each response. A 16 KiB read buffer
+  feeds a UTF-8 parser with a 16 KiB raw line limit, a 256 byte event name, a
+  4 KiB id, 64 KiB of joined data per message and at most 4096 messages per
+  response. The name, id and data limits count UTF-8 bytes after decoding.
+  A source queues at most four notifications plus one terminal result. The
+  worker may hold one further message while waiting up to two seconds for space.
+  A stalled queue, an exceeded limit, a policy denial or an invalid status or type
+  closes the source. EOF and transport failures may reconnect after 3 seconds
+  by default. A decimal `retry` overrides this, clamped to 250 ms through 60 seconds.
+  Consecutive attempts without messages double the delay up to 60 seconds.
+  `Last-Event-ID` uses the ordinary header guard and CORS preflight rules.
+  Unsupported header bytes fail closed. Close, stop and page replacement discard
+  queued data, cancel reads and suppress retries.
 - **Web storage.** Only a tuple origin can use `localStorage`, `sessionStorage` and the script
   cookie accessor. An opaque document, including HTML from the embedder or an error page,
   cannot access the base URL's data even in its first script. A DOMParser document has no

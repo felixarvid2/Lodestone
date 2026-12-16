@@ -1,0 +1,107 @@
+// A stream stays rooted until close() or a terminal error. Neither a forged
+// receiver nor a stale task can close another source or restart a closed one.
+(function (P, expose, open, close, take) {
+    "use strict";
+    const active = new P.Map(), sources = new P.WeakMap(), messages = new P.WeakMap();
+    const define = P.defineProperty, str = P.String, set = P.weakMapSet;
+    const dispatch = P.dispatchEvent, listen = P.addEventListener, remove = P.removeEventListener;
+    function slot(map, receiver) {
+        const value = P.weakMapGet(map, receiver);
+        if (!value) throw new P.TypeError("Illegal invocation");
+        return value;
+    }
+    function state(source) { return slot(sources, source) }
+
+    class MessageEvent extends P.Event {
+        constructor(type, init = null) {
+            if (!arguments.length) throw new P.TypeError("Expected event type");
+            super(type, init);
+            const data = init?.data;
+            set(messages, this, {__proto__:null, data: data === undefined ? null : data,
+                origin: str(init?.origin ?? ""), lastEventId: str(init?.lastEventId ?? ""),
+                source: init?.source ?? null, ports: P.freeze([])});
+        }
+        get data() { return slot(messages, this).data }
+        get origin() { return slot(messages, this).origin }
+        get lastEventId() { return slot(messages, this).lastEventId }
+        get source() { return slot(messages, this).source }
+        get ports() { return slot(messages, this).ports }
+    }
+    const messageProto = MessageEvent.prototype;
+    class EventSource extends P.EventTarget {
+        constructor(url, options = null) {
+            super();
+            if (!arguments.length) throw new P.TypeError("Expected EventSource URL");
+            const raw = str(url), credentials = !!options?.withCredentials;
+            const opened = open(raw, credentials);
+            const s = {__proto__:null, id:opened[0], url:opened[1], credentials,
+                ready:0, origin:"", handlers:{__proto__:null}};
+            set(sources, this, s);
+            P.mapSet(active, s.id, this);
+        }
+        get url() { return state(this).url }
+        get withCredentials() { return state(this).credentials }
+        get readyState() { return state(this).ready }
+        close() {
+            const s = state(this);
+            if (s.ready === 2) return;
+            s.ready = 2;
+            P.mapDelete(active, s.id);
+            close(s.id);
+        }
+    }
+
+    const names = ["CONNECTING", "OPEN", "CLOSED"];
+    const types = ["open", "message", "error"];
+    for (let i = 0; i < names.length; ++i) {
+        const d = {__proto__:null, value:i, enumerable:true};
+        define(EventSource, names[i], d);
+        define(EventSource.prototype, names[i], d);
+        const type = types[i];
+        define(EventSource.prototype, "on" + type, {__proto__:null,
+            enumerable:true, configurable:true,
+            get() { return state(this).handlers[type]?.fn ?? null },
+            set(fn) {
+                const h = state(this).handlers;
+                if (typeof fn !== "function") {
+                    if (h[type]) remove(this, type, h[type].listener);
+                    h[type] = null;
+                } else if (h[type]) {
+                    h[type].fn = fn;
+                } else {
+                    const entry = {__proto__:null, fn,
+                        listener:e => P.reflectApply(entry.fn, this, [e])};
+                    listen(this, type, entry.listener);
+                    h[type] = entry;
+                }
+            },
+        });
+    }
+
+    function deliver() {
+        const task = take();
+        if (!task) return;
+        const source = P.mapGet(active, task[0]);
+        if (!source) return;
+        const s = state(source);
+        if (task[1] === "open") {
+            s.origin = task[2];
+            s.ready = 1;
+            dispatch(source, new P.Event("open"));
+        } else if (task[1] === "message") {
+            if (s.ready !== 1) return;
+            // Do not call a page-replaced MessageEvent or a changed superclass.
+            const event = P.setPrototypeOf(new P.Event(task[2]), messageProto);
+            set(messages, event, {__proto__:null, data:task[3], origin:s.origin,
+                lastEventId:task[4], source:null, ports:P.freeze([])});
+            dispatch(source, event);
+        } else {
+            s.ready = task[1] === "retry" ? 0 : 2;
+            if (s.ready === 2) P.mapDelete(active, s.id);
+            dispatch(source, new P.Event("error"));
+        }
+    }
+    expose(P.global, "EventSource", {__proto__:null, value:EventSource, configurable:true, writable:true});
+    expose(P.global, "MessageEvent", {__proto__:null, value:MessageEvent, configurable:true, writable:true});
+    return deliver;
+})

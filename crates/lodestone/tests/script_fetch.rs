@@ -2173,3 +2173,6 @@ fn font_set_waits_for_the_host_even_when_public_load_hooks_change() {
         assert_eq!(mock.calls().len(), 3);
     });
 }
+
+#[path = "script_fetch/event_source.rs"]
+mod event_source;

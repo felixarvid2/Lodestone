@@ -7,7 +7,7 @@ use lode_js::dom::fetch::{Failure, Request, Response};
 use lode_net::{
     BlockReason, CancelToken, CredentialsMode, Csp, Destination, FetchError, FetchRequest,
     FetchResponse, Fetcher, Initiator, Method, Origin, ReferrerPolicy, RequestMode, Url, cors,
-    redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects},
+    redirect::{FetchLimits, FinalResponse, HopDecision, PolicyContext, fetch_with_redirects},
 };
 
 use super::{MAX_RESPONSE_BYTES, headers, method};
@@ -105,11 +105,30 @@ impl Client {
         csp: &Csp,
         cancel: &CancelToken,
     ) -> Result<Response, Failure> {
+        let (mut response, body) = self
+            .open(req, source, csp, cancel)
+            .map_err(|_| Failure::Network)?;
+        if let Some(mut body) = body {
+            response.body = body.read_body().map_err(|_| Failure::Network)?;
+        }
+        Ok(response)
+    }
+
+    /// The one HTTP entry for both delivery modes. No body leaves this
+    /// function until the redirect driver checked every hop (including CORS)
+    /// and the final status, header budget and response visibility are known.
+    pub(super) fn open(
+        &self,
+        req: FetchRequest,
+        source: &Url,
+        csp: &Csp,
+        cancel: &CancelToken,
+    ) -> Result<(Response, Option<FinalResponse>), FetchError> {
         let mode = req.mode;
         let include = req.credentials == CredentialsMode::Include;
         let head = req.method == Method::Head;
         if !self.allowed(source, csp, mode, &req.url, false) {
-            return Err(Failure::Network);
+            return Err(FetchError::Blocked(BlockReason::Embedder));
         }
         let mut policy = PolicyContext::new(Initiator::Document(source));
         policy.referrer_source = Some(source);
@@ -130,8 +149,7 @@ impl Client {
                 }
             },
             &limits,
-        )
-        .map_err(|_| Failure::Network)?;
+        )?;
         let cross = result
             .chain
             .iter()
@@ -139,34 +157,35 @@ impl Client {
             .any(|url| Origin::of(url) != self.origin);
         if cross && mode == RequestMode::NoCors {
             // Do not expose redirects, headers, status or bytes of an opaque response.
-            return Ok(Response {
-                url: String::new(),
-                status: 0,
-                kind: "opaque",
-                redirected: false,
-                headers: vec![],
-                body: vec![],
-            });
+            return Ok((
+                Response {
+                    url: String::new(),
+                    status: 0,
+                    kind: "opaque",
+                    redirected: false,
+                    headers: vec![],
+                    body: vec![],
+                },
+                None,
+            ));
         }
         let status = result.response.status;
         if !(200..=599).contains(&status) {
-            return Err(Failure::Network);
+            return Err(FetchError::Blocked(BlockReason::Embedder));
         }
-        let headers = headers::visible(&result.response.headers, cross, include)?;
-        let body = if head || matches!(status, 204 | 205 | 304) {
-            vec![]
-        } else {
-            result.read_body().map_err(|_| Failure::Network)?
-        };
+        let headers = headers::visible(&result.response.headers, cross, include)
+            .map_err(|_| FetchError::Blocked(BlockReason::Embedder))?;
         result.url.set_fragment(None);
-        Ok(Response {
+        let response = Response {
             kind: if cross { "cors" } else { "basic" },
             status,
             headers,
-            body,
+            body: vec![],
             redirected: result.redirected(),
-            url: result.url.into(),
-        })
+            url: result.url.to_string(),
+        };
+        let has_body = !head && !matches!(status, 204 | 205 | 304);
+        Ok((response, has_body.then_some(result)))
     }
 }
 
