@@ -1656,6 +1656,8 @@ grant `allow-modals`. Suppressed calls use the same headless return values.
 The DOM holds at most 32 top-layer entries. Layer changes use the normal
 dirty path. Detached subtrees lose layer membership. Focus, pointer hits and
 document hit queries exclude content outside the topmost modal and newer layers.
+Each invoker stores at most two weak node IDs, one per target attribute. The target
+must still share its root. Name lookup uses the existing 1,000,000-node scan bound.
 
 ### Buffered streams
 

@@ -2636,6 +2636,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   reads the native value and the editor's direction through captured accessors. Typed OM
   installs lazily and uses captured accessors, private unit tables and indexed operands.
   Sanitizer uses captured JSON and WeakMap operations and copies nested attribute rules.
+  Commands and popover invokers use native scoped ID lookup, weak explicit targets and
+  the same disabled state as the editor.
   Left: the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
 

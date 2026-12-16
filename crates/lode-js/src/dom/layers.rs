@@ -54,6 +54,10 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     }
     let (id, s) = this_element(&args[0])?;
     if let Some(action) = args.get(1).and_then(JsValue::as_number) {
+        if action == 9. {
+            let doc = s.doc()?;
+            return Ok(lode_dom::forms::is_disabled(&doc, id).into());
+        }
         if action == 7. {
             let path = events::build_path(&s, &Recv::Key(Tk::Node(id)), "formdata")?;
             return Ok(events::any_listener(&s, &path, "formdata").into());
@@ -86,7 +90,39 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     };
     Ok(value.into())
 }
+fn invoker(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    use lode_dom::InvokerTarget;
+    let (id, s) = this_element(args.first().ok_or_else(super::illegal)?)?;
+    let kind = if args.get(1).is_some_and(JsValue::to_boolean) {
+        InvokerTarget::Popover
+    } else {
+        InvokerTarget::Command
+    };
+    {
+        let doc = s.doc()?;
+        let supported = doc.is_element(id, "button")
+            || kind == InvokerTarget::Popover && doc.is_element(id, "input");
+        if !doc.is_html_element(id) || !supported {
+            return Err(super::illegal());
+        }
+    }
+    if let Some(value) = args.get(2) {
+        if value.is_null_or_undefined() {
+            s.doc_mut()?.remove_attribute(id, kind.attribute());
+        } else {
+            let (target, other) = this_element(value)?;
+            super::node::set_named_attribute(&s, id, kind.attribute(), "")?;
+            if std::rc::Rc::ptr_eq(&s, &other) {
+                s.doc_mut()?.remember_invoker_target(id, kind, target);
+            }
+        }
+        return Ok(JsValue::undefined());
+    }
+    let target = s.doc()?.invoker_target(id, kind, super::MAX_ID_SCAN);
+    super::wrap_opt(&s, target)
+}
+
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    super::platform::factory(ctx, include_str!("layers.js"), &[layer])?;
+    super::platform::factory(ctx, include_str!("layers.js"), &[layer, invoker])?;
     Ok(())
 }
