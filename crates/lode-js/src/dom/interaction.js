@@ -1,6 +1,6 @@
 // Trusted input is consumed once. An editable selection uses live DOM
 // offsets (UTF-16), including after a scripted change to the same range.
-(function(take,host,transfer,device){
+(function(take,host,ensureTransfer,device){
     "use strict";
     const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String;
     const bare=Object.setPrototypeOf,exec=bind(RegExp.prototype.exec);
@@ -142,10 +142,10 @@
         const a=take();if(!a)return;
         // Never iterate a host record through a page-replaceable iterator.
         const cmd=a[0],el=a[1],n=a[2],data=a[3],x=a[4],y=a[5],extend=a[6];
-        if(cmd==="externalDrop")return transfer(cmd,el,n,data,x,y,a[7]);
+        if(cmd==="externalDrop")return ensureTransfer()(cmd,el,n,data,x,y,a[7]);
         if(includes(["copy","cut","clipboardPaste","dragstart","drag","drop","dragend"],cmd))
             {
-                const result=transfer(cmd,el,n,data,x,y);
+                const result=ensureTransfer()(cmd,el,n,data,x,y);
                 if(result===undefined&&(cmd==="cut"||cmd==="copy")&&el&&host(el)
                     &&!current().isCollapsed&&host(el).contains(current().anchorNode)&&host(el).contains(current().focusNode)){
                     const text=current().toString();
@@ -181,7 +181,7 @@
         return command(el,cmd,data,extend);
     }});
     return Object.freeze({__proto__:null,edit,navigator,
-        copy:()=>transfer("copy",active(doc)??body(doc)??doc),
+        copy:()=>ensureTransfer()("copy",active(doc)??body(doc)??doc),
         connected:getter(Node.prototype,"isConnected"),
         text:bind(Blob.prototype.text),resolve:Promise.resolve.bind(Promise)
     });

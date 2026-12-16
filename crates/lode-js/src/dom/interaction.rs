@@ -69,21 +69,58 @@ impl crate::JsContext {
         result
     }
 }
+pub(super) static TRANSFER: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("transfer.js"),
+    hooks: &[super::web::blob_bytes, super::lazy::later],
+};
+
 pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<JsValue> {
+    use super::{
+        illegal,
+        lazy::{self, HIDDEN},
+    };
+    use boa_engine::js_string;
     ctx.insert_data(Slot(RefCell::new(None)));
     let device = super::devices::driver(ctx, lazy)?;
+    let global = ctx.global_object();
+    let ops = lazy::capture(
+        ctx,
+        r#"(function(){
+        const getter=(p,k)=>Function.call.bind(Object.getOwnPropertyDescriptor(p,k).get);
+        return Object.freeze({__proto__:null,html:HTMLElement.prototype,MouseEvent,construct:Reflect.construct,
+            local:getter(Element.prototype,"localName"),connected:getter(Node.prototype,"isConnected"),
+            body:getter(Document.prototype,"body"),contains:Function.call.bind(String.prototype.includes)});
+    })()"#,
+    )?;
+    let html = ops
+        .as_object()
+        .ok_or_else(illegal)?
+        .get(js_string!("html"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let transfer = lazy.defer_with(
+        ctx,
+        &TRANSFER,
+        &[
+            (&global, "DataTransfer", HIDDEN),
+            (&global, "DataTransferItem", HIDDEN),
+            (&global, "DataTransferItemList", HIDDEN),
+            (&global, "DragEvent", HIDDEN),
+            (&global, "ClipboardEvent", HIDDEN),
+            (&html, "draggable", HIDDEN),
+        ],
+        Some(ops),
+    )?;
     factory(
         ctx,
         concat!(
-            "(function(a,b,blob){return function(device){return (",
+            "(function(a,b){return function(transfer,device){return (",
             include_str!("interaction.js"),
-            "(a,b,",
-            include_str!("transfer.js"),
-            "(blob),device))}})"
+            "(a,b,transfer,device))}})"
         ),
-        &[take, mode, super::web::blob_bytes],
+        &[take, mode],
     )?
     .as_callable()
-    .ok_or_else(super::illegal)?
-    .call(&JsValue::undefined(), &[device], ctx)
+    .ok_or_else(illegal)?
+    .call(&JsValue::undefined(), &[transfer.into(), device], ctx)
 }

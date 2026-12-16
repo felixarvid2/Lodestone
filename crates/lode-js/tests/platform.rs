@@ -472,3 +472,42 @@ fn registration_and_construction_keep_the_original_dom_operations() {
     "###,
     );
 }
+
+#[test]
+fn transfer_items_keep_identity_ignore_page_indices_and_do_not_reconnect() {
+    check(
+        r###"
+        const t=new DataTransfer(), list=t.items, first=list.add("a","text/plain");
+        const other=list.add("b","text/html");
+        ok(first===list[0]&&other===list[1],"stable across additions");
+        const trap=()=>{throw Error("unexpected lookup")};
+        Object.defineProperty(list,"length",{get:trap});
+        Object.defineProperty(first,"type",{get:trap});
+        t.clearData=trap;
+        list.remove(0);
+        ok(!t.getData("text")&&t.getData("text/html")==="b"&&list[0]===other,"private removal");
+        list.add("next","text/plain");
+        globalThis.asyncResult=true;
+        first.getAsString(()=>globalThis.asyncResult=false);
+        list.clear();
+        ok(t.types.length===0,"clear");
+        throws("TypeError",()=>new DataTransferItem(t,"text/plain"));
+        throws("TypeError",()=>new DataTransferItemList(t));
+        throws("TypeError",()=>DataTransferItemList.prototype.clear.call(other));
+        throws("TypeError",()=>DataTransfer.prototype.getData.call(list,"text"));
+    "###,
+    );
+}
+#[test]
+fn transfer_item_reads_keep_the_captured_value_and_original_job_queue() {
+    check(
+        r###"
+        const t=new DataTransfer(), l=t.items;
+        const item=l.add("old","text/plain");
+        globalThis.asyncResult=false;
+        globalThis.queueMicrotask=()=>{throw Error("page job")};
+        item.getAsString(v=>{globalThis.asyncResult=v==="old"});
+        l.clear();l.add("new","text/plain");
+    "###,
+    );
+}
