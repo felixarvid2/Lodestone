@@ -130,11 +130,14 @@
             dispatch(el,event("input"));return true;
         }finally{editing=false}
     }
-    def(doc,"execCommand",{__proto__:null,configurable:true,writable:true,value:function(name,ui,value=""){
-        const c=["insertText","delete","forwardDelete","insertParagraph","selectAll"].find(k=>k.toLowerCase()===str(name).toLowerCase());
-        const el=doc.activeElement??doc.body;
+    const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
+    const active=getter(Document.prototype,"activeElement"),body=getter(Document.prototype,"body");
+    const lower=bind(String.prototype.toLowerCase);
+    function edit(name,value=""){
+        const c=find(["insertText","delete","forwardDelete","insertParagraph","selectAll"],k=>lower(k)===name);
+        const el=active(doc)??body(doc);
         return !!c&&!!el&&command(host(el),c,str(value));
-    }});
+    }
     def(globalThis,"__lodeInput",{__proto__:null,value:function(){
         const a=take();if(!a)return;
         // Never iterate a host record through a page-replaceable iterator.
@@ -177,4 +180,9 @@
         }
         return command(el,cmd,data,extend);
     }});
+    return Object.freeze({__proto__:null,edit,navigator,
+        copy:()=>transfer("copy",active(doc)??body(doc)??doc),
+        connected:getter(Node.prototype,"isConnected"),
+        text:bind(Blob.prototype.text),resolve:Promise.resolve.bind(Promise)
+    });
 })

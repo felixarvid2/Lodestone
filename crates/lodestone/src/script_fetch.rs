@@ -4,6 +4,8 @@
 
 mod headers;
 mod network;
+mod sources;
+mod sse;
 pub(crate) use network::valid_url;
 
 use std::{
@@ -44,6 +46,7 @@ pub(crate) struct ScriptFetch {
     next_id: Cell<u64>,
     pending: RefCell<HashMap<u64, CancelToken>>,
     ready: RefCell<VecDeque<Completion>>,
+    sources: RefCell<sources::Sources>,
     /// The document's origin, its `blob:` URL store (see `lode_net::blob`) and the embedder
     /// policy asked for `blob:` fetches.
     origin: Origin,
@@ -82,6 +85,7 @@ impl ScriptFetch {
             next_id: Cell::new(0),
             pending: RefCell::default(),
             ready: RefCell::default(),
+            sources: RefCell::default(),
         }
     }
 
@@ -183,7 +187,41 @@ impl ScriptFetch {
     }
 
     fn in_flight(&self) -> usize {
-        self.pending.borrow().len() + self.ready.borrow().len() + self.blob_queue.borrow().len()
+        self.pending.borrow().len()
+            + self.ready.borrow().len()
+            + self.blob_queue.borrow().len()
+            + self.sources.borrow().len()
+    }
+
+    fn reserve_id(&self) -> Result<u64, Failure> {
+        let id = self.next_id.get();
+        if id >= MAX_REQUESTS || self.in_flight() >= MAX_IN_FLIGHT {
+            return Err(Failure::Network);
+        }
+        Ok(id)
+    }
+
+    /// Build a network request with this document's policy snapshot. A
+    /// reconnect repeats this step with the current policy and referrer.
+    fn prepare(
+        &self,
+        doc: &Document,
+        source: &Url,
+        request: Request,
+    ) -> Result<(network::Client, lode_net::FetchRequest, Arc<Csp>), Failure> {
+        let client = self.client.clone().ok_or(Failure::Network)?;
+        if oversized(&request) || !client.origin.same_origin(&Origin::of(source)) {
+            return Err(Failure::Network);
+        }
+        let (csp, policy) = self.policy.borrow().clone();
+        let policy = policy.unwrap_or_else(|| referrer::document_policy(doc, self.header_policy));
+        let req = network::build(
+            request,
+            client.top_level.as_ref().unwrap_or(source),
+            client.origin.clone(),
+            policy,
+        )?;
+        Ok((client, req, csp))
     }
 
     pub(crate) fn cancel(&self) {
@@ -208,7 +246,8 @@ impl ScriptFetch {
                 result: Err(Failure::Aborted),
             });
         }
-        if !ready.is_empty() {
+        self.sources.borrow_mut().stop();
+        if !ready.is_empty() || self.sources.borrow().has_ready() {
             self.hub.wake()
         }
     }
@@ -240,7 +279,7 @@ impl ScriptFetch {
             self.ready.borrow_mut().push_back(item);
             return true;
         }
-        false
+        self.sources.borrow().has_ready()
     }
 }
 
@@ -276,7 +315,18 @@ fn oversized(request: &Request) -> bool {
 }
 
 impl FetchHost for ScriptFetch {
+    fn event_source(
+        &self,
+        doc: &Document,
+        source: &Url,
+        url: Url,
+        with_credentials: bool,
+    ) -> Result<u64, lode_js::dom::fetch::SourceError> {
+        self.start_source(doc, source, url, with_credentials)
+    }
+
     fn abort(&self, id: u64) {
+        self.sources.borrow_mut().close(id);
         if let Some(token) = self.pending.borrow_mut().remove(&id) {
             token.cancel();
         }
@@ -337,23 +387,8 @@ impl FetchHost for ScriptFetch {
         if request.url.scheme() == "blob" {
             return self.start_blob(source, &request);
         }
-        let client = self.client.clone().ok_or(Failure::Network)?;
-        let id = self.next_id.get();
-        if id >= MAX_REQUESTS
-            || oversized(&request)
-            || self.in_flight() >= MAX_IN_FLIGHT
-            || !client.origin.same_origin(&Origin::of(source))
-        {
-            return Err(Failure::Network);
-        }
-        let (csp, policy) = self.policy.borrow().clone();
-        let policy = policy.unwrap_or_else(|| referrer::document_policy(doc, self.header_policy));
-        let req = network::build(
-            request,
-            client.top_level.as_ref().unwrap_or(source),
-            client.origin.clone(),
-            policy,
-        )?;
+        let id = self.reserve_id()?;
+        let (client, req, csp) = self.prepare(doc, source, request)?;
         let source = source.clone();
         let tx = self.tx.clone();
         let hub = self.hub.clone();
@@ -416,6 +451,52 @@ mod tests {
             content_type: "application/x-test".into(),
             bytes: (0..len).map(|i| i as u8).collect(),
         }
+    }
+
+    #[test]
+    fn sources_reserve_fetch_slots_and_each_retry_spends_an_attempt() {
+        use lode_js::dom::fetch::{SourceError, SourceEvent};
+        let mock = Arc::new(MockFetcher::new());
+        let url = Url::parse(PAGE).unwrap();
+        mock.respond(
+            PAGE,
+            200,
+            &[("Content-Type", "text/event-stream")],
+            b"retry: 250\n",
+        );
+        let fetch = host(&mock);
+        let doc = lode_html::parse("");
+        fetch.next_id.set(MAX_REQUESTS - 1);
+        let id = fetch.event_source(&doc, &url, url.clone(), false).unwrap();
+        assert_eq!(id, MAX_REQUESTS - 1);
+        assert_eq!(fetch.in_flight(), 1);
+        let now = Instant::now();
+        let mut events = vec![];
+        while events.len() < 2 {
+            if let Some(task) = fetch.next_source(now) {
+                assert_eq!(task.id, id);
+                events.push(task.event);
+            } else {
+                assert!(now.elapsed() < Duration::from_secs(8));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(matches!(
+            events.as_slice(),
+            [SourceEvent::Open { .. }, SourceEvent::Reconnecting]
+        ));
+        assert_eq!(fetch.in_flight(), 1);
+        assert!(!fetch.has_ready());
+        assert_eq!(
+            fetch.event_source(&doc, &url, url.clone(), false),
+            Err(SourceError::Quota)
+        );
+        fetch.retry_sources(&doc, now + Duration::from_millis(250));
+        assert!(fetch.has_ready());
+        assert_eq!(fetch.next_source(now).unwrap().event, SourceEvent::Closed);
+        assert_eq!(fetch.in_flight(), 0);
+        assert_eq!(mock.calls().len(), 1);
+        assert!(fetch.next_retry().is_none());
     }
 
     #[test]

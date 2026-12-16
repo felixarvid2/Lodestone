@@ -3,9 +3,11 @@
 //! and a completion runs as a normal bounded event-loop task.
 
 mod abort;
+mod event_source;
+pub(super) use event_source::BINDING as EVENT_SOURCE;
 mod form_body;
 use abort::Signals;
-pub(super) use abort::watch_pipe;
+pub(super) use abort::watch_signal;
 pub use form_body::{
     FormPart, MAX_FORM_PARTS, MAX_REQUEST_BODY_BYTES, encode_form_data,
     encode_form_data_with_boundary,
@@ -64,6 +66,34 @@ pub struct Completion {
     pub result: Result<Response, Failure>,
 }
 
+/// One EventSource task. The host retains the response reader and owns
+/// reconnection, including the last committed id. No worker holds JS handles.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SourceEvent {
+    Open {
+        origin: String,
+    },
+    Message {
+        kind: String,
+        data: String,
+        last_event_id: String,
+    },
+    Reconnecting,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceError {
+    Unavailable,
+    Quota,
+}
+
+#[derive(Debug)]
+pub struct SourceTask {
+    pub id: u64,
+    pub event: SourceEvent,
+}
+
 /// Why `URL.createObjectURL` failed: `SecurityError` or `QuotaExceededError` in script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectUrlError {
@@ -78,6 +108,18 @@ pub trait FetchHost {
     fn normalize(&self, request: &mut Request) -> Result<(), Failure>;
     /// Queue the request, returning an identifier unique in this realm.
     fn start(&self, doc: &Document, source: &Url, request: Request) -> Result<u64, Failure>;
+    /// Open an EventSource from the calling document. The returned id shares
+    /// Fetch's namespace and can be cancelled by `abort`, even during backoff.
+    /// Hosts without incremental delivery refuse the operation.
+    fn event_source(
+        &self,
+        _doc: &Document,
+        _source: &Url,
+        _url: Url,
+        _with_credentials: bool,
+    ) -> Result<u64, SourceError> {
+        Err(SourceError::Unavailable)
+    }
     fn abort(&self, id: u64);
     /// The network host owns the CORS safelist. Unknown hosts use CORS.
     fn safelisted(&self, _request: &Request) -> bool {
@@ -107,6 +149,7 @@ struct Bridge {
     pending: RefCell<HashMap<u64, (Option<JsObject>, ResolvingFunctions)>>,
     keepalive: RefCell<HashMap<u64, usize>>,
     ready: RefCell<Option<Completion>>,
+    source_task: RefCell<Option<SourceTask>>,
     headers: JsObject,
     request: JsObject,
     response: JsObject,
@@ -493,14 +536,46 @@ fn deliver(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+pub(super) static TASKS: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("tasks.js"),
+    hooks: &[crate::event_loop::scheduled, watch_signal],
+};
+
 pub(super) fn install_signals(ctx: &mut Context) -> JsResult<()> {
+    use super::lazy::{self, HIDDEN, READ_ONLY};
     let signals = Signals::install(ctx)?;
     ctx.insert_data(signals);
-    super::platform::factory(
+    let global = ctx.global_object();
+    let nav = global
+        .get(js_string!("navigator"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let mut surface = vec![];
+    if global.get(js_string!("setTimeout"), ctx)?.is_callable() {
+        for name in ["TaskController", "TaskSignal", "scheduler"] {
+            surface.push((&global, name, HIDDEN));
+        }
+    }
+    surface.extend([
+        (&global, "Lock", HIDDEN),
+        (&global, "LockManager", HIDDEN),
+        (&nav, "locks", READ_ONLY),
+    ]);
+    let captured = lazy::capture(
         ctx,
-        include_str!("tasks.js"),
-        &[crate::event_loop::scheduled],
+        r#"(function(){
+        const bind = fn => Function.call.bind(fn);
+        const getter = (p,k) => bind(Object.getOwnPropertyDescriptor(p,k).get);
+        return Object.freeze({__proto__:null, navigator, Promise, Set,
+            timed:typeof setTimeout==="function", construct:Reflect.construct,
+            Controller:AbortController, Signal:AbortSignal,
+            reason:getter(AbortSignal.prototype,"reason"), signal:getter(AbortController.prototype,"signal"),
+            add:bind(Set.prototype.add), del:bind(Set.prototype.delete), each:bind(Set.prototype.forEach),
+            size:getter(Set.prototype,"size")
+        });
+    })()"#,
     )?;
+    lazy::Lazy::of(ctx)?.defer_with(ctx, &TASKS, &surface, Some(captured))?;
     Ok(())
 }
 
@@ -578,6 +653,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         pending: RefCell::default(),
         keepalive: RefCell::default(),
         ready: RefCell::default(),
+        source_task: RefCell::default(),
         headers,
         request: request.prototype(),
         response,
@@ -630,6 +706,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         &[(&global, "XMLHttpRequest", super::lazy::HIDDEN)],
         Some(xhr),
     )?;
+    event_source::install(ctx)?;
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
     ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
     Ok(())

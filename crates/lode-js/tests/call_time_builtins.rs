@@ -1526,3 +1526,104 @@ fn typed_computation_and_maps_keep_internal_values_off_mutable_builtins() {
         );
     });
 }
+
+#[test]
+fn font_views_use_only_their_own_bytes_and_apply_the_shared_budget() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        let c = event_loop.js_mut();
+        let registry = lode_js::dom::fonts::Registry::new(4, 4, 6);
+        c.set_font_registry(registry.clone());
+        assert_eq!(
+            text(
+                c,
+                r#"(() => {
+            const bytes = new Uint8Array([99,1,2,3,4,5,6,99]);
+            const view = bytes.subarray(1,5), tail = new DataView(bytes.buffer,5,2);
+            const fail=()=>{throw new Error("replaced view property")};
+            for(const x of [view,tail]){
+                for(const k of ["buffer","byteLength","byteOffset"])
+                    Object.defineProperty(x,k,{get:fail});
+            }
+            ArrayBuffer.prototype.slice=fail;
+            ArrayBuffer.isView=fail;
+            const a=new FontFace("One",view);
+            const rejected=[];
+            try{new FontFace("Large",bytes)}catch(e){rejected.push(e.name)}
+            const b=new FontFace("Two",tail);
+            try{new FontFace("Extra",new Uint8Array([1]))}catch(e){rejected.push(e.name)}
+            bytes.fill(0);
+            return [a.status,b.status,...rejected].join();
+        })()"#
+            ),
+            "loading,loading,QuotaExceededError,QuotaExceededError"
+        );
+        let set = registry.0.borrow();
+        assert_eq!(set.faces.len(), 2);
+        assert_eq!(set.faces[0].bytes.as_deref(), Some([1, 2, 3, 4].as_slice()));
+        assert_eq!(set.faces[1].bytes.as_deref(), Some([5, 6].as_slice()));
+    });
+}
+
+#[test]
+fn first_font_and_idle_use_avoids_replaced_queues_promises_and_iterators() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        let c = event_loop.js_mut();
+        assert_eq!(
+            text(
+                c,
+                r#"(() => {
+            let count=0;
+            const fail=()=>{count++;throw Error("replaced")};
+            Promise.prototype.catch=Promise.prototype.then=Promise.all=fail;
+            Map.prototype.forEach=Map.prototype.delete=fail;
+            const it=Object.getPrototypeOf(new Set().values());
+            it.next=Set.prototype.values=Set.prototype.add=Set.prototype.has=fail;
+            Array.prototype[Symbol.iterator]=RegExp.prototype.exec=fail;
+            String.prototype.split=String.prototype.trim=fail;
+            const id=requestIdleCallback(fail);
+            cancelIdleCallback(id);
+            const f=new FontFace("'Title'", "url(a)", {weight:"400 700"});
+            const list=document.fonts.add(f);
+            const match=list.check("500 15px Title");
+            const pending=list.load("500 15px Title");
+            const invalid=fn=>{try{fn()}catch(e){return e.name}};
+            const brand=invalid(()=>FontFaceSet.prototype.clear.call({}));
+            const deadline=invalid(()=>IdleDeadline.prototype.timeRemaining.call({}));
+            return [count,list.size,f.family,f.status,match,pending instanceof Promise,brand,deadline].join();
+        })()"#
+            ),
+            "0,1,Title,loading,false,true,TypeError,TypeError"
+        );
+        assert!(!c.pending_idle());
+    });
+}
+
+#[test]
+fn geometry_results_do_not_run_a_replaced_parent_or_reveal_intermediate_arrays() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        assert_eq!(
+            text(
+                event_loop.js_mut(),
+                r#"(() => {
+            const m=new DOMMatrix().translate(2,3);
+            const c=document.querySelector("canvas").getContext("2d");
+            const list=new CSSTransformValue([new CSSMatrixComponent(m)]);
+            const fail=()=>{throw new Error("replaced operation")};
+            Object.setPrototypeOf(DOMPoint,fail);
+            Object.setPrototypeOf(DOMMatrix,fail);
+            DOMPoint.fromPoint=DOMMatrix.fromMatrix=DOMMatrix.prototype.multiply=fail;
+            WeakMap.prototype.set=WeakMap.prototype.get=fail;
+            Array.prototype[Symbol.iterator]=fail;
+            DOMMatrixReadOnly.prototype.translate.call(m,2);
+            const p=m.transformPoint({x:1,y:2});
+            const q=DOMQuad.fromRect({x:-2,width:4});
+            return [p.x,p.y,q.getBounds().left,m.inverse().e,c.getTransform().a,list.toMatrix().f].join();
+        })()"#
+            ),
+            "3,5,-2,-2,1,3"
+        );
+    });
+}

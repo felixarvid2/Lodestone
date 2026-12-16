@@ -82,6 +82,8 @@ pub(crate) struct Timing {
     origin: Option<Instant>,
     /// The `now` of the last animation frame.
     last_frame: Option<Instant>,
+    /// Let a due timer or script run between successive stream notifications.
+    after_stream: bool,
 }
 
 /// What a script turn left to do.
@@ -128,6 +130,9 @@ impl ScriptHost {
         });
         let micros = now.saturating_duration_since(origin).as_micros();
         el.set_time_micros(u64::try_from(micros).unwrap_or(u64::MAX));
+        if let Some(fetch) = &self.fetch {
+            fetch.retry_sources(doc, now);
+        }
 
         let mut outcomes = Vec::new();
         let mut note = |el: &mut lode_js::EventLoop, result: Result<_, JsError>| {
@@ -201,7 +206,18 @@ impl ScriptHost {
                         }
                         outcome
                     }
-                    None => el.run_next_task(),
+                    None if std::mem::take(&mut self.timing.after_stream)
+                        && let Some(task) = el.run_next_task() =>
+                    {
+                        Some(task)
+                    }
+                    None => match self.fetch.as_ref().and_then(|f| f.next_source(now)) {
+                        Some(task) => {
+                            self.timing.after_stream = true;
+                            el.deliver_event_source(task).ok()
+                        }
+                        None => el.run_next_task(),
+                    },
                 };
                 let Some(report) = task else { break };
                 started += 1;
@@ -235,6 +251,9 @@ impl ScriptHost {
                 tick.next_wakeup = Some(now);
             } else if let Some(due) = timer_due {
                 tick.next_wakeup = Some(origin + Duration::from_millis(due));
+            }
+            if let Some(due) = self.fetch.as_ref().and_then(|f| f.next_retry()) {
+                tick.next_wakeup = Some(tick.next_wakeup.map_or(due, |w| w.min(due)));
             }
             if !self.hidden && el.has_animation_callbacks() {
                 let frame_at = self

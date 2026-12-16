@@ -193,8 +193,38 @@ fn run(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         _ => Err(illegal()),
     }
 }
+pub(in crate::dom) static SUBTLE: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("subtle.js"),
+    hooks: &[run],
+};
+
+/// Called only for a secure document. Keep the enumerable, permanent,
+/// read-only property on the original crypto object even if the global is
+/// later replaced. The getter and both constructors share a single install.
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    use boa_engine::{js_string, property::PropertyDescriptor};
+
     ctx.insert_data(Usage(Rc::default()));
-    super::super::platform::factory(ctx, include_str!("subtle.js"), &[run])?;
+    let global = ctx.global_object();
+    let crypto = global
+        .get(js_string!("crypto"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let ensure = super::Lazy::of(ctx)?.defer(
+        ctx,
+        &SUBTLE,
+        &[
+            (&global, "CryptoKey", super::lazy::HIDDEN),
+            (&global, "SubtleCrypto", super::lazy::HIDDEN),
+        ],
+    )?;
+    crypto.define_property_or_throw(
+        js_string!("subtle"),
+        PropertyDescriptor::builder()
+            .get(ensure)
+            .enumerable(true)
+            .configurable(false),
+        ctx,
+    )?;
     Ok(())
 }

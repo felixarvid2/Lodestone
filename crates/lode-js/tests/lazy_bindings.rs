@@ -76,7 +76,10 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
+    const lazy = ["PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceResourceTiming",
+        "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
+        "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
+        "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSRule", "CSSRuleList",
@@ -91,7 +94,8 @@ const NAMES: &str = r#"(() => {
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
-        "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "Range", "Selection", "CaretPosition", "getSelection",
+        "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "EventSource", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
+        "PermissionStatus", "ClipboardItem", "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
         "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
@@ -165,6 +169,11 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof PerformanceObserver",
+        "typeof VisualViewport",
+        "typeof DOMMatrix",
+        "typeof FontFace",
+        "typeof IdleDeadline",
         "typeof Gamepad",
         "typeof CSSTransformValue",
         "typeof TrustedHTML",
@@ -185,6 +194,10 @@ fn touch(c: &mut Page) {
         "typeof Range",
         "typeof FileReader",
         "typeof XMLHttpRequest",
+        "typeof EventSource",
+        "typeof scheduler",
+        "typeof crypto.subtle",
+        "typeof navigator.permissions",
     ] {
         text(c, src);
     }
@@ -364,6 +377,24 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof PerformanceObserver+typeof PerformanceObserverEntryList+typeof PerformancePaintTiming",
+        "performance.getEntries()[0] instanceof PerformanceNavigationTiming ? typeof PerformanceEntry : 'bad'",
+        "performance.getEntries=3; typeof PerformanceResourceTiming+performance.getEntries",
+        "delete performance.measure; typeof performance.removeEventListener + typeof performance.measure",
+        "performance.onresourcetimingbufferfull=()=>0; typeof performance.onresourcetimingbufferfull",
+        "typeof visualViewport.width + typeof scrollX",
+        "typeof document.body.clientWidth",
+        "String(document.body.getClientRects().length)",
+        "document.body.scrollTop=5; String(document.body.scrollTop)",
+        "scrollTo(0,0); typeof scrollY",
+        "typeof DOMPoint + typeof DOMMatrixReadOnly + typeof DOMQuad",
+        "delete DOMPoint; typeof DOMMatrix + typeof DOMPoint",
+        "window.DOMMatrix = 3; typeof DOMPointReadOnly + DOMMatrix",
+        "typeof document.fonts.ready",
+        "typeof requestIdleCallback + typeof cancelIdleCallback",
+        "document.fonts instanceof FontFaceSet ? typeof FontFaceSetLoadEvent : 'bad'",
+        "typeof document.elementFromPoint",
+        "typeof document.elementsFromPoint",
         "String(CSS.px(2).value)",
         "CSS.px=3; typeof CSSStyleValue+CSS.px",
         "delete CSS.in; typeof CSSMathSum + typeof CSS.in",
@@ -452,6 +483,24 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
         "delete window.FileReader; typeof ProgressEvent + typeof window.FileReader",
         "ProgressEvent = 8; typeof FileReader + ProgressEvent",
         "String(new XMLHttpRequest().readyState) + typeof XMLHttpRequest.prototype.open",
+        "String(EventSource.CONNECTING) + typeof MessageEvent",
+        "String(new MessageEvent('data', {data:4}).data) + typeof EventSource.prototype.close",
+        "delete window.EventSource; typeof MessageEvent + typeof window.EventSource",
+        "MessageEvent = 3; typeof EventSource + MessageEvent",
+        "String(navigator.locks instanceof LockManager) + typeof scheduler.postTask",
+        "String(new TaskController().signal instanceof TaskSignal) + typeof Lock",
+        "delete navigator.locks; typeof TaskSignal + typeof navigator.locks",
+        "TaskController = 5; typeof navigator.locks.request + TaskController",
+        "delete window.scheduler; typeof Lock + typeof window.scheduler",
+        "String(crypto.subtle instanceof SubtleCrypto) + typeof CryptoKey",
+        "delete window.CryptoKey; typeof crypto.subtle + typeof window.CryptoKey",
+        "SubtleCrypto = 3; typeof CryptoKey + SubtleCrypto",
+        "String(document.fullscreenEnabled) + typeof PermissionStatus + typeof navigator.permissions.query",
+        "String(document.execCommand('copy')) + typeof ClipboardItem",
+        "String(navigator.userActivation.isActive) + typeof navigator.clipboard.writeText",
+        "delete window.ClipboardItem; typeof navigator.clipboard + typeof window.ClipboardItem",
+        "PermissionStatus = 7; typeof ClipboardItem + PermissionStatus",
+        "delete Element.prototype.requestFullscreen; typeof document.fullscreenElement + typeof Element.prototype.requestFullscreen",
         "delete window.ProgressEvent; typeof __lodeProgressEvent('load') + typeof ProgressEvent",
         // Boa's inline caches: a site that installed a binding is used again.
         "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
@@ -579,6 +628,26 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof PerformanceObserver",
+            "typeof PerformanceNavigationTiming",
+            "performance.getEntries()",
+            "typeof visualViewport.width",
+            "typeof VisualViewport",
+            // This bare realm has no layout lease. A layout read installs
+            // the binding before the native query reports InvalidStateError.
+            "try { void scrollX; throw 1 } catch(e) { if(e.name!=='InvalidStateError') throw e }",
+            "try { void canvas.clientWidth; throw 1 } catch(e) { if(e.name!=='InvalidStateError') throw e }",
+            "typeof DOMMatrix",
+            "typeof DOMPoint",
+            "typeof DOMQuad",
+            "typeof FontFace",
+            "typeof FontFaceSet",
+            "typeof document.fonts",
+            "typeof requestIdleCallback",
+            "typeof IdleDeadline",
+            "cancelIdleCallback(1)",
+            "__lodeFonts()",
+            "__lodeIdle()",
             "typeof CSSGroupingRule",
             "typeof CSSSupportsRule",
             "typeof CSSLayerBlockRule",
@@ -642,6 +711,18 @@ fn installing_never_calls_page_code() {
             "typeof ProgressEvent",
             "typeof __lodeProgressEvent('load')",
             "typeof XMLHttpRequest",
+            "typeof MessageEvent",
+            "typeof EventSource",
+            "typeof navigator.locks",
+            "typeof TaskSignal",
+            "typeof scheduler",
+            "typeof crypto.subtle",
+            "typeof CryptoKey",
+            "typeof navigator.clipboard",
+            "typeof navigator.permissions",
+            "typeof document.fullscreenElement",
+            "typeof navigator.userActivation",
+            "typeof ClipboardItem",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {
@@ -783,5 +864,254 @@ fn typed_factories_keep_their_names_order_and_units() {
         assert_eq!(text(&mut eager, use_units), before);
         assert_eq!(text(&mut lazy, use_units), before);
         assert_eq!(text(&mut lazy, names), before);
+    });
+}
+
+#[test]
+fn unused_idle_and_font_delivery_does_not_install_the_bindings() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        let pending = r#"["IdleDeadline","FontFace"].map(k=>
+            typeof Object.getOwnPropertyDescriptor(globalThis,k).get==="function").join()"#;
+        assert!(!c.deliver_fonts().unwrap());
+        assert!(!c.deliver_idle(std::time::Instant::now()).unwrap());
+        assert_eq!(c.eval(pending), Ok(Value::String("true,true".into())));
+        c.eval("globalThis.called=false; requestIdleCallback(d=>{called=d instanceof IdleDeadline}); __lodeIdle()").unwrap();
+        assert_eq!(c.eval("called"), Ok(Value::Bool(false)));
+        assert!(c.pending_idle());
+        assert!(
+            c.deliver_idle(std::time::Instant::now() + std::time::Duration::from_secs(2))
+                .unwrap()
+        );
+        assert_eq!(c.eval("called"), Ok(Value::Bool(true)));
+        assert!(!c.pending_idle());
+        assert_eq!(c.eval(pending), Ok(Value::String("false,true".into())));
+        assert_eq!(
+            c.eval("document.fonts instanceof FontFaceSet"),
+            Ok(Value::Bool(true))
+        );
+        assert_eq!(c.eval(pending), Ok(Value::String("false,false".into())));
+    });
+}
+
+#[test]
+fn css_and_canvas_install_geometry_only_when_they_need_a_matrix() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        let pending =
+            "typeof Object.getOwnPropertyDescriptor(globalThis,'DOMMatrix').get==='function'";
+        assert_eq!(
+            c.eval(r#"CSS.supports("display","block") && CSS.escape("a b")==="a\\ b""#),
+            Ok(Value::Bool(true))
+        );
+        c.eval("globalThis.ctx=document.querySelector('canvas').getContext('2d'); CSS.px(1); 1")
+            .unwrap();
+        assert_eq!(c.eval(pending), Ok(Value::Bool(true)));
+        c.eval(
+            "delete window.DOMMatrix; globalThis.DOMMatrix=function(){throw Error('replaced')}; 1",
+        )
+        .unwrap();
+        assert_eq!(
+            c.eval("ctx.getTransform().isIdentity"),
+            Ok(Value::Bool(true))
+        );
+        assert_eq!(
+            c.eval("new CSSTranslate(CSS.px(2),CSS.px(1)).toMatrix().e"),
+            Ok(Value::Number(2.0))
+        );
+        assert_eq!(
+            c.eval("ctx.getTransform() instanceof DOMMatrix"),
+            Ok(Value::Bool(false))
+        );
+    });
+}
+
+#[test]
+fn web_crypto_is_secure_only_and_remains_on_the_original_crypto_object() {
+    on_big_stack(|| {
+        for eager in [true, false] {
+            let mut plain = page_with_security(eager, Limits::default(), false);
+            assert_eq!(
+                text(
+                    &mut plain,
+                    r#"[typeof CryptoKey, typeof SubtleCrypto, "subtle" in crypto,
+                typeof crypto.getRandomValues].join()"#
+                ),
+                "undefined,undefined,false,function"
+            );
+            let mut c = context(eager, Limits::default());
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                const secureCrypto=crypto;
+                Object.defineProperty(globalThis,"crypto",{get(){throw Error("replaced global")}});
+                const service=secureCrypto.subtle;
+                [service===secureCrypto.subtle,service instanceof SubtleCrypto,typeof CryptoKey,
+                    Reflect.deleteProperty(secureCrypto,"subtle"),Reflect.set(secureCrypto,"subtle",3)].join()
+            "#
+                ),
+                "true,true,function,false,false"
+            );
+        }
+    })
+}
+
+#[test]
+fn permanent_host_accessors_survive_freezing_and_reject_writes_before_first_use() {
+    on_big_stack(|| {
+        for eager in [false, true] {
+            let mut c = context(eager, Limits::default());
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                const nav=navigator;
+                const keys=["clipboard","permissions","userActivation"];
+                let protectedCount=0;
+                for (const k of keys) {
+                    if(!Reflect.deleteProperty(nav,k) && !Reflect.set(nav,k,null))protectedCount++;
+                }
+                Object.freeze(nav);
+                Object.defineProperty(globalThis,"navigator",{get(){throw Error("replaced navigator")}});
+                [protectedCount,typeof nav.clipboard.readText,typeof nav.permissions.query,
+                    nav.userActivation.isActive,document.fullscreenElement===null,
+                    Reflect.deleteProperty(document,"fullscreenEnabled"),
+                    Reflect.set(document,"fullscreenElement",42)].join()
+            "#
+                ),
+                "3,function,function,false,true,false,false"
+            );
+        }
+    })
+}
+
+#[test]
+fn unused_timings_stay_native_and_a_late_observer_gets_only_requested_history() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.record_timing("a", "script");
+        c.record_timing("first-paint", "paint");
+        c.record_timing("loadEventEnd", "milestone");
+        assert!(c.flush_timeline().is_none());
+        let pending =
+            r#"typeof Object.getOwnPropertyDescriptor(globalThis,"PerformanceObserver").get"#;
+        assert_eq!(c.eval(pending), Ok(Value::String("function".into())));
+        c.eval(
+            r#"
+            const saved=performance.getEntriesByName;
+            delete performance.getEntriesByName;
+            Object.freeze(performance);
+            let got=[];
+            const obs=new PerformanceObserver(list=>{
+                list.list=[];
+                got.push(list.getEntries().map(e=>e.name).join());
+            });
+            obs.callback=()=>got.push("replaced");
+            obs.observe({type:"resource"});
+            obs.observe({type:"paint",buffered:true});
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            c.eval("got.join()"),
+            Ok(Value::String("first-paint".into()))
+        );
+        c.record_timing("b", "script");
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval("got.join()"),
+            Ok(Value::String("first-paint,b".into()))
+        );
+        assert_eq!(
+            c.eval("saved('a').length===1 && !('getEntriesByName' in performance)"),
+            Ok(Value::Bool(true))
+        );
+    });
+}
+
+#[test]
+fn performance_observer_converts_options_once_and_bounds_registration() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let result = text(
+            &mut page,
+            r#"(()=>{
+            const obs=new PerformanceObserver(()=>{});
+            let n=0, closed=false;
+            const err=fn=>{try{fn()}catch(e){return e.name}};
+            const brand=err(()=>obs.observe.call({}, {type:"paint"}));
+            const limit=err(()=>obs.observe({entryTypes:(function*(){
+                try{for(let i=0;i<130;i++)yield "mark"}finally{closed=true}
+            })()}));
+            obs.observe({get type(){n++;return "mark"}, get buffered(){n++;return false}});
+            performance.mark("a");
+            const count=obs.takeRecords().length;
+            const mode=err(()=>obs.observe({entryTypes:["mark"]}));
+            obs.disconnect();
+            obs.observe({entryTypes:["mark"]});
+            return [brand,limit,closed,n,count,mode].join();
+        })()"#,
+        );
+        assert_eq!(
+            result,
+            "TypeError,QuotaExceededError,true,2,1,InvalidModificationError"
+        );
+    });
+}
+
+#[test]
+fn timeline_limits_and_reentrant_delivery_apply_to_current_registrations() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+            let log=[];
+            const empty=new PerformanceObserver(()=>{});
+            const first=new PerformanceObserver(()=>{
+                first.disconnect();
+                second.disconnect();
+                second.observe({type:"mark"});
+                performance.mark("next");
+            });
+            const second=new PerformanceObserver(list=>log.push(list.getEntries()[0].name));
+            first.observe({type:"mark"});
+            second.observe({type:"mark"});
+            for(let i=0;i<62;i++)new PerformanceObserver(()=>{}).observe({type:"paint"});
+            empty.observe({type:"unsupported"});
+            try{empty.observe({type:"measure"})}catch(e){log.push(e.name)}
+            Map.prototype.forEach=()=>{throw 0};
+            WeakMap.prototype.get=()=>{throw 0};
+            globalThis.queueMicrotask=()=>{throw 0};
+            performance.mark("old");
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            c.eval("log.join()"),
+            Ok(Value::String("QuotaExceededError,next".into()))
+        );
+        c.eval(
+            r#"
+            performance.setResourceTimingBufferSize(1);
+            performance.addEventListener("resourcetimingbufferfull",()=>log.push("listener"));
+            performance.onresourcetimingbufferfull=()=>log.push("handler");
+            EventTarget.prototype.dispatchEvent=()=>{throw 0};
+        "#,
+        )
+        .unwrap();
+        c.record_timing("a", "script");
+        c.record_timing("b", "script");
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval("log.join()"),
+            Ok(Value::String(
+                "QuotaExceededError,next,listener,handler".into()
+            ))
+        );
     });
 }

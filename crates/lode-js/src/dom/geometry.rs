@@ -1,15 +1,12 @@
 //! CSSOM View bindings. Only primitive numbers cross the lease, and all
 //! Web IDL coercions happen before taking the document borrow.
 use super::{
-    Native,
     cssom::{new_rect, query},
     events, illegal,
     lazy::{self, Lazy},
     this_element, wrap_opt,
 };
-use boa_engine::{
-    Context, JsResult, JsValue, NativeFunction, Script, Source, object::builtins::JsArray,
-};
+use boa_engine::{Context, JsObject, JsResult, JsValue, object::builtins::JsArray};
 
 fn metrics(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = args.first().ok_or_else(illegal)?;
@@ -129,27 +126,80 @@ impl crate::JsContext {
     }
 }
 
-pub(super) struct Visual(pub boa_engine::JsObject);
+pub(super) struct Visual(pub JsObject);
 
-pub(super) fn install(ctx: &mut Context, lazy: &Lazy) -> JsResult<()> {
+// The JS getter registers the original target once, before handing it to
+// script. Later host events keep using it if the public property changes.
+fn observe(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let visual = args
+        .first()
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?;
+    ctx.insert_data(Visual(visual));
+    Ok(JsValue::undefined())
+}
+
+pub(super) static VIEW: lazy::Binding = lazy::Binding {
+    source: include_str!("geometry.js"),
+    hooks: &[metrics, fragments, scroll, super::media::size, observe],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsResult<()> {
     ctx.insert_data(Delivery::default());
-    let factory =
-        Script::parse(Source::from_bytes(include_str!("geometry.js")), None, ctx)?.evaluate(ctx)?;
-    let hooks = [metrics as Native, fragments, scroll].map(|f| {
-        NativeFunction::from_fn_ptr(f)
-            .to_js_function(ctx.realm())
-            .into()
-    });
-    let visual =
-        factory
-            .as_callable()
-            .ok_or_else(illegal)?
-            .call(&JsValue::undefined(), &hooks, ctx)?;
-    ctx.insert_data(Visual(visual.as_object().ok_or_else(illegal)?));
+    let global = ctx.global_object();
+    let captured = lazy::capture(
+        ctx,
+        r#"(function(){
+        const bind=f=>Function.call.bind(f);
+        const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
+        return Object.freeze({__proto__:null, Number, rect:bind(Element.prototype.getBoundingClientRect),
+            rectData:bind(DOMRectReadOnly.prototype.toJSON),
+            parent:getter(Node.prototype,"parentElement"),root:getter(Document.prototype,"documentElement")
+        });
+    })()"#,
+    )?;
+    let method = lazy::METHOD | lazy::ENUMERABLE;
+    let read = lazy::READ_ONLY | lazy::ENUMERABLE;
+    // Scroll methods are data properties: forms and navigation bind them
+    // before page code. The stand-ins remain callable after replacement.
+    lazy.defer_with(
+        ctx,
+        &VIEW,
+        &[
+            (element, "clientLeft", read),
+            (element, "clientTop", read),
+            (element, "clientWidth", read),
+            (element, "clientHeight", read),
+            (element, "scrollLeft", lazy::ENUMERABLE),
+            (element, "scrollTop", lazy::ENUMERABLE),
+            (element, "scrollWidth", read),
+            (element, "scrollHeight", read),
+            (element, "offsetLeft", read),
+            (element, "offsetTop", read),
+            (element, "offsetWidth", read),
+            (element, "offsetHeight", read),
+            (element, "offsetParent", read),
+            (element, "checkVisibility", method),
+            (&global, "scrollX", read),
+            (&global, "scrollY", read),
+            (&global, "pageXOffset", read),
+            (&global, "pageYOffset", read),
+            (&global, "VisualViewport", lazy::HIDDEN),
+            (&global, "visualViewport", lazy::READ_ONLY),
+            (element, "getClientRects", method),
+            (element, "scroll", method),
+            (element, "scrollTo", method),
+            (element, "scrollBy", method),
+            (&global, "scroll", method),
+            (&global, "scrollTo", method),
+            (&global, "scrollBy", method),
+            (element, "scrollIntoView", method),
+        ],
+        Some(captured),
+    )?;
     // What the layout observers read at install beyond the record, read here, where they used
     // to be installed (before any page script).
     let captured = lazy::capture(ctx, LAYOUT_CAPTURE)?;
-    let global = ctx.global_object();
     let ensure = lazy.defer_with(
         ctx,
         &LAYOUT_OBSERVERS,
@@ -159,19 +209,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy) -> JsResult<()> {
         ],
         Some(captured),
     )?;
-    // A plain function, as the binding's own delivery function was when it was installed eagerly.
-    let deliver = lazy::capture(
-        ctx,
-        "(function (ensure) { return function () { return ensure()() } })",
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
-    ctx.register_global_property(
-        boa_engine::js_string!("__lodeLayoutObservers"),
-        deliver,
-        boa_engine::property::Attribute::empty(),
-    )
+    lazy::delivery(ctx, "__lodeLayoutObservers", ensure)
 }
 
 /// `ResizeObserver` and `IntersectionObserver`, installed lazily (see `lazy.rs`): nothing reads

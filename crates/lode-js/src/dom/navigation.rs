@@ -557,6 +557,7 @@ impl crate::JsContext {
             return Err(crate::JsError::Thrown("navigation already attached".into()));
         }
         install(&mut self.ctx).map_err(crate::convert_error)?;
+        super::timeline::set_url(&self.ctx, nav.borrow().url());
         *shared.navigation.borrow_mut() = Some(nav);
         let cb = super::platform::factory(
             &mut self.ctx,

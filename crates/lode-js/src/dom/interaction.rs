@@ -69,20 +69,19 @@ impl crate::JsContext {
         result
     }
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+pub(super) fn install(ctx: &mut Context) -> JsResult<JsValue> {
     ctx.insert_data(Slot(RefCell::new(None)));
     factory(
         ctx,
         concat!(
-            "(function(a,b,c){",
+            "(function(a,b,c){return (",
             include_str!("interaction.js"),
             "(a,b,",
             include_str!("transfer.js"),
             "(),",
             include_str!("devices.js"),
-            "(c))})"
+            "(c)))})"
         ),
         &[take, mode, super::devices::device],
-    )?;
-    Ok(())
+    )
 }

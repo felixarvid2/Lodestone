@@ -683,3 +683,175 @@ fn scheduler_uses_the_loop_clock_and_keeps_signal_priorities_live() {
         .join()
         .unwrap();
 }
+
+fn task_page(body: impl FnOnce(&mut EventLoop) + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(|| {
+            let mut l = new_loop();
+            let d = lode_html::parse_document("<!doctype html>").document;
+            l.js_mut()
+                .attach_document(std::rc::Rc::new(std::cell::RefCell::new(d)))
+                .unwrap();
+            body(&mut l)
+        })
+        .unwrap()
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+#[test]
+fn task_and_lock_abort_steps_cannot_be_stopped_by_a_page_listener() {
+    task_page(|l| {
+        run(
+            l,
+            r#"
+            const log=[], control=new TaskController();
+            const s=control.signal;
+            s.addEventListener("abort", e=>e.stopImmediatePropagation());
+            const a=AbortSignal.any([s,s]), b=AbortSignal.any([a,new AbortController().signal]);
+            let freed;
+            navigator.locks.request("r",()=>new Promise(ok=>{freed=ok}));
+            navigator.locks.request("r",{signal:s},()=>log.push("ran lock"))
+                .catch(e=>log.push(e.name));
+            scheduler.postTask(()=>log.push("ran task"),{signal:s}).catch(e=>log.push(e));
+            scheduler.postTask(()=>log.push("ran composed"),{signal:b}).catch(e=>log.push(e));
+            b.dispatchEvent(new Event("abort"));
+            log.push(b.aborted);
+            control.abort("stopped");
+            log.push(a.reason,b.reason);
+        "#,
+        )
+        .result
+        .unwrap();
+        run(l, "freed()").result.unwrap();
+        l.run_until_idle();
+        assert_eq!(log(l), "false,stopped,stopped,AbortError,stopped,stopped");
+        assert_eq!(l.next_timer_due(), None);
+    });
+}
+
+#[test]
+fn signals_changed_during_iteration_and_option_conversion_are_observed() {
+    task_page(|l| {
+        run(
+            l,
+            r#"
+            const log=[],c=new AbortController(), other=new AbortController();
+            function* inputs(){
+                yield c.signal;
+                c.abort("inside");
+                yield other.signal;
+            }
+            const combined=AbortSignal.any(inputs());
+            log.push(combined.reason);
+            const d=new AbortController();
+            scheduler.postTask(()=>log.push("unexpected"),{
+                signal:d.signal,
+                priority:{toString(){d.abort("changed");return "background"}}
+            }).catch(e=>log.push(e));
+        "#,
+        )
+        .result
+        .unwrap();
+        l.run_until_idle();
+        assert_eq!(log(l), "inside,changed");
+    });
+}
+
+#[test]
+fn task_signal_and_lock_brands_survive_replaced_globals_and_parent_classes() {
+    task_page(|l| {
+        run(l,r#"
+            const log=[], fail=()=>{throw new Error("replaced")};
+            const Base=AbortController,Signal=AbortSignal;
+            window.Promise=window.AbortController=window.AbortSignal=fail;
+            Set.prototype.add=Set.prototype.delete=Set.prototype.forEach=fail;
+            WeakMap.prototype.get=WeakMap.prototype.set=Reflect.construct=fail;
+            window.WeakMap=fail;
+            EventTarget.prototype.addEventListener=EventTarget.prototype.dispatchEvent=fail;
+            const locks=navigator.locks;
+            Object.setPrototypeOf(TaskController,fail);
+            class Derived extends TaskController {}
+            const c=new Derived({priority:"background"});
+            log.push(c instanceof Derived,c.signal instanceof Signal,c.signal.priority);
+            c.signal.onprioritychange=e=>log.push(e.previousPriority);
+            scheduler.postTask(()=>log.push("job"),{signal:c.signal});
+            c.setPriority("user-blocking");
+            locks.request("entry",l=>{log.push(l.name,l.mode)});
+            const brand=f=>{try{f();log.push("bad")}catch(e){log.push(e.name)}};
+            brand(()=>TaskController.prototype.setPriority.call(new Base(),"background"));
+            brand(()=>Object.getOwnPropertyDescriptor(TaskSignal.prototype,"priority").get.call(new Base().signal));
+            brand(()=>LockManager.prototype.request.call({}, "x",()=>{}));
+            brand(()=>new TaskSignal());
+        "#).result.unwrap();
+        l.run_until_idle();
+        assert_eq!(
+            log(l),
+            "true,true,background,background,TypeError,TypeError,TypeError,TypeError,entry,exclusive,job"
+        );
+    });
+}
+
+#[test]
+fn composite_signals_release_other_roots_and_preflight_capacity_atomically() {
+    task_page(|l| {
+        run(
+            l,
+            r#"
+            const log=[], root=new AbortController(), full=new AbortController();
+            for(let i=0;i<256;i++)AbortSignal.any([full.signal]);
+            for(let i=0;i<260;i++) {
+                try { AbortSignal.any([root.signal,full.signal]);log.push("bad") }
+                catch(e) { if(e.name!=="QuotaExceededError")throw e }
+            }
+            const other=new AbortController();
+            for(let i=0;i<256;i++)AbortSignal.any([root.signal,other.signal]);
+            other.abort();
+            const one=AbortSignal.any([root.signal]), two=AbortSignal.any([one,root.signal]);
+            root.signal.onabort=()=>log.push(one.reason,two.reason);
+            let count=0;two.onabort=()=>{count++};
+            root.abort("end");
+            log.push(count);
+            const inputs=Array.from({length:128},()=>new AbortController().signal);
+            const group=AbortSignal.any(inputs);
+            try {AbortSignal.any([group,new AbortController().signal])}catch(e){log.push(e.name)}
+        "#,
+        )
+        .result
+        .unwrap();
+        assert_eq!(log(l), "end,end,1,QuotaExceededError");
+    });
+}
+
+#[test]
+fn live_signal_budget_is_shared_by_jobs_and_waiting_locks_then_released() {
+    task_page(|l| {
+        run(
+            l,
+            r#"
+            const log=[], c=new AbortController(), s=AbortSignal.any([c.signal]);
+            let freed;
+            navigator.locks.request("r",()=>new Promise(ok=>{freed=ok}));
+            for(let i=0;i<256;i++)
+                scheduler.postTask(()=>{}, {signal:i%2?s:c.signal});
+            navigator.locks.request("r",{signal:s},()=>log.push("bad")).catch(e=>log.push(e.name));
+        "#,
+        )
+        .result
+        .unwrap();
+        l.run_until_idle();
+        run(
+            l,
+            r#"
+            navigator.locks.request("r",{signal:s},()=>log.push("free"));
+            freed();
+        "#,
+        )
+        .result
+        .unwrap();
+        l.run_until_idle();
+        assert_eq!(log(l), "QuotaExceededError,free");
+        assert_eq!(l.timer_count(), 0);
+    });
+}

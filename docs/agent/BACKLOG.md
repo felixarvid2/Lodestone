@@ -2413,10 +2413,13 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Keep navigation checks, resubmission policy, byte limits, disabled controls and CSP in the
   core. Part 25 supplies activated file selection and binary multipart FormData for script Fetch.
 
-- [ ] (claude session) Add incremental script-fetch body delivery for EventSource. The current
+- [x] (claude session) Add incremental script-fetch body delivery for EventSource. The current
   completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
   checks before exposing any bytes. Include cancellation on teardown and bounded backpressure.
   Then enable the EventSource binding and local-server tests described in part 25.
+  Done: The redirect driver's final response shares its bounded reader between buffered
+  and incremental consumers. The script Fetch worker parses a live response after all checks.
+  A bounded queue wakes the view and cancels on close, stop or teardown.
 - [ ] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
   through all subresource loaders. Keep detailed cross-origin timings and sizes zero until
   every hop is accounted for. Provide the missing phase timestamps and byte counts.
@@ -3307,7 +3310,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `nameList`, `containerName`/`containerQuery`, `selectorText` and `insertRule`/`deleteRule` on
   grouping rules. `sheets.js` is lazy: follow its rules. Tests in `lode-js` and a restyle test
   through `lodestone`.
-- [ ] (claimed: claude) `EventSource`: `text/event-stream` parsing (`data`, `event`, `id`, `retry`,
+- [x] (claimed: claude) `EventSource`: `text/event-stream` parsing (`data`, `event`, `id`, `retry`,
   comments, CR/LF/CRLF, a BOM), `readyState`, `url`, `withCredentials` (the CORS mode it
   implies), `open`, `message` and named events as `MessageEvent`s with `lastEventId` and `origin`,
   and reconnection with a capped backoff and `Last-Event-ID`, all over the core's script-fetch entry
@@ -3315,6 +3318,9 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   incrementally, add a `(claude session)` task to part 17 instead of buffering whole responses.
   Caps on line length, event data size, buffered bytes and open sources per page; sources close on
   teardown. Tests with a local server.
+  Done: The lazy binding receives one task per event. The view clock drives bounded
+  reconnects. A loopback test with the HTTP cache enabled waits for JavaScript to receive
+  the first event before finishing the response and verifies the next Last-Event-ID.
 - [x] (claimed: claude) Host-mediated device APIs: `Notification` (`permission`,
   `requestPermission` with transient activation, the constructor shown through a host
   `ViewEvent`, `close`, `show`/`click`/`close`/`error` events), `navigator.geolocation`
@@ -3388,13 +3394,12 @@ lazy-binding rules, `cargo deny` for a new dependency). Shadow DOM, CSS and Web 
 workers, WebSockets, `window.open` and anything that connects two script contexts stay out.
 Anything that reaches outside the page goes through a host `ViewEvent` and is refused by default
 when no host answers. Where a task needs layout, paint or input routing in a core that the core
-cannot give, add a `(claude session)` task to part 17 and ship the script side behind it. The two
-open part 25 tasks (`EventSource`, file inputs) stay open and come first.
+cannot give, add a `(claude session)` task to part 17 and ship the script side behind it. The
+remaining part 25 task concerns file inputs.
 
 Part 26 progress is covered by #270, #271, #273, #274, #275 and #276. The three
 unchecked items below have script bindings and tests. The remaining core work is in
-part 17. The two part 25 items still require incremental Fetch delivery and native
-multipart POST, respectively.
+part 17. The remaining part 25 item still requires native multipart POST.
 
 - [x] (claimed: claude) Hover events: `mouseover`/`mouseout`/`mouseenter`/`mouseleave` and the
   `pointerover`/`pointerout`/`pointerenter`/`pointerleave` pairs from the view's pointer moves, with

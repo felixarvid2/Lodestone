@@ -802,13 +802,13 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     platform::lifecycle(ctx)?;
-    matrix::install(ctx)?;
+    let matrix = matrix::install(ctx)?;
     // Before any page script: the DOM's primordials for the lazy bindings are captured here.
-    let lazy = lazy::Lazy::extend_with_dom(ctx)?;
+    let lazy = lazy::Lazy::extend_with_dom(ctx, matrix)?;
     media::install(ctx, &lazy)?;
-    geometry::install(ctx, &lazy)?;
+    geometry::install(ctx, &lazy, &protos.element)?;
     forms::install(ctx)?;
-    let nodes = platform::install(ctx, &lazy, &protos)?;
+    let (nodes, ranges) = platform::install(ctx, &lazy, &protos)?;
     reporting::install(ctx)?;
     touch::install(ctx)?;
     web::install_context(ctx)?;
@@ -819,11 +819,11 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     dialogs::install(ctx)?;
     layers::install(ctx)?;
     canvas::install(ctx, &lazy, &protos.canvas)?;
-    fonts::install(ctx)?;
-    interaction::install(ctx)?;
-    permissions::install(ctx)?;
+    fonts::install(ctx, &lazy)?;
+    let editing = interaction::install(ctx)?;
+    permissions::install(ctx, &lazy, &protos.element, editing, ranges)?;
     capture::install(ctx)?;
-    timeline::install(ctx)?;
+    timeline::install(ctx, &lazy)?;
     xpath::install(ctx, &lazy, &protos, nodes)?;
     channels::install(ctx)?;
     storage::install_indexed(ctx, &lazy)?;

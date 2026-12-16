@@ -1,4 +1,5 @@
-use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
+use super::lazy;
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
 
 fn transforms(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = args[0].as_string().ok_or_else(super::illegal)?;
@@ -26,7 +27,36 @@ fn supports(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
     )
     .into())
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    super::platform::factory(ctx, include_str!("matrix.js"), &[transforms, supports])?;
-    Ok(())
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("matrix.js"),
+    hooks: &[transforms],
+};
+
+pub(super) fn install(ctx: &mut Context) -> JsResult<JsObject> {
+    let g = ctx.global_object();
+    let captured = lazy::capture(
+        ctx,
+        r#"(function(){
+        const typed=Object.getPrototypeOf(Uint8Array.prototype);
+        const getter=k=>Function.call.bind(Object.getOwnPropertyDescriptor(typed,k).get);
+        return Object.freeze({__proto__:null, F32:Float32Array,F64:Float64Array,Rect:DOMRect,
+            create:Object.create,typedName:getter(Symbol.toStringTag),typedLength:getter("length"),
+            sin:Math.sin,cos:Math.cos,tan:Math.tan,hypot:Math.hypot,atan2:Math.atan2,
+            min:Math.min,max:Math.max});
+    })()"#,
+    )?;
+    let ensure = lazy::Lazy::of(ctx)?.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&g, "DOMMatrixReadOnly", lazy::HIDDEN),
+            (&g, "DOMMatrix", lazy::HIDDEN),
+            (&g, "DOMPointReadOnly", lazy::HIDDEN),
+            (&g, "DOMPoint", lazy::HIDDEN),
+            (&g, "DOMQuad", lazy::HIDDEN),
+        ],
+        Some(captured),
+    )?;
+    super::platform::factory(ctx, include_str!("css_namespace.js"), &[supports])?;
+    Ok(ensure)
 }

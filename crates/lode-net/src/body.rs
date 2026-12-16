@@ -23,21 +23,46 @@ pub fn read_body(
     deadline: Instant,
     cancel: &CancelToken,
 ) -> Result<Vec<u8>, FetchError> {
+    let mut out = Vec::new();
+    read_chunks(reader, limit, deadline, cancel, |bytes| {
+        out.extend_from_slice(bytes);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Visit each nonempty chunk as it arrives, using the same read budget as
+/// [`read_body`]. A visitor error stops the read immediately. A later error
+/// cannot retract an earlier visit. The byte used to detect overflow is never
+/// delivered and neither is a chunk returned after cancellation or timeout.
+pub fn read_chunks(
+    reader: &mut dyn Read,
+    limit: u64,
+    deadline: Instant,
+    cancel: &CancelToken,
+    mut visit: impl FnMut(&[u8]) -> Result<(), FetchError>,
+) -> Result<(), FetchError> {
+    let check = || {
+        if cancel.is_cancelled() {
+            Err(FetchError::Cancelled)
+        } else if Instant::now() >= deadline {
+            Err(FetchError::TimedOut)
+        } else {
+            Ok(())
+        }
+    };
     let max = limit.saturating_add(1);
-    let mut out: Vec<u8> = Vec::new();
+    let mut total = 0;
     let mut chunk = vec![0u8; BODY_CHUNK_BYTES];
     loop {
-        if cancel.is_cancelled() {
-            return Err(FetchError::Cancelled);
-        }
-        if Instant::now() >= deadline {
-            return Err(FetchError::TimedOut);
-        }
-        let want = (max - out.len() as u64).min(chunk.len() as u64) as usize;
+        check()?;
+        let want = (max - total).min(chunk.len() as u64) as usize;
         if want == 0 {
             break;
         }
-        let n = match reader.read(&mut chunk[..want]) {
+        let result = reader.read(&mut chunk[..want]);
+        check()?;
+        let n = match result {
             Ok(0) => break,
             // The reader may come from an embedder's `Fetcher`: one that claims more bytes than
             // the buffer it was given would otherwise make `take` or a slice index panic.
@@ -50,10 +75,11 @@ pub fn read_body(
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => return Err(FetchError::Io(e.to_string())),
         };
-        out.extend_from_slice(&chunk[..n]);
-        if out.len() as u64 > limit {
+        total += n as u64;
+        if total > limit {
             return Err(FetchError::TooLarge { limit });
         }
+        visit(&chunk[..n])?;
     }
-    Ok(out)
+    Ok(())
 }

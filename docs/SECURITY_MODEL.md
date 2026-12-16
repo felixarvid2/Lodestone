@@ -1676,9 +1676,11 @@ Default stream queues allow 1024 chunks and 2 MiB of string or binary
 storage per stream. A view charges its backing buffer. Object chunks are
 counted by reference. Up to 1024 reads may be pending at once.
 
-A root abort signal and its request followers share 256 active subscriptions across stream
-pipes and half-duplex uploads. An operation over this limit rejects with `QuotaExceededError` before acquiring
-locks. Completion and cancellation release the subscription. Interrupts use the private signal
+A root abort signal and its followers share 256 active subscriptions across stream
+pipes, half-duplex uploads, scheduled jobs and queued Web Locks requests. An operation
+over this limit rejects with `QuotaExceededError` before acquiring locks or scheduling
+a job. Starting a job or granting a lock releases its subscription. Stream completion
+and cancellation release theirs. Interrupts use the private signal
 reason, independent of synthetic events, overridden listener methods and event propagation.
 Stream, reader, writer and controller brands are distinct. Built-in transforms and tees use
 the original controller methods. Stream job ordering uses private promises independently of
@@ -1741,7 +1743,11 @@ after dispatch. Editor traversal stops at 8192 nodes and a single insertion at 6
 
 ### Performance timeline and messaging
 
-A realm has up to 64 PerformanceObservers with 512 queued entries each. The resource
+A realm has up to 64 registered PerformanceObservers with 512 queued entries each.
+One observe call accepts at most 128 entry type names, including unknown and
+duplicate types. Conversion stops and throws QuotaExceededError on the next item.
+Until first use the native queue retains early timings, reserving eight slots
+for navigation milestones and paint. The resource
 buffer defaults to 250 and setResourceTimingBufferSize is clamped at 1024. Native batches
 have at most 512 entries with names up to 4096 bytes. Times retain the coarse clock resolution.
 No unfiltered response headers reach the timeline.
@@ -1762,7 +1768,8 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
 - Only a nonopaque origin with a complete chain of potentially trustworthy window origins
   gets SubtleCrypto. The signal comes from the window tree and the existing network policy.
   Key material stays in native opaque handles. A realm may hold 256 keys of up to 4096
-  bytes each (base64url JWK input up to 5462 characters). Each BufferSource is at most
+  bytes each (base64url JWK input up to 5462 characters). A JWK `key_ops` array
+  is limited to eight entries. Each BufferSource is at most
   1 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
   output bytes and at most 200000 iterations summed across output blocks.
 - URLPattern allows 4096 UTF-16 units across pattern components. Individual URL inputs,
@@ -1886,7 +1893,10 @@ Media source and poster properties never start a request.
 The rejection tracker retains at most 128 unhandled, 128 notified and 128 late-handled
 promises per context. Events for unknown or muted origins are suppressed. Dispatch runs
 under the normal evaluation limits and reporting an error inside a handler cannot recurse.
-Signal composition accepts 128 inputs. A realm may queue 256 prioritized tasks, also
+Signal composition accepts 128 inputs and at most 128 distinct roots after flattening.
+Each root retains at most 256 dependent signals across Request and `AbortSignal.any`.
+A composite is removed from every root on the first abort. A subscription on a
+composite counts against each of its roots. A realm may queue 256 prioritized tasks, also
 charged against the ordinary timer limit, with delays up to 2,147,483,647 ms.
 Web Locks has 128 held and 128 pending requests with names up to 1,024 UTF-16 units.
 State belongs only to the realm and never crosses a document or frame boundary.
@@ -2305,6 +2315,25 @@ these facts:
   `AbortController` cancels by request, `View::stop` cancels outstanding requests, and
   replacing the page cancels its workers without resolving into the new realm. Network
   errors reject with a generic TypeError. Script deadlines and job caps apply on delivery.
+- **EventSource.** Each document may keep two HTTP(S) sources, including sources
+  waiting to reconnect. Each occupies one of the eight script Fetch slots. Each GET,
+  including a retry, spends one of the 256 attempts. The worker uses the same URL
+  policy, embedder hook, CSP, mixed content, CORS, credentials and redirect checks
+  as Fetch. The HTTP cache neither supplies nor buffers these responses. Only a
+  successful 200 `text/event-stream` can open. The 2 MiB decoded body cap and
+  normal read and total deadlines apply to each response. A 16 KiB read buffer
+  feeds a UTF-8 parser with a 16 KiB raw line limit, a 256 byte event name, a
+  4 KiB id, 64 KiB of joined data per message and at most 4096 messages per
+  response. The name, id and data limits count UTF-8 bytes after decoding.
+  A source queues at most four notifications plus one terminal result. The
+  worker may hold one further message while waiting up to two seconds for space.
+  A stalled queue, an exceeded limit, a policy denial or an invalid status or type
+  closes the source. EOF and transport failures may reconnect after 3 seconds
+  by default. A decimal `retry` overrides this, clamped to 250 ms through 60 seconds.
+  Consecutive attempts without messages double the delay up to 60 seconds.
+  `Last-Event-ID` uses the ordinary header guard and CORS preflight rules.
+  Unsupported header bytes fail closed. Close, stop and page replacement discard
+  queued data, cancel reads and suppress retries.
 - **Web storage.** Only a tuple origin can use `localStorage`, `sessionStorage` and the script
   cookie accessor. An opaque document, including HTML from the embedder or an error page,
   cannot access the base URL's data even in its first script. A DOMParser document has no

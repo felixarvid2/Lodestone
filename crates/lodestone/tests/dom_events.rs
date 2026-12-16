@@ -3122,3 +3122,94 @@ fn invoker_dialog_source_and_state_survive_move_before() {
         assert_eq!(messages(&events), ["preserved"]);
     })
 }
+
+#[test]
+fn command_copy_uses_the_same_closed_transfer_and_selection_as_host_copy() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}button{height:50px;width:180px}</style>
+            <button>act</button><p>selected</p><script>
+            let saved, custom=true;
+            const fail=()=>{throw new Error("changed public entry")};
+            const data=Function.call.bind(DataTransfer.prototype.getData);
+            const put=Function.call.bind(DataTransfer.prototype.setData);
+            const C=ClipboardEvent;
+            Object.setPrototypeOf(C,fail);
+            window.DataTransfer=window.ClipboardEvent=fail;
+            document.oncopy=e=>{
+                console.log(e instanceof C,e.bubbles,e.cancelable);
+                saved=e.clipboardData;
+                if(custom){put(saved,"text","chosen");e.preventDefault()}
+            };
+            const text=document.querySelector("p").firstChild;
+            const selection=getSelection();
+            selection.toString=fail;
+            document.getSelection=fail;
+            document.querySelector("button").onpointerdown=()=>{
+                selection.setBaseAndExtent(text,0,text,8);
+                console.log(document.execCommand("COPY"),data(saved,"text").length);
+                console.log(document.execCommand("copy"));
+                custom=false;
+            };
+            </script>"#,
+            |r| match r {
+                R::WriteClipboard(s) if s == "chosen" || s == "selected" => D::Grant,
+                _ => D::Deny,
+            },
+        );
+        settle(&mut v);
+        for _ in 0..2 {
+            click_row(&mut v, 0);
+            let events = settle(&mut v);
+            assert_eq!(
+                messages(&events),
+                ["true true true", "true 0", "false"],
+                "{events:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn clipboard_and_permission_results_are_built_with_original_operations() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}button{height:50px;width:180px}</style>
+            <button>act</button><script>
+            const fail=()=>{throw new Error("changed public operation")};
+            const button=document.querySelector("button");
+            const bytes=Function.call.bind(Blob.prototype.arrayBuffer);
+            Blob.prototype.text=Blob.prototype.arrayBuffer=fail;
+            window.Blob=window.EventTarget=fail;
+            const S=PermissionStatus;
+            Object.setPrototypeOf(S,fail);
+            navigator.permissions.query({name:"clipboard-read"}).then(p=>console.log(p instanceof S,p.name,p.state));
+            button.onclick=async()=>{
+                const items=await navigator.clipboard.read();
+                const image=await items[0].getType("image/png");
+                console.log((await bytes(image)).byteLength);
+                Object.defineProperty(image,"type",{get:fail});
+                Object.defineProperty(image,"size",{get:fail});
+                await navigator.clipboard.write(items);
+                console.log("sent",navigator.userActivation.isActive);
+            };
+            </script>"#,
+            |r| match r {
+                R::Query(n) if n == "clipboard-read" => D::Grant,
+                R::ReadClipboard => D::ClipboardPng(b"\x89PNG\r\n\x1a\n".to_vec()),
+                R::WriteClipboardPng(bytes) if bytes == b"\x89PNG\r\n\x1a\n" => D::Grant,
+                _ => D::Deny,
+            },
+        );
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            ["true clipboard-read granted"],
+            "{events:?}"
+        );
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["8", "sent false"]);
+    });
+}

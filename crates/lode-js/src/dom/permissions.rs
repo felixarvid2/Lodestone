@@ -1,7 +1,7 @@
 //! Privileged operations are native capabilities. No property of a JS Event
 //! (including isTrusted) is consulted when deciding whether to call the host.
 use super::{HostEvent, HostEventKind, events::shared_of, this_element, wrap_opt};
-use boa_engine::{Context, JsResult, JsString, JsValue};
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue};
 use lode_dom::Layer;
 use std::{
     cell::Cell,
@@ -294,7 +294,55 @@ fn permission(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         _ => Ok(false.into()),
     }
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    super::platform::factory(ctx, include_str!("permissions.js"), &[permission])?;
+pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("permissions.js"),
+    hooks: &[permission, super::web::blob_bytes],
+};
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    element: &JsObject,
+    editing: JsValue,
+    ranges: JsObject,
+) -> JsResult<()> {
+    use super::{
+        illegal,
+        lazy::{HIDDEN, METHOD, PERMANENT},
+    };
+    use boa_engine::{
+        js_string,
+        object::{IntegrityLevel, builtins::JsArray},
+    };
+
+    let global = ctx.global_object();
+    let nav = global
+        .get(js_string!("navigator"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let doc = global
+        .get(js_string!("document"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let ops = JsArray::from_iter([editing, ranges.into()], ctx);
+    ops.set_prototype(None);
+    ops.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+    lazy.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&global, "PermissionStatus", HIDDEN),
+            (&nav, "permissions", PERMANENT),
+            (&nav, "userActivation", PERMANENT),
+            (&global, "ClipboardItem", HIDDEN),
+            (&nav, "clipboard", PERMANENT),
+            (&doc, "execCommand", METHOD),
+            (&doc, "fullscreenEnabled", PERMANENT),
+            (&doc, "fullscreenElement", PERMANENT),
+            (element, "requestFullscreen", METHOD),
+            (&doc, "exitFullscreen", METHOD),
+        ],
+        Some(ops.into()),
+    )?;
     Ok(())
 }

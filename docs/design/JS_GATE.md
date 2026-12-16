@@ -377,6 +377,10 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 document attached. The complete list is in `lazy.rs` (`BINDINGS`). Each binding's `install`
 lists the shared properties in definition order. Examples include
 
+- `matrix.js` installs the DOM matrix, point and quad classes. The CSS namespace stays eager.
+  Canvas and Typed OM capture a private function that installs geometry when a matrix is
+  actually requested. Using `CSS.supports`, numeric units or a drawing context alone needs
+  no matrix class.
 - `canvas.js`: `HTMLCanvasElement.prototype` `transferControlToOffscreen`, `width`, `height`,
   `getContext`, `toDataURL`, `toBlob`; the `OffscreenCanvas`,
   `OffscreenCanvasRenderingContext2D`, `CanvasRenderingContext2D`, `ImageData`,
@@ -390,6 +394,10 @@ lists the shared properties in definition order. Examples include
   `TransformStream`, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`,
   `CompressionStream`, `DecompressionStream`).
 - `web/pattern.js`: `URLPattern`.
+- `geometry.js` installs the CSSOM View metrics, scroll methods, visibility and
+  fragment queries and `VisualViewport`. The host only retains the viewport target once
+  script has read `visualViewport`. Resizing a window without observers needs no geometry
+  binding. Forms, ranges and navigation bind method stand-ins without calling them.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
 - `attributes.js` installs `Element.attributes`, `Attr` and `NamedNodeMap` together.
   `traversal.js` captures the attribute operations when attaching the document. XPath uses
@@ -405,6 +413,12 @@ lists the shared properties in definition order. Examples include
   `CaretPosition`, `StaticRange`, `Highlight`, `HighlightRegistry` and `CSS.highlights` together.
   They share private position handles. Editing binds the original document method stubs before
   the first page script, so it can start selection work even after the page replaces them.
+- `fonts.js` installs `document.fonts`, `FontFace`, `FontFaceSet` and `FontFaceSetLoadEvent`.
+  A layout publishing CSS rules does not install these bindings. The host checks for interest
+  from a font query or an explicit face before delivering a registry change.
+- `idle.js` installs the two idle callback functions and `IdleDeadline` along with the
+  document hit-test methods. Only a queued callback requests an idle delivery. The host
+  sets the deadline and opens the delivery gate for a single snapshot.
 - `reader.js` installs `FileReader` and `ProgressEvent` together. A private driver retained
   by XHR installs them at the first progress event if necessary. File reads use the original
   Blob byte operation at a microtask checkpoint and check the read identity after each event.
@@ -412,6 +426,20 @@ lists the shared properties in definition order. Examples include
   the original request and response operations. Even when the public property is replaced,
   the private XHR path uses the same checked fetch and filtered responses. Private replies
   have no inherited promise hooks. The public fetch still resolves with a Response.
+- `timeline.js` installs PerformanceObserver and the timeline methods on the
+  original performance object. The first read drains the bounded native buffer,
+  using the initial document URL even after same-document navigation. Neither
+  a paint nor a call to `performance.now()` installs the binding.
+- `permissions.js` installs the clipboard, permission snapshots, activation and
+  fullscreen interfaces as a group. Permanent getters on the original navigator
+  and document stay read-only before and after the first use. Editing gives the
+  group its copy handler. The selection reader is installed only if needed.
+- Only secure contexts register the lazy `CryptoKey` and `SubtleCrypto` constructors.
+  The original crypto object's permanent read-only `subtle` getter shares the
+  same installer. Using `getRandomValues` does not install Web Crypto keys.
+- `tasks.js` installs Web Locks and, on pages with a timer clock, the scheduler
+  on first use. It retains the original signal, priority, collection and promise
+  operations. Using AbortController alone does not install these bindings.
 
 At the point of the install sequence where the binding used to be evaluated, each of these
 properties gets a configurable placeholder with the property's final enumerability (declared with
@@ -432,7 +460,7 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   `Object.defineProperty` and friends, uncurried `WeakMap` and `Map` methods, `Reflect.get`/`set`,
   `Proxy`, the global object), and `primordials_dom.js` at the start of `dom::install`, a copy of
   the first with the DOM values added (`EventTarget`, `Event`, `dispatchEvent`, `queueMicrotask`,
-  `Blob` and its bytes, the DOM prototypes, `DOMMatrix` (made by `matrix.js` just before), a
+  `Blob` and its bytes, the DOM prototypes, the matrix installer, a
   maker of `<canvas>` elements and `setAttribute`). A binding that needs values made later in the install
   sequence (streams: `TextEncoder`, the compression natives' prototypes; layout observers:
   `performance.now`, the `devicePixelRatio` getter) gets a third, per-binding record, evaluated by the host at the point where
@@ -444,8 +472,7 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   through `expose` on the recorded global object. Built-ins its functions use later, when page
   code calls them, follow the call-time rule of [JS_BINDINGS.md](JS_BINDINGS.md) ("JavaScript
   shims"): any that receive an internal object come from the record too (`sheets.js`,
-  `web/pattern.js`; `storage/indexed.js` not yet: its request and transaction records still reach
-  `Object.assign`, `push`, `shift` and `Map` methods, see the shim hardening item in the backlog);
+  `web/pattern.js`, `storage/indexed.js` and the font and idle queues);
   an eager install has the same call-time behaviour. The test
   replaces `Function.prototype.call`, `bind` and `apply`, `Object.defineProperty` and the other
   `Object` and `Reflect` statics, `WeakMap` and `Map` methods, `Array.prototype.push`, `keys`,
@@ -544,10 +571,9 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   of the surface test, and a trigger for it to the hostile test.
 - **What stays eager, and why.** `walk.js` and
   traversal (only the core DOM operations that other shims bind at
-  install), `geometry` (`DOMRect` and friends are captured for ranges and observers and used
-  by layout code), `fetch/api.js` (entered from Rust when
-  a response arrives), fonts and idle (entered from Rust by `__lodeFonts` and
-  `__lodeIdle` whatever the page does), and custom elements (`custom.js`
+  install), the native `DOMRect` and `getBoundingClientRect` operations captured by ranges
+  and observers, `fetch/api.js` (entered from Rust when
+  a response arrives), and custom elements (`custom.js`
   redefines the core `HTMLElement` constructor, `Element.prototype` `localName` and `tagName`
   and `document.createElement`, so every page reaches it). Each would need its readers changed to
   go through `ensure` first, or a split of the binding.
@@ -645,7 +671,10 @@ Grid area serialization stops at 1 MiB.
 `getClientRects()` returns up to 16,384 viewport-relative fragments. Offset and client
 metrics use untransformed layout. Element scroll offsets support both axes and clamp
 to the layout scroll range. The top-level viewport scrolls vertically (`scrollX` is
-zero). `scrollTo`, `scrollBy` and `scrollIntoView` are immediate. The host coalesces
+zero). `scrollTo`, `scrollBy` and `scrollIntoView` honor the host's scroll behavior.
+`scrollIntoView` reads its options once before moving any ancestor. The default container
+is `all`. Choosing `nearest` stops after the first scroll container identified by layout.
+Invalid behavior, alignment or container values throw a TypeError. The host coalesces
 `scroll` notifications per pump and delivers up to 128 changed containers per turn.
 
 The top-level View samples `ResizeObserver` and `IntersectionObserver` after layout.
@@ -1016,7 +1045,10 @@ overwriting pixels does not restore permission.
 and script additions. The set supports iteration, `add`, `has`, `delete`, `clear`,
 `check`, `load`, `status`, `ready` and loading events. CSS-connected faces cannot be
 removed by script. `FontFace` accepts a source list or a copy of an ArrayBuffer or
-view. Binary sources start loading on construction. Calling `load` on a detached
+view. For a view the native registry checks the byte offset, length and existing
+font budgets before copying just the requested slice. Binary sources start loading
+on construction. Concurrent set loads share per-face completion from the registry
+and return their own ordered lists. Calling `load` on a detached
 face works without making it selectable. Adding or removing a loaded face updates
 the next layout and keeps existing display-list font IDs valid.
 
@@ -1053,7 +1085,8 @@ With scripting enabled, the top document edits contenteditable hosts and designM
 the live selection. Click, drag, Shift, arrows, Home and End work on rendered text and logical
 lines. The caret and selection are painted. Backspace, Delete, Enter and inserted text run
 cancelable beforeinput followed by input on success. execCommand supports insertText, delete,
-forwardDelete, insertParagraph and selectAll. It returns false for other commands. Paragraph
+forwardDelete, insertParagraph, selectAll and host-mediated copy. It returns false
+for other commands. Paragraph
 splitting is basic, with a newline for plaintext-only. There is no rich text toolbar, IME or undo.
 
 Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Meta+V. Copy, cut
@@ -1070,7 +1103,11 @@ the event queue. Without a handler, permission queries return denied and clipboa
 A clipboard read needs an explicit Text or ClipboardPng reply. Writes use
 WriteClipboard or WriteClipboardPng with one preferred representation. User
 activation is single-use, local to the context and expires after five seconds.
-execCommand copy uses the same host grant. Print uses the dialog budget and
+execCommand copy uses the same host grant. It dispatches the same scoped clipboard
+event as keyboard copy. A cancelled event supplies the handler's text, otherwise
+copy reads the current selection. The transfer closes after dispatch, including on
+errors. Clipboard items use the backing Blob bytes and original media type.
+Print uses the dialog budget and
 host event. Print queries match during beforeprint and afterprint. The window
 continues to render the screen stylesheet. Fullscreen needs Grant,
 uses the top layer and exits on Escape or exitFullscreen. A second top layer prevents entry.
@@ -1102,6 +1139,8 @@ each window ancestor. SubtleCrypto uses ring for SHA-1/256/384/512, HMAC (raw an
 JWK keys), PBKDF2 and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
 authenticated data and a 128-bit tag. Other tag lengths are rejected. Numeric key lengths
 and derived outputs use whole bytes. PBKDF2 runs synchronously under its work cap.
+The binding reads each JWK member once and checks a bounded copy of `key_ops`.
+Algorithm and usage snapshots are frozen. JWK export returns its own usage array.
 
 URLPattern supports URL and dictionary inputs, named, optional, repeated and wildcard
 groups, case folding and bounded regular expressions in the regex-lite subset. The URL
@@ -1190,8 +1229,27 @@ The document tracks up to 128 script-created images weakly. Connected candidates
 have priority, and inserting a decoded image with the same choice does not fire
 a second load. Replacing the selected source invalidates an outstanding decode.
 Decode promises are serviced at a rendering update. Video has a 300 by 150 fallback box, audio
-and video have no playback. The script Fetch host only completes a buffered
-body. EventSource awaits incremental delivery (backlog part 17).
+and video have no playback.
+
+### Server-sent events
+
+`EventSource` is lazy and uses the document's script Fetch host. Ordinary
+Fetch and XHR still return buffered responses. For a live HTTP(S) source the
+same worker, redirect and policy path returns the checked response to a
+bounded incremental parser. The cache is bypassed on each hop. Credentials
+default to same-origin and `withCredentials` selects include. Cross-origin
+responses must pass CORS, including on redirects.
+
+The worker never touches JS. The view alternates ready sources and gives
+timers a turn between notifications. It dispatches `open`, named or default
+`MessageEvent` objects with the final URL's origin and the last committed id,
+and `error` on retry or closure. EOF discards an unfinished event. A retry
+uses the original URL and the current policy, with its deadline exposed by
+`next_wakeup`. A 204 or any other non-200 status closes the source.
+`Last-Event-ID` uses the existing printable ASCII and tab header guard. It
+can require a cross-origin preflight. The normal Fetch limits, additional
+parser and queue caps and retry intervals are in `docs/SECURITY_MODEL.md`.
+This streaming path is specific to server-sent events.
 
 ### Reporting, priorities, locks and the screen
 
@@ -1199,7 +1257,11 @@ reportError uses the existing window error dispatcher. A rejection remaining unh
 at a task boundary may fire unhandledrejection, followed by rejectionhandled on later
 handling while retained. Reporting is suppressed when the origin is unknown or muted.
 Scheduler jobs with equal priority retain FIFO order among due jobs and run as separate
-event-loop tasks. LockManager arbitrates only within one realm. Storage estimates sum
+event-loop tasks. LockManager arbitrates only within one realm. Queued locks and
+tasks subscribe to internal abort steps until granted or started. Signal composition
+flattens the input roots, marks all affected signals before notifying listeners and
+unsubscribes from the remaining roots on the first abort. A synthetic abort event or
+a listener stopping event propagation cannot change cancellation. Storage estimates sum
 local, session and indexed usage. Persistence requests return false. View::set_online
 sets a connectivity hint, and screen orientation follows coarse viewport dimensions.
 No orientation lock is available.
@@ -1207,7 +1269,10 @@ No orientation lock is available.
 ### Geometry and CSSOM
 
 DOMMatrix uses column-major coordinates and accepts absolute transforms
-through lode-css. Geometry's 3D math does not imply 3D page rendering.
+through lode-css. Matrix, point and quad methods check separate receiver types.
+Their JSON snapshots contain copies of the coordinates. Matrix typed array
+factories check the original element type and accept exactly six or sixteen
+entries. Geometry's 3D math does not imply 3D page rendering.
 CSS.supports shares the @supports parser. Layer, supports, container and page
 rules round-trip through the sheet mutation path. Page rules have no print
 renderer. OffscreenCanvas runs on the page thread, with a transferred HTML

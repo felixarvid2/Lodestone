@@ -2146,3 +2146,81 @@ fn sanitizer_cleans_before_resources_or_handlers_can_be_discovered() {
         assert_eq!(m.calls()[0].url.as_str(), PAGE);
     });
 }
+
+#[test]
+fn font_set_waits_for_the_host_even_when_public_load_hooks_change() {
+    big_stack(|| {
+        let (mut v, mock) = font_page(
+            r#"<style>@font-face {font-family: Article;src:url(article.ttf)}
+                @font-face {font-family: Second;src:url(binary.ttf)}</style>
+            <script>
+            const fonts=document.fonts,[a,b]=fonts;
+            let calls=0;
+            function unexpected(){calls++;throw Error("replaced")}
+            a.load=b.load=unexpected;
+            Object.defineProperty(a.loaded,'constructor',{get:unexpected});
+            Promise.all=unexpected;
+            const both=fonts.load("12px Article, Second, Article");
+            const again=fonts.load("12px Article");
+            (async()=>{
+                const result=await both, repeat=await again;
+                console.log(result.length,result[0]===a,result[1]===b,repeat[0]===a,
+                    a.status,b.status,calls);
+            })();
+            </script>"#,
+        );
+        assert_eq!(wait(&mut v, 1), ["2 true true true loaded loaded 0"]);
+        assert_eq!(mock.calls().len(), 3);
+    });
+}
+
+#[path = "script_fetch/event_source.rs"]
+mod event_source;
+
+#[test]
+fn nested_signal_cancellation_reaches_an_inflight_request_before_observers() {
+    big_stack(|| {
+        let fetcher = Arc::new(Blocked::default());
+        let mut v = view(fetcher.clone(), None);
+        assert!(v.evaluate_script(
+            r#"
+            const c=new AbortController(), base=c.signal;
+            const combined=AbortSignal.any([new AbortController().signal,AbortSignal.any([base])]);
+            const req=new Request('/blocked',{signal:combined});
+            base.addEventListener("abort",e=>{
+                e.stopImmediatePropagation();
+                console.log("during",combined.reason,req.signal.reason);
+            });
+            fetch(req).catch(e=>console.log("rejected",e));
+            combined.dispatchEvent(new Event("abort"));
+        "#
+        ));
+        wait_flag(&fetcher.entered);
+        assert!(messages(&mut v).is_empty());
+        assert!(v.evaluate_script("c.abort('stop')"));
+        wait_flag(&fetcher.cancelled);
+        assert_eq!(wait(&mut v, 2), ["during stop stop", "rejected stop"]);
+    });
+}
+
+#[test]
+fn late_timeline_keeps_the_navigation_url_across_history_edits() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p>visible</p><script>console.log('ready')</script>");
+        assert_eq!(wait(&mut v, 1), ["ready"]);
+        let _ = v.render();
+        let logs = run(
+            &mut v,
+            r#"
+            history.replaceState(null,"","/changed");
+            const observer=new PerformanceObserver(list=>{
+                console.log(list.getEntriesByType("navigation")[0].name,
+                    list.getEntriesByType("paint").length, location.pathname);
+            });
+            observer.observe({type:"navigation",buffered:true});
+            observer.observe({type:"paint",buffered:true});
+        "#,
+        );
+        assert_eq!(logs, [format!("{PAGE} 2 /changed")]);
+    });
+}

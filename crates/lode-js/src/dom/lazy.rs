@@ -63,19 +63,28 @@ pub(super) struct Binding {
 
 /// Every lazy binding, by id.
 static BINDINGS: &[&Binding] = &[
+    &super::matrix::BINDING,
     &super::canvas::BINDING,
     &super::sheets::BINDING,
     &super::storage::indexed::BINDING,
+    &super::web::SUBTLE,
     &super::web::STREAMS,
     &super::web::PATTERN,
     &super::web::INTL,
+    &super::geometry::VIEW,
     &super::geometry::LAYOUT_OBSERVERS,
+    &super::idle::BINDING,
+    &super::fonts::BINDING,
     &super::traversal::ATTRIBUTES,
     &super::xpath::BINDING,
     &super::platform::ITERATORS,
     &super::platform::RANGES,
     &super::platform::READER,
+    &super::permissions::BINDING,
+    &super::timeline::BINDING,
+    &super::fetch::TASKS,
     &super::fetch::XHR,
+    &super::fetch::EVENT_SOURCE,
     &super::media::MEDIA,
     &super::extras::TRACKS,
     &super::extras::PERIPHERALS,
@@ -110,6 +119,9 @@ pub(super) const READ_ONLY: u8 = 2;
 /// called and forwards the call; the install then puts the real function in its place. The
 /// property never changes kind, which Boa's inline caches need on prototypes (see `lazy.js`).
 pub(super) const METHOD: u8 = 4;
+/// A permanent read-only accessor. Its placeholder keeps serving the
+/// original descriptor after install, as for a frozen target.
+pub(super) const PERMANENT: u8 = 8 | READ_ONLY;
 
 /// The context's `defer` function (`lazy.js`) and primordials record, kept in the context's data
 /// from [`Lazy::install`] on.
@@ -154,7 +166,7 @@ impl Lazy {
     /// from here on. Must run before any page script, once the DOM interfaces exist: it runs
     /// when the document is attached, as the eager installs do. The language built-ins are
     /// copied from the first record, not read again.
-    pub(super) fn extend_with_dom(ctx: &mut Context) -> JsResult<Self> {
+    pub(super) fn extend_with_dom(ctx: &mut Context, matrix: JsObject) -> JsResult<Self> {
         let lazy = Self::of(ctx)?;
         let extend = Script::parse(
             Source::from_bytes(include_str!("primordials_dom.js")),
@@ -165,7 +177,11 @@ impl Lazy {
         let record = extend
             .as_callable()
             .ok_or_else(illegal)?
-            .call(&JsValue::undefined(), &[lazy.record.into()], ctx)?
+            .call(
+                &JsValue::undefined(),
+                &[lazy.record.into(), matrix.into()],
+                ctx,
+            )?
             .as_object()
             .ok_or_else(illegal)?
             .clone();
@@ -235,6 +251,24 @@ impl Lazy {
             .as_object()
             .ok_or_else(illegal)
     }
+}
+
+/// Route a zero-argument host notification to the binding's original driver.
+/// The host checks for pending work before calling. The driver also checks its
+/// native delivery gate: calling the permanent property from script grants nothing.
+pub(super) fn delivery(ctx: &mut Context, name: &'static str, ensure: JsObject) -> JsResult<()> {
+    let run = capture(
+        ctx,
+        "(function(ensure){return function(){return ensure()()}})",
+    )?
+    .as_callable()
+    .ok_or_else(illegal)?
+    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
+    ctx.register_global_property(
+        JsString::from(name),
+        run,
+        boa_engine::property::Attribute::empty(),
+    )
 }
 
 /// Evaluates `source`, a small trusted script, typically one whose value is a record of the values a

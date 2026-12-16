@@ -908,3 +908,83 @@ fn typed_maps_capture_the_original_style_and_layout_accessors() {
         assert_eq!(m, "10px|true|100px|100px|true");
     });
 }
+
+#[test]
+fn scroll_into_view_validates_once_and_can_stop_at_the_nearest_container() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert_eq!(
+            one(
+                &mut v,
+                r#"
+            port.scrollTo(120,60);
+            let reads=0;
+            const options={get behavior(){reads++;return "instant"},block:"start",inline:"start",container:"nearest"};
+            target.scrollIntoView(options);
+            console.log(port.scrollLeft,port.scrollTop,window.scrollY,reads)"#
+            ),
+            "0 0 0 1"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"
+            port.scrollTo(120,60);
+            let failures=0;
+            for(const k of ["behavior","block","inline","container"]){
+                try{target.scrollIntoView({[k]:"invalid"})}catch(e){if(e instanceof TypeError)failures++}
+            }
+            try{port.scrollBy({top:10,behavior:"invalid"})}catch(e){if(e instanceof TypeError)failures++}
+            console.log(port.scrollLeft,port.scrollTop,window.scrollY,failures)"#
+            ),
+            "120 60 0 5"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"
+            options.container="all";
+            target.scrollIntoView(options);
+            console.log(port.scrollLeft,port.scrollTop,window.scrollY,reads)"#
+            ),
+            "0 0 23 2"
+        );
+    })
+}
+
+#[test]
+fn first_geometry_query_uses_original_viewport_and_layout_operations() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert_eq!(
+            one(
+                &mut v,
+                r#"
+            const fail=()=>{throw Error("replaced")};
+            const before=Object.getOwnPropertyDescriptor(window,"VisualViewport").get;
+            Object.defineProperty(window,"innerWidth",{get:fail});
+            Object.defineProperty(window,"innerHeight",{get:fail});
+            Element.prototype.getBoundingClientRect=fail;
+            DOMRectReadOnly.prototype.toJSON=fail;
+            CSSStyleDeclaration.prototype.getPropertyValue=fail;
+            window.getComputedStyle=fail;
+            const vv=visualViewport;
+            Object.defineProperty(window,"visualViewport",{value:null});
+            vv.addEventListener=vv.removeEventListener=fail;
+            vv.onresize=fail;
+            vv.onresize=()=>console.log("resize",vv.width,vv.height);
+            port.scrollTop=20;
+            target.scrollIntoView({container:"nearest"});
+            console.log(typeof before,vv.width,vv.height,port.scrollTop,target.checkVisibility())"#
+            ),
+            "function 400 300 0 true"
+        );
+        v.resize(ViewConfig {
+            width: 480,
+            height: 320,
+            scale_factor: 1.0,
+        });
+        v.pump(std::time::Instant::now());
+        assert_eq!(messages(&v.drain_events()), ["resize 480 320"]);
+    })
+}
