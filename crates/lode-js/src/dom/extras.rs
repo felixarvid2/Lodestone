@@ -18,8 +18,22 @@ pub(super) static POLICY: Binding = Binding {
 };
 pub(super) static TRUSTED: Binding = Binding {
     source: include_str!("trusted.js"),
-    hooks: &[],
+    hooks: &[handler_attribute],
 };
+
+/// Sink introspection uses the handlers supported by this document. It does not
+/// decide whether script may be compiled or run.
+fn handler_attribute(
+    _: &boa_engine::JsValue,
+    args: &[boa_engine::JsValue],
+    _: &mut Context,
+) -> JsResult<boa_engine::JsValue> {
+    let name = args
+        .first()
+        .and_then(boa_engine::JsValue::as_string)
+        .ok_or_else(illegal)?;
+    Ok(super::event_handlers::is_handler_attribute(&name.to_std_string_escaped()).into())
+}
 pub(super) static TYPED_EXTRAS: Binding = Binding {
     source: include_str!("typed_extras.js"),
     hooks: &[],

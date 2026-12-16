@@ -1235,3 +1235,71 @@ fn private_stream_jobs_do_not_escape_to_a_promise_constructor_getter() {
         );
     });
 }
+
+#[test]
+fn trusted_type_factories_check_receivers_and_never_use_replaceable_parents() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            const t=trustedTypes;
+            let hits=0, calls=0;
+            const policy=t.createPolicy("default",{
+                createHTML(v, a, n){"use strict";if(this===undefined&&a===policy)calls++;return v+n},
+                createScript:s=>s,createScriptURL:s=>s
+            });
+            const rejects=fn=>{try{fn();return false}catch(e){return e instanceof TypeError}};
+            for(const C of [TrustedHTML,TrustedScript,TrustedScriptURL]) {
+                Object.setPrototypeOf(C,class {constructor(){hits++}});
+            }
+            const a=policy.createHTML("a",policy,1), b=policy.createScript("b"), d=policy.createScriptURL("c");
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[hits,calls,a instanceof TrustedHTML,t.isHTML(a),!t.isScript(a),
+                t.isScript(b),t.isScriptURL(d),String(a),JSON.stringify(b),String(d),
+                t.defaultPolicy===policy,t.isScript(t.emptyScript),t.isHTML(t.emptyHTML),
+                rejects(()=>TrustedScript.prototype.toString.call(a)),rejects(()=>t.isHTML.call({},a)),
+                rejects(()=>policy.createHTML()),rejects(()=>t.createPolicy("default",{})),
+                rejects(()=>new TrustedHTML()),rejects(()=>new TrustedTypePolicy()),
+                !t.isHTML(Object.create(a))].join("|")"#
+            ),
+            r#"0|1|true|true|true|true|true|a1|"b"|c|true|true|true|true|true|true|true|true|true|true"#
+        );
+    });
+}
+
+#[test]
+fn trusted_type_info_uses_supported_handlers_and_checks_limits_after_reentry() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            const t=trustedTypes;
+            const rejects=fn=>{try{fn();return false}catch(e){return e instanceof TypeError}};
+            const tooLarge=fn=>{try{fn();return false}catch(e){return e instanceof RangeError}};
+            let full="a"; for(let i=0;i<20;i++)full+=full;
+            const nested=rejects(()=>t.createPolicy("default",{get createHTML(){
+                t.createPolicy("default",{createHTML:s=>s,createScript:s=>full+"z"});
+                return s=>"changed";
+            }}));
+            for(let i=0;i<62;i++)t.createPolicy(String(i));
+            const last=rejects(()=>t.createPolicy("outer",{get createScript(){t.createPolicy("last")}}));
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[nested,last,String(t.defaultPolicy.createHTML("kept")),
+                rejects(()=>t.createPolicy("extra")),tooLarge(()=>t.defaultPolicy.createScript("s")),
+                tooLarge(()=>t.defaultPolicy.createHTML(full+"a")),
+                String(t.defaultPolicy.createHTML(full)).length,t.getAttributeType("button","ONCLICK"),t.getAttributeType("span","only")===null,
+                t.getPropertyType("IFRAME","srcdoc"),t.getPropertyType("script","textContent"),
+                t.getPropertyType("script","SRC")===null,t.getAttributeType("script","SRC"),
+                t.getAttributeType("script","src","urn:other")===null,
+                t.getAttributeType("script","href","http://www.w3.org/2000/svg","http://www.w3.org/1999/xlink")].join("|")"#
+            ),
+            "true|true|kept|true|true|true|1048576|TrustedScript|true|TrustedHTML|TrustedScript|true|TrustedScriptURL|true|TrustedScriptURL"
+        );
+    });
+}

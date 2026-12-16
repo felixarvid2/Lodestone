@@ -3539,6 +3539,9 @@ tasks come first.
   `setHTMLUnsafe`, `document.write`, script `src` and text, string timers, `eval` through the
   core's CSP hook). Enforcement only adds refusals. Directive parsing lives in the core (part 17
   task if missing). Tests through `lodestone`.
+  The policy factory, default-policy slot, value types, receiver and brand checks and sink
+  introspection are available. The policy core still needs to provide directive and sink
+  checks (part 17). No binding treats a trusted value as permission to execute.
 - [x] (claimed: claude) The Sanitizer API: `Element.setHTML`, `ShadowRoot`-free `Document.parseHTML`, and
   `Sanitizer` with its configuration (`elements`, `removeElements`, `replaceWithChildrenElements`,
   `attributes`, `removeAttributes`, `comments`, `dataAttributes`) on top of a baseline that always
