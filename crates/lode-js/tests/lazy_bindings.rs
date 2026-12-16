@@ -76,7 +76,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
+    const lazy = ["VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
         "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
         "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
@@ -167,6 +167,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof VisualViewport",
         "typeof DOMMatrix",
         "typeof FontFace",
         "typeof IdleDeadline",
@@ -369,6 +370,11 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof visualViewport.width + typeof scrollX",
+        "typeof document.body.clientWidth",
+        "String(document.body.getClientRects().length)",
+        "document.body.scrollTop=5; String(document.body.scrollTop)",
+        "scrollTo(0,0); typeof scrollY",
         "typeof DOMPoint + typeof DOMMatrixReadOnly + typeof DOMQuad",
         "delete DOMPoint; typeof DOMMatrix + typeof DOMPoint",
         "window.DOMMatrix = 3; typeof DOMPointReadOnly + DOMMatrix",
@@ -592,6 +598,12 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof visualViewport.width",
+            "typeof VisualViewport",
+            // This bare realm has no layout lease. A layout read installs
+            // the binding before the native query reports InvalidStateError.
+            "try { void scrollX; throw 1 } catch(e) { if(e.name!=='InvalidStateError') throw e }",
+            "try { void canvas.clientWidth; throw 1 } catch(e) { if(e.name!=='InvalidStateError') throw e }",
             "typeof DOMMatrix",
             "typeof DOMPoint",
             "typeof DOMQuad",

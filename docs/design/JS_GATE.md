@@ -394,6 +394,10 @@ lists the shared properties in definition order. Examples include
   `TransformStream`, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`,
   `CompressionStream`, `DecompressionStream`).
 - `web/pattern.js`: `URLPattern`.
+- `geometry.js` installs the CSSOM View metrics, scroll methods, visibility and
+  fragment queries and `VisualViewport`. The host only retains the viewport target once
+  script has read `visualViewport`. Resizing a window without observers needs no geometry
+  binding. Forms, ranges and navigation bind method stand-ins without calling them.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
 - `attributes.js` installs `Element.attributes`, `Attr` and `NamedNodeMap` together.
   `traversal.js` captures the attribute operations when attaching the document. XPath uses
@@ -553,8 +557,8 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   of the surface test, and a trigger for it to the hostile test.
 - **What stays eager, and why.** `walk.js` and
   traversal (only the core DOM operations that other shims bind at
-  install), `geometry` (`DOMRect` and friends are captured for ranges and observers and used
-  by layout code), `fetch/api.js` (entered from Rust when
+  install), the native `DOMRect` and `getBoundingClientRect` operations captured by ranges
+  and observers, `fetch/api.js` (entered from Rust when
   a response arrives), and custom elements (`custom.js`
   redefines the core `HTMLElement` constructor, `Element.prototype` `localName` and `tagName`
   and `document.createElement`, so every page reaches it). Each would need its readers changed to
@@ -653,7 +657,10 @@ Grid area serialization stops at 1 MiB.
 `getClientRects()` returns up to 16,384 viewport-relative fragments. Offset and client
 metrics use untransformed layout. Element scroll offsets support both axes and clamp
 to the layout scroll range. The top-level viewport scrolls vertically (`scrollX` is
-zero). `scrollTo`, `scrollBy` and `scrollIntoView` are immediate. The host coalesces
+zero). `scrollTo`, `scrollBy` and `scrollIntoView` honor the host's scroll behavior.
+`scrollIntoView` reads its options once before moving any ancestor. The default container
+is `all`. Choosing `nearest` stops after the first scroll container identified by layout.
+Invalid behavior, alignment or container values throw a TypeError. The host coalesces
 `scroll` notifications per pump and delivers up to 128 changed containers per turn.
 
 The top-level View samples `ResizeObserver` and `IntersectionObserver` after layout.

@@ -806,7 +806,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     // Before any page script: the DOM's primordials for the lazy bindings are captured here.
     let lazy = lazy::Lazy::extend_with_dom(ctx, matrix)?;
     media::install(ctx, &lazy)?;
-    geometry::install(ctx, &lazy)?;
+    geometry::install(ctx, &lazy, &protos.element)?;
     forms::install(ctx)?;
     let nodes = platform::install(ctx, &lazy, &protos)?;
     reporting::install(ctx)?;

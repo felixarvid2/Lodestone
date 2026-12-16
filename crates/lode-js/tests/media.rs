@@ -125,12 +125,17 @@ fn viewport_events_do_not_install_unused_media_queries_or_call_a_replaced_parent
         js.eval(
             r#"
             const pending=()=>typeof Object.getOwnPropertyDescriptor(window,'matchMedia').get;
+            const geometryPending=()=>typeof Object.getOwnPropertyDescriptor(window,'VisualViewport').get;
             const order=[];
             window.onresize=()=>order.push(innerWidth,pending());
         "#,
         )
         .unwrap();
         resize(js, 500., 800., 1.);
+        assert_eq!(
+            js.eval("geometryPending()"),
+            Ok(Value::String("function".into()))
+        );
         assert_eq!(
             js.eval("order.join(':')"),
             Ok(Value::String("500:function".into()))
