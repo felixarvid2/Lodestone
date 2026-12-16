@@ -2950,3 +2950,61 @@ fn attribute_order_uses_original_spelling_even_when_local_names_only_differ_in_c
     "###,
     );
 }
+
+#[test]
+fn adopt_validation_follows_custom_elements_and_authored_error_messages() {
+    check(
+        r###"
+      m.innerHTML='<form><input><x-score name="score"></x-score></form>';
+      class Field extends HTMLElement {
+        static formAssociated=true;
+        constructor(){super();this.internals=this.attachInternals()}
+      }
+      customElements.define("x-score",Field);
+      const f=m.firstChild, i=f.firstChild, x=f.lastChild, c=x.internals;
+      const elsewhere=new DOMParser().parseFromString("<p></p>","text/html");
+      const validity=i.validity, list=f.elements;
+      i.setCustomValidity("not yet");
+      c.setFormValue("42");c.setValidity({valueMissing:true},"score required");
+      c.states.add("pending");
+      ok(list.length===2,"original membership");
+      ok(!elsewhere.importNode(i).validity.customError,"import copies no error");
+      elsewhere.adoptNode(f);
+      ok(i.validity===validity && validity.customError && i.validationMessage==="not yet","authored error");
+      ok(list.length===2 && list[1]===x && c.form===f && c.willValidate,"membership");
+      ok(c.validity.valueMissing && c.validationMessage==="score required","internals");
+      ok(x.matches(":state(pending)") && x.matches(":invalid"),"selectors");
+      c.setFormValue("43");
+      m.append(d.adoptNode(f));
+      ok(f.elements[1]===x && !f.checkValidity(),"return");
+      i.setCustomValidity("");c.setValidity({});c.states.delete("pending");
+      ok(f.checkValidity() && !x.matches(":state(pending)"),"clear");
+    "###,
+    );
+}
+
+#[test]
+fn adopt_validation_preflights_combined_custom_entry_bytes_before_moving_anything() {
+    check(
+        r###"
+      m.innerHTML='<form><x-note name="a"></x-note></form><form><x-note name="b"></x-note></form>';
+      class Field extends HTMLElement {
+        static formAssociated=true;
+        constructor(){super();this.i=this.attachInternals()}
+      }
+      customElements.define("x-note",Field);
+      const first=m.firstChild,second=m.lastChild, remote=new DOMParser().parseFromString("<p></p>","text/html");
+      const a1=first.firstChild, b1=second.firstChild;
+      // One named entry costs its UTF-8 strings plus 16 bytes in the native registry.
+      a1.i.setFormValue("a".repeat(500).repeat(1000));
+      remote.adoptNode(first);
+      b1.i.setFormValue("b".repeat(550).repeat(1000));
+      throws("QuotaExceededError",()=>remote.adoptNode(second));
+      ok(second.parentNode===m && second.ownerDocument===d,"atomic root");
+      ok(b1.ownerDocument===d && b1.i.form===second && second.elements[0]===b1,"atomic children");
+      a1.i.setFormValue("small");
+      remote.adoptNode(second);
+      ok(b1.ownerDocument===remote && b1.i.form===second,"retry");
+    "###,
+    );
+}

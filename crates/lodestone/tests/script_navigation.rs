@@ -1198,3 +1198,34 @@ fn nested_request_submit_with_formdata_edits_still_obeys_form_action() {
         assert_eq!(url(&v), PAGE);
     });
 }
+
+#[test]
+fn adopted_custom_field_submits_its_saved_value_and_keeps_its_form_owner() {
+    big_stack(|| {
+        let (mut v, mock) =
+            page("<form method=post action='/post'><x-score name=score></x-score></form>");
+        respond(&mock, "https://a.test/post", "ok");
+        run(
+            &mut v,
+            r#"
+            class Field extends HTMLElement {
+                static formAssociated=true;
+                constructor(){super();this.i=this.attachInternals()}
+            }
+            customElements.define("x-score",Field);
+            const form=document.forms[0],field=form.firstChild;
+            field.i.setFormValue("42");
+            const other=new DOMParser().parseFromString("<p></p>","text/html");
+            other.adoptNode(form);
+            document.body.append(document.adoptNode(form));
+            console.log(field.i.form===form, new FormData(form).get("score"));
+            form.requestSubmit();
+        "#,
+        );
+        assert_eq!(messages(&mut v), ["true 42"]);
+        pump(&mut v);
+        let requests = mock.calls();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].body.as_deref(), Some(&b"score=42"[..]));
+    });
+}

@@ -275,7 +275,8 @@
             }else if(value===null){
                 append(name,blobBytes(new AB(0),"fromBytes","application/octet-stream","",0));
             }else{
-                for(let j=0;j<value.length;j++)append(name,value[j]);
+                const files=value.files;
+                for(let j=0;j<files.length;j++)append(name,files[j]);
             }
         }
     }
