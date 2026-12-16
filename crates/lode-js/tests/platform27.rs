@@ -470,3 +470,66 @@ fn intl_first_use_keeps_the_original_builtins() {
 "###,
     );
 }
+
+#[test]
+fn text_control_direction_and_selection_notifications_follow_the_editor() {
+    check(
+        r###"
+ for (const tag of ["input","textarea"]){
+   const t=d.createElement(tag);m.append(t);t.value="a😀bc";
+   let log="";
+   t.onselect=()=>log+="s";t.onselectionchange=()=>log+="c";
+   t.setSelectionRange(1,3);
+   await Promise.resolve();
+   ok(log==="sc"&&t.selectionDirection==="none","undirected");
+   t.setSelectionRange(1,3);
+   t.selectionDirection="none";
+   await Promise.resolve();
+   ok(log==="sc","no repeat "+log);
+   t.selectionDirection={toString(){return "backward"}};
+   t.selectionStart=2;
+   await Promise.resolve();
+   ok(log==="scsc"&&t.selectionDirection==="backward"&&t.selectionStart===1,"backwards "+log);
+   t.setRangeText("X",2,3,"select");
+   ok(t.value==="aXbc"&&t.selectionStart===1&&t.selectionEnd===2,"scalar replacement");
+   t.selectionEnd=0;ok(t.selectionStart===0,"collapse");
+   t.selectionStart=99;ok(t.selectionEnd===4&&t.selectionStart===4,"clamp");
+   t.selectionDirection="backward";
+   t.value="1234";ok(t.selectionDirection==="none","new value drops old direction");
+   t.setRangeText({toString(){t.value="abcd";t.setSelectionRange(1,3);return "_"}});
+   ok(t.value==="a_d","conversion before snapshot");
+   throws("IndexSizeError",()=>t.setRangeText("bad",8,7));
+   throws("TypeError",()=>t.setSelectionRange(2));
+   throws("TypeError",()=>t.setRangeText("bad",0,2,"wrong"));
+ }
+"###,
+    );
+}
+
+#[test]
+fn text_control_selection_uses_the_original_interface() {
+    check(
+        r###"
+ const t=d.createElement("input");
+ for (const type of ["email","number","date","time","week","datetime-local","month","image","range","checkbox","file"]){
+   t.type=type;
+   ok(t.selectionStart===null&&t.selectionEnd===null&&t.selectionDirection===null,type);
+   throws("InvalidStateError",()=>t.selectionEnd=0);
+   throws("InvalidStateError",()=>t.setSelectionRange(0,0));
+   throws("InvalidStateError",()=>t.setRangeText("bad"));
+ }
+ t.type="text";t.value="abc";t.setSelectionRange(0,1);
+ throws("InvalidStateError",()=>t.setRangeText({toString(){t.type="number";return "bad"}}));
+ t.type="text";t.value="abc";t.setSelectionRange(0,1);
+ const input=HTMLInputElement.prototype,prop=k=>Object.getOwnPropertyDescriptor(input,k);
+ const read=prop("value").get;
+ throws("TypeError",()=>input.setSelectionRange.call(d.createElement("textarea"),0,2));
+ const trap=()=>{throw Error("page property")};
+ Object.defineProperty(t,"value",{get:trap,set:trap});
+ Object.defineProperty(t,"selectionEnd",{get:trap});
+ t.selectionStart=1;t.selectionDirection="forward";
+ t.setRangeText("_",1,2,"end");
+ ok(read.call(t)==="a_c"&&t.selectionStart===2,"native value");
+"###,
+    );
+}

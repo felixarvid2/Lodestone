@@ -3032,3 +3032,34 @@ fn speech_notifications_do_not_use_swapped_parents_or_re_read_utterance_text() {
         assert_eq!(messages(&settle(&mut v)), ["start true", "end 2 false 0"]);
     });
 }
+
+#[test]
+fn native_edits_and_script_notifications_share_control_direction() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<textarea id=t>abc</textarea><script>
+        var t=document.getElementById("t");
+        t.focus();
+        t.onselect=()=>console.log("select");
+        t.onselectionchange=()=>console.log(t.selectionDirection);
+        t.setSelectionRange(2,2,"backward");
+        t.setSelectionRange(3,3,"backward");
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["select", "backward"]);
+        v.evaluate_script("t.setSelectionRange(3,3,'backward')");
+        assert!(messages(&settle(&mut v)).is_empty());
+        v.evaluate_script("t.value='abc';t.setSelectionRange(1,2,'backward')");
+        assert_eq!(messages(&settle(&mut v)), ["select", "backward"]);
+        v.send_input(InputEvent::Text { text: "x".into() });
+        let edited = settle(&mut v);
+        assert!(errors(&edited).is_empty(), "{edited:?}");
+        assert_eq!(messages(&edited), ["none"]);
+        v.evaluate_script(
+            "console.log([t.value,t.selectionStart,t.selectionEnd,t.selectionDirection].join(','))",
+        );
+        assert_eq!(messages(&settle(&mut v)), ["axc,2,2,none"]);
+    })
+}
