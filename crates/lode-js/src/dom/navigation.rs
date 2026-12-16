@@ -70,7 +70,6 @@ pub struct Navigation {
     base: fn(&Document, &Url) -> Url,
     can_rewrite: fn(&Url, &Url) -> bool,
     schedule: Box<Schedule>,
-    submitting: bool,
 }
 
 impl std::fmt::Debug for Navigation {
@@ -98,7 +97,6 @@ impl Navigation {
             base,
             can_rewrite,
             schedule: Box::new(schedule),
-            submitting: false,
         }
     }
     /// Current document URL, including synchronous same-document edits.

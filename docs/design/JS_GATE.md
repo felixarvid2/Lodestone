@@ -1511,7 +1511,12 @@ A watch ID is converted once before removal. Sharing resolves a relative link
 using the original document URL and URL accessors before the native checks.
 The location provider must honour the requested deadline. View can relay
 notification clicks and closures by id. In-page FileList, required validation
-and FormData reflect a selection. File data can be sent in multipart Fetch
+and FormData reflect a selection. A nonempty FileList is retained by the
+context for the control, even if its JS wrapper is collected. Adoption moves
+the selection with the node. Cloning and importing never copy selected files.
+Reset, clearing the value and leaving the file state drop the selection.
+The context keeps up to 1,024 nonempty selections, each subject to the picker
+and Blob limits in SECURITY_MODEL.md. File data can be sent in multipart Fetch
 requests. The existing navigation refusal for multipart form POST remains
 a separate core task in part 17. Date and time controls retain text rendering.
 
@@ -1536,6 +1541,14 @@ deliver blur, focusout, focusin and focus in that order. Script focus reveals
 the control unless preventScroll is set. Autofocus runs once at page load.
 
 ### Part 26 – submission, layers and associated elements
+
+FormData(form, submitter) reads successful controls in tree order through
+the DOM's form-owner, disabled, checked and selected state. Script overrides
+of public properties cannot substitute another form, submitter or file list.
+Text retains its original line endings until encoding. The scan is limited
+to 10,000 controls. Before formdata dispatch the expanded list is limited to
+1,024 entries and a total of 1,048,576 UTF-16 units for strings, file names
+and MIME types plus file bytes. Encoded bodies have a separate byte limit.
 
 requestSubmit validates and dispatches SubmitEvent. Editing a formdata list
 affects that submission through the usual navigation planner. submit() skips

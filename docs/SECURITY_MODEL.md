@@ -1961,7 +1961,12 @@ links are offered to the embedder.
 Pickers accept 4,096 UTF-8 bytes of filters, at most 32 files and 1 MiB of
 file data per selection, 255 bytes per basename and type, or 128 bytes of
 date, time or color. No filesystem access occurs. Standard Blob storage
-limits still apply. The native multipart encoder enforces 1,024 parts and
+limits still apply. At most 1,024 input controls per script context can hold a
+nonempty selection, including assignments of the same FileList. At the limit
+a new selection throws QuotaExceededError without changing the control.
+Replacing a selection or clearing it is still possible. The selection store
+uses weak document identities and generational node ids, never filesystem
+paths. The native multipart encoder enforces 1,024 parts and
 1 MiB including framing before the Fetch host checks a request. Native
 multipart form navigation still returns SubmissionBlocked::Multipart.
 

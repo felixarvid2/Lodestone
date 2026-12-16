@@ -947,7 +947,7 @@ impl Document {
         }
         if let Mutation::Attribute { node, name } = &m {
             if name == "type" {
-                self.set_files_selected(*node, false)
+                self.file_type_changed(*node)
             }
             self.reset_canvas(*node, name)
         }

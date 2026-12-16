@@ -1268,7 +1268,8 @@ fn internals_supply_text_file_and_entry_list_values() {
         i.setFormValue("42");const n=new FormData(f).get("amt");
         i.setFormValue(new File(["x"],"a.txt"));const file=new FormData(f).get("amt");
         const entries=new FormData();entries.append("k","a");entries.append("k","b");
-        i.setFormValue(entries);console.log(n,file.name,new FormData(f).getAll("k").join());
+        i.setFormValue(entries);entries.append("k","later");
+        console.log(n,file.name,new FormData(f).getAll("k").join());
         "#,
         );
         assert_eq!(result, ["42 a.txt a,b"]);
@@ -2255,5 +2256,226 @@ fn xhr_installs_after_fetch_globals_are_replaced_and_keeps_native_header_guards(
         assert_eq!(calls[1].url.as_str(), "https://a.test/first");
         assert_eq!(header(&calls[1], "cookie"), None);
         assert_eq!(header(&calls[1], "x-ok"), Some("visible"));
+    });
+}
+
+#[test]
+fn formdata_uses_the_control_state_instead_of_public_properties() {
+    big_stack(|| {
+        let (mut v, _) = setup(
+            r#"<form id=f>
+            <input name=x value=a><input type=checkbox name=ok checked>
+            <textarea name=text>Hello</textarea>
+            <select name=pet multiple><option selected>cat</option><option selected>dog</option></select>
+            <button name=action value=go>send</button>
+            </form><input form=f name=extra value=outside>"#,
+        );
+        let result = run(
+            &mut v,
+            r#"
+          const f=document.querySelector("form"), b=document.querySelector("button");
+          const input=f.querySelector("input");
+          input.value="edited";
+          const select=f.querySelector("select");
+          let calls=0;
+          function trap(){calls++;throw Error("unexpected access")}
+          for(const [object,key] of [[f,"elements"],[input,"localName"],[input,"value"],
+              [b,"form"],[b,"type"],[b,"value"],[select,"selectedOptions"]]){
+            Object.defineProperty(object,key,{get:trap});
+          }
+          for(const ctor of [HTMLFormElement,HTMLInputElement,HTMLButtonElement]){
+            Object.defineProperty(ctor,Symbol.hasInstance,{value:trap});
+          }
+          Element.prototype.getAttribute=Element.prototype.hasAttribute=Element.prototype.matches=trap;
+          try {
+            const values=[];
+            new FormData(f,b).forEach((value,k)=>values.push(k+"="+value));
+            console.log(values.join("&"),calls);
+          } catch(e) {console.log(e.message,calls)}
+        "#,
+        );
+        assert_eq!(
+            result,
+            ["x=edited&ok=on&text=Hello&pet=cat&pet=dog&action=go&extra=outside 0"]
+        );
+    });
+}
+
+#[test]
+fn formdata_filters_successful_controls_and_keeps_raw_text_in_tree_order() {
+    big_stack(|| {
+        let (mut v, _) = setup(
+            r#"<input name=outside value=first form=f>
+            <form id=f>
+            <fieldset disabled><legend><input name=inlegend value=yes></legend><input name=no></fieldset>
+            <datalist><input name=hidden value=omit></datalist>
+            <input type=hidden name=_CHARSET_ value=wrong>
+            <textarea name=lines>first
+second</textarea>
+            <input type=checkbox name=unchecked>
+            <select multiple name=pet>
+              <option selected>cat</option>
+              <optgroup disabled><option selected>omit</option></optgroup>
+              <option selected>dog</option>
+            </select>
+            <input type=image name=map><button name=b>submit</button>
+            <input name=empty type=file>
+            </form>"#,
+        );
+        let result = run(
+            &mut v,
+            r#"
+          const f=document.querySelector("form");
+          const data=new FormData(f,f.querySelector("input[type=image]"));
+          const pairs=[];
+          data.forEach((v,k)=>pairs.push(k+"="+(typeof v==="string"?v:[v.name,v.type,v.size].join(":"))));
+          console.log(pairs.join("&"));
+        "#,
+        );
+        assert_eq!(
+            result,
+            [
+                "outside=first&inlegend=yes&_CHARSET_=UTF-8&lines=first\nsecond&pet=cat&pet=dog&map.x=0&map.y=0&empty=:application/octet-stream:0"
+            ]
+        );
+    });
+}
+
+#[test]
+fn formdata_rejects_spoofed_receivers_and_checks_the_native_submitter_owner() {
+    big_stack(|| {
+        let (mut v, _) = setup(r#"<form><input type=text></form><form><button></button></form>"#);
+        let result = run(
+            &mut v,
+            r#"
+           const form=document.querySelector("form"), btn=document.querySelector("button"), input=form.firstChild;
+           const fake=Object.create(HTMLFormElement.prototype);
+           Object.defineProperty(fake,"elements",{value:[]});
+           Object.defineProperty(input,"type",{value:"submit"});
+           Object.defineProperty(btn,"form",{value:form});
+           const name=f=>{try{f();return "accepted"}catch(e){return e.name}};
+           console.log(name(()=>new FormData(fake)),name(()=>new FormData(form,input)),
+               name(()=>new FormData(form,btn)),name(()=>new FormData(new Proxy(form,{}))));
+        "#,
+        );
+        assert_eq!(result, ["TypeError TypeError NotFoundError TypeError"]);
+    });
+}
+
+#[test]
+fn formdata_checks_the_entry_limit_before_dispatch_and_releases_the_form_on_failure() {
+    big_stack(|| {
+        let html = format!(
+            "<form>{}<input name=last></form>",
+            "<input name=x value=v>".repeat(1024)
+        );
+        let (mut v, _) = setup(&html);
+        let result = run(
+            &mut v,
+            r#"
+          const f=document.querySelector("form");
+          let calls=0, failure;
+          f.addEventListener("formdata",()=>calls++);
+          try{new FormData(f)}catch(e){failure=e.name}
+          f.lastElementChild.remove();
+          const valid=new FormData(f);
+          console.log(failure,valid.getAll("x").length,calls);
+        "#,
+        );
+        assert_eq!(result, ["TypeError 1024 1"]);
+    });
+}
+
+#[test]
+fn formdata_and_headers_check_the_receiver_before_conversion_or_iteration() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p></p>");
+        let result = run(
+            &mut v,
+            r#"
+          const f=new FormData(), calls=[], rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+          const k={toString(){ calls.push("key");return "name" }};
+          const bad=proto=>["keys","values","entries"].every(m=>rejects(()=>proto[m].call(null)));
+          console.log(["get","getAll","has","delete"].every(m=>rejects(()=>f[m]())),
+              ["get","getAll","has"].every(m=>rejects(()=>f[m].call({},k))),
+              rejects(()=>Headers.prototype.get.call(null,k)), calls.length,
+              bad(FormData.prototype),bad(Headers.prototype));
+        "#,
+        );
+        assert_eq!(result, ["true true true 0 true true"]);
+    });
+}
+
+#[test]
+fn formdata_and_headers_return_own_list_items_and_use_private_records() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p></p>");
+        let result = run(
+            &mut v,
+            r#"
+          const f=new FormData(), h=new Headers();
+          h.append("Set-Cookie","one");h.append("Set-Cookie","two");
+          f.append("name","one");f.append("name","two");
+          let calls=0;
+          f.get=()=>{calls++;return null};
+          const found=f.has("name");
+          let values,cookies;
+          Object.defineProperty(Array.prototype,0,{configurable:true,set(){calls++}});
+          try{values=f.getAll("name");cookies=h.getSetCookie()}finally{delete Array.prototype[0]}
+          console.log(found,calls,values.join(),cookies.join());
+        "#,
+        );
+        assert_eq!(result, ["true 0 one,two one,two"]);
+    });
+}
+
+#[test]
+fn formdata_uses_scalar_strings_and_processes_conversion_edits_before_commit() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p></p>");
+        let result = run(
+            &mut v,
+            r#"
+          String.prototype.toWellFormed=()=>{throw new Error("patched scalar conversion")};
+          const f=new FormData(), rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+          f.append("\ud800","a\udfff");
+          f.append("two",{toString(){f.append("one","1"); return "2"}});
+          f.append("blob",new Blob([]),"b\ud800");
+          const all=Array.from(f.keys());
+          console.log(all.join()==="\ufffd,one,two,blob", f.get("\ufffd")==="a\ufffd",
+              f.get("blob").name==="b\ufffd", f.has("\udfff"), rejects(()=>f.has(Symbol())),
+              rejects(()=>f.append("value",Symbol())),rejects(()=>f.append(Symbol(),"value")),
+              rejects(()=>new Headers().append("x",Symbol())));
+        "#,
+        );
+        assert_eq!(result, ["true true true true true true true true"]);
+    });
+}
+
+#[test]
+fn formdata_appends_are_live_and_atomic_at_the_size_and_count_limits() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p></p>");
+        let result = run(
+            &mut v,
+            r#"
+          const f=new FormData(), rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+          f.append("a","first");
+          const it=f.values();
+          const first=it.next().value;
+          f.append("a","second");
+          const second=it.next().value;
+          // Stay below the VM repetition counter while testing FormData's separate quota.
+          f.set("a","x".repeat(1024).repeat(1024).slice(1));
+          const over=rejects(()=>f.append("x",""))&&rejects(()=>f.set("b","x"));
+          const same=f.get("a").length;
+          f.delete("a");
+          for(let i=0;i<1024;i++)f.append("b","v");
+          const full=rejects(()=>f.append("c","v")), count=f.getAll("b").length;
+          f.set("b","small");f.append("c","ok");
+          console.log(first,second,over,same,full,count,Array.from(f.values()).join());
+        "#,
+        );
+        assert_eq!(result, ["first second true 1048575 true 1024 small,ok"]);
     });
 }

@@ -233,6 +233,12 @@ pub(super) fn transfer(
     if adopt {
         from.detach(id);
         cursors.finish(&source, &dest, &mut to, &ids)?;
+        crate::dom::devices::selection::adopt(
+            ctx,
+            (&source, &mut from),
+            (&dest, &mut to),
+            nodes.iter().map(|n| n.0).zip(ids.iter().copied()),
+        );
         // Capture the source removal while it still refers to the original
         // wrapper. Drain destination copy operations before moving any
         // registrations. Harvest only queues records, never runs callbacks.

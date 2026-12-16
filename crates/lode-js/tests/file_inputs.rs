@@ -1,0 +1,238 @@
+//! Picker state is owned by the control, even between turns with no JS wrapper.
+use lode_js::{
+    JsContext, Limits, Value,
+    dom::{
+        HostEvent, HostEventKind, HostTarget,
+        permissions::{Decision, PickedFile, Request},
+    },
+};
+use std::{cell::RefCell, rc::Rc};
+
+type Page = Rc<RefCell<lode_dom::Document>>;
+
+fn page(test: fn(&mut JsContext, &Page)) {
+    const HTML: &str = "<!doctype html><form><input type=file name=picture required>\
+                        <input type=file name=other></form>";
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(move || {
+            let doc = Rc::new(RefCell::new(lode_html::parse_document(HTML).document));
+            let mut c = JsContext::new(Limits::default());
+            c.set_permission_handler(false, |request| match request {
+                Request::Picker { kind, .. } if kind == "file" => {
+                    Decision::Files(vec![PickedFile {
+                        name: "chosen.png".into(),
+                        content_type: "image/png".into(),
+                        last_modified: 17,
+                        bytes: vec![0, 255, 42],
+                    }])
+                }
+                _ => Decision::Deny,
+            });
+            c.attach_document(doc.clone()).unwrap();
+            let key = HostEvent {
+                kind: HostEventKind::Keyboard,
+                key: "Enter".into(),
+                ..HostEvent::new("keydown", true, true)
+            };
+            c.dispatch_event(HostTarget::Window, &key).unwrap();
+            check(&mut c, "document.querySelector('input').showPicker(); true");
+            test(&mut c, &doc);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check(c: &mut JsContext, code: &str) {
+    assert_eq!(c.eval(code), Ok(Value::Bool(true)), "{code}");
+}
+
+#[test]
+fn the_control_keeps_its_file_list_when_the_input_wrapper_is_collected() {
+    page(|c, _| {
+        check(
+            c,
+            r#"const saved=document.querySelector('input').files;
+            saved.length===1 && saved[0].name==="chosen.png""#,
+        );
+        c.collect_garbage();
+        c.collect_garbage();
+        check(
+            c,
+            r#"const input=document.querySelector('input');
+            input.files===saved && input.files.item(0)===saved[0] &&
+            input.value==="C:\\fakepath\\chosen.png" && input.validity.valid"#,
+        );
+    });
+}
+
+#[test]
+fn a_new_wrapper_can_still_clear_the_picked_files() {
+    page(|c, _| {
+        c.collect_garbage();
+        c.collect_garbage();
+        check(
+            c,
+            r#"const input=document.querySelector('input');
+            input.files.length===1 && input.files[0].lastModified===17 &&
+            input.files[0].type==="image/png" && input.files[0].size===3"#,
+        );
+        check(
+            c,
+            r#"input.value="";input.files.length===0 && input.validity.valueMissing"#,
+        );
+    });
+}
+
+#[test]
+fn adopting_the_form_transfers_picked_files_but_importing_never_copies_them() {
+    page(|c, _| {
+        check(
+            c,
+            r#"const saved=document.querySelector('input').files;
+            const form=document.querySelector('form');
+            const other=new DOMParser().parseFromString("<body></body>","text/html");
+            const copy=other.importNode(form,true);
+            copy.querySelector('input').files.length===0"#,
+        );
+        c.collect_garbage();
+        check(
+            c,
+            r#"other.adoptNode(form);const input=form.querySelector('input');
+            input.files===saved && input.validity.valid && copy.querySelector('input').files.length===0"#,
+        );
+        check(
+            c,
+            r#"document.body.appendChild(document.adoptNode(form));
+            input.files===saved && input.validity.valid"#,
+        );
+    });
+}
+
+#[test]
+fn assignment_shares_the_list_but_clears_and_resets_are_independent() {
+    page(|c, _| {
+        check(
+            c,
+            r#"const [a,b]=document.querySelectorAll("input");
+            const old=a.files; b.files=old; a.value=null;
+            b.files===old && !a.files.length && b.files[0].name==="chosen.png""#,
+        );
+        check(
+            c,
+            r#"a.files=old; a.type="text"; a.type="file";
+            !a.files.length && b.files===old"#,
+        );
+        check(
+            c,
+            r#"a.form.reset(); !b.files.length && old[0].name==="chosen.png""#,
+        );
+    });
+}
+
+#[test]
+fn a_saved_list_does_not_pin_a_detached_control_or_follow_a_reused_slot() {
+    page(|c, doc| {
+        let before = doc.borrow().live_count();
+        check(
+            c,
+            r#"const keep = document.querySelector("input").files;
+            document.querySelector("input").remove(); true"#,
+        );
+        c.collect_garbage();
+        assert_eq!(doc.borrow_mut().collect(), 1);
+        assert_eq!(doc.borrow().live_count(), before - 1);
+        check(
+            c,
+            r#"const fresh=document.createElement("input");fresh.type="file";
+            fresh.files.length===0 && keep[0].name==="chosen.png""#,
+        );
+    });
+}
+
+#[test]
+fn assigning_one_list_is_bounded_and_reset_frees_a_place() {
+    page(|c, _| {
+        check(
+            c,
+            r#"const first=document.querySelector("input"), list=first.files;
+            const extra=document.querySelectorAll("input")[1], copies=[first]; true"#,
+        );
+        for _ in 0..16 {
+            check(
+                c,
+                r#"for(let i=0;i<64 && copies.length<1024;i++){
+                const next=first.cloneNode();next.files=list;copies.push(next);
+            } true"#,
+            );
+        }
+        check(
+            c,
+            r#"let err;
+            try{extra.files=list}catch(e){err=e.name}
+            copies[1023].files=list;
+            err==="QuotaExceededError" && !extra.files.length && copies[1023].files===list"#,
+        );
+        check(
+            c,
+            r#"first.form.reset();extra.files=list;
+            first.files.length===0 && extra.files===list"#,
+        );
+    });
+}
+
+#[test]
+fn case_changes_preserve_selection_but_removing_type_drops_it() {
+    page(|c, _| {
+        check(
+            c,
+            r#"const input=document.querySelector("input"), saved=input.files;
+            input.setAttribute("type","FiLe");
+            input.files===saved && input.validity.valid && input.value.endsWith("chosen.png")"#,
+        );
+        check(
+            c,
+            r#"input.removeAttribute("type");input.type="file";
+            input.files!==saved && input.files.length===0 && input.validity.valueMissing"#,
+        );
+    });
+}
+
+#[test]
+fn selectedness_only_logs_transitions_as_state_changes() {
+    page(|c, doc| {
+        doc.borrow_mut().enable_mutation_log();
+        doc.borrow_mut().take_mutations();
+        check(
+            c,
+            r#"const [a,b] = document.querySelectorAll("input");
+            b.files=a.files; b.files=a.files; b.value=""; b.value="";
+            !b.files.length"#,
+        );
+        let batch = doc.borrow_mut().take_mutations();
+        assert!(!batch.overflowed);
+        assert!(
+            matches!(batch.records.as_slice(),
+            [lode_dom::Mutation::State{node:a},lode_dom::Mutation::State{node:b}] if a==b),
+            "{batch:?}"
+        );
+    });
+}
+
+#[test]
+fn picking_is_user_interaction_but_file_list_assignment_is_not() {
+    page(|c, _| {
+        check(
+            c,
+            r#"const [a,b]=document.querySelectorAll("input");
+            b.files=a.files;
+            a.matches(":user-valid") && b.matches(":valid") && !b.matches(":user-valid")"#,
+        );
+        check(c, r#"a.value="";a.matches(":user-invalid")"#);
+        check(
+            c,
+            r#"a.form.reset();!a.matches(":user-invalid") && a.matches(":invalid")"#,
+        );
+    });
+}

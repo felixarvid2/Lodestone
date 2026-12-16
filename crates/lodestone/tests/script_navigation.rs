@@ -911,6 +911,7 @@ fn same_document_history_restores_private_form_entries_without_page_iterators() 
             &mut v,
             r##"
             const Original=FormData;
+            const append=Original.prototype.append;
             const data=new Original();
             data.append("k","saved");data.append("k","again");
             data.append("f",new File(["abc"],"a.txt"));
@@ -918,6 +919,7 @@ fn same_document_history_restores_private_form_entries_without_page_iterators() 
                 static formAssociated=true;
                 constructor(){super();this.i=this.attachInternals()}
                 formStateRestoreCallback(state,mode){
+                    append.call(state,"k","local");
                     console.log(mode,state instanceof Original,state.getAll("k").join(),state.get("f").name);
                 }
             }
@@ -926,6 +928,7 @@ fn same_document_history_restores_private_form_entries_without_page_iterators() 
             const trap=()=>{throw Error("replaced operation")};
             Original.prototype[Symbol.iterator]=trap;
             el.i.setFormValue(data,data);
+            data.append("k","later");
             data.set("k","mutated");
             console.log(new Original(document.forms[0]).getAll("k").join());
             history.pushState({},"","#B");
@@ -939,7 +942,7 @@ fn same_document_history_restores_private_form_entries_without_page_iterators() 
         pump(&mut v);
         assert_eq!(
             messages(&mut v),
-            ["saved,again", "restore true saved,again a.txt"]
+            ["saved,again", "restore true saved,again,local a.txt"]
         );
     });
 }
@@ -1048,5 +1051,150 @@ fn inert_images_do_not_resolve_against_the_active_pages_base() {
             ["about:blank inert.png false true", "inert.png"]
         );
         assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn request_submit_guards_only_the_form_already_dispatching() {
+    big_stack(|| {
+        let (mut v, mock) = page("<form id=a><input></form><form id=b><button>go</button></form>");
+        run(
+            &mut v,
+            r#"
+            const [a,b]=document.forms, events=[];
+            a.firstChild.oninvalid=()=>events.push("invalid");
+            a.onsubmit=e=>{
+                e.preventDefault();
+                events.push("outer");
+                a.firstChild.required=true;
+                a.requestSubmit();
+                b.requestSubmit(b.firstChild);
+                events.push("end");
+            };
+            b.onsubmit=e=>{e.preventDefault();events.push(e.submitter===b.firstChild?"inner":"unexpected")};
+            a.requestSubmit();
+            console.log(events.join(),a.requestSubmit.length);
+        "#,
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["outer,inner,end 0"]);
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn request_submit_recovers_when_a_listener_adopts_the_submitting_form() {
+    big_stack(|| {
+        let (mut v, mock) = page("<form id=a></form><form id=b></form>");
+        run(
+            &mut v,
+            r#"
+            const [a,b]=document.forms, events=[];
+            const inert=new DOMParser().parseFromString("<p></p>","text/html");
+            a.addEventListener("submit",e=>{
+                e.preventDefault();
+                events.push("move");
+                inert.adoptNode(a);
+            },{once:true});
+            b.onsubmit=e=>{e.preventDefault();events.push("next")};
+            try{a.requestSubmit()}catch(e){events.push(e.name)}
+            b.requestSubmit();
+            document.body.appendChild(document.adoptNode(a));
+            a.onsubmit=e=>{e.preventDefault();events.push("back")};
+            a.requestSubmit();
+            console.log(events.join());
+        "#,
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["move,next,back"]);
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn request_submit_checks_submitters_but_does_not_validate_inactive_forms() {
+    big_stack(|| {
+        let (mut v, mock) = page("<form><input required></form>");
+        run(
+            &mut v,
+            r#"
+            const f=document.forms[0], events=[];
+            const inert=new DOMParser().parseFromString("<form><input required></form>","text/html");
+            f.remove();
+            f.firstChild.addEventListener("invalid",()=>events.push("invalid"));
+            f.addEventListener("submit",()=>events.push("submit"));
+            for(const form of [f,inert.querySelector("form")]){
+                try{form.requestSubmit(form.firstChild)}catch(e){events.push(e.name)}
+                try{form.requestSubmit()}catch(e){events.push(e.name)}
+            }
+            events.push("check");
+            f.checkValidity();
+            console.log(events.join());
+        "#,
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["TypeError,TypeError,check,invalid"]);
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn request_submit_during_invalid_cannot_reenter_after_turning_off_validation() {
+    big_stack(|| {
+        let (mut v, mock) = page("<form><input required></form>");
+        run(
+            &mut v,
+            r#"
+            const f=document.forms[0], events=[];
+            f.onsubmit=e=>{e.preventDefault();events.push("submit")};
+            f.firstChild.oninvalid=e=>{
+                events.push("invalid");
+                f.noValidate=true;
+                f.requestSubmit();
+            };
+            f.requestSubmit();
+            events.push("retry");
+            f.requestSubmit();
+            console.log(events.join());
+        "#,
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["invalid,retry,submit"]);
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn nested_request_submit_with_formdata_edits_still_obeys_form_action() {
+    big_stack(|| {
+        let (mut v, mock) = page(
+            r#"<meta http-equiv=content-security-policy content="form-action 'self'">
+            <form id=a></form><form id=b><button formaction="https://other.test/submit">go</button></form>"#,
+        );
+        run(
+            &mut v,
+            r#"
+            const [a,b]=document.forms;
+            a.onsubmit=e=>{e.preventDefault();b.requestSubmit(b.firstChild)};
+            b.onformdata=e=>{e.formData.append("key","value");console.log("edited")};
+            a.requestSubmit();
+        "#,
+        );
+        pump(&mut v);
+        let events = v.drain_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::Console{message,..} if message=="edited"))
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ViewEvent::FormSubmissionBlocked {
+                reason: SubmissionBlocked::ContentSecurityPolicy,
+                ..
+            }
+        )));
+        assert!(mock.calls().is_empty());
+        assert_eq!(url(&v), PAGE);
     });
 }
