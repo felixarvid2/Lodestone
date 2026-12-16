@@ -547,6 +547,7 @@ impl JsContext {
     pub fn sweep_wrappers(&mut self) {
         if let Some(d) = &self.dom {
             d.sweep();
+            self.sweep_selections();
         }
     }
 

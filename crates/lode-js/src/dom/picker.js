@@ -7,7 +7,7 @@
     const ip=C.input, Type=P.TypeError, token={__proto__:null};
     const prop=(o,k,get,set)=>expose(o,k,{__proto__:null,configurable:true,enumerable:true,get,set});
     const fire=(o,type,bubbles)=>P.dispatchEvent(o,new P.Event(type,{__proto__:null,bubbles}));
-    const files=new P.WeakMap(),lists=new P.WeakMap(), readValue=C.read, writeValue=C.write;
+    const empty=new P.WeakMap(),lists=new P.WeakMap(), readValue=C.read, writeValue=C.write;
     const check=o=>{if(!get(lists,o))throw new Type("Illegal invocation")};
     const isFile=el=>lower(attr(el,"type")??"")==="file";
     class FileList{
@@ -26,19 +26,21 @@
     }
     expose(P.global,"FileList",{__proto__:null,value:FileList,configurable:true,writable:true});
     const list=el=>{
-        if(!isFile(el)){set(files,el,null);return null}
-        let current=get(files,el);
-        if(!current||current.length&&!ask("selected",el)){current=new FileList(token);set(files,el,current)}
+        if(!isFile(el)){set(empty,el,null);return null}
+        const selected=ask("selected",el);
+        if(selected)return selected;
+        let current=get(empty,el);
+        if(!current){current=new FileList(token);set(empty,el,current)}
         return current;
     };
     prop(ip,"files",function(){return list(this)},function(v){
         if(!isFile(this)||v===null)return;
         if(!get(lists,v))throw new Type("Expected FileList");
-        set(files,this,v);ask("selected",this,v.length>0);
+        ask("selected",this,v.length?v:null);set(empty,this,v.length?null:v);
     });
     prop(ip,"value",function(){
         const l=list(this);return l?l.length?"C:\\fakepath\\"+C.name(l[0]):"":readValue(this);
-    },function(v){writeValue(this,v);if(isFile(this)){set(files,this,null);ask("selected",this,false)}});
+    },function(v){writeValue(this,v);if(isFile(this)){ask("selected",this,null);set(empty,this,null)}});
     prop(ip,"accept",function(){return attr(this,"accept")??""},function(v){put(this,"accept",str(v))});
     const names=["multiple","webkitdirectory"];
     for(let i=0;i<names.length;i++){
@@ -48,7 +50,7 @@
     function pick(el){
         const result=ask("picker",el);
         if(result===null){fire(el,"cancel",true);return}
-        if(isFile(el)){set(files,el,new FileList(token,result));ask("selected",el,true)}
+        if(isFile(el)){ask("selected",el,new FileList(token,result));set(empty,el,null)}
         else writeValue(el,result);
         fire(el,"input",true);fire(el,"change",true);
     }
