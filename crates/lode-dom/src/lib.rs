@@ -131,6 +131,20 @@ impl Attribute {
         }
     }
 
+    fn matches_dom(&self, namespace: Namespace, name: &str) -> bool {
+        if namespace == Namespace::Html {
+            return self.matches(name);
+        }
+        match &self.prefix {
+            Some(p) => {
+                name.strip_prefix(p.as_str())
+                    .and_then(|s| s.strip_prefix(':'))
+                    == Some(self.name.as_str())
+            }
+            None => self.name == name,
+        }
+    }
+
     /// Whether two attributes have the same qualified name (case-insensitive).
     pub fn same_name(&self, other: &Attribute) -> bool {
         match (&self.prefix, &other.prefix) {
@@ -165,7 +179,13 @@ impl ElementData {
     pub fn new_in(namespace: Namespace, name: impl Into<String>, attrs: Vec<Attribute>) -> Self {
         let mut out: Vec<Attribute> = Vec::with_capacity(attrs.len());
         for a in attrs {
-            if !out.iter().any(|b| b.same_name(&a)) {
+            if !out.iter().any(|b| {
+                if namespace == Namespace::Html {
+                    b.same_name(&a)
+                } else {
+                    b.prefix == a.prefix && b.name == a.name
+                }
+            }) {
                 out.push(a);
             }
         }
@@ -189,6 +209,14 @@ impl ElementData {
             .iter()
             .find(|a| a.matches(name))
             .map(|a| a.value.as_str())
+    }
+
+    /// DOM lookup by qualified name. HTML elements fold ASCII case, while
+    /// XML and foreign elements preserve the spelling supplied by the parser.
+    pub fn qualified_attribute(&self, name: &str) -> Option<&Attribute> {
+        self.attrs
+            .iter()
+            .find(|a| a.matches_dom(self.namespace, name))
     }
 
     /// Sets or replaces an unqualified attribute (lower-cased name).
@@ -984,7 +1012,21 @@ impl Document {
     /// (ASCII lower-cased, like [`ElementData::set_attr`]). Returns false and
     /// changes nothing if `id` is not an element.
     pub fn set_attribute(&mut self, id: NodeId, name: &str, value: impl Into<String>) -> bool {
-        let value = value.into();
+        self.write_attribute(id, name, value.into(), false)
+    }
+
+    /// Element.setAttribute matches an existing qualified name, preserving
+    /// its prefix. A new attribute with a literal colon has no namespace.
+    pub fn set_qualified_attribute(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        value: impl Into<String>,
+    ) -> bool {
+        self.write_attribute(id, name, value.into(), true)
+    }
+
+    fn write_attribute(&mut self, id: NodeId, name: &str, value: String, qualified: bool) -> bool {
         let lowered = name.to_ascii_lowercase();
         // Attribute writes clear an explicit reference, including same-value writes.
         self.clear_invoker_attribute(id, &lowered);
@@ -996,11 +1038,14 @@ impl Document {
             node: id,
             name: lowered,
         };
-        let old = if let Some(a) = e
-            .attrs
-            .iter_mut()
-            .find(|a| a.prefix.is_none() && a.name.eq_ignore_ascii_case(name))
-        {
+        let ns = e.namespace;
+        let old = if let Some(a) = e.attrs.iter_mut().find(|a| {
+            if qualified {
+                a.matches_dom(ns, name)
+            } else {
+                a.prefix.is_none() && a.name.eq_ignore_ascii_case(name)
+            }
+        }) {
             if a.value == value {
                 // A same-value write is observable but needs no restyle.
                 if let Mutation::Attribute { name, .. } = &change {
@@ -1012,7 +1057,11 @@ impl Document {
             }
             Some(std::mem::replace(&mut a.value, value))
         } else {
-            e.set_attr(name, value);
+            if qualified && ns != Namespace::Html {
+                e.attrs.push(Attribute::adjusted(None, name, value));
+            } else {
+                e.set_attr(name, value);
+            }
             None
         };
         let opened = name.eq_ignore_ascii_case("open") && old.is_none();
@@ -1052,10 +1101,23 @@ impl Document {
     /// name such as `xlink:href`) from the element `id`. Returns true if an
     /// attribute was removed; false if there was none or `id` is not an element.
     pub fn remove_attribute(&mut self, id: NodeId, name: &str) -> bool {
+        self.remove_matching_attribute(id, |a, _| a.matches(name))
+    }
+
+    /// DOM removal uses the same matching as Element.getAttribute.
+    pub fn remove_qualified_attribute(&mut self, id: NodeId, name: &str) -> bool {
+        self.remove_matching_attribute(id, |a, ns| a.matches_dom(ns, name))
+    }
+
+    fn remove_matching_attribute(
+        &mut self,
+        id: NodeId,
+        matches: impl Fn(&Attribute, Namespace) -> bool,
+    ) -> bool {
         let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
             return false;
         };
-        match e.attrs.iter().position(|a| a.matches(name)) {
+        match e.attrs.iter().position(|a| matches(a, e.namespace)) {
             Some(i) => {
                 let removed = e.attrs.remove(i);
                 self.clear_invoker_attribute(id, &removed.name);

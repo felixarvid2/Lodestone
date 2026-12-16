@@ -54,11 +54,11 @@ impl Document {
     /// Watch an existing attribute by its qualified name. The owner is
     /// responsible for keeping the element live, as for a bare node ID.
     pub fn watch_attribute(&mut self, id: NodeId, name: &str) -> Option<AttributeHandle> {
-        let index = self
-            .element(id)?
+        let el = self.element(id)?;
+        let index = el
             .attrs
             .iter()
-            .position(|a| a.matches(name))?;
+            .position(|a| a.matches_dom(el.namespace, name))?;
         let slots = self.attribute_handles.0.entry(id).or_default();
         if slots.len() <= index {
             slots.resize_with(index + 1, Weak::new);
@@ -110,6 +110,36 @@ mod tests {
         assert_eq!(lang.removed_value(), Some("sv"));
         assert_eq!(new.removed_value(), Some(""));
         assert!(d.attribute_handles.0.is_empty());
+    }
+
+    #[test]
+    fn qualified_mutations_target_one_spelling_and_preserve_its_prefix() {
+        let mut d = Document::new();
+        let e = d.create_element_in(
+            "r",
+            crate::Namespace::Xml,
+            vec![
+                Attribute::adjusted(Some("p"), "Key", "A"),
+                Attribute::adjusted(Some("p"), "key", "B"),
+                Attribute::adjusted(Some("p"), "Key", "ignored"),
+            ],
+        );
+        assert_eq!(d.element(e).unwrap().attrs.len(), 2);
+        let a = d.watch_attribute(e, "p:Key").unwrap();
+        let b = d.watch_attribute(e, "p:key").unwrap();
+        assert!(d.watch_attribute(e, "P:Key").is_none());
+        assert!(d.set_qualified_attribute(e, "p:key", "C"));
+        let attr = d.element(e).unwrap().qualified_attribute("p:key").unwrap();
+        assert_eq!(attr.prefix.as_deref(), Some("p"));
+        assert_eq!(attr.name, "key");
+        assert_eq!(attr.value, "C");
+        assert!(!d.remove_qualified_attribute(e, "p:KEY"));
+        assert!(d.remove_qualified_attribute(e, "p:key"));
+        assert_eq!(b.removed_value(), Some("C"));
+        assert_eq!(a.removed_value(), None);
+        // Existing case-insensitive embedders retain their API.
+        assert!(d.remove_attribute(e, "P:KEY"));
+        assert_eq!(a.removed_value(), Some("A"));
     }
 
     #[test]

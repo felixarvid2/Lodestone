@@ -2712,3 +2712,80 @@ fn a_filter_cannot_leave_an_iterator_outside_its_moved_tree() {
     "###,
     );
 }
+
+#[test]
+fn qualified_xml_attributes_retain_exact_values_across_removal_and_adoption() {
+    check(
+        r###"
+        const doc=new DOMParser().parseFromString('<r xmlns:p="urn:p" ID="A" id="a" p:Key="B" p:key="b"/>',"application/xml");
+        const e=doc.documentElement;
+        const upper=e.attributes.ID, lower=e.attributes.id;
+        const first=e.getAttributeNodeNS("urn:p","Key"),last=e.getAttributeNodeNS("urn:p","key");
+        ok(upper!==lower&&upper.value==="A"&&lower.value==="a","separate plain values");
+        ok(first!==last&&first.value==="B"&&last.value==="b","separate qualified values");
+        ok(!e.hasAttribute("Id")&&e.getAttribute("p:KEY")===null,"case");
+        e.setAttribute("id","later");e.setAttribute("p:key","second");
+        ok(upper.value==="A"&&lower.value==="later"&&first.value==="B"&&last.value==="second","write");
+        ok(e.attributes.length===5&&e.getAttributeNS("urn:p","key")==="second","no duplicate");
+        d.adoptNode(e);
+        e.removeAttribute("id");e.removeAttribute("p:key");
+        ok(lower.ownerElement===null&&last.ownerElement===null&&lower.value==="later"&&last.value==="second","detached");
+        ok(upper.ownerElement===e&&first.ownerElement===e&&e.attributes.ID===upper&&e.attributes["p:Key"]===first,"other values");
+        ok(!e.hasAttribute("id")&&!e.hasAttributeNS("urn:p","key"),"removed");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_mutations_preserve_case_in_foreign_content_and_fold_on_html() {
+    check(
+        r###"
+        const x=d.createElementNS("http://www.w3.org/2000/svg","svg");
+        x.setAttribute("viewBox","1");x.setAttribute("viewbox","2");
+        ok(x.getAttribute("viewBox")==="1"&&x.getAttribute("viewbox")==="2","viewBox");
+        ok(!x.hasAttribute("VIEWBOX")&&x.toggleAttribute("viewBox")===false,"toggle only matching case");
+        ok(x.attributes.length===1&&x.attributes.viewbox.value==="2","remaining");
+        x.setAttribute("p:literal","v");
+        ok(x.getAttributeNS(null,"p:literal")==="v"&&x.attributes["p:literal"].prefix===null,"literal");
+        a.setAttribute("ID","one");a.setAttribute("Id","two");
+        ok(a.id==="two"&&a.attributes.length===1&&a.attributes.id.value==="two","html");
+        ok(!a.toggleAttribute("iD")&&!a.hasAttribute("id"),"folding");
+    "###,
+    );
+}
+
+#[test]
+fn required_attribute_arguments_are_checked_before_conversion() {
+    check(
+        r###"
+        let n=0;
+        const move={toString(){++n;return "name"}};
+        for(const name of ["getAttribute","setAttribute","hasAttribute","removeAttribute","toggleAttribute"])
+            throws("TypeError",()=>a[name]());
+        throws("TypeError",()=>a.setAttribute(move));
+        ok(n===0&&!a.hasAttribute("undefined")&&!a.hasAttribute("name"),"no conversions");
+        a.setAttribute(undefined,undefined);
+        ok(a.getAttribute(undefined)==="undefined","explicit undefined");
+        a.removeAttribute(undefined);
+        ok(a.attributes.length===1,"removed");
+    "###,
+    );
+}
+
+#[test]
+fn foreign_qualified_names_obey_the_existing_attribute_quota() {
+    check(
+        r###"
+        const x=d.createElementNS("http://www.w3.org/2000/svg","svg");
+        x.setAttribute("Key","old");
+        for(let i=1;i<1024;++i)x.setAttribute("f"+i,"v");
+        throws("RangeError",()=>x.setAttribute("key","new"));
+        throws("RangeError",()=>x.toggleAttribute("KEY"));
+        x.setAttribute("Key","changed");
+        ok(x.getAttributeNames().length===1024&&x.getAttribute("Key")==="changed"&&!x.hasAttribute("key"),"at cap");
+        x.removeAttribute("Key");
+        x.setAttribute("key","after");
+        ok(x.getAttribute("key")==="after"&&!x.hasAttribute("Key"),"reclaimed");
+    "###,
+    );
+}

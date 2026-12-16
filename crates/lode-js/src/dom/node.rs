@@ -223,16 +223,23 @@ fn valid_attr_name(name: &str) -> Result<(), &'static str> {
 // arguments. ToString can adopt this element or any of its ancestors.
 fn get_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     this_element(this)?;
-    let name = arg_string(args, 0, ctx)?;
+    let name = super::arg_string_required(args, 0, ctx, "getAttribute")?;
     let (id, shared) = this_element(this)?;
     let v = read(&shared, id, |d| {
-        d.element(id).and_then(|e| e.attr(&name)).map(str::to_owned)
+        d.element(id)
+            .and_then(|e| e.qualified_attribute(&name))
+            .map(|a| a.value.clone())
     })?;
     Ok(string_or_null(v))
 }
 
 fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     this_element(this)?;
+    if args.len() < 2 {
+        return Err(super::type_error(
+            "setAttribute requires a name and a value",
+        ));
+    }
     let name = arg_string(args, 0, ctx)?;
     let value = arg_string(args, 1, ctx)?;
     let (id, shared) = this_element(this)?;
@@ -256,12 +263,12 @@ pub(super) fn set_named_attribute(
     let Some(e) = doc.element(id) else {
         return Err(shared.stale());
     };
-    if e.attrs.len() >= MAX_ATTRS_PER_ELEMENT && e.attr(name).is_none() {
+    if e.attrs.len() >= MAX_ATTRS_PER_ELEMENT && e.qualified_attribute(name).is_none() {
         return Err(boa_engine::JsNativeError::range()
             .with_message("the element has too many attributes")
             .into());
     }
-    doc.set_attribute(id, name, value);
+    doc.set_qualified_attribute(id, name, value);
     if name.eq_ignore_ascii_case("async") {
         shared.scripts.borrow_mut().forced.remove(&id);
     }
@@ -279,13 +286,13 @@ pub(super) fn set_named_attribute(
 
 fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     this_element(this)?;
-    let name = arg_string(args, 0, ctx)?;
+    let name = super::arg_string_required(args, 0, ctx, "removeAttribute")?;
     let (id, shared) = this_element(this)?;
     let mut doc = shared.doc_mut()?;
     if doc.get(id).is_none() {
         return Err(shared.stale());
     }
-    doc.remove_attribute(id, &name);
+    doc.remove_qualified_attribute(id, &name);
     drop(doc);
     super::event_handlers::attribute_changed(&shared, id, &name, None);
     Ok(JsValue::undefined())
@@ -305,7 +312,10 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
         let name = super::arg_string_required(args, 0, ctx, "hasAttribute")?;
         let (id, shared) = this_element(this)?;
         read(&shared, id, |d| {
-            d.element(id).and_then(|e| e.attr(&name)).is_some().into()
+            d.element(id)
+                .and_then(|e| e.qualified_attribute(&name))
+                .is_some()
+                .into()
         })
     });
     method(b, "getAttributeNames", 0, |this, _, ctx| {
@@ -325,7 +335,9 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
         let (id, shared) = this_element(this)?;
         valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
         let old = read(&shared, id, |d| {
-            d.element(id).and_then(|e| e.attr(&name)).is_some()
+            d.element(id)
+                .and_then(|e| e.qualified_attribute(&name))
+                .is_some()
         })?;
         let new = args
             .get(1)

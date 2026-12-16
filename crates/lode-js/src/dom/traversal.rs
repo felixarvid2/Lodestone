@@ -4,7 +4,6 @@ pub(super) use watch::{AttrNode, Watched};
 
 use super::{illegal, lazy, markup::xml, string_or_null, this_element};
 use boa_engine::{Context, JsObject, JsResult, JsValue};
-use lode_dom::Namespace;
 
 /// Private lookup for the lazy Attr binding. The script has already converted
 /// its arguments. Only the qualified name identifies the cached wrapper.
@@ -30,11 +29,7 @@ fn lookup(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
             let local = text(args.get(3).ok_or_else(illegal)?)?;
             xml::find_attribute(&doc, id, e, &key, &local)
         } else if op == "name" {
-            // Only HTML elements fold ASCII case. A literal colon does not
-            // qualify an attribute created with setAttribute.
-            e.attrs.iter().find(|a| {
-                a.matches(&key) && (e.namespace == Namespace::Html || a.qualified_name() == key)
-            })
+            e.qualified_attribute(&key)
         } else {
             return Err(illegal());
         }
