@@ -159,19 +159,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy) -> JsResult<()> {
         ],
         Some(captured),
     )?;
-    // A plain function, as the binding's own delivery function was when it was installed eagerly.
-    let deliver = lazy::capture(
-        ctx,
-        "(function (ensure) { return function () { return ensure()() } })",
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
-    ctx.register_global_property(
-        boa_engine::js_string!("__lodeLayoutObservers"),
-        deliver,
-        boa_engine::property::Attribute::empty(),
-    )
+    lazy::delivery(ctx, "__lodeLayoutObservers", ensure)
 }
 
 /// `ResizeObserver` and `IntersectionObserver`, installed lazily (see `lazy.rs`): nothing reads

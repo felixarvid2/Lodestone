@@ -76,7 +76,8 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
+    const lazy = ["FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
+        "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSRule", "CSSRuleList",
@@ -165,6 +166,8 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof FontFace",
+        "typeof IdleDeadline",
         "typeof Gamepad",
         "typeof CSSTransformValue",
         "typeof TrustedHTML",
@@ -364,6 +367,11 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof document.fonts.ready",
+        "typeof requestIdleCallback + typeof cancelIdleCallback",
+        "document.fonts instanceof FontFaceSet ? typeof FontFaceSetLoadEvent : 'bad'",
+        "typeof document.elementFromPoint",
+        "typeof document.elementsFromPoint",
         "String(CSS.px(2).value)",
         "CSS.px=3; typeof CSSStyleValue+CSS.px",
         "delete CSS.in; typeof CSSMathSum + typeof CSS.in",
@@ -579,6 +587,14 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof FontFace",
+            "typeof FontFaceSet",
+            "typeof document.fonts",
+            "typeof requestIdleCallback",
+            "typeof IdleDeadline",
+            "cancelIdleCallback(1)",
+            "__lodeFonts()",
+            "__lodeIdle()",
             "typeof CSSGroupingRule",
             "typeof CSSSupportsRule",
             "typeof CSSLayerBlockRule",
@@ -783,5 +799,33 @@ fn typed_factories_keep_their_names_order_and_units() {
         assert_eq!(text(&mut eager, use_units), before);
         assert_eq!(text(&mut lazy, use_units), before);
         assert_eq!(text(&mut lazy, names), before);
+    });
+}
+
+#[test]
+fn unused_idle_and_font_delivery_does_not_install_the_bindings() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        let pending = r#"["IdleDeadline","FontFace"].map(k=>
+            typeof Object.getOwnPropertyDescriptor(globalThis,k).get==="function").join()"#;
+        assert!(!c.deliver_fonts().unwrap());
+        assert!(!c.deliver_idle(std::time::Instant::now()).unwrap());
+        assert_eq!(c.eval(pending), Ok(Value::String("true,true".into())));
+        c.eval("globalThis.called=false; requestIdleCallback(d=>{called=d instanceof IdleDeadline}); __lodeIdle()").unwrap();
+        assert_eq!(c.eval("called"), Ok(Value::Bool(false)));
+        assert!(c.pending_idle());
+        assert!(
+            c.deliver_idle(std::time::Instant::now() + std::time::Duration::from_secs(2))
+                .unwrap()
+        );
+        assert_eq!(c.eval("called"), Ok(Value::Bool(true)));
+        assert!(!c.pending_idle());
+        assert_eq!(c.eval(pending), Ok(Value::String("false,true".into())));
+        assert_eq!(
+            c.eval("document.fonts instanceof FontFaceSet"),
+            Ok(Value::Bool(true))
+        );
+        assert_eq!(c.eval(pending), Ok(Value::String("false,false".into())));
     });
 }

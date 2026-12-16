@@ -1,69 +1,94 @@
 // CSS Font Loading. A face has stable identity even while detached from
 // the document set. Only the host signals completion, after the layout pass.
-(function(create,action,snapshot) {
+(function(P,expose,C,create,action,snapshot) {
     "use strict";
-    // Private collections are used only through methods taken before any page script.
-    const setHas=Function.call.bind(Set.prototype.has),setAdd=Function.call.bind(Set.prototype.add),setDelete=Function.call.bind(Set.prototype.delete),setClear=Function.call.bind(Set.prototype.clear);
-    const setValues=Function.call.bind(Set.prototype.values),setEntries=Function.call.bind(Set.prototype.entries);
-    const setSize=Function.call.bind(Object.getOwnPropertyDescriptor(Set.prototype,"size").get);
-    const setNext=Function.call.bind(Object.getPrototypeOf(new Set().values()).next),bare=Object.setPrototypeOf;
-    // The members, in order, in an array without prototype.
-    const memberList=()=>{
+    const setHas=C.setHas,setAdd=C.setAdd,setDelete=C.setDelete,setSize=C.setSize;
+    const setValues=C.setValues,setEntries=C.setEntries,setNext=C.setNext,bare=P.setPrototypeOf;
+    const key={__proto__:null},slots=new P.WeakMap(),faces=bare([],null),members=new C.Set();
+    const get=P.weakMapGet,put=P.weakMapSet,exec=P.regexpExec;
+    const dispatch=P.dispatchEvent,listen=P.addEventListener,remove=P.removeEventListener;
+    const E=P.DOMException,def=P.defineProperty,parse=P.parse,str=P.String;
+    const append=(a,f)=>def(a,a.length,{__proto__:null,value:f,writable:true,configurable:true,enumerable:true});
+    function memberList(){
         const a=bare([],null),it=setValues(members);
         for(let r=setNext(it);!r.done;r=setNext(it))a[a.length]=r.value;
         return a;
-    };
-    const key={}, slots=new WeakMap(), faces=[], members=new Set();
-    const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), put=bind(WeakMap.prototype.set);
-    const dispatch=bind(EventTarget.prototype.dispatchEvent), listen=bind(EventTarget.prototype.addEventListener);
-    const remove=bind(EventTarget.prototype.removeEventListener);
-    const E=DOMException, def=Object.defineProperty, parse=JSON.parse, P=Promise, str=String;
-    function deferred(){
-        let resolve,reject;
-        const promise=new P((a,b)=>{resolve=a;reject=b});
-        promise.catch(()=>{});
-        return {promise,resolve,reject};
+    }
+    // Await a fresh promise before publishing it. Pin its constructor only
+    // while installing the rejection observer. No page then or species lookup.
+    async function observe(promise){
+        try{await promise}catch{}
+    }
+    function deferred(internal=false){
+        const d={__proto__:null};
+        d.promise=new C.Promise((a,b)=>{d.resolve=a;d.reject=b});
+        def(d.promise,"constructor",{__proto__:null,value:C.Promise,configurable:true});
+        if(!internal){
+            observe(d.promise);
+            delete d.promise.constructor;
+        }
+        return d;
     }
     function slot(f){
         const s=get(slots,f);
-        if(!s)throw new TypeError("Expected a FontFace");
+        if(!s)throw new P.TypeError("Expected a FontFace");
         return s;
     }
     function init(face,id,css,family,weight,style,stretch,unicodeRange,display,binary){
-        put(slots,face,{id,css,family,weight,style,stretch,unicodeRange,display,binary,
-            status:binary?"loading":"unloaded",loaded:deferred(),ranges:[]});
+        put(slots,face,{__proto__:null,id,css,family,weight,style,stretch,unicodeRange,display,binary,
+            status:binary?"loading":"unloaded",loaded:deferred(),waiting:null,error:null,ranges:[]});
         faces[id]=face;
     }
+    function unquote(s){
+        const m=exec(/^(['"])(.*)\1$/,s);
+        return m?m[2]:s;
+    }
+    function request(face,s){
+        if(s.status!=="unloaded")return;
+        action(s.id);
+        s.status="loading";
+        if(setHas(members,face))start();
+    }
     class FontFace {
-        constructor(family,source,desc={}) {
+        constructor(family,source,desc={__proto__:null}) {
             if(family===key)return;
-            family=str(family).trim();
+            family=P.trim(str(family));
             const weight=str(desc.weight??"normal"),style=str(desc.style??"normal"),stretch=str(desc.stretch??"normal");
             const range=str(desc.unicodeRange??"U+0-10FFFF"),display=str(desc.display??"auto");
-            if(ArrayBuffer.isView(source))source=source.buffer.slice(source.byteOffset,source.byteOffset+source.byteLength);
-            const binary=source instanceof ArrayBuffer;
-            if(!binary)source=str(source);
-            const id=create(family,source,weight,style,stretch,range,display);
-            init(this,id,false,family.replace(/^(['"])(.*)\1$/,"$2"),weight,style,stretch,range,display,binary);
+            let offset=0,length=0,binary=true;
+            if(C.isView(source)){
+                let buffer;
+                try{buffer=P.typedBuffer(source)}catch{}
+                if(buffer){
+                    offset=P.typedOffset(source);length=P.typedLength(source);
+                }else{
+                    buffer=P.dataViewBuffer(source);
+                    offset=P.dataViewOffset(source);length=P.dataViewLength(source);
+                }
+                source=buffer;
+            }else{
+                try{length=P.byteLength(source)}catch{binary=false;source=str(source)}
+            }
+            const id=create(family,source,weight,style,stretch,range,display,offset,length);
+            init(this,id,false,unquote(family),weight,style,stretch,range,display,binary);
         }
         get status(){return slot(this).status}
         get loaded(){return slot(this).loaded.promise}
         load(){
             const s=slot(this);
-            if(s.status==="unloaded"){
-                action(s.id);s.status="loading";
-                if(setHas(members,this))start();
-            }
+            request(this,s);
             return s.loaded.promise;
         }
     }
-    for(const name of ["family","weight","style","stretch","unicodeRange","display"])
+    const descriptors=["family","weight","style","stretch","unicodeRange","display"];
+    for(let i=0;i<descriptors.length;i++){
+        const name=descriptors[i];
         def(FontFace.prototype,name,{__proto__:null,get(){return slot(this)[name]},configurable:true});
-
-    class FontFaceSetLoadEvent extends Event {
-        constructor(type,init={}){
+    }
+    class FontFaceSetLoadEvent extends P.Event {
+        constructor(type,init={__proto__:null}){
             super(type,init);
-            def(this,"fontfaces",{__proto__:null,value:Object.freeze(Array.from(init.fontfaces??[]))});
+            def(this,"fontfaces",{__proto__:null,value:P.freeze(P.arrayFrom(init.fontfaces??[]))});
         }
     }
     let ready=deferred(),loading=false,settled=false;
@@ -72,7 +97,7 @@
     let done=bare([],null),failed=bare([],null);
     // Made by the original Event constructor, so that a parent the page swaps never runs, with a
     // new public array copied by index.
-    const construct=Reflect.construct,EventCtor=Event,freezeList=Object.freeze;
+    const construct=C.construct,EventCtor=P.Event,freezeList=P.freeze;
     function fire(type,fontfaces){
         const list=[];
         for(let i=0;i<fontfaces.length;i++)
@@ -100,7 +125,7 @@
                 if(!css)continue;
                 let range="";
                 for(let j=0;j<ranges.length;j++)
-                    range+=(j?", ":"")+"U+"+ranges[j][0].toString(16)+"-"+ranges[j][1].toString(16);
+                    range+=(j?", ":"")+"U+"+C.hex(ranges[j][0],16)+"-"+C.hex(ranges[j][1],16);
                 init(new FontFace(key),i,true,family,weight,style,"normal",range||"U+0-10FFFF","auto",false);
             }
             const f=faces[i],s=slot(f);
@@ -111,7 +136,14 @@
                 if(delivery){
                     s.status=status;
                     if(status==="loaded")s.loaded.resolve(f);
-                    else s.loaded.reject(new E("Font load failed",s.binary?"SyntaxError":"NetworkError"));
+                    else {
+                        s.error=new E("Font load failed",s.binary?"SyntaxError":"NetworkError");
+                        s.loaded.reject(s.error);
+                    }
+                    if(s.waiting){
+                        if(s.error)s.waiting.reject(s.error);else s.waiting.resolve();
+                        s.waiting=null;
+                    }
                     if(member){const q=status==="loaded"?done:failed;q[q.length]=f;}
                 }else if(s.status==="unloaded"){
                     // A synchronous load may have finished before the first
@@ -133,26 +165,27 @@
         }
     }
     function match(font,text){
-        const m=/^(.*?)\b(?:\d*\.)?\d+(?:px|em|rem|pt|pc|%|cm|mm|in)(?:\s*\/\s*[^\s]+)?\s+(.+)$/i.exec(str(font).trim());
+        const m=exec(/^(.*?)\b(?:\d*\.)?\d+(?:px|em|rem|pt|pc|%|cm|mm|in)(?:\s*\/\s*[^\s]+)?\s+(.+)$/i,P.trim(str(font)));
         if(!m)throw new E("Expected a font shorthand","SyntaxError");
-        const italic=/\b(italic|oblique)\b/i.test(m[1]),bold=/\bbold\b/i.test(m[1]);
-        const weight=bold?700:+(/\b(\d{1,4})\b/.exec(m[1])?.[1]??400);
+        const italic=!!exec(/\b(italic|oblique)\b/i,m[1]),bold=!!exec(/\bbold\b/i,m[1]);
+        const weight=bold?700:+(exec(/\b(\d{1,4})\b/,m[1])?.[1]??400);
         text=str(text);
         if(text.length>16384)throw new E("Font test length","QuotaExceededError");
         sync();
-        const found=new Set();
-        const names=m[2].split(",");
-        for(let k=0;k<names.length;k++){
-            let name=names[k];
-            name=name.trim().replace(/^(['"])(.*)\1$/,"$2").toLowerCase();
+        const found=new C.Set(),all=memberList(),names=m[2];
+        for(let from=0;from<names.length;){
+            const comma=P.indexString(names,",",from);
+            const name=P.lower(unquote(P.trim(P.cut(names,from,comma<0?names.length:comma))));
+            from=comma<0?names.length:comma+1;
             let best=Infinity,candidates=bare([],null);
-            const all=memberList();
             for(let i=0;i<all.length;i++){
                 const f=all[i],s=slot(f);
-                if(s.family.toLowerCase()!==name)continue;
+                if(P.lower(s.family)!==name)continue;
                 if(s.ranges.length && !covers(s.ranges,text))continue;
-                let [lo,hi]=s.weight.split(/\s+/).map(w=>w==="normal"?400:w==="bold"?700:+w);
-                const score=(italic===(s.style!=="normal")?0:2000)+Math.max(0,lo-weight,weight-(hi??lo));
+                const pair=exec(/^(\S+)(?:\s+(\S+))?$/,P.trim(s.weight));
+                if(!pair)continue;
+                const lo=weightOf(pair[1]),hi=pair[2]?weightOf(pair[2]):lo;
+                const score=(italic===(s.style!=="normal")?0:2000)+C.max(0,lo-weight,weight-hi);
                 if(score<best){best=score;candidates=bare([],null)}
                 if(score===best)candidates[candidates.length]=f;
             }
@@ -162,21 +195,43 @@
         for(let r=setNext(it);!r.done;r=setNext(it))out[out.length]=r.value;
         return out;
     }
+    function weightOf(w){return w==="normal"?400:w==="bold"?700:+w}
     // Whether a code point of `text` is in one of `ranges` (pairs of numbers, a face's own).
     function covers(ranges,text){
         for(let i=0;i<text.length;i++){
-            const c=text.codePointAt(i);
+            const c=C.point(text,i);
             if(c>0xffff)i++;
             for(let j=0;j<ranges.length;j++)if(c>=ranges[j][0]&&c<=ranges[j][1])return true;
         }
         return false;
     }
-    class FontFaceSet extends EventTarget {
-        constructor(k){if(k!==key)throw new TypeError("Illegal constructor");super()}
-        get status(){sync();return loading?"loading":"loaded"}
-        get ready(){sync();return ready.promise}
-        get size(){sync();return setSize(members)}
+    function checkSet(receiver){
+        if(receiver!==set)throw new P.TypeError("Expected a FontFaceSet");
+    }
+    function removeMember(f){
+        const s=slot(f);
+        if(s.css||!setHas(members,f))return false;
+        action(s.id,false);
+        return setDelete(members,f);
+    }
+    // A public face or promise may have acquired new methods or a constructor
+    // getter. Wait for the host's own completion instead, shared by concurrent
+    // loads, and send only the result array to the caller.
+    async function wait(s,done,fail){
+        if(s.status==="error"){fail(s.error);return}
+        if(s.status!=="loaded"){
+            if(!s.waiting)s.waiting=deferred(true);
+            try{await s.waiting.promise}catch(e){fail(e);return}
+        }
+        done();
+    }
+    class FontFaceSet extends P.EventTarget {
+        constructor(k){if(k!==key)throw new P.TypeError("Illegal constructor");super()}
+        get status(){checkSet(this);sync();return loading?"loading":"loaded"}
+        get ready(){checkSet(this);sync();return ready.promise}
+        get size(){checkSet(this);sync();return setSize(members)}
         add(f){
+            checkSet(this);
             const s=slot(f);
             if(!setHas(members,f)){
                 action(s.id,true);setAdd(members,f);
@@ -184,41 +239,57 @@
             }
             return this;
         }
-        delete(f){
-            const s=slot(f);
-            if(s.css || !setHas(members,f))return false;
-            action(s.id,false);return setDelete(members,f);
+        delete(f){checkSet(this);return removeMember(f)}
+        clear(){checkSet(this);const all=memberList();for(let i=0;i<all.length;i++)removeMember(all[i])}
+        has(f){checkSet(this);sync();return setHas(members,f)}
+        values(){checkSet(this);sync();return setValues(members)}
+        keys(){checkSet(this);sync();return setValues(members)}
+        entries(){checkSet(this);sync();return setEntries(members)}
+        [P.iterator](){checkSet(this);sync();return setValues(members)}
+        forEach(fn,self){
+            checkSet(this);
+            if(typeof fn!=="function")throw new P.TypeError("Expected a callback");
+            sync();
+            const all=memberList();
+            for(let i=0;i<all.length;i++)P.reflectApply(fn,self,[all[i],all[i],this]);
         }
-        clear(){const all=memberList();for(let i=0;i<all.length;i++)this.delete(all[i])}
-        has(f){sync();return setHas(members,f)}
-        values(){sync();return setValues(members)}
-        keys(){return this.values()}
-        entries(){sync();return setEntries(members)}
-        [Symbol.iterator](){return this.values()}
-        forEach(fn,self){sync();const all=memberList();for(let i=0;i<all.length;i++)fn.call(self,all[i],all[i],this)}
         check(font,text=" "){
+            checkSet(this);
             const faces=match(font,text);
             for(let i=0;i<faces.length;i++)if(slot(faces[i]).status!=="loaded")return false;
             return true;
         }
-        async load(font,text=" "){
-            const faces=match(font,text),loads=[];
-            for(let i=0;i<faces.length;i++)
-                def(loads,i,{__proto__:null,value:faces[i].load(),writable:true,enumerable:true,configurable:true});
-            return P.all(loads);
+        load(font,text=" "){
+            return new C.Promise((resolve,reject)=>{
+                checkSet(this);
+                const matched=match(font,text),out=[];
+                let left=matched.length;
+                if(!left){resolve(out);return}
+                const done=()=>{if(!--left)resolve(out)};
+                for(let i=0;i<matched.length;i++){
+                    const face=matched[i],s=slot(face);
+                    append(out,face);
+                    request(face,s);
+                    wait(s,done,reject);
+                }
+            });
         }
     }
     const set=new FontFaceSet(key);
-    for(const type of ["loading","loadingdone","loadingerror"]){
+    const types=["loading","loadingdone","loadingerror"];
+    for(let i=0;i<types.length;i++){
+        const type=types[i];
         let handler=null;
-        def(FontFaceSet.prototype,"on"+type,{__proto__:null,configurable:true,get(){return handler},set(value){
+        def(FontFaceSet.prototype,"on"+type,{__proto__:null,configurable:true,get(){checkSet(this);return handler},set(value){
+            checkSet(this);
             if(handler)remove(this,type,handler);
             handler=typeof value==="function"?value:null;
             if(handler)listen(this,type,handler);
         }});
     }
-    def(document,"fonts",{__proto__:null,get(){sync();return set},configurable:true});
-    for(const K of [FontFace,FontFaceSet,FontFaceSetLoadEvent])
-        def(globalThis,K.name,{__proto__:null,value:K,writable:true,configurable:true});
-    def(globalThis,"__lodeFonts",{__proto__:null,value:()=>sync(true)});
+    expose(P.page,"fonts",{__proto__:null,get(){sync();return set},configurable:true});
+    const api=[FontFace,FontFaceSet,FontFaceSetLoadEvent];
+    for(let i=0;i<api.length;i++)
+        expose(P.global,api[i].name,{__proto__:null,value:api[i],writable:true,configurable:true});
+    return ()=>sync(true);
 })

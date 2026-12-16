@@ -1,6 +1,6 @@
 //! Idle work is serviced by the embedder only after the rendering update.
-use super::{cssom::query, events::shared_of, illegal, platform::factory, wrap};
-use boa_engine::{Context, JsResult, JsValue, object::builtins::JsArray};
+use super::{cssom::query, events::shared_of, illegal, lazy, wrap};
+use boa_engine::{Context, JsObject, JsResult, JsValue, object::builtins::JsArray};
 use std::{cell::Cell, time::Instant};
 
 #[derive(Default)]
@@ -59,8 +59,32 @@ impl crate::JsContext {
     }
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("idle.js"),
+    hooks: &[gate, remaining, hits],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, document: &JsObject) -> JsResult<()> {
     ctx.insert_data(Idle::default());
-    factory(ctx, include_str!("idle.js"), &[gate, remaining, hits])?;
-    Ok(())
+    let global = ctx.global_object();
+    let captured = lazy::capture(
+        ctx,
+        r#"Object.freeze({__proto__:null,
+        now:globalThis.performance?.now??(()=>0), log:globalThis.console?.error,
+        size:Function.call.bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get),
+        each:Function.call.bind(Map.prototype.forEach)})"#,
+    )?;
+    let ensure = lazy.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&global, "requestIdleCallback", lazy::HIDDEN),
+            (&global, "cancelIdleCallback", lazy::HIDDEN),
+            (&global, "IdleDeadline", lazy::HIDDEN),
+            (document, "elementFromPoint", lazy::METHOD),
+            (document, "elementsFromPoint", lazy::METHOD),
+        ],
+        Some(captured),
+    )?;
+    lazy::delivery(ctx, "__lodeIdle", ensure)
 }

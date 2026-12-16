@@ -2146,3 +2146,30 @@ fn sanitizer_cleans_before_resources_or_handlers_can_be_discovered() {
         assert_eq!(m.calls()[0].url.as_str(), PAGE);
     });
 }
+
+#[test]
+fn font_set_waits_for_the_host_even_when_public_load_hooks_change() {
+    big_stack(|| {
+        let (mut v, mock) = font_page(
+            r#"<style>@font-face {font-family: Article;src:url(article.ttf)}
+                @font-face {font-family: Second;src:url(binary.ttf)}</style>
+            <script>
+            const fonts=document.fonts,[a,b]=fonts;
+            let calls=0;
+            function unexpected(){calls++;throw Error("replaced")}
+            a.load=b.load=unexpected;
+            Object.defineProperty(a.loaded,'constructor',{get:unexpected});
+            Promise.all=unexpected;
+            const both=fonts.load("12px Article, Second, Article");
+            const again=fonts.load("12px Article");
+            (async()=>{
+                const result=await both, repeat=await again;
+                console.log(result.length,result[0]===a,result[1]===b,repeat[0]===a,
+                    a.status,b.status,calls);
+            })();
+            </script>"#,
+        );
+        assert_eq!(wait(&mut v, 1), ["2 true true true loaded loaded 0"]);
+        assert_eq!(mock.calls().len(), 3);
+    });
+}
