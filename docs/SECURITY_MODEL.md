@@ -2343,6 +2343,10 @@ these facts:
   responses accept up to 1 MiB of binary or UTF-8 data, including multipart overhead.
   `FormData` stores at most 1024 fields with a combined budget of 1,048,576 units.
   Text, names and media types count UTF-16 units and file contents count bytes.
+  `Request.formData()` and `Response.formData()` read at most 1 MiB of encoded bytes
+  and use the same field and Blob limits. Multipart decoding accepts a 1–70 byte
+  boundary, at most 128 header lines and 64 KiB of headers per part. It checks the
+  complete body before creating any files. Part headers never become network headers.
   Binary `FormData` file parts have one core entry, `lode_js::dom::fetch::encode_form_data`:
   at most 1024 parts and 1 MiB for the encoded body (delimiters and part headers
   included), checked before the body is built. Names and file names escape `"`, CR and

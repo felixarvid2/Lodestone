@@ -2511,3 +2511,180 @@ fn rescheduled_resource_timings_keep_cross_origin_fields_redacted() {
         assert_eq!(result, ["1 https://b.test/api 0 0 0 0 0 1 true"]);
     });
 }
+
+#[test]
+fn read_form_data_decodes_urlencoded_bytes_once_and_keeps_order() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let lines = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const type="Application/X-WWW-Form-Urlencoded; charset=iso-8859-1";
+                const r=new Response("?a=1&a=a+b&&b&=empty&a=%C3%A5&c=%ff&d=%2B%25",
+                    {headers:{"content-type":type}});
+                const copy=r.clone(), fd=await r.formData();
+                let again;
+                try{await r.formData()}catch(e){again=e.name}
+                const req=new Request("/",{method:"POST",body:new URLSearchParams("q=one&q=two")});
+                const q=await req.formData();
+                console.log(fd instanceof FormData,r.bodyUsed,again,copy.bodyUsed,
+                    Array.from(fd.keys()).join("|"),fd.get("?a"),fd.getAll("a").join(","),
+                    fd.get("b")==="",fd.get(""),fd.get("c"),fd.get("d"),
+                    req.bodyUsed,q.getAll("q").join(","));
+            })().catch(e=>console.log(e.name,e.message));
+            "#,
+        );
+        assert_eq!(
+            lines,
+            ["true true TypeError false ?a|a|b||a|c|d 1 a b,å true empty � +% true one,two"]
+        );
+    });
+}
+
+#[test]
+fn read_form_data_round_trips_binary_files_without_calling_page_constructors() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let lines = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const F=File, D=FormData, fd=new D();
+                fd.append("a","one\ntwo");
+                fd.append("a",new F([new Uint8Array([0,255,13,10])],"fö;o.bin",{type:"Text/PLAIN"}));
+                fd.append("a","last");
+                const req=new Request("/",{method:"POST",body:fd}), copy=req.clone();
+                const response=new Response(await copy.blob());
+                // Use the original boundary even though the File API lowercases Blob.type.
+                response.headers.set("content-type",req.headers.get("content-type"));
+                let calls=0;
+                File=Blob=FormData=D.prototype.append=Headers.prototype.get=()=>{calls++;throw Error("unexpected")};
+                const first=await req.formData(), second=await response.formData();
+                const a=first.getAll("a"), b=second.getAll("a");
+                console.log(first instanceof D,a.length,a[0]==="one\r\ntwo",a[1] instanceof F,
+                    a[1].name,a[1].type,typeof a[1].lastModified,(await a[1].bytes()).join(","),
+                    a[2],a[1]!==b[1],b[1].size,calls);
+            })().catch(e=>console.log(e.name,e.message));
+            "#,
+        );
+        assert_eq!(
+            lines,
+            ["true 3 true true fö;o.bin text/plain number 0,255,13,10 last true 4 0"]
+        );
+    });
+}
+
+#[test]
+fn read_form_data_rejects_unreadable_bodies_and_invalid_syntax() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let lines = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const init={headers:{"content-type":"application/x-www-form-urlencoded"}};
+                const good=new Response("a=ok",init), reader=good.body.getReader();
+                const missing=new Response("x"), empty=new Response(null,init);
+                const broken=new Response("--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\ny",
+                    {headers:{"content-type":"multipart/form-data; boundary=b"}});
+                const over=new Response("x&".repeat(1025),init);
+                const log=[];
+                for(const target of [good,missing,broken,over,{}]){
+                    try{await Response.prototype.formData.call(target);log.push("unexpected")}
+                    catch(e){log.push(e.name)}
+                }
+                reader.releaseLock();
+                console.log(log.join(","),missing.bodyUsed,broken.bodyUsed,over.bodyUsed,
+                    good.bodyUsed,(await good.formData()).get("a"),(await empty.formData()).has("a"),empty.bodyUsed);
+            })().catch(e=>console.log(e.name,e.message));
+            "#,
+        );
+        assert_eq!(
+            lines,
+            [
+                "TypeError,TypeError,TypeError,TypeError,TypeError true true true false ok false false"
+            ]
+        );
+    });
+}
+
+#[test]
+fn read_form_data_uses_the_filtered_response_and_never_opens_opaque_bytes() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let content = ("Content-Type", "multipart/form-data; boundary=\"B+1\"");
+        let bytes =
+            b"--B+1\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvisible\r\n--B+1--";
+        mock.respond(API, 200, &[ORIGIN, content], bytes);
+        mock.respond("https://b.test/no", 200, &[content], bytes);
+        let lines = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const good=await (await fetch("https://b.test/api")).formData();
+                let blocked,opaque;
+                try{await fetch("https://b.test/no")}catch(e){blocked=e.name}
+                const hidden=await fetch("https://b.test/no",{mode:"no-cors"});
+                try{await hidden.formData()}catch(e){opaque=e.name}
+                console.log(good.get("field"),blocked,hidden.type,opaque,hidden.bodyUsed);
+            })().catch(e=>console.log(e.name,e.message));
+            "#,
+        );
+        assert_eq!(lines, ["visible TypeError opaque TypeError false"]);
+    });
+}
+
+#[test]
+fn read_form_data_uses_the_request_stream_reader_and_abort_signal() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let lines = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const headers={"content-type":"application/x-www-form-urlencoded"};
+                const input=new ReadableStream({start(c){
+                    const t=new TextEncoder();
+                    c.enqueue(t.encode("x=%c"));c.enqueue(t.encode("3%a5+y"));c.close();
+                }});
+                const make=(body,signal)=>new Request("/",{method:"POST",body,signal,duplex:"half",headers});
+                const req=make(input), form=await req.formData();
+                const ac=new AbortController();
+                const r=make(new ReadableStream(),ac.signal);
+                let failure;
+                const pending=r.formData();ac.abort("stopped");
+                try{await pending}catch(e){failure=e}
+                console.log(form.get("x"),req.bodyUsed,r.bodyUsed,failure);
+            })().catch(e=>console.log(e.name,e.message));
+            "#,
+        );
+        assert_eq!(lines, ["å y true true stopped"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn read_form_data_rejects_an_oversized_network_response_after_consumption() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond(
+            "https://a.test/big",
+            200,
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &vec![b'x'; 1048577],
+        );
+        let lines = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const r=await fetch("/big");
+                let failure;
+                try{await r.formData()}catch(e){failure=e.name}
+                console.log(r.status,failure,r.bodyUsed);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(lines, ["200 TypeError true"]);
+    });
+}

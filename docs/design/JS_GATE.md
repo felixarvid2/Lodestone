@@ -955,7 +955,12 @@ a Blob or File part. The script Fetch host refuses any body over 1 MiB before tr
 The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
 the host reserves credential and protocol fields. `Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.
-`Request` and `Response` support `clone`, `bodyUsed`, `text`, `json` and `arrayBuffer`.
+`Request` and `Response` support `clone`, `bodyUsed`, `text`, `json`, `bytes`, `blob`,
+`arrayBuffer` and `formData`. The last reads URL-encoded pairs or a flat CRLF-delimited
+multipart form starting with a boundary line. It preserves duplicate names, UTF-8 text
+and binary files in entry order. File parts with no type default to `text/plain`.
+Malformed multipart data, missing or unsupported media types and oversized form bodies
+reject with `TypeError`. Form parsing does not enable multipart navigation.
 Constructed responses support `Response.json`, `Response.redirect` and `Response.error`.
 An HTTP error status resolves normally. A network or access failure rejects with TypeError.
 

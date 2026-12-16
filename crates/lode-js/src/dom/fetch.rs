@@ -7,6 +7,7 @@ mod event_source;
 pub(super) use event_source::BINDING as EVENT_SOURCE;
 mod controls;
 mod form_body;
+mod form_read;
 use abort::Signals;
 pub(super) use abort::watch_signal;
 pub use form_body::{
@@ -638,6 +639,7 @@ pub(super) static API: super::lazy::Binding = super::lazy::Binding {
         encode_parts,
         upload_bytes,
         controls::snapshot,
+        form_read::decode,
     ],
 };
 
