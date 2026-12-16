@@ -151,6 +151,15 @@ impl Color {
     }
 }
 
+/// The width in CSS px of the focus ring that `outline-style: auto` paints (CSS UI 4 §4.5
+/// leaves the `auto` style to the user agent; here it is a focus ring). Also the width of the
+/// UA `:focus-visible` ring.
+pub const FOCUS_RING_WIDTH: f32 = 2.0;
+
+/// The colour of the focus ring that `outline-style: auto` paints: the user-agent focus
+/// colour, also used by the UA `:focus-visible` ring.
+pub const FOCUS_RING_COLOR: Color = Color::rgb(0x1A, 0x73, 0xE8);
+
 /// Four box sides.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Edges<T> {
@@ -797,6 +806,9 @@ pub enum BorderStyle {
     Ridge,
     Inset,
     Outset,
+    /// `outline-style: auto` only (CSS UI 4 §4.5): the user-agent focus ring, two pixels in
+    /// [`FOCUS_RING_COLOR`], following `border-radius`. `border-style: auto` is invalid.
+    Auto,
 }
 
 impl BorderStyle {
@@ -2717,7 +2729,8 @@ pub struct ComputedStyle {
     /// `outline-width` in px (not inherited, not zeroed by `outline-style: none`: the outline
     /// is only painted when the style is not `none`; it never affects layout).
     pub outline_width: f32,
-    /// `outline-style` (`auto` computes to `Solid`; `hidden` is invalid).
+    /// `outline-style` (`auto` is the focus ring, painted as two pixels in the UA focus colour
+    /// whatever the width and colour; `hidden` is invalid).
     pub outline_style: BorderStyle,
     /// `outline-color` with `currentcolor` resolved (the initial value).
     pub outline_color: Color,
@@ -3147,6 +3160,25 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// The outline ring as painted: its used width in px, style and colour, or `None` when it
+    /// paints nothing. `outline-style: auto` is the focus ring: [`FOCUS_RING_WIDTH`] px in
+    /// [`FOCUS_RING_COLOR`] drawn as a solid ring (so it follows `border-radius`), whatever
+    /// `outline-width` and `outline-color` compute to (CSS UI 4 §4.5 leaves the `auto` style
+    /// to the user agent).
+    pub fn used_outline(&self) -> Option<(f32, BorderStyle, Color)> {
+        let (width, style, color) = if self.outline_style == BorderStyle::Auto {
+            (FOCUS_RING_WIDTH, BorderStyle::Solid, FOCUS_RING_COLOR)
+        } else {
+            (self.outline_width, self.outline_style, self.outline_color)
+        };
+        (style.paints()
+            && width.is_finite()
+            && width > 0.0
+            && self.outline_offset.is_finite()
+            && !color.is_transparent())
+        .then_some((width, style, color))
+    }
+
     /// A single generated image. URL resolution is shared with background images.
     pub fn content_image(&self) -> Option<&Arc<str>> {
         match self.content.as_deref()? {

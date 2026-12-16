@@ -454,7 +454,9 @@ pub struct InlineBoxFragment {
     pub outline: Option<InlineOutline>,
 }
 
-/// The outline of an inline element, as painted around each of its line fragments.
+/// The outline of an inline element, as painted around each of its line fragments. The style is
+/// resolved: `outline-style: auto` is stored as `Solid`, `lode_css::FOCUS_RING_WIDTH` px wide in
+/// `lode_css::FOCUS_RING_COLOR` (see `ComputedStyle::used_outline`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineOutline {
     pub width: f32,

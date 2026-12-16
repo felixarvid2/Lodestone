@@ -34,6 +34,13 @@ fn px(f: &Frame, x: i32, y: i32) -> [u8; 4] {
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
+/// The UA focus colour of `outline-style: auto`.
+const FOCUS: [u8; 4] = [0x1A, 0x73, 0xE8, 255];
+
+/// Whether `c` is the focus colour or an anti-aliased blend with white or the grey background.
+fn is_focus(c: [u8; 4]) -> bool {
+    c[2] > 180 && i32::from(c[2]) > i32::from(c[0]) + 50
+}
 
 /// A box at (40, 40), 100x100, `style` on it; the page is 200x200.
 fn page(style: &str) -> String {
@@ -196,6 +203,77 @@ fn reddish(f: &Frame, r: f32) -> Vec<bool> {
 
 fn share(v: &[bool]) -> f32 {
     v.iter().filter(|&&b| b).count() as f32 / v.len() as f32
+}
+
+#[test]
+fn auto_outline_follows_the_curve_and_is_two_focus_pixels() {
+    // `outline-style: auto` is the focus ring: two pixels in the UA focus colour, whatever
+    // the author's width and colour, following border-radius 20 (the box is 40..140 x 40..140).
+    let f = render(
+        &page("border-radius:20px;background:#ccc;outline:6px auto #f00"),
+        200,
+        200,
+    );
+    // The straight top edge: the ring spans y 38..40, not the author's 6 px ring (y 34..40).
+    assert_eq!(px(&f, 90, 38), FOCUS);
+    assert_eq!(px(&f, 90, 39), FOCUS);
+    assert_eq!(px(&f, 90, 36), WHITE);
+    assert_eq!(px(&f, 90, 20), WHITE);
+    // The curve around the top-left corner (centre 60, 60): radii 20..22, so the square
+    // corner (39, 39) is not painted and the ring passes near (45, 45).
+    assert_eq!(px(&f, 39, 39), WHITE);
+    let a = 225.0_f32.to_radians();
+    let at = |r: f32| {
+        let x = (60.0 + r * a.cos()).round() as i32;
+        let y = (60.0 + r * a.sin()).round() as i32;
+        (x, y)
+    };
+    // Some pixel on the diagonal inside the 20..22 band is the focus colour (anti-aliased).
+    let near: Vec<[u8; 4]> = (-2..=2)
+        .map(|d| {
+            let (x, y) = at(21.0);
+            px(&f, x + d, y + d)
+        })
+        .collect();
+    assert!(near.iter().any(|&c| is_focus(c)), "{near:?}");
+    // Beyond the outer radius (22) on the diagonal is the white page.
+    assert_eq!(px(&f, 43, 43), WHITE);
+}
+
+#[test]
+fn an_inline_auto_outline_is_the_focus_ring_on_each_fragment() {
+    let html = INLINE.replace("outline:3px solid #00f;XX", "outline:6px auto #f00;XX");
+    let boxes = inline_boxes(&html);
+    assert_eq!(boxes.len(), 2, "{boxes:?}");
+    let f = render(&html, 400, 300);
+    for r in &boxes {
+        let cy = (r.y + r.height / 2.0) as i32;
+        // The ring is two pixels immediately outside the fragment's border box, in the UA
+        // focus colour (the fragment's x is fractional, so the pixels are anti-aliased).
+        let left = |d: f32| {
+            let inside = (r.x - 2.0..r.x).contains(&(d + 0.5));
+            (d, inside)
+        };
+        for x in (r.x - 4.0).floor() as i32..=(r.x + 1.0).ceil() as i32 {
+            let (_, inside) = left(x as f32);
+            let c = px(&f, x, cy);
+            if inside {
+                assert!(is_focus(c), "{r:?} left x {x}: {c:?}");
+            } else {
+                assert!(!is_focus(c), "{r:?} outside x {x}: {c:?}");
+            }
+        }
+        let right = r.x + r.width;
+        for x in (right - 1.0).floor() as i32..=(right + 4.0).ceil() as i32 {
+            let inside = (right..right + 2.0).contains(&(x as f32 + 0.5));
+            let c = px(&f, x, cy);
+            if inside {
+                assert!(is_focus(c), "{r:?} right x {x}: {c:?}");
+            } else {
+                assert!(!is_focus(c), "{r:?} right outside x {x}: {c:?}");
+            }
+        }
+    }
 }
 
 #[test]

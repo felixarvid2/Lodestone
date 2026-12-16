@@ -2892,14 +2892,8 @@ fn default_layer() -> lode_css::BackgroundLayerStyle {
 
 /// The outline of a box with border box `rect`; see [`outline_ring`].
 fn outline_item(style: &lode_css::ComputedStyle, rect: Rect) -> Option<DisplayItem> {
-    outline_ring(
-        style.outline_width,
-        style.outline_offset,
-        style.outline_style,
-        style.outline_color,
-        &style.border_radius,
-        rect,
-    )
+    let (w, s, c) = style.used_outline()?;
+    outline_ring(w, style.outline_offset, s, c, &style.border_radius, rect)
 }
 
 /// The outline ring of a (fragment's) border box `rect`: a [`DisplayItem::Border`] on the
@@ -2908,7 +2902,10 @@ fn outline_item(style: &lode_css::ComputedStyle, rect: Rect) -> Option<DisplayIt
 /// box). With `border-radius` it is a [`DisplayItem::RoundedBorder`] whose curve is the border
 /// edge's grown by the same amount (CSS UI 4 §4.1): a rounded corner's radii become
 /// `radius + offset + width` (clamped at 0 for a negative offset), a square corner stays
-/// square. `None` when nothing is visible.
+/// square. `outline-style: auto` is the UA focus ring: `lode_css::FOCUS_RING_WIDTH` px wide in
+/// `lode_css::FOCUS_RING_COLOR`, following the same rounded curve, whatever `w` and `color`
+/// say (CSS UI 4 §4.5 leaves the `auto` style to the user agent). `None` when nothing is
+/// visible.
 fn outline_ring(
     w: f32,
     off: f32,
@@ -2917,6 +2914,15 @@ fn outline_ring(
     border_radius: &BorderRadius,
     rect: Rect,
 ) -> Option<DisplayItem> {
+    let (w, style, color) = if style == BorderStyle::Auto {
+        (
+            lode_css::FOCUS_RING_WIDTH,
+            BorderStyle::Solid,
+            lode_css::FOCUS_RING_COLOR,
+        )
+    } else {
+        (w, style, color)
+    };
     if style == BorderStyle::None
         || w.is_nan()
         || w <= 0.0

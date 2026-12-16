@@ -37,7 +37,9 @@
 //!   containers around the `<iframe>` and the page's vertical scroll (the page itself never
 //!   scrolls horizontally, so the horizontal part stops there).
 //!
-//! The ring is the user-agent rule `:focus-visible { outline: 2px solid #1A73E8 }`. No
+//! The ring is the user-agent rule `:focus-visible { outline: 2px auto #1A73E8; outline-offset:
+//! 1px }`, painted by `outline-style: auto` as two pixels in the UA focus colour
+//! (`lode_css::FOCUS_RING_COLOR`) following `border-radius`. No
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
 //! Form controls (`input`, `textarea`, `select`, `button`) are focusable too. Not done:
 //! `accesskey`, focus following a removed element, `tabindex` on scroll containers

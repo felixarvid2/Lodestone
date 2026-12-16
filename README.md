@@ -126,7 +126,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
   cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with
-  `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link (also inside an `<iframe>`, with its own focus sequence, scroll keys and link rules), text selection in the page or in an `<iframe>`'s document (drag, double / triple click, Ctrl+A / C; only one document selects at a time) and find in page across the page's and every frame's text, and typing into a focused form control (see below); there is
+  `:focus` / `:focus-visible` / `:focus-within` and a focus ring (`outline-style: auto`: two pixels in the UA focus colour `#1A73E8` following `border-radius`), and Enter on a focused link (also inside an `<iframe>`, with its own focus sequence, scroll keys and link rules), text selection in the page or in an `<iframe>`'s document (drag, double / triple click, Ctrl+A / C; only one document selects at a time) and find in page across the page's and every frame's text, and typing into a focused form control (see below); there is
   with scripting on, clicks, mouse moves, keys, focus, `submit` and `reset` reach listeners and `on*` attributes and `preventDefault` cancels the default action. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
 - Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
@@ -232,7 +232,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `from-font` are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included); not supported: vertical writing modes.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
-  are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style`, `-thickness` and `-skip-ink`) and `overflow: hidden` clipping (to the
+  are painted solid; `outline-style: auto` draws a two-pixel focus ring in the UA focus colour
+  `#1A73E8` following `border-radius`, whatever its width and colour). Rounded corners, opacity, `filter`, `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style`, `-thickness` and `-skip-ink`) and `overflow: hidden` clipping (to the
   padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not. The straight
   edges of backgrounds, borders (inner edges too), decoration lines and background painting areas
   snap to device pixels, and a computed `border-width` and `outline-width` snap as a line width

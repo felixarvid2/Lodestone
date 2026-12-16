@@ -25,6 +25,8 @@ const WHITE: [u8; 4] = [255, 255, 255, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
+/// The UA focus colour of `outline-style: auto` and the `:focus-visible` ring.
+const FOCUS: [u8; 4] = [0x1A, 0x73, 0xE8, 255];
 
 /// A 100x40 border box at (20, 20) with `style` applied.
 fn page(style: &str) -> String {
@@ -177,8 +179,18 @@ fn outline_double_and_auto() {
     assert_eq!(px(&f, 70, 12), BLACK);
     assert_eq!(px(&f, 70, 15), WHITE);
     assert_eq!(px(&f, 70, 18), BLACK);
-    let g = render(&page("outline:3px auto #000"), 200, 120);
-    assert_eq!(px(&g, 70, 18), BLACK);
+    // `auto` is a focus ring: two pixels in the UA focus colour, whatever the width and
+    // colour say (the box top edge is y = 20, so the ring spans y 18..20).
+    let g = render(&page("outline:6px auto #f00"), 200, 120);
+    assert_eq!(px(&g, 70, 18), FOCUS);
+    assert_eq!(px(&g, 70, 19), FOCUS);
+    assert_eq!(px(&g, 70, 16), WHITE, "only two pixels wide");
+    assert_eq!(px(&g, 18, 40), FOCUS, "left ring");
+    assert_eq!(px(&g, 16, 40), WHITE, "only two pixels wide");
+    assert_eq!(px(&g, 70, 18), FOCUS, "not the author's red");
+    // Zero width or a transparent colour does not hide the focus ring.
+    let h = render(&page("outline:0 auto transparent"), 200, 120);
+    assert_eq!(px(&h, 70, 18), FOCUS);
 }
 
 #[test]
