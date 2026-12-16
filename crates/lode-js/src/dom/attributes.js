@@ -42,10 +42,10 @@
         get localName(){return local(this)}
         get prefix(){return prefix(this)}
         get namespaceURI(){return namespace(this)}
-        get specified(){return true}
-        get nodeType(){return 2}
-        get parentNode(){return null}
-        get parentElement(){return null}
+        get specified(){state(attrs,this);return true}
+        get nodeType(){state(attrs,this);return 2}
+        get parentNode(){state(attrs,this);return null}
+        get parentElement(){state(attrs,this);return null}
         get value(){return attrValue(this)}
         get nodeValue(){return attrValue(this)}
         get textContent(){return attrValue(this)}
@@ -54,7 +54,7 @@
         if (name==null) return null;
         const attr=watch(s.el,name,Attr.prototype);
         if(!get(attrs,attr)){
-            const prefix=indexOf(name,":")<0 ? null : lookup(s.el,"prefix",name);
+            const prefix=indexOf(name,":")<0 ? null : status(attr,4);
             set(attrs,attr,{__proto__:null,el:s.el,name,prefix});
         }
         return attr;

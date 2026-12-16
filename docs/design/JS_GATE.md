@@ -1048,13 +1048,19 @@ The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a rea
 a weak cache of up to 1,024 live, attached wrappers per element. Only an embedder can
 supply more attributes. Creating a wrapper over this limit throws `QuotaExceededError`
 until a slot is freed. Existing objects and ordinary string reads still work.
-A live wrapper owns a removal
-handle. The arena only stores weak slots, at most one per attribute on the
-element. Removal transfers the final string to that handle, even for host
+A live wrapper owns a removal handle. The arena only stores weak slots,
+at most one per attribute on the element. Removal transfers the final string to that handle, even for host
 changes with mutation recording off. Reusing the name creates a distinct Attr.
 Adoption retargets attached attributes only. Detached attributes retain the
 document they belonged to at removal. A weak table shares identical namespace
-strings between live wrappers. Namespace-aware lookups, including
+strings between live wrappers. `hasChildNodes` uses the visible child
+list and `hasAttributes` checks the element itself. An Attr is its own root,
+has an empty child list and does not belong to the owner's subtree.
+`compareDocumentPosition` uses the owner and attribute order where available.
+A detached attribute uses a stable order within the realm. `isEqualNode` compares
+its namespace, local name and value without reading page-defined properties.
+
+Namespace-aware lookups, including
 `hasAttributeNS` and `getNamedItemNS`, match the local name exactly and use the same
 namespace resolver as `getAttributeNS`. Indexed map access and iteration read the
 current attribute order. `getElementsByTagNameNS` on documents and elements returns
