@@ -190,7 +190,7 @@ pub(super) fn install(
             super::forms::collection,
             super::forms::receiver,
             super::collections::alias,
-            super::forms::option_index,
+            super::tree::options::indexed,
             super::collections::radio::value,
         ],
     )?;

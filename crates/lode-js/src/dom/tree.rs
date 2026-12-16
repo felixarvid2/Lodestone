@@ -8,6 +8,7 @@
 mod batch;
 pub(super) mod character;
 mod copy;
+pub(super) mod options;
 pub(super) use batch::parent_members;
 
 use boa_engine::{Context, JsResult, JsValue};
