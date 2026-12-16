@@ -1062,7 +1062,11 @@ subtree observation, attribute filters and optional old values. `CharacterData.d
 and `textContent` both participate. The document records ancestry and adjacent siblings
 when a change happens. This queue drains separately from style invalidation. An observer
 can consume its records synchronously with `takeRecords()` or drop them with `disconnect()`.
-Otherwise the first pending records queue a microtask. Host edits reach the next script
+Otherwise the first pending records queue a microtask. Within a realm, `adoptNode`
+queues the source removal before transferring the nodes. An observer follows its target
+into the new document. Subtree observers on the old parent keep tracking a removed root
+until delivery. The 1024 removed-root limit per registration spans all documents.
+Host edits reach the next script
 checkpoint or `View::pump`. Excess records are dropped at the limits in `SECURITY_MODEL.md`.
 
 `matchMedia` uses the same media conditions as CSS, including resolution and the CSS

@@ -1313,3 +1313,76 @@ fn node_list_for_each_keeps_identity_when_a_callback_adopts() {
     "###,
     );
 }
+
+#[test]
+fn adopting_a_child_enqueues_the_same_node_on_the_source_parent() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    const ob=new MutationObserver(()=>{});
+    ob.observe(m,{childList:true});
+    other.adoptNode(a);
+    const rec=ob.takeRecords()[0];
+    ok(rec.target===m && rec.nextSibling===b && rec.removedNodes[0]===a,"adopted node identity");
+    "###,
+    );
+}
+
+#[test]
+fn mutation_observation_follows_adopted_targets() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    const ob=new MutationObserver(()=>{});
+    ob.observe(a,{attributes:true,subtree:true,characterData:true,attributeOldValue:true});
+    other.adoptNode(m);
+    a.setAttribute("data-x","new");a.firstChild.appendData("!");
+    const rec=ob.takeRecords();
+    ok(rec.length===2 && rec[0].target===a && rec[1].target===a.firstChild,"adopted observer");
+    d.adoptNode(a);a.setAttribute("data-x","again");
+    const r=ob.takeRecords();ok(r.length===1 && r[0].oldValue==="new","roundtrip");
+    "###,
+    );
+}
+
+#[test]
+fn registration_uses_the_document_after_reading_options() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    const ob=new MutationObserver(()=>{});
+    ob.observe(a,{get attributes(){other.adoptNode(m);return true;}});
+    a.title="observed";const r=ob.takeRecords();
+    ok(r.length===1 && r[0].target===a,"adoption in options");
+    d.adoptNode(m);
+    ob.observe(a,{attributeFilter:["id"]});
+    a.title="ignored";a.id="changed";
+    const next=ob.takeRecords();
+    ok(next.length===1 && next[0].attributeName==="id","replace");
+    ob.disconnect();a.id="done";ok(!ob.takeRecords().length,"disconnect");
+    "###,
+    );
+}
+
+#[test]
+fn mutation_observation_spans_multiple_transient_documents() {
+    check(
+        r###"
+
+    const parse=()=>new DOMParser().parseFromString("<main></main>","text/html");
+    const x=parse(),y=parse(),tx=a.firstChild,ty=b.firstChild;
+    const ob=new MutationObserver(()=>{});
+    ob.observe(m,{subtree:true,characterDataOldValue:true});
+    x.adoptNode(a);y.adoptNode(b);
+    tx.data="x";ty.data="y";
+    y.adoptNode(tx);tx.data="both";
+    const rec=ob.takeRecords();
+    ok(rec.length===3 && rec[0].target===tx && rec[1].target===ty &&
+        rec[2].target===tx && rec[2].oldValue==="x","transient targets");
+    ob.disconnect();ty.data="ignored";ok(!ob.takeRecords().length,"disconnect");
+    "###,
+    );
+}
