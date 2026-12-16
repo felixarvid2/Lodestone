@@ -1113,8 +1113,10 @@ keeps qualified names and uses the existing HTML serializer for HTML. XML creati
 a namespace and a qualified name. Doctype import is unsupported. ARIA strings reflect
 nullable attributes. Reference lists use the same tree and internals provide separate defaults.
 
-CSS numeric factories, absolute conversions, math values and keyword values back the typed
-style maps. The writable map uses the inline declaration path. The computed map reads the
+Typed OM installs on first use of a unit factory, typed value or style map. Numeric
+conversions read the current magnitudes. Sums group units and products can cancel dimensions.
+A compound result that cannot be expressed in one unit fails conversion. CSS token boundaries
+keep strings, nested functions and escapes intact in value and transform lists. The writable map uses the inline declaration path. The computed map reads the
 same live serialization as getComputedStyle. Complex property values retain CSS text.
 
 ### Cookie Store, beacon and IndexedDB
