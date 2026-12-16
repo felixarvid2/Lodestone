@@ -2690,10 +2690,13 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   use native data or captured operations. Tests in `platform25.rs` and
   `lazy_bindings.rs` cover replaced methods, constructors, accessors,
   frozen prototypes and a named lookup before any collection access.
-- [ ] (claude session) Reconcile the 10,000-option creation request limit
+- [x] (claude session) Reconcile the 10,000-option creation request limit
   with the 512-node control scan used for reading a select. Check repeated
   length changes, indexed writes, optgroups, selectedness and submission
   on large lists. Keep the form and layout work bounded across all callers.
+  Select-specific writes now preflight the existing 512-visit budget, including
+  optgroup children. Tests cover full lists, moves, failed writes, selectedness,
+  FormData and native form submission. Layout and the core scan are unchanged.
 
 ## Engine work, part 18 (Claude sessions)
 

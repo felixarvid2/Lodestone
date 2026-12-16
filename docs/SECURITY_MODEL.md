@@ -1891,10 +1891,14 @@ are taken from these rules.
 
 ### HTML collections and image events
 
-Table lists are pinned live views bounded by the DOM. An options length or indexed
-creation request is limited to 10,000 options. Live reads and selection
-still use the core's 512-node control scan, so a long list can have more
-DOM children than visible options. Padding checks the destination's
+Table lists are pinned live views bounded by the DOM. The select and options collection
+setters and `add()` check growth against the same 512-node scan as reads,
+selection, validation and submission. Each direct child costs one visit,
+as does each child of a direct HTML optgroup, including text and comments.
+Moves reuse their old visits. An edit that needs more visits throws
+`QuotaExceededError` before insertion. Markup and general DOM methods can
+still create longer lists. A length change on a truncated list throws until
+the excess nodes are removed. Padding checks the destination's
 node and depth budgets, the incoming node's document and the hierarchy
 before it adds any nodes. Collapsed option text is capped at 16 MiB of
 UTF-8. Radio lists use the existing bounded form owner search and read

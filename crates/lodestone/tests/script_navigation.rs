@@ -1229,3 +1229,34 @@ fn adopted_custom_field_submits_its_saved_value_and_keeps_its_form_owner() {
         assert_eq!(requests[0].body.as_deref(), Some(&b"score=42"[..]));
     });
 }
+
+#[test]
+fn last_scanned_option_is_the_same_for_script_validation_and_native_submission() {
+    big_stack(|| {
+        let (mut v, mock) = page(
+            "<form method=post action='/post'><select required name=color><optgroup><option value=''></option></optgroup></select></form>",
+        );
+        respond(&mock, "https://a.test/post", "ok");
+        run(
+            &mut v,
+            r#"
+            const form=document.forms[0], s=form.firstChild, l=s.options;
+            l[510]=new Option("Red","red");
+            s.selectedIndex=510;
+            let blocked=0;
+            for (const change of [()=>s.length=512,()=>l[511]=new Option("Blue","blue"),
+                                   ()=>s.add(new Option("Green","green"),0)]){
+                try{change()}catch(e){if(e.name==="QuotaExceededError")blocked++}
+            }
+            console.log(blocked,s.length,s.selectedIndex,l[510].selected,s.value,
+                s.checkValidity(),new FormData(form).get("color"));
+            form.requestSubmit();
+            "#,
+        );
+        assert_eq!(messages(&mut v), ["3 511 510 true red true red"]);
+        pump(&mut v);
+        let requests = mock.calls();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].body.as_deref(), Some(&b"color=red"[..]));
+    });
+}

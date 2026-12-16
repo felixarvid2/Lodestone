@@ -7,7 +7,55 @@ use crate::dom::{
 use boa_engine::JsString;
 use lode_dom::forms;
 
-const MAX_OPTIONS: usize = 10_000;
+// Match forms::options, also used for selection, validity and submission.
+// Text and comments consume a visit too. Only a direct HTML optgroup
+// extends the scan by its children. Count up to one visit beyond the cap
+// so we can distinguish a full scan from a truncated one before a write.
+fn is_group(d: &Document, node: NodeId) -> bool {
+    d.is_html_element(node) && d.element(node).is_some_and(|e| e.name == "optgroup")
+}
+
+fn remaining(d: &Document, select: NodeId) -> Option<usize> {
+    let mut left = forms::MAX_SCAN_NODES;
+    for child in d.children(select) {
+        left = left.checked_sub(1)?;
+        if is_group(d, child) {
+            left = left.checked_sub(d.children(child).take(left + 1).count())?;
+        }
+    }
+    Some(left)
+}
+
+fn visits(d: &Document, select: NodeId, parent: NodeId, item: NodeId) -> usize {
+    if parent == select {
+        if is_group(d, item) {
+            return 1 + d.children(item).take(forms::MAX_SCAN_NODES).count();
+        }
+        return 1;
+    }
+    usize::from(d.node(parent).parent() == Some(select) && is_group(d, parent))
+}
+
+fn check_move(
+    s: &Shared,
+    d: &Document,
+    select: NodeId,
+    parent: NodeId,
+    item: NodeId,
+    padding: usize,
+) -> JsResult<()> {
+    // Moving an existing option or group does not need room for a second
+    // copy. A nested descendant outside the scan earns no such credit.
+    let old = d
+        .node(item)
+        .parent()
+        .map_or(0, |p| visits(d, select, p, item));
+    let needed = (padding + visits(d, select, parent, item)).saturating_sub(old);
+    if needed > 0 && remaining(d, select).is_none_or(|left| left < needed) {
+        return Err(quota(s));
+    }
+    Ok(())
+}
 
 fn option_or_group(v: &JsValue, group: bool) -> JsResult<()> {
     let (id, s) = this_element(v)?;
@@ -22,7 +70,7 @@ fn option_or_group(v: &JsValue, group: bool) -> JsResult<()> {
 }
 
 fn quota(s: &Shared) -> boa_engine::JsError {
-    s.exc("QuotaExceededError", "Option count")
+    s.exc("QuotaExceededError", "Select scan limit")
 }
 
 // The new options are empty HTML elements in the select's own document.
@@ -52,12 +100,21 @@ fn set_length(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
     control(this, "select")?;
     let count = args.first().ok_or_else(illegal)?.to_u32(ctx)? as usize;
     let (id, s) = control(this, "select")?;
-    if count > MAX_OPTIONS {
+    if count > forms::MAX_SCAN_NODES {
         return Err(quota(&s));
     }
     let mut d = s.doc_mut()?;
     let list = forms::options(&d, id);
+    if count == list.len() {
+        return Ok(JsValue::undefined());
+    }
+    // On a truncated list, shrinking the visible prefix can expose
+    // unseen options and leave the requested length unachievable.
+    let left = remaining(&d, id).ok_or_else(|| quota(&s))?;
     if count > list.len() {
+        if count - list.len() > left {
+            return Err(quota(&s));
+        }
         grow(&s, &mut d, id, count - list.len())?;
     } else {
         for &n in list[count..].iter().rev() {
@@ -81,7 +138,7 @@ fn set_index(this: &JsValue, at: usize, value: &JsValue) -> JsResult<()> {
     drop(d);
     option_or_group(value, false)?;
     let new = arg_node(&s, value, "value")?;
-    if at >= MAX_OPTIONS {
+    if at >= forms::MAX_SCAN_NODES {
         return Err(quota(&s));
     }
     if let Some(old) = old {
@@ -93,6 +150,7 @@ fn set_index(this: &JsValue, at: usize, value: &JsValue) -> JsResult<()> {
     }
     let mut d = s.doc_mut()?;
     validate(&d, id, new, None, false).map_err(|f| fail(&s, f))?;
+    check_move(&s, &d, id, id, new, at - list.len())?;
     grow(&s, &mut d, id, at - list.len())?;
     d.append_child(id, new).map_err(|e| dom_error(&s, e))?;
     s.scripts.borrow_mut().inserted(&d, id, new);
@@ -147,9 +205,6 @@ fn add(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         ));
     }
     let list = forms::options(&d, id);
-    if list.len() >= MAX_OPTIONS && !d.is_inclusive_ancestor(id, new) {
-        return Err(quota(&s));
-    }
     let reference = match before {
         Some(v) => Some(arg_node(&s, v, "before")?),
         None => index.and_then(|i| list.get(i).copied()),
@@ -165,8 +220,9 @@ fn add(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     } else {
         id
     };
-    drop(d);
     if reference != Some(new) {
+        check_move(&s, &d, id, parent, new, 0)?;
+        drop(d);
         pre_insert(&s, parent, new, reference)?;
     }
     Ok(JsValue::undefined())
