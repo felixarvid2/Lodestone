@@ -589,3 +589,59 @@ fn typed_math_uses_live_magnitudes_and_private_unit_groups() {
 "###,
     );
 }
+
+#[test]
+fn sanitizer_scopes_rule_dictionaries_and_always_runs_the_baseline() {
+    check(
+        r###"
+ const href={name:"href",namespace:null};
+ const aRule={name:"a",attributes:[href,"data-url","onclick","style"]};
+ const config={elements:[aRule,{name:"p",removeAttributes:["title"]},"script","iframe",
+    {name:"i",namespace:"http://www.w3.org/2000/svg"}],attributes:["title",{name:"id",namespace:"urn:other"}],
+    replaceWithChildrenElements:[{name:"aside"}]};
+ const s=new Sanitizer(config);
+ href.name="id";aRule.attributes.length=0;
+ const snapshot=s.get();snapshot.elements[0].attributes.length=0;
+ const html="<aside><a id=q title=t data-url=u href=/safe onclick=ignored style='color:red'>OK</a>"+
+    "<p title=x data-url=no>x</p><a href='java&#x0a;script:ignored'>bad</a><i>foreign</i>"+
+    "<script>ignored</script><iframe src=/other></iframe></aside>";
+ for(const node of [m,Document.parseHTML(html,{sanitizer:s}).body]){
+    if(node===m)m.setHTML(html,{sanitizer:s});
+    ok(node.textContent==="OKxbad","contents");
+    const link=node.firstElementChild;
+    ok(link.title==="t"&&link.getAttribute("href")==="/safe"&&link.dataset.url==="u","allowed");
+    ok(!node.querySelector("script,iframe,[id],[onclick],[style],p[title],p[data-url]"),"removed");
+    ok(!node.lastElementChild.hasAttribute("href"),"script URL");
+ }
+ const removed=new Sanitizer({removeAttributes:["href"],elements:[{name:"a",attributes:["href"]}]});
+ m.setHTML("<a href=/x>x</a>",{sanitizer:removed});
+ ok(!m.firstChild.hasAttribute("href"),"global removal");
+ throws("TypeError",()=>Sanitizer.prototype.get.call({}));
+ throws("TypeError",()=>Element.prototype.setHTML.call(null,"x"));
+ throws("TypeError",()=>new Sanitizer({elements:[{name:"b",attributes:[],removeAttributes:[]}]}));
+"###,
+    );
+}
+
+#[test]
+fn sanitizer_counts_nested_configuration_before_mutating_a_target() {
+    check(
+        r###"
+ const original=m.innerHTML;
+ const config=n=>({elements:[{name:"a",attributes:Array(n).fill("title")}]});
+ ok(new Sanitizer(config(255)).get().elements[0].attributes.length===255,"exact");
+ throws("QuotaExceededError",()=>m.setHTML("<a>discarded</a>",{sanitizer:config(256)}));
+ throws("QuotaExceededError",()=>new Sanitizer({elements:[{name:"p",namespace:"x".repeat(129)}]}));
+ throws("QuotaExceededError",()=>new Sanitizer({elements:[{name:"p",attributes:["x".repeat(129)]}]}));
+ throws("QuotaExceededError",()=>new Sanitizer({elements:[{name:"p",attributes:Array(200).fill("x".repeat(100))}]}));
+ ok(m.innerHTML===original,"unchanged");
+ let calls=0;
+ const dict={get name(){calls++;return "A"},get attributes(){calls++;return ["title"]}};
+ const s=new Sanitizer({elements:[dict]});
+ const trap=()=>{throw Error("unexpected hook")};
+ Object.prototype.toJSON=Array.prototype.toJSON=JSON.parse=JSON.stringify=WeakMap.prototype.get=trap;
+ m.setHTML("<a title=t id=bad>x</a>",{sanitizer:s});
+ ok(calls===2&&s.get().elements[0].name==="a"&&m.firstChild.title==="t"&&!m.firstChild.id,"copy");
+"###,
+    );
+}

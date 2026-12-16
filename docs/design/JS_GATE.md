@@ -1360,6 +1360,9 @@ without invoking a constructor that page code can replace. Introspection uses th
 handler table and distinct attribute and element namespaces. Enforcement of the two policy
 directives is still a core task in part 17. Sanitizer removes foreign trees,
 active and raw-text containers, templates and custom elements even if explicitly requested.
+Configurations are copied once. An element can add attributes to an allowlist or remove
+attributes for that element only. Explicit removals and the baseline always win. Only HTML
+element names and attributes without a namespace can match.
 
 ### Host integrations and upload streams
 
