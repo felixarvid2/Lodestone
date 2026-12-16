@@ -12,11 +12,11 @@
 //! `ownKeys` trap). Iteration (`values`, `Symbol.iterator`) walks a snapshot of the nodes taken
 //! when the iterator is created.
 //!
-//! A live collection recomputes its result on every access (there is no change counter to cache
-//! against, since the host also mutates the document), so `length` costs a walk of the subtree and
-//! `item(i)` a walk to the i-th match. A loop over a large live collection is therefore
-//! quadratic; copy it into an array first. Both kinds pin what they need (the root of a live one,
-//! every node of a static one), see the module documentation of [`crate::dom`].
+//! Live queries on tree structure and attributes can resume a forward index
+//! walk in the same revision. Other lists can depend on live form state and
+//! always recompute. See [`cursor`] for the invalidation rules.
+
+mod cursor;
 
 pub(super) mod radio;
 pub(super) mod snapshot;
@@ -164,23 +164,53 @@ impl Source {
         }
     }
 
-    /// The matching nodes in document order.
+    // Form state, internals and option selectedness can change without
+    // advancing the tree revision. Opt in only the simple tree walks.
+    fn tree_only(&self) -> bool {
+        matches!(
+            self,
+            Source::Tag { .. }
+                | Source::Class { .. }
+                | Source::Named { .. }
+                | Source::Links
+                | Source::Children { .. }
+        )
+    }
+
+    /// The matching nodes in document order, optionally resuming after
+    /// a match from this same tree walk.
     fn iter<'a>(
         &'a self,
         doc: &'a Document,
         root: NodeId,
+        after: Option<NodeId>,
     ) -> Box<dyn Iterator<Item = NodeId> + 'a> {
+        debug_assert!(after.is_none() || self.tree_only());
         match self {
             Source::Html { kind } => Box::new(kind.ids(doc, root).into_iter()),
             Source::Controls => Box::new(lode_dom::forms::form_controls(doc, root).into_iter()),
             Source::Options => Box::new(lode_dom::forms::options(doc, root).into_iter()),
             Source::Labels => Box::new(super::forms::labels(doc, root).into_iter()),
-            Source::Children { elements } => Box::new(doc.children(root).filter(move |&n| {
-                !matches!(doc.data(n), NodeData::TemplateContents)
-                    && (!elements || doc.element(n).is_some())
-            })),
+            Source::Children { elements } => {
+                let first = match after {
+                    None => doc.node(root).first_child(),
+                    Some(n) => doc.node(n).next_sibling(),
+                };
+                Box::new(
+                    std::iter::successors(first, move |&n| doc.node(n).next_sibling()).filter(
+                        move |&n| {
+                            !matches!(doc.data(n), NodeData::TemplateContents)
+                                && (!elements || doc.element(n).is_some())
+                        },
+                    ),
+                )
+            }
             Source::Tag { .. } | Source::Class { .. } | Source::Named { .. } | Source::Links => {
-                Box::new(ElementsBelow::new(doc, root).filter(move |&n| self.matches(doc, n)))
+                let mut walk = ElementsBelow::new(doc, root);
+                if let Some(prev) = after {
+                    walk.next = walk.after(prev);
+                }
+                Box::new(walk.filter(move |&n| self.matches(doc, n)))
             }
         }
     }
@@ -195,6 +225,8 @@ enum Collection {
         root: JsValue,
         #[unsafe_ignore_trace]
         src: Source,
+        #[unsafe_ignore_trace]
+        cursor: cursor::Cursor,
     },
     Static(#[unsafe_ignore_trace] snapshot::Snapshot),
 }
@@ -207,9 +239,9 @@ impl Collection {
         f: impl FnOnce(&Document, Box<dyn Iterator<Item = NodeId> + '_>) -> R,
     ) -> JsResult<(Rc<Shared>, R)> {
         match self {
-            Self::Live { root, src } => {
+            Self::Live { root, src, .. } => {
                 let (id, shared) = super::this_wrapper(root)?;
-                let result = super::read(&shared, id, |d| f(d, src.iter(d, id)))?;
+                let result = super::read(&shared, id, |d| f(d, src.iter(d, id, None)))?;
                 Ok((shared, result))
             }
             Self::Static(_) => Err(illegal()),
@@ -234,7 +266,10 @@ impl Collection {
     fn len(&self) -> JsResult<usize> {
         match self {
             Self::Static(list) => Ok(list.members()?.len()),
-            Self::Live { .. } => Ok(self.read(|_, nodes| nodes.count())?.1),
+            Self::Live { root, src, cursor } => {
+                let (id, shared) = super::this_wrapper(root)?;
+                super::read(&shared, id, |d| cursor.len(&shared, d, id, src))
+            }
         }
     }
 }
@@ -340,8 +375,9 @@ fn item_value(target: &JsObject, i: usize) -> JsResult<Option<JsValue>> {
         let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
         match &*c {
             Collection::Static(list) => list.members()?.get(i).map(|p| p.resolve()).transpose()?,
-            Collection::Live { .. } => {
-                let (shared, node) = c.read(|_, mut nodes| nodes.nth(i))?;
+            Collection::Live { root, src, cursor } => {
+                let (id, shared) = super::this_wrapper(root)?;
+                let node = super::read(&shared, id, |d| cursor.item(&shared, d, id, src, i))?;
                 node.map(|id| (shared, id))
             }
         }
@@ -436,6 +472,7 @@ pub(super) fn live_list(
         Collection::Live {
             root: wrap(shared, root)?,
             src,
+            cursor: cursor::Cursor::default(),
         },
     )
 }

@@ -873,3 +873,47 @@ fn observer_logging_stops_on_a_source_with_no_remaining_targets() {
     c.eval("0").unwrap();
     assert_eq!(c.eval("seen"), Ok(Value::Number(1.0)));
 }
+
+#[test]
+fn live_indices_follow_host_edits_even_without_a_mutation_log() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var p=document.getElementById('a'), kids=p.children, all=p.childNodes, tags=p.getElementsByTagName('*'), classes=document.getElementsByClassName('x')").unwrap();
+    assert_eq!(
+        c.eval("kids.length===1 && kids[0]===tags[0] && all[1]===kids[0] && classes.length===1 && classes[0]===p"),
+        Ok(Value::Bool(true))
+    );
+    {
+        let mut d = f.doc.borrow_mut();
+        let other = d.create_element("i", vec![Attribute::new("class", "x")]);
+        d.insert_before(f.a, other, Some(f.text)).unwrap();
+        d.remove_attribute(f.a, "class");
+        assert!(!d.has_pending_mutations());
+    }
+    assert_eq!(
+        c.eval("kids.length===2 && tags[0]===kids[0] && kids[0]===all[0] && kids[1]===all[2] && classes.length===1 && classes[0]===kids[0]"),
+        Ok(Value::Bool(true))
+    );
+    {
+        let mut d = f.doc.borrow_mut();
+        d.enable_mutation_log();
+        d.detach(f.b);
+        d.take_mutations();
+    }
+    assert_eq!(
+        c.eval("kids.length===1 && tags.item(1)===null && all.length===2 && !(2 in all)"),
+        Ok(Value::Bool(true))
+    );
+}
+
+#[test]
+fn cached_lengths_and_indices_honor_exclusive_host_access() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var list=document.body.children; list.length; list[0]")
+        .unwrap();
+    let _hold = f.doc.borrow_mut();
+    for expr in ["list.length", "list.item(0)", "list[0]", "0 in list"] {
+        assert!(c.eval(expr).is_err(), "{expr}");
+    }
+}
