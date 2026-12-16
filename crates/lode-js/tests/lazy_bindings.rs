@@ -173,6 +173,8 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof Touch",
+        "document.pointerLockElement",
         "typeof DataTransfer",
         "typeof FileList",
         "typeof Notification",
@@ -386,6 +388,11 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof Touch+typeof TouchList+typeof TouchEvent",
+        "delete window.TouchEvent;typeof Touch+typeof window.TouchEvent",
+        "TouchList=42;typeof TouchEvent+TouchList",
+        "String(document.pointerLockElement)+document.body.hasPointerCapture(2)",
+        "document.body.setPointerCapture=7;String(document.pointerLockElement)+document.body.setPointerCapture",
         "typeof DragEvent+typeof ClipboardEvent+typeof DataTransferItem+typeof DataTransferItemList",
         "delete window.DataTransfer; String(document.body.draggable) + typeof window.DataTransfer",
         "window.DragEvent = 44; typeof ClipboardEvent + DragEvent",
@@ -653,6 +660,11 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof Touch",
+            "typeof TouchEvent",
+            "typeof TouchList",
+            "document.body.hasPointerCapture(77)",
+            "typeof document.pointerLockElement",
             "typeof DataTransfer",
             "typeof DragEvent",
             "typeof ClipboardEvent",

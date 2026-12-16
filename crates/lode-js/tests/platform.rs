@@ -511,3 +511,24 @@ fn transfer_item_reads_keep_the_captured_value_and_original_job_queue() {
     "###,
     );
 }
+
+#[test]
+fn touch_fields_are_read_once_and_lists_have_a_private_brand() {
+    check(
+        r###"
+        let reads=0;
+        const p=new Touch({get target(){reads++;return a},get identifier(){reads++;return 13},get force(){reads++;return .5}});
+        ok(reads===3&&p.identifier===13&&p.target===a&&p.force===.5,"single reads");
+        const list=new TouchList(new Set([p]));
+        ok(list.item(0)===p&&list.item(1)===null&&[...list][0]===p&&Object.isFrozen(list),"list");
+        throws("TypeError",()=>TouchList.prototype.item.call(p,0));
+        throws("TypeError",()=>new TouchList([Object.create(Touch.prototype)]));
+        Object.defineProperty(TouchList.prototype,1,{value:p});
+        ok(list.item(1)===null,"out-of-bounds");
+        throws("QuotaExceededError",()=>new TouchList(Array(17).fill(p)));
+        ok(new TouchList(Array(16).fill(p)).length===16,"limit");
+        let e=new TouchEvent("touchstart",{touches:list,changedTouches:[p],ctrlKey:true});
+        ok(e instanceof UIEvent&&e.touches.item(0)===p&&e.ctrlKey&&!e.isTrusted,"synthetic");
+    "###,
+    );
+}

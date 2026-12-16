@@ -83,6 +83,8 @@ static BINDINGS: &[&Binding] = &[
     &super::permissions::BINDING,
     &super::timeline::BINDING,
     &super::custom::BINDING,
+    &super::touch::BINDING,
+    &super::capture::BINDING,
     &super::interaction::TRANSFER,
     &super::devices::PICKER,
     &super::devices::SECURE,

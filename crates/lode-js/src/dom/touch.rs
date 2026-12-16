@@ -1,5 +1,5 @@
 //! Wrap trusted input in a TouchEvent without exposing a trust setter to JS.
-use super::{Shared, illegal, wrap};
+use super::{Shared, illegal, lazy, wrap};
 use boa_engine::{Context, JsObject, JsResult, JsValue, object::builtins::JsArray};
 use lode_dom::NodeId;
 use std::rc::Rc;
@@ -14,11 +14,27 @@ pub struct TouchPoint {
     pub force: f32,
 }
 
-struct Decorate(JsObject);
+struct EnsureTouch(JsObject);
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    let f = super::platform::factory(ctx, include_str!("touch.js"), &[])?;
-    ctx.insert_data(Decorate(f.as_callable().ok_or_else(illegal)?));
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("touch.js"),
+    hooks: &[],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
+    let global = ctx.global_object();
+    let ui = global.get(boa_engine::js_string!("UIEvent"), ctx)?;
+    let ensure = lazy.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&global, "Touch", lazy::HIDDEN),
+            (&global, "TouchList", lazy::HIDDEN),
+            (&global, "TouchEvent", lazy::HIDDEN),
+        ],
+        Some(ui),
+    )?;
+    ctx.insert_data(EnsureTouch(ensure));
     Ok(())
 }
 
@@ -29,7 +45,11 @@ pub(super) fn populate(
     delta: &TouchPoint,
     ctx: &mut Context,
 ) -> JsResult<()> {
-    let decorate = ctx.get_data::<Decorate>().ok_or_else(illegal)?.0.clone();
+    let ensure = ctx.get_data::<EnsureTouch>().ok_or_else(illegal)?.0.clone();
+    let decorate = ensure
+        .call(&JsValue::undefined(), &[], ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?;
     let row = |p: &TouchPoint, ctx: &mut Context| -> JsResult<JsValue> {
         Ok(JsArray::from_iter(
             [
