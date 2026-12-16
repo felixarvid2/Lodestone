@@ -159,7 +159,7 @@ pub(super) fn install(
     ctx.insert_data(Timeline::default());
     let original = lazy::capture(
         ctx,
-        r#"detached=>Object.freeze({__proto__:null,detached,tag:Symbol.toStringTag,
+        r#"detached=>Object.freeze({__proto__:null,detached,
         p:performance,mark:performance.mark,measure:performance.measure,user:performance.getEntries,
         min:Math.min,max:Math.max,
         each:Function.call.bind(Map.prototype.forEach),

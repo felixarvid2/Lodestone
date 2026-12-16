@@ -172,7 +172,7 @@
         PerformanceNavigationTiming,PerformancePaintTiming];
     for(let i=0;i<classes.length;i++){
         const c=classes[i];
-        def(c.prototype,C.tag,{__proto__:null,value:c.name,configurable:true});
+        def(c.prototype,P.toStringTag,{__proto__:null,value:c.name,configurable:true});
         expose(P.global,c.name,{__proto__:null,value:c,writable:true,configurable:true});
     }
     // Copies own fields with defineProperty: Object.assign would run setters the page put on
