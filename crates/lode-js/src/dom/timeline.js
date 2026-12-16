@@ -134,7 +134,7 @@
                 }
             }
         }
-        disconnect(){observer(this);P.mapDelete(observers,this)}
+        disconnect(){observer(this).one=undefined;P.mapDelete(observers,this)}
         takeRecords(){
             observer(this);
             const s=P.mapGet(observers,this);

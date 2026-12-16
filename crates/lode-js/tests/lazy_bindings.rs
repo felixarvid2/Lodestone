@@ -1050,8 +1050,10 @@ fn performance_observer_converts_options_once_and_bounds_registration() {
             obs.observe({get type(){n++;return "mark"}, get buffered(){n++;return false}});
             performance.mark("a");
             const count=obs.takeRecords().length;
+            const mode=err(()=>obs.observe({entryTypes:["mark"]}));
             obs.disconnect();
-            return [brand,limit,closed,n,count,err(()=>obs.observe({entryTypes:["mark"]}))].join();
+            obs.observe({entryTypes:["mark"]});
+            return [brand,limit,closed,n,count,mode].join();
         })()"#,
         );
         assert_eq!(
