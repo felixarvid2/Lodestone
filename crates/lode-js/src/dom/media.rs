@@ -149,7 +149,7 @@ fn changes(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsArray::from_iter(batch, ctx).into())
 }
 
-fn size(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn size(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let viewport = state(ctx)?.current.get();
     let value = match args.first().and_then(JsValue::as_number) {
         Some(0.0) => viewport.width.round(),
