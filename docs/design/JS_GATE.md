@@ -457,8 +457,11 @@ lists the shared properties in definition order. Examples include
   `traversal.js` captures the attribute operations when attaching the document. XPath uses
   the same private attribute cache. Ordinary node queries need no attribute wrappers.
 - `iterators.js` installs `TreeWalker`, `NodeIterator`, `NodeFilter` and both document factories.
-  The factories are enumerable prototype methods. The core node methods in `walk.js` return
-  frozen, private accessors for navigation. Neither ARIA nor a document load needs an iterator.
+  The factories are enumerable prototype methods. The frozen traversal record captures
+  native tree order and root operations. Neither ARIA nor a document load needs an iterator.
+  Node equality walks both trees without creating descendant wrappers. It uses stored
+  character data, doctype identifiers and expanded attribute names. Disconnected roots
+  have stable relative order within the document registry. Template contents form separate trees.
 - `media.js` installs `matchMedia`, the query list and event, `screen`, `Screen` and
   `ScreenOrientation`. The getters for viewport dimensions and pixel ratio stay eager so
   layout can use the original getters. Host resize delivery only calls into the binding

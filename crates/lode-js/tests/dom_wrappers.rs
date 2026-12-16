@@ -409,6 +409,12 @@ fn a_stale_wrapper_throws_and_never_panics() {
     for src in [
         "w.nodeType",
         "w.nodeName",
+        "w.isConnected",
+        "w.isSameNode(w)",
+        "w.isEqualNode(null)",
+        "w.getRootNode()",
+        "document.isEqualNode(w)",
+        "document.compareDocumentPosition(w)",
         "w.parentNode",
         "w.firstChild",
         "w.nextSibling",
@@ -521,6 +527,17 @@ fn a_document_held_by_the_host_is_a_js_error_not_a_panic() {
     let f = fixture();
     let mut c = ctx_with(&f);
     let _guard = f.doc.borrow_mut();
+    for src in [
+        "document.getRootNode()",
+        "document.isConnected",
+        "document.isEqualNode(document)",
+        "document.compareDocumentPosition(document)",
+    ] {
+        assert!(
+            matches!(c.eval(src),Err(JsError::Thrown(m)) if m.contains("InvalidStateError")),
+            "{src}"
+        );
+    }
     let r = c.eval("document.documentElement");
     assert!(
         matches!(&r, Err(JsError::Thrown(m)) if m.contains("InvalidStateError")),

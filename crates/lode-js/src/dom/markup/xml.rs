@@ -3,7 +3,7 @@ use crate::dom::{
     self, MAX_ATTR_NAME_BYTES, illegal, this_document, this_element, this_wrapper, tree, type_error,
 };
 use boa_engine::{Context, JsResult, JsString, JsValue};
-use lode_dom::{Attribute, Document, Namespace, NodeData, NodeId};
+use lode_dom::{Attribute, Document, ElementData, Namespace, NodeData, NodeId};
 
 fn build(s: &str) -> Option<Document> {
     let opt = roxmltree::ParsingOptions {
@@ -98,12 +98,12 @@ pub(super) fn parse(ctx: &mut Context, s: &str, mime: &str) -> JsResult<JsValue>
     });
     super::parser::create_document(ctx, doc, Some(mime))
 }
-fn resolve(doc: &Document, id: NodeId, prefix: &str) -> Option<String> {
+fn resolve<'a>(doc: &'a Document, id: NodeId, prefix: &str) -> Option<&'a str> {
     if prefix == "xml" {
-        return Some("http://www.w3.org/XML/1998/namespace".into());
+        return Some("http://www.w3.org/XML/1998/namespace");
     }
     if prefix == "xmlns" {
-        return Some("http://www.w3.org/2000/xmlns/".into());
+        return Some("http://www.w3.org/2000/xmlns/");
     }
     // Namespace declarations use case-sensitive prefix names. Do not go
     // through the HTML attribute lookup, which folds ASCII case.
@@ -112,9 +112,9 @@ fn resolve(doc: &Document, id: NodeId, prefix: &str) -> Option<String> {
         if let Some(e) = doc.element(node) {
             if prefix.is_empty() {
                 match e.namespace {
-                    Namespace::Html => return Some("http://www.w3.org/1999/xhtml".into()),
-                    Namespace::Svg => return Some("http://www.w3.org/2000/svg".into()),
-                    Namespace::MathMl => return Some("http://www.w3.org/1998/Math/MathML".into()),
+                    Namespace::Html => return Some("http://www.w3.org/1999/xhtml"),
+                    Namespace::Svg => return Some("http://www.w3.org/2000/svg"),
+                    Namespace::MathMl => return Some("http://www.w3.org/1998/Math/MathML"),
                     Namespace::Xml => {}
                 }
             }
@@ -122,12 +122,41 @@ fn resolve(doc: &Document, id: NodeId, prefix: &str) -> Option<String> {
                 None => prefix.is_empty() && a.name == "xmlns",
                 Some(p) => p == "xmlns" && a.name == prefix,
             }) {
-                return (!decl.value.is_empty()).then(|| decl.value.clone());
+                return (!decl.value.is_empty()).then_some(decl.value.as_str());
             }
         }
         n = doc.node(node).parent();
     }
     None
+}
+
+pub(in crate::dom) fn element_namespace<'a>(
+    doc: &'a Document,
+    id: NodeId,
+    e: &ElementData,
+) -> Option<&'a str> {
+    match e.namespace {
+        Namespace::Html => Some("http://www.w3.org/1999/xhtml"),
+        Namespace::Svg => Some("http://www.w3.org/2000/svg"),
+        Namespace::MathMl => Some("http://www.w3.org/1998/Math/MathML"),
+        Namespace::Xml => resolve(doc, id, e.name.split_once(':').map_or("", |p| p.0)),
+    }
+}
+
+pub(in crate::dom) fn attribute_namespace<'a>(
+    doc: &'a Document,
+    id: NodeId,
+    e: &ElementData,
+    a: &Attribute,
+) -> Option<&'a str> {
+    match a.prefix.as_deref() {
+        None if a.name == "xmlns" && e.namespace != Namespace::Html => {
+            Some("http://www.w3.org/2000/xmlns/")
+        }
+        None => None,
+        Some("xlink") if e.namespace != Namespace::Xml => Some("http://www.w3.org/1999/xlink"),
+        Some(p) => resolve(doc, id, p),
+    }
 }
 pub(in crate::dom) fn construct(
     target: &JsValue,
@@ -296,15 +325,9 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             if a.name != local {
                 return false;
             }
-            match a.prefix.as_deref() {
-                None if a.name == "xmlns" && e.namespace != Namespace::Html => {
-                    ns == "http://www.w3.org/2000/xmlns/"
-                }
-                None => ns.is_empty(),
-                Some("xlink") if e.namespace != Namespace::Xml => {
-                    ns == "http://www.w3.org/1999/xlink"
-                }
-                Some(p) => !ns.is_empty() && resolve(&doc, id, p).as_deref() == Some(ns.as_str()),
+            match attribute_namespace(&doc, id, e, a) {
+                Some(uri) => uri == ns,
+                None => a.prefix.is_none() && ns.is_empty(),
             }
         });
         return Ok(dom::string_or_null(attr.map(|a| a.value.clone())));
@@ -312,14 +335,9 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let ns = if action == "lookup" {
         resolve(&doc, id, &text(2))
     } else {
-        match e.namespace {
-            Namespace::Html => Some("http://www.w3.org/1999/xhtml".into()),
-            Namespace::Svg => Some("http://www.w3.org/2000/svg".into()),
-            Namespace::MathMl => Some("http://www.w3.org/1998/Math/MathML".into()),
-            Namespace::Xml => resolve(&doc, id, prefix),
-        }
+        element_namespace(&doc, id, e)
     };
-    Ok(dom::string_or_null(ns))
+    Ok(ns.map_or(JsValue::null(), |s| JsString::from(s).into()))
 }
 pub(in crate::dom) static BINDING: dom::lazy::Binding = dom::lazy::Binding {
     source: include_str!("xml.js"),

@@ -1068,3 +1068,65 @@ fn static_range_reads_each_boundary_once_and_keeps_it_private() {
     "###,
     );
 }
+
+#[test]
+fn node_equality_uses_dom_data_and_is_independent_of_public_properties() {
+    check(
+        r###"
+    const x=d.createElement("section"), y=d.createElement("section");
+    x.setAttribute("class","c"); x.setAttribute("title","t");
+    y.setAttribute("title","t"); y.setAttribute("class","c");
+    x.append("one",d.createComment("two")); y.append("one",d.createComment("two"));
+    const hostile={get(){throw Error("public getter")}};
+    for(const n of [x,y]) for(const k of ["namespaceURI","nodeName","attributes","firstChild"])
+        Object.defineProperty(n,k,hostile);
+    ok(x.isEqualNode(y)&&!x.isSameNode(y),"order independent attributes");
+    y.lastChild.data="three"; ok(!x.isEqualNode(y),"character data");
+    y.lastChild.data="two"; y.setAttribute("title","different");
+    ok(!x.isEqualNode(y),"attribute value");
+    const v=d.implementation.createDocumentType("html","id","x");
+    const w=d.implementation.createDocumentType("html","id","y");
+    Object.defineProperty(w,"systemId",{value:"x"});
+    ok(!w.isEqualNode(v),"actual document type identifiers");
+    const parse=s=>new DOMParser().parseFromString(s,"application/xml").documentElement.firstChild;
+    const r=parse('<a xmlns="urn:a"><item/></a>'), q=parse('<b xmlns="urn:b"><item/></b>');
+    ok(!r.isEqualNode(q),"inherited namespace");
+    ok(!a.isEqualNode(null)&&!a.isSameNode(null),"null");
+    const id=a.attributes[0];
+    ok(id.isSameNode(id)&&!a.isSameNode(id)&&!id.isSameNode(a),"attribute identity");
+    const xml=s=>parse('<r xmlns:p="'+s+'"><item p:z="yes"/></r>');
+    ok(!xml("urn:a").isEqualNode(xml("urn:b")),"attribute namespaces");
+    for(const k of ["isEqualNode","isSameNode","compareDocumentPosition"]){
+        throws("TypeError",()=>a[k]());
+        throws("TypeError",()=>a[k]({}));
+        throws("TypeError",()=>Node.prototype[k].call({},a));
+    }
+    "###,
+    );
+}
+
+#[test]
+fn document_position_uses_live_tree_order_and_distinct_roots() {
+    check(
+        r###"
+    const c=d.createElement("span"), t=d.createElement("template");
+    t.innerHTML="<em><i>x</i></em>"; m.append(t);
+    const frag=t.content, inside=frag.firstChild.firstChild;
+    ok(inside.getRootNode({composed:true})===frag&&!frag.isConnected&&!inside.isConnected,"template");
+    ok(t.getRootNode()===d&&t.isConnected,"host");
+    const fresh=d.createElement("section"), inert=d.implementation.createHTMLDocument();
+    let hits=0;
+    ok(fresh.getRootNode({get composed(){hits++;inert.body.append(inert.adoptNode(fresh));return true}})===inert&&hits===1,"adoption");
+    throws("TypeError",()=>c.getRootNode(1));
+    const roots=[m,c,inside,new DOMParser().parseFromString("<p>other","text/html").body];
+    for(let i=0;i<roots.length;i++)for(let j=i+1;j<roots.length;j++){
+        const f=roots[i].compareDocumentPosition(roots[j]),rev=roots[j].compareDocumentPosition(roots[i]);
+        ok((f===35||f===37)&&(f^rev)===6&&f===roots[i].compareDocumentPosition(roots[j]),"stable order");
+    }
+    a.append(c); ok(c.compareDocumentPosition(b)===4&&m.compareDocumentPosition(c)===20,"before");
+    m.append(a); ok(c.compareDocumentPosition(b)===2&&c.compareDocumentPosition(m)===10,"after");
+    ok(c.compareDocumentPosition(c)===0&&c.isSameNode(c),"same");
+    ok(Node.DOCUMENT_POSITION_CONTAINS===8&&c.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC===32,"flags");
+    "###,
+    );
+}

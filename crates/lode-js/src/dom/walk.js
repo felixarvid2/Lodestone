@@ -8,60 +8,11 @@
     const data=getter(C,"data"), slice=bind(String.prototype.slice), str=String;
     const name=getter(N,"nodeName"), first=getter(N,"firstChild"), last=getter(N,"lastChild"),
         previous=getter(N,"previousSibling"), next=getter(N,"nextSibling"), owner=getter(N,"ownerDocument");
-    const attributes=bind(Element.prototype.getAttributeNames), attr=bind(Element.prototype.getAttribute);
-    const push=bind(Array.prototype.push), pop=bind(Array.prototype.pop), bare=Object.setPrototypeOf;
     const insert=bind(N.insertBefore), makeText=bind(D.createTextNode);
     const setData=bind(Object.getOwnPropertyDescriptor(C,"data").set);
     const Exception=DOMException, Invalid=TypeError, min=Math.min;
-    const get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
     function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true,enumerable:true});}
     function prop(p,k,get,set){def(p,k,{__proto__:null,get,set,configurable:true,enumerable:true});}
-    function root(n){let p;while ((p=parent(n))) n=p;return n;}
-    const keys=new WeakMap();
-    let serial=0;
-    function key(n){ if (!get(keys,n)) set(keys,n,++serial); return get(keys,n); }
-    function compare(other) {
-        type(this); type(other);
-        if(this===other)return 0;
-        const a=root(this),b=root(other);
-        if(a!==b)return 1|32|(key(a)<key(b)?4:2);
-        const left=bare([],null),right=bare([],null);
-        for(let n=this;n;n=parent(n)) push(left,n);
-        for(let n=other;n;n=parent(n)) push(right,n);
-        while(left.length && right.length && left[left.length-1]===right[right.length-1]){
-            pop(left);pop(right);
-        }
-        if(!left.length)return 4|16;
-        if(!right.length)return 2|8;
-        for(let n=pop(left);n;n=next(n)) if(n===right[right.length-1])return 4;
-        return 2;
-    }
-    const positions={DISCONNECTED:1,PRECEDING:2,FOLLOWING:4,CONTAINS:8,CONTAINED_BY:16,IMPLEMENTATION_SPECIFIC:32};
-    for(const k of Object.keys(positions))for(const p of [N,Node])
-        def(p,"DOCUMENT_POSITION_"+k,{__proto__:null,value:positions[k],enumerable:true});
-    method(N,"compareDocumentPosition",compare);
-    method(N,"getRootNode",function(){return root(this);});
-    prop(N,"isConnected",function(){return type(root(this))===9;});
-    method(N,"isSameNode",function(n){return this===n;});
-    method(N,"isEqualNode",function(other){
-        if(other==null)return false;
-        const stack=bare([this,other],null);
-        while(stack.length){
-            let b=pop(stack),a=pop(stack);
-            if(type(a)!==type(b)||name(a)!==name(b)||a.namespaceURI!==b.namespaceURI)return false;
-            if(type(a)===1){
-                const names=attributes(a);
-                if(names.length!==attributes(b).length)return false;
-                for(let i=0;i<names.length;i++)if(attr(a,names[i])!==attr(b,names[i]))return false;
-            }else if(type(a)===10){
-                if(a.publicId!==b.publicId||a.systemId!==b.systemId)return false;
-            }else if((type(a)===3||type(a)===8||type(a)===7)&&data(a)!==data(b))return false;
-            a=first(a);b=first(b);
-            while(a && b){push(stack,a,b);a=next(a);b=next(b);}
-            if(a||b)return false;
-        }
-        return true;
-    });
     method(D,"importNode",function(n,deep=false){return transfer(this,n,false,!!deep);});
     method(D,"adoptNode",function(n){return transfer(this,n,true);});
     const character=t=>t===3||t===7||t===8;
@@ -105,5 +56,5 @@
         return tail;
     });
     // The lazy iterator and XPath bindings share the original node getters.
-    return Object.freeze({__proto__:null,type,parent,first,last,next,previous,call,owner,name,cmp:bind(compare),root});
+    return Object.freeze({__proto__:null,type,parent,first,last,next,previous,call,owner,name,cmp:bind(N.compareDocumentPosition),root:bind(N.getRootNode)});
 })
