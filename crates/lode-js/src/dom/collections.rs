@@ -18,6 +18,8 @@
 //! quadratic; copy it into an array first. Both kinds pin what they need (the root of a live one,
 //! every node of a static one), see the module documentation of [`crate::dom`].
 
+pub(super) mod radio;
+
 use std::rc::Rc;
 
 use boa_engine::object::FunctionObjectBuilder;

@@ -73,6 +73,49 @@ const PROBES: &[&str] = &[
         image.data[last]=n+m;
         return image.data.length===4*(n+1)*(m+1)&&image.data[last]===n+m;
     "#,
+    r#"
+        const fragment=document.createDocumentFragment(), a=document.createElement("i");
+        a.setAttribute("data-probe",String(n));
+        a.append(String(m));
+        const b=a.cloneNode(true);
+        fragment.append(a,b);
+        if(!a.isEqualNode(b)||a.getRootNode()!==fragment||a.compareDocumentPosition(b)!==4)
+            return false;
+        b.firstChild.appendData("!");
+        return !a.isEqualNode(b)&&b.compareDocumentPosition(a)===2;
+    "#,
+    r#"
+        const wrapper=document.createElement("span"), t=document.createTextNode("🥭"+m);
+        wrapper.appendChild(t);
+        const r=document.createRange(), end=t.length;
+        r.setStart(t,1);
+        r.setEnd(t,end);
+        const tail=t.splitText(2);
+        t.insertData(0,String(n));
+        return r.startContainer===t&&r.startOffset===1+String(n).length
+            &&r.endContainer===tail&&r.endOffset===end-2&&tail.wholeText===n+"🥭"+m;
+    "#,
+    r#"
+        const f=document.createElement("form");
+        f.innerHTML='<input name=g type=radio value=a><input name=g type=radio value=b>';
+        const list=f.elements.namedItem("g"), k=(n+m)&1;
+        list.value=k?"b":"a";
+        if(list.length!==2||!list[k].checked||list[1-k].checked)return false;
+        const chosen=list[k];
+        list[1-k].remove();
+        return list.length===1&&f.g===chosen&&list.value===chosen.value;
+    "#,
+    r#"
+        const f=document.createElement("form");
+        f.innerHTML='<select name=pet><option>A</option></select>';
+        const select=f.pet, choices=select.options, k=(n+m)%4;
+        const option=new Option(String(n),String(m));
+        choices[k]=option;
+        choices.selectedIndex=k;
+        if(select.item(k)!==option||select.value!==String(m))return false;
+        select.remove(k);
+        return f.elements[0]===select&&choices.length===k&&option.parentNode===null;
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {

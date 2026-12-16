@@ -1,11 +1,12 @@
 // The same pinned live collections and DOM edits as children and appendChild.
-(function(list, owner, alias, optionIndex){
+(function(list, receiver, alias, optionIndex, radio){
     "use strict";
+    const Invalid=TypeError;
     const define=Object.defineProperty, desc=Object.getOwnPropertyDescriptor, create=Object.create;
     const bind=fn=>Function.call.bind(fn), get=bind(Element.prototype.getAttribute);
     const attr=bind(Element.prototype.setAttribute), toggle=bind(Element.prototype.toggleAttribute);
     const has=bind(Element.prototype.hasAttribute), lower=bind(String.prototype.toLowerCase);
-    const read=bind(WeakMap.prototype.get), save=bind(WeakMap.prototype.set), forget=bind(WeakMap.prototype.delete);
+    const read=bind(WeakMap.prototype.get), save=bind(WeakMap.prototype.set);
     const insert=bind(Node.prototype.insertBefore), remove=bind(Element.prototype.remove);
     const make=Document.prototype.createElement.bind(document), str=String, error=DOMException;
     const proxy=Proxy, lookup=Reflect.get, exists=Reflect.has, write=Reflect.set, proto=Object.setPrototypeOf;
@@ -16,9 +17,10 @@
     function reflect(p,k,b=false,name=lower(k)){
         prop(p,k,function(){return b?has(this,name):get(this,name)??""},function(v){if(b)toggle(this,name,!!v);else attr(this,name,v)});
     }
-    function live(p,k,kind,convert){
+    function live(p,k,kind,tag,convert){
         const cache=new WeakMap();
         prop(p,k,function(){
+            receiver(this,tag);
             let l=read(cache,this);
             if(!l){l=list(this,kind);if(convert)l=convert(l,this);save(cache,this,l)}
             return l;
@@ -30,6 +32,7 @@
     const owners=new WeakMap(), collections=new WeakMap();
     const lengthOf=bind(desc(HTMLCollection.prototype,"length").get);
     const item=bind(HTMLCollection.prototype.item), named=bind(HTMLCollection.prototype.namedItem);
+    const nodeLength=bind(desc(NodeList.prototype,"length").get), nodeItem=bind(NodeList.prototype.item);
     const cap=10000;
     function fit(s,n){
         n>>>=0;if(n>cap)throw new error("Option count","QuotaExceededError");
@@ -60,6 +63,7 @@
         if(ref!==e)insert(ref?.parentNode??s,e,ref);
     }
     class HTMLOptionsCollection extends HTMLCollection{
+        constructor(){throw new Invalid("Illegal constructor")}
         get length(){return lengthOf(read(collections,this))}
         set length(n){fit(read(owners,this),n)}
         get selectedIndex(){return read(owners,this).selectedIndex}
@@ -68,35 +72,42 @@
         remove(i){const e=this[i|0];if(e)remove(e)}
     }
     class RadioNodeList extends NodeList{
-        get value(){for(const n of this)if(n.type==="radio"&&n.checked)return n.value;return ""}
-        set value(v){v=str(v);for(const n of this)if(n.type==="radio"&&n.value===v){n.checked=true;return}}
+        constructor(){throw new Invalid("Illegal constructor")}
+        get value(){return radio(this)}
+        set value(v){radio(this,v)}
     }
     function controls(f,k){
+        receiver(f,"form");
         if(!k)return null;
         const matches=list(f,9,k);
-        return matches.length<2?matches.item(0):proto(matches,RadioNodeList.prototype);
+        return nodeLength(matches)<2?nodeItem(matches,0):proto(matches,RadioNodeList.prototype);
     }
     class HTMLFormControlsCollection extends HTMLCollection{
-        namedItem(k){return controls(read(owners,this),str(k))}
+        constructor(){throw new Invalid("Illegal constructor")}
+        namedItem(k){
+            const f=read(owners,this);
+            receiver(f,"form");
+            if(!arguments.length)throw new Invalid("Missing control name");
+            return controls(f,str(k));
+        }
     }
     function specialized(l,el,options){
         const target=create(options?HTMLOptionsCollection.prototype:HTMLFormControlsCollection.prototype);
         const p=new proxy(target,{__proto__:null,
             get(t,k,r){
                 if(numeric(k))return l[k];
-                if(exists(t,k))return lookup(t,k,r);
-                if(typeof k==="symbol")return lookup(l,k);
+                if(typeof k==="symbol"||exists(t,k))return lookup(t,k,r);
                 return (options?named(l,k):controls(el,k))??undefined;
             },
-            has(t,k){return exists(t,k)||exists(l,k)},
+            has(t,k){return exists(t,k)||(typeof k==="string"&&exists(l,k))},
             set(t,k,v,r){return options&&numeric(k)?setIndex(el,k>>>0,v):write(t,k,v,r)}
         });
         save(owners,p,el);save(collections,p,l);alias(p,l);return p;
     }
-    live(sel,"options",1,(l,s)=>specialized(l,s,true));
-    live(form,"elements",0,(l,f)=>specialized(l,f,false));
-    live(sel,"selectedOptions",7);
-    live(HTMLDataListElement.prototype,"options",8);
+    live(sel,"options",1,"select",(l,s)=>specialized(l,s,true));
+    live(form,"elements",0,"form",(l,f)=>specialized(l,f,false));
+    live(sel,"selectedOptions",7,"select");
+    live(HTMLDataListElement.prototype,"options",8,"datalist");
     for(const [name,C] of [["HTMLOptionsCollection",HTMLOptionsCollection],["RadioNodeList",RadioNodeList],["HTMLFormControlsCollection",HTMLFormControlsCollection]])expose(name,C);
     for(const p of [form,sel]){
         const collection=bind(desc(p,p===form?"elements":"options").get);
@@ -105,7 +116,7 @@
             get(t,k,r){
                 if(typeof k!=="string"||exists(t,k)||r===p)return lookup(t,k,r);
                 const l=collection(r);
-                return numeric(k)?l[k]:l.namedItem(k)??undefined;
+                return numeric(k)?l[k]:(p===form?controls(r,k):named(l,k))??undefined;
             },
             set(t,k,v,r){return p===sel&&numeric(k)?setIndex(r,k>>>0,v):write(t,k,v,r)}
         }));
@@ -129,11 +140,12 @@
         const fetch=bind(desc(Document.prototype,k).get), cache=new WeakMap();
         prop(Document.prototype,k,function(){let l=read(cache,this);if(!l){l=fetch(this);save(cache,this,l)}return l});
     }
-    prop(Document.prototype,"plugins",function(){return this.embeds});
+    const embeds=bind(desc(Document.prototype,"embeds").get);
+    prop(Document.prototype,"plugins",function(){return embeds(this)});
     reflect(HTMLTimeElement.prototype,"dateTime");
     reflect(HTMLDataElement.prototype,"value");
     const progress=HTMLProgressElement.prototype;
-    live(progress,"labels",2);live(HTMLMeterElement.prototype,"labels",2);
+    live(progress,"labels",2,"progress");live(HTMLMeterElement.prototype,"labels",2,"meter");
     const finite=Number.isFinite;
     function positive(n){const x=+n;if(!finite(x))throw new TypeError("Expected finite number");return x}
     prop(progress,"max",function(){const n=+get(this,"max");return n>0&&finite(n)?n:1},function(v){attr(this,"max",positive(v))});
