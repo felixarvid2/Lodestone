@@ -1,6 +1,6 @@
 // Called before the custom element registry is exposed. Control data used by
 // submission and selectors lives in the document, not on script-settable fields.
-(function(op,owner,collection){
+(function(op,owner,collection,checkSubmitter){
     "use strict";
     // Private collections are used only through methods taken before any page script.
     const weakSetHas=Function.call.bind(WeakSet.prototype.has),weakSetAdd=Function.call.bind(WeakSet.prototype.add),weakSetDelete=Function.call.bind(WeakSet.prototype.delete);
@@ -61,10 +61,7 @@
     const form=HTMLFormElement.prototype,input=HTMLInputElement.prototype;
     const request=bind(form.requestSubmit);
     method(form,"requestSubmit",function(button){
-        if(button!=null){
-            if(!(button instanceof HTMLInputElement||button instanceof HTMLButtonElement)||(button.type!=="submit"&&button.type!=="image"))throw new Invalid("Expected submit button");
-            if(owner(button)!==this)fail("NotFoundError");
-        }
+        if(button!=null)checkSubmitter(this,button);
         if(attr(this,"novalidate")!==null||(button&&attr(button,"formnovalidate")!==null)||check(this,true,true,true))request(this,button);
     });
     function reflect(p,k,name,bool){

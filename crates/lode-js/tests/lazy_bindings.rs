@@ -76,7 +76,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+    const lazy = ["SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
@@ -174,6 +174,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof ToggleEvent",
         "typeof PromiseRejectionEvent",
         "typeof Touch",
         "typeof document.pointerLockElement",
@@ -391,6 +392,11 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
         "typeof PromiseRejectionEvent",
+        "typeof SubmitEvent+typeof CommandEvent+typeof ToggleEvent",
+        "delete window.CommandEvent; typeof document.body.popover+typeof window.CommandEvent",
+        "const d=document.createElement('dialog');d.returnValue='done';d.returnValue+typeof ToggleEvent",
+        "const b=document.createElement('button');b.command='show-modal';b.command+typeof CommandEvent",
+        "document.body.click(); typeof ToggleEvent",
         "delete window.PromiseRejectionEvent;__lodeRejections();typeof window.PromiseRejectionEvent",
         "typeof Touch+typeof TouchList+typeof TouchEvent",
         "delete window.TouchEvent;typeof Touch+typeof window.TouchEvent",
@@ -572,6 +578,7 @@ fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
     on_big_stack(|| {
         let cases = [
             "Object.freeze(Element.prototype); String(document.body.hasPointerCapture(77))",
+            "Object.freeze(HTMLDialogElement.prototype);const d=document.createElement('dialog');d.returnValue='v';d.returnValue",
             "Object.freeze(TouchList.prototype); String(new TouchList().item(0))",
             "Object.freeze(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
              typeof c.getContext('2d') + c.width",
@@ -666,6 +673,10 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof SubmitEvent",
+            "typeof ToggleEvent",
+            "typeof CommandEvent",
+            "typeof document.body.popover",
             "typeof PromiseRejectionEvent",
             "typeof Touch",
             "typeof TouchEvent",

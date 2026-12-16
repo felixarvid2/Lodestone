@@ -817,11 +817,11 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     custom::install(ctx, &lazy)?;
     markup::xml::install(ctx)?;
     dialogs::install(ctx)?;
-    layers::install(ctx)?;
     canvas::install(ctx, &lazy, &protos.canvas)?;
     fonts::install(ctx, &lazy)?;
     let editing = interaction::install(ctx, &lazy)?;
     permissions::install(ctx, &lazy, &protos.element, editing, ranges)?;
+    layers::install(ctx, &lazy, &protos)?;
     capture::install(ctx, &lazy, &protos.element)?;
     timeline::install(ctx, &lazy)?;
     xpath::install(ctx, &lazy, &protos, nodes)?;

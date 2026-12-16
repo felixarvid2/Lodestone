@@ -3371,3 +3371,81 @@ fn physical_touches_keep_their_coordinates_and_identity_after_page_replacements(
         );
     });
 }
+
+#[test]
+fn dialog_controls_use_original_form_and_focus_operations_after_page_changes() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"
+        <button id=out>out</button><dialog><form method=dialog><button value=done>ok</button></form></dialog>
+        <script>
+        const dlg=document.querySelector("dialog"), f=dlg.querySelector("form"), b=f.querySelector("button");
+        const out=document.getElementById("out");
+        out.focus();
+        const active=Object.getOwnPropertyDescriptor(Document.prototype,"activeElement").get;
+        let hits=0;
+        function trap(){hits++;throw Error("unexpected lookup")}
+        for(const [target,key] of [[document,"activeElement"],[b,"form"],[b,"type"]])
+            Object.defineProperty(target,key,{get:trap});
+        f.requestSubmit=trap;
+        window.HTMLInputElement=window.HTMLButtonElement=trap;
+        f.onsubmit=e=>console.log(e instanceof SubmitEvent,e.submitter===b);
+        dlg.showModal();
+        b.click();
+        console.log(dlg.open,dlg.returnValue,active.call(document)===out,hits);
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["true true", "false done true 0"]);
+        assert_eq!(navigations(&events), [url()], "only the initial load");
+    })
+}
+
+#[test]
+fn summary_click_uses_the_native_parent_and_open_attribute() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<details><summary>show</summary></details><script>
+            const details=document.querySelector("details"),s=details.firstElementChild;
+            let hits=0;
+            function trap(){hits++;throw Error("page getter")}
+            for(const [target,key] of [[s,"localName"],[s,"parentElement"],[details,"open"]])
+                Object.defineProperty(target,key,{get:trap,set:trap});
+            details.ontoggle=e=>console.log(e instanceof ToggleEvent,e.oldState,e.newState,hits);
+            s.click();console.log(details.hasAttribute("open"));
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["true", "true closed open 0"]);
+    });
+}
+
+#[test]
+fn the_first_command_click_uses_private_layer_delivery() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"
+            <button command="show-popover" commandfor="p">Show</button>
+            <div id=p popover>ok</div>
+            <script>
+            function pending(){return typeof Object.getOwnPropertyDescriptor(window,"ToggleEvent").get}
+            addEventListener("load",()=>console.log("load",pending()));
+            document.getElementById("p").ontoggle=e=>console.log(e.newState,e.source===document.querySelector("button"));
+            delete window.CommandEvent;
+            </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["load function"]);
+        assert!(
+            v.evaluate_script("console.log(pending());document.querySelector('button').click()")
+        );
+        let events = settle(&mut v);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["function", "open true"]);
+        assert!(v.evaluate_script("console.log(pending(),typeof window.CommandEvent)"));
+        assert_eq!(messages(&settle(&mut v)), ["undefined undefined"]);
+    })
+}

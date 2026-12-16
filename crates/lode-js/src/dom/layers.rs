@@ -1,8 +1,8 @@
 //! Native top-layer membership is the authority for hit testing, focus and CSS.
 use super::{
-    Shared,
+    Protos, Shared,
     events::{self, Recv, Tk},
-    this_element, wrap,
+    illegal, lazy, this_element, wrap,
 };
 use boa_engine::{Context, JsResult, JsValue, object::builtins::JsArray};
 use lode_dom::Layer;
@@ -57,6 +57,13 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     }
     let (id, s) = this_element(&args[0])?;
     if let Some(action) = args.get(1).and_then(JsValue::as_number) {
+        if action == 10. {
+            let doc = s.doc()?;
+            if !doc.is_html_element(id) || !doc.is_element(id, "dialog") {
+                return Err(illegal());
+            }
+            return Ok(args[0].clone());
+        }
         if action == 9. {
             let doc = s.doc()?;
             return Ok(lode_dom::forms::is_disabled(&doc, id).into());
@@ -125,7 +132,61 @@ fn invoker(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> 
     super::wrap_opt(&s, target)
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    super::platform::factory(ctx, include_str!("layers.js"), &[layer, invoker])?;
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("layers.js"),
+    hooks: &[layer, invoker],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsResult<()> {
+    use lazy::{ENUMERABLE, HIDDEN, METHOD};
+    let global = ctx.global_object();
+    let ops = lazy::capture(ctx, include_str!("layers_capture.js"))?;
+    let ensure = lazy.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&global, "SubmitEvent", HIDDEN),
+            (&global, "ToggleEvent", HIDDEN),
+            (&global, "CommandEvent", HIDDEN),
+            (&p.html_element, "popover", ENUMERABLE),
+            (&p.html_element, "showPopover", METHOD),
+            (&p.html_element, "hidePopover", METHOD),
+            (&p.html_element, "togglePopover", METHOD),
+            (&p.dialog, "closedBy", ENUMERABLE),
+            (&p.dialog, "open", ENUMERABLE),
+            (&p.dialog, "returnValue", ENUMERABLE),
+            (&p.dialog, "show", METHOD),
+            (&p.dialog, "showModal", METHOD),
+            (&p.dialog, "close", METHOD),
+            (&p.dialog, "requestClose", METHOD),
+            (&p.form, "submit", METHOD),
+            (&p.button, "popoverTargetElement", ENUMERABLE),
+            (&p.button, "popoverTargetAction", ENUMERABLE),
+            (&p.input, "popoverTargetElement", ENUMERABLE),
+            (&p.input, "popoverTargetAction", ENUMERABLE),
+            (&p.button, "command", ENUMERABLE),
+            (&p.button, "commandForElement", ENUMERABLE),
+            (&p.html_element, "click", METHOD),
+        ],
+        Some(ops),
+    )?;
+    // Host dispatch also runs for unrelated input and page lifecycle
+    // events. Do not initialize the binding for those events.
+    lazy::capture(
+        ctx,
+        r#"(function(ensure){
+        const def=(key,value)=>Object.defineProperty(globalThis,key,{__proto__:null,value});
+        def("__lodeDetails",()=>ensure().details());
+        def("__lodeSubmitEvent",e=>ensure().submitEvent(e));
+        def("__lodeLayerDefault",(target,e)=>{
+            if(e.type==="click"||e.type==="submit"||(e.type==="keydown"&&e.key==="Escape"))
+                return ensure().handle(target,e);
+            return true;
+        });
+    })"#,
+    )?
+    .as_callable()
+    .ok_or_else(illegal)?
+    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
     Ok(())
 }
