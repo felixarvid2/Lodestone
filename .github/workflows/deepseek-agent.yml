@@ -7,19 +7,34 @@ name: DeepSeek agent
 # When the review finds blocking issues, Claude fixes them in a read-only job and the fixed change
 # is reviewed again; it merges only if that second review approves. See docs/agent/README.md.
 #
+# Lanes: two agents run in parallel, each with its own model provider, schedule and chain of runs:
+# `openscale` (DeepSeek through openscale, minutes 11 and 41) and `runcomputer` (DeepSeek through
+# runcomputer.id, minutes 26 and 56). Each backlog task belongs to one lane (choose.py), so they never
+# take the same task. The repository variable DEEPSEEK_LANES (default `openscale,runcomputer`)
+# lists the lanes that run; a lane missing from it stops at the gate.
+#
 # Pause it: commit an empty docs/agent/PAUSED to main (the gate job reads it from the latest main,
 # so queued runs stop too), set the repository variable DEEPSEEK_AGENT_PAUSED to true, or disable
 # this workflow in the Actions tab. See docs/agent/README.md.
 
 on:
   schedule:
+    # The lane is read from the schedule: keep these strings equal to the ones in AGENT_LANE and
+    # the concurrency group below.
     - cron: "11,41 * * * *"
+    - cron: "26,56 * * * *"
   workflow_dispatch:
+    inputs:
+      lane:
+        description: Which agent lane to run
+        type: choice
+        options: [openscale, runcomputer]
+        default: openscale
 
-# One run at a time; a new scheduled run waits for the current one, so the agent works around the
-# clock.
+# One run at a time per lane; a new scheduled run waits for the current one of its lane, so each
+# agent works around the clock.
 concurrency:
-  group: deepseek-agent
+  group: deepseek-agent-${{ inputs.lane || (github.event.schedule == '26,56 * * * *' && 'runcomputer') || 'openscale' }}
   cancel-in-progress: false
 
 permissions:
@@ -27,6 +42,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  AGENT_LANE: ${{ inputs.lane || (github.event.schedule == '26,56 * * * *' && 'runcomputer') || 'openscale' }}
+  AGENT_LANES: ${{ vars.DEEPSEEK_LANES || 'openscale,runcomputer' }}
   # Keeps target/ small enough for the hosted runner's disk: the agent's checks build the
   # workspace in debug and release, and debug info filled the disk on 2026-12-15.
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -55,7 +72,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # Only a 404 means "not paused"; any other API error fails the gate, so the run stops.
         run: |
-          if out="$(gh api "repos/$GITHUB_REPOSITORY/contents/docs/agent/PAUSED?ref=main" --jq .path 2>&1)"; then
+          if ! tr ',' '\n' <<<"$AGENT_LANES" | tr -d ' ' | grep -qx "$AGENT_LANE"; then
+            echo "Lane $AGENT_LANE is not in DEEPSEEK_LANES ($AGENT_LANES): not running."
+            echo "paused=true" >> "$GITHUB_OUTPUT"
+          elif out="$(gh api "repos/$GITHUB_REPOSITORY/contents/docs/agent/PAUSED?ref=main" --jq .path 2>&1)"; then
             echo "docs/agent/PAUSED is on main: the agent is paused."
             echo "paused=true" >> "$GITHUB_OUTPUT"
           elif grep -q "HTTP 404" <<<"$out"; then
@@ -126,22 +146,42 @@ jobs:
             --json number,state,mergedAt,labels,body,createdAt > "$RUNNER_TEMP/prs.json" \
             || echo '[]' > "$RUNNER_TEMP/prs.json"
           python3 .github/deepseek/choose.py decide --backlog docs/agent/BACKLOG.md \
-            --prs "$RUNNER_TEMP/prs.json" --cap "$CAP" --has-key "$HAS_KEY"
+            --prs "$RUNNER_TEMP/prs.json" --cap "$CAP" --has-key "$HAS_KEY" \
+            --lane "$AGENT_LANE" --lanes "$AGENT_LANES"
+      - name: Model provider for this lane
+        id: provider
+        env:
+          RUNCOMPUTER_MODEL: ${{ vars.RUNCOMPUTER_MODEL || 'deepseek-v4.1-flash-1214-free' }}
+        run: |
+          case "$AGENT_LANE" in
+            runcomputer) url=https://api.runcomputer.id model="$RUNCOMPUTER_MODEL" ;;
+            *) url=https://api.openscale.so model="$AGENT_MODEL" ;;
+          esac
+          echo "Lane $AGENT_LANE: $model through $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo "url=$url"; echo "model=$model"; } >> "$GITHUB_OUTPUT"
+      - name: Nothing for this lane
+        if: steps.choose.outputs.mode == 'idle'
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent-out"
+          echo idle > "$RUNNER_TEMP/agent-out/status"
+          echo "Lane $AGENT_LANE has no open task; the other lanes' tasks are theirs." >> "$GITHUB_STEP_SUMMARY"
       - name: Run the agent (DeepSeek)
-        if: steps.choose.outputs.mode != 'claude'
+        if: steps.choose.outputs.mode == 'deepseek'
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
           NEXT_TASK: ${{ steps.choose.outputs.task }}
           AGENT_OUT: ${{ runner.temp }}/agent-out
           AGENT_CONTEXT: ${{ runner.temp }}/agent-context
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools
-          ANTHROPIC_BASE_URL: https://api.openscale.so
-          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENSCALE_API_KEY }}
-          ANTHROPIC_MODEL: ${{ env.AGENT_MODEL }}
-          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ env.AGENT_MODEL }}
-          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ env.AGENT_MODEL }}
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ env.AGENT_MODEL }}
-          CLAUDE_CODE_SUBAGENT_MODEL: ${{ env.AGENT_MODEL }}
+          ANTHROPIC_BASE_URL: ${{ steps.provider.outputs.url }}
+          # runcomputer's free model needs no key; Claude Code needs a token, so a placeholder
+          # stands in when the optional RUNCOMPUTER_API_KEY secret is not set.
+          ANTHROPIC_AUTH_TOKEN: ${{ env.AGENT_LANE == 'runcomputer' && (secrets.RUNCOMPUTER_API_KEY || 'none') || secrets.OPENSCALE_API_KEY }}
+          ANTHROPIC_MODEL: ${{ steps.provider.outputs.model }}
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ steps.provider.outputs.model }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ steps.provider.outputs.model }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ steps.provider.outputs.model }}
+          CLAUDE_CODE_SUBAGENT_MODEL: ${{ steps.provider.outputs.model }}
           DISABLE_TELEMETRY: "1"
           DISABLE_AUTOUPDATER: "1"
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
@@ -477,4 +517,4 @@ jobs:
             echo "$out"
             exit 1
           fi
-          gh workflow run deepseek-agent.yml --ref main
+          gh workflow run deepseek-agent.yml --ref main -f lane="$AGENT_LANE"

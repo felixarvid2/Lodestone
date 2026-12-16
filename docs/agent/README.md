@@ -1,14 +1,24 @@
 # The DeepSeek agent
 
-An autonomous coding agent works on Lodestone around the clock. It is the DeepSeek model
-(`deepseek/deepseek-v4.1-flash` through the openscale API), driven by the Claude Code CLI inside
-GitHub Actions.
+An autonomous coding agent works on Lodestone around the clock. It is the DeepSeek model, driven
+by the Claude Code CLI inside GitHub Actions, in two parallel lanes:
+
+| Lane | Provider | Model | Schedule |
+|---|---|---|---|
+| `openscale` | the openscale API | `deepseek/deepseek-v4.1-flash` | minutes 11 and 41 |
+| `runcomputer` | the runcomputer.id API (Anthropic Messages format) | `deepseek-v4.1-flash-1214-free` (repository variable `RUNCOMPUTER_MODEL`) | minutes 26 and 56 |
+
+Each lane has its own chain of runs. `choose.py` gives every backlog task to exactly one lane (a
+stable split by the task's marker key), so the two agents never take the same task, and the checks
+refuse a change that ticks another lane's task. The repository variable `DEEPSEEK_LANES` (default
+`openscale,runcomputer`) lists the lanes that run: set it to `openscale` to stop the second agent,
+and every task goes back to the first.
 
 ## How a run works
 
 `.github/workflows/deepseek-agent.yml` starts at minutes 11 and 41 of every hour, or by hand
-(Actions → DeepSeek agent → Run workflow). Only one run is active at a time; the next run waits
-for it. Because GitHub's cron can start late or skip runs, each run whose agent produced a change
+(Actions → DeepSeek agent → Run workflow, choosing the lane). Only one run per lane is active at a
+time; the next run of that lane waits for it. Because GitHub's cron can start late or skip runs, each run whose agent produced a change
 also starts the next run itself (the `next` job), so the agent works continuously. A run that
 produced nothing does not chain, and the schedule takes over.
 
@@ -103,7 +113,8 @@ a local remote and stand-ins for the model and GitHub CLIs.
 ## Setup (repository owner, once)
 
 1. Settings → Secrets and variables → Actions → New repository secret: `OPENSCALE_API_KEY` with the
-   openscale key.
+   openscale key. The `runcomputer` lane's free model needs no key; a `RUNCOMPUTER_API_KEY` secret
+   is used when present (needed for its paid models).
 2. Settings → Actions → General → Workflow permissions: "Read and write permissions", and tick
    "Allow GitHub Actions to create and approve pull requests".
 3. Optional, for the Claude review and escalation: a repository secret `ANTHROPIC_API_KEY` (a key

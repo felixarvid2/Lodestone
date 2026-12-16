@@ -105,6 +105,19 @@ class WorkflowTest(unittest.TestCase):
         self.agent("passed")
         self.publish(True)
 
+    def test_lanes_accept_only_their_own_task(self):
+        lanes = ["openscale", "runcomputer"]
+        owner = choose.lane_of("First", lanes)
+        other = next(l for l in lanes if l != owner)
+        self.env.update(AGENT_LANES=",".join(lanes), AGENT_LANE=other)
+        self.agent("failed")
+        self.assertIn("another agent's lane", (self.out / "checks.md").read_text())
+        self.git("restore", "--source=HEAD", "--staged", "--worktree", ".")
+        self.env["AGENT_LANE"] = owner
+        self.agent("passed")
+        self.publish(True)
+        self.assertIn("(lane %s)" % owner, (self.root / "body.md").read_text())
+
     def test_timeout_keeps_a_failed_attempt_for_escalation(self):
         with (self.bin / "claude").open("a") as script:
             script.write("exit 124\n")
