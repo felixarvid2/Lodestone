@@ -1098,6 +1098,18 @@ pub enum BoxSizing {
     BorderBox,
 }
 
+/// `field-sizing` (CSS UI 4), not inherited. Applies to `input`, `textarea` and
+/// `select`: with `content` the control's default size follows its value (or placeholder),
+/// clamped by `min-*` / `max-*`; with `fixed` the UA `size` / `cols` / `rows` sizing stands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FieldSizing {
+    /// The control keeps its default (attribute) size.
+    #[default]
+    Fixed,
+    /// The control is sized to its content.
+    Content,
+}
+
 /// `box-decoration-break` (CSS Fragmentation 3 §6.1; not inherited). When an inline element's
 /// box is split over lines, `slice` renders it as one box (its start edge on the first fragment
 /// and its end edge on the last), while `clone` renders each fragment as a box of its own (both
@@ -2730,6 +2742,9 @@ pub struct ComputedStyle {
     /// `auto` means `none` (no maximum).
     pub max_height: LengthPercentageAuto,
     pub box_sizing: BoxSizing,
+    /// `field-sizing` (CSS UI 4): not inherited; applies to `input`, `textarea` and
+    /// `select`.
+    pub field_sizing: FieldSizing,
     /// `box-decoration-break` (not inherited).
     pub box_decoration_break: BoxDecorationBreak,
     /// `text-decoration-line` of this element itself (not inherited).
@@ -3040,6 +3055,7 @@ impl Default for ComputedStyle {
             min_height: LengthPercentageAuto::Auto,
             max_height: LengthPercentageAuto::Auto,
             box_sizing: BoxSizing::ContentBox,
+            field_sizing: FieldSizing::Fixed,
             box_decoration_break: BoxDecorationBreak::Slice,
             text_decoration_line: TextDecorationLine::NONE,
             text_decoration_color: Color::BLACK,

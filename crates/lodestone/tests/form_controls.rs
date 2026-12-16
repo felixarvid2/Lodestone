@@ -54,6 +54,12 @@ fn size(body: &str) -> (u32, u32) {
     (x1 - x0, y1 - y0)
 }
 
+/// The width and height of the painted box in px (the box fills the frame with its background).
+fn some_size(f: &Frame) -> (f32, f32) {
+    let (x0, y0, x1, y1) = bbox(f);
+    ((x1 - x0) as f32, (y1 - y0) as f32)
+}
+
 fn count_pixels(f: &Frame, pred: impl Fn([u8; 4]) -> bool) -> usize {
     (0..f.height)
         .flat_map(|y| (0..f.width).map(move |x| (x, y)))
@@ -115,6 +121,98 @@ fn textarea_size_follows_cols_and_rows() {
         size("<textarea></textarea>"),
         size("<textarea cols=20 rows=2></textarea>")
     );
+}
+
+#[test]
+fn field_sizing_content_input_follows_its_value_and_placeholder() {
+    let style = "field-sizing:content;box-sizing:border-box;border:0;padding:0;\
+                 background:#00f;color:transparent";
+    let (mut v, f) = render(
+        &format!("<input id=i placeholder=abc style='{style}'>"),
+        400,
+        60,
+    );
+    // The empty input is as wide as its placeholder (three characters).
+    let (w0, h0) = some_size(&f);
+    let i = v.mutate(|d| d.element_by_id("i")).flatten().unwrap();
+    assert!(v.set_form_value(i, "abcdefgh"));
+    let f = v.render();
+    let (w1, h1) = some_size(&f);
+    assert!(w1 > w0 + 20.0, "{w0} then {w1}");
+    // The value stays on one line, so the height does not change.
+    assert_eq!(h0, h1);
+    // `min-width` and `max-width` clamp the content size.
+    let (mut v, f) = render(
+        &format!("<input id=i value='abcdef' style='{style};min-width:60px;max-width:70px'>"),
+        400,
+        60,
+    );
+    assert_eq!(some_size(&f).0, 60.0);
+    let i = v.mutate(|d| d.element_by_id("i")).flatten().unwrap();
+    assert!(v.set_form_value(i, &"x".repeat(40)));
+    let f = v.render();
+    assert_eq!(some_size(&f).0, 70.0);
+}
+
+#[test]
+fn field_sizing_content_textarea_follows_its_lines_within_min_max_height() {
+    let style = "field-sizing:content;box-sizing:border-box;border:0;padding:0;\
+                 background:#00f;color:transparent;line-height:20px;\
+                 min-height:60px;max-height:80px";
+    let (mut v, f) = render(
+        &format!("<textarea id=t cols=10 rows=4 style='{style}'></textarea>"),
+        400,
+        200,
+    );
+    // One line (the no-break space of an empty value) reaches the minimum of 60px,
+    // not the rows hint's 4 lines.
+    let (_, h0) = some_size(&f);
+    assert_eq!(h0, 60.0);
+    let t = v.mutate(|d| d.element_by_id("t")).flatten().unwrap();
+    assert!(v.set_form_value(t, "a\nb\nc\nd\ne\nf"));
+    let f = v.render();
+    // Six lines (120px) are clamped by the maximum.
+    let (_, h1) = some_size(&f);
+    assert_eq!(h1, 80.0);
+    // Three lines (60px) fit between the limits.
+    assert!(v.set_form_value(t, "a\nb\nc"));
+    let f = v.render();
+    let (_, h2) = some_size(&f);
+    assert_eq!(h2, 60.0);
+    // Without the maximum, four lines (80px) are taller than one.
+    let style = "field-sizing:content;box-sizing:border-box;border:0;padding:0;\
+                 background:#00f;color:transparent;line-height:20px";
+    let (mut v, f) = render(
+        &format!("<textarea id=t style='{style}'></textarea>"),
+        400,
+        200,
+    );
+    let one = some_size(&f).1;
+    let t = v.mutate(|d| d.element_by_id("t")).flatten().unwrap();
+    assert!(v.set_form_value(t, "a\nb\nc\nd"));
+    let f = v.render();
+    let four = some_size(&f).1;
+    assert!((four - one - 60.0).abs() <= 2.0, "{one} then {four}");
+}
+
+#[test]
+fn field_sizing_content_select_follows_the_selected_option() {
+    let style = "field-sizing:content;border:0;padding:0;border-radius:0;background:#00f;\
+                 color:transparent";
+    let (mut v, f) = render(
+        &format!(
+            "<select id=s style='{style}'>\
+             <option value=1>One</option><option value=2>Three hundred</option></select>"
+        ),
+        400,
+        60,
+    );
+    let (w0, _) = some_size(&f);
+    let s = v.mutate(|d| d.element_by_id("s")).flatten().unwrap();
+    assert!(v.set_form_value(s, "2"));
+    let f = v.render();
+    let (w1, _) = some_size(&f);
+    assert!(w1 > w0 + 20.0, "{w0} then {w1}");
 }
 
 #[test]

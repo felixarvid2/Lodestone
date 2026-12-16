@@ -2301,7 +2301,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
   drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
   borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
-  `:valid` / `:invalid` / `:in-range`, `:user-valid`. `accent-color` and `caret-color`
+  `:valid` / `:invalid` / `:in-range`, `:user-valid`. `field-sizing: fixed | content` (CSS UI 4, not
+  inherited) is parsed, computed and serialized: with `content` on `input`, `textarea` or
+  `select` the `width` / `height` hints from `size` / `cols` / `rows` give way (not an author
+  `width` / `height`), so the control sizes to its value or placeholder within `min-*` / `max-*`
+  (a `textarea`'s auto height to its lines); `select` is always sized to its selected option (no
+  widest-option width under `fixed`), and an empty field without a placeholder is one character
+  wide (the no-break space that holds its line). `accent-color` and `caret-color`
   (inherited; `auto` or a colour, `currentcolor` against the element's own `color`) and
   `appearance: none | auto | <compat-auto>` (the 14 legacy keywords kept as written, all like
   `auto`; `base` and `base-select` invalid) are parsed and computed, but no control reads them
