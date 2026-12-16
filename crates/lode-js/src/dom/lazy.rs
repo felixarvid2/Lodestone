@@ -83,6 +83,7 @@ static BINDINGS: &[&Binding] = &[
     &super::permissions::BINDING,
     &super::timeline::BINDING,
     &super::forms::BINDING,
+    &super::tables::BINDING,
     &super::custom::VALIDATION,
     &super::custom::BINDING,
     &super::aria::BINDING,

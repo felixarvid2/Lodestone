@@ -542,6 +542,19 @@ fn receiver(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
     Ok(JsValue::undefined())
 }
 
+// The option interface remains with the specialized select collection.
+pub(super) fn option_index(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
+    let doc = shared.doc()?;
+    if !doc.is_html_element(id) || !doc.is_element(id, "option") {
+        return Err(illegal());
+    }
+    let position = forms::select_of(&doc, id)
+        .and_then(|s| forms::options(&doc, s).into_iter().position(|n| n == id))
+        .unwrap_or(0);
+    Ok((position as u32).into())
+}
+
 fn count(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (form, shared) = control(args.first().ok_or_else(illegal)?, "form")?;
     read(&shared, form, |d| {

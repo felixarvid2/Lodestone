@@ -399,6 +399,9 @@ lists the shared properties in definition order. Examples include
   script has read `visualViewport`. Resizing a window without observers needs no geometry
   binding. Forms, ranges and navigation bind method stand-ins without calling them.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `tables.js` installs the row, cell and section members on first use.
+  Edits use the owning document and original tree operations. Native
+  position queries use the same traversal order as their live collections.
 - `markup/xml.js` installs the document factories, XMLSerializer and namespace
   accessors on first use. DOMImplementation captures the original parser,
   document and node operations. Namespace lookups read the DOM directly.

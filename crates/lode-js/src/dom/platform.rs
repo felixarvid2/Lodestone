@@ -193,6 +193,7 @@ pub(super) fn install(
             super::forms::collection,
             super::forms::owner,
             super::collections::alias,
+            super::forms::option_index,
         ],
     )?;
     super::image::install(ctx)?;

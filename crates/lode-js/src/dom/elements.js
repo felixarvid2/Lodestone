@@ -1,5 +1,5 @@
 // The same pinned live collections and DOM edits as children and appendChild.
-(function(list, owner, alias){
+(function(list, owner, alias, optionIndex){
     "use strict";
     const define=Object.defineProperty, desc=Object.getOwnPropertyDescriptor, create=Object.create;
     const bind=fn=>Function.call.bind(fn), get=bind(Element.prototype.getAttribute);
@@ -24,67 +24,6 @@
             return l;
         });
     }
-    const table=HTMLTableElement.prototype, section=HTMLTableSectionElement.prototype;
-    const row=HTMLTableRowElement.prototype, cell=HTMLTableCellElement.prototype;
-    live(table,"rows",3);live(section,"rows",4);live(table,"tBodies",5);live(row,"cells",6);
-    function child(t,name){
-        for(let n=t.firstElementChild;n;n=n.nextElementSibling)if(n.localName===name)return n;
-        return null;
-    }
-    function place(t,tag,e){
-        let ref=t.firstChild;
-        if(tag==="tfoot")ref=null;
-        if(tag==="thead")while(ref&&(ref.nodeType!==1||ref.localName==="caption"||ref.localName==="colgroup"))ref=ref.nextSibling;
-        if(tag==="tbody"){
-            const bodies=t.tBodies;
-            ref=bodies.length?bodies[bodies.length-1].nextSibling:null;
-        }
-        return insert(t,e,ref);
-    }
-    for(const [k,name,tag] of [["caption","Caption","caption"],["tHead","THead","thead"],["tFoot","TFoot","tfoot"]]){
-        prop(table,k,function(){return child(this,tag)},function(e){
-            if(e!=null&&e.localName!==tag)throw new error("Wrong table section","HierarchyRequestError");
-            const old=child(this,tag);if(old)remove(old);
-            if(e!=null)place(this,tag,e);
-        });
-        method(table,"create"+name,function(){return child(this,tag)??place(this,tag,make(tag))});
-        method(table,"delete"+name,function(){const e=child(this,tag);if(e)remove(e)});
-    }
-    method(table,"createTBody",function(){return place(this,"tbody",make("tbody"))});
-
-    function index(e,kind){
-        let p=e.parentElement;
-        if(kind==="rowIndex"&&p&&p.localName!=="table")p=p.parentElement;
-        const items=kind==="index"?e.closest("select")?.options:kind==="cellIndex"?p?.cells:p?.rows;
-        if(items){let i=0;for(const item of items){if(item===e)return i;i++}}return -1;
-    }
-    for(const k of ["rowIndex","sectionRowIndex","cellIndex"])prop(k==="cellIndex"?cell:row,k,function(){return index(this,k)});
-    for(const [p,key,name,tag] of [[table,"rows","Row","tr"],[section,"rows","Row","tr"],[row,"cells","Cell","td"]]){
-        method(p,"insert"+name,function(i=-1){
-            i|=0;const items=this[key],len=items.length;
-            if(i< -1||i>len)throw new error("Invalid index","IndexSizeError");
-            const ref=i===-1?null:items[i]??null;
-            let parent=this;
-            if(p===table)parent=len?(ref??items[len-1]).parentElement:this.tBodies[this.tBodies.length-1]??this.createTBody();
-            return insert(parent,make(tag),ref);
-        });
-        method(p,"delete"+name,function(i){
-            i|=0;const items=this[key],len=items.length;
-            if(i===-1){if(!len)return;i=len-1}
-            if(i<0||i>=len)throw new error("Invalid index","IndexSizeError");
-            remove(items[i]);
-        });
-    }
-    for(const [k,max] of [["colSpan",1000],["rowSpan",65534]]){
-        const name=lower(k);
-        prop(cell,k,function(){
-            const n=parseInt(get(this,name),10);
-            return n>0?Math.min(n,max):k==="rowSpan"&&n===0?0:1;
-        },function(v){attr(this,name,v>>>0)});
-    }
-    reflect(cell,"headers");reflect(cell,"abbr");
-    prop(cell,"scope",function(){const v=lower(get(this,"scope")??"");return includes(["row","col","rowgroup","colgroup"],v)?v:""},function(v){attr(this,"scope",v)});
-
     const sel=HTMLSelectElement.prototype, opt=HTMLOptionElement.prototype;
     const group=HTMLOptGroupElement.prototype, form=HTMLFormElement.prototype;
     const optionCtor=HTMLOptionElement, groupCtor=HTMLOptGroupElement;
@@ -178,7 +117,7 @@
     method(sel,"namedItem",function(k){return named(this.options,k)});
     method(sel,"remove",function(i){if(!arguments.length)remove(this);else this.options.remove(i)});
     reflect(group,"label");reflect(group,"disabled",true);
-    prop(opt,"index",function(){return Math.max(0,index(this,"index"))});
+    prop(opt,"index",function(){return optionIndex(this)});
     prop(opt,"text",function(){return this.textContent.replace(/[\t\n\f\r ]+/g," ").trim()},function(v){this.textContent=v});
     prop(opt,"label",function(){return get(this,"label")??this.text},function(v){attr(this,"label",v)});
     function Option(text="",value,defaultSelected=false,selected=false){

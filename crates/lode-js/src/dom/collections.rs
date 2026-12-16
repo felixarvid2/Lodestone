@@ -119,7 +119,7 @@ pub(super) enum HtmlList {
     Anchors,
 }
 impl HtmlList {
-    fn ids(&self, d: &Document, root: NodeId) -> Vec<NodeId> {
+    pub(super) fn ids(&self, d: &Document, root: NodeId) -> Vec<NodeId> {
         let is = |n: NodeId, t: &str| d.is_html_element(n) && d.is_element(n, t);
         let children = |t: &str| d.children(root).filter(|&n| is(n, t)).collect::<Vec<_>>();
         match self {
