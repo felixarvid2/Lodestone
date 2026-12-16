@@ -1493,3 +1493,127 @@ fn node_list_for_each_skips_removed_positions_and_uses_initial_length() {
     "###,
     );
 }
+
+#[test]
+fn dom_list_indices_are_enumerable_and_follow_live_membership() {
+    check(
+        r###"
+
+    const live=m.children,nodes=m.childNodes, fixed=m.querySelectorAll("p");
+    for(const list of [live,nodes,fixed]){
+        const d=Object.getOwnPropertyDescriptor(list,"0");
+        ok(d && d.enumerable && d.configurable && !d.writable && d.value===a,"descriptor");
+        ok(Object.keys(list).join()==="0,1" && Object.hasOwn(list,0) && !Object.hasOwn(list,2),"keys");
+        ok(Object.values(list)[1]===b && Object.entries(list)[0][0]==="0","entries");
+        const seen=[];
+        for(const key in list)if(Object.hasOwn(list,key))seen.push(key);
+        ok(seen.join()==="0,1","for in");
+    }
+    a.remove();m.prepend("hi");
+    ok(Object.keys(live).join()==="0" && Object.keys(nodes).join()==="0,1","live");
+    ok(Object.values(fixed)[0]===a && Object.values(live)[0]===b && Object.values(nodes)[1]===b,"identity");
+    m.replaceChildren();
+    ok(!Object.keys(live).length && !Object.hasOwn(nodes,0) && Object.hasOwn(fixed,0),"empty");
+    "###,
+    );
+}
+
+#[test]
+fn indexed_dom_lists_protect_live_slots_and_preserve_expandos() {
+    check(
+        r###"
+
+    const list=m.childNodes, sym=Symbol("custom");
+    ok(!Reflect.set(list,0,"overlap") && !Reflect.set(list,42,"hole"),"set");
+    ok(!Reflect.deleteProperty(list,"1") && Reflect.deleteProperty(list,"9"),"delete");
+    ok(!Reflect.defineProperty(list,"0",{value:0}) && !Reflect.defineProperty(list,"99",{value:0}),"define");
+    ok(!Reflect.preventExtensions(list) && Object.isExtensible(list),"extensible");
+    throws("TypeError",()=>Object.freeze(list));
+    list.extra=8;list[sym]=7;list["01"]=42;
+    Object.defineProperty(list,"private",{value:9});
+    const keys=Reflect.ownKeys(list);
+    ok(keys.slice(0,-1).join()==="0,1,extra,01,private" && keys.at(-1)===sym,"order");
+    ok(list[0]===a && list[1]===b && list[42]===undefined && !(42 in list),"indices");
+    ok(!Reflect.deleteProperty(list,"private") && Reflect.deleteProperty(list,"extra"),"ordinary");
+    ok(list[sym]===7 && Object.keys(list).join()==="0,1,01","enumerate");
+    "###,
+    );
+}
+
+#[test]
+fn dom_list_reflection_uses_initial_methods_and_null_prototype_descriptors() {
+    check(
+        r###"
+
+    const list=m.childNodes;
+    const desc=Object.getOwnPropertyDescriptor, define=Reflect.defineProperty, remove=Reflect.deleteProperty;
+    const attack=()=>{throw Error("unexpected lookup")};
+    const ro=Reflect.ownKeys, make=Object.defineProperty;
+    const obj=Object.prototype;
+    const names=["get","set","enumerable","configurable","value","writable"];
+    Reflect.getOwnPropertyDescriptor=Reflect.defineProperty=Reflect.deleteProperty=Reflect.ownKeys=Reflect.set=attack;
+    for(const name of names)make(obj,name,{__proto__:null,get:attack,configurable:true});
+    try{
+        ok(define(list,"extra",{__proto__:null,value:5,configurable:true}),"expando");
+        ok(desc(list,"extra").value===5 && desc(list,0).value===a,"read");
+        ok(ro(list).join()==="0,1,extra" && Object.keys(list).join()==="0,1","own");
+        ok(remove(list,"extra"),"remove");
+    }finally{for(const name of names)delete obj[name]}
+    "###,
+    );
+}
+
+#[test]
+fn form_and_option_collection_indices_have_distinct_write_rules() {
+    check(
+        r###"
+
+    m.innerHTML='<form><select name=pet><option>a</option><option>b</option></select><input name=x></form>';
+    const f=m.firstChild, controls=f.elements, s=controls.pet, options=s.options;
+    for(const list of [controls,options]){
+        ok(Object.keys(list).join()==="0,1" && Object.values(list)[1]===list[1],"indexed");
+        const desc=Object.getOwnPropertyDescriptor(list,"0");
+        ok(desc.value===list[0] && desc.writable===(list===options) && desc.enumerable && desc.configurable,"flags");
+        ok(!Reflect.deleteProperty(list,1) && Reflect.deleteProperty(list,5),"delete");
+        ok(!Reflect.preventExtensions(list) && Object.isExtensible(list),"extensible");
+        list.extra=8;ok(Object.keys(list).join()==="0,1,extra" && list.extra===8,"expando");
+    }
+    ok(!Reflect.set(controls,3,s) && !Reflect.defineProperty(controls,"0",{value:s}),"readonly");
+    const fresh=new Option("new");
+    ok(Reflect.defineProperty(options,1,{value:fresh}) && s.options[1]===fresh,"define");
+    const original=options[0];
+    ok(!Reflect.defineProperty(options,0,{value:fresh,configurable:false}) && options[0]===original,"atomic");
+    ok(!Reflect.defineProperty(options,0,{get(){throw Error("getter")}}),"getter");
+    throws("TypeError",()=>Reflect.defineProperty(options,2,{value:a}));
+    ok(options.length===2 && options[0]===original && options[1]===fresh,"invalid");
+    controls[1].remove();options[1]=null;
+    ok(Object.keys(controls).join()==="0,extra" && Object.keys(options).join()==="0,extra","shrink");
+    "###,
+    );
+}
+
+#[test]
+fn specialized_lists_keep_public_receivers_and_ignore_inherited_descriptors() {
+    check(
+        r###"
+
+    m.innerHTML='<form><select><option>first</option></select></form>';
+    const f=m.firstChild, originalKeys=Reflect.ownKeys, def=Reflect.defineProperty, describe=Object.getOwnPropertyDescriptor;
+    const trap=()=>{throw Error("page call")};
+    const obj=Object.prototype, names=["get","set","enumerable","configurable","value","writable"];
+    Reflect.ownKeys=Reflect.getOwnPropertyDescriptor=Object.getOwnPropertyDescriptor=Reflect.defineProperty=Reflect.deleteProperty=Array.prototype.push=trap;
+    const sym=Symbol("custom"),own=Symbol("own");let receiver;
+    Object.defineProperty(HTMLCollection.prototype,sym,{__proto__:null,set(v){receiver=this}});
+    for(const name of names)Object.defineProperty(obj,name,{__proto__:null,get:trap,configurable:true});
+    try{
+        const controls=f.elements, options=controls[0].options;
+        for(const list of [controls,options]){
+            list[sym]=7;ok(receiver===list,"receiver");
+            ok(def(list,own,{__proto__:null,value:9}),"define");
+            ok(originalKeys(list)[1]===own && describe(list,0).value===list[0] && describe(list,own).value===9,"own");
+            ok(Object.keys(list).join()==="0","keys");
+        }
+    }finally{for(const name of names)delete obj[name]}
+    "###,
+    );
+}

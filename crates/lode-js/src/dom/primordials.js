@@ -24,6 +24,7 @@
         reflectApply: R.apply,
         reflectDefineProperty: R.defineProperty,
         reflectDeleteProperty: R.deleteProperty,
+        reflectOwnKeys: R.ownKeys,
         bind: uncurry(F.bind),
         ObjectPrototype: O.prototype,
         regexpExec: uncurry(RegExp.prototype.exec),
