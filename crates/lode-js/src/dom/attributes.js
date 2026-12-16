@@ -99,17 +99,39 @@
         if(map)return map;
         lookup(el);
         const s={__proto__:null,el};
-        const find=k=>index(k)?item(s,lookup(s.el,k>>>0)):named(s,k);
+        // Supported names use their qualified spelling. The HTML
+        // getNamedItem method independently folds ASCII case.
+        const supported=k=>typeof k==="string"&&lookup(el,"name",k)===k;
+        function key(t,k){
+            if(index(k))return lookup(el,k>>>0);
+            // A prototype proxy can mutate the element in its has trap.
+            return typeof k==="string"&&!has(t,k)&&supported(k)?k:null;
+        }
         map=new ProxyCtor(create(NamedNodeMap.prototype),{__proto__:null,
-            get(t,k,r){return typeof k!=="string"||has(t,k)?fallback(t,k,r):find(k)??undefined;},
-            has(t,k){return has(t,k)||(typeof k==="string" && find(k)!==null);},
-            ownKeys(){
-                const a=names(s.el), keys=bare([],null);
+            get(t,k,r){
+                const name=key(t,k);
+                return name===null?fallback(t,k,r):item(s,name);
+            },
+            has(t,k){
+                if(index(k))return lookup(el,k>>>0)!==null||has(t,k);
+                return has(t,k)||supported(k);
+            },
+            ownKeys(t){
+                const a=names(el), keys=bare([],null), seen=create(null);
                 for(let i=0;i<a.length;++i)keys[i]=stringify(i);
+                for(let i=0;i<a.length;++i){
+                    const name=a[i];
+                    if(!index(name)&&!seen[name]&&!has(t,name)){
+                        seen[name]=true;
+                        keys[keys.length]=name;
+                    }
+                }
                 return keys;
             },
             getOwnPropertyDescriptor(t,k){
-                if(index(k)){const value=find(k);if(value)return {__proto__:null,value,enumerable:true,configurable:true,writable:false};}
+                const name=key(t,k);
+                if(name!==null)return {__proto__:null,value:item(s,name),
+                    enumerable:index(k),configurable:true,writable:false};
             },
             set(){return false;},defineProperty(){return false;},deleteProperty(){return false;},preventExtensions(){return false;}
         });
