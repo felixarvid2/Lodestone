@@ -225,3 +225,70 @@ fn pattern_parsing_does_not_dispatch_to_page_url_or_regexp_accessors() {
  "###,
     );
 }
+
+#[test]
+fn web_crypto_snapshots_metadata_once_and_keeps_usages_off_public_iterators() {
+    check(
+        r#"
+        const fail=()=>{throw new Error("replaced operation")};
+        const desc=Object.getOwnPropertyDescriptor, define=Object.defineProperty;
+        const original=desc(Array.prototype,Symbol.iterator);
+        const input=new Uint8Array([0,2,3,4,0]), view=new DataView(input.buffer,1,3);
+        const params={name:"HMAC",hash:"SHA-256"};
+        WeakMap.prototype.get=WeakMap.prototype.set=Object.freeze=String.prototype.toUpperCase=fail;
+        Array.prototype.includes=Number.isSafeInteger=fail;
+        const subtle=crypto.subtle;
+        const setter={__proto__:null,configurable:true,set:fail};
+        define(Object.prototype,"hash",setter);
+        define(Object.prototype,"length",setter);
+        let key;
+        try {
+            key=await subtle.importKey("raw",view,params,true,["sign","verify"]);
+        } finally {
+            delete Object.prototype.hash;
+            delete Object.prototype.length;
+        }
+        let ops;
+        try {
+            define(Array.prototype,Symbol.iterator,{__proto__:null,value:fail,configurable:true});
+            ops=(await subtle.exportKey("jwk",key)).key_ops;
+        } finally {define(Array.prototype,Symbol.iterator,original)}
+        ok(ops.join()==="sign,verify","ordered usage copy");
+        ops[0]="changed";
+        ok(key.usages[0]==="sign"&&Object.isFrozen(key.usages),"no mutation");
+        ok(key.algorithm.length===24&&key.algorithm.hash.name==="SHA-256","algorithm snapshot");
+        ok(new Uint8Array(await subtle.exportKey("raw",key)).join()==="2,3,4","view range");
+        let reads=0, keys=0;
+        const k=await subtle.importKey("jwk",{
+            kty:"oct",get k(){reads++;return "AgME"},
+            get key_ops(){keys++;return ["sign","verify"]}
+        },params,true,["verify"]);
+        ok(reads===1&&keys===1&&k.algorithm.length===24,"single JWK read");
+        const pass=await subtle.importKey("raw",input,"PBKDF2",false,["deriveBits"]);
+        let salts=0;
+        await subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",iterations:2,get salt(){salts++;return view}},pass,128);
+        ok(salts===1,"one salt read");
+    "#,
+    );
+}
+
+#[test]
+fn web_crypto_rejects_borrowed_methods_invalid_jwk_usages_and_oversized_inputs() {
+    check(
+        r#"
+        const s=crypto.subtle, data=new Uint8Array(4), mac={name:"HMAC",hash:"SHA-256"};
+        async function denied(name,p){try{await p}catch(e){ok(e.name===name,e.name);return}throw Error("accepted "+name)}
+        await denied("TypeError",s.digest.call({},"SHA-256",data));
+        await denied("TypeError",s.exportKey("raw",Object.create(CryptoKey.prototype)));
+        const jwk={kty:"oct",k:"AgME",key_ops:["verify"]};
+        await denied("DataError",s.importKey("jwk",jwk,mac,true,["sign"]));
+        await denied("DataError",s.importKey("jwk",{...jwk,key_ops:Array(9).fill("verify")},mac,true,["verify"]));
+        await denied("DataError",s.importKey("jwk",{...jwk,ext:false},mac,true,["verify"]));
+        await denied("OperationError",s.importKey("raw",new Uint8Array(4097),mac,true,["sign"]));
+        await denied("OperationError",s.importKey("jwk",{...jwk,k:"A".repeat(5463)},mac,true,["verify"]));
+        const locked=await s.importKey("jwk",jwk,mac,false,["verify"]);
+        await denied("InvalidAccessError",s.exportKey("jwk",locked));
+        await denied("InvalidAccessError",s.sign(mac,locked,data));
+    "#,
+    );
+}

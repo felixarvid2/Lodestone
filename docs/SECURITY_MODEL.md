@@ -1753,7 +1753,8 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
 - Only a nonopaque origin with a complete chain of potentially trustworthy window origins
   gets SubtleCrypto. The signal comes from the window tree and the existing network policy.
   Key material stays in native opaque handles. A realm may hold 256 keys of up to 4096
-  bytes each (base64url JWK input up to 5462 characters). Each BufferSource is at most
+  bytes each (base64url JWK input up to 5462 characters). A JWK `key_ops` array
+  is limited to eight entries. Each BufferSource is at most
   1 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
   output bytes and at most 200000 iterations summed across output blocks.
 - URLPattern allows 4096 UTF-16 units across pattern components. Individual URL inputs,
