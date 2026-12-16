@@ -132,7 +132,7 @@
     }
     const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
     const active=getter(Document.prototype,"activeElement"),body=getter(Document.prototype,"body");
-    const lower=bind(String.prototype.toLowerCase);
+    const lower=bind(String.prototype.toLowerCase), includes=bind(Array.prototype.includes);
     function edit(name,value=""){
         const c=find(["insertText","delete","forwardDelete","insertParagraph","selectAll"],k=>lower(k)===name);
         const el=active(doc)??body(doc);
@@ -143,7 +143,7 @@
         // Never iterate a host record through a page-replaceable iterator.
         const cmd=a[0],el=a[1],n=a[2],data=a[3],x=a[4],y=a[5],extend=a[6];
         if(cmd==="externalDrop")return transfer(cmd,el,n,data,x,y,a[7]);
-        if(["copy","cut","clipboardPaste","dragstart","drag","drop","dragend"].includes(cmd))
+        if(includes(["copy","cut","clipboardPaste","dragstart","drag","drop","dragend"],cmd))
             {
                 const result=transfer(cmd,el,n,data,x,y);
                 if(result===undefined&&(cmd==="cut"||cmd==="copy")&&el&&host(el)

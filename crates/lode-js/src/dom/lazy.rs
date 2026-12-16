@@ -83,6 +83,8 @@ static BINDINGS: &[&Binding] = &[
     &super::permissions::BINDING,
     &super::timeline::BINDING,
     &super::custom::BINDING,
+    &super::devices::PICKER,
+    &super::devices::SECURE,
     &super::fetch::TASKS,
     &super::fetch::API,
     &super::fetch::XHR,

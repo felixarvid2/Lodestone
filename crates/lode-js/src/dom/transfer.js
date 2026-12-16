@@ -1,6 +1,6 @@
 // Each dispatch gets a fresh facade. A saved item closes over that facade's
 // access mode, so a later drop cannot grant access to an earlier listener.
-(function(){
+(function(blob){
     "use strict";
     const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String, E=DOMException;
     const iterator=Symbol.iterator,values=bind(Array.prototype.values);
@@ -12,7 +12,7 @@
     const mime=k=>{k=lower(str(k));return k==="text"?"text/plain":k==="url"?"text/uri-list":k};
     // The drag data store, its entries and files and these tables are internal: prototype-less and
     // read by index, never handed to a method the page can replace.
-    const bare=Object.setPrototypeOf, freeze=Object.freeze, construct=Reflect.construct, FileCtor=File;
+    const bare=Object.setPrototypeOf, freeze=Object.freeze, construct=Reflect.construct;
     const lower=bind(String.prototype.toLowerCase), contains=bind(String.prototype.includes);
     const table=(...v)=>{const t=bare([],null);for(let i=0;i<v.length;i++)t[i]=v[i];return t};
     const effects=table("none","copy","link","move");
@@ -169,14 +169,7 @@
                 // During protected events only the MIME type is available.
                 // Construct files only once dragover has accepted the drop.
                 if(files)for(let i=0;i<files.length;i+=4){
-                    const parts={__proto__:null,[iterator](){
-                        let done=false;
-                        return {__proto__:null,next(){
-                            if(done)return {__proto__:null,done:true};
-                            done=true;return {__proto__:null,value:files[i+3],done:false};
-                        }};
-                    }};
-                    drag.files[i/4].file=new FileCtor(parts,files[i],{__proto__:null,type:files[i+1],lastModified:files[i+2]});
+                    drag.files[i/4].file=blob(files[i+3],"fromBytes",files[i+1],files[i],files[i+2]);
                 }
                 event(el,"drop",x,y);return true;
             }finally{drag=null;over=null;effect="none"}
