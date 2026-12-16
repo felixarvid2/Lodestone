@@ -128,9 +128,8 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
     use super::lazy::{HIDDEN, READ_ONLY};
     ctx.insert_data(Documents::default());
     let source = format!(
-        "(function(n,...hooks){{const validation=({})(...hooks);({})(validation.host);return ({})(n,validation)}})",
+        "(function(n,...hooks){{const validation=({})(...hooks);return ({})(n,validation)}})",
         include_str!("validation.js"),
-        include_str!("aria.js"),
         include_str!("custom_core.js")
     );
     let core = factory(
