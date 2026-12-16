@@ -258,7 +258,10 @@ select two short checks, one before and one after those operations. They
 cover transfer items, touch lists, matrix transforms, popovers, live range
 offsets, editability, performance marks, image data (at most 16 by 16
 pixels), node equality and order, UTF-16 splits, named radio groups and
-indexed option edits. Each check runs as a separate task, with the same 4096 byte source
+indexed option edits. Four checks transfer nodes to inert documents. They
+cover static and live lists, form collections, overlapping observer registrations
+and the observation of recently removed subtrees across a return trip.
+Each check runs as a separate task, with the same 4096 byte source
 and queue limits. The input never supplies JavaScript text. A single byte
 repeats a check across task boundaries. The target checks callback counts,
 checkbox state, queue limits, tree links and reachability after collection.

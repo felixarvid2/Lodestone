@@ -12,7 +12,6 @@ use boa_gc::{Finalize, Trace};
 use lode_dom::{Mutation, NodeId, Observation};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
     rc::Rc,
 };
 
@@ -41,14 +40,9 @@ struct Options {
     filter: Option<Vec<String>>,
 }
 
-struct Registration {
-    shared: Rc<Shared>,
-    node: NodeId,
-    _pin: JsValue,
-    options: Options,
-    // Removed subtrees continue to be observed until the notification job.
-    removed: HashSet<NodeId>,
-}
+mod targets;
+use targets::Registration;
+pub(super) use targets::adopted;
 
 struct Active {
     object: JsObject,
@@ -60,6 +54,7 @@ struct Active {
 struct State {
     proto: JsObject,
     active: RefCell<Vec<Active>>,
+    documents: RefCell<Vec<Rc<Shared>>>,
     // In order of the first matching change, which can differ from registration order.
     pending: RefCell<Vec<JsObject>>,
     scheduled: Cell<bool>,
@@ -164,34 +159,23 @@ impl Options {
 fn observe(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let object = observer(this)?;
     let target = args.first().ok_or_else(illegal)?;
-    let (node, shared) = this_wrapper(target)?;
+    this_wrapper(target)?;
     let options = Options::parse(args.get(1).ok_or_else(illegal)?, ctx)?;
     // Options may have run arbitrary getters with the previous registrations.
     harvest(ctx)?;
     let state = state(ctx)?;
     let mut active = state.active.borrow_mut();
-    let reg = Registration {
-        shared: shared.clone(),
-        node,
-        _pin: target.clone(),
-        options,
-        removed: HashSet::new(),
-    };
+    let reg = Registration::new(target, options)?;
     if let Some(old) = active
         .iter_mut()
         .find(|a| a.object == object)
-        .and_then(|a| {
-            a.targets
-                .iter_mut()
-                .find(|t| t.node == node && Rc::ptr_eq(&t.shared, &shared))
-        })
+        .and_then(|a| a.targets.iter_mut().find(|t| t.matches(&reg)))
     {
         *old = reg;
     } else {
         if active.iter().map(|a| a.targets.len()).sum::<usize>() >= MAX_TARGETS {
-            return Err(shared.exc("QuotaExceededError", "Too many MutationObserver targets"));
+            return Err(reg.quota_error());
         }
-        shared.doc_mut()?.set_observing(true);
         if let Some(a) = active.iter_mut().find(|a| a.object == object) {
             a.targets.push(reg);
         } else {
@@ -203,6 +187,7 @@ fn observe(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
             });
         }
     }
+    state.refresh(&active)?;
     Ok(JsValue::undefined())
 }
 
@@ -213,15 +198,8 @@ fn disconnect(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     let mut active = state.active.borrow_mut();
     state.pending.borrow_mut().retain(|o| o != &object);
     if let Some(i) = active.iter().position(|a| a.object == object) {
-        for target in active.remove(i).targets {
-            if !active
-                .iter()
-                .flat_map(|a| &a.targets)
-                .any(|t| Rc::ptr_eq(&t.shared, &target.shared))
-            {
-                target.shared.doc_mut()?.set_observing(false);
-            }
-        }
+        active.remove(i);
+        state.refresh(&active)?;
     }
     Ok(JsValue::undefined())
 }
@@ -241,40 +219,6 @@ fn take_records(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<Js
     harvest(ctx)?;
     let state = state(ctx)?;
     Ok(JsArray::from_iter(take(&state, &object), ctx).into())
-}
-
-impl Registration {
-    /// Return whether this registration asks for the old value, or None
-    /// if it does not observe this change.
-    fn interested(&mut self, r: &Observation) -> Option<bool> {
-        let opt = &self.options;
-        let transient = || {
-            !self.removed.is_empty()
-                && (self.removed.contains(&r.target())
-                    || r.ancestors.iter().any(|a| self.removed.contains(a)))
-        };
-        if self.node != r.target()
-            && !(opt.subtree && (r.ancestors.contains(&self.node) || transient()))
-        {
-            return None;
-        }
-        match &r.mutation {
-            Mutation::Attribute { name, .. }
-                if opt.attributes && opt.filter.as_ref().is_none_or(|f| f.contains(name)) =>
-            {
-                Some(opt.old_attribute)
-            }
-            Mutation::Text { .. } if opt.character => Some(opt.old_character),
-            Mutation::Children { removed, .. } => {
-                if opt.subtree {
-                    self.removed
-                        .extend(removed.iter().take(MAX_RECORDS - self.removed.len()));
-                }
-                opt.children.then_some(false)
-            }
-            _ => None,
-        }
-    }
 }
 
 fn record(
@@ -348,10 +292,9 @@ pub(crate) fn harvest(ctx: &mut Context) -> JsResult<()> {
     };
     let mut active = state.active.borrow_mut();
     let mut docs = Vec::new();
-    for reg in active.iter().flat_map(|a| &a.targets) {
-        if reg.shared.doc()?.has_observations() && !docs.iter().any(|d| Rc::ptr_eq(d, &reg.shared))
-        {
-            docs.push(reg.shared.clone());
+    for doc in &*state.documents.borrow() {
+        if doc.doc()?.has_observations() {
+            docs.push(doc.clone());
         }
     }
     if docs.is_empty() {
@@ -368,9 +311,7 @@ pub(crate) fn harvest(ctx: &mut Context) -> JsResult<()> {
                 let mut interested = false;
                 let mut old = false;
                 for reg in &mut a.targets {
-                    if Rc::ptr_eq(&reg.shared, &doc)
-                        && let Some(want) = reg.interested(r)
-                    {
+                    if let Some(want) = reg.interested(&doc, r) {
                         interested = true;
                         old |= want;
                     }
@@ -407,7 +348,7 @@ pub(crate) fn harvest(ctx: &mut Context) -> JsResult<()> {
         || active
             .iter()
             .flat_map(|a| &a.targets)
-            .any(|t| !t.removed.is_empty());
+            .any(Registration::has_transients);
     if pending && !state.scheduled.replace(true) {
         ctx.enqueue_job(Job::PromiseJob(PromiseJob::new(notify)));
     }
@@ -418,23 +359,28 @@ fn notify(ctx: &mut Context) -> JsResult<JsValue> {
     let state = state(ctx)?;
     state.scheduled.set(false);
     let pending = state.pending.take();
+    {
+        let mut active = state.active.borrow_mut();
+        if active
+            .iter()
+            .flat_map(|a| &a.targets)
+            .any(Registration::has_transients)
+        {
+            for reg in active.iter_mut().flat_map(|a| &mut a.targets) {
+                reg.clear_transients();
+            }
+            state.refresh(&active)?;
+        }
+    }
     // Standalone realms have no EventLoop microtask budget.
     let Some(left) = state.remaining.get().checked_sub(1) else {
         for a in &mut *state.active.borrow_mut() {
             a.records.clear();
             a.bytes = 0;
-            for t in &mut a.targets {
-                t.removed.clear()
-            }
         }
         return Err(type_error("MutationObserver delivery limit exceeded"));
     };
     state.remaining.set(left);
-    for a in &mut *state.active.borrow_mut() {
-        for t in &mut a.targets {
-            t.removed.clear();
-        }
-    }
     let mut first_error = None;
     for object in pending {
         let records = take(&state, &object);
@@ -467,6 +413,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(Rc::new(State {
         proto,
         active: RefCell::default(),
+        documents: RefCell::default(),
         pending: RefCell::default(),
         scheduled: Cell::new(false),
         remaining: Cell::new(MAX_RECORDS),

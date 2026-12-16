@@ -257,3 +257,42 @@ fn split_text_queues_the_insertion_before_the_text_change() {
         "2|childList|true|true|characterData|true|abc|bc|a|after",
     );
 }
+
+#[test]
+fn adoption_keeps_transient_observers_only_until_delivery() {
+    check(
+        r#"
+        const doc=new DOMParser().parseFromString("<main></main>","text/html");
+        const parent=new MutationObserver(rs=>{
+            out.push("source",rs.length,rs[0].removedNodes[0]===p,rs[1].oldValue);
+            p.title="callback";
+        });
+        parent.observe(document.body,{childList:true,subtree:true,attributeOldValue:true});
+        const direct=new MutationObserver(rs=>out.push("direct",rs.length,rs[0].oldValue));
+        direct.observe(p,{subtree:true,childList:true,attributeOldValue:true});
+        doc.adoptNode(p);
+        p.title="moved";
+        Promise.resolve().then(()=>out.push("promise"));
+        "#,
+        "source|2|true|old|direct|2|old|promise",
+    );
+}
+
+#[test]
+fn transferred_observers_deduplicate_and_keep_the_old_parent_live() {
+    check(
+        r#"
+        const doc=new DOMParser().parseFromString("<main></main>","text/html");
+        const mo=new MutationObserver(()=>out.push("unexpected"));
+        mo.observe(document.body,{subtree:true,attributes:true});
+        mo.observe(p,{attributeOldValue:true,subtree:true,childList:true});
+        doc.adoptNode(p);p.title="other";
+        document.body.id="here";
+        const r=mo.takeRecords();
+        out.push(r.length,r[0].target===p,r[0].oldValue,r[1].target===document.body);
+        mo.disconnect();
+        p.title="no";document.body.id="no";
+        "#,
+        "2|true|old|true",
+    );
+}

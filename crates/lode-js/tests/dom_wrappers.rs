@@ -827,3 +827,49 @@ fn overlapping_snapshots_pin_matches_without_building_node_wrappers() {
     d.collect();
     assert!(ids.iter().all(|&id| d.get(id).is_none()));
 }
+
+#[test]
+fn failed_observation_cannot_register_a_hidden_target() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var root=document.body, a=root.firstChild, missed=0, mo=new MutationObserver(r=>missed+=r.length)").unwrap();
+    {
+        let _read = f.doc.borrow();
+        assert!(c.eval("mo.observe(a,{attributes:true})").is_err());
+    }
+    c.eval(
+        "var other=new MutationObserver(()=>{});other.observe(root,{childList:true});a.title='one'",
+    )
+    .unwrap();
+    assert_eq!(c.eval("missed"), Ok(Value::Number(0.0)));
+    c.eval("mo.observe(a,{attributes:true});a.title='two'")
+        .unwrap();
+    assert_eq!(c.eval("missed"), Ok(Value::Number(1.0)));
+}
+
+#[test]
+fn observer_logging_stops_on_a_source_with_no_remaining_targets() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var root=document.body,a=root.firstChild,seen=0,mo=new MutationObserver(r=>seen+=r.length);mo.observe(a,{attributes:true})").unwrap();
+    c.eval(
+        "var inert=new DOMParser().parseFromString('<main></main>','text/html');inert.adoptNode(a)",
+    )
+    .unwrap();
+    {
+        let mut d = f.doc.borrow_mut();
+        let n = d.create_text("unobserved");
+        d.append_child(f.body, n).unwrap();
+        assert!(!d.has_observations());
+    }
+    c.eval("document.adoptNode(a);root.appendChild(a)").unwrap();
+    {
+        let mut d = f.doc.borrow_mut();
+        let moved = d.node(f.body).last_child().unwrap();
+        assert_ne!(moved, f.a);
+        d.set_attribute(moved, "title", "new");
+        assert!(d.has_observations());
+    }
+    c.eval("0").unwrap();
+    assert_eq!(c.eval("seen"), Ok(Value::Number(1.0)));
+}
