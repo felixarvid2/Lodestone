@@ -13,7 +13,7 @@
         Decoder:TextDecoder,decode:bind(TextDecoder.prototype.decode),
         Params:URLSearchParams,params:bind(URLSearchParams.prototype.toString),
         fileName:field(File.prototype,"name"),blobSize:field(Blob.prototype,"size"),blobType:field(Blob.prototype,"type"),
-        customEntries:controls.entries,Form:HTMLFormElement,Button:HTMLButtonElement,Input:HTMLInputElement,
+        customEntries:controls.entries,
         WeakSet,activeForm:bind(WeakSet.prototype.has),beginForm:bind(WeakSet.prototype.add),endForm:bind(WeakSet.prototype.delete),
         checkAbort:bind(AbortSignal.prototype.throwIfAborted),
         Controller:AbortController,cancel:bind(AbortController.prototype.abort),signal:field(AbortController.prototype,"signal"),

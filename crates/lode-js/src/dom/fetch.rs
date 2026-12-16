@@ -5,6 +5,7 @@
 mod abort;
 mod event_source;
 pub(super) use event_source::BINDING as EVENT_SOURCE;
+mod controls;
 mod form_body;
 use abort::Signals;
 pub(super) use abort::watch_signal;
@@ -631,7 +632,13 @@ fn encode_parts(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
 
 pub(super) static API: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("fetch/api.js"),
-    hooks: &[beacon, super::web::blob_bytes, encode_parts, upload_bytes],
+    hooks: &[
+        beacon,
+        super::web::blob_bytes,
+        encode_parts,
+        upload_bytes,
+        controls::snapshot,
+    ],
 };
 
 pub(super) static XHR: super::lazy::Binding = super::lazy::Binding {

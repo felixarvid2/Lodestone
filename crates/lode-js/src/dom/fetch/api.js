@@ -1,6 +1,6 @@
 // Trusted bootstrap. Keep the network constructors private and route every
 // request and every request-header edit through the host's normalizer.
-(function (P, expose, C, beacon, blobBytes, encodeParts, uploadBytes) {
+(function (P, expose, C, beacon, blobBytes, encodeParts, uploadBytes, formControls) {
     "use strict";
     const RawRequest=C.RawRequest, start=C.start, streams=C.streams;
     const get=P.weakMapGet, set=P.weakMapSet, WeakMap=P.WeakMap;
@@ -195,18 +195,20 @@
         if(mustBeBlob)throw new Type("Filename requires a Blob");
         return bounded(str(v),1048576);
     }
+    function appendPair(list,size,pair){
+        const v=pair[1];
+        size+=pair[0].length+(typeof v==="string"?v.length:blobSize(v)+fileName(v).length+blobType(v).length);
+        if(list.length>=1024||size>1048576)throw new Type("FormData limit");
+        add(list,pair);
+        return size;
+    }
     function formEdit(form, name, value, mode, filename, mustBeBlob=false) {
         const data = required(formData,form);
         name = bounded(str(name),1048576);
         const pair=mode==="delete"?null:bare([name,field(value,filename,mustBeBlob)],null);
         const list=bare([],null),previous=data.list;
         let size=0,placed=false;
-        function add(p){
-            const v=p[1];
-            size+=p[0].length+(typeof v==="string"?v.length:blobSize(v)+fileName(v).length+blobType(v).length);
-            if(list.length>=1024||size>1048576)throw new Type("FormData limit");
-            list[list.length]=p;
-        }
+        function add(p){size=appendPair(list,size,p)}
         for(let i=0;i<previous.length;i++){
             const item=previous[i];
             if(mode==="append"||item[0]!==name)add(item);
@@ -217,7 +219,7 @@
     }
     const dispatchForm=P.dispatchEvent;
     const constructing=new C.WeakSet(), activeForm=C.activeForm, beginForm=C.beginForm, endForm=C.endForm;
-    const FormCtor=C.Form, HTMLButtonElement=C.Button, HTMLInputElement=C.Input, Exception=P.DOMException;
+    const Exception=P.DOMException;
     function setEventData(event,data){
         bare(event,FormDataEvent.prototype);
         define(event,"formData",{__proto__:null,value:data,enumerable:true});
@@ -232,37 +234,23 @@
         }
     }
     function populate(fd,form,submitter){
-        const controls=form.elements;
-        for(let i=0;i<controls.length;i++){
-            const c=controls[i],name=c.getAttribute("name");
-            const entries=customEntries(c);
-            if(entries){
-                for(let j=0;j<entries.length;j++){
-                    const pair=entries[j];if(pair[0])formEdit(fd,pair[0],pair[1],"append");
+        const items=formControls(form,submitter), list=get(formData,fd).list;
+        let size=0;
+        function append(k,v){size=appendPair(list,size,tuple(k,v))}
+        for(let i=0;i<items.length;i+=2){
+            const name=items[i],value=items[i+1];
+            if(name===null){
+                const entries=customEntries(value);
+                if(entries)for(let j=0;j<entries.length;j++){
+                    const pair=entries[j];
+                    if(pair[0])append(pair[0],pair[1]);
                 }
-                continue;
-            }
-            if(c.matches(":disabled")||c.hasAttribute("disabled"))continue;
-            if(c===submitter){
-                if(c.type==="image"){
-                    const prefix=name?name+".":"";
-                    formEdit(fd,prefix+"x","0","append");formEdit(fd,prefix+"y","0","append");
-                }else if(name)formEdit(fd,name,c.value,"append");
-                continue;
-            }
-            if(!name||!token(/^(input|select|textarea)$/,c.localName))continue;
-            const t=lower(c.getAttribute("type")||"text");
-            if(token(/^(button|reset|submit|image)$/,t))continue;
-            if(t==="file"){
-                const files=c.files;
-                if(!files?.length)formEdit(fd,name,blobBytes(new AB(0),"fromBytes","application/octet-stream","",0),"append");
-                else for(let j=0;j<files.length;j++)formEdit(fd,name,files[j],"append");
-            }else if(c.localName==="select"){
-                const opts=c.selectedOptions;
-                for(let j=0;j<opts.length;j++)if(!opts[j].matches(":disabled"))formEdit(fd,name,opts[j].value,"append");
-            }else {
-                const check=t==="checkbox"||t==="radio";
-                if(!check||c.checked)formEdit(fd,name,check&&!c.hasAttribute("value")?"on":c.value,"append");
+            }else if(typeof value==="string"){
+                append(name,value);
+            }else if(value===null){
+                append(name,blobBytes(new AB(0),"fromBytes","application/octet-stream","",0));
+            }else{
+                for(let j=0;j<value.length;j++)append(name,value[j]);
             }
         }
     }
@@ -271,11 +259,6 @@
             const data={__proto__:null,list:bare([],null)};
             set(formData,this,data);
             if(form===undefined)return;
-            if(!(form instanceof FormCtor))throw new Type("Expected a form");
-            if(submitter!=null){
-                if(!(submitter instanceof HTMLButtonElement||submitter instanceof HTMLInputElement)||!token(/^(submit|image)$/,submitter.type))throw new Type("Expected a submitter");
-                if(submitter.form!==form)throw new Exception("Different form","NotFoundError");
-            }
             if(activeForm(constructing,form))throw new Exception("Already constructing","InvalidStateError");
             beginForm(constructing,form);
             try{

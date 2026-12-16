@@ -39,19 +39,24 @@ pub(in crate::dom) fn sweep(ctx: &Context) {
     }
 }
 
+/// A genuine FileList for the current selection, without reading any public property.
+pub(in crate::dom) fn list(ctx: &Context, s: &Rc<Shared>, doc: &Document, id: NodeId) -> JsValue {
+    if doc.files_selected(id)
+        && let Some(state) = ctx.get_data::<Selections>()
+        && let Some(selection) = state.0.borrow().get(&(Rc::as_ptr(s), id))
+    {
+        return selection.list.clone().into();
+    }
+    JsValue::null()
+}
+
 /// Read the selected list, clear it with null or install a nonempty one.
 /// Only the private picker binding can pass a list, after its brand check.
 pub(super) fn access(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = control(&args[1], "input")?;
     let key = (Rc::as_ptr(&s), id);
     let Some(value) = args.get(2) else {
-        if s.doc()?.files_selected(id)
-            && let Some(state) = ctx.get_data::<Selections>()
-            && let Some(selection) = state.0.borrow().get(&key)
-        {
-            return Ok(selection.list.clone().into());
-        }
-        return Ok(JsValue::null());
+        return Ok(list(ctx, &s, &*s.doc()?, id));
     };
     if value.is_null() {
         s.doc_mut()?.set_files_selected(id, false);
