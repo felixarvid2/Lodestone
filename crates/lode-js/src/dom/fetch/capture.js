@@ -6,6 +6,7 @@
     const field=(proto,key)=>bind(Object.getOwnPropertyDescriptor(proto,key).get);
     return Object.freeze({__proto__:null,
         streams,RawRequest:Request,start:fetch,Promise,navigator,
+        headerEntries:bind(Headers.prototype.entries),
         tag:Symbol.toStringTag,viewKind:field(Object.getPrototypeOf(Uint8Array.prototype),Symbol.toStringTag),
         ArrayBuffer,isView:ArrayBuffer.isView,
         encode:TextEncoder.prototype.encode.bind(new TextEncoder()),

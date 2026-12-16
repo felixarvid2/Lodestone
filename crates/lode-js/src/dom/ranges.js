@@ -358,40 +358,51 @@
         }
         apply(paintHighlights,null,rows);
     }
+    function fixedState(o){
+        const s=get(fixed,o);
+        if(!s)throw new Invalid("StaticRange expected");
+        return s;
+    }
     class StaticRange {
         constructor(o){
-            if(!o||o.startOffset===undefined||o.endOffset===undefined)throw new Invalid("Missing endpoints");
-            const a=o.startContainer,b=o.endContainer,x=o.startOffset>>>0,y=o.endOffset>>>0;
+            if(!o)throw new Invalid("Missing endpoints");
+            const b=o.endContainer,end=o.endOffset;
+            if(end===undefined)throw new Invalid("Missing end offset");
+            const y=end>>>0,a=o.startContainer,start=o.startOffset;
+            if(start===undefined)throw new Invalid("Missing start offset");
+            const x=start>>>0;
             root(a);root(b);
             if(type(a)===10||type(b)===10)fail("InvalidNodeTypeError");
             set(fixed,this,{__proto__:null,a,x,b,y});
         }
-        get startContainer(){return get(fixed,this).a}
-        get endContainer(){return get(fixed,this).b}
-        get startOffset(){return get(fixed,this).x}
-        get endOffset(){return get(fixed,this).y}
-        get collapsed(){const p=get(fixed,this);return p.a===p.b&&p.x===p.y}
+        get startContainer(){return fixedState(this).a}
+        get endContainer(){return fixedState(this).b}
+        get startOffset(){return fixedState(this).x}
+        get endOffset(){return fixedState(this).y}
+        get collapsed(){const p=fixedState(this);return p.a===p.b&&p.x===p.y}
     }
     function checkRange(r){if(!get(fixed,r)&&!get(states,r)?.handle)throw new Invalid("Range expected")}
     class Highlight extends P.EventTarget{
         constructor(...args){
-            super();
+            const target=K.construct(P.EventTarget,[],new.target);
             const ranges=new SetCtor();
             for(let i=0;i<args.length;i++){const r=args[i];checkRange(r);setAdd(ranges,r);if(setSize(ranges)>64)quota();}
-            set(groups,this,{__proto__:null,ranges,priority:0,type:"highlight"});
+            set(groups,target,{__proto__:null,ranges,priority:0,type:"highlight"});
+            return target;
         }
         get priority(){return group(this).priority}
         set priority(n){group(this).priority=n|0;refresh()}
         get type(){return group(this).type}
         set type(t){
+            const s=group(this);
             t=toStr(t);
-            for(let i=0;i<highlightTypes.length;i++)if(highlightTypes[i]===t)group(this).type=t;
+            for(let i=0;i<highlightTypes.length;i++)if(highlightTypes[i]===t)s.type=t;
         }
         get size(){return setSize(group(this).ranges)}
         has(r){return setHas(group(this).ranges,r)}
         add(r){
-            checkRange(r);
             const s=group(this).ranges;
+            checkRange(r);
             if(setHas(s,r))return this;
             if(setSize(s)>=64)quota();
             setAdd(s,r);
@@ -400,37 +411,54 @@
         }
         delete(r){if(!setDelete(group(this).ranges,r))return false;refresh();return true}
         clear(){setClear(group(this).ranges);refresh()}
-        keys(){return this.values()}
         values(){return setValues(group(this).ranges)}
         entries(){return setEntries(group(this).ranges)}
-        [P.iterator](){return this.values()}
-        forEach(fn,arg){eachSet(group(this).ranges,r=>apply(fn,arg,[r,r,this]))}
+        forEach(fn,arg){
+            const ranges=group(this).ranges;
+            if(typeof fn!=="function")throw new Invalid("Expected callback");
+            eachSet(ranges,r=>apply(fn,arg,[r,r,this]));
+        }
+    }
+    // One registry per realm. The exposed object is the receiver, not the
+    // backing Map and not an arbitrary inheritor of the interface prototype.
+    function currentRegistry(o){
+        if(o!==exposedRegistry)throw new Invalid("HighlightRegistry expected");
+        return registry;
     }
     class HighlightRegistry{
         constructor(t){if(t!==token)throw new Invalid("Illegal constructor")}
-        get size(){return mapSize(registry)}
-        get(k){return mapGet(registry,toStr(k))}
-        has(k){return mapHas(registry,toStr(k))}
+        get size(){return mapSize(currentRegistry(this))}
+        get(k){return mapGet(currentRegistry(this),toStr(k))}
+        has(k){return mapHas(currentRegistry(this),toStr(k))}
         set(k,h){
+            const entries=currentRegistry(this);
             k=toStr(k);group(h);
-            const old=mapGet(registry,k);
-            if((!old&&mapSize(registry)>=32)||k.length>128)quota();
-            mapSet(registry,k,h);
-            try{refresh()}catch(e){if(old)mapSet(registry,k,old);else mapDelete(registry,k);throw e}
+            const old=mapGet(entries,k);
+            if((!old&&mapSize(entries)>=32)||k.length>128)quota();
+            mapSet(entries,k,h);
+            try{refresh()}catch(e){if(old)mapSet(entries,k,old);else mapDelete(entries,k);throw e}
             return this;
         }
-        delete(k){if(!mapDelete(registry,toStr(k)))return false;refresh();return true}
-        clear(){mapClear(registry);refresh()}
-        entries(){return mapEntries(registry)}
-        keys(){return mapKeys(registry)}
-        values(){return mapValues(registry)}
-        [P.iterator](){return this.entries()}
-        forEach(fn,arg){eachMap(registry,(h,k)=>apply(fn,arg,[h,k,this]))}
+        delete(k){if(!mapDelete(currentRegistry(this),toStr(k)))return false;refresh();return true}
+        clear(){mapClear(currentRegistry(this));refresh()}
+        entries(){return mapEntries(currentRegistry(this))}
+        keys(){return mapKeys(currentRegistry(this))}
+        values(){return mapValues(currentRegistry(this))}
+        forEach(fn,arg){
+            const entries=currentRegistry(this);
+            if(typeof fn!=="function")throw new Invalid("Expected callback");
+            eachMap(entries,(h,k)=>apply(fn,arg,[h,k,this]));
+        }
     }
+    const exposedRegistry=new HighlightRegistry(token);
+    function alias(p,key,value){def(p,key,{__proto__:null,value,configurable:true,writable:true})}
+    alias(Highlight.prototype,"keys",Highlight.prototype.values);
+    alias(Highlight.prototype,P.iterator,Highlight.prototype.values);
+    alias(HighlightRegistry.prototype,P.iterator,HighlightRegistry.prototype.entries);
     install(P.global,"StaticRange",StaticRange);
     install(P.global,"Highlight",Highlight);
     install(P.global,"HighlightRegistry",HighlightRegistry);
-    share(P.css,"highlights",{__proto__:null,value:new HighlightRegistry(token),configurable:true,enumerable:true});
+    share(P.css,"highlights",{__proto__:null,value:exposedRegistry,configurable:true,enumerable:true});
     // Private editing operations. An editor snapshot must be read again
     // after dispatching beforeinput. The live range may have moved or been
     // replaced by the listener. Never expose a boundary handle to a caller.
