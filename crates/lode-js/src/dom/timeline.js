@@ -1,6 +1,6 @@
 // Separate buffers keep a page that fills Resource Timing from evicting
 // User Timing marks. Native records have already passed the origin filter.
-(function(P,expose,C,takeNative,initialURL){
+(function(P,expose,C,takeNative,initialURL,bufferHandler){
     "use strict";
     const p=C.p, def=P.defineProperty, freeze=P.freeze, apply=P.reflectApply;
     const mark=C.mark, measure=C.measure, user=C.user;
@@ -212,12 +212,10 @@
         }
         return make(PerformanceResourceTiming,obj);
     }
-    const target=new P.EventTarget();
-    let handler=null;
     const events={
-        addEventListener(type,fn,opts){drain();return P.addEventListener(target,type,fn,opts)},
-        removeEventListener(type,fn,opts){return P.removeEventListener(target,type,fn,opts)},
-        dispatchEvent(ev){return P.dispatchEvent(target,ev)}
+        addEventListener(type,fn,opts){drain();return P.addEventListener(p,type,fn,opts)},
+        removeEventListener(type,fn,opts){return P.removeEventListener(p,type,fn,opts)},
+        dispatchEvent(ev){return P.dispatchEvent(p,ev)}
     };
     const names=keysOf(events);
     for(let i=0;i<names.length;i++){
@@ -225,8 +223,8 @@
         expose(p,k,{__proto__:null,value:events[k],configurable:true});
     }
     expose(p,"onresourcetimingbufferfull",{__proto__:null,configurable:true,
-        get(){return handler},
-        set(fn){drain();handler=typeof fn==="function"?fn:null}
+        get(){return bufferHandler(p)},
+        set(fn){drain();bufferHandler(p,fn)}
     });
     // Resource Timing maintains a secondary buffer while its notification
     // is pending. Observers already received these entries. Never emit again.
@@ -238,8 +236,7 @@
             while(i<waiting.length){
                 if(resources.length>=capacity){
                     const ev=new E("resourcetimingbufferfull");
-                    P.dispatchEvent(target,ev);
-                    if(handler)apply(handler,p,[ev]);
+                    P.dispatchEvent(p,ev);
                 }
                 // A listener may have cleared or enlarged the primary buffer.
                 // Without progress discard the rest of this batch.

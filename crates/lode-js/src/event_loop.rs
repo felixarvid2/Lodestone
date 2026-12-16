@@ -753,7 +753,7 @@ fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
         ctx.register_global_builtin_callable(name, len, NativeFunction::from_fn_ptr(f))?;
     }
     let origin = NativeFunction::from_fn_ptr(performance_time_origin).to_js_function(ctx.realm());
-    let performance = ObjectInitializer::new(ctx)
+    let performance = crate::dom::performance_object(ctx)
         .function(
             NativeFunction::from_fn_ptr(performance_now),
             js_string!("now"),

@@ -1026,3 +1026,41 @@ fn custom_element_reactions_of_a_cross_origin_definition_do_not_reach_the_page()
         check(mock, &["Error: SECRET-CE", "page ran"]);
     });
 }
+
+#[test]
+fn performance_handler_replacement_uses_the_assigning_scripts_error_policy() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                window.onerror=(message,file,line,col,error)=>{{
+                    console.log(message.includes("detail")?"detail":message,
+                        file||"-",error===null);
+                    return true;
+                }};
+                performance.onresourcetimingbufferfull=()=>console.log("first");
+                performance.addEventListener("resourcetimingbufferfull",()=>console.log("next"));
+            </script>
+            <script src="{CDN}"></script>
+            <script>performance.dispatchEvent(new Event("resourcetimingbufferfull"))</script>
+            <script src=code></script>
+            <script>performance.dispatchEvent(new Event("resourcetimingbufferfull"))</script>
+        "#
+            ),
+            "",
+        );
+        let handler = br#"performance.onresourcetimingbufferfull=()=>{throw Error("detail")}"#;
+        mock.respond(CDN, 200, &[JS], handler);
+        mock.respond(SOURCE, 200, &[JS], handler);
+        check(
+            mock,
+            &[
+                "Script error. - true",
+                "next",
+                "detail https://a.test/dir/code false",
+                "next",
+            ],
+        );
+    });
+}

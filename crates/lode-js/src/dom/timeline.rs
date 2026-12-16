@@ -135,10 +135,14 @@ fn initial_url(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("timeline.js"),
-    hooks: &[take, initial_url],
+    hooks: &[take, initial_url, super::event_handlers::buffer_handler],
 };
 
-pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<()> {
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    event_target: &boa_engine::JsObject,
+) -> JsResult<()> {
     use super::lazy::{self, HIDDEN, METHOD, READ_ONLY};
     let g = ctx.global_object();
     let Some(p) = g
@@ -151,6 +155,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
         return Ok(());
     };
     let detached = mark.0.clone();
+    p.set_prototype(Some(event_target.clone()));
     ctx.insert_data(Timeline::default());
     let original = lazy::capture(
         ctx,
