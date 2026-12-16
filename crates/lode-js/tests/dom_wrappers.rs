@@ -996,3 +996,81 @@ fn enumerated_names_survive_host_edits_and_released_slots() {
     }
     assert_eq!(c.eval("!('a' in names) && !Object.hasOwn(names,'a') && names.fresh===names[0] && Object.getOwnPropertyNames(names).join()==='0,fresh'"),Ok(Value::Bool(true)));
 }
+
+#[test]
+fn live_form_lists_invalidate_on_host_association_without_a_tree_edit() {
+    let f = fixture();
+    let extra = {
+        let mut d = f.doc.borrow_mut();
+        let form = d.create_element("form", vec![]);
+        let input = d.create_element("input", vec![Attribute::new("name", "g")]);
+        let extra = d.create_element("x-input", vec![Attribute::new("name", "g")]);
+        d.append_child(f.body, form).unwrap();
+        d.append_child(form, input).unwrap();
+        d.append_child(form, extra).unwrap();
+        extra
+    };
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval("var list=document.forms[0].elements; list.length===1 && list.g===list[0]"),
+        Ok(Value::Bool(true))
+    );
+    {
+        let mut d = f.doc.borrow_mut();
+        let revision = d.tree_revision();
+        let before = d.form_association_revision();
+        assert!(d.associate_control(extra));
+        assert_eq!(d.tree_revision(), revision);
+        let associated = d.form_association_revision();
+        assert_ne!(before, associated);
+        assert!(d.set_custom_entries(extra, vec![("g".into(), "value".into())]));
+        assert!(d.associate_control(extra));
+        assert_eq!(d.form_association_revision(), associated);
+    }
+    assert_eq!(
+        c.eval("list.length===2 && list.g instanceof RadioNodeList && list.g[1]===list[1] && list.g[1].localName==='x-input'"),
+        Ok(Value::Bool(true))
+    );
+    {
+        let _hold = f.doc.borrow_mut();
+        for src in [
+            "list.length",
+            "list.g",
+            "list[1]",
+            "Object.getOwnPropertyNames(list)",
+        ] {
+            assert!(c.eval(src).is_err(), "{src}");
+        }
+    }
+    c.eval("list=null;document.forms[0].remove();true").unwrap();
+    c.collect_garbage();
+    let mut d = f.doc.borrow_mut();
+    let before = d.form_association_revision();
+    d.take_mutations();
+    d.collect();
+    assert!(!d.contains(extra));
+    assert_ne!(before, d.form_association_revision());
+}
+
+#[test]
+fn a_large_form_name_index_falls_back_to_the_same_controls() {
+    let f = fixture();
+    {
+        let mut d = f.doc.borrow_mut();
+        let form = d.create_element("form", vec![]);
+        d.append_child(f.body, form).unwrap();
+        for name in ["x".repeat(1 << 20), "group".to_owned(), "group".to_owned()] {
+            let input = d.create_element("input", vec![Attribute::new("name", name)]);
+            d.append_child(form, input).unwrap();
+        }
+    }
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval("var list=document.forms[0].elements; list.length===3 && list.group.length===2 && list.group[0]===list[1] && list.group.item(1)===list[2] && list[0].name.length===1048576 && list.namedItem(list[0].name)===list[0]"),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(
+        c.eval("list[0].name='group';list.group.length===3 && list.group[0]===list[0]"),
+        Ok(Value::Bool(true))
+    );
+}

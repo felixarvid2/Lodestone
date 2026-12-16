@@ -192,6 +192,14 @@ before checking visibility because a prototype lookup can run page code.
 Descriptor reads for an enumeration can reuse one first-match table per
 realm. A form association or selection change can leave the tree revision
 unchanged, so these lists recheck the current state.
+The per-document form index relies on both `tree_revision` and
+`form_association_revision`. It reuses the control IDs returned by the
+core for the last form and stores no control values. A custom element
+upgrade can introduce a new associated control without a tree edit.
+Form lookup drops the optional name index above 1 MiB of distinct names
+and scans the same controls. A radio value read always checks the
+current state, even on a name hit.
+
 The specialized form proxies follow the same rules except for option writes, which
 go through the select edit hook. Create a list with `new_by_tag_name`,
 `new_by_class_name` or `new_static_list`; to add another live query add a `Source` variant and its

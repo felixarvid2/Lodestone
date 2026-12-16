@@ -1790,3 +1790,49 @@ fn named_option_descriptors_follow_selection_and_attribute_changes() {
     "###,
     );
 }
+
+#[test]
+fn form_membership_is_in_document_order_and_invalidated_by_attribute_edits() {
+    check(
+        r###"
+
+    m.innerHTML='<input name=z form=f><form id=f><input id=x name=x><input name=g><input name=g></form><form id=h></form>';
+    const f=m.children[1], other=m.lastChild, all=f.elements, outside=m.firstChild, one=all[1], group=all.g;
+    ok(all.length===4 && all.x===one && all.z===outside && group.length===2,"initial");
+    ok(Object.getOwnPropertyDescriptor(all,"x").value===one,"duplicate id and name");
+    outside.setAttribute("form","h");
+    ok(other.elements[0]===outside && all.length===3 && all[0]===one && all.z===undefined,"owner");
+    one.id="renamed";one.name="g";
+    ok(all.x===undefined && all.renamed===one && group[0]===one && group.length===3,"rename");
+    f.append(one);
+    ok(group[2]===one && all.g[2]===one && group.length===3,"reorder");
+    f.remove();
+    ok(all.renamed===one && group[2]===one,"detached");
+    const doc=new DOMParser().parseFromString("<main></main>","text/html");
+    doc.adoptNode(f);one.remove();
+    ok(group.length===2 && !all.renamed && all[0]===group[0],"adoption");
+    "###,
+    );
+}
+
+#[test]
+fn cached_membership_does_not_cache_radio_state_or_omit_new_custom_controls() {
+    check(
+        r###"
+
+    m.innerHTML='<form><input type=radio name=g value=a checked><x-tool name=z></x-tool><input type=radio name=g value=b></form>';
+    const f=m.firstChild,l=f.elements, r=l.g, node=f.children[1];
+    ok(l.length===2 && r.value==="a" && !l.z,"before association");
+    class Tool extends HTMLElement {
+        static formAssociated=true;
+        constructor(){super();this.internals=this.attachInternals();}
+    }
+    customElements.define("x-tool",Tool);
+    ok(l.length===3 && l.z===node && l[1]===node,"after association");
+    r[1].checked=true;
+    ok(r.value==="b" && l.g[1]===r[1],"user state");
+    f.reset();
+    ok(r.value==="a","reset");
+    "###,
+    );
+}

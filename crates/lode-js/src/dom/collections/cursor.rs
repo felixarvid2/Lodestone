@@ -50,11 +50,14 @@ impl Cursor {
         src: &Source,
     ) -> usize {
         if !src.tree_only() {
-            return src.iter(d, root, None).count();
+            if let Some(ids) = src.control_ids(shared, d, root) {
+                return ids.len();
+            }
+            return src.iter(shared, d, root, None).count();
         }
         self.with(shared, d, root, |p| {
             *p.length
-                .get_or_insert_with(|| src.iter(d, root, None).count())
+                .get_or_insert_with(|| src.iter(shared, d, root, None).count())
         })
     }
 
@@ -67,7 +70,10 @@ impl Cursor {
         i: usize,
     ) -> Option<NodeId> {
         if !src.tree_only() {
-            return src.iter(d, root, None).nth(i);
+            if let Some(ids) = src.control_ids(shared, d, root) {
+                return ids.get(i).copied();
+            }
+            return src.iter(shared, d, root, None).nth(i);
         }
         self.with(shared, d, root, |p| {
             if p.length.is_some_and(|len| i >= len) {
@@ -81,7 +87,7 @@ impl Cursor {
                 Some((j, id)) if j < i => (j + 1, Some(id)),
                 _ => (0, None),
             };
-            let id = src.iter(d, root, after).nth(i - start)?;
+            let id = src.iter(shared, d, root, after).nth(i - start)?;
             p.last = Some((i, id));
             Some(id)
         })
