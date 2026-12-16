@@ -562,3 +562,67 @@ fn dialog_operations_require_an_actual_dialog() {
     "###,
     );
 }
+
+#[test]
+fn aria_references_do_not_survive_author_attribute_writes() {
+    check(
+        r###"
+        m.ariaControlsElements=[a,b];
+        m.ariaActiveDescendantElement=a;
+        m.setAttribute("ARIA-CONTROLS","");
+        ok(m.ariaControlsElements.length===0,"same-value attribute write");
+        ok(m.ariaActiveDescendantElement===a,"unrelated reference intact");
+        m.removeAttribute("aria-activedescendant");
+        m.setAttribute("aria-activedescendant","");
+        ok(m.ariaActiveDescendantElement===null,"remove and reinsert");
+        m.ariaLabelledByElements=[a];
+        ok(m.attributes.getNamedItem("aria-labelledby").value==="","empty attribute");
+        m.ariaLabelledBy="";
+        ok(m.ariaLabelledByElements.length===0,"reflected string write");
+        m.ariaControlsElements=[b];
+        throws("QuotaExceededError",()=>{m.ariaControlsElements=Array(257).fill(a)});
+        ok(m.ariaControlsElements[0]===b,"oversize write is atomic");
+        m.setAttribute("aria-controls","a b");
+        ok(m.ariaControlsElements[0]===a&&m.ariaControlsElements[1]===b,"id fallback");
+        class X extends HTMLElement{constructor(){super();this.i=this.attachInternals()}}
+        customElements.define("x-refs",X);
+        let x=d.createElement("x-refs");m.append(x);
+        x.ariaControlsElements=[b];x.i.ariaControlsElements=[a];
+        x.setAttribute("aria-controls","");
+        ok(!x.ariaControlsElements.length&&x.i.ariaControlsElements[0]===a,"independent defaults");
+        x.i.ariaControls="";
+        ok(!x.i.ariaControlsElements.length,"default was cleared");
+    "###,
+    );
+}
+#[test]
+fn aria_weak_targets_are_not_pinned_by_a_live_source() {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(|| {
+            let d = lode_html::parse_document("<!doctype html><body><main></main>").document;
+            let doc = Rc::new(RefCell::new(d));
+            let mut js = JsContext::new(Limits::default());
+            js.attach_document(doc.clone()).unwrap();
+            js.eval(
+                r#"const source=document.querySelector("main");(()=>{
+            const t=document.createElement("i");
+            source.append(t);source.ariaControlsElements=[t];
+            t.remove();
+        })();true"#,
+            )
+            .unwrap();
+            js.collect_garbage();
+            doc.borrow_mut().collect();
+            assert_eq!(js.tracked_wrappers(), 2, "only document and source");
+            assert_eq!(
+                js.eval(
+                    "source.append(document.createElement('i'));source.ariaControlsElements.length"
+                ),
+                Ok(Value::Number(0.))
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

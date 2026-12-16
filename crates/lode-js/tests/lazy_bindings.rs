@@ -174,6 +174,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof document.body.ariaLabel",
         "typeof CompositionEvent",
         "typeof ToggleEvent",
         "typeof PromiseRejectionEvent",
@@ -393,6 +394,10 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
         "typeof PromiseRejectionEvent",
+        "document.body.ariaLabel='one';document.body.ariaLabel+document.body.role",
+        "document.body.ariaControlsElements=[document.body];String(document.body.ariaControlsElements[0]===document.body)",
+        "delete Element.prototype.ariaLabel;typeof document.body.role + typeof document.body.ariaLabel",
+        "const i=Object.getOwnPropertyDescriptor(ElementInternals.prototype,'ariaChecked').get;try{i.call(document.body)}catch(e){e.name}",
         "typeof CompositionEvent+document.designMode+document.body.contentEditable",
         "delete window.CompositionEvent;document.body.contentEditable='plaintext-only';typeof window.CompositionEvent",
         "document.designMode='on';String(document.body.isContentEditable)+typeof CompositionEvent",
@@ -582,6 +587,7 @@ fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
     on_big_stack(|| {
         let cases = [
             "Object.freeze(Element.prototype); String(document.body.hasPointerCapture(77))",
+            "Object.freeze(Element.prototype); document.body.ariaLabel='v'; document.body.ariaLabel",
             "Object.freeze(HTMLDialogElement.prototype);const d=document.createElement('dialog');d.returnValue='v';d.returnValue",
             "Object.freeze(TouchList.prototype); String(new TouchList().item(0))",
             "Object.freeze(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
@@ -677,6 +683,8 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof document.body.ariaLabel",
+            "typeof document.body.ariaControlsElements",
             "typeof CompositionEvent",
             "typeof document.body.contentEditable",
             "typeof document.designMode",

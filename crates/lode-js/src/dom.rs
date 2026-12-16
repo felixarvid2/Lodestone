@@ -78,6 +78,7 @@
 //! build) and [`MAX_SELECTOR_BYTES`]. All mutations go through [`Document`]'s mutation API, so
 //! the mutation log sees them.
 
+mod aria;
 mod canvas;
 mod capture;
 mod collections;
@@ -815,6 +816,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     fetch::install_signals(ctx)?;
     sheets::install(ctx, &lazy, &protos)?;
     custom::install(ctx, &lazy)?;
+    aria::install(ctx, &lazy, &protos.element, &custom::form_controls(ctx)?)?;
     markup::xml::install(ctx)?;
     dialogs::install(ctx)?;
     canvas::install(ctx, &lazy, &protos.canvas)?;

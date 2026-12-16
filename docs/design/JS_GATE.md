@@ -399,6 +399,12 @@ lists the shared properties in definition order. Examples include
   script has read `visualViewport`. Resizing a window without observers needs no geometry
   binding. Forms, ranges and navigation bind method stand-ins without calling them.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `aria.js` installs the ARIA attributes and element references on
+  Element and ElementInternals. Direct references use weak generational
+  node IDs in the document. An attribute write, even to the same empty
+  string, clears that explicit list without changing internals defaults.
+  Every read checks the current tree scope. Removed and collected targets
+  cannot be replaced by a later element reusing the same node slot.
 - `attributes.js` installs `Element.attributes`, `Attr` and `NamedNodeMap` together.
   `traversal.js` captures the attribute operations when attaching the document. XPath uses
   the same private attribute cache. Ordinary node queries need no attribute wrappers.
