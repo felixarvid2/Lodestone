@@ -36,7 +36,7 @@ fn submitter(form: NodeId, shared: &Rc<Shared>, arg: &JsValue) -> JsResult<Optio
     Ok(Some(id))
 }
 
-// Dense private pairs: a string value is text, a FileList or null denotes
+// Dense private pairs: a string value is text, a selection record or null denotes
 // a file input, and a null name precedes a form-associated custom element.
 // Bound the intermediate strings in UTF-16 units. The binding charges the
 // expanded file and custom entries against the same budget before dispatch.
@@ -134,7 +134,7 @@ pub(super) fn snapshot(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
                     };
                     out.text(name, value)?;
                 }
-                InputType::File => out.push(name, selection::list(ctx, &shared, &doc, id))?,
+                InputType::File => out.push(name, selection::record(ctx, &shared, &doc, id))?,
                 InputType::Range | InputType::Color => {
                     out.text(name, &forms::control_value(&doc, id).unwrap_or_default())?
                 }

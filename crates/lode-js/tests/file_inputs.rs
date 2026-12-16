@@ -327,3 +327,69 @@ fn adopted_inputs_keep_dirty_values_checkedness_and_selection_until_reset() {
         );
     });
 }
+
+#[test]
+fn file_list_methods_require_a_real_receiver_and_item_requires_an_index() {
+    page(|c, _| {
+        check(
+            c,
+            r#"
+          const selected=document.querySelector("input").files;
+          const p=FileList.prototype, desc=Object.getOwnPropertyDescriptor(p,"length");
+          const throws=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+          const fake=Object.create(p);
+          let reads=0;
+          desc && desc.enumerable && desc.configurable && desc.set===undefined &&
+            desc.get.call(selected)===1 && !Object.hasOwn(selected,"length") &&
+            Object.prototype.toString.call(selected)==="[object FileList]" &&
+            throws(()=>new FileList()) && throws(()=>desc.get.call(fake)) &&
+            throws(()=>p[Symbol.iterator].call(fake)) && throws(()=>selected.item()) &&
+            throws(()=>p.item.call(fake,{valueOf(){reads++}})) && !reads &&
+            selected.item(undefined)===selected[0] && selected.item(-1)===null &&
+            selected.item(4294967296)===selected[0]
+        "#,
+        );
+    });
+}
+
+#[test]
+fn file_list_consumers_ignore_shadowed_length_and_file_metadata() {
+    page(|c, _| {
+        check(
+            c,
+            r#"
+          const [a,b]=document.querySelectorAll("input"), list=a.files, file=list[0];
+          let traps=0;
+          const trap=()=>{traps++;throw new Error("public getter")};
+          Object.defineProperty(list,"length",{get:trap});
+          Object.defineProperty(file,"name",{get:trap});
+          b.files=list;
+          a.value="";
+          b.files===list && b.value==="C:\\fakepath\\chosen.png" &&
+              list.item(0)===file && Array.from(list)[0]===file && !traps
+        "#,
+        );
+    });
+}
+
+#[test]
+fn picker_members_reject_foreign_receivers_before_converting_arguments() {
+    page(|c, _| {
+        check(
+            c,
+            r#"
+          const proto=HTMLInputElement.prototype;
+          const div=document.createElement("div"), plain=document.createElement("input");
+          const rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+          let touched=false;
+          const arg={toString(){touched=true;return "bad"}};
+          ["files","accept","multiple","webkitdirectory","value"].every(key=>{
+              const d=Object.getOwnPropertyDescriptor(proto,key);
+              return rejects(()=>d.get.call(div))&&rejects(()=>d.set.call(div,arg));
+          }) && rejects(()=>proto.showPicker.call(div)) && !touched &&
+          rejects(()=>{plain.files={}}) && rejects(()=>{plain.accept=Symbol()}) &&
+          plain.files===null && !div.hasAttribute("accept") && !div.hasAttribute("multiple")
+        "#,
+        );
+    });
+}
