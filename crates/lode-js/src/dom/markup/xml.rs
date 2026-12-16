@@ -158,6 +158,27 @@ pub(in crate::dom) fn attribute_namespace<'a>(
         Some(p) => resolve(doc, id, p),
     }
 }
+
+pub(in crate::dom) fn find_attribute<'a>(
+    doc: &Document,
+    id: NodeId,
+    e: &'a ElementData,
+    ns: &str,
+    local: &str,
+) -> Option<&'a Attribute> {
+    // Default element namespaces do not qualify unprefixed attributes.
+    // Match a local name before doing any ancestor walks.
+    e.attrs.iter().find(|a| {
+        if a.name != local {
+            return false;
+        }
+        match attribute_namespace(doc, id, e, a) {
+            Some(uri) => uri == ns,
+            None => a.prefix.is_none() && ns.is_empty(),
+        }
+    })
+}
+
 pub(in crate::dom) fn construct(
     target: &JsValue,
     _: &[JsValue],
@@ -316,20 +337,11 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             (e.namespace == Namespace::Xml && !prefix.is_empty()).then(|| prefix.to_owned()),
         ));
     }
-    if action == "attribute" {
-        let ns = text(2);
-        let local = text(3);
-        // Default element namespaces do not qualify unprefixed attributes.
-        // Match a local name before doing any ancestor walks.
-        let attr = e.attrs.iter().find(|a| {
-            if a.name != local {
-                return false;
-            }
-            match attribute_namespace(&doc, id, e, a) {
-                Some(uri) => uri == ns,
-                None => a.prefix.is_none() && ns.is_empty(),
-            }
-        });
+    if matches!(action.as_str(), "attribute" | "hasAttribute") {
+        let attr = find_attribute(&doc, id, e, &text(2), &text(3));
+        if action == "hasAttribute" {
+            return Ok(attr.is_some().into());
+        }
         return Ok(dom::string_or_null(attr.map(|a| a.value.clone())));
     }
     let ns = if action == "lookup" {
@@ -381,6 +393,7 @@ pub(in crate::dom) fn install(
             (element, "namespaceURI", PERMANENT),
             (element, "prefix", PERMANENT),
             (element, "lookupNamespaceURI", METHOD),
+            (element, "hasAttributeNS", METHOD),
             (element, "getAttributeNS", METHOD),
         ],
         Some(ops),

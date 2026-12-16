@@ -569,6 +569,10 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
         "delete window.Attr; typeof document.documentElement.attributes.item + typeof Attr",
         "NamedNodeMap = 3; typeof document.body.attributes.item + NamedNodeMap",
         "String(document.body.attributes instanceof NamedNodeMap) + typeof Attr",
+        "const e=document.body; e.id='live'; String(e.getAttributeNode('ID')===e.attributes[0])",
+        "const e=document.body,f=e.getAttributeNodeNS; delete Element.prototype.getAttributeNodeNS; \
+         e.title='v'; String(f.call(e,null,'title')===e.attributes.getNamedItemNS('','title'))+typeof e.getAttributeNodeNS",
+        "const e=document.body;e.id='x';String(e.hasAttributeNS(null,'id'))+typeof e.getAttributeNS",
         "const p=Element.prototype; delete p.attributes; typeof p.attributes + typeof NamedNodeMap",
         "String(new FileReader().readyState) + (new ProgressEvent('start') instanceof Event)",
         "delete window.FileReader; typeof ProgressEvent + typeof window.FileReader",
