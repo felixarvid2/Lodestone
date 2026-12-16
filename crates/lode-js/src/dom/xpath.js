@@ -11,9 +11,10 @@
     // The walker operations are captured before any page script. Attributes
     // have private slots rather than native Node handles. Consult those slots
     // directly, without looking up public properties on arbitrary elements.
-    const T=K.tree,B=K.base,attr=n=>get(B.attrs,n),baseOf=n=>attr(n)?.el??n;
+    const T=K.tree,B=K.base,attr=n=>get(B.attrs,n);
+    const baseOf=n=>attr(n)?K.attributes().ownerElement(n)??K.attributes().ownerDocument(n):n;
     const kind=n=>attr(n)?2:T.type(n);
-    const parent=n=>{const a=attr(n);return a?B.read(a.el,a.name)===null?null:a.el:T.parent(n)};
+    const parent=n=>attr(n)?K.attributes().ownerElement(n):T.parent(n);
     const root=n=>T.root(baseOf(n));
     const doc=n=>{const node=baseOf(n);return T.owner(node)??node};
     const isHTML=n=>K.mime(doc(n))==="text/html";
@@ -38,10 +39,7 @@
         return P.sort(out,order);
     }
     function namespace(n){
-        const a=attr(n);
-        if(!a)return T.type(n)===1?K.uri(n):null;
-        const A=K.attributes(),p=A.prefix(n);
-        return p===null?A.namespace(n):K.lookup(a.el,p)??A.namespace(n);
+        return attr(n)?K.attributes().namespace(n):T.type(n)===1?K.uri(n):null;
     }
     function value(n){
         if(attr(n))return K.attributes().attrValue(n);

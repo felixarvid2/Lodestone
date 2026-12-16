@@ -1034,7 +1034,16 @@ levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scri
 
 The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a read-only
 `NamedNodeMap`. The two `getAttributeNode` methods, map lookups and XPath share
-a cache of up to 1,024 wrappers per element. Namespace-aware lookups, including
+a weak cache of up to 1,024 live, attached wrappers per element. Only an embedder can
+supply more attributes. Creating a wrapper over this limit throws `QuotaExceededError`
+until a slot is freed. Existing objects and ordinary string reads still work.
+A live wrapper owns a removal
+handle. The arena only stores weak slots, at most one per attribute on the
+element. Removal transfers the final string to that handle, even for host
+changes with mutation recording off. Reusing the name creates a distinct Attr.
+Adoption retargets attached attributes only. Detached attributes retain the
+document they belonged to at removal. A weak table shares identical namespace
+strings between live wrappers. Namespace-aware lookups, including
 `hasAttributeNS` and `getNamedItemNS`, match the local name exactly and use the same
 namespace resolver as `getAttributeNS`. Indexed map access and iteration read the
 current attribute order. `getElementsByTagNameNS` on documents and elements returns

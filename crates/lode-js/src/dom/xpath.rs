@@ -22,7 +22,7 @@ const CAPTURE: &str = r#"(function(tree,base,attributes){
     const D=Document.prototype, E=Element.prototype;
     return Object.freeze({__proto__:null,tree,base,attributes,
         byId:bind(D.getElementById),mime:getter(D,"contentType"),element:getter(D,"documentElement"),
-        local:getter(E,"localName"),uri:getter(E,"namespaceURI"),lookup:bind(E.lookupNamespaceURI),
+        local:getter(E,"localName"),uri:getter(E,"namespaceURI"),
         contains:bind(Node.prototype.contains),text:getter(Node.prototype,"textContent")});
 })"#;
 
