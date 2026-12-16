@@ -431,10 +431,35 @@
     install(P.global,"Highlight",Highlight);
     install(P.global,"HighlightRegistry",HighlightRegistry);
     share(P.css,"highlights",{__proto__:null,value:new HighlightRegistry(token),configurable:true,enumerable:true});
-    // Copy commands read the current selection without a public toString hook.
-    return () => {
+    // Private editing operations. An editor snapshot must be read again
+    // after dispatching beforeinput. The live range may have moved or been
+    // replaced by the listener. Never expose a boundary handle to a caller.
+    const select=P.uncurry(Selection.prototype.setBaseAndExtent);
+    const collapse=P.uncurry(Selection.prototype.collapse);
+    const live=()=>selected(P.reflectApply(selection,document,[]));
+    const current=()=>live().range;
+    function snapshot(){
+        const s=live();
+        if(!s.range)return null;
+        const p=points(s.range);
+        return {__proto__:null,start:p[0],startOffset:p[1],end:p[2],endOffset:p[3],
+            anchor:p[s.backward?2:0],anchorOffset:p[s.backward?3:1],
+            focus:p[s.backward?0:2],focusOffset:p[s.backward?1:3],collapsed:collapsed(p)};
+    }
+    function text(){
         const s=get(selections,document);
         const r=s&&selected(s).range;
         return r?stringifyRange(r):"";
-    };
+    }
+    return P.freeze({__proto__:null,nodes:K,text,snapshot,
+        place(a,x,b=a,y=x){select(P.reflectApply(selection,document,[]),a,x,b,y)},
+        collapse(n,x){collapse(P.reflectApply(selection,document,[]),n,x)},
+        erase(){const r=current();if(r)edit(r,"delete")},
+        extract(n,x,block){
+            const r=new Range(token,document);
+            boundary(r,n,x,false);
+            boundary(r,block,length(block),true);
+            return edit(r,"extract");
+        }
+    });
 })

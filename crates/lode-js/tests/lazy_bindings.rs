@@ -76,7 +76,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+    const lazy = ["CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
@@ -174,6 +174,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof CompositionEvent",
         "typeof ToggleEvent",
         "typeof PromiseRejectionEvent",
         "typeof Touch",
@@ -392,6 +393,9 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
         "typeof PromiseRejectionEvent",
+        "typeof CompositionEvent+document.designMode+document.body.contentEditable",
+        "delete window.CompositionEvent;document.body.contentEditable='plaintext-only';typeof window.CompositionEvent",
+        "document.designMode='on';String(document.body.isContentEditable)+typeof CompositionEvent",
         "typeof SubmitEvent+typeof CommandEvent+typeof ToggleEvent",
         "delete window.CommandEvent; typeof document.body.popover+typeof window.CommandEvent",
         "const d=document.createElement('dialog');d.returnValue='done';d.returnValue+typeof ToggleEvent",
@@ -673,6 +677,9 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof CompositionEvent",
+            "typeof document.body.contentEditable",
+            "typeof document.designMode",
             "typeof SubmitEvent",
             "typeof ToggleEvent",
             "typeof CommandEvent",
