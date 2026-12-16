@@ -248,8 +248,15 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 The `script` target selects up to 24 operations from a fixed set of JavaScript statements.
 Each input starts with a fresh document and event loop. The generator combines DOM edits
 and form values with dispatched events, microtasks, and timers on a simulated clock.
-It checks callback counts, checkbox state, queue limits, tree links and reachability after
-collection. Only the document wrapper and its pin should remain. Run
+For nonempty inputs the first and last bytes of the bounded sequence also
+select two short checks, one before and one after those operations. They
+cover transfer items, touch lists, matrix transforms, popovers, live range
+offsets, editability, performance marks and image data (at most 16 by 16
+pixels). Each check runs as a separate task, with the same 4096 byte source
+and queue limits. The input never supplies JavaScript text. A single byte
+repeats a check across task boundaries. The target checks callback counts,
+checkbox state, queue limits, tree links and reachability after collection.
+Only the document wrapper and its pin should remain. Run
 `cargo run --release -p lode-fuzz -- script --iterations 20000 --seed 1` or use `all`.
 CI also runs the matching libFuzzer target on nightly for 60 seconds.
 
