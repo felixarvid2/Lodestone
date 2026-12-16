@@ -1973,3 +1973,89 @@ fn reentrant_attribute_validation_preserves_the_updated_target_on_failure() {
     "###,
     );
 }
+
+#[test]
+fn attribute_lookups_share_wrappers_and_use_real_prefixes() {
+    check(
+        r###"
+        const attrs=a.attributes,id=attrs[0];
+        ok(a.getAttributeNode("ID")===id && attrs.getNamedItemNS(null,"id")===id,"HTML id");
+        ok(a.getAttributeNodeNS("","id")===id&&a.hasAttributeNS(null,"id"),"empty");
+        ok(!a.hasAttributeNS("","ID")&&a.getAttributeNodeNS(null,"ID")===null,"case");
+        ok(a.getAttributeNode("missing")===null&&attrs.getNamedItemNS(null,"absent")===null,"missing");
+        a.setAttribute("xml:lang","sv");
+        const plain=a.getAttributeNode("XML:lang");
+        ok(plain.localName==="xml:lang"&&plain.prefix===null&&plain.namespaceURI===null,"literal colon");
+        ok(a.getAttributeNodeNS(null,"xml:lang")===plain&&attrs.getNamedItemNS(null,"lang")===null,"plain");
+        a.setAttribute("__proto__","safe");
+        ok(a.getAttributeNode("__proto__")===attrs.item(2)&&attrs[2].value==="safe","key");
+        a.id="updated";
+        ok(id.nodeValue==="updated"&&id.ownerElement===a,"live");
+        a.removeAttribute("id");
+        ok(id.ownerElement===null&&a.getAttributeNode("id")===null,"removed");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_nodes_share_namespace_resolution_with_xml_and_xpath() {
+    check(
+        r###"
+        const x=new DOMParser().parseFromString('<r xmlns:p="urn:one"><e p:k="a" k="b" xml:lang="sv"/></r>',"application/xml");
+        const r=x.documentElement, el=r.firstChild, attrs=el.attributes;
+        const key=el.getAttributeNodeNS("urn:one","k");
+        ok(key instanceof Attr && key===attrs[0] && key===el.getAttributeNode("p:k"),"qualified");
+        ok(key.prefix==="p"&&key.localName==="k"&&key.namespaceURI==="urn:one","metadata");
+        ok(key===x.evaluate("//e/@p:k",x,()=>"urn:one",9).singleNodeValue,"XPath");
+        ok(el.getAttributeNode("P:k")===null&&attrs.getNamedItem("p:K")===null,"case");
+        ok(attrs.getNamedItemNS(null,"k")===attrs[1]&&attrs.getNamedItemNS("urn:one","k")===key,"unqualified");
+        ok(attrs.getNamedItemNS("urn:two","k")===null&&!el.hasAttributeNS("urn:one","K"),"mismatch");
+        ok(el.hasAttributeNS("http://www.w3.org/XML/1998/namespace","lang"),"xml");
+        const ns=r.getAttributeNodeNS("http://www.w3.org/2000/xmlns/","p");
+        ok(ns.prefix==="xmlns"&&ns.value==="urn:one","declaration");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_lookup_converts_arguments_before_resolving_positions() {
+    check(
+        r###"
+        const attrs=a.attributes;
+        a.title="second";
+        ok(attrs.item({valueOf(){a.removeAttribute("id");return 0}})===attrs.title,"coerce");
+        const it=attrs[Symbol.iterator]();
+        ok(it.next().value===attrs.title,"first");
+        a.lang="sv";
+        ok(it.next().value===attrs.lang&&it.next().done,"added");
+        ok(attrs.item(-1)===null&&attrs.item(4294967296)===attrs.title,"index");
+        const other=d.implementation.createHTMLDocument();
+        let log="";
+        const ns={toString(){log+="a";return ""}};
+        const local={toString(){log+="b";other.adoptNode(m);return "lang"}};
+        ok(a.getAttributeNodeNS(ns,local)===attrs[1]&&attrs[1].ownerDocument===other&&log==="ab","converted");
+        for(const fn of [()=>attrs.item(),()=>attrs.getNamedItem(),()=>attrs.getNamedItem(Symbol()),
+            ()=>attrs.getNamedItemNS(ns),()=>a.getAttributeNode(),()=>a.getAttributeNodeNS(ns),()=>a.hasAttributeNS(ns),
+            ()=>a.getAttributeNode.call({},ns),()=>attrs.getNamedItemNS.call({},ns,local),
+            ()=>attrs[Symbol.iterator].call({}),()=>a.getAttributeNode(Symbol()),()=>a.getAttributeNodeNS(Symbol(),"k")])
+            throws("TypeError",fn);
+        ok(log==="ab","validate before conversion");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_lookups_keep_captured_methods_when_page_replaces_descriptors() {
+    check(
+        r###"
+        const E=Element.prototype;
+        const query=E.getAttributeNode,queryNS=E.getAttributeNodeNS,has=E.hasAttributeNS;
+        const trap=()=>{throw Error("page hook")};
+        E.getAttributeNode=E.getAttributeNodeNS=E.getAttribute=E.getAttributeNames=E.getAttributeNS=trap;
+        Object.defineProperty(E,"attributes",{get:trap});
+        const entry=query.call(a,"id");
+        ok(entry.value==="a" && queryNS.call(a,null,"id")===entry&&has.call(a,null,"id"),"captured");
+        ok(E.getAttributeNode===trap&&Object.getOwnPropertyDescriptor(E,"attributes").get===trap,"replaced");
+    "###,
+    );
+}

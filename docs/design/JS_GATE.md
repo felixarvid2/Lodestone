@@ -478,7 +478,8 @@ lists the shared properties in definition order. Examples include
   string, clears that explicit list without changing internals defaults.
   Every read checks the current tree scope. Removed and collected targets
   cannot be replaced by a later element reusing the same node slot.
-- `attributes.js` installs `Element.attributes`, `Attr` and `NamedNodeMap` together.
+- `attributes.js` installs `Element.attributes`, `getAttributeNode`, `getAttributeNodeNS`,
+  `Attr` and `NamedNodeMap` together.
   `traversal.js` captures the attribute operations when attaching the document. XPath uses
   the same private attribute cache. Ordinary node queries need no attribute wrappers.
 - `iterators.js` installs `TreeWalker`, `NodeIterator`, `NodeFilter` and both document factories.
@@ -1029,7 +1030,11 @@ levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scri
 ### DOM traversal, mutation and document lifecycle
 
 The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a read-only
-`NamedNodeMap`. `children` and `childNodes` are live collections. HTMLCollection
+`NamedNodeMap`. The two `getAttributeNode` methods, map lookups and XPath share
+a cache of up to 1,024 wrappers per element. Namespace-aware lookups, including
+`hasAttributeNS` and `getNamedItemNS`, match the local name exactly and use the same
+namespace resolver as `getAttributeNS`. Indexed map access and iteration read the
+current attribute order. `children` and `childNodes` are live collections. HTMLCollection
 and NodeList iterators read each position when advanced. A change to a live
 collection affects the next step while static query results keep their membership. `forEach` uses the initial length
 and visits the positions that still exist. `Object.keys`, `for...in` and property

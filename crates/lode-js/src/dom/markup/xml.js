@@ -85,6 +85,11 @@
         op("element",this);
         return op("lookup",this,string(prefix??""));
     });
+    method(E,"hasAttributeNS",function(ns,local){
+        op("element",this);
+        if(arguments.length<2)throw new Invalid("Expected namespace and local name");
+        return op("hasAttribute",this,string(ns??""),string(local));
+    });
     method(E,"getAttributeNS",function(ns,local){
         op("element",this);
         if(arguments.length<2)throw new Invalid("Expected namespace and local name");
