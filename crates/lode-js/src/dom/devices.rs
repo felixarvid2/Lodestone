@@ -1,9 +1,10 @@
 //! Secure device capabilities and activated input pickers. No direct I/O.
 pub(super) mod selection;
 use super::{
+    forms::control,
     illegal,
     permissions::{Decision, Request, activate, request},
-    this_element, web,
+    web,
 };
 use boa_engine::{
     Context, JsResult, JsString, JsValue,
@@ -34,7 +35,7 @@ impl crate::JsContext {
     }
 }
 fn pick(el: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
-    let (n, s) = this_element(el)?;
+    let (n, s) = control(el, "input")?;
     let (kind, accept, multiple, directory) = {
         let d = s.doc()?;
         let k = kind(&d, n).ok_or_else(|| s.exc("InvalidStateError", "Picker unavailable"))?;
@@ -78,6 +79,13 @@ pub(super) fn device(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
     };
     let n = |i: usize| a.get(i).and_then(JsValue::as_number).unwrap_or_default() as u32;
     let op = st(0);
+    if op == "input" {
+        let (id, s) = control(a.get(1).ok_or_else(illegal)?, "input")?;
+        let doc = s.doc()?;
+        return Ok(
+            (doc.element(id).and_then(forms::input_type) == Some(forms::InputType::File)).into(),
+        );
+    }
     if op == "selected" {
         return selection::access(a, ctx);
     }
@@ -224,7 +232,7 @@ pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<Js
         r#"(function(){
         const bind=f=>Function.call.bind(f),desc=Object.getOwnPropertyDescriptor;
         const input=HTMLInputElement.prototype,value=desc(input,"value");
-        return Object.freeze({__proto__:null,input,read:bind(value.get),write:bind(value.set),
+        return Object.freeze({__proto__:null,input,read:bind(value.get),write:bind(value.set),tag:Symbol.toStringTag,
             name:bind(desc(File.prototype,"name").get),toggle:bind(Element.prototype.toggleAttribute)});
     })()"#,
     )?;

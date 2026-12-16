@@ -19,7 +19,7 @@ const MAX_SELECTIONS: usize = 1024;
 type Key = (*const Shared, NodeId);
 struct Selection {
     owner: Weak<Shared>,
-    list: JsObject,
+    record: JsObject,
 }
 #[derive(Default)]
 struct Selections(RefCell<HashMap<Key, Selection>>);
@@ -39,24 +39,24 @@ pub(in crate::dom) fn sweep(ctx: &Context) {
     }
 }
 
-/// A genuine FileList for the current selection, without reading any public property.
-pub(in crate::dom) fn list(ctx: &Context, s: &Rc<Shared>, doc: &Document, id: NodeId) -> JsValue {
+/// Return the private {view, files} record without reading any public property.
+pub(in crate::dom) fn record(ctx: &Context, s: &Rc<Shared>, doc: &Document, id: NodeId) -> JsValue {
     if doc.files_selected(id)
         && let Some(state) = ctx.get_data::<Selections>()
         && let Some(selection) = state.0.borrow().get(&(Rc::as_ptr(s), id))
     {
-        return selection.list.clone().into();
+        return selection.record.clone().into();
     }
     JsValue::null()
 }
 
-/// Read the selected list, clear it with null or install a nonempty one.
-/// Only the private picker binding can pass a list, after its brand check.
+/// Read, clear or install a nonempty selection. Only the private picker
+/// binding can pass a record, after checking the FileList brand.
 pub(super) fn access(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = control(&args[1], "input")?;
     let key = (Rc::as_ptr(&s), id);
     let Some(value) = args.get(2) else {
-        return Ok(list(ctx, &s, &*s.doc()?, id));
+        return Ok(record(ctx, &s, &*s.doc()?, id));
     };
     if value.is_null() {
         s.doc_mut()?.set_files_selected(id, false);
@@ -65,7 +65,7 @@ pub(super) fn access(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         }
         return Ok(JsValue::undefined());
     }
-    let list = value.as_object().ok_or_else(illegal)?;
+    let record = value.as_object().ok_or_else(illegal)?;
     if !ctx.has_data::<Selections>() {
         ctx.insert_data(Selections::default());
     }
@@ -91,7 +91,7 @@ pub(super) fn access(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         key,
         Selection {
             owner: Rc::downgrade(&s),
-            list,
+            record,
         },
     );
     Ok(JsValue::undefined())

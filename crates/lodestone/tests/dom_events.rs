@@ -3220,7 +3220,7 @@ fn picked_files_do_not_invoke_public_iterators_or_a_replaced_file_parent() {
         use lodestone::{PickedFile, WebDecision as D, WebRequest as R};
         let mut v = hosted_page(
             r#"<!doctype html><style>body{margin:0}button{width:140px;height:50px}</style>
-            <button>pick</button><input type=file>
+            <button>pick</button><form><input type=file name=picture></form>
             <script>
                 const input=document.querySelector("input");
                 const name=Object.getOwnPropertyDescriptor(File.prototype,"name").get;
@@ -3233,8 +3233,13 @@ fn picked_files_do_not_invoke_public_iterators_or_a_replaced_file_parent() {
                     Array.prototype[Symbol.iterator]=function(){traps++;throw Error("picker used page iterator")};
                     try{input.showPicker()}catch(e){console.log(e.name);return}
                     finally{Array.prototype[Symbol.iterator]=prior}
-                    const file=input.files.item(0), bytes=new Uint8Array(await read.call(file));
-                    console.log(name.call(file),input.value,bytes[1],traps);
+                    const list=input.files, file=list.item(0), bytes=new Uint8Array(await read.call(file));
+                    const trap=()=>{traps++;throw new Error("public entry")};
+                    Object.defineProperty(list,"length",{get:trap});
+                    list[Symbol.iterator]=trap;
+                    Object.defineProperty(input,"files",{get:trap});
+                    const body=new FormData(input.form);
+                    console.log(name.call(file),input.value,bytes[1],body.get("picture")===file,traps);
                 };
             </script>"#,
             |r| match r {
@@ -3251,7 +3256,7 @@ fn picked_files_do_not_invoke_public_iterators_or_a_replaced_file_parent() {
         click_row(&mut v, 0);
         assert_eq!(
             messages(&settle(&mut v)),
-            [r"private.txt C:\fakepath\private.txt 255 0"]
+            [r"private.txt C:\fakepath\private.txt 255 true 0"]
         );
     });
 }
