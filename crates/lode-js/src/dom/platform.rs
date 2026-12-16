@@ -1,6 +1,6 @@
 //! Trusted Web API bootstrap. The factories keep native hooks private.
 use super::{Native, Protos, illegal, lazy};
-use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Script, Source};
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, NativeFunction, Script, Source};
 struct Agent(&'static str);
 struct Connection(bool);
 pub(super) struct ViewInfo {
@@ -121,7 +121,11 @@ const RANGE_CAPTURE: &str = r#"(function(){
     });
 })()"#;
 
-pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsResult<JsValue> {
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &lazy::Lazy,
+    p: &Protos,
+) -> JsResult<(JsValue, JsObject)> {
     factory(
         ctx,
         include_str!("navigator.js"),
@@ -159,7 +163,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
         .as_object()
         .ok_or_else(illegal)?;
     let captured = lazy::capture(ctx, RANGE_CAPTURE)?;
-    lazy.defer_with(
+    let ranges = lazy.defer_with(
         ctx,
         &RANGES,
         &[
@@ -190,7 +194,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
     super::image::install(ctx)?;
     super::idle::install(ctx, lazy, &p.document)?;
     install_reader(ctx, lazy)?;
-    Ok(nodes)
+    Ok((nodes, ranges))
 }
 
 #[derive(Default)]

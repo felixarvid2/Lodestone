@@ -80,6 +80,7 @@ static BINDINGS: &[&Binding] = &[
     &super::platform::ITERATORS,
     &super::platform::RANGES,
     &super::platform::READER,
+    &super::permissions::BINDING,
     &super::fetch::TASKS,
     &super::fetch::XHR,
     &super::fetch::EVENT_SOURCE,
@@ -117,6 +118,9 @@ pub(super) const READ_ONLY: u8 = 2;
 /// called and forwards the call; the install then puts the real function in its place. The
 /// property never changes kind, which Boa's inline caches need on prototypes (see `lazy.js`).
 pub(super) const METHOD: u8 = 4;
+/// A permanent read-only accessor. Its placeholder keeps serving the
+/// original descriptor after install, as for a frozen target.
+pub(super) const PERMANENT: u8 = 8 | READ_ONLY;
 
 /// The context's `defer` function (`lazy.js`) and primordials record, kept in the context's data
 /// from [`Lazy::install`] on.

@@ -94,7 +94,7 @@ const NAMES: &str = r#"(() => {
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
         "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "EventSource", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
-        "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
+        "PermissionStatus", "ClipboardItem", "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
         "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
@@ -195,6 +195,7 @@ fn touch(c: &mut Page) {
         "typeof EventSource",
         "typeof scheduler",
         "typeof crypto.subtle",
+        "typeof navigator.permissions",
     ] {
         text(c, src);
     }
@@ -487,6 +488,12 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
         "String(crypto.subtle instanceof SubtleCrypto) + typeof CryptoKey",
         "delete window.CryptoKey; typeof crypto.subtle + typeof window.CryptoKey",
         "SubtleCrypto = 3; typeof CryptoKey + SubtleCrypto",
+        "String(document.fullscreenEnabled) + typeof PermissionStatus + typeof navigator.permissions.query",
+        "String(document.execCommand('copy')) + typeof ClipboardItem",
+        "String(navigator.userActivation.isActive) + typeof navigator.clipboard.writeText",
+        "delete window.ClipboardItem; typeof navigator.clipboard + typeof window.ClipboardItem",
+        "PermissionStatus = 7; typeof ClipboardItem + PermissionStatus",
+        "delete Element.prototype.requestFullscreen; typeof document.fullscreenElement + typeof Element.prototype.requestFullscreen",
         "delete window.ProgressEvent; typeof __lodeProgressEvent('load') + typeof ProgressEvent",
         // Boa's inline caches: a site that installed a binding is used again.
         "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
@@ -701,6 +708,11 @@ fn installing_never_calls_page_code() {
             "typeof scheduler",
             "typeof crypto.subtle",
             "typeof CryptoKey",
+            "typeof navigator.clipboard",
+            "typeof navigator.permissions",
+            "typeof document.fullscreenElement",
+            "typeof navigator.userActivation",
+            "typeof ClipboardItem",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {
@@ -932,6 +944,35 @@ fn web_crypto_is_secure_only_and_remains_on_the_original_crypto_object() {
             "#
                 ),
                 "true,true,function,false,false"
+            );
+        }
+    })
+}
+
+#[test]
+fn permanent_host_accessors_survive_freezing_and_reject_writes_before_first_use() {
+    on_big_stack(|| {
+        for eager in [false, true] {
+            let mut c = context(eager, Limits::default());
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                const nav=navigator;
+                const keys=["clipboard","permissions","userActivation"];
+                let protectedCount=0;
+                for (const k of keys) {
+                    if(!Reflect.deleteProperty(nav,k) && !Reflect.set(nav,k,null))protectedCount++;
+                }
+                Object.freeze(nav);
+                Object.defineProperty(globalThis,"navigator",{get(){throw Error("replaced navigator")}});
+                [protectedCount,typeof nav.clipboard.readText,typeof nav.permissions.query,
+                    nav.userActivation.isActive,document.fullscreenElement===null,
+                    Reflect.deleteProperty(document,"fullscreenEnabled"),
+                    Reflect.set(document,"fullscreenElement",42)].join()
+            "#
+                ),
+                "3,function,function,false,true,false,false"
             );
         }
     })

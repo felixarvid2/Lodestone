@@ -171,7 +171,7 @@
             getters[i] = get;
             def(target, key, {
                 __proto__: null, get, set: flags[i] & 2 ? undefined : set,
-                enumerable: !!(flags[i] & 1), configurable: true,
+                enumerable: !!(flags[i] & 1), configurable: !(flags[i] & 8),
             });
         }
         return ensure;
