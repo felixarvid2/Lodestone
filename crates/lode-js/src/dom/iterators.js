@@ -29,7 +29,7 @@
         const f=s.filter;
         if(f===null)return 1;
         s.active=true;
-        try{return call(typeof f==="function"?f:f.acceptNode,f,n)&65535;}
+        try{return (typeof f==="function"?call(f,undefined,n):call(f.acceptNode,f,n))&65535;}
         finally{s.active=false;}
     }
     function step(n,root,forward,skip=false){
@@ -50,7 +50,12 @@
         while(n){
             if(before!==forward)n=step(n,s.root,forward);
             before=!forward;
-            if(n && accept(s,n)===1){access(s.cursor,n,before);return n;}
+            if(!n)return null;
+            const accepted=accept(s,n)===1;
+            // Keep the live position repaired by the mutation if a filter
+            // moved the candidate out of the subtree during the call.
+            if(s.filter!==null&&!nodes.contains(s.root,n))return accepted?n:null;
+            if(accepted){access(s.cursor,n,before);return n;}
         }
         return null;
     }
@@ -132,10 +137,12 @@
         }
         prop("root","root");prop("whatToShow","show");prop("filter","filter");
         method(P.DocumentPrototype,"create"+name,function(root,show=4294967295,filter=null){
+            if(type(this)!==9)throw new Invalid("Illegal invocation");
             type(root);
+            show=show>>>0;
             if(filter!==null&&typeof filter!=="function"&&typeof filter!=="object")throw new Invalid("Expected a filter");
             const obj=new K(token);
-            set(states,obj,{__proto__:null,kind:K,root,current:root,show:show>>>0,filter,active:false,
+            set(states,obj,{__proto__:null,kind:K,root,current:root,show,filter,active:false,
                 cursor:K===NodeIterator?track(root,true):null});
             return obj;
         });

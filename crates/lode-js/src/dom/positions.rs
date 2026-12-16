@@ -1,11 +1,15 @@
 //! Opaque handles shared by live Range and NodeIterator objects.
+mod cursors;
+use cursors::Cursor;
+pub(super) use cursors::Cursors;
+
 use super::{Shared, arg_node, illegal, this_wrapper, wrap};
 use boa_engine::{Context, JsData, JsObject, JsResult, JsValue, object::builtins::JsArray};
 use boa_gc::{Finalize, Trace};
 use lode_dom::positions::{Position, PositionHandle};
 use std::rc::Rc;
 
-#[derive(Trace, Finalize, JsData)]
+#[derive(Clone, Trace, Finalize, JsData)]
 struct Handle {
     #[unsafe_ignore_trace]
     shared: Rc<Shared>,
@@ -24,10 +28,19 @@ pub(super) fn create(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult
     } else {
         Position::Range([(root, 0); 2])
     };
-    let handle = s
-        .doc_mut()?
-        .track_position(pos)
-        .ok_or_else(|| s.exc("QuotaExceededError", "Too many live positions"))?;
+    let handle = {
+        let mut doc = s.doc_mut()?;
+        doc.get(root).ok_or_else(|| s.stale())?;
+        doc.track_position(pos)
+            .ok_or_else(|| s.exc("QuotaExceededError", "Too many live positions"))?
+    };
+    if matches!(pos, Position::Iterator { .. }) {
+        let cursor = s.cursors.register(Handle {
+            shared: s.clone(),
+            handle,
+        });
+        return Ok(JsObject::from_proto_and_data(None, cursor).into());
+    }
     Ok(JsObject::from_proto_and_data(None, Handle { shared: s, handle }).into())
 }
 
@@ -36,7 +49,11 @@ pub(super) fn access(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         .first()
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
-    let h = obj.downcast_ref::<Handle>().ok_or_else(illegal)?;
+    let h = if let Some(cursor) = obj.downcast_ref::<Cursor>() {
+        cursor.0.borrow().clone()
+    } else {
+        obj.downcast_ref::<Handle>().ok_or_else(illegal)?.clone()
+    };
     let s = &h.shared;
     let mut doc = s.doc_mut()?;
     let pos = doc.live_position(&h.handle).ok_or_else(illegal)?;
