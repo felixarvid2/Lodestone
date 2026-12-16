@@ -722,6 +722,10 @@ fn take_pending(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
         .into())
 }
 
+/// Private User Timing entry point for a detached PerformanceMark.
+/// Never publish it as a property of performance.
+pub(crate) struct DetachedMark(pub(crate) JsValue);
+
 /// Defines the timer globals and the trampoline global on `ctx`.
 fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
     ctx.insert_data(LoopHandle(state));
@@ -767,12 +771,13 @@ fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
         performance,
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
-    Script::parse(
+    let detached_mark = Script::parse(
         Source::from_bytes(include_str!("user_timing.js")),
         None,
         ctx,
     )?
     .evaluate(ctx)?;
+    ctx.insert_data(DetachedMark(detached_mark));
     // `f(...a)` is a bytecode call: the callback runs inside the budgeted evaluation of the
     // script that calls the trampoline, not on Boa's synchronous native path.
     let maker = Script::parse(

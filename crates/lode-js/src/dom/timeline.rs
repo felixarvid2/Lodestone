@@ -147,15 +147,24 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
     else {
         return Ok(());
     };
+    let Some(mark) = ctx.get_data::<crate::event_loop::DetachedMark>() else {
+        return Ok(());
+    };
+    let detached = mark.0.clone();
     ctx.insert_data(Timeline::default());
     let original = lazy::capture(
         ctx,
-        r#"Object.freeze({__proto__:null,
+        r#"detached=>Object.freeze({__proto__:null,detached,tag:Symbol.toStringTag,
         p:performance,mark:performance.mark,measure:performance.measure,user:performance.getEntries,
         min:Math.min,max:Math.max,
         each:Function.call.bind(Map.prototype.forEach),
         size:Function.call.bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get)
     })"#,
+    )?;
+    let original = original.as_callable().ok_or_else(super::illegal)?.call(
+        &JsValue::undefined(),
+        &[detached],
+        ctx,
     )?;
     let ensure = lazy.defer_with(
         ctx,
@@ -164,6 +173,8 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
             (&g, "PerformanceObserver", HIDDEN),
             (&g, "PerformanceObserverEntryList", HIDDEN),
             (&g, "PerformanceEntry", HIDDEN),
+            (&g, "PerformanceMark", HIDDEN),
+            (&g, "PerformanceMeasure", HIDDEN),
             (&g, "PerformanceResourceTiming", HIDDEN),
             (&g, "PerformanceNavigationTiming", HIDDEN),
             (&g, "PerformancePaintTiming", HIDDEN),

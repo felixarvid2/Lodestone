@@ -36,9 +36,23 @@
     const order=(a,b)=>a.startTime-b.startTime;
     const milestoneNames=bare(["domInteractive","domContentLoadedEventStart","domContentLoadedEventEnd",
         "domComplete","loadEventStart","loadEventEnd"],null);
+    const brands=new P.WeakMap(), wrappers=new P.WeakMap();
     class PerformanceEntry{
-        toJSON(){return {...this}}
+        constructor(){throw new Type("Illegal constructor")}
+        toJSON(){
+            if(!get(brands,this))throw new Type("Illegal invocation");
+            return fill({},this);
+        }
     }
+    class PerformanceMark extends PerformanceEntry{
+        constructor(name,options=undefined){
+            if(!arguments.length)throw new Type("Missing mark name");
+            const proto=new.target.prototype;
+            const valid=proto!==null&&(typeof proto==="object"||typeof proto==="function");
+            return publish(fill(create(valid?proto:PerformanceMark.prototype),C.detached(name,options)));
+        }
+    }
+    class PerformanceMeasure extends PerformanceEntry{}
     class PerformanceResourceTiming extends PerformanceEntry{}
     class PerformanceNavigationTiming extends PerformanceResourceTiming{}
     class PerformancePaintTiming extends PerformanceEntry{}
@@ -154,10 +168,11 @@
             return take(s);
         }
     }
-    const classes=[PerformanceObserver,PerformanceObserverEntryList,PerformanceEntry,PerformanceResourceTiming,
+    const classes=[PerformanceObserver,PerformanceObserverEntryList,PerformanceEntry,PerformanceMark,PerformanceMeasure,PerformanceResourceTiming,
         PerformanceNavigationTiming,PerformancePaintTiming];
     for(let i=0;i<classes.length;i++){
         const c=classes[i];
+        def(c.prototype,C.tag,{__proto__:null,value:c.name,configurable:true});
         expose(P.global,c.name,{__proto__:null,value:c,writable:true,configurable:true});
     }
     // Copies own fields with defineProperty: Object.assign would run setters the page put on
@@ -169,7 +184,18 @@
         return o;
     };
     const create=P.create;
-    const make=(ctor,props)=>freeze(fill(create(ctor.prototype),props));
+    function publish(entry){set(brands,entry,true);return freeze(entry)}
+    const make=(ctor,props)=>publish(fill(create(ctor.prototype),props));
+    // The event loop also works without DOM bindings. Keep its frozen raw
+    // entries as weak keys so repeated queries return the same public object.
+    function publicEntry(raw){
+        let entry=get(wrappers,raw);
+        if(!entry){
+            entry=make(raw.entryType==="mark"?PerformanceMark:PerformanceMeasure,raw);
+            set(wrappers,raw,entry);
+        }
+        return entry;
+    }
     function record(name,initiatorType,startTime,end,size,status){
         const nav=initiatorType==="navigation", responseEnd=max(startTime,end);
         const detail=status?responseEnd:0;
@@ -182,7 +208,7 @@
                 {__proto__:null,type:"navigate",redirectCount:0,unloadEventStart:0,unloadEventEnd:0});
             for(let i=0;i<milestoneNames.length;i++){const k=milestoneNames[i];def(entry,k,{__proto__:null,enumerable:true,get(){drain();return milestones[k]}})}
             def(entry,"duration",{__proto__:null,enumerable:true,get(){return this.loadEventEnd}});
-            return freeze(entry);
+            return publish(entry);
         }
         return make(PerformanceResourceTiming,obj);
     }
@@ -260,7 +286,7 @@
     function entries(){
         drain();
         const all=buffer(),marks=user();
-        for(let i=0;i<marks.length;i++)add(all,marks[i]);
+        for(let i=0;i<marks.length;i++)add(all,publicEntry(marks[i]));
         add(all,navigation);
         for(let i=0;i<paint.length;i++)add(all,paint[i]);
         for(let i=0;i<resources.length;i++)add(all,resources[i]);
@@ -271,8 +297,8 @@
         return select(all,e=>(name===undefined||e.name===name)&&(type===undefined||e.entryType===type));
     };
     const methods={
-        mark(...args){return emit(apply(mark,undefined,args))},
-        measure(...args){return emit(apply(measure,undefined,args))},
+        mark(...args){return emit(publicEntry(apply(mark,undefined,args)))},
+        measure(...args){return emit(publicEntry(apply(measure,undefined,args)))},
         getEntries:entries,
         getEntriesByType(type){return byType(required(type,arguments.length))},
         getEntriesByName(name,type=undefined){
