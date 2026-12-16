@@ -14,8 +14,7 @@ use lode_html::ParserOptions;
 
 use super::{
     Builder, MAX_ATTR_NAME_BYTES, MAX_DOC_NODES, MAX_FRAGMENT_BYTES, MAX_MARKUP_BYTES,
-    MAX_TREE_DEPTH, Shared, accessor, arg_node, arg_string_required, method, read, this_element,
-    tree, type_error,
+    MAX_TREE_DEPTH, Shared, accessor, arg_node, method, read, this_element, tree, type_error,
 };
 
 fn html(this: &JsValue, outer: bool) -> JsResult<JsValue> {
@@ -248,13 +247,15 @@ fn set_html(
     ctx: &mut Context,
     change: Change,
 ) -> JsResult<JsValue> {
-    let (id, shared) = this_element(this)?;
+    let (_, shared) = this_element(this)?;
     let input = markup(
         &shared,
         args.first().ok_or_else(|| type_error("missing HTML"))?,
         true,
         ctx,
     )?;
+    // A string conversion can adopt the receiver into another document.
+    let (id, shared) = this_element(this)?;
     replace(&shared, id, change, &input, None)?;
     Ok(JsValue::undefined())
 }
@@ -294,24 +295,27 @@ impl Position {
     }
 }
 
+fn adjacent_args<'a>(args: &'a [JsValue], ctx: &mut Context) -> JsResult<(String, &'a JsValue)> {
+    let [position, value, ..] = args else {
+        return Err(type_error("expected a position and a value"));
+    };
+    Ok((position.to_string(ctx)?.to_std_string_escaped(), value))
+}
+
 fn adjacent_html(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (_, shared) = this_element(this)?;
+    let (position, value) = adjacent_args(args, ctx)?;
+    let input = markup(&shared, value, false, ctx)?;
     let (id, shared) = this_element(this)?;
-    let position = arg_string_required(args, 0, ctx, "insertAdjacentHTML")?;
-    let input = markup(
-        &shared,
-        args.get(1).ok_or_else(|| type_error("missing HTML"))?,
-        false,
-        ctx,
-    )?;
     let pos = Position::parse(&shared, &position)?;
     replace(&shared, id, Change::Adjacent(pos), &input, None)?;
     Ok(JsValue::undefined())
 }
 
 fn adjacent_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_element(this)?;
+    let (position, value) = adjacent_args(args, ctx)?;
     let (id, shared) = this_element(this)?;
-    let position = arg_string_required(args, 0, ctx, "insertAdjacentElement")?;
-    let value = args.get(1).ok_or_else(|| type_error("missing element"))?;
     let child = arg_node(&shared, value, "parameter 2")?;
     if !read(&shared, child, |d| d.element(child).is_some())? {
         return Err(type_error("parameter 2 must be an Element"));
@@ -325,9 +329,10 @@ fn adjacent_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
 }
 
 fn adjacent_text(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_element(this)?;
+    let (position, value) = adjacent_args(args, ctx)?;
+    let text = value.to_string(ctx)?.to_std_string_escaped();
     let (id, shared) = this_element(this)?;
-    let position = arg_string_required(args, 0, ctx, "insertAdjacentText")?;
-    let text = arg_string_required(args, 1, ctx, "insertAdjacentText")?;
     let pos = Position::parse(&shared, &position)?;
     if let Some((parent, reference)) = read(&shared, id, |d| pos.target(d, id))? {
         // Check the destination before allocating a detached text node.

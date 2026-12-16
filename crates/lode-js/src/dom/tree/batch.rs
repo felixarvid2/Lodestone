@@ -4,6 +4,7 @@ use super::*;
 use crate::dom::{
     NodeWrapper,
     node::{parent, visible_children},
+    traversal::AttrNode,
 };
 use std::collections::HashSet;
 
@@ -17,20 +18,28 @@ enum Op {
     All,
 }
 
-enum Part {
-    Node(NodeId),
+enum Part<N = NodeId> {
+    Node(N),
     String(String),
 }
 
-fn convert(shared: &Rc<Shared>, args: &[JsValue], ctx: &mut Context) -> JsResult<Vec<Part>> {
+// Converting a later argument to text can move any earlier node (or the
+// receiver) into a different document. Keep the wrappers until conversion
+// finishes and resolve all of the IDs against the same final document.
+fn convert<'a>(
+    shared: &Shared,
+    args: &'a [JsValue],
+    ctx: &mut Context,
+) -> JsResult<Vec<Part<&'a JsValue>>> {
     if args.len() > MAX_DOC_NODES {
         return Err(shared.exc("QuotaExceededError", "too many arguments"));
     }
     let mut bytes = 0;
     let mut parts = Vec::with_capacity(args.len());
     for v in args {
-        if v.as_object().is_some_and(|o| o.is::<NodeWrapper>()) {
-            parts.push(Part::Node(arg_node(shared, v, "argument")?));
+        if v.as_object().is_some_and(|o| o.is::<NodeWrapper>()) || AttrNode::from_value(v).is_some()
+        {
+            parts.push(Part::Node(v));
         } else {
             let s = v.to_string(ctx)?;
             if s.len() > MAX_TEXT_BYTES - bytes {
@@ -48,8 +57,19 @@ fn convert(shared: &Rc<Shared>, args: &[JsValue], ctx: &mut Context) -> JsResult
 }
 
 fn apply(this: &JsValue, args: &[JsValue], ctx: &mut Context, op: Op) -> JsResult<JsValue> {
+    let (_, shared) = this_wrapper(this)?;
+    let pending = convert(&shared, args, ctx)?;
     let (id, shared) = this_wrapper(this)?;
-    let parts = convert(&shared, args, ctx)?;
+    let parts = pending
+        .into_iter()
+        .map(|part| match part {
+            Part::String(text) => Ok(Part::String(text)),
+            Part::Node(v) if AttrNode::from_value(v).is_some() => {
+                Err(shared.exc("HierarchyRequestError", "an attribute cannot be inserted"))
+            }
+            Part::Node(v) => arg_node(&shared, v, "argument").map(Part::Node),
+        })
+        .collect::<JsResult<Vec<_>>>()?;
     let mut doc = shared.doc_mut()?;
     live(&shared, &doc, &[Some(id)])?;
     let (to, anchor) = match op {

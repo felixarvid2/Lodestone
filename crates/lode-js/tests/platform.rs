@@ -2496,3 +2496,105 @@ fn named_node_map_uses_qualified_spelling_in_xml_and_handles_reentrant_visibilit
     "###,
     );
 }
+
+#[test]
+fn markup_replacements_follow_the_final_document_after_conversion() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument();
+        let calls=0;
+        function move(doc,text){return {toString(){++calls;doc.adoptNode(m);return text}}}
+        const changes=new MutationObserver(()=>{});
+        changes.observe(m,{subtree:true,childList:true});
+        a.innerHTML=move(other,"<b>one</b>");
+        ok(a.firstChild.localName==="b"&&a.firstChild.ownerDocument===other&&a.textContent==="one","inner");
+        b.outerHTML=move(d,"<u>last</u>");
+        ok(b.parentNode===null&&m.lastChild.localName==="u"&&m.lastChild.ownerDocument===d,"outer");
+        a.insertAdjacentHTML(move(other,"afterbegin"),"<i>start</i>");
+        ok(a.firstChild.localName==="i"&&a.firstChild.ownerDocument===other,"position");
+        a.insertAdjacentHTML("afterend",move(d,"<s>next</s>"));
+        ok(a.nextSibling.localName==="s"&&a.nextSibling.ownerDocument===d,"markup");
+        const records=changes.takeRecords();
+        ok(calls===4&&records.length===4&&records[0].target===a&&records[1].target===m&&records[2].target===a&&records[3].target===m,"records");
+        changes.disconnect();
+    "###,
+    );
+}
+
+#[test]
+fn adjacent_element_and_text_preflight_the_destination_after_conversions() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument(),n=other.createElement("i");
+        const move=(doc,text)=>({toString(){doc.adoptNode(m);return text}});
+        ok(a.insertAdjacentElement(move(other,"afterend"),n)===n&&a.nextSibling===n,"element");
+        b.insertAdjacentText("beforebegin",move(d,"ok"));
+        ok(b.previousSibling.nodeValue==="ok"&&b.previousSibling.ownerDocument===d,"text");
+        const fresh=d.createElement("s");
+        throws("WrongDocumentError",()=>a.insertAdjacentElement(move(other,"afterend"),fresh));
+        ok(a.nextSibling===n&&!fresh.parentNode,"no edits");
+        throws("HierarchyRequestError",()=>a.insertAdjacentElement(move(d,"afterbegin"),m));
+        ok(a.parentNode===m&&m.firstChild===a,"cycle");
+    "###,
+    );
+}
+
+#[test]
+fn batch_edits_resolve_all_arguments_after_the_last_conversion() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument();
+        const move=(doc,s)=>({toString(){doc.adoptNode(m);return s}});
+        m.append(a,move(other,"x"),b);
+        ok(m.childNodes[0]===a&&m.lastChild===b&&m.textContent==="onextwo","append");
+        m.prepend(b,move(d,"y"));
+        ok(m.firstChild===b&&b.nextSibling.nodeValue==="y","prepend");
+        a.before(move(other,"z"));
+        ok(a.previousSibling.nodeValue==="z","before");
+        a.after(move(d,"p"),b);
+        ok(a.nextSibling.nodeValue==="p"&&a.nextSibling.nextSibling===b,"after");
+        a.replaceWith(b,move(other,"q"));
+        ok(!a.parentNode&&b.nextSibling.nodeValue==="q","replace");
+        m.replaceChildren(move(d,"v"),b);
+        ok(m.firstChild.nodeValue==="v"&&m.lastChild===b&&b.ownerDocument===d,"replaceChildren");
+    "###,
+    );
+}
+
+#[test]
+fn moving_an_earlier_argument_cannot_insert_its_old_arena_copy() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument();
+        const detached=d.createElement("i"),external=other.createElement("u");
+        const convert={toString(){other.adoptNode(detached);return "b"}};
+        throws("WrongDocumentError",()=>m.replaceChildren("a",detached,convert));
+        ok(m.firstChild===a&&m.lastChild===b&&detached.ownerDocument===other&&detached.parentNode===null,"atomic");
+        m.append(external,{toString(){d.adoptNode(external);return "x"}});
+        ok(m.lastChild.nodeValue==="x"&&external.previousSibling===b,"adopt before preflight");
+        const f=d.createDocumentFragment(),n=d.createElement("i");f.append(n);
+        throws("WrongDocumentError",()=>m.prepend(f,{toString(){other.adoptNode(m);return ""}}));
+        ok(f.firstChild===n&&a.parentNode===m&&m.firstChild===a,"fragment retained");
+    "###,
+    );
+}
+
+#[test]
+fn tree_edits_check_arguments_and_reject_attribute_nodes_without_stringifying() {
+    check(
+        r###"
+        let n=0;
+        const s={toString(){n++;return "beforeend"}};
+        for(const name of ["insertAdjacentHTML","insertAdjacentElement","insertAdjacentText"]){
+            throws("TypeError",()=>m[name](s));
+            throws("TypeError",()=>m[name].call(d,s,s));
+        }
+        ok(n===0,"arity and receiver");
+        const attr=a.attributes.id;
+        attr.toString=()=>{throw Error("attribute coercion")};
+        for(const f of [()=>m.append(attr),()=>m.prepend("x",attr),()=>a.before(attr),()=>m.replaceChildren(attr)])
+            throws("HierarchyRequestError",f);
+        ok(m.childNodes.length===2&&m.firstChild===a&&m.lastChild===b&&attr.ownerElement===a,"unchanged");
+    "###,
+    );
+}
