@@ -1430,3 +1430,124 @@ fn named_control_access_activates_only_the_local_collection_binding() {
         assert_eq!(text(&mut b, pending), "undefined");
     });
 }
+
+#[test]
+fn saved_accessors_retain_the_original_binding_and_receiver() {
+    on_big_stack(|| {
+        for eager in [true, false] {
+            let mut c = context(eager, Limits::default());
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                const E=Element.prototype,a=document.body,b=a.firstChild;
+                const desc=k=>Object.getOwnPropertyDescriptor(E,k);
+                const attrs=desc("attributes").get, label=desc("ariaLabel");
+                const trap=()=>{throw Error("unexpected page hook")};
+                Object.defineProperty(E,"ariaLabel",{get:trap,set:trap});
+                delete E.attributes;
+                label.set.call(a,"one");
+                label.set.call(b,"two");
+                const map=attrs.call(a);
+                [label.get.call(a),label.get.call(b),map["aria-label"].value,
+                    desc("ariaLabel").get===trap,!desc("attributes")].join()
+            "#
+                ),
+                "one,two,one,true,true"
+            );
+            // Call both originals after the deferred descriptor installation.
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                let errors=0;
+                for(const fn of [attrs,label.get,label.set]){
+                    try{fn.call({},"bad")}catch(e){if(e.name==="TypeError")errors++}
+                }
+                label.set.call(a,"three");
+                [attrs.call(a)===map, label.get.call(a), label.get.call(b),
+                    desc("ariaLabel").set===trap,!desc("attributes"),errors].join()
+            "#
+                ),
+                "true,three,two,true,true,3"
+            );
+        }
+    });
+}
+
+#[test]
+fn replacing_half_an_accessor_preserves_the_other_half() {
+    on_big_stack(|| {
+        for eager in [true, false] {
+            let mut c = context(eager, Limits::default());
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                const p=Element.prototype, el=document.body;
+                const label=Object.getOwnPropertyDescriptor(p,"ariaLabel");
+                const role=Object.getOwnPropertyDescriptor(p,"role");
+                let seen="";
+                function write(v){seen=v}
+                function read(){return "page"}
+                Object.defineProperty(p,"ariaLabel",{set:write});
+                Object.defineProperty(p,"role",{get:read});
+                el.setAttribute("aria-label","first");
+                [el.ariaLabel,el.role].join()
+            "#
+                ),
+                "first,page"
+            );
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                el.ariaLabel="page write";
+                el.role="button";
+                label.set.call(el,"original");
+                [el.ariaLabel,seen,role.get.call(el),el.role].join()
+            "#
+                ),
+                "original,page write,button,page"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_wrapped_getter_can_delegate_after_the_first_script() {
+    on_big_stack(|| {
+        for eager in [true, false] {
+            let mut c = context(eager, Limits::default());
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                const p=Element.prototype, el=document.body;
+                const get=Object.getOwnPropertyDescriptor(p,"attributes").get;
+                el.title="start";
+                const initial=get.call(el);
+                initial.title.value
+            "#
+                ),
+                "start"
+            );
+            assert_eq!(
+                text(
+                    &mut c,
+                    r#"
+                let calls=0;
+                Object.defineProperty(p,"attributes",{get(){
+                    if(++calls>1)throw Error("reentered");
+                    return get.call(this);
+                }});
+                el.title="after";
+                const map=el.attributes;
+                [initial===map,map.title.value,calls].join()
+            "#
+                ),
+                "true,after,1"
+            );
+        }
+    });
+}

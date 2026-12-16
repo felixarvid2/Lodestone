@@ -632,7 +632,10 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   every interface prototype before the first use, and names, kinds, attributes and value types
   after it, with an eager install (`set_eager_bindings`, for tests), including after page code
   assigned, deleted, redefined or declared (`var`, `function`, `class`) the names first. A
-  placeholder the page deleted or replaced keeps the page's choice. A placeholder the page made
+  placeholder the page deleted or replaced keeps the page's choice. Saved getters and setters
+  for actual accessors invoke the original binding on the supplied receiver. This also covers
+  replacing just one half of a getter and setter pair, before or after the first script.
+  A placeholder the page made
   non-configurable (`Object.freeze` or `seal` of the prototype or the global before the first use)
   cannot be redefined: it stays and serves the binding's definition (value, getter, setter; writes
   follow the writability a frozen or sealed eager property would have), tested against an eager
