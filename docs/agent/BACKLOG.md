@@ -3673,13 +3673,21 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   `inset-inline-end` and the rest) against the element's writing mode instead of always
   horizontal. Layout stays horizontal in this task (documented). Tests for computed values and the
   logical-to-physical mapping in all three modes and both directions.
-- [ ] Vertical block layout for `writing-mode: vertical-rl | vertical-lr`: block boxes stack along
+- [x] Vertical block layout for `writing-mode: vertical-rl | vertical-lr`: block boxes stack along
   the horizontal axis, line boxes are vertical columns, text is drawn rotated 90 degrees
   (`sideways`) or upright per character (`upright`, and `mixed` for scripts the bundled fonts mark
   as upright), and an orthogonal flow (a vertical box in a horizontal parent) is sized with the
   spec's fallback available size. Floats, tables, flex and grid in vertical modes may stay
   unsupported (documented). Pixel tests for a vertical paragraph, a mixed upright run and an
   orthogonal box.
+  Done: `lode-css` parses, inherits and serializes `writing-mode` (with the SVG aliases) and
+  `text-orientation`; `lode-layout` transposes vertical block and inline layout onto the
+  horizontal algorithms (`orient.rs`), stacks blocks right-to-left or left-to-right, keeps
+  vertical line columns, advances sideways/upright/mixed text down the line, sizes an orthogonal
+  box from the parent's block size or the viewport fallback, maps it back into the parent's
+  coordinates, and `lode-paint` draws rotated or upright vertical glyphs and vertical
+  decorations. Tests in `lode-css/tests/writing_modes.rs`,
+  `lode-layout/src/tests/writing_modes.rs` and `lodestone/tests/writing_modes.rs`.
 - [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as

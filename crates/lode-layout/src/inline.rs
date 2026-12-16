@@ -114,8 +114,9 @@ use std::ops::Range;
 
 use lode_css::{
     ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, MAX_FONT_SIZE, Overflow,
-    OverflowWrap, TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
-    TextDecorationThickness, TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
+    OverflowWrap, SharedStyle, TabSize, TextAlign, TextAlignLast, TextDecoration,
+    TextDecorationSkipInk, TextDecorationThickness, TextOrientation, TextUnderlineOffset,
+    TextUnderlinePosition, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -136,7 +137,7 @@ use crate::whitespace::{
 };
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox,
-    LayoutCache, LineBox, Point, Rect, TextFragment, translate,
+    LayoutCache, LineBox, Point, Rect, TextFragment, TextRunOrientation, translate,
 };
 
 /// Largest `text-decoration-thickness` kept, px.
@@ -232,6 +233,8 @@ fn layout_lines<T: TextSystem>(
             atomics,
             fonts: vec![None; items.len() * 2],
             features: vec![None; items.len() * 2],
+            item_styles: oriented_styles(items, block_style.writing_mode.is_vertical(), false),
+            open_styles: oriented_styles(items, block_style.writing_mode.is_vertical(), true),
             spare: Vec::new(),
             line_spare: Vec::new(),
             run_spare: Vec::new(),
@@ -539,6 +542,63 @@ fn real_item(items: &[InlineItem], item: usize) -> usize {
     } else {
         item
     }
+}
+
+/// The text or open styles of `items` mapped to the current layout axes when lines are
+/// vertical (empty otherwise), indexed like [`text_style`] (the first-line style at
+/// `items.len() + i`).
+fn oriented_styles(items: &[InlineItem], vertical: bool, open: bool) -> Vec<Option<SharedStyle>> {
+    if !vertical {
+        return Vec::new();
+    }
+    let o = crate::orient::current();
+    let mut out = vec![None; items.len() * 2];
+    for i in 0..items.len() {
+        let (normal, first) = if open {
+            match &items[i] {
+                InlineItem::Open(item) => (Some(&item.style), item.first_line.as_ref()),
+                _ => (None, None),
+            }
+        } else {
+            match &items[i] {
+                InlineItem::Text {
+                    style, first_line, ..
+                } => (Some(style), first_line.as_ref()),
+                _ => (None, None),
+            }
+        };
+        if let Some(s) = normal {
+            out[i] = Some(SharedStyle::new(crate::orient::transpose_computed(s, o)));
+        }
+        if let Some(s) = first {
+            out[items.len() + i] = Some(SharedStyle::new(crate::orient::transpose_computed(s, o)));
+        }
+    }
+    out
+}
+
+/// Typographic character units of vertical scripts (CSS Writing Modes 3 §5.1): Han
+/// ideographs, Hiragana, Katakana, Hangul, Bopomofo, Yi, Mongolian, Phags-pa and CJK
+/// symbols and punctuation. The bundled DejaVu fonts cover none of them, so they render
+/// upright as their fallback glyph in `text-orientation: mixed`.
+fn is_upright_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x11FF
+            | 0x1800..=0x18AF
+            | 0x3000..=0x303F
+            | 0x3040..=0x309F
+            | 0x30A0..=0x30FF
+            | 0x3100..=0x312F
+            | 0x3130..=0x318F
+            | 0x3400..=0x9FFF
+            | 0xA000..=0xA48F
+            | 0xA840..=0xA87F
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x2FFFF
+    )
 }
 
 /// The style of the text item `item` (a first-line item has the first-line style).
@@ -902,6 +962,11 @@ struct InlineContext<'a, T> {
     fonts: Vec<Option<ItemFont>>,
     /// The OpenType features of each item's style, by item index (see [`Self::item_features`]).
     features: Vec<Option<FeatureList>>,
+    /// The item styles mapped to the current layout axes in a vertical writing mode (empty in
+    /// horizontal writing modes and outside a layout pass): text styles, then their `::first-line`
+    /// styles; the open elements' styles likewise.
+    item_styles: Vec<Option<SharedStyle>>,
+    open_styles: Vec<Option<SharedStyle>>,
     /// An emptied piece buffer for [`Self::shape_segment`] to reuse.
     spare: Vec<Piece>,
     /// An emptied line buffer for [`Self::finish_line`] to hand back as the next line.
@@ -1148,7 +1213,81 @@ impl<T: TextSystem> InlineContext<'_, T> {
     }
 
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {
+        if !self.item_styles.is_empty() {
+            return self.item_styles.get(item).and_then(|s| s.as_deref());
+        }
         text_style(self.items, item)
+    }
+
+    /// The orientation of a text fragment of `item` in a vertical line, `Horizontal` in a
+    /// horizontal writing mode.
+    fn run_orientation(&self, style: &ComputedStyle) -> TextRunOrientation {
+        if !self.block.writing_mode.is_vertical() {
+            return TextRunOrientation::Horizontal;
+        }
+        match style.text_orientation {
+            TextOrientation::Mixed => TextRunOrientation::Mixed,
+            TextOrientation::Upright => TextRunOrientation::Upright,
+            TextOrientation::Sideways => TextRunOrientation::Sideways,
+        }
+    }
+
+    /// `glyphs` and their advance down a vertical line: sideways glyphs keep their advance,
+    /// upright ones advance by the font size (`1em`, centered in their cell). In `mixed` each
+    /// character from a vertical script is upright. In horizontal writing modes the shaped
+    /// glyphs and width are unchanged.
+    fn vertical_piece(
+        &self,
+        body: &str,
+        item: usize,
+        size: f32,
+        glyphs: PieceGlyphs,
+        width: f32,
+    ) -> (PieceGlyphs, f32) {
+        if !self.block.writing_mode.is_vertical() {
+            return (glyphs, width);
+        }
+        let orientation = self
+            .item_style(item)
+            .map_or(TextOrientation::Mixed, |s| s.text_orientation);
+        if orientation == TextOrientation::Sideways {
+            return (glyphs, width);
+        }
+        let size = non_negative(finite(size));
+        let mut out: Vec<ShapedGlyph> = glyphs.iter().copied().collect();
+        let mut total = 0.0f32;
+        let mut last_cluster: Option<u32> = None;
+        let mut changed = false;
+        for g in &mut out {
+            let upright = match orientation {
+                TextOrientation::Upright => true,
+                TextOrientation::Mixed => body
+                    .get(g.cluster as usize..)
+                    .and_then(|s| s.chars().next())
+                    .is_some_and(is_upright_char),
+                TextOrientation::Sideways => false,
+            };
+            let advance = if upright {
+                if last_cluster == Some(g.cluster) {
+                    0.0
+                } else {
+                    size
+                }
+            } else {
+                g.x_advance
+            };
+            if g.x_advance != advance {
+                g.x_advance = advance;
+                changed = true;
+            }
+            last_cluster = Some(g.cluster);
+            total = finite(total + advance);
+        }
+        if !changed {
+            return (glyphs, non_negative(total));
+        }
+        let _ = body;
+        (PieceGlyphs::Many(out), non_negative(total))
     }
 
     /// Whether `item` belongs to a drop cap (`initial-letter: <number> <integer>?` on
@@ -1762,7 +1901,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                         (glyphs, width)
                                     }
                                 };
-                            let width = non_negative(width);
+                            let (glyphs, width) = self.vertical_piece(
+                                body,
+                                run.item,
+                                f.size,
+                                glyphs,
+                                non_negative(width),
+                            );
                             x = finite(x + width);
                             pieces.push(Piece {
                                 edge: Edge::None,
@@ -1898,6 +2043,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
 
     /// The style of the element opened by `item`: its first-line style for a first-line item.
     fn open_style(&self, item: usize) -> Option<&ComputedStyle> {
+        if !self.open_styles.is_empty() {
+            return self.open_styles.get(item).and_then(|s| s.as_deref());
+        }
         self.open_item(item).map(|o| {
             if item >= self.items.len() {
                 o.first_line.as_deref().unwrap_or(&o.style)
@@ -2633,10 +2781,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 pen = finite(pen + width);
                 continue;
             };
-            let Some(style) = text_style(self.items, item) else {
+            let f = self.item_font(item);
+            let Some(style) = self.item_style(item) else {
                 continue;
             };
-            let f = self.item_font(item);
             if self.is_drop_cap(item) {
                 cap_fragments.push(fragments.len());
                 cap_item = Some(item);
@@ -2680,6 +2828,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 selection: None,
                 find: Vec::new(),
                 custom: None,
+                orientation: self.run_orientation(style),
             };
             if let Some(&(dx, dy)) = rel.last()
                 && (dx != 0.0 || dy != 0.0)

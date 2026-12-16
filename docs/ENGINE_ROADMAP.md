@@ -708,8 +708,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   borders, column backgrounds and `visibility: collapse` follow); `text-overflow: ellipsis` on an
   RTL block truncates at the left end. Caps: embedding depth 125, 4096
   inserted formatting characters per paragraph, 4096 runs per reordered line (see
-  `SECURITY_MODEL.md`). Not supported: vertical
-  writing modes and `text-orientation`, `justify-content: left | right` (invalid), horizontal
+  `SECURITY_MODEL.md`). Not supported: vertical bidi reordering (vertical writing modes are
+  laid out in transposed coordinates; see the Layout section), `justify-content: left | right`
+  (invalid), horizontal
   alignment of the static position of an out-of-flow child of an RTL grid container (it is
   still the left start of the content box; the flex case follows the direction), justification across
   reordered runs is per run as on LTR lines, the
@@ -754,6 +755,29 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   context and a containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
+- `writing-mode` and `text-orientation` in layout (CSS Writing Modes 3 §3, §7.3): **Implemented**
+  (partial). `writing-mode: horizontal-tb | vertical-rl | vertical-lr` (with the SVG1.1 aliases)
+  and `text-orientation: mixed | upright | sideways` are parsed, inherited and serialized in
+  `lode-css`. A vertical block formatting context is laid out by transposing the horizontal
+  block and inline algorithms (`lode-layout` `orient.rs`): the inline axis runs down and the block
+  axis along physical x, styles are mapped to those axes with `writing-mode` and
+  `text-orientation` kept, blocks stack right to left (`vertical-rl`) or left to right
+  (`vertical-lr`), line boxes are vertical columns, and text advances down the line: sideways
+  glyphs rotate 90 degrees clockwise, upright glyphs stand upright in a 1em advance cell, and
+  `mixed` treats vertical scripts (Han, Kana, Hangul, Bopomofo, Yi, Mongolian, Phags-pa, CJK
+  symbols; the bundled DejaVu fonts cover none, so they paint their upright fallback glyph)
+  upright. A vertical root is converted back to physical document coordinates. An orthogonal
+  box (a vertical box in a horizontal parent, or the reverse) is laid out in its own writing
+  mode for the sizing phase, sized in its inline axis by the parent's block size when definite
+  else the fallback available size (the viewport's size in that axis), and placed by the
+  parent's horizontal block layout for the positioning phase (margins, auto margins, margin
+  collapsing); its content is mapped into the parent's coordinates. Deviations: the fallback
+  omits ancestor scrollport and max/min constraints; multicolumn auto-sizing of orthogonal
+  block containers is not applied; floats, tables, flex and grid containers, out-of-flow boxes
+  and parallel `vertical-rl` / `vertical-lr` changes inside one flow are laid out in the
+  parent's orientation; logical properties still map to `horizontal-tb`; `text-shadow`,
+  selection, find and custom highlights keep horizontal offsets in vertical text; the block
+  cache is not used for vertical layouts.
 - Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice | clone`):
   **Implemented**. An inline element with a background, border, horizontal padding or horizontal
   margin is bracketed by `Open` / `Close` markers in the inline items. Its start and end edges

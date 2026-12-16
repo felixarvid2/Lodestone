@@ -61,7 +61,7 @@
 
 use lode_css::{
     BoxSizing, Clear, ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto,
-    Overflow, Position, SizeKeyword,
+    Overflow, Position, SizeKeyword, TextOrientation,
 };
 use lode_dom::Document;
 use std::cell::Cell;
@@ -965,6 +965,8 @@ pub(crate) struct BlockResult<'b> {
 pub(crate) struct BlockLayout<'a, T> {
     pub doc: &'a Document,
     pub text: &'a T,
+    /// The viewport size, for the fallback available size of orthogonal flows.
+    pub viewport: crate::Size,
     /// Shaped text kept between layouts of the document (see [`crate::LayoutCache`]).
     pub cache: Option<&'a crate::LayoutCache>,
     /// Flex item re-layouts still allowed in this layout pass (see
@@ -1470,12 +1472,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
+        if matches!(flow, Flow::Normal)
+            && crate::orient::is_orthogonal(b.style.physical().writing_mode)
+        {
+            return self.layout_orthogonal(b, cb, y, incoming, flow, adjoin);
+        }
         let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
             self.flow_content(b, &mut state, y);
             self.finish_and_position(b, state, y)
         };
         if matches!(flow, Flow::Normal)
+            && !crate::orient::is_vertical_layout()
             && let Some(leaf) = crate::block_cache::own_frame(self, b)
         {
             let local = || pass(0.0);
@@ -1496,6 +1504,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             };
         }
         if matches!(flow, Flow::Normal)
+            && !crate::orient::is_vertical_layout()
             && let Some(blocks) = self.cache.and_then(|cache| cache.blocks.as_ref())
             && crate::block_cache::container_root(self, b)
         {
@@ -1507,6 +1516,125 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             return crate::block_cache::container(self, blocks, b, placement, y, || pass(y));
         }
         pass(y)
+    }
+
+    /// An orthogonal block: a vertical box in a horizontal parent (CSS Writing Modes 3 §7.3).
+    /// Its content is laid out in its own (transposed) writing mode for the sizing phase;
+    /// the resulting used widths and heights are given to a synthetic box laid out in the
+    /// parent's writing mode for the positioning phase (margins, auto margins, margin
+    /// collapsing, the flow position). The child's content (children, lines, inline boxes,
+    /// atomics) is then mapped into the parent's coordinates and moved into the synthetic box.
+    #[inline(never)]
+    fn layout_orthogonal<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        flow: Flow,
+        adjoin: Adjoin,
+    ) -> Box<BlockResult<'b>> {
+        let parent = crate::orient::current();
+        let writing = b.style.physical().writing_mode;
+        let child = crate::orient::Orientation::from_writing_mode(writing);
+        let fallback = if child.is_vertical() {
+            self.viewport.height
+        } else {
+            self.viewport.width
+        };
+        let available = cb.height.unwrap_or(fallback);
+        let sizing = {
+            let _guard = crate::orient::enter(child);
+            let cb_child = ContainingBlock {
+                x: 0.0,
+                width: non_negative(available),
+                height: Some(non_negative(cb.width)),
+                rtl: b.style.physical().direction == lode_css::Direction::Rtl,
+            };
+            self.layout_block_adjoining(
+                b,
+                cb_child,
+                0.0,
+                CollapsedMargin::default(),
+                Flow::Normal,
+                Adjoin::default(),
+            )
+        };
+        let mut inner = sizing.layout;
+        let c_content = inner.dimensions.content;
+        let width_c = inner.dimensions.content.height;
+        let height_c = inner.dimensions.content.width;
+        let c_ref = (
+            crate::Point {
+                x: c_content.x,
+                y: c_content.y,
+            },
+            c_content.width,
+            c_content.height,
+        );
+        // The outer hardware box in the parent's writing mode: its used width is the child's
+        // physical width (its block size) and its height the child's physical height (inline
+        // size). Min/max and sizing keywords are already applied in the sizing phase.
+        let mut syn = (*b.style).clone();
+        syn.width = LengthPercentageAuto::Px(width_c);
+        syn.height = LengthPercentageAuto::Px(height_c);
+        syn.min_width = LengthPercentageAuto::Auto;
+        syn.min_height = LengthPercentageAuto::Auto;
+        syn.max_width = LengthPercentageAuto::Auto;
+        syn.max_height = LengthPercentageAuto::Auto;
+        syn.box_sizing = BoxSizing::ContentBox;
+        syn.size_keywords = lode_css::SizeKeywords::default();
+        syn.aspect_ratio = None;
+        syn.writing_mode = parent.writing_mode();
+        syn.text_orientation = TextOrientation::Mixed;
+        let syn_phys = crate::orient::untranspose_computed(&syn, parent);
+        let syn_style = crate::orient::BoxStyle::new(lode_css::SharedStyle::new(syn_phys));
+        let syn_node = BoxNode {
+            kind: b.kind,
+            node: b.node,
+            order: b.order,
+            style: syn_style,
+            content: BoxContent::Blocks(Vec::new()),
+            extra: None,
+            abs: Vec::new(),
+            inline_relative: None,
+            first_line: None,
+        };
+        let outer = self.layout_block_adjoining(&syn_node, cb, y, incoming, flow, adjoin);
+        let BlockResult {
+            mut layout,
+            baseline,
+            margin_out,
+            collapsed_through,
+            first_baseline,
+            ..
+        } = *outer;
+        // The synthetic box's style is its own; paint and later passes see the real style.
+        layout.style = b.style.physical().clone();
+        let p_content = layout.dimensions.content;
+        let p_ref = (
+            crate::Point {
+                x: p_content.x,
+                y: p_content.y,
+            },
+            p_content.width,
+            p_content.height,
+        );
+        crate::orient::convert_descendants(&mut inner, c_ref, p_ref, child, parent);
+        layout.children = inner.children;
+        layout.lines = inner.lines;
+        layout.marker = inner.marker;
+        if inner.replaced.is_some() {
+            layout.replaced = inner.replaced;
+        }
+        Box::new(BlockResult {
+            layout,
+            baseline,
+            margin_out,
+            collapsed_through,
+            first_baseline,
+            abs: Vec::new(),
+        })
     }
 
     /// The geometry and flow state of `b`, boxed: the state lives across the recursive layout of
@@ -2545,7 +2673,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 kind: b.kind,
                 node: b.node,
                 order: b.order,
-                style: b.style.clone(),
+                style: b.style.physical().clone(),
                 dimensions: dims,
                 children: st.children,
                 lines: st.lines.into(),

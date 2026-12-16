@@ -68,6 +68,7 @@ use lode_dom::{Document, NodeData, NodeId};
 use crate::BoxKind;
 use crate::counters::Counters;
 use crate::list::{BulletShape, MarkerSpec, list_info, marker_spec};
+use crate::orient::BoxStyle;
 use crate::replaced::{ControlMark, ImageMap, ReplacedContent};
 use crate::table_grid::{MAX_TABLE_COLUMNS, collapse_table};
 use crate::whitespace::is_collapsible_ws;
@@ -84,7 +85,7 @@ pub(crate) struct BoxNode {
     pub order: u32,
     /// Boxed: `ComputedStyle` is large (inline `calc()` data), and box generation recurses
     /// up to [`MAX_DEPTH`] levels, so values moved through those frames must stay small.
-    pub style: SharedStyle,
+    pub style: BoxStyle,
     pub content: BoxContent,
     /// The outside list marker of a `list-item` or the resolved borders of a collapsed table.
     /// One boxed field for both: `BoxNode` is moved through the recursive frames of box
@@ -306,7 +307,7 @@ pub(crate) fn build_root(
             layers.push(BoxNode {
                 node: None,
                 order: u32::MAX - 64 + layers.len() as u32,
-                style: ps,
+                style: ps.into(),
                 kind: BoxKind::Block,
                 content: BoxContent::Blocks(vec![]),
                 extra: None,
@@ -571,7 +572,7 @@ impl Builder<'_> {
                 kind,
                 node: Some(el),
                 order: self.order(el),
-                style: boxed_clone(style),
+                style: boxed_clone(style).into(),
                 content: BoxContent::Blocks(Vec::new()),
                 extra: Some(Box::new(BoxExtra::Replaced(ReplacedContent {
                     // `image-orientation: none` shows the pixels (and the size) as stored in
@@ -633,7 +634,7 @@ impl Builder<'_> {
             kind,
             node: Some(el),
             order: self.order(el),
-            style: boxed_clone(style),
+            style: boxed_clone(style).into(),
             content,
             extra: self.select_arrow(el).map(|m| Box::new(BoxExtra::Decor(m))),
             abs,
@@ -671,7 +672,7 @@ impl Builder<'_> {
             kind,
             node: Some(el),
             order: self.order(el),
-            style: boxed_clone(style),
+            style: boxed_clone(style).into(),
             content,
             extra: None,
             abs,
@@ -815,7 +816,7 @@ impl Builder<'_> {
             kind,
             node: Some(el),
             order: self.order(el),
-            style: boxed_clone(style),
+            style: boxed_clone(style).into(),
             content: BoxContent::Blocks(boxes),
             extra: None,
             abs,
@@ -875,7 +876,7 @@ impl Builder<'_> {
             kind,
             node: Some(el),
             order: self.order(el),
-            style: boxed_clone(style),
+            style: boxed_clone(style).into(),
             content: BoxContent::Blocks(items),
             extra: None,
             abs,
@@ -1020,7 +1021,7 @@ impl Builder<'_> {
                     kind: BoxKind::Block,
                     node: None,
                     order: self.pseudo_order(el, which),
-                    style,
+                    style: style.into(),
                     content,
                     abs,
                     extra: None,
@@ -1170,7 +1171,7 @@ impl Builder<'_> {
                 image.display = Display::InlineBlock;
                 let node = BoxNode {
                     kind: BoxKind::InlineBlock,
-                    style: image,
+                    style: image.into(),
                     content: BoxContent::Inline(vec![]),
                     first_line: None,
                     node: None,
@@ -1229,7 +1230,10 @@ impl Builder<'_> {
     ) -> InlineItem {
         let mut node = self.container(BoxKind::InlineBlock, el, style, depth);
         // The opacity of the inline elements around the box applies to it as a whole.
-        set_opacity(&mut node.style, style.opacity.clamp(0.0, 1.0) * alpha);
+        set_opacity(
+            node.style.physical_mut(),
+            style.opacity.clamp(0.0, 1.0) * alpha,
+        );
         InlineItem::Atomic(Box::new(AtomicItem {
             node,
             wrap,
@@ -1611,7 +1615,7 @@ impl Builder<'_> {
         // `opacity-affects-block-in-inline`). The inline elements' own fragments carry the same
         // product as their per-fragment opacity.
         let opacity = b.style.opacity.clamp(0.0, 1.0) * alpha;
-        set_opacity(&mut b.style, opacity);
+        set_opacity(b.style.physical_mut(), opacity);
         if let Some(marker) = marker
             && cs.content_visibility != lode_css::ContentVisibility::Hidden
         {
@@ -1724,7 +1728,7 @@ impl Builder<'_> {
             if left == 0
                 || depth >= MAX_DEPTH
                 || b.node != Some(el)
-                || !SharedStyle::ptr_eq(&b.style, cs)
+                || !SharedStyle::ptr_eq(b.style.physical(), cs)
                 || (b.kind == BoxKind::InlineBlock) != (cs.display == Display::InlineBlock)
                 || !self.plain_block(el, cs, el == c)
             {
@@ -1765,7 +1769,7 @@ impl Builder<'_> {
                             || !ab.abs.is_empty()
                             || ab.first_line.is_some()
                             || ab.inline_relative.is_some()
-                            || *ab.style != *style
+                            || **ab.style.physical() != *style
                         {
                             return Err(el);
                         }
@@ -2504,7 +2508,7 @@ impl Builder<'_> {
                     kind: BoxKind::Block,
                     node: None,
                     order: self.pseudo_order(el, which),
-                    style,
+                    style: style.into(),
                     content,
                     abs,
                     extra: None,
@@ -2526,7 +2530,7 @@ impl Builder<'_> {
                     kind: BoxKind::InlineBlock,
                     node: None,
                     order: self.pseudo_order(el, which),
-                    style: boxed_clone(ps),
+                    style: boxed_clone(ps).into(),
                     content,
                     abs,
                     extra: None,
@@ -2535,7 +2539,10 @@ impl Builder<'_> {
                 // A generated `inline-table` holds only text: it is an `inline-block`.
                 node.style.display = Display::InlineBlock;
                 // The opacity of the inline elements around the box applies to it as a whole.
-                set_opacity(&mut node.style, ps.opacity.clamp(0.0, 1.0) * alpha);
+                set_opacity(
+                    node.style.physical_mut(),
+                    ps.opacity.clamp(0.0, 1.0) * alpha,
+                );
                 out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
                     node,
                     wrap: parent_style.wraps(),
@@ -2558,7 +2565,7 @@ impl Builder<'_> {
                     kind: BoxKind::Block,
                     node: None,
                     order: self.pseudo_order(el, which),
-                    style: boxed_clone(ps),
+                    style: boxed_clone(ps).into(),
                     content: BoxContent::Blocks(items),
                     abs: Vec::new(),
                     extra: None,
@@ -2572,7 +2579,10 @@ impl Builder<'_> {
                     });
                 } else {
                     node.kind = BoxKind::InlineBlock;
-                    set_opacity(&mut node.style, ps.opacity.clamp(0.0, 1.0) * alpha);
+                    set_opacity(
+                        node.style.physical_mut(),
+                        ps.opacity.clamp(0.0, 1.0) * alpha,
+                    );
                     out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
                         node,
                         wrap: parent_style.wraps(),
@@ -2607,7 +2617,7 @@ fn column_leaf(el: NodeId, order: u32, style: &SharedStyle) -> BoxNode {
         kind: BoxKind::Block,
         node: Some(el),
         order,
-        style: boxed_clone(style),
+        style: boxed_clone(style).into(),
         content: BoxContent::Blocks(Vec::new()),
         extra: None,
         abs: Vec::new(),
@@ -2826,7 +2836,7 @@ fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
                             kind: BoxKind::AnonymousBlock,
                             node: None,
                             order: 0,
-                            style,
+                            style: style.into(),
                             content: BoxContent::Inline(vec![item]),
                             extra: None,
                             abs: Vec::new(),
@@ -2932,7 +2942,7 @@ fn group_from(
             kind: BoxKind::AnonymousBlock,
             node: None,
             order: 0,
-            style: boxed_anonymous(style),
+            style: boxed_anonymous(style).into(),
             content: BoxContent::Inline(items),
             extra: None,
             abs: moved
@@ -3046,7 +3056,7 @@ fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
         if let (true, Some(node)) = (wrap, run_in.node) {
             moved.push(open_item(
                 node,
-                &run_in.style,
+                run_in.style.physical(),
                 run_in.style.opacity.clamp(0.0, 1.0),
                 None,
             ));
@@ -3118,7 +3128,7 @@ fn blocks_insert_run_in(target: &mut BoxNode, moved: Vec<InlineItem>, abs: Vec<A
             kind: BoxKind::AnonymousBlock,
             node: None,
             order: 0,
-            style,
+            style: style.into(),
             content: BoxContent::Inline(moved),
             extra: None,
             abs,
@@ -3309,7 +3319,7 @@ fn flush_anonymous(
         kind: BoxKind::AnonymousBlock,
         node: None,
         order: 0,
-        style: boxed_inherit(style),
+        style: boxed_inherit(style).into(),
         content: BoxContent::Inline(taken),
         extra: None,
         abs: Vec::new(),
@@ -3464,7 +3474,7 @@ fn anonymous_table_box(
         kind: BoxKind::AnonymousBlock,
         node: None,
         order: 0,
-        style: s,
+        style: s.into(),
         content,
         extra: None,
         abs,
@@ -3662,7 +3672,7 @@ mod tests {
             kind: BoxKind::Block,
             node: None,
             order: 0,
-            style: style.clone(),
+            style: style.clone().into(),
             content,
             first_line: None,
             extra: None,

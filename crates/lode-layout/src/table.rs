@@ -640,7 +640,7 @@ fn min_border_height(style: &ComputedStyle, cbw: f32) -> f32 {
 /// The style of a row or row group box: borders do not apply to them in the separated model
 /// (§17.6.1).
 fn internal_style(node: &BoxNode) -> SharedStyle {
-    let mut s = node.style.clone();
+    let mut s = node.style.physical().clone();
     s.border_width = Edges::all(0.0);
     s
 }
@@ -1602,7 +1602,7 @@ fn column_backgrounds(ctx: &TableCtx<'_>, tops: &[f32], rh: &[f32], out: &mut Ve
     for (ci, def) in defs.iter().enumerate().take(cols) {
         let layers: Vec<(&ComputedStyle, Rect)> = [(def.group, true), (def.col, false)]
             .into_iter()
-            .filter_map(|(d, group)| d.map(|(b, id)| (&*b.style, area_of(id, group))))
+            .filter_map(|(d, group)| d.map(|(b, id)| (&**b.style, area_of(id, group))))
             .filter(|(s, _)| paints_background(s))
             .collect();
         if layers.is_empty() || ctx.colc[ci] {

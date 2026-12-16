@@ -595,7 +595,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
             && e.placement == placement
             && e.text_id == text_id
             && e.text == *text
-            && e.layout.style == b.style
+            && e.layout.style == *b.style.physical()
             && e.text_style == *text_style
             && e.greek == greek
             // The number of styles `cost` charged for.
@@ -617,7 +617,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
                 e.text_style = text_style.clone();
             }
             if !SharedStyle::ptr_eq(&e.layout.style, &b.style) {
-                e.layout.style = b.style.clone();
+                e.layout.style = b.style.physical().clone();
             }
             // Shares the stored lines (see `Entry::layout`).
             let mut layout = e.layout.clone();
@@ -1206,7 +1206,7 @@ fn walk<'b, T: TextSystem>(
     let mut boxes = 0;
     while let Some((b, l)) = stack.pop() {
         boxes += 1;
-        if boxes > MAX_CONTAINER_BOXES || b.node != l.node || b.style != l.style {
+        if boxes > MAX_CONTAINER_BOXES || b.node != l.node || b.style.physical() != &l.style {
             return None;
         }
         // The tree-order key moves when an earlier node is inserted or removed; nothing in the
@@ -1214,7 +1214,7 @@ fn walk<'b, T: TextSystem>(
         l.order = b.order;
         // Equal styles from a restyle: hold the current ones (see `layout`).
         if !SharedStyle::ptr_eq(&l.style, &b.style) {
-            l.style = b.style.clone();
+            l.style = b.style.physical().clone();
         }
         // A list item's outside marker, in pre-order (a list item that may not be in an entry
         // fails below).
@@ -1385,7 +1385,7 @@ fn items_match<'k>(
             if Some(k.node) != b.node
                 || k.wrap != a.wrap
                 || u32::try_from(inner.len()).ok() != Some(k.items)
-                || k.style != b.style
+                || k.style != *b.style.physical()
                 || k.replaced.as_ref() != b.replaced()
             {
                 return false;
@@ -1457,7 +1457,7 @@ fn push_keys(doc: &lode_dom::Document, items: &[InlineItem], keys: &mut Vec<Item
             };
             keys.push(ItemKey::Atomic(Box::new(AtomicKey {
                 node,
-                style: b.style.clone(),
+                style: b.style.physical().clone(),
                 wrap: a.wrap,
                 replaced: b.replaced().cloned(),
                 items: count,

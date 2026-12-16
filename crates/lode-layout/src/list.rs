@@ -234,6 +234,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 selection: None,
                 find: Vec::new(),
                 custom: None,
+                orientation: Default::default(),
             })))
         }
     }

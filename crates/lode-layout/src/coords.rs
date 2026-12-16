@@ -62,8 +62,11 @@ fn shift_point(p: &mut Point, dx: f32, dy: f32) {
 /// Moves the position fields of a fragment (not its size or selection spans).
 pub(crate) fn shift_fragment(f: &mut TextFragment, dx: f32, dy: f32) {
     shift_point(&mut f.origin, dx, dy);
+    // A vertical fragment's decoration offset and baseline run across the box (physical
+    // x), so their absolute coordinate moves with the box's x offset.
+    let across = if f.orientation.is_vertical() { dx } else { dy };
     for d in &mut f.decorations {
-        d.y = finite(d.y + dy);
+        d.y = finite(d.y + across);
     }
     if let Some(m) = f.emphasis.as_mut() {
         shift_point(&mut m.origin, dx, dy);
@@ -92,7 +95,12 @@ fn shift_marker(b: &mut LayoutBox, dx: f32, dy: f32) {
 pub(crate) fn shift_lines(lines: &mut [LineBox], dx: f32, dy: f32) {
     for line in lines {
         shift_rect(&mut line.rect, dx, dy);
-        line.baseline = finite(line.baseline + dy);
+        let vertical = line.fragments.iter().any(|f| f.orientation.is_vertical())
+            || line
+                .atomics
+                .iter()
+                .any(|a| a.layout.style.writing_mode.is_vertical());
+        line.baseline = finite(line.baseline + if vertical { dx } else { dy });
         for f in &mut line.fragments {
             shift_fragment(f, dx, dy);
         }

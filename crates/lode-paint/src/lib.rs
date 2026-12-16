@@ -471,6 +471,21 @@ pub enum DisplayItem {
         glyphs: std::sync::Arc<[ShapedGlyph]>,
         skew: f32,
     },
+    /// A vertical text run (`writing-mode` vertical): glyphs advance down from `origin.y`
+    /// at the baseline `origin.x`; `width` is the advance. Sideways glyphs are rotated 90
+    /// degrees clockwise; upright glyphs stand upright, centered in their `1em` cell (or
+    /// `font_size`; see `all_upright`). `mixed` chooses per character from `text`: vertical
+    /// scripts (Han, Kana, Hangul, ...) upright, horizontal-only scripts sideways.
+    VerticalText {
+        origin: Point,
+        font: FontId,
+        font_size: f32,
+        color: Color,
+        glyphs: std::sync::Arc<[ShapedGlyph]>,
+        text: std::sync::Arc<str>,
+        all_upright: bool,
+        mixed: bool,
+    },
     /// One `text-shadow` layer of a text fragment (CSS Text Decoration 3 §4.1): the glyphs of
     /// the run at `origin` plus its decoration lines `lines` (all of them, line-throughs
     /// too), moved by `offset`, blurred like a box shadow (`blur` is the CSS blur radius,
@@ -3260,10 +3275,31 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         x: at.x + f.origin.x,
         y: at.y + f.origin.y,
     };
+    let vertical_run = f.orientation.is_vertical();
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
     let decoration = |out: &mut ListBuilder, d: &lode_layout::DecorationLine| {
         let color = fade(d.color, opacity);
         let positive = |v: f32| v.is_finite() && v > 0.0;
         if color.is_transparent() || !positive(f.width) || !positive(d.thickness) {
+            return;
+        }
+        if vertical_run {
+            // A vertical decoration line runs down the column at `at.x + d.y` (the line's
+            // across offset) from `origin.y + d.x` for `d.width`.
+            let rect = Rect {
+                x: finite(at.x + d.y),
+                y: finite(origin.y + d.x),
+                width: finite(d.thickness),
+                height: finite(d.width),
+            };
+            out.push(
+                DisplayItem::Decoration {
+                    kind: d.kind,
+                    rect,
+                    color,
+                },
+                Extent::of_rect(rect),
+            );
             return;
         }
         let left = origin.x + d.x;
@@ -3278,7 +3314,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             );
         }
     };
-    if !f.shadows.is_empty() {
+    if !f.shadows.is_empty() && !vertical_run {
         let lines: Vec<Rect> = f
             .decorations
             .iter()
@@ -3331,6 +3367,14 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
     let extent = || {
         let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
         let size = f.font_size;
+        if vertical_run {
+            return Extent::of(
+                origin.x - 0.75 * size,
+                origin.y - 0.5 * size,
+                origin.x + 1.25 * size,
+                origin.y + advance + 0.5 * size,
+            );
+        }
         let lean = skew_reach(f.skew, size);
         Extent::of(
             origin.x - 0.5 * size - lean,
@@ -3339,17 +3383,35 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             origin.y + 0.75 * size,
         )
     };
-    out.push_lazy(
-        DisplayItem::Text {
-            origin,
-            font: f.font,
-            font_size: f.font_size,
-            color: fade(f.color, opacity),
-            glyphs: f.glyphs.clone(),
-            skew: f.skew,
-        },
-        extent,
-    );
+    if vertical_run {
+        let all_upright = f.orientation == lode_layout::TextRunOrientation::Upright;
+        let mixed = f.orientation == lode_layout::TextRunOrientation::Mixed;
+        out.push_lazy(
+            DisplayItem::VerticalText {
+                origin,
+                font: f.font,
+                font_size: f.font_size,
+                color: fade(f.color, opacity),
+                glyphs: f.glyphs.clone(),
+                text: f.text.clone(),
+                all_upright,
+                mixed,
+            },
+            extent,
+        );
+    } else {
+        out.push_lazy(
+            DisplayItem::Text {
+                origin,
+                font: f.font,
+                font_size: f.font_size,
+                color: fade(f.color, opacity),
+                glyphs: f.glyphs.clone(),
+                skew: f.skew,
+            },
+            extent,
+        );
+    }
     // `text-emphasis` marks: one more text item (no shadow, no skew).
     if let Some(m) = &f.emphasis {
         let color = fade(m.color, opacity);
@@ -3486,18 +3548,35 @@ fn glyph_path(
     glyph: u16,
     size: f32,
     skew: f32,
+    rotate: bool,
 ) -> Option<Path> {
     let mut outline = fonts.glyph_outline(font, glyph, size)?;
     if skew != 0.0 {
         outline = outline.skewed(skew);
     }
     let mut pb = PathBuilder::new();
+    let r = |x: f32, y: f32| if rotate { (-y, x) } else { (x, y) };
     for cmd in &outline.commands {
         match *cmd {
-            PathCmd::MoveTo(x, y) => pb.move_to(x, y),
-            PathCmd::LineTo(x, y) => pb.line_to(x, y),
-            PathCmd::QuadTo(a, b, x, y) => pb.quad_to(a, b, x, y),
-            PathCmd::CurveTo(a, b, c, d, x, y) => pb.cubic_to(a, b, c, d, x, y),
+            PathCmd::MoveTo(x, y) => {
+                let (x, y) = r(x, y);
+                pb.move_to(x, y);
+            }
+            PathCmd::LineTo(x, y) => {
+                let (x, y) = r(x, y);
+                pb.line_to(x, y);
+            }
+            PathCmd::QuadTo(a, b, x, y) => {
+                let (a, b) = r(a, b);
+                let (x, y) = r(x, y);
+                pb.quad_to(a, b, x, y);
+            }
+            PathCmd::CurveTo(a, b, c, d, x, y) => {
+                let (a, b) = r(a, b);
+                let (c, d) = r(c, d);
+                let (x, y) = r(x, y);
+                pb.cubic_to(a, b, c, d, x, y);
+            }
             PathCmd::Close => pb.close(),
         }
     }
@@ -5459,10 +5538,16 @@ fn draw_text_shadow(
     let run = sh.run;
     let mut pen = 0.0f32;
     for g in run.glyphs {
-        let key = (g.font, g.glyph_id, run.size.to_bits(), run.skew.to_bits());
+        let key = (
+            g.font,
+            g.glyph_id,
+            run.size.to_bits(),
+            run.skew.to_bits(),
+            0,
+        );
         let path = cache
             .entry(key)
-            .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, run.size, run.skew));
+            .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, run.size, run.skew, false));
         if let Some(path) = path {
             let x = run.origin.x + pen + g.x_offset;
             let y = run.origin.y - g.y_offset;
@@ -5806,7 +5891,7 @@ impl GradientDraw<'_> {
 }
 
 /// Glyph paths by (font, glyph, size bits, skew bits): a sheared glyph is a different path.
-type GlyphCache = HashMap<(FontId, u16, u32, u32), Option<Path>>;
+type GlyphCache = HashMap<(FontId, u16, u32, u32, u8), Option<Path>>;
 
 /// A shaped run to draw.
 struct GlyphRun<'a> {
@@ -5827,10 +5912,16 @@ impl GlyphRun<'_> {
     ) {
         let mut pen = 0.0f32;
         for g in self.glyphs {
-            let key = (g.font, g.glyph_id, self.size.to_bits(), self.skew.to_bits());
-            let path = cache
-                .entry(key)
-                .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, self.size, self.skew));
+            let key = (
+                g.font,
+                g.glyph_id,
+                self.size.to_bits(),
+                self.skew.to_bits(),
+                0,
+            );
+            let path = cache.entry(key).or_insert_with(|| {
+                glyph_path(fonts, g.font, g.glyph_id, self.size, self.skew, false)
+            });
             if let Some(path) = path {
                 let x = self.origin.x + pen + g.x_offset;
                 let y = self.origin.y - g.y_offset;
@@ -5838,6 +5929,111 @@ impl GlyphRun<'_> {
             }
             pen += g.x_advance;
         }
+    }
+}
+
+/// Whether `c` is from a vertical script (CSS Writing Modes 3 §5.1): Han, Hiragana,
+/// Katakana, Hangul, Bopomofo, Yi, Mongolian, Phags-pa and CJK symbols. Matches
+/// `lode_layout::inline`'s table (the bundled fonts cover none of them, so they are their
+/// upright fallback glyphs under `text-orientation: mixed`).
+fn is_upright_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x11FF
+            | 0x1800..=0x18AF
+            | 0x3000..=0x303F
+            | 0x3040..=0x309F
+            | 0x30A0..=0x30FF
+            | 0x3100..=0x312F
+            | 0x3130..=0x318F
+            | 0x3400..=0x9FFF
+            | 0xA000..=0xA48F
+            | 0xA840..=0xA87F
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x2FFFF
+    )
+}
+
+/// Draws a vertical run: sideways glyphs rotated 90 degrees clockwise at the baseline
+/// `origin.x`, advancing down from `origin.y`; upright glyphs stay upright, centered in a
+/// `size` tall cell across the baseline.
+struct VerticalRun<'a> {
+    origin: Point,
+    size: f32,
+    glyphs: &'a [ShapedGlyph],
+    text: &'a str,
+    all_upright: bool,
+    mixed: bool,
+}
+
+impl VerticalRun<'_> {
+    fn draw(
+        &self,
+        target: &mut Pixmap,
+        ts: Transform,
+        paint: &Paint<'_>,
+        cache: &mut GlyphCache,
+        fonts: &lode_text::FontContext,
+    ) {
+        let mut pen = 0.0f32;
+        for g in self.glyphs {
+            let upright = self.all_upright
+                || (self.mixed
+                    && self
+                        .text
+                        .get(g.cluster as usize..)
+                        .and_then(|s| s.chars().next())
+                        .is_some_and(is_upright_char));
+            let key = (
+                g.font,
+                g.glyph_id,
+                self.size.to_bits(),
+                0,
+                if upright { 2 } else { 1 },
+            );
+            let path = cache
+                .entry(key)
+                .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, self.size, 0.0, !upright));
+            if let Some(path) = path {
+                if upright {
+                    let b = path.bounds();
+                    let w = b.right() - b.left();
+                    let asc = _font_ascent(fonts, g.font, self.size);
+                    let desc = _font_descent(fonts, g.font, self.size);
+                    let baseline = self.origin.y + pen + (self.size + asc - desc) / 2.0;
+                    let x = self.origin.x - w / 2.0;
+                    target.fill_path(
+                        path,
+                        paint,
+                        FillRule::Winding,
+                        ts.pre_translate(x, baseline),
+                        None,
+                    );
+                } else {
+                    let x = self.origin.x + g.y_offset;
+                    let y = self.origin.y + pen + g.x_offset;
+                    target.fill_path(path, paint, FillRule::Winding, ts.pre_translate(x, y), None);
+                }
+            }
+            pen += g.x_advance;
+        }
+    }
+}
+
+fn _font_ascent(fonts: &lode_text::FontContext, font: FontId, size: f32) -> f32 {
+    if size.is_finite() {
+        fonts.metrics(font, size).ascent
+    } else {
+        0.0
+    }
+}
+fn _font_descent(fonts: &lode_text::FontContext, font: FontId, size: f32) -> f32 {
+    if size.is_finite() {
+        fonts.metrics(font, size).descent
+    } else {
+        0.0
     }
 }
 
@@ -6208,6 +6404,18 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         DisplayItem::Text {
             origin, font_size, ..
         } => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
+        DisplayItem::VerticalText {
+            origin,
+            font_size,
+            glyphs,
+            ..
+        } => {
+            let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+            Some((
+                origin.y - 0.5 * font_size,
+                origin.y + advance + 0.5 * font_size,
+            ))
+        }
         DisplayItem::TextShadow {
             origin,
             font_size,
@@ -6584,8 +6792,10 @@ fn rasterize_inner(
                 let outline = match &**shape {
                     ClipShape::Text { runs } => clip_path::outline(runs, |g, size, skew| {
                         cache
-                            .entry((g.font, g.glyph_id, size.to_bits(), skew.to_bits()))
-                            .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, size, skew))
+                            .entry((g.font, g.glyph_id, size.to_bits(), skew.to_bits(), 0))
+                            .or_insert_with(|| {
+                                glyph_path(fonts, g.font, g.glyph_id, size, skew, false)
+                            })
                             .clone()
                     }),
                     _ => Vec::new(),
@@ -7140,6 +7350,57 @@ fn rasterize_inner(
                     }),
                 }
             }
+            DisplayItem::VerticalText {
+                origin,
+                font: _,
+                font_size,
+                color,
+                glyphs,
+                text,
+                all_upright,
+                mixed,
+            } => {
+                let color = fade(*color, flat);
+                if color.is_transparent() {
+                    continue;
+                }
+                let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+                if !overlaps(
+                    origin.x - 0.75 * font_size,
+                    origin.x + 1.25 * font_size,
+                    vx0,
+                    vx1,
+                ) || !overlaps(
+                    origin.y - 0.5 * font_size,
+                    origin.y + advance + 0.5 * font_size,
+                    vy0,
+                    vy1,
+                ) {
+                    continue;
+                }
+                let paint = paint_for(color);
+                let run = VerticalRun {
+                    origin: *origin,
+                    size: *font_size,
+                    glyphs,
+                    text,
+                    all_upright: *all_upright,
+                    mixed: *mixed,
+                };
+                let d = to_dev(
+                    origin.x - 0.75 * font_size,
+                    origin.y - 0.5 * font_size,
+                    origin.x + 1.25 * font_size,
+                    origin.y + advance + 0.5 * font_size,
+                );
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => run.draw(target, ts, &paint, &mut cache, fonts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        run.draw(pm, ts, &paint, &mut cache, fonts);
+                    }),
+                }
+            }
             DisplayItem::Text {
                 origin,
                 font: _,
@@ -7376,6 +7637,7 @@ mod tests {
             selection: None,
             find: Vec::new(),
             custom: None,
+            orientation: Default::default(),
         }
     }
 
@@ -7408,7 +7670,7 @@ mod tests {
             .map(|i| match i {
                 DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r),
                 DisplayItem::Border { .. } => "border".into(),
-                DisplayItem::Text { .. } => "text".into(),
+                DisplayItem::Text { .. } | DisplayItem::VerticalText { .. } => "text".into(),
                 DisplayItem::RoundedRect { .. } => "rrect".into(),
                 DisplayItem::RoundedBorder { .. } => "rborder".into(),
                 DisplayItem::Decoration { .. } => "decoration".into(),

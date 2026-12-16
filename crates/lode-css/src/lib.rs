@@ -1071,6 +1071,40 @@ pub enum Direction {
     Rtl,
 }
 
+/// `writing-mode` (CSS Writing Modes 3 §3.1; inherited): the block flow direction and whether
+/// lines are horizontal or vertical. The obsolete SVG1.1 aliases (`lr`, `lr-tb`, `rl`, `rl-tb`,
+/// `tb`, `tb-rl`) compute to these values as CSS Writing Modes 3 §3.1 says. Invalidation:
+/// `horizontal-tb` is the initial value.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum WritingMode {
+    #[default]
+    HorizontalTb,
+    /// Right-to-left block flow; both writing mode and typographic mode are vertical.
+    VerticalRl,
+    /// Left-to-right block flow; both writing mode and typographic mode are vertical.
+    VerticalLr,
+}
+
+impl WritingMode {
+    /// Whether lines are vertical (either vertical writing mode).
+    pub fn is_vertical(self) -> bool {
+        !matches!(self, WritingMode::HorizontalTb)
+    }
+}
+
+/// `text-orientation` (CSS Writing Modes 3 §5.1; inherited): how typographic character units
+/// are oriented within a line. It has no effect in horizontal writing modes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextOrientation {
+    /// Horizontal-only scripts sideways, vertical scripts upright.
+    #[default]
+    Mixed,
+    /// Horizontal-only scripts upright, vertical scripts upright.
+    Upright,
+    /// All text sideways (rotated 90 degrees clockwise).
+    Sideways,
+}
+
 /// `unicode-bidi` (CSS Writing Modes 3 §2.4; not inherited).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum UnicodeBidi {
@@ -2590,6 +2624,10 @@ pub struct ComputedStyle {
     pub text_align_last: TextAlignLast,
     /// Inherited.
     pub direction: Direction,
+    /// `writing-mode` (inherited).
+    pub writing_mode: WritingMode,
+    /// `text-orientation` (inherited); only applies when `writing_mode` is vertical.
+    pub text_orientation: TextOrientation,
     /// Not inherited.
     pub unicode_bidi: UnicodeBidi,
     /// `white-space-collapse` (inherited): decides collapsing; the `white-space` shorthand sets
@@ -2989,6 +3027,8 @@ impl Default for ComputedStyle {
             text_align: TextAlign::Start,
             text_align_last: TextAlignLast::Auto,
             direction: Direction::Ltr,
+            writing_mode: WritingMode::HorizontalTb,
+            text_orientation: TextOrientation::Mixed,
             unicode_bidi: UnicodeBidi::Normal,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
@@ -3287,6 +3327,8 @@ impl ComputedStyle {
             text_align: parent.text_align,
             text_align_last: parent.text_align_last,
             direction: parent.direction,
+            writing_mode: parent.writing_mode,
+            text_orientation: parent.text_orientation,
             white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,
@@ -3807,6 +3849,8 @@ impl StyledDocument {
                 | Prop::TextDecorationStyle
                 | Prop::TextDecorationThickness => decoration = true,
                 Prop::InitialLetter => s.initial_letter = fl.initial_letter,
+                Prop::WritingMode => s.writing_mode = fl.writing_mode,
+                Prop::TextOrientation => s.text_orientation = fl.text_orientation,
                 Prop::BackgroundColor
                 | Prop::BackgroundImage
                 | Prop::BackgroundSize

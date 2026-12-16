@@ -1209,6 +1209,7 @@ mod tests {
             selection: None,
             find: Vec::new(),
             custom: None,
+            orientation: Default::default(),
         }
     }
 

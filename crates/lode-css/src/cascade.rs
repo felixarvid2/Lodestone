@@ -1395,6 +1395,18 @@ fn compute_element_into(
         Act::Value(Value::Direction(v)) => *v,
         Act::Value(_) => parent.direction,
     };
+    s.writing_mode = match act(cascaded, Prop::WritingMode) {
+        Act::Inherit => parent.writing_mode,
+        Act::Initial => crate::WritingMode::HorizontalTb,
+        Act::Value(Value::WritingMode(v)) => *v,
+        Act::Value(_) => parent.writing_mode,
+    };
+    s.text_orientation = match act(cascaded, Prop::TextOrientation) {
+        Act::Inherit => parent.text_orientation,
+        Act::Initial => crate::TextOrientation::Mixed,
+        Act::Value(Value::TextOrientation(v)) => *v,
+        Act::Value(_) => parent.text_orientation,
+    };
     s.unicode_bidi = match act(cascaded, Prop::UnicodeBidi) {
         Act::Inherit => parent.unicode_bidi,
         Act::Initial => UnicodeBidi::Normal,

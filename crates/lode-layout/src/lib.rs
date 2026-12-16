@@ -84,6 +84,7 @@ mod intrinsic;
 mod line_clamp;
 mod list;
 mod multicol;
+mod orient;
 mod repaint;
 mod replaced;
 mod scroll;
@@ -222,6 +223,27 @@ pub struct HighlightSpan {
     pub style: std::sync::Arc<lode_css::HighlightStyle>,
 }
 
+/// How a text fragment is oriented within its line (CSS Writing Modes 3 §5.1): sideways
+/// glyphs are rotated 90 degrees clockwise and advance down; `upright` glyphs stand upright and
+/// advance by the font size; `mixed` chooses per character (horizontal-only scripts sideways,
+/// vertical scripts upright). `Horizontal` is the initial value and the only one in horizontal
+/// writing modes. In vertical text `origin.x` is the baseline's x and `origin.y` the pen start
+/// along the line (down), and `width` is the advance down the line.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextRunOrientation {
+    #[default]
+    Horizontal,
+    Sideways,
+    Upright,
+    Mixed,
+}
+
+impl TextRunOrientation {
+    pub fn is_vertical(self) -> bool {
+        !matches!(self, TextRunOrientation::Horizontal)
+    }
+}
+
 /// A run of shaped text placed on a line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFragment {
@@ -271,6 +293,8 @@ pub struct TextFragment {
     pub find: Vec<TextSelection>,
     /// Low to high priority custom highlights, attached only during painting.
     pub custom: Option<std::sync::Arc<[HighlightSpan]>>,
+    /// How the text is oriented in a vertical line (`Horizontal` in horizontal writing modes).
+    pub orientation: TextRunOrientation,
 }
 
 /// The selected span of a [`TextFragment`]: a horizontal interval of the fragment and the
@@ -637,15 +661,28 @@ pub(crate) fn layout_images<T: TextSystem>(
     };
     let mut root = built.and_then(|(mut root_box, layers)| {
         propagate_overflow_boxes(doc, styles, &mut root_box);
-        let cb = ContainingBlock {
-            x: 0.0,
-            width: viewport.width,
-            height: Some(viewport.height),
-            rtl: false,
+        let root_orientation =
+            orient::Orientation::from_writing_mode(root_box.style.physical().writing_mode);
+        let _orientation = orient::enter(root_orientation);
+        let cb = if root_orientation.is_vertical() {
+            ContainingBlock {
+                x: 0.0,
+                width: viewport.height,
+                height: Some(viewport.width),
+                rtl: root_box.style.physical().direction == lode_css::Direction::Rtl,
+            }
+        } else {
+            ContainingBlock {
+                x: 0.0,
+                width: viewport.width,
+                height: Some(viewport.height),
+                rtl: false,
+            }
         };
         let engine = BlockLayout {
             doc,
             text,
+            viewport,
             cache,
             abs_count: std::cell::Cell::new(0),
             inline_box_budget: std::cell::Cell::new(inline::MAX_INLINE_BOX_FRAGMENTS),
@@ -690,6 +727,13 @@ pub(crate) fn layout_images<T: TextSystem>(
                 icb,
                 &mut laid_out.children,
                 true,
+            );
+        }
+        if root_orientation.is_vertical() {
+            orient::convert_root_box(
+                &mut laid_out,
+                root_orientation,
+                orient::Orientation::Horizontal,
             );
         }
         match cache.and_then(|cache| cache.blocks.as_ref()) {

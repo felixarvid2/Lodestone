@@ -3123,7 +3123,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The inline axis has no tracks: every item starts in its only implicit column. Rows are
         // the major axis of the placement, so the items cycle through the lanes in order.
         let col_lines = AxisLines::new(1);
-        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
+        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &**b.style).collect();
         let mut plan = place_items_capped(
             &styles,
             &col_lines,
@@ -3595,7 +3595,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             );
         }
         let (plan, col_defs, row_defs) = {
-            let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
+            let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &**b.style).collect();
             self.grid_plan(cs, &styles, &col_t, &row_t)
         };
         let mut work = 0usize;
@@ -4074,7 +4074,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let mut ordered: Vec<&BoxNode> = children.iter().collect();
         ordered.sort_by_key(|b| b.style.order);
-        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
+        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &**b.style).collect();
         let plan = place_items_capped(
             &styles,
             &col_t.lines,
@@ -4303,7 +4303,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let mut ordered: Vec<&BoxNode> = children.iter().collect();
         ordered.sort_by_key(|b| b.style.order);
-        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
+        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &**b.style).collect();
         let mut plan = place_items_capped(
             &styles,
             &col_t.lines,
@@ -4644,7 +4644,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let cs = &b.style;
         let mut ordered: Vec<&BoxNode> = children.iter().collect();
         ordered.sort_by_key(|c| c.style.order);
-        let styles: Vec<&ComputedStyle> = ordered.iter().map(|c| &*c.style).collect();
+        let styles: Vec<&ComputedStyle> = ordered.iter().map(|c| &**c.style).collect();
         // A percentage column gap cannot be resolved here and counts 0; auto repeats count 1.
         let gap = gap_px(&cs.column_gap, Some(0.0));
         let (col_t, row_t) = grid_templates(cs, None, None, gap, 0.0, None);
