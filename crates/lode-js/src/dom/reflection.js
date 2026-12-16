@@ -50,13 +50,17 @@
         add(...args) { call(this, "add", args); }
         remove(...args) { call(this, "remove", args); }
         supports() { throw new OwnerError("No supported tokens for class"); }
-        keys() { return arrayKeys(items(this)); }
-        values() { return arrayValues(items(this)); }
-        entries() { return arrayEntries(items(this)); }
+        keys() { owner(this); return arrayKeys(this); }
+        values() { owner(this); return arrayValues(this); }
+        entries() { owner(this); return arrayEntries(this); }
         forEach(callback, receiver = undefined) {
+            const node=owner(this),kind=find(isFor,this);
             if (typeof callback !== "function") throw new OwnerError("Expected a callback");
-            const values = items(this);
-            for (let i = 0; i < values.length; ++i) apply(callback, receiver, [values[i], i, this]);
+            const length=apply(tokens,node,[kind,"length"]);
+            for(let i=0;i<length;++i){
+                const value=apply(tokens,node,[kind,"item",i]);
+                if(value!==null)apply(callback,receiver,[value,i,this]);
+            }
         }
     }
     define(DOMTokenList.prototype, P.iterator, {__proto__:null,value:DOMTokenList.prototype.values, configurable:true, writable:true});

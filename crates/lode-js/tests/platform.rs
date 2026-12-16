@@ -2240,3 +2240,93 @@ fn detached_namespaced_attribute_keeps_its_original_namespace() {
     "###,
     );
 }
+
+#[test]
+fn token_iterators_read_the_current_position() {
+    check(
+        r###"
+        a.className="a b c";
+        const t=a.classList,v=t.values(),k=t.keys(),e=t.entries();
+        ok(v.next().value==="a" && k.next().value===0 && e.next().value.join()==="0,a","first");
+        t.remove("a");
+        ok(v.next().value==="c"&&e.next().value.join()==="1,c"&&k.next().value===1,"removed");
+        t.value="one two three four";
+        ok([...v].join()==="three,four"&&[...k].join()==="2,3"&&[...e].map(x=>x.join(":")).join()==="2:three,3:four","new");
+        t.add("five");
+        ok(v.next().done&&k.next().done&&e.next().done,"finished");
+        const seen=[],self={};
+        t.forEach(function(value,i,list){
+            ok(list===t&&this===self,"callback");
+            seen.push(i+":"+value);
+            if(i===0)t.value="a b c d e f";
+            if(i===2)t.value="a b c d";
+        },self);
+        ok(seen.join()==="0:one,1:b,2:c,3:d","forEach");
+        for(const f of [t.keys,t.values,t.entries,t.forEach])throws("TypeError",()=>f.call({},()=>{}));
+    "###,
+    );
+}
+
+#[test]
+fn rel_and_for_token_iterators_track_host_attributes_and_adoption() {
+    check(
+        r###"
+        const link=d.createElement("a"), output=d.createElement("output");
+        m.append(link,output);
+        const other=d.implementation.createHTMLDocument();
+        link.rel="help author";output.setAttribute("for","a b");
+        const r=link.relList,o=output.htmlFor;
+        const x=r[Symbol.iterator](),y=o.values();
+        ok(x.next().value==="help"&&y.next().value==="a","first");
+        other.adoptNode(m);
+        link.setAttribute("rel","next prev nofollow");output.setAttribute("for","b c a");
+        ok([...x].join()==="prev,nofollow"&&[...y].join()==="c,a","moved");
+        ok(r.length===3&&o.length===3&&r[0]==="next"&&o[0]==="b","members");
+    "###,
+    );
+}
+
+#[test]
+fn reflected_attribute_and_token_conversions_can_move_their_target() {
+    check(
+        r###"
+        const other=d.implementation.createHTMLDocument();
+        const move=(doc,value)=>({toString(){doc.adoptNode(m);return value}});
+        a.title=move(other,"one");
+        ok(a.title==="one"&&a.ownerDocument===other,"title");
+        a.className=move(d,"first second");
+        ok(a.className==="first second"&&a.ownerDocument===d,"className");
+        const list=a.classList;
+        list.add(move(other,"third"),"last");
+        ok([...list].join()==="first,second,third,last","add");
+        list.remove(move(d,"first"));
+        ok(list.value==="second third last","remove");
+        list.replace(move(other,"last"),"suffix");
+        ok(list.contains(move(d,"suffix")),"contains");
+        ok(list.toggle(move(other,"second"))===false&&list[0]==="third","toggle");
+        ok(list.item({valueOf(){d.adoptNode(m);a.className="a b";return 1}})==="b","index");
+        a.tabIndex={valueOf(){other.adoptNode(m);return 3}};
+        ok(a.tabIndex===3&&a.getAttribute("tabindex")==="3","tabindex");
+    "###,
+    );
+}
+
+#[test]
+fn token_cache_distinguishes_attributes_and_rejects_oversized_sets() {
+    check(
+        r###"
+        const el=d.createElement("a");
+        el.className="x y";el.rel="author next";
+        const t=el.classList,r=el.relList;
+        ok(t[0]==="x"&&r[0]==="author"&&t[0]==="x","attribute key");
+        const names=Array.from({length:4096},(_,i)=>"k"+i);
+        t.value=names.join(" ");
+        ok(t.length===4096&&t.item(4095)==="k4095"&&t.contains("k0"),"limit");
+        t.value+=" excess";
+        for(const f of [()=>t.length,()=>t[0],()=>t.contains("k0"),()=>t.values().next()])
+            throws("RangeError",f);
+        t.value="valid";
+        ok(t.length===1&&t[0]==="valid"&&!t.contains("excess"),"recovered");
+    "###,
+    );
+}

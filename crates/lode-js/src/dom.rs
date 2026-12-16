@@ -290,6 +290,7 @@ pub(crate) struct Shared {
     snapshots: collections::snapshot::Pins,
     controls: collections::controls::Controls,
     members: collections::members::Members,
+    tokens: reflection::TokenCache,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
     scripts: RefCell<scripts::Created>,
@@ -328,6 +329,7 @@ impl Shared {
             snapshots: Default::default(),
             controls: Default::default(),
             members: Default::default(),
+            tokens: Default::default(),
             released: RefCell::new(Vec::new()),
             scripts: RefCell::default(),
             protos,

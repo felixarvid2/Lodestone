@@ -5,8 +5,10 @@ use super::{
     type_error,
 };
 use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, object::builtins::JsArray};
-use lode_dom::ElementData;
+use lode_dom::{Document, ElementData, NodeId};
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 const MAX_TOKENS: usize = 4096;
 
@@ -73,6 +75,7 @@ fn assign(this: &JsValue, name: &str, args: &[JsValue], ctx: &mut Context) -> Js
         "hidden" => String::new(),
         _ => arg_string(args, 0, ctx)?,
     };
+    let (id, shared) = this_element(this)?;
     node::set_named_attribute(&shared, id, name, &value)?;
     Ok(JsValue::undefined())
 }
@@ -105,10 +108,60 @@ fn too_many() -> boa_engine::JsError {
         .into()
 }
 
+fn split_tokens(value: &str) -> JsResult<(HashSet<&str>, Vec<&str>)> {
+    let mut seen = HashSet::new();
+    let names: Vec<_> = value
+        .split_ascii_whitespace()
+        .filter(|&s| seen.insert(s))
+        .take(MAX_TOKENS + 1)
+        .collect();
+    if names.len() > MAX_TOKENS {
+        return Err(too_many());
+    }
+    Ok((seen, names))
+}
+
+// Advancing an iterator reads both length and the next index. Retain
+// just one tokenization per document and never keep the element alive.
+#[derive(Default)]
+pub(super) struct TokenCache(RefCell<Option<TokenSet>>);
+
+struct TokenSet {
+    id: NodeId,
+    revision: u64,
+    attr: &'static str,
+    names: Rc<[Box<str>]>,
+}
+
+impl TokenCache {
+    fn get(&self, doc: &Document, id: NodeId, attr: &'static str) -> JsResult<Rc<[Box<str>]>> {
+        let revision = doc.tree_revision();
+        if let Some(set) = self.0.borrow().as_ref()
+            && set.id == id
+            && set.attr == attr
+            && set.revision == revision
+        {
+            return Ok(set.names.clone());
+        }
+        let value = doc.element(id).and_then(|e| e.attr(attr)).unwrap_or("");
+        let (_, names) = split_tokens(value)?;
+        let names: Rc<[Box<str>]> = names.into_iter().map(Box::from).collect();
+        if value.len() <= MAX_ATTR_VALUE_BYTES {
+            *self.0.borrow_mut() = Some(TokenSet {
+                id,
+                revision,
+                attr,
+                names: names.clone(),
+            });
+        }
+        Ok(names)
+    }
+}
+
 // Validate every argument before changing the element, and before even
 // reading its class: conversion can run script that changes the attribute.
 fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_element(this)?;
+    this_element(this)?;
     let attr = if args.first().and_then(JsValue::as_number) == Some(2.) {
         "rel"
     } else if args.first().is_some_and(JsValue::to_boolean) {
@@ -149,14 +202,26 @@ fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     } else {
         None
     };
-    if op != "contains" {
-        for token in &supplied {
-            if token.is_empty() {
-                return Err(shared.exc("SyntaxError", "Empty class token"));
+    let (id, shared) = this_element(this)?;
+    if matches!(op.as_str(), "length" | "item" | "list" | "contains") {
+        let names = read(&shared, id, |doc| shared.tokens.get(doc, id, attr))??;
+        return Ok(match op.as_str() {
+            "length" => names.len().into(),
+            "item" => names
+                .get(item.unwrap_or_default())
+                .map_or(JsValue::null(), |v| JsString::from(&**v).into()),
+            "list" => {
+                JsArray::from_iter(names.iter().map(|s| JsString::from(&**s).into()), ctx).into()
             }
-            if token.bytes().any(|b| b.is_ascii_whitespace()) {
-                return Err(shared.exc("InvalidCharacterError", "Whitespace in class token"));
-            }
+            _ => names.iter().any(|name| **name == supplied[0]).into(),
+        });
+    }
+    for token in &supplied {
+        if token.is_empty() {
+            return Err(shared.exc("SyntaxError", "Empty class token"));
+        }
+        if token.bytes().any(|b| b.is_ascii_whitespace()) {
+            return Err(shared.exc("InvalidCharacterError", "Whitespace in class token"));
         }
     }
     let value = read(&shared, id, |doc| {
@@ -164,31 +229,9 @@ fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
             .and_then(|e| e.attr(attr))
             .map(str::to_owned)
     })?;
-    let mut seen = HashSet::new();
-    let mut names: Vec<_> = value
-        .as_deref()
-        .unwrap_or("")
-        .split_ascii_whitespace()
-        .filter(|&s| seen.insert(s))
-        .take(MAX_TOKENS + 1)
-        .collect();
-    if names.len() > MAX_TOKENS {
-        return Err(too_many());
-    }
+    let (mut seen, mut names) = split_tokens(value.as_deref().unwrap_or(""))?;
     let mut result = JsValue::undefined();
     match op.as_str() {
-        "length" => return Ok(names.len().into()),
-        "item" => {
-            return Ok(names
-                .get(item.unwrap_or_default())
-                .map_or(JsValue::null(), |v| JsString::from(*v).into()));
-        }
-        "list" => {
-            return Ok(
-                JsArray::from_iter(names.iter().map(|s| JsString::from(*s).into()), ctx).into(),
-            );
-        }
-        "contains" => return Ok(seen.contains(supplied[0].as_str()).into()),
         "add" => {
             for token in &supplied {
                 if seen.insert(token) {

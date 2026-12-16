@@ -413,6 +413,17 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 
 ### What Boa could not do
 
+- Boa 0.22 can retain an argument after an uncaught throw crosses a script
+  function frame. In a fresh context attach a document with `<p id=p>`.
+  Run `var el=document.getElementById('p')`, then
+  `(function(node){throw Error()})(el)`, then `el=null` as three separate
+  calls to `JsContext::eval`. After `collect_garbage()` the document still
+  reports the paragraph pinned, including after four collections. Catching
+  the call inside the second script, throwing at top level without that call,
+  and calling a function that returns normally all release the pin on the first
+  collection. Investigate `vm::handle_throw` when unwinding to an exit frame.
+  Wrapping every script in a try block would change top-level declarations.
+
 - No public weak reference to a `JsObject` (`WeakRef` internals are `pub(crate)`); worked around with
   the traced cell above, using `boa_gc::WeakGc` directly. `WeakRef` itself was not used because it
   puts every target on the context's kept-alive list until the end of the job.
@@ -1088,6 +1099,12 @@ and the View scripting tests.
 `title`, `lang`, `dir`, `tabIndex` and `dataset`. Retained `classList` and `dataset`
 objects read the current attributes. Their writes use the same path as `setAttribute`
 and `removeAttribute`, so styling and script see the same changes.
+The `classList`, `relList` and output `htmlFor` iterators read each position
+on demand. `forEach` stops at the original length and skips missing indices.
+A document can reuse one set of up to 4,096 unique tokens from an attribute
+of at most 1 MiB. The key includes the node ID, attribute and tree revision.
+Longer host values are parsed without caching. More than 4,096 tokens still
+raise `RangeError`.
 
 `MutationObserver` records child changes, attributes and character data, including
 subtree observation, attribute filters and optional old values. `CharacterData.data`
