@@ -240,6 +240,7 @@ fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     }
     if value.is_some() || !names.is_empty() {
         node::set_named_attribute(&shared, id, attr, &names.join(" "))?;
+        super::observer::after_mutation(ctx)?;
     }
     Ok(result)
 }
