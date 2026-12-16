@@ -1,49 +1,45 @@
-// Trusted input is consumed once. An editable selection uses live DOM
-// offsets (UTF-16), including after a scripted change to the same range.
-(function(take,host,ensureTransfer,device){
+// Trusted editing uses native live boundaries. A beforeinput listener may
+// change either the tree or selection, so re-read both before every write.
+(function(P,share,C,host){
     "use strict";
-    const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String;
-    const bare=Object.setPrototypeOf,exec=bind(RegExp.prototype.exec);
-    const pop=bind(Array.prototype.pop),push=bind(Array.prototype.push);
-    const find=bind(Array.prototype.find),indexOf=bind(Array.prototype.indexOf);
-    const attr=bind(Element.prototype.getAttribute), dispatch=bind(EventTarget.prototype.dispatchEvent);
-    // Saving a lazy method keeps the original callable even when the page
-    // later deletes or replaces the property. Editing first calls it on use.
-    const doc=document, getSelection=bind(Document.prototype.getSelection), E=DOMException;
-    const createRange=bind(Document.prototype.createRange);
-    let cache;
-    const current=()=>cache??=getSelection(doc);
-    const editor=HTMLElement.prototype;
-    def(editor,"contentEditable",{__proto__:null,configurable:true,get(){
-        const v=attr(this,"contenteditable")?.toLowerCase();
+    const def=P.defineProperty,str=P.String,lower=P.lower,attr=P.attr,dispatch=P.dispatchEvent;
+    const doc=P.page,E=P.DOMException,editor=C.html,ranges=C.ranges;
+    const bare=P.setPrototypeOf,exec=P.regexpExec,push=P.arrayPush,pop=C.pop;
+    const modes=["true","false","plaintext-only"];
+    function content(el){
+        const raw=attr(el,"contenteditable");
+        if(raw===null)return "inherit";
+        const v=lower(raw);
         if(v==="")return "true";
-        return ["true","false","plaintext-only"].includes(v)?v:"inherit";
-    },set(value){
-        value=str(value).toLowerCase();
-        if(value==="inherit")this.removeAttribute("contenteditable");
-        else if(["true","false","plaintext-only"].includes(value))this.setAttribute("contenteditable",value);
+        return C.includes(modes,v)?v:"inherit";
+    }
+    share(editor,"contentEditable",{__proto__:null,configurable:true,get(){return content(this)},set(value){
+        value=lower(str(value));
+        if(value==="inherit")C.remove(this,"contenteditable");
+        else if(C.includes(modes,value))P.attribute(this,"contenteditable",value);
         else throw new E("Invalid contentEditable","SyntaxError");
     }});
-    def(editor,"isContentEditable",{__proto__:null,configurable:true,get(){return !!host(this)}});
-    def(doc,"designMode",{__proto__:null,configurable:true,get(){return host()?"on":"off"},set(v){
-        v=str(v).toLowerCase();if(v==="on"||v==="off")host(v==="on");
+    share(editor,"isContentEditable",{__proto__:null,configurable:true,get(){return !!host(this)}});
+    share(doc,"designMode",{__proto__:null,configurable:true,get(){return host()?"on":"off"},set(v){
+        v=lower(str(v));if(v==="on"||v==="off")host(v==="on");
     }});
-    const Input=InputEvent, UI=UIEvent, construct=Reflect.construct, setProtoOf=Object.setPrototypeOf;
-    class CompositionEvent extends UIEvent{
+    const Input=C.InputEvent,UI=C.UIEvent;
+    class CompositionEvent extends UI{
         constructor(type,options={__proto__:null}){
             super(type,options);
+            bare(this,new.target.prototype);
             def(this,"data",{__proto__:null,value:str(options?.data??""),enumerable:true});
         }
     }
-    def(globalThis,"CompositionEvent",{__proto__:null,value:CompositionEvent,writable:true,configurable:true});
-    function textNodes(root){
+    share(P.global,"CompositionEvent",{__proto__:null,value:CompositionEvent,writable:true,configurable:true});
+    function textNodes(root,K){
         const nodes=bare([],null),stack=bare([root],null);let seen=0;
         while(stack.length){
             const n=pop(stack);
             if(++seen>8192)throw new E("Editor subtree limit","QuotaExceededError");
-            if(n.nodeType===3){push(nodes,n);continue}
-            if(n.nodeType!==1 || host(n)!==root || exec(/^(script|style|template|select|textarea)$/,n.localName))continue;
-            for(let c=n.lastChild;c;c=c.previousSibling){
+            if(K.type(n)===3){push(nodes,n);continue}
+            if(K.type(n)!==1||host(n)!==root||exec(/^(script|style|template|select|textarea)$/,C.local(n)))continue;
+            for(let c=K.last(n);c;c=K.previous(c)){
                 if(stack.length>=8192)throw new E("Editor subtree limit","QuotaExceededError");
                 push(stack,c);
             }
@@ -51,115 +47,108 @@
         return nodes;
     }
     function move(el,cmd,extend){
-        const selection=current();
-        const nodes=textNodes(el);
-        let n=selection.focusNode,x=selection.focusOffset;
+        const r=ranges(),K=r.nodes,s=r.snapshot(),nodes=textNodes(el,K);
         if(cmd==="selectAll"){
             const end=nodes[nodes.length-1];
-            selection.setBaseAndExtent(nodes[0]??el,0,end??el,end?.data.length??0);return true;
+            r.place(nodes[0]??el,0,end??el,end?K.data(end).length:0);return true;
         }
-        if(!nodes.length)return false;
+        if(!nodes.length||!s)return false;
+        let n=s.focus,x=s.focusOffset;
         const left=cmd==="left"||cmd==="up"||cmd==="home";
-        let i=indexOf(nodes,n);
-        if(i<0){i=left?0:nodes.length-1;n=nodes[i];x=left?0:n.data.length}
-        if(!extend&&!selection.isCollapsed&&(cmd==="left"||cmd==="right")){
-            const r=selection.getRangeAt(0);
-            n=left?r.startContainer:r.endContainer;x=left?r.startOffset:r.endOffset;
-        }else if(cmd==="home")x=n.data.lastIndexOf("\n",x-1)+1;
-        else if(cmd==="end"){const k=n.data.indexOf("\n",x);x=k<0?n.data.length:k}
-        else if(cmd==="up"||cmd==="down"){
-            const s=n.data,start=s.lastIndexOf("\n",x-1)+1,end=s.indexOf("\n",x);
-            if(left&&start)x=Math.min(start-1,s.lastIndexOf("\n",start-2)+1+x-start);
-            else if(!left&&end>=0){const next=s.indexOf("\n",end+1);x=Math.min(next<0?s.length:next,end+1+x-start)}
-            else if(nodes[i+(left?-1:1)]){n=nodes[i+(left?-1:1)];x=Math.min(n.data.length,x-start)}
-            else x=left?0:s.length;
+        let i=C.index(nodes,n);
+        if(i<0){i=left?0:nodes.length-1;n=nodes[i];x=left?0:K.data(n).length}
+        if(!extend&&!s.collapsed&&(cmd==="left"||cmd==="right")){
+            n=left?s.start:s.end;x=left?s.startOffset:s.endOffset;
+        }else if(cmd==="home")x=x?K.lastIndex(K.data(n),"\n",x-1)+1:0;
+        else if(cmd==="end"){
+            const text=K.data(n),k=P.indexString(text,"\n",x);x=k<0?text.length:k;
+        }else if(cmd==="up"||cmd==="down"){
+            const text=K.data(n),start=x?K.lastIndex(text,"\n",x-1)+1:0,end=P.indexString(text,"\n",x);
+            if(left&&start)x=K.min(start-1,(start>1?K.lastIndex(text,"\n",start-2)+1:0)+x-start);
+            else if(!left&&end>=0){
+                const next=P.indexString(text,"\n",end+1);x=K.min(next<0?text.length:next,end+1+x-start);
+            }else if(nodes[i+(left?-1:1)]){
+                n=nodes[i+(left?-1:1)];x=K.min(K.data(n).length,x-start);
+            }else x=left?0:text.length;
         }else if(left){
-            if(!x&&i){n=nodes[i-1];x=n.data.length}
-            if(x)x-=x>1&&n.data.codePointAt(x-2)>65535?2:1;
+            if(!x&&i){n=nodes[i-1];x=K.data(n).length}
+            if(x)x-=x>1&&K.codePoint(K.data(n),x-2)>65535?2:1;
         }else{
-            if(x===n.data.length&&i<nodes.length-1){n=nodes[i+1];x=0}
-            if(x<n.data.length)x+=n.data.codePointAt(x)>65535?2:1;
+            if(x===K.data(n).length&&i<nodes.length-1){n=nodes[i+1];x=0}
+            if(x<K.data(n).length)x+=K.codePoint(K.data(n),x)>65535?2:1;
         }
-        if(extend)selection.extend(n,x);else selection.setBaseAndExtent(n,x,n,x);
+        if(extend)r.place(s.anchor,s.anchorOffset,n,x);else r.place(n,x);
         return true;
     }
-    function paragraph(el,n,x){
-        const parent=n.nodeType===3?n.parentElement:n;
-        const block=parent.closest("p,div,li");
-        const split=block&&block!==el&&el.contains(block)?block:el;
-        const r=createRange(doc);r.setStart(n,x);r.setEnd(split,split.childNodes.length);
-        const p=doc.createElement("p");p.append(r.extractContents());
-        if(!p.firstChild)p.append(doc.createElement("br"));
-        if(split===el)el.append(p);else split.after(p);
-        current().collapse(find(textNodes(el),t=>p.contains(t))??p,0);
+    function paragraph(el,n,x,r,K){
+        const parent=K.type(n)===3?K.parentElement(n):n;
+        const block=K.closest(parent,"p,div,li");
+        const split=block&&block!==el&&K.contains(el,block)?block:el;
+        const contents=r.extract(n,x,split);
+        const p=P.createElement(doc,"p");K.append(p,contents);
+        if(!K.first(p))K.append(p,P.createElement(doc,"br"));
+        if(split===el)K.append(el,p);else K.insert(K.parent(split),p,K.next(split));
+        r.collapse(C.find(textNodes(el,K),t=>K.contains(p,t))??p,0);
     }
     const input={__proto__:null,insertFromComposition:"insertFromComposition",insertText:"insertText",insertParagraph:"insertParagraph",delete:"deleteContentBackward",
         forwardDelete:"deleteContentForward",paste:"insertFromPaste",cut:"deleteByCut"};
     let editing=false;
     function command(el,cmd,value,extend=false){
         if(!el||editing||value.length>65536)return false;
-        const s=current();
-        if(!s.rangeCount||!el.contains(s.anchorNode)||!el.contains(s.focusNode)){
-            const nodes=textNodes(el),end=nodes[nodes.length-1];s.collapse(end??el,end?.data.length??0);
+        const r=ranges(),K=r.nodes,initial=r.snapshot();
+        if(!initial||!K.contains(el,initial.anchor)||!K.contains(el,initial.focus)){
+            const nodes=textNodes(el,K),end=nodes[nodes.length-1];
+            r.collapse(end??el,end?K.data(end).length:0);
         }
         if(!input[cmd])return move(el,cmd,extend);
         const kind=input[cmd], data=cmd==="insertText"||cmd==="insertFromComposition"||cmd==="paste"?value:null;
         const event=type=>new Input(type,{__proto__:null,bubbles:true,cancelable:type==="beforeinput",inputType:kind,data});
+        const inside=n=>K.contains(el,n)&&host(K.type(n)===3?K.parentElement(n):n)===el;
         editing=true;
         try{
-            if(!dispatch(el,event("beforeinput"))||host(el)!==el||!s.rangeCount)return false;
+            if(!dispatch(el,event("beforeinput"))||host(el)!==el)return false;
+            let s=r.snapshot();
+            if(!s||!inside(s.start)||!inside(s.end))return false;
             if(cmd==="delete"||cmd==="forwardDelete"){
-                if(s.isCollapsed)move(el,cmd==="delete"?"left":"right",true);
-                if(s.isCollapsed)return false;
-            }
-            const r=s.getRangeAt(0);
-            if(!el.contains(r.startContainer)||!el.contains(r.endContainer))return false;
-            for(const n of [r.startContainer,r.endContainer])if(host(n.nodeType===3?n.parentElement:n)!==el)return false;
-            if(!r.collapsed)r.deleteContents();
-            let n=r.startContainer,x=r.startOffset;
-            if(cmd==="insertParagraph"&&el.contentEditable!=="plaintext-only")paragraph(el,n,x);
-            else if(data!==null||cmd==="insertParagraph"){
-                const text=data??"\n";
-                if(n.nodeType===3){n.insertData(x,text);x+=text.length}
-                else{
-                    if(n.firstChild?.localName==="br"&&n.childNodes.length===1)n.firstChild.remove();
-                    const t=doc.createTextNode(text);n.insertBefore(t,n.childNodes[x]??null);n=t;x=text.length;
+                if(s.collapsed){
+                    move(el,cmd==="delete"?"left":"right",true);
+                    s=r.snapshot();
                 }
-                s.setBaseAndExtent(n,x,n,x);
-            }else s.setBaseAndExtent(n,x,n,x);
+                if(!s||s.collapsed||!inside(s.start)||!inside(s.end))return false;
+            }
+            if(!s.collapsed){
+                r.erase();
+                s=r.snapshot();
+                if(!s||!inside(s.start))return false;
+            }
+            let n=s.start,x=s.startOffset;
+            if(cmd==="insertParagraph"&&content(el)!=="plaintext-only")paragraph(el,n,x,r,K);
+            else{
+                if(data!==null||cmd==="insertParagraph"){
+                    const text=data??"\n";
+                    if(K.type(n)===3){K.insertData(n,x,text);x+=text.length}
+                    else{
+                        const first=K.first(n),list=K.children(n);
+                        if(first&&K.type(first)===1&&C.local(first)==="br"&&K.count(list)===1)K.remove(n,first);
+                        const t=K.textNode(doc,text);K.insert(n,t,K.item(list,x));n=t;x=text.length;
+                    }
+                }
+                r.place(n,x);
+            }
             dispatch(el,event("input"));return true;
         }finally{editing=false}
     }
-    const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
-    const active=getter(Document.prototype,"activeElement"),body=getter(Document.prototype,"body");
-    const lower=bind(String.prototype.toLowerCase), includes=bind(Array.prototype.includes);
+    const commands=["insertText","delete","forwardDelete","insertParagraph","selectAll"];
     function edit(name,value=""){
-        const c=find(["insertText","delete","forwardDelete","insertParagraph","selectAll"],k=>lower(k)===name);
-        const el=active(doc)??body(doc);
+        const c=C.find(commands,k=>lower(k)===name);
+        const el=C.active(doc)??C.body(doc);
         return !!c&&!!el&&command(host(el),c,str(value));
     }
-    def(globalThis,"__lodeInput",{__proto__:null,value:function(){
-        const a=take();if(!a)return;
-        // Never iterate a host record through a page-replaceable iterator.
-        const cmd=a[0],el=a[1],n=a[2],data=a[3],x=a[4],y=a[5],extend=a[6];
-        if(cmd==="externalDrop")return ensureTransfer()(cmd,el,n,data,x,y,a[7]);
-        if(includes(["copy","cut","clipboardPaste","dragstart","drag","drop","dragend"],cmd))
-            {
-                const result=ensureTransfer()(cmd,el,n,data,x,y);
-                if(result===undefined&&(cmd==="cut"||cmd==="copy")&&el&&host(el)
-                    &&!current().isCollapsed&&host(el).contains(current().anchorNode)&&host(el).contains(current().focusNode)){
-                    const text=current().toString();
-                    if(cmd==="cut"&&text&&text.length<=65536)command(host(el),"cut","");
-                    return text;
-                }
-                return result;
-            }
-        if(cmd==="notice"||cmd==="picker")return device(cmd,el,x,data);
+    function deliver(cmd,el,n,data,x,extend){
         if(cmd==="compositionstart"||cmd==="compositionupdate"||cmd==="compositionend"||cmd==="cancelComposition"){
-            // Made by the original UIEvent constructor, so that a swapped parent never runs.
             const send=kind=>{
-                const e=construct(UI,[kind,{__proto__:null,bubbles:true}],CompositionEvent);
-                setProtoOf(e,CompositionEvent.prototype);
+                const e=C.construct(UI,[kind,{__proto__:null,bubbles:true}],CompositionEvent);
+                bare(e,CompositionEvent.prototype);
                 def(e,"data",{__proto__:null,value:str(data??""),enumerable:true});
                 return dispatch(el,e);
             };
@@ -167,22 +156,17 @@
             const cancel=cmd==="cancelComposition";
             if(!cancel)send(cmd);
             const inputType=cancel?"deleteCompositionText":"insertCompositionText";
-            for(const type of ["beforeinput","input"])
-                dispatch(el,new Input(type,{__proto__:null,bubbles:true,inputType,data,isComposing:true}));
+            const fire=type=>dispatch(el,new Input(type,{__proto__:null,bubbles:true,inputType,data,isComposing:true}));
+            fire("beforeinput");fire("input");
             return true;
         }
-        if(cmd==="accesskey"){el.click();return true}
         if(cmd==="place"){
-            const selection=current();
-            if(extend&&selection.rangeCount&&el.contains(selection.anchorNode))selection.extend(n,x);
-            else selection.setBaseAndExtent(n,x,n,x);
+            const r=ranges(),s=r.snapshot();
+            if(extend&&s&&r.nodes.contains(el,s.anchor))r.place(s.anchor,s.anchorOffset,n,x);
+            else r.place(n,x);
             return true;
         }
         return command(el,cmd,data,extend);
-    }});
-    return Object.freeze({__proto__:null,edit,navigator,
-        copy:()=>ensureTransfer()("copy",active(doc)??body(doc)??doc),
-        connected:getter(Node.prototype,"isConnected"),
-        text:bind(Blob.prototype.text),resolve:Promise.resolve.bind(Promise)
-    });
+    }
+    return P.freeze({__proto__:null,edit,input:deliver,command});
 })

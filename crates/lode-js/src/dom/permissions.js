@@ -84,7 +84,7 @@
         // The keyboard and command paths share the transfer's access mode,
         // event factory, original getData and close-on-return behavior.
         const supplied=C.copy();
-        const text=supplied===undefined?ranges()():supplied;
+        const text=supplied===undefined?ranges().text():supplied;
         return text.length<=65536&&ask("write",text);
     });
     const notify=(el,name)=>dispatch(el??doc,new E(name,{__proto__:null,bubbles:true}));

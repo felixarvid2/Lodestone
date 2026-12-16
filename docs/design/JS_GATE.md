@@ -411,8 +411,15 @@ lists the shared properties in definition order. Examples include
   after a list has a listener or the page has read the screen orientation.
 - `ranges.js` installs `Range`, `Selection`, the selection getters and the document factories,
   `CaretPosition`, `StaticRange`, `Highlight`, `HighlightRegistry` and `CSS.highlights` together.
-  They share private position handles. Editing binds the original document method stubs before
-  the first page script, so it can start selection work even after the page replaces them.
+  They share private position handles. The editor uses a private snapshot
+  of both live endpoints and their direction. A `beforeinput` listener can
+  move the selection. The editor reads it again and checks the editing
+  host before committing a change.
+- `interaction.js` installs contentEditable, designMode and CompositionEvent
+  on demand. A host edit or composition can also install them. Copy reads
+  the private selection string, and a picker, notification or drag does
+  not need the editor. The original access key action is saved when the
+  button and dialog methods become available.
 - `fonts.js` installs `document.fonts`, `FontFace`, `FontFaceSet` and `FontFaceSetLoadEvent`.
   A layout publishing CSS rules does not install these bindings. The host checks for interest
   from a font query or an explicit face before delivering a registry change.
@@ -765,7 +772,7 @@ that captures the detached node it is registered on keeps both until the context
 
 The host reports one primary mouse pointer. Offsets use the hit box, including text
 fragments, and page coordinates include the receiving document's scroll. Keyboard
-repeat follows key-down and key-up input. The host supplies no IME composition state.
+repeat follows key-down and key-up input. See “Pointer, IME and selection” for composition input.
 Canceling `wheel` prevents scroll chaining, and canceling `contextmenu` suppresses
 the embedder's menu request.
 
@@ -1131,7 +1138,8 @@ lines. The caret and selection are painted. Backspace, Delete, Enter and inserte
 cancelable beforeinput followed by input on success. execCommand supports insertText, delete,
 forwardDelete, insertParagraph, selectAll and host-mediated copy. It returns false
 for other commands. Paragraph
-splitting is basic, with a newline for plaintext-only. There is no rich text toolbar, IME or undo.
+splitting is basic, with a newline for plaintext-only. The host displays
+preedit text. There is no rich text toolbar or undo.
 
 Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Meta+V. Copy, cut
 and paste use string DataTransfer items. CopyRequested remains the host output. Within the page

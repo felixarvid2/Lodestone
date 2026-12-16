@@ -1,6 +1,6 @@
 //! A single-use host input slot. No script source is generated from user data.
 use super::{events::shared_of, platform::factory, this_element, wrap_opt};
-use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
 use lode_dom::NodeId;
 use std::cell::RefCell;
 
@@ -74,7 +74,16 @@ pub(super) static TRANSFER: super::lazy::Binding = super::lazy::Binding {
     hooks: &[super::web::blob_bytes, super::lazy::later],
 };
 
-pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<JsValue> {
+pub(super) static EDITOR: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("interaction.js"),
+    hooks: &[mode],
+};
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    ranges: &JsObject,
+) -> JsResult<JsValue> {
     use super::{
         illegal,
         lazy::{self, HIDDEN},
@@ -111,16 +120,46 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<J
         ],
         Some(ops),
     )?;
-    factory(
+    let ops = factory(ctx, include_str!("interaction_capture.js"), &[take, mode])?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(
+            &JsValue::undefined(),
+            &[transfer.into(), device, ranges.clone().into()],
+            ctx,
+        )?;
+    let doc = global
+        .get(js_string!("document"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let ensure = lazy.defer_with(
         ctx,
-        concat!(
-            "(function(a,b){return function(transfer,device){return (",
-            include_str!("interaction.js"),
-            "(a,b,transfer,device))}})"
-        ),
-        &[take, mode],
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[transfer.into(), device], ctx)
+        &EDITOR,
+        &[
+            (&html, "contentEditable", HIDDEN),
+            (&html, "isContentEditable", lazy::READ_ONLY),
+            (&doc, "designMode", HIDDEN),
+            (&global, "CompositionEvent", HIDDEN),
+        ],
+        Some(ops.clone()),
+    )?;
+    ops.as_object()
+        .ok_or_else(illegal)?
+        .get(js_string!("connect"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
+    Ok(ops)
+}
+
+// The layer driver needs the permissions binding, which uses the editing
+// operations. Save the original click stand-in once the three are present.
+pub(super) fn connect_click(ctx: &mut Context, ops: &JsValue) -> JsResult<()> {
+    ops.as_object()
+        .ok_or_else(super::illegal)?
+        .get(boa_engine::js_string!("connectClick"), ctx)?
+        .as_callable()
+        .ok_or_else(super::illegal)?
+        .call(&JsValue::undefined(), &[], ctx)?;
+    Ok(())
 }

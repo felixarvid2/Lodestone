@@ -3449,3 +3449,140 @@ fn the_first_command_click_uses_private_layer_delivery() {
         assert_eq!(messages(&settle(&mut v)), ["undefined undefined"]);
     })
 }
+
+#[test]
+fn trusted_edits_and_copy_follow_private_live_selection_boundaries() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"
+            <div contenteditable>ab😀d</div><script>
+            const e=document.querySelector("div"),s=getSelection(),t=e.firstChild;
+            e.focus();s.collapse(t,4);
+            let hits=0;
+            const trap=()=>{hits++;throw Error("unexpected page method")};
+            s.getRangeAt=s.setBaseAndExtent=s.extend=s.toString=trap;
+            Range.prototype.deleteContents=CharacterData.prototype.insertData=Node.prototype.contains=trap;
+            Object.defineProperty(s,"anchorNode",{get:trap});
+            Object.defineProperty(t,"data",{get:trap});
+            e.oninput=ev=>console.log(ev.inputType,e.textContent);
+            </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        key(&mut v, Key::Backspace);
+        v.send_input(InputEvent::Text { text: "Z".into() });
+        for key in ['a', 'c', 'x'] {
+            v.send_input(InputEvent::Key {
+                key: Key::Char(key),
+                pressed: true,
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            });
+        }
+        assert!(v.evaluate_script("console.log(hits)"));
+        let events = settle(&mut v);
+        let copied: Vec<_> = events
+            .iter()
+            .filter_map(|e| {
+                if let ViewEvent::CopyRequested { text } = e {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(copied, ["abZd", "abZd"], "{events:?}");
+        assert_eq!(
+            messages(&events),
+            [
+                "deleteContentBackward abd",
+                "insertText abZd",
+                "deleteByCut ",
+                "0"
+            ],
+            "{events:?}"
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+    });
+}
+
+#[test]
+fn insert_paragraph_and_plaintext_ignore_replaced_dom_methods() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<div contenteditable>abcd</div><div contenteditable=plaintext-only>ef</div>
+            <script>
+            const [a,b]=document.querySelectorAll("div"),s=getSelection();
+            const trap=()=>{throw Error("unexpected editor hook")};
+            a.focus();s.collapse(a.firstChild,2);
+            Element.prototype.append=Element.prototype.closest=Document.prototype.createTextNode=trap;
+            Range.prototype.extractContents=Range.prototype.setStart=trap;
+            Object.defineProperty(b,"contentEditable",{get:trap});
+            console.log(document.execCommand("insertParagraph"),a.firstChild.data,a.lastChild.localName,a.lastChild.textContent);
+            b.focus();s.collapse(b.firstChild,1);
+            console.log(document.execCommand("insertParagraph"),b.textContent==="e\nf");
+            </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["true ab p cd", "true true"]);
+    })
+}
+
+#[test]
+fn composing_text_never_iterates_private_event_names_through_the_page() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<input><script>
+            document.querySelector("input").focus();
+            document.oncompositionupdate=e=>console.log(e.data,e instanceof CompositionEvent);
+            document.onbeforeinput=e=>console.log(e.type,e.inputType,e.isComposing);
+            document.oninput=e=>console.log(e.type,e.inputType,e.isComposing);
+            Array.prototype[Symbol.iterator]=()=>{throw Error("unexpected iterator")};
+            </script>"#,
+        );
+        v.ime_preedit("å");
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            [
+                "å true",
+                "beforeinput insertCompositionText true",
+                "input insertCompositionText true"
+            ],
+            "{events:?}"
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+    });
+}
+
+#[test]
+fn beforeinput_can_move_the_live_selection_but_cannot_redirect_the_edit_outside_its_host() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"
+            <div contenteditable>one</div><div contenteditable>two</div>
+            <script>
+            const [a,b]=document.querySelectorAll("div"),s=getSelection();
+            a.focus();s.collapse(a.firstChild,0);
+            let count=0;a.oninput=()=>count++;
+            a.onbeforeinput=()=>s.collapse(a.firstChild,2);
+            console.log(document.execCommand("insertText",false,"!"),a.textContent);
+            a.onbeforeinput=()=>s.collapse(b.firstChild,1);
+            console.log(document.execCommand("insertText",false,"?"),a.textContent,b.textContent,count);
+            s.collapse(a.firstChild,0);
+            a.onbeforeinput=()=>s.removeAllRanges();
+            console.log(document.execCommand("delete"),count);
+            </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            messages(&events),
+            ["true on!e", "false on!e two 1", "false 1"]
+        );
+    });
+}
