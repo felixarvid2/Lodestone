@@ -3303,3 +3303,34 @@ fn sharing_uses_the_original_document_url_and_url_getter() {
         assert_eq!(messages(&settle(&mut v)), ["true false"]);
     });
 }
+
+#[test]
+fn freezing_transfer_items_does_not_break_copy_or_reopen_a_closed_item() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}button{height:50px;width:180px}</style>
+            <button>act</button><script>
+            let saved,item;
+            document.oncopy=e=>{
+                e.clipboardData.setData("text","safe");
+                saved=e.clipboardData.items;
+                item=saved[0];
+                Object.freeze(saved);
+                e.preventDefault();
+            };
+            document.querySelector("button").onpointerdown=()=>{
+                console.log(document.execCommand("copy"),saved.length,saved[0]===undefined);
+                item.getAsString(()=>console.log("unexpected text"));
+            };
+            </script>"#,
+            |r| match r {
+                R::WriteClipboard(s) if s == "safe" => D::Grant,
+                _ => D::Deny,
+            },
+        );
+        settle(&mut v);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["true 0 true"]);
+    });
+}

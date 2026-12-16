@@ -1,19 +1,23 @@
-// Each dispatch gets a fresh facade. A saved item closes over that facade's
-// access mode, so a later drop cannot grant access to an earlier listener.
-(function(blob){
+// Each host dispatch gets a new facade over the current drag store.
+// Item, list and transfer state are private and use separate receivers.
+(function(P,expose,C,blob,later){
     "use strict";
-    const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String, E=DOMException;
-    const iterator=Symbol.iterator,values=bind(Array.prototype.values);
-    const connected=bind(Object.getOwnPropertyDescriptor(Node.prototype,"isConnected").get);
-    const dispatch=bind(EventTarget.prototype.dispatchEvent), attr=bind(Element.prototype.getAttribute);
-    const slots=new WeakMap(), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
+    const def=P.defineProperty, bind=P.uncurry, str=P.String, E=P.DOMException, Type=P.TypeError;
+    const iterator=P.iterator, values=P.arrayValues, connected=C.connected;
+    const dispatch=P.dispatchEvent, attr=P.attr;
+    const transfers=new P.WeakMap(),lists=new P.WeakMap(),items=new P.WeakMap();
+    const get=P.weakMapGet, set=P.weakMapSet;
     const put=(o,k,v)=>def(o,k,{__proto__:null,value:v,enumerable:true,configurable:true});
-    const mode=t=>get(slots,t);
+    function slot(map,o){
+        const s=get(map,o);
+        if(!s)throw new Type("Illegal invocation");
+        return s;
+    }
+    const mode=t=>slot(transfers,t);
+    const listState=list=>mode(slot(lists,list));
     const mime=k=>{k=lower(str(k));return k==="text"?"text/plain":k==="url"?"text/uri-list":k};
-    // The drag data store, its entries and files and these tables are internal: prototype-less and
-    // read by index, never handed to a method the page can replace.
-    const bare=Object.setPrototypeOf, freeze=Object.freeze, construct=Reflect.construct;
-    const lower=bind(String.prototype.toLowerCase), contains=bind(String.prototype.includes);
+    const bare=P.setPrototypeOf,freeze=P.freeze,construct=C.construct;
+    const lower=P.lower, contains=C.contains;
     const table=(...v)=>{const t=bare([],null);for(let i=0;i<v.length;i++)t[i]=v[i];return t};
     const effects=table("none","copy","link","move");
     const allowed=table("none","copy","link","move","copyLink","copyMove","linkMove","all","uninitialized");
@@ -22,47 +26,85 @@
     const empty=()=>({__proto__:null,entries:bare([],null),files:bare([],null),allowed:"uninitialized"});
     const position=(a,k)=>{for(let i=0;i<a.length;i++)if(a[i].type===k)return i;return -1};
     class DataTransferItem{
-        constructor(t,k,index=-1){put(this,"kind",index<0?"string":"file");put(this,"type",k);set(slots,this,{__proto__:null,t,k,index})}
+        constructor(){throw new Type("Illegal constructor")}
         getAsFile(){
-            const h=mode(this),s=mode(h.t);
-            return h.index>=0&&s.access==="read"?s.store.files[h.index]?.file??null:null;
+            const h=slot(items,this),s=h.state;
+            if(h.file<0||s.access!=="read"||s.items[h.index]!==this)return null;
+            return s.store.files[h.file].file;
         }
         getAsString(cb){
-            const own=mode(this),t=own.t,k=own.k,s=mode(t);
-            if(own.index>=0||!cb||!s||s.access==="protected"||s.access==="closed")return;
-            const v=getData(t,k);
-            queueMicrotask(()=>cb(v));
+            const h=slot(items,this),s=h.state;
+            if(h.file>=0||cb==null||s.items[h.index]!==this||s.access==="protected"||s.access==="closed")return;
+            if(typeof cb!=="function")throw new Type("Expected callback");
+            // Copy at the time of the permitted read. A callback queued by
+            // this event may run after the facade has been closed.
+            const v=s.store.entries[h.index].value;
+            later(()=>cb(v));
         }
+    }
+    // A cached item follows its own record through a deletion before it.
+    // A removal and later insertion with the same MIME type is a new item.
+    function facade(s,record,index,file){
+        let item=get(s.byRecord,record);
+        if(item)slot(items,item).index=index;
+        else{
+            item=P.create(DataTransferItem.prototype);
+            set(s.byRecord,record,item);
+            set(items,item,{__proto__:null,state:s,index,file});
+            put(item,"kind",file<0?"string":"file");put(item,"type",record.type);
+        }
+        return item;
     }
     function sync(t){
-        const s=mode(t),store=s.store,list=s.list,access=s.access;
-        for(let i=0;i<list.length;i++)delete list[i];
-        let count=0;
-        if(access!=="closed")for(let i=0;i<store.entries.length;i++)put(list,count++,new DataTransferItem(t,store.entries[i].type));
-        if(access!=="closed")for(let i=0;i<store.files.length;i++)put(list,count++,new DataTransferItem(t,store.files[i].type,i));
-        put(list,"length",count);
+        const s=mode(t),store=s.store,list=s.list,previous=s.items.length;
+        const fresh=bare([],null);
+        for(let i=0;i<store.entries.length;i++)fresh[i]=facade(s,store.entries[i],i,-1);
+        for(let i=0;i<store.files.length;i++){
+            const index=fresh.length;
+            fresh[index]=facade(s,store.files[i],index,i);
+        }
+        s.items=fresh;
+        // Never consult public length, indices or type. A frozen index
+        // still reads the live private list and goes empty after dispatch.
+        for(let i=previous;i<fresh.length;i++){
+            P.reflectDefineProperty(list,i,{__proto__:null,get(){return listState(this).items[i]},
+                enumerable:true,configurable:true});
+        }
+        for(let i=fresh.length;i<previous;i++)P.reflectDeleteProperty(list,i);
+    }
+    function close(t,s){
+        s.access="closed";
+        const allowed=s.store.allowed;
+        s.store=empty();s.store.allowed=allowed;
+        s.byRecord=new P.WeakMap();
+        sync(t);
     }
     class DataTransferItemList{
-        constructor(t){set(slots,this,t);put(this,"length",0)}
+        constructor(){throw new Type("Illegal constructor")}
+        get length(){return listState(this).items.length}
         add(data,type){
-            const t=mode(this);if(mode(t).access!=="write")return null;
-            if(type===undefined)throw new TypeError("Only strings supported");
-            type=mime(type);
-            if(position(mode(t).store.entries,type)>=0)throw new E("Duplicate type","NotSupportedError");
-            setData(t,type,data);return this[this.length-1];
+            const t=slot(lists,this),s=mode(t);
+            if(s.access!=="write")return null;
+            if(type===undefined)throw new Type("Only strings supported");
+            data=str(data);type=mime(type);
+            if(position(s.store.entries,type)>=0)throw new E("Duplicate type","NotSupportedError");
+            setData(t,type,data);return s.items[s.items.length-1];
         }
         remove(i){
-            const t=mode(this);
-            if(mode(t).access!=="write")throw new E("Read only","InvalidStateError");
-            if(this[i])t.clearData(this[i].type);
+            const t=slot(lists,this),s=mode(t);
+            if(s.access!=="write")throw new E("Read only","InvalidStateError");
+            const entry=s.store.entries[i>>>0];
+            if(entry)clearData(t,entry.type);
         }
-        clear(){mode(this).clearData()}
-        [iterator](){return values(this)}
+        clear(){clearData(slot(lists,this))}
+        [iterator](){listState(this);return values(this)}
     }
     class DataTransfer{
         constructor(){
-            const list=new DataTransferItemList(this);
-            set(slots,this,{__proto__:null,list,store:empty(),access:"write",effect:"none"});
+            const list=P.create(DataTransferItemList.prototype);
+            set(lists,list,this);
+            set(transfers,this,{__proto__:null,list,store:empty(),access:"write",effect:"none",
+                items:bare([],null),byRecord:new P.WeakMap()});
         }
         get items(){return mode(this).list}
         get files(){
@@ -107,7 +149,8 @@
         setDragImage(){}
     }
     const getData=bind(DataTransfer.prototype.getData),setData=bind(DataTransfer.prototype.setData);
-    const MouseCtor=MouseEvent, EventCtor=Event;
+    const clearData=bind(DataTransfer.prototype.clearData);
+    const MouseCtor=C.MouseEvent, EventCtor=P.Event;
     // The events the bindings fire are made by the original parent constructor, with a
     // prototype-less init, so that a parent the page swaps never runs.
     function make(Parent,Derived,key,type,init){
@@ -116,25 +159,29 @@
         put(event,key,init[key]);
         return event;
     }
-    class DragEvent extends MouseEvent{
+    class DragEvent extends MouseCtor{
         constructor(type,init={}){
             super(type,init);bare(this,new.target.prototype);
             put(this,"dataTransfer",init.dataTransfer??null);
         }
     }
-    class ClipboardEvent extends Event{
+    class ClipboardEvent extends EventCtor{
         constructor(type,init={}){
             super(type,init);bare(this,new.target.prototype);
             put(this,"clipboardData",init.clipboardData??null);
         }
     }
-    for(const c of [DataTransfer,DataTransferItem,DataTransferItemList,DragEvent,ClipboardEvent])
-        def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
-    def(HTMLElement.prototype,"draggable",{__proto__:null,configurable:true,get(){
-        const k=attr(this,"draggable")?.toLowerCase();
+    const classes=[DataTransfer,DataTransferItem,DataTransferItemList,DragEvent,ClipboardEvent];
+    for(let i=0;i<classes.length;i++){
+        const c=classes[i];
+        expose(P.global,c.name,{__proto__:null,value:c,writable:true,configurable:true});
+    }
+    expose(C.html,"draggable",{__proto__:null,configurable:true,get(){
+        const k=lower(attr(this,"draggable")??"");
         if(k==="true"||k==="false")return k==="true";
-        return this.localName==="img"||this.localName==="a"&&attr(this,"href")!==null;
-    },set(v){this.setAttribute("draggable",v?"true":"false")}});
+        const local=C.local(this);
+        return local==="img"||local==="a"&&attr(this,"href")!==null;
+    },set(v){P.attribute(this,"draggable",v?"true":"false")}});
     let drag=null,over=null,effect="none";
     function event(el,name,x,y,other){
         const t=new DataTransfer(),s=mode(t);
@@ -148,7 +195,7 @@
                 clientX:x,clientY:y,relatedTarget:other??null,dataTransfer:t}));
             if(name==="dragover")effect=!ok&&permits(drag.allowed,s.effect)?s.effect:"none";
             return ok;
-        }finally{s.access="closed";sync(t)}
+        }finally{close(t,s)}
     }
     function leave(el,x,y){
         if(el===over)return;
@@ -178,10 +225,10 @@
             const paste=cmd==="clipboardPaste",t=new DataTransfer(),s=mode(t);
             if(paste){setData(t,"text",data);s.access="read"}
             try{
-                const ok=dispatch(el??document.body??document,make(EventCtor,ClipboardEvent,"clipboardData",
+                const ok=dispatch(el??C.body(P.page)??P.page,make(EventCtor,ClipboardEvent,"clipboardData",
                     paste?"paste":cmd,{__proto__:null,bubbles:true,cancelable:true,clipboardData:t}));
                 if(!ok)return getData(t,"text");
-            }finally{s.access="closed";sync(t)}
+            }finally{close(t,s)}
             return;
         }
         if(cmd==="dragstart"){

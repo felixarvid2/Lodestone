@@ -429,6 +429,12 @@ lists the shared properties in definition order. Examples include
   Only using XHR installs `fetch/xhr.js`. Its request and response operations
   are captured before exposing the new classes. Private replies have no
   inherited promise hooks. The public fetch still resolves with a Response.
+- `transfer.js` installs DataTransfer, its item and list types, the two
+  event classes and draggable together. A host drag or clipboard dispatch
+  can also install them through the private driver. An item follows its
+  original record, even when another item is removed. Closing the dispatch
+  detaches every item. An accepted string read queues its snapshot on the
+  original job queue before the store is released.
 - `picker.js` installs FileList and the input selection, value and picker
   operations. A trusted picker click uses the same installer. File selection
   and accepted external drops use the private Blob byte operation.

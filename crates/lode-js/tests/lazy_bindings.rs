@@ -76,7 +76,8 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["FileList","Notification",
+    const lazy = ["DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
+        "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
         "CustomElementRegistry","customElements",
         "PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceResourceTiming",
@@ -172,6 +173,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof DataTransfer",
         "typeof FileList",
         "typeof Notification",
         "typeof fetch",
@@ -384,6 +386,10 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof DragEvent+typeof ClipboardEvent+typeof DataTransferItem+typeof DataTransferItemList",
+        "delete window.DataTransfer; String(document.body.draggable) + typeof window.DataTransfer",
+        "window.DragEvent = 44; typeof ClipboardEvent + DragEvent",
+        "document.body.draggable=true;String(document.body.draggable)",
         "typeof navigator.geolocation+typeof Notification+typeof navigator.share",
         "delete window.Notification; typeof navigator.geolocation+typeof window.Notification",
         "navigator.vibrate=3; typeof Notification+navigator.vibrate",
@@ -647,6 +653,10 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof DataTransfer",
+            "typeof DragEvent",
+            "typeof ClipboardEvent",
+            "typeof document.body.draggable",
             "typeof FileList",
             "typeof Notification",
             "typeof navigator.geolocation",
