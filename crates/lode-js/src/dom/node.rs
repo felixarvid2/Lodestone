@@ -1,6 +1,8 @@
 //! Read-only members of `Node`, `Element` and `Document`, and the attribute methods.
 //! Mutating members live in `tree`, lookups in `lookup`.
 
+mod relation;
+
 use boa_engine::object::builtins::JsArray;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue};
@@ -26,6 +28,12 @@ const NODE_CONSTANTS: &[(&str, i32)] = &[
     ("DOCUMENT_TYPE_NODE", 10),
     ("DOCUMENT_FRAGMENT_NODE", 11),
     ("NOTATION_NODE", 12),
+    ("DOCUMENT_POSITION_DISCONNECTED", 1),
+    ("DOCUMENT_POSITION_PRECEDING", 2),
+    ("DOCUMENT_POSITION_FOLLOWING", 4),
+    ("DOCUMENT_POSITION_CONTAINS", 8),
+    ("DOCUMENT_POSITION_CONTAINED_BY", 16),
+    ("DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC", 32),
 ];
 
 fn node_type(data: &NodeData) -> u8 {
@@ -172,6 +180,7 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         },
         tree::set_text_content,
     );
+    relation::members(b);
     tree::node_members(b);
 }
 
