@@ -1096,6 +1096,25 @@ fn resolve_border_width(v: &Lp, ctx: &Ctx) -> f32 {
     }
 }
 
+/// A computed `contain-intrinsic-width` / `-height`: not inherited; a `calc()` below zero is 0.
+fn contain_intrinsic(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    p: Prop,
+    inherited: crate::ContainIntrinsic,
+    ctx: &Ctx,
+) -> crate::ContainIntrinsic {
+    match act(cascaded, p) {
+        Act::Inherit => inherited,
+        Act::Value(Value::ContainIntrinsic(auto, len)) => crate::ContainIntrinsic {
+            auto: *auto,
+            length: len
+                .as_ref()
+                .map(|l| clamp_non_negative(resolve_border_width(l, ctx))),
+        },
+        _ => crate::ContainIntrinsic::default(),
+    }
+}
+
 fn bolder(w: u16) -> u16 {
     match w {
         0..=349 => 400,
@@ -1550,6 +1569,18 @@ fn compute_element_into(
         Act::Value(Value::ContentVisibility(v)) => *v,
         _ => crate::ContentVisibility::Visible,
     };
+    s.contain_intrinsic_width = contain_intrinsic(
+        cascaded,
+        Prop::ContainIntrinsicWidth,
+        parent.contain_intrinsic_width,
+        &ctx,
+    );
+    s.contain_intrinsic_height = contain_intrinsic(
+        cascaded,
+        Prop::ContainIntrinsicHeight,
+        parent.contain_intrinsic_height,
+        &ctx,
+    );
     s.table_layout = match act(cascaded, Prop::TableLayout) {
         Act::Inherit => parent.table_layout,
         Act::Initial => TableLayout::Auto,

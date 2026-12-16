@@ -152,8 +152,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   direction is used, because their direction is resolved from the text after the cascade; a
   `direction` set with `var()` counts as inherited; a two-value logical shorthand with `var()` is
   split before substitution, so a `var()` holding two values is invalid at computed-value time.
-  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, `contain-intrinsic-*`,
-  vertical writing modes.
+  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, vertical writing modes.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
@@ -441,6 +440,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   of `:is()` per selector and 262144 added compounds per sheet (see `SECURITY_MODEL.md`).
   Not supported: `@scope` and `@starting-style` inside style rules, the CSSOM
   (`CSSNestedDeclarations` objects).
+- `contain-intrinsic-size`, `contain-intrinsic-width`, `contain-intrinsic-height` and the logical
+  `contain-intrinsic-inline-size` / `-block-size` (CSS Sizing 4 §5.1): **Partial**. Grammar
+  `auto? [none | <length>]` (non-negative length or `calc()`, no percentage); the shorthand takes
+  one or two values (width, then height). Not inherited; computed to px and serialized by
+  `getComputedStyle`. The size replaces the contents' size on a box with size containment
+  (`content-visibility: hidden`, `container-type: size`; the width also for `inline-size`): the
+  block size of an `auto` height in normal flow, a float, an inline-block or the root (`height`,
+  `min-height`, `max-height` and `aspect-ratio` win), and the shrink-to-fit width of a float and an
+  inline-block (the intrinsic width other layout modes ask for follows, `none` is 0). Limits: `auto` is parsed and
+  serialized, but no last remembered size is kept, so the length is always used; flex and grid
+  items, table cells and out-of-flow boxes take only the width; vertical writing modes do not
+  exist (inline size is the width). Skipped `content-visibility: auto` boxes keep their normal
+  layout (they are only left out of painting), so the property does not apply to them.
 - `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
   (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
   `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand

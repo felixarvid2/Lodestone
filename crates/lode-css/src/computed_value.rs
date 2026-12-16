@@ -147,6 +147,12 @@ pub fn number(v: f64) -> String {
     if s == "-0" { "0".to_string() } else { s }
 }
 
+/// `none`, `<length>`, `auto none` or `auto <length>`.
+fn contain_intrinsic_text(c: crate::ContainIntrinsic) -> String {
+    let len = c.length.map_or_else(|| "none".to_string(), px);
+    if c.auto { format!("auto {len}") } else { len }
+}
+
 fn px(v: f32) -> String {
     format!("{}px", number(f64::from(v)))
 }
@@ -744,6 +750,12 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("column-width", |s, _| {
         s.column_width.map_or_else(|| "auto".into(), px)
+    }),
+    ("contain-intrinsic-height", |s, _| {
+        contain_intrinsic_text(s.contain_intrinsic_height)
+    }),
+    ("contain-intrinsic-width", |s, _| {
+        contain_intrinsic_text(s.contain_intrinsic_width)
     }),
     ("container-name", |s, _| {
         if s.container_name.is_empty() {

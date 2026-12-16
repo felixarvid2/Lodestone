@@ -152,10 +152,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
-        // Inline-size containment (`container-type: inline-size | size`, CSS Containment 2 §3):
-        // the intrinsic inline size is that of a box without contents.
-        if b.style.container_type != lode_css::ContainerType::Normal {
-            return Intrinsic::default();
+        // Inline-size containment (`container-type: inline-size | size`, skipped contents, CSS
+        // Containment 2 §3): the intrinsic inline size is that of a box without contents, which
+        // is `contain-intrinsic-width` (CSS Sizing 4 §5.1) when it has a length, else 0.
+        if crate::block::size_containment(&b.style).0 {
+            let w = b.style.contain_intrinsic_width.length.map_or(0.0, finite);
+            return Intrinsic::new(w, w);
         }
         let single = self.content_intrinsic_single(b);
         let st = &b.style;

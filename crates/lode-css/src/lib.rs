@@ -916,6 +916,18 @@ pub enum ContentVisibility {
     Auto,
 }
 
+/// A computed `contain-intrinsic-width` / `-height` (CSS Sizing 4 §5.1): `auto? [none | <length>]`.
+/// `length` is `None` for `none`. The size applies to a box with size containment in place of
+/// the size of its (skipped) contents. Not inherited.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct ContainIntrinsic {
+    /// `auto`: the last remembered size is used when there is one (Lodestone remembers none,
+    /// so the length is always used).
+    pub auto: bool,
+    /// The length in px; `None` is `none` (a size of 0).
+    pub length: Option<f32>,
+}
+
 /// `table-layout` (CSS 2.1 §17.5.2); not inherited.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum TableLayout {
@@ -2545,6 +2557,10 @@ pub struct ComputedStyle {
     pub table_layout: TableLayout,
     /// Not inherited. Auto keeps geometry available for scrolling and search.
     pub content_visibility: ContentVisibility,
+    /// `contain-intrinsic-width` (the width axis; `contain-intrinsic-inline-size` maps to it).
+    pub contain_intrinsic_width: ContainIntrinsic,
+    /// `contain-intrinsic-height` (`contain-intrinsic-block-size` maps to it).
+    pub contain_intrinsic_height: ContainIntrinsic,
     /// Inherited; applies to table cells.
     pub empty_cells: EmptyCells,
     /// First-line indent of a block container; percentages are of its content width. May be
@@ -2885,6 +2901,8 @@ impl Default for ComputedStyle {
             caption_side: CaptionSide::Top,
             table_layout: TableLayout::Auto,
             content_visibility: ContentVisibility::Visible,
+            contain_intrinsic_width: ContainIntrinsic::default(),
+            contain_intrinsic_height: ContainIntrinsic::default(),
             empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,

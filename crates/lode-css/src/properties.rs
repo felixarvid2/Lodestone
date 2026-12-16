@@ -193,6 +193,8 @@ pub(crate) enum Prop {
     BorderCollapse,
     CaptionSide,
     ContentVisibility,
+    ContainIntrinsicWidth,
+    ContainIntrinsicHeight,
     TableLayout,
     EmptyCells,
     CounterReset,
@@ -406,6 +408,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::BorderCollapse,
     Prop::CaptionSide,
     Prop::ContentVisibility,
+    Prop::ContainIntrinsicWidth,
+    Prop::ContainIntrinsicHeight,
     Prop::TableLayout,
     Prop::EmptyCells,
     Prop::CounterReset,
@@ -813,6 +817,8 @@ pub(crate) enum Value {
     ColumnCount(Option<u32>),
     /// `column-width`: `None` is `auto`; otherwise a positive length.
     ColumnWidth(Option<Lp>),
+    /// `contain-intrinsic-width` / `-height`: `auto?` and a length (`None` is `none`).
+    ContainIntrinsic(bool, Option<Lp>),
     ColumnFill(crate::ColumnFill),
     ColumnSpan(crate::ColumnSpan),
     Order(i32),
@@ -1273,6 +1279,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-collapse" => vec![Prop::BorderCollapse],
         "caption-side" => vec![Prop::CaptionSide],
         "content-visibility" => vec![Prop::ContentVisibility],
+        "contain-intrinsic-width" => vec![Prop::ContainIntrinsicWidth],
+        "contain-intrinsic-height" => vec![Prop::ContainIntrinsicHeight],
+        "contain-intrinsic-size" => vec![Prop::ContainIntrinsicWidth, Prop::ContainIntrinsicHeight],
         "table-layout" => vec![Prop::TableLayout],
         "empty-cells" => vec![Prop::EmptyCells],
         "text-indent" => vec![Prop::TextIndent],
@@ -2139,6 +2148,54 @@ fn column_width(toks: &[Token]) -> Option<Option<Lp>> {
             _ => None,
         },
         _ => parse_calc_lp(toks, false).map(Some),
+    }
+}
+
+/// `auto` and the length (`None` is `none`) of one `contain-intrinsic-*` value.
+type SpecContainIntrinsic = (bool, Option<Lp>);
+
+/// One `contain-intrinsic-width` / `-height` value (CSS Sizing 4 §5.1): `auto? [none | <length>]`.
+/// The length is non-negative and has no percentage; `calc()` is allowed. `(auto, None)` is
+/// `none`, `(false, None)` is the initial value.
+fn parse_contain_intrinsic(toks: &[Token]) -> Option<SpecContainIntrinsic> {
+    let (auto, rest) = match toks.split_first() {
+        Some((t, rest)) if kw(t).as_deref() == Some("auto") && !rest.is_empty() => (true, rest),
+        _ => (false, toks),
+    };
+    match rest {
+        [t] if kw(t).as_deref() == Some("none") => Some((auto, None)),
+        [t] => match parse_length(t) {
+            Some(l) if !l.is_negative() => Some((auto, Some(Lp::Len(l)))),
+            _ => None,
+        },
+        _ => parse_calc_lp(rest, false).map(|l| (auto, Some(l))),
+    }
+}
+
+/// The `contain-intrinsic-size` shorthand: the components are one or two values; `auto` is its
+/// own component followed by the value it belongs to.
+fn split_contain_intrinsic(
+    parts: &[&[Token]],
+) -> Option<(SpecContainIntrinsic, SpecContainIntrinsic)> {
+    // Group the components: an `auto` component joins the next one.
+    let mut groups: Vec<Vec<Token>> = Vec::new();
+    let mut i = 0;
+    while i < parts.len() {
+        let mut g = parts[i].to_vec();
+        if matches!(parts[i], [t] if kw(t).as_deref() == Some("auto")) {
+            g.extend_from_slice(parts.get(i + 1)?);
+            i += 1;
+        }
+        groups.push(g);
+        i += 1;
+    }
+    match groups.as_slice() {
+        [a] => {
+            let v = parse_contain_intrinsic(a)?;
+            Some((v.clone(), v))
+        }
+        [a, b] => Some((parse_contain_intrinsic(a)?, parse_contain_intrinsic(b)?)),
+        _ => None,
     }
 }
 
@@ -4637,6 +4694,37 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::CaptionSide, Value::CaptionSide(v));
+        }
+        "contain-intrinsic-width" => {
+            let (auto, len) = parse_contain_intrinsic(toks)?;
+            spec(
+                out,
+                Prop::ContainIntrinsicWidth,
+                Value::ContainIntrinsic(auto, len),
+            );
+        }
+        "contain-intrinsic-height" => {
+            let (auto, len) = parse_contain_intrinsic(toks)?;
+            spec(
+                out,
+                Prop::ContainIntrinsicHeight,
+                Value::ContainIntrinsic(auto, len),
+            );
+        }
+        "contain-intrinsic-size" => {
+            // One value for both axes, or width then height.
+            let parts = components(toks)?;
+            let (w, h) = split_contain_intrinsic(&parts)?;
+            spec(
+                out,
+                Prop::ContainIntrinsicWidth,
+                Value::ContainIntrinsic(w.0, w.1),
+            );
+            spec(
+                out,
+                Prop::ContainIntrinsicHeight,
+                Value::ContainIntrinsic(h.0, h.1),
+            );
         }
         "content-visibility" => {
             let v = match kw(one()?)?.as_str() {

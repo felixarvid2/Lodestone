@@ -612,6 +612,21 @@ impl Geometry {
     }
 }
 
+/// Which axes have size containment (CSS Containment 2 §3): `(inline, block)`. A box whose
+/// contents are skipped (`content-visibility: hidden`) and a `container-type: size` box have both;
+/// `container-type: inline-size` has the inline axis only (writing mode is horizontal-tb, so the
+/// inline axis is the width).
+pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
+    if style.content_visibility == lode_css::ContentVisibility::Hidden {
+        return (true, true);
+    }
+    match style.container_type {
+        lode_css::ContainerType::Normal => (false, false),
+        lode_css::ContainerType::InlineSize => (true, false),
+        lode_css::ContainerType::Size => (true, true),
+    }
+}
+
 /// Whether the style alone makes a block box establish a new block formatting context (CSS 2.1
 /// §9.4.1, CSS Display 3 §2.7): `display: flow-root`, `overflow` other than `visible` and `clip`
 /// on either axis, and `float` other than `none`. The other roots follow from how the box takes
@@ -762,6 +777,21 @@ fn geometry(
         )
     {
         apply_ratio_height(style, &mut g, r);
+    }
+    // `contain-intrinsic-height` (CSS Sizing 4 §5.1): the block size of a box with size
+    // containment whose `height` is `auto` (and not derived from an aspect ratio). Boxes whose
+    // block size another algorithm decides (flex and grid items, cells, out-of-flow boxes, tables)
+    // keep it; `auto` would use a remembered size, which is not kept (the length is used).
+    if g.specified_height.is_none()
+        && matches!(
+            flow,
+            Flow::Normal | Flow::Root | Flow::Float { .. } | Flow::Atomic { .. }
+        )
+        && !g.is_table
+        && size_containment(style).1
+        && let Some(len) = style.contain_intrinsic_height.length
+    {
+        g.specified_height = Some(g.clamp_h(non_negative(len)));
     }
     // A box that establishes a block formatting context does not collapse its margins with its
     // children's (CSS 2.1 §8.3.1), nor is it collapsed through.

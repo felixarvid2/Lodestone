@@ -2741,6 +2741,43 @@ fn content_visibility_hidden_invalidates_the_box_tree_on_each_toggle() {
 }
 
 #[test]
+fn content_visibility_hidden_uses_contain_intrinsic_size() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<style>body{margin:0} section{content-visibility:hidden}
+            #a{contain-intrinsic-size:auto 90px 40px}
+            #b{contain-intrinsic-block-size:25px}
+            #c{display:inline-block;contain-intrinsic-inline-size:60px;contain-intrinsic-height:10px}</style>
+            <section id=a><div style="height:500px">x</div></section>
+            <section id=b><div style="height:500px">x</div></section>
+            <section id=c><div style="height:500px">x</div></section>
+            <script>
+            const ids=['a','b','c'].map(i=>document.getElementById(i));
+            function read(){
+              console.log(ids.map(e=>e.offsetWidth+'x'+e.offsetHeight).join(' '),
+                getComputedStyle(ids[0]).containIntrinsicWidth,
+                getComputedStyle(ids[0]).containIntrinsicHeight,
+                getComputedStyle(ids[1]).containIntrinsicHeight)
+            }</script>"#,
+        );
+        assert!(v.evaluate_script("read()"));
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["200x40 200x25 60x10 auto 90px 40px 25px"]
+        );
+        // A style change relays out the box; making it visible shows the real contents.
+        assert!(v.evaluate_script(
+            "ids[1].style.containIntrinsicHeight='7px';ids[0].style.contentVisibility='visible';read()"
+        ));
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["200x500 200x7 60x10 auto 90px 40px 7px"]
+        );
+    });
+}
+
+#[test]
 fn content_visibility_auto_uses_the_scrolled_viewport() {
     big_stack(|| {
         let (mut v, _) = load(
