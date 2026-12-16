@@ -1627,3 +1627,54 @@ fn geometry_results_do_not_run_a_replaced_parent_or_reveal_intermediate_arrays()
         );
     });
 }
+
+#[test]
+fn navigation_preserves_the_initial_entry_on_a_first_history_write() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        let probe = r#"["Navigation","NavigationHistoryEntry","NavigateEvent","navigation"].map(
+            k=>typeof Object.getOwnPropertyDescriptor(globalThis,k)?.get
+        ).join()"#;
+        assert_eq!(text(c, probe), "function,function,function,function");
+        c.eval("delete window.Navigation;history.pushState({n:4},'','?two');true")
+            .unwrap();
+        assert_eq!(text(c, probe), "undefined,undefined,undefined,undefined");
+        assert_eq!(
+            text(
+                c,
+                r#"[typeof window.Navigation,navigation.entries().length,navigation.entries()[0].url,
+            navigation.currentEntry.index,navigation.currentEntry.getState().n].join()"#
+            ),
+            "undefined,2,https://x.test/,1,4"
+        );
+    });
+}
+
+#[test]
+fn navigation_delivery_keeps_private_jobs_off_page_promise_hooks() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            let log="",hits=0;
+            const trap=()=>{hits++;throw Error("unexpected hook")};
+            Promise.prototype.then=trap;
+            Object.defineProperty(Promise.prototype,"constructor",{get:trap});
+            Object.defineProperty(Promise,Symbol.species,{get:trap});
+            Array.prototype[Symbol.iterator]=WeakMap.prototype.get=WeakMap.prototype.set=trap;
+            window.EventTarget=window.Event=window.AbortController=window.Promise=trap;
+            const n=navigation;
+            // This bare JS context has no layout host. The View test
+            // exercises the automatic focus and scroll steps.
+            n.onnavigate=e=>e.intercept({scroll:"manual",handler(){log+="h"}});
+            n.onnavigatesuccess=()=>log+="s";
+            n.onnavigateerror=()=>log+="e";
+            n.navigate("/next");true
+        "#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "log+hits"), "hs0");
+    });
+}

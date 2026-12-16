@@ -18,7 +18,7 @@ use lode_dom::{Document, NodeId};
 use url::Url;
 
 use super::{
-    Builder, Shared, accessor, events, getter, illegal, interfaces, method, this_document,
+    Builder, Shared, accessor, events, getter, illegal, interfaces, lazy, method, this_document,
     type_error,
 };
 
@@ -559,17 +559,7 @@ impl crate::JsContext {
         install(&mut self.ctx).map_err(crate::convert_error)?;
         super::timeline::set_url(&self.ctx, nav.borrow().url());
         *shared.navigation.borrow_mut() = Some(nav);
-        let cb = super::platform::factory(
-            &mut self.ctx,
-            include_str!("navigation/api.js"),
-            &[entry_info],
-        )
-        .map_err(crate::convert_error)?;
-        self.ctx.insert_data(Api(cb
-            .as_callable()
-            .ok_or_else(illegal)
-            .map_err(crate::convert_error)?));
-        Ok(())
+        defer_api(&mut self.ctx).map_err(crate::convert_error)
     }
 }
 
@@ -606,11 +596,46 @@ fn install(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("navigation/api.js"),
+    hooks: &[entry_info],
+};
+
 struct Api(JsObject);
+
+fn defer_api(ctx: &mut Context) -> JsResult<()> {
+    // A history write can trigger the first install *after* the native
+    // position changed. Seed the projection with the original snapshot.
+    let first = entry_info(&JsValue::undefined(), &[], ctx)?;
+    let capture = lazy::capture(ctx, include_str!("navigation/capture.js"))?;
+    let ops =
+        capture
+            .as_callable()
+            .ok_or_else(illegal)?
+            .call(&JsValue::undefined(), &[first], ctx)?;
+    let global = ctx.global_object();
+    let ensure = lazy::Lazy::of(ctx)?.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&global, "Navigation", lazy::HIDDEN),
+            (&global, "NavigationHistoryEntry", lazy::HIDDEN),
+            (&global, "NavigateEvent", lazy::HIDDEN),
+            (&global, "navigation", lazy::READ_ONLY | lazy::ENUMERABLE),
+        ],
+        Some(ops),
+    )?;
+    ctx.insert_data(Api(ensure));
+    Ok(())
+}
 
 pub(super) fn signal(ctx: &mut Context, reason: &str) -> JsResult<JsValue> {
     if let Some(api) = ctx.get_data::<Api>() {
-        let cb = api.0.clone();
+        let ensure = api.0.clone();
+        let cb = ensure
+            .call(&JsValue::undefined(), &[], ctx)?
+            .as_callable()
+            .ok_or_else(illegal)?;
         cb.call(&JsValue::undefined(), &[string(reason)], ctx)?;
     }
     Ok(JsValue::undefined())

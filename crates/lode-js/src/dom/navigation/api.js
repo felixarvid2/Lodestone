@@ -1,82 +1,94 @@
 // A document-local projection of session history. Only commits and state
 // changes from the native history model can put entries in this list.
-(function(info){
+(function(B,share,C,info){
     "use strict";
-    const def=Object.defineProperty,freeze=Object.freeze,bind=f=>Function.call.bind(f);
-    const get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set);
-    const dispatch=bind(EventTarget.prototype.dispatchEvent),listen=bind(EventTarget.prototype.addEventListener),
-        remove=bind(EventTarget.prototype.removeEventListener),apply=Reflect.apply;
-    const P=Promise,then=bind(P.prototype.then),resolve=P.resolve.bind(P),str=String,
-        E=Event,Exception=DOMException,Type=TypeError,AC=AbortController,abort=bind(AC.prototype.abort);
-    const historyObject=history,loc=location,go=historyObject.go.bind(historyObject),
-        pushState=historyObject.pushState.bind(historyObject),replaceState=historyObject.replaceState.bind(historyObject),
-        assign=loc.assign.bind(loc),replace=loc.replace.bind(loc),reload=loc.reload.bind(loc);
-    const doc=document,byID=doc.getElementById.bind(doc),blur=HTMLElement.prototype.blur&&bind(HTMLElement.prototype.blur),
-        reveal=Element.prototype.scrollIntoView&&bind(Element.prototype.scrollIntoView),
-        scrollTo=globalThis.scrollTo?.bind(globalThis),decode=decodeURIComponent;
-    const slots=new WeakMap(),token={__proto__:null},empty={__proto__:null};
+    const def=B.defineProperty,freeze=B.freeze,proto=B.setPrototypeOf;
+    const get=B.weakMapGet,set=B.weakMapSet,slots=new B.WeakMap(),events=new B.WeakMap();
+    const dispatch=B.dispatchEvent,listen=B.addEventListener,remove=B.removeEventListener,apply=B.reflectApply;
+    const P=C.Promise,str=B.String,E=B.Event,Exception=B.DOMException,Type=B.TypeError;
+    const AC=C.Controller,abort=C.abort,doc=B.page,empty={__proto__:null};
+    const go=C.go,pushState=C.push,replaceState=C.replaceState,assign=C.assign,replace=C.replace,reload=C.reload;
+    const byID=C.byID,blur=C.blur,reveal=C.reveal,scrollTo=C.scrollTo,decode=B.decodeURIText;
+    function required(map,receiver){
+        const value=get(map,receiver);
+        if(!value)throw new Type("Illegal invocation");
+        return value;
+    }
     const expose=(o,k,value)=>def(o,k,{__proto__:null,value,enumerable:true,configurable:true});
     const fail=name=>new Exception(name,name);
     const copy=v=>info(null,v);
     function deferred(){
         let ok,no;const promise=new P((a,b)=>{ok=a;no=b});
         // Either promise may be observed independently.
-        then(promise,undefined,()=>{});
+        // Suppress unobserved halves before publication. An undefined
+        // constructor selects the intrinsic Promise in SpeciesConstructor.
+        def(promise,"constructor",{__proto__:null,value:undefined,configurable:true});
+        C.then(promise,undefined,()=>{});
+        delete promise.constructor;
         return {__proto__:null,promise,ok,no};
     }
     const items={__proto__:null};
     let count=0,current=null,number=1,revision=-1,pending=null;
-    class NavigationHistoryEntry extends EventTarget{
-        constructor(t,record){super();if(t!==token)throw new Type("Illegal constructor");set(slots,this,record)}
-        get key(){return get(slots,this).key}
-        get id(){return get(slots,this).id}
-        get url(){return get(slots,this).url}
-        get index(){return get(slots,this).index}
-        get sameDocument(){return true}
-        getState(){return copy(get(slots,this).data)}
+    class NavigationHistoryEntry extends B.EventTarget{
+        constructor(){throw new Type("Illegal constructor")}
+        get key(){return required(slots,this).key}
+        get id(){return required(slots,this).id}
+        get url(){return required(slots,this).url}
+        get index(){return required(slots,this).index}
+        get sameDocument(){required(slots,this);return true}
+        getState(){return copy(required(slots,this).data)}
     }
     function entry(index,position,url,data,key){
-        const id=str(number++);
-        return new NavigationHistoryEntry(token,{__proto__:null,id,key:key??id,index,position,url,data});
+        const id=str(number++),item=proto(new B.EventTarget(),NavigationHistoryEntry.prototype);
+        set(slots,item,{__proto__:null,id,key:key??id,index,position,url,data});
+        return item;
     }
     function resetScroll(url){
-        const i=url.indexOf("#");
+        const i=B.indexString(url,"#");
         let el=null;
-        if(i!==-1)try{el=byID(decode(url.slice(i+1)))}catch{}
+        if(i!==-1)try{el=byID(decode(B.stringSlice(url,i+1)))}catch{}
         if(el&&reveal)reveal(el);
         else if(scrollTo)scrollTo(0,0);
     }
+    function eventFor(op){
+        const event=proto(new E("navigate",{__proto__:null,cancelable:op.can}),NavigateEvent.prototype);
+        set(events,event,op);
+        expose(event,"navigationType",op.kind);
+        expose(event,"canIntercept",op.can);
+        expose(event,"hashChange",op.fragment);
+        expose(event,"signal",C.signal(op.controller));
+        expose(event,"info",op.info);
+        const target=op.target&&get(slots,op.target);
+        expose(event,"destination",freeze({url:op.url,key:target?.key??"",id:target?.id??"",
+            index:target?.index??-1,sameDocument:op.same,getState:()=>copy(op.state)}));
+        return event;
+    }
+    function checkIntercept(op){
+        if(!op.can)throw fail("SecurityError");
+        if(!op.dispatching||op!==pending)throw fail("InvalidStateError");
+        if(op.n>=32)throw fail("QuotaExceededError");
+    }
+    function option(v){
+        if(v!==undefined&&v!=="manual"&&v!=="after-transition")throw new Type("Invalid navigation option");
+        return v;
+    }
     class NavigateEvent extends E{
-        constructor(t,op){
-            if(t!==token)throw new Type("Illegal constructor");
-            super("navigate",{__proto__:null,cancelable:op.can});
-            set(slots,this,op);
-            expose(this,"navigationType",op.kind);
-            expose(this,"canIntercept",op.can);
-            expose(this,"hashChange",op.fragment);
-            expose(this,"signal",op.controller.signal);
-            expose(this,"info",op.info);
-            const target=op.target&&get(slots,op.target);
-            expose(this,"destination",freeze({url:op.url,key:target?.key??"",id:target?.id??"",
-                index:target?.index??-1,sameDocument:op.same,getState:()=>copy(op.state)}));
-        }
+        constructor(){throw new Type("Illegal constructor")}
         intercept(options=empty){
-            const op=get(slots,this);
-            if(!op.can)throw fail("SecurityError");
-            if(!op.dispatching||op!==pending)throw fail("InvalidStateError");
-            if(op.n>=32)throw fail("QuotaExceededError");
+            const op=required(events,this);
+            checkIntercept(op);
             const fn=options.handler;
             if(fn!==undefined&&typeof fn!=="function")throw new Type("Expected a handler");
-            for(let i=0;i<2;i++){
-                const k=i===0?"scroll":"focusReset";
-                const v=options[k];
-                if(v!==undefined&&v!=="manual"&&v!=="after-transition")throw new Type("Invalid navigation option");
-                if(v!==undefined)op[k]=v;
-            }
+            const scroll=option(options.scroll),focus=option(options.focusReset);
+            // Option getters can call intercept again or start another
+            // navigation. Do not mutate the operation until all have run.
+            checkIntercept(op);
+            if(scroll!==undefined)op.scroll=scroll;
+            if(focus!==undefined)op.focusReset=focus;
             op.handlers[op.n++]=fn;
         }
         scroll(){
-            const op=get(slots,this);
+            const op=required(events,this);
             if(!op.n||!op.committed||op.scrolled||pending!==op)throw fail("InvalidStateError");
             op.scrolled=true;resetScroll(op.url);
         }
@@ -89,25 +101,26 @@
         op.c.no(error);op.f.no(error);
         const e=new E("navigateerror");expose(e,"error",error);dispatch(api,e);
     }
-    function finish(op,item){
+    async function finish(op,item){
         op.committed=true;op.c.ok(item);
-        // Call each handler with no private arguments. Promise reactions
-        // run only after the history mutation and currententrychange.
-        let chain=resolve();
-        for(let i=0;i<op.n;i++){
-            const fn=op.handlers[i];
-            if(fn)chain=then(chain,()=>op.done?undefined:apply(fn,undefined,[]));
-        }
-        then(chain,()=>{
+        // Keep private jobs off Promise.prototype.then and species hooks.
+        // Each page handler may itself return a promise or thenable.
+        try{
+            await undefined;
+            for(let i=0;i<op.n&&!op.done;i++){
+                const fn=op.handlers[i];
+                if(fn)await apply(fn,undefined,[]);
+            }
             if(op.done)return;
-            try{
-                if(op.n&&op.focusReset!=="manual"&&blur&&doc.activeElement&&doc.activeElement!==doc.body)blur(doc.activeElement);
-                if(op.n&&!op.scrolled&&op.scroll!=="manual")resetScroll(op.url);
-            }catch(e){reject(op,e);return}
-            if(op.done)return;
-            op.done=true;if(pending===op)pending=null;
-            dispatch(api,new E("navigatesuccess"));op.f.ok(item);
-        },e=>reject(op,e));
+            if(op.n&&op.focusReset!=="manual"){
+                const active=C.active(doc);
+                if(active&&active!==C.body(doc))blur(active);
+            }
+            if(op.n&&!op.done&&!op.scrolled&&op.scroll!=="manual")resetScroll(op.url);
+        }catch(e){reject(op,e);return}
+        if(op.done)return;
+        op.done=true;if(pending===op)pending=null;
+        dispatch(api,new E("navigatesuccess"));op.f.ok(item);
     }
     function change(from,kind){
         const e=new E("currententrychange");expose(e,"from",from);expose(e,"navigationType",kind);
@@ -115,7 +128,7 @@
     }
     function sync(reason){
         if(reason==="denied"){if(pending)reject(pending,fail("SecurityError"));return}
-        const a=info();
+        const a=reason==="initial"?C.initial:info();
         if(a[3]===revision)return;
         revision=a[3];
         const from=current,old=from&&get(slots,from);
@@ -144,7 +157,7 @@
         }
         if(!from)return;
         const item=current;
-        __lodeFormHistory(from,item,kind);
+        C.forms(from,item,kind);
         change(from,kind);
         if(op&&!op.done)finish(op,item);
     }
@@ -156,10 +169,12 @@
             const to=target&&get(slots,target);
             const dest=to?[to.url,false,true]:info(str(url));
             op.url=dest[0];op.fragment=dest[1]&&!to&&kind!=="reload";op.same=!!to||op.fragment;op.can=dest[2];
-            op.state=to?to.data:kind==="reload"&&options?.state===undefined?get(slots,current).data:copy(options?.state);op.info=options?.info;
+            const state=to?undefined:options?.state;
+            op.state=to?to.data:kind==="reload"&&state===undefined?get(slots,current).data:copy(state);
+            op.info=options?.info;
             if(pending)reject(pending,fail("AbortError"));
             pending=op;
-            const event=new NavigateEvent(token,op);
+            const event=eventFor(op);
             op.dispatching=true;
             const allowed=dispatch(api,event);
             op.dispatching=false;
@@ -177,29 +192,38 @@
         }catch(e){reject(op,e)}
         return result;
     }
-    class Navigation extends EventTarget{
-        constructor(t){super();if(t!==token)throw new Type("Illegal constructor")}
-        get currentEntry(){return current}
-        entries(){const rows=[];for(let i=0;i<count;i++)def(rows,i,{__proto__:null,value:items[i],writable:true,configurable:true,enumerable:true});return rows}
-        get canGoBack(){return get(slots,current).index>0}
-        get canGoForward(){return get(slots,current).index+1<count}
-        navigate(url,options=empty){return start(options?.history==="replace"?"replace":"push",url,options)}
-        reload(options=empty){return start("reload",get(slots,current).url,options)}
-        back(options){return start("traverse",null,options,items[get(slots,current).index-1])}
-        forward(options){return start("traverse",null,options,items[get(slots,current).index+1])}
+    function check(receiver){if(receiver!==api)throw new Type("Illegal invocation")}
+    class Navigation extends B.EventTarget{
+        constructor(){throw new Type("Illegal constructor")}
+        get currentEntry(){check(this);return current}
+        entries(){
+            check(this);
+            const rows=[];
+            for(let i=0;i<count;i++)def(rows,i,{__proto__:null,value:items[i],writable:true,configurable:true,enumerable:true});
+            return rows;
+        }
+        get canGoBack(){check(this);return get(slots,current).index>0}
+        get canGoForward(){check(this);return get(slots,current).index+1<count}
+        navigate(url,options=empty){check(this);return start(options?.history==="replace"?"replace":"push",url,options)}
+        reload(options=empty){check(this);return start("reload",get(slots,current).url,options)}
+        back(options){check(this);return start("traverse",null,options,items[get(slots,current).index-1])}
+        forward(options){check(this);return start("traverse",null,options,items[get(slots,current).index+1])}
         traverseTo(key,options){
-            key=str(key);
+            check(this);key=str(key);
             for(let i=0;i<count;i++)if(get(slots,items[i]).key===key)return start("traverse",null,options,items[i]);
             return start("traverse",null,options);
         }
         updateCurrentEntry(options){
+            check(this);
             const value=copy(options.state);
             get(slots,current).data=value;
             change(current,null);
         }
     }
-    const api=new Navigation(token);
-    for(const k of ["navigate","navigatesuccess","navigateerror","currententrychange"]){
+    const api=proto(new B.EventTarget(),Navigation.prototype);
+    const names=["navigate","navigatesuccess","navigateerror","currententrychange"];
+    for(let i=0;i<names.length;i++){
+        const k=names[i];
         let handler=null;
         def(api,"on"+k,{__proto__:null,configurable:true,enumerable:true,get(){return handler},set(v){
             if(handler)remove(api,k,handler);
@@ -208,8 +232,11 @@
         }});
     }
     sync("initial");
-    for(const C of [Navigation,NavigationHistoryEntry,NavigateEvent])
-        def(globalThis,C.name,{__proto__:null,value:C,writable:true,configurable:true});
-    def(globalThis,"navigation",{__proto__:null,value:api,enumerable:true,configurable:true});
+    const classes=[Navigation,NavigationHistoryEntry,NavigateEvent];
+    for(let i=0;i<classes.length;i++){
+        const ctor=classes[i];
+        share(B.global,ctor.name,{__proto__:null,value:ctor,writable:true,configurable:true});
+    }
+    share(B.global,"navigation",{__proto__:null,value:api,enumerable:true,configurable:true});
     return sync;
 })

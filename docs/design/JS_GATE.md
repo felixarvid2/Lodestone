@@ -429,6 +429,34 @@ lists the shared properties in definition order. Examples include
   Only using XHR installs `fetch/xhr.js`. Its request and response operations
   are captured before exposing the new classes. Private replies have no
   inherited promise hooks. The public fetch still resolves with a Response.
+- `navigation/api.js` installs the Navigation classes on first access or
+  history change. The native location and history API remain available at
+  attachment. Capture the initial position there, so a first push after a
+  URL change preserves both entries. The entry and event use different
+  private records. Interception checks its existing 32 handler limit
+  again after script-supplied options, before committing the new handler.
+- `reporting.js` installs PromiseRejectionEvent on access or the first
+  rejection batch. Host events use the original Event constructor even if
+  the page replaces or reparents the public class. Only cancellation of
+  an unhandled event suppresses the corresponding host report.
+- `touch.js` installs Touch, TouchList and TouchEvent together. The first
+  host touch also installs them if necessary. Only the public constructor
+  consumes an iterable. The trusted path copies the bounded rows by index
+  and shares a point across the three lists. Pointer capture and pointer lock
+  install separately in `capture.js`. Native pointer tracking and the host
+  grant checks run independently of either installer.
+- `transfer.js` installs DataTransfer, its item and list types, the two
+  event classes and draggable together. A host drag or clipboard dispatch
+  can also install them through the private driver. An item follows its
+  original record, even when another item is removed. Closing the dispatch
+  detaches every item. An accepted string read queues its snapshot on the
+  original job queue before the store is released.
+- `picker.js` installs FileList and the input selection, value and picker
+  operations. A trusted picker click uses the same installer. File selection
+  and accepted external drops use the private Blob byte operation.
+  `devices.js` installs notifications, geolocation, sharing and vibration
+  separately, in secure contexts only. Notification delivery uses the
+  original target. Neither binding consults page promise hooks for delivery.
 - `custom.js` installs the registry on first access to `customElements` or
   `CustomElementRegistry`. Only the first successful definition connects the
   registry to the construction, adoption and reaction hooks. References saved
@@ -1082,8 +1110,12 @@ with full-string matching. Time and date controls retain their text-field behavi
 `static formAssociated` opts an autonomous element into form ownership, validation,
 reset and disabled callbacks. `attachInternals()` also exposes `states` for `:state()`.
 FormData retains files and form entry lists use the filename for text encodings.
-The navigation host still disallows multipart submissions. `formStateRestoreCallback`
-has no session-history integration.
+The navigation host still disallows multipart submissions. Same-document
+history traversal calls `formStateRestoreCallback` for connected controls with
+saved state. Private FormData snapshots preserve repeated names and files even
+if the page changes the constructor, iterator or append method. No control
+state moves between document contexts. `CustomStateSet` implements the setlike
+interface over a private set. Its mutations go through the native state quota.
 
 ### Editing, data transfer and host permissions
 
@@ -1299,6 +1331,8 @@ layout order. Vertical movement assumes horizontal, unidirectional text.
 
 The embedder may answer WebPermission with a location in ten-millionths of
 a degree, an accuracy in millimetres, a picked value or named byte buffers.
+A watch ID is converted once before removal. Sharing resolves a relative link
+using the original document URL and URL accessors before the native checks.
 The location provider must honour the requested deadline. View can relay
 notification clicks and closures by id. In-page FileList, required validation
 and FormData reflect a selection. File data can be sent in multipart Fetch

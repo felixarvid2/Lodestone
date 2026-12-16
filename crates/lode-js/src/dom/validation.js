@@ -8,17 +8,29 @@
     const get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set);
     const attr=bind(Element.prototype.getAttribute),dispatch=bind(EventTarget.prototype.dispatchEvent);
     const focus=bind(HTMLElement.prototype.focus), EventCtor=Event;
+    const Invalid=TypeError, apply=Reflect.apply;
+    const contains=bind(Node.prototype.contains);
+    const connected=bind(Object.getOwnPropertyDescriptor(Node.prototype,"isConnected").get);
     const slots=new WeakMap(), hosts=new WeakMap(), controls=bare([],null), key={__proto__:null};
+    const validSlots=new WeakMap(),stateSlots=new WeakMap();
+    function requireSlot(table,o){
+        const value=get(table,o);
+        if(!value)throw new Invalid("Illegal invocation");
+        return value;
+    }
+    const internalsHost=o=>requireSlot(slots,o);
+    const validityHost=o=>requireSlot(validSlots,o);
+    const states=o=>requireSlot(stateSlots,o);
     const flags=["valueMissing","typeMismatch","patternMismatch","tooLong","tooShort","rangeUnderflow","rangeOverflow","stepMismatch","badInput","customError"];
     function prop(p,k,read,write){def(p,k,{__proto__:null,get:read,set:write,configurable:true,enumerable:true})}
     function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true})}
     function fail(name){throw new E(name,name)}
     const cache=new WeakMap();
     class ValidityState{
-        constructor(t,el){if(t!==key)throw new TypeError();set(slots,this,el)}
-        get valid(){return !op(get(slots,this),0)}
+        constructor(t,el){if(t!==key)throw new Invalid();set(validSlots,this,el)}
+        get valid(){return !op(validityHost(this),0)}
     }
-    flags.forEach((name,i)=>prop(ValidityState.prototype,name,function(){return !!(op(get(slots,this),0)&(1<<i))}));
+    flags.forEach((name,i)=>prop(ValidityState.prototype,name,function(){return !!(op(validityHost(this),0)&(1<<i))}));
     const validity=el=>{
         let v=get(cache,el);
         if(!v){v=new ValidityState(key,el);set(cache,el,v)}
@@ -50,7 +62,7 @@
     const request=bind(form.requestSubmit);
     method(form,"requestSubmit",function(button){
         if(button!=null){
-            if(!(button instanceof HTMLInputElement||button instanceof HTMLButtonElement)||(button.type!=="submit"&&button.type!=="image"))throw new TypeError("Expected submit button");
+            if(!(button instanceof HTMLInputElement||button instanceof HTMLButtonElement)||(button.type!=="submit"&&button.type!=="image"))throw new Invalid("Expected submit button");
             if(owner(button)!==this)fail("NotFoundError");
         }
         if(attr(this,"novalidate")!==null||(button&&attr(button,"formnovalidate")!==null)||check(this,true,true,true))request(this,button);
@@ -84,35 +96,75 @@
         method(p,"reportValidity",function(){return check(this,true,p===form)});
     }
     function host(o){
-        const el=get(slots,o);
+        const el=internalsHost(o);
         if(!get(hosts,el)?.associated)fail("NotSupportedError");
         return el;
     }
-    class CustomStateSet extends Set{
-        constructor(t,el){if(t!==key)throw new TypeError();super();set(slots,this,el)}
-        add(k){k=str(k);op(get(slots,this),7,k,true);return super.add(k)}
-        delete(k){k=str(k);op(get(slots,this),7,k,false);return super.delete(k)}
-        clear(){for(const k of this)this.delete(k)}
+    // A Web IDL setlike object, with its backing Set private. Borrowed
+    // Set methods cannot insert names without updating :state() and its quota.
+    const NativeSet=Set, proto=NativeSet.prototype;
+    const add=bind(proto.add), remove=bind(proto.delete), has=bind(proto.has);
+    const clear=bind(proto.clear), each=bind(proto.forEach);
+    const values=bind(proto.values), pairs=bind(proto.entries);
+    const sizeOf=bind(Object.getOwnPropertyDescriptor(proto,"size").get);
+    class CustomStateSet{
+        constructor(t,el){
+            if(t!==key)throw new Invalid("Illegal constructor");
+            set(stateSlots,this,{__proto__:null,el,names:new NativeSet()});
+        }
+        get size(){return sizeOf(states(this).names)}
+        has(value){return has(states(this).names,str(value))}
+        add(value){
+            const s=states(this),name=str(value);
+            op(s.el,7,name,true);
+            add(s.names,name);
+            return this;
+        }
+        delete(value){
+            const s=states(this),name=str(value);
+            if(!has(s.names,name))return false;
+            op(s.el,7,name,false);
+            return remove(s.names,name);
+        }
+        clear(){
+            const s=states(this);
+            each(s.names,name=>op(s.el,7,name,false));
+            clear(s.names);
+        }
+        entries(){return pairs(states(this).names)}
+        values(){return values(states(this).names)}
+        forEach(callback,receiver){
+            const s=states(this);
+            if(typeof callback!=="function")throw new Invalid("Expected callback");
+            each(s.names,name=>apply(callback,receiver,[name,name,this]));
+        }
     }
+    method(CustomStateSet.prototype,"keys",CustomStateSet.prototype.values);
+    method(CustomStateSet.prototype,Symbol.iterator,CustomStateSet.prototype.values);
+    def(CustomStateSet.prototype,Symbol.toStringTag,{__proto__:null,value:"CustomStateSet",configurable:true});
     const encode=JSON.stringify,desc=Object.getOwnPropertyDescriptor;
     const fileName=bind(desc(File.prototype,"name").get),blobSize=bind(desc(Blob.prototype,"size").get);
-    function fieldValue(v){
-        if(v!==null&&typeof v==="object"){
-            try{fileName(v);return v}catch{}
-        }
-        return str(v);
-    }
+    // Fetch is attached after the document. Its private installer is
+    // available only in realms with a form data implementation.
+    let ensureFetch;
     const history=bare([],null);
     let used=0,historySize=0;
     function fields(value){
         const list=bare([],null);
-        if(typeof FormData!=="undefined"&&value instanceof FormData){
-            for(const pair of value){
-                if(list.length>=1024)fail("QuotaExceededError");
-                const v=pair[1];list[list.length]=bare([str(pair[0]),fieldValue(v)],null);
+        if(value!==null&&typeof value==="object"){
+            let file=false;
+            try{fileName(value);file=true}catch{}
+            if(file){
+                list[0]=bare(["",value],null);
+                return {__proto__:null,list,multi:false};
             }
-        }else if(value!==null)list[0]=bare(["",fieldValue(value)],null);
-        return list;
+            if(ensureFetch){
+                const entries=ensureFetch().formSnapshot(value);
+                if(entries)return {__proto__:null,list:entries,multi:true};
+            }
+        }
+        if(value!==null)list[0]=bare(["",str(value)],null);
+        return {__proto__:null,list,multi:false};
     }
     function cost(list){
         let size=0;
@@ -123,12 +175,10 @@
     }
     function stateValue(state){
         if(!state.multi)return state.list.length?state.list[0][1]:null;
-        const data=new FormData();
-        for(let i=0;i<state.list.length;i++)data.append(state.list[i][0],state.list[i][1]);
-        return data;
+        return ensureFetch().restoreForm(state.list);
     }
     class ElementInternals{
-        constructor(t,el){if(t!==key)throw new TypeError();set(slots,this,el);def(this,"states",{__proto__:null,value:new CustomStateSet(key,el)})}
+        constructor(t,el){if(t!==key)throw new Invalid();set(slots,this,el);def(this,"states",{__proto__:null,value:new CustomStateSet(key,el)})}
         get form(){return owner(host(this))}
         get labels(){return collection(host(this),2)}
         get validity(){return validity(host(this))}
@@ -139,13 +189,14 @@
         setValidity(errors={},message="",anchor){
             const el=host(this);let bits=0;
             for(let i=0;i<flags.length;i++)if(errors[flags[i]])bits|=1<<i;
-            if(bits&&!message)throw new TypeError("Missing validation message");
-            if(anchor&&!el.contains(anchor))fail("NotFoundError");
+            if(bits&&!message)throw new Invalid("Missing validation message");
+            if(anchor&&!contains(el,anchor))fail("NotFoundError");
             op(el,3,str(message),bits);
         }
         setFormValue(v,state=v){
-            const el=host(this),s=get(hosts,el),items=fields(v),list=state===v?items:fields(state);
-            const size=cost(items)+(items===list?0:cost(list));
+            const el=host(this),s=get(hosts,el),submission=fields(v),saved=state===v?submission:fields(state);
+            const items=submission.list;
+            const size=cost(items)+(submission===saved?0:cost(saved.list));
             if(used-s.size+size>4194304)fail("QuotaExceededError");
             const text=bare([],null);
             for(let i=0;i<items.length;i++){
@@ -153,24 +204,25 @@
             }
             op(el,6,encode(text));
             used+=size-s.size;s.size=size;s.items=items;
-            s.state={__proto__:null,list,multi:typeof FormData!=="undefined"&&state instanceof FormData};
+            s.state=saved;
         }
     }
     method(HTMLElement.prototype,"attachInternals",function(){
         const h=get(hosts,this);if(!h||h.internals)fail("NotSupportedError");
         return h.internals=new ElementInternals(key,this);
     });
-    def(globalThis,"__lodeFormEntries",{__proto__:null,value:function(el){
+    function entries(el){
         const h=get(hosts,el);if(!h?.associated)return null;
         const result=bare([],null);
         if(!op(el,8))for(let i=0;i<h.items.length;i++){
             const item=h.items[i];result[i]=[item[0]||attr(el,"name"),item[1]];
         }
         return result;
-    }});
+    }
     for(const K of [ElementInternals,CustomStateSet,ValidityState])def(globalThis,K.name,{__proto__:null,value:K,configurable:true,writable:true});
     return {
-        host(o){const el=get(slots,o);if(!el)throw new TypeError("Expected ElementInternals");return el},
+        __proto__:null, entries, host:internalsHost,
+        connectFormData(ensure){ensureFetch=ensure},
         init(el,associated){
             set(hosts,el,{__proto__:null,associated,form:null,disabled:false,items:bare([],null),size:0});
             if(associated){op(el,5);controls[controls.length]=el}
@@ -203,7 +255,7 @@
                 historySize+=size;
             }
             if(kind==="traverse"&&restore)for(let i=0;i<restore.length;i++){
-                const pair=restore[i],el=pair[0];if(!el.isConnected)continue;
+                const pair=restore[i],el=pair[0];if(!connected(el))continue;
                 invoke(el,"formStateRestoreCallback",[stateValue(pair[1]),"restore"]);
             }
         },

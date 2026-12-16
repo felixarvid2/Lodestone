@@ -472,3 +472,77 @@ fn registration_and_construction_keep_the_original_dom_operations() {
     "###,
     );
 }
+
+#[test]
+fn transfer_items_keep_identity_ignore_page_indices_and_do_not_reconnect() {
+    check(
+        r###"
+        const t=new DataTransfer(), list=t.items, first=list.add("a","text/plain");
+        const other=list.add("b","text/html");
+        ok(first===list[0]&&other===list[1],"stable across additions");
+        const trap=()=>{throw Error("unexpected lookup")};
+        Object.defineProperty(list,"length",{get:trap});
+        Object.defineProperty(first,"type",{get:trap});
+        t.clearData=trap;
+        list.remove(0);
+        ok(!t.getData("text")&&t.getData("text/html")==="b"&&list[0]===other,"private removal");
+        list.add("next","text/plain");
+        globalThis.asyncResult=true;
+        first.getAsString(()=>globalThis.asyncResult=false);
+        list.clear();
+        ok(t.types.length===0,"clear");
+        throws("TypeError",()=>new DataTransferItem(t,"text/plain"));
+        throws("TypeError",()=>new DataTransferItemList(t));
+        throws("TypeError",()=>DataTransferItemList.prototype.clear.call(other));
+        throws("TypeError",()=>DataTransfer.prototype.getData.call(list,"text"));
+    "###,
+    );
+}
+#[test]
+fn transfer_item_reads_keep_the_captured_value_and_original_job_queue() {
+    check(
+        r###"
+        const t=new DataTransfer(), l=t.items;
+        const item=l.add("old","text/plain");
+        globalThis.asyncResult=false;
+        globalThis.queueMicrotask=()=>{throw Error("page job")};
+        item.getAsString(v=>{globalThis.asyncResult=v==="old"});
+        l.clear();l.add("new","text/plain");
+    "###,
+    );
+}
+
+#[test]
+fn touch_fields_are_read_once_and_lists_have_a_private_brand() {
+    check(
+        r###"
+        let reads=0;
+        const p=new Touch({get target(){reads++;return a},get identifier(){reads++;return 13},get force(){reads++;return .5}});
+        ok(reads===3&&p.identifier===13&&p.target===a&&p.force===.5,"single reads");
+        const list=new TouchList(new Set([p]));
+        ok(list.item(0)===p&&list.item(1)===null&&[...list][0]===p&&Object.isFrozen(list),"list");
+        throws("TypeError",()=>TouchList.prototype.item.call(p,0));
+        throws("TypeError",()=>new TouchList([Object.create(Touch.prototype)]));
+        Object.defineProperty(TouchList.prototype,1,{value:p});
+        ok(list.item(1)===null,"out-of-bounds");
+        throws("QuotaExceededError",()=>new TouchList(Array(17).fill(p)));
+        ok(new TouchList(Array(16).fill(p)).length===16,"limit");
+        let e=new TouchEvent("touchstart",{touches:list,changedTouches:[p],ctrlKey:true});
+        ok(e instanceof UIEvent&&e.touches.item(0)===p&&e.ctrlKey&&!e.isTrusted,"synthetic");
+    "###,
+    );
+}
+
+#[test]
+fn synthetic_rejections_do_not_read_the_promise_twice() {
+    check(
+        r###"
+        let calls=0;
+        const p=Promise.resolve("ok"), ev=new PromiseRejectionEvent("fake",{
+            get promise(){if(++calls>1)throw Error("read twice");return p},reason:a
+        });
+        ok(ev.promise===p&&ev.reason===a&&ev instanceof PromiseRejectionEvent&&!ev.isTrusted,"synthetic");
+        throws("TypeError",()=>new PromiseRejectionEvent("fake",{}));
+    "###,
+    );
+}

@@ -1,6 +1,6 @@
 // Capture the original network and DOM operations when the host attaches.
 // No public Fetch constructor or XHR is required to build this record.
-(function(streams){
+(function(streams,controls){
     "use strict";
     const bind=fn=>Function.call.bind(fn);
     const field=(proto,key)=>bind(Object.getOwnPropertyDescriptor(proto,key).get);
@@ -12,7 +12,7 @@
         Decoder:TextDecoder,decode:bind(TextDecoder.prototype.decode),
         Params:URLSearchParams,params:bind(URLSearchParams.prototype.toString),
         fileName:field(File.prototype,"name"),blobSize:field(Blob.prototype,"size"),blobType:field(Blob.prototype,"type"),
-        customEntries:globalThis.__lodeFormEntries,Form:HTMLFormElement,Button:HTMLButtonElement,Input:HTMLInputElement,
+        customEntries:controls.entries,Form:HTMLFormElement,Button:HTMLButtonElement,Input:HTMLInputElement,
         WeakSet,activeForm:bind(WeakSet.prototype.has),beginForm:bind(WeakSet.prototype.add),endForm:bind(WeakSet.prototype.delete),
         checkAbort:bind(AbortSignal.prototype.throwIfAborted),
         Controller:AbortController,cancel:bind(AbortController.prototype.abort),signal:field(AbortController.prototype,"signal"),

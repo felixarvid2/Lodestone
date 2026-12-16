@@ -76,7 +76,10 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["Headers","FormData","FormDataEvent","Request","Response","fetch",
+    const lazy = ["PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+        "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
+        "FileList","Notification",
+        "Headers","FormData","FormDataEvent","Request","Response","fetch",
         "CustomElementRegistry","customElements",
         "PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceResourceTiming",
         "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
@@ -171,6 +174,12 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof PromiseRejectionEvent",
+        "typeof Touch",
+        "typeof document.pointerLockElement",
+        "typeof DataTransfer",
+        "typeof FileList",
+        "typeof Notification",
         "typeof fetch",
         "typeof CustomElementRegistry",
         "typeof PerformanceObserver",
@@ -381,6 +390,22 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof PromiseRejectionEvent",
+        "delete window.PromiseRejectionEvent;__lodeRejections();typeof window.PromiseRejectionEvent",
+        "typeof Touch+typeof TouchList+typeof TouchEvent",
+        "delete window.TouchEvent;typeof Touch+typeof window.TouchEvent",
+        "TouchList=42;typeof TouchEvent+TouchList",
+        "String(document.pointerLockElement)+document.body.hasPointerCapture(2)",
+        "document.body.setPointerCapture=7;String(document.pointerLockElement)+document.body.setPointerCapture",
+        "typeof DragEvent+typeof ClipboardEvent+typeof DataTransferItem+typeof DataTransferItemList",
+        "delete window.DataTransfer; String(document.body.draggable) + typeof window.DataTransfer",
+        "window.DragEvent = 44; typeof ClipboardEvent + DragEvent",
+        "document.body.draggable=true;String(document.body.draggable)",
+        "typeof navigator.geolocation+typeof Notification+typeof navigator.share",
+        "delete window.Notification; typeof navigator.geolocation+typeof window.Notification",
+        "navigator.vibrate=3; typeof Notification+navigator.vibrate",
+        "const i=document.createElement('input'); i.type='file'; String(i.files instanceof FileList)",
+        "delete window.FileList; typeof document.createElement('input').files + typeof window.FileList",
         "typeof Headers+typeof Request+typeof Response+typeof fetch+typeof FormData+typeof FormDataEvent",
         "delete window.fetch; typeof XMLHttpRequest + typeof window.fetch",
         "Request=3; typeof FormData + typeof XMLHttpRequest + Request",
@@ -546,6 +571,8 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
 fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
     on_big_stack(|| {
         let cases = [
+            "Object.freeze(Element.prototype); String(document.body.hasPointerCapture(77))",
+            "Object.freeze(TouchList.prototype); String(new TouchList().item(0))",
             "Object.freeze(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
              typeof c.getContext('2d') + c.width",
             "Object.seal(Document.prototype); String(document.styleSheets.length) + document.styleSheets[0].cssRules.length",
@@ -639,6 +666,19 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof PromiseRejectionEvent",
+            "typeof Touch",
+            "typeof TouchEvent",
+            "typeof TouchList",
+            "document.body.hasPointerCapture(77)",
+            "typeof document.pointerLockElement",
+            "typeof DataTransfer",
+            "typeof DragEvent",
+            "typeof ClipboardEvent",
+            "typeof document.body.draggable",
+            "typeof FileList",
+            "typeof Notification",
+            "typeof navigator.geolocation",
             "typeof fetch",
             "typeof Headers",
             "typeof Request",
@@ -1217,5 +1257,48 @@ fn a_formdata_event_uses_the_real_event_and_reads_its_init_once() {
         })()"#,
         );
         assert_eq!(result, "1,true,0,true,ok");
+    });
+}
+
+#[test]
+fn the_picker_and_secure_device_apis_install_independently() {
+    on_big_stack(|| {
+        for secure in [false, true] {
+            let mut page = page_with_security(false, Limits::default(), secure);
+            let c = page.0.js_mut();
+            let pending =
+                r#"typeof Object.getOwnPropertyDescriptor(globalThis,"Notification")?.get"#;
+            let file = r#"typeof Object.getOwnPropertyDescriptor(globalThis,"FileList").get"#;
+            let initial = if secure { "function" } else { "undefined" };
+            assert_eq!(c.eval(pending), Ok(Value::String(initial.into())));
+            assert_eq!(c.eval(file), Ok(Value::String("function".into())));
+            c.eval(
+                r#"
+                const input=document.createElement("input");
+                input.type="file";
+                Object.freeze(HTMLInputElement.prototype);
+                Object.freeze(navigator);
+                const picked=input.files;
+            "#,
+            )
+            .unwrap();
+            assert_eq!(
+                c.eval("picked instanceof FileList && picked.item(0)===null && input.value===''"),
+                Ok(Value::Bool(true))
+            );
+            assert_eq!(c.eval(file), Ok(Value::String("undefined".into())));
+            assert_eq!(c.eval(pending), Ok(Value::String(initial.into())));
+            assert_eq!(c.eval("typeof Notification==='function' && typeof navigator.geolocation.watchPosition==='function'"),Ok(Value::Bool(secure)));
+            if !secure {
+                assert_eq!(c.eval("!('geolocation' in navigator || 'vibrate' in navigator || 'share' in navigator || 'canShare' in navigator)"),Ok(Value::Bool(true)));
+            }
+        }
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval("void navigator.geolocation").unwrap();
+        assert_eq!(
+            c.eval("typeof Object.getOwnPropertyDescriptor(globalThis,'FileList').get"),
+            Ok(Value::String("function".into()))
+        );
     });
 }

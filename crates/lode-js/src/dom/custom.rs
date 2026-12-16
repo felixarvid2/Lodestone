@@ -1,7 +1,9 @@
 //! Bridge the document's ordered reaction records to the realm's registry.
 //! Drop every document borrow before entering a user constructor or callback.
 use super::{Shared, illegal, platform::factory, string_or_null, this_element, this_wrapper, wrap};
-use boa_engine::{Context, JsResult, JsString, JsValue, js_string, object::builtins::JsArray};
+use boa_engine::{
+    Context, JsObject, JsResult, JsString, JsValue, js_string, object::builtins::JsArray,
+};
 use lode_dom::{Namespace, custom::Reaction};
 use std::{
     cell::RefCell,
@@ -107,6 +109,16 @@ pub(super) fn flush(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
+/// The document can exist without Fetch. When a host does attach, give
+/// FormData and ElementInternals private operations in this realm only.
+struct Controls(JsObject);
+
+pub(super) fn form_controls(ctx: &Context) -> JsResult<JsObject> {
+    ctx.get_data::<Controls>()
+        .map(|c| c.0.clone())
+        .ok_or_else(illegal)
+}
+
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("custom.js"),
     hooks: &[watch, name, take],
@@ -131,6 +143,13 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
             super::forms::collection,
         ],
     )?;
+    let controls = core
+        .as_object()
+        .ok_or_else(illegal)?
+        .get(js_string!("controls"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    ctx.insert_data(Controls(controls));
     let global = ctx.global_object();
     lazy.defer_with(
         ctx,

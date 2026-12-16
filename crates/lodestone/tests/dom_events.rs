@@ -3213,3 +3213,161 @@ fn clipboard_and_permission_results_are_built_with_original_operations() {
         assert_eq!(messages(&settle(&mut v)), ["8", "sent false"]);
     });
 }
+
+#[test]
+fn picked_files_do_not_invoke_public_iterators_or_a_replaced_file_parent() {
+    big_stack(|| {
+        use lodestone::{PickedFile, WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}button{width:140px;height:50px}</style>
+            <button>pick</button><input type=file>
+            <script>
+                const input=document.querySelector("input");
+                const name=Object.getOwnPropertyDescriptor(File.prototype,"name").get;
+                const read=Blob.prototype.arrayBuffer;
+                let traps=0;
+                Object.setPrototypeOf(File,class extends Blob{constructor(...a){traps++;super(...a)}});
+                Object.defineProperty(File.prototype,"name",{get(){traps++;return "fake"}});
+                document.querySelector("button").onclick=async()=>{
+                    const prior=Array.prototype[Symbol.iterator];
+                    Array.prototype[Symbol.iterator]=function(){traps++;throw Error("picker used page iterator")};
+                    try{input.showPicker()}catch(e){console.log(e.name);return}
+                    finally{Array.prototype[Symbol.iterator]=prior}
+                    const file=input.files.item(0), bytes=new Uint8Array(await read.call(file));
+                    console.log(name.call(file),input.value,bytes[1],traps);
+                };
+            </script>"#,
+            |r| match r {
+                R::Picker { .. } => D::Files(vec![PickedFile {
+                    name: "private.txt".into(),
+                    content_type: "text/plain".into(),
+                    last_modified: 31,
+                    bytes: vec![0, 255, 42],
+                }]),
+                _ => D::Deny,
+            },
+        );
+        settle(&mut v);
+        click_row(&mut v, 0);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [r"private.txt C:\fakepath\private.txt 255 0"]
+        );
+    });
+}
+
+#[test]
+fn geolocation_clear_watch_reads_an_id_once_and_cancels_the_right_watch() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<script>
+            let reads=0;
+            const a=navigator.geolocation.watchPosition(()=>console.log("wrong"));
+            const b=navigator.geolocation.watchPosition(p=>{
+                navigator.geolocation.clearWatch(b);
+                console.log("right",reads,p.coords.latitude);
+            });
+            navigator.geolocation.clearWatch({valueOf(){return ++reads===1?a:b}});
+        </script>"#,
+            |r| match r {
+                R::Position { .. } => D::Location {
+                    latitude_e7: 20000000,
+                    longitude_e7: 0,
+                    accuracy_mm: 0,
+                },
+                _ => D::Deny,
+            },
+        );
+        assert_eq!(messages(&settle(&mut v)), ["right 1 2"]);
+    });
+}
+
+#[test]
+fn sharing_uses_the_original_document_url_and_url_getter() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let want = url().join("share").unwrap();
+        let mut v = hosted_page(
+            r#"<script>
+            const hit=()=>{throw Error("unexpected lookup")};
+            Object.defineProperty(document,"URL",{get:hit});
+            Object.defineProperty(URL.prototype,"href",{get:hit});
+            console.log(navigator.canShare({url:"share"}),navigator.canShare({url:"file:///blocked"}));
+        </script>"#,
+            move |r| match r {
+                R::CanShare { url, .. } if url == want.as_str() => D::Grant,
+                _ => D::Deny,
+            },
+        );
+        assert_eq!(messages(&settle(&mut v)), ["true false"]);
+    });
+}
+
+#[test]
+fn freezing_transfer_items_does_not_break_copy_or_reopen_a_closed_item() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}button{height:50px;width:180px}</style>
+            <button>act</button><script>
+            let saved,item;
+            document.oncopy=e=>{
+                e.clipboardData.setData("text","safe");
+                saved=e.clipboardData.items;
+                item=saved[0];
+                Object.freeze(saved);
+                e.preventDefault();
+            };
+            document.querySelector("button").onpointerdown=()=>{
+                console.log(document.execCommand("copy"),saved.length,saved[0]===undefined);
+                item.getAsString(()=>console.log("unexpected text"));
+            };
+            </script>"#,
+            |r| match r {
+                R::WriteClipboard(s) if s == "safe" => D::Grant,
+                _ => D::Deny,
+            },
+        );
+        settle(&mut v);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["true 0 true"]);
+    });
+}
+
+#[test]
+fn physical_touches_keep_their_coordinates_and_identity_after_page_replacements() {
+    use lodestone::TouchPhase::*;
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<div id=d style="touch-action:none"></div>
+        <script>
+        const d=document.getElementById("d");
+        let hits=0;
+        d.ontouchstart=e=>{
+            const p=e.changedTouches.item(0);
+            console.log(e.isTrusted,p.target===d,p.clientX,p.clientY,p.identifier,
+                e.touches.length,e.targetTouches.length,e.touches.item(e.touches.length-1)===p,
+                e.targetTouches.item(e.targetTouches.length-1)===p,hits);
+        };
+        function trap(){hits++;throw Error("unexpected touch hook")}
+        Array.prototype[Symbol.iterator]=Array.prototype.push=Number=UIEvent=trap;
+        Object.defineProperty(Object.prototype,"force",{set:trap,configurable:true});
+        </script>"#,
+        );
+        assert!(messages(&events).is_empty(), "{events:?}");
+        v.set_max_touch_points(2);
+        v.send_touch(Start, 7, 10., 35.);
+        v.send_touch(Start, 8, 15., 36.);
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            [
+                "true true 10 35 7 1 1 true true 0",
+                "true true 15 36 8 2 2 true true 0"
+            ],
+            "{events:?}"
+        );
+    });
+}

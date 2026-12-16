@@ -902,3 +902,128 @@ fn first_submission_fires_formdata_after_the_page_removes_fetch_globals() {
         assert_eq!(calls[0].body.as_deref(), Some(&b"x=changed&b=1"[..]));
     });
 }
+
+#[test]
+fn same_document_history_restores_private_form_entries_without_page_iterators() {
+    big_stack(|| {
+        let (mut v, _) = page("<form><x-amount name=amt></x-amount></form>");
+        run(
+            &mut v,
+            r##"
+            const Original=FormData;
+            const data=new Original();
+            data.append("k","saved");data.append("k","again");
+            data.append("f",new File(["abc"],"a.txt"));
+            class Field extends HTMLElement {
+                static formAssociated=true;
+                constructor(){super();this.i=this.attachInternals()}
+                formStateRestoreCallback(state,mode){
+                    console.log(mode,state instanceof Original,state.getAll("k").join(),state.get("f").name);
+                }
+            }
+            customElements.define("x-amount",Field);
+            const el=document.querySelector("x-amount");
+            const trap=()=>{throw Error("replaced operation")};
+            Original.prototype[Symbol.iterator]=trap;
+            el.i.setFormValue(data,data);
+            data.set("k","mutated");
+            console.log(new Original(document.forms[0]).getAll("k").join());
+            history.pushState({},"","#B");
+            el.i.setFormValue("next");
+            Object.defineProperty(el,"isConnected",{get:trap});
+            Original.prototype.append=trap;
+            window.FormData=trap;
+            history.back();
+        "##,
+        );
+        pump(&mut v);
+        assert_eq!(
+            messages(&mut v),
+            ["saved,again", "restore true saved,again a.txt"]
+        );
+    });
+}
+
+#[test]
+fn navigation_uses_the_original_target_event_signal_and_history_operations() {
+    big_stack(|| {
+        let (mut v, mock) = page("");
+        run(
+            &mut v,
+            r#"
+            let hits=0;
+            const trap=()=>{++hits;throw Error("unexpected navigation hook")};
+            const Base=NavigationHistoryEntry, EventClass=NavigateEvent;
+            Object.setPrototypeOf(Base,class extends EventTarget{constructor(){super();trap()}});
+            Object.setPrototypeOf(EventClass,class extends Event{constructor(){super('wrong');trap()}});
+            const n=navigation;
+            const orig=Object.getOwnPropertyDescriptor(AbortController.prototype,"signal");
+            Object.defineProperty(AbortController.prototype,"signal",{get:trap});
+            History.prototype.pushState=trap;
+            String.prototype.indexOf=trap;
+            String.prototype.slice=trap;
+            n.onnavigate=e=>{
+                console.log(e instanceof EventClass,e.signal instanceof AbortSignal,e.navigationType);
+                e.intercept({handler(){console.log("handled")}});
+            };
+            const move=n.navigate('/new#field',{state:{ok:true}});
+            move.finished.then(e=>console.log(e instanceof Base,e.getState().ok,hits),e=>console.log("failed",e.name));
+            Object.defineProperty(AbortController.prototype,"signal",orig);
+        "#,
+        );
+        assert_eq!(
+            messages(&mut v),
+            ["true true push", "handled", "true true 0"]
+        );
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn navigation_rechecks_interception_after_reading_script_options() {
+    big_stack(|| {
+        let (mut v, mock) = page("");
+        run(
+            &mut v,
+            r#"
+            const n=navigation;
+            n.onnavigate=e=>{
+                let calls=0;
+                try{e.intercept({get handler(){
+                    for(let i=0;i<32;i++)e.intercept({handler(){calls++}});
+                    return ()=>{calls++};
+                }})}catch(err){console.log(err.name)}
+                n.onnavigatesuccess=()=>console.log("count",calls);
+            };
+            n.navigate('/next');
+        "#,
+        );
+        assert_eq!(messages(&mut v), ["QuotaExceededError", "count 32"]);
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn entry_creation_ignores_reparented_classes_and_brands_are_distinct() {
+    big_stack(|| {
+        let (mut v, mock) = page("");
+        run(
+            &mut v,
+            r#"
+            const H=NavigationHistoryEntry;
+            Object.setPrototypeOf(H,class extends EventTarget{constructor(){super();throw Error("unexpected constructor")}});
+            history.pushState({msg:"saved"},"","?two");
+            const n=navigation;
+            console.log(n.entries().length,n.currentEntry instanceof H,n.currentEntry.getState().msg);
+            n.onnavigate=e=>{
+                try{H.prototype.getState.call(e)}catch(err){console.log(err.name)}
+                try{e.intercept.call(n.currentEntry)}catch(err){console.log(err.name)}
+                e.intercept();
+            };
+            n.navigate('/last');
+        "#,
+        );
+        assert_eq!(messages(&mut v), ["2 true saved", "TypeError", "TypeError"]);
+        assert!(mock.calls().is_empty());
+    });
+}
