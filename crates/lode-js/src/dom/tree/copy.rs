@@ -169,17 +169,17 @@ pub(super) fn normalize(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsRes
 
 /// Cross-document adoption transfers existing wrappers (including those of
 /// descendants) to the destination arena. Validate the entire copy first.
-pub(in crate::dom) fn transfer(
-    _: &JsValue,
+pub(super) fn transfer(
+    this: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
+    adopt: bool,
 ) -> JsResult<JsValue> {
     use crate::dom::{NodeWrapper, this_document};
-    let (_, dest) = this_document(args.first().ok_or_else(super::super::illegal)?)?;
-    let value = args.get(1).ok_or_else(super::super::illegal)?;
+    let (_, dest) = this_document(this)?;
+    let value = args.first().ok_or_else(super::super::illegal)?;
     let (id, source) = this_wrapper(value)?;
-    let adopt = args.get(2).is_some_and(JsValue::to_boolean);
-    let deep = adopt || args.get(3).is_some_and(JsValue::to_boolean);
+    let deep = adopt || args.get(1).is_some_and(JsValue::to_boolean);
     if source.doc()?.root() == id {
         return Err(dest.exc("NotSupportedError", "A document cannot be transferred"));
     }

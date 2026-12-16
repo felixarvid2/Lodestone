@@ -74,7 +74,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     super::observer::install(ctx)?;
     let character_data = define(ctx, "CharacterData", Some(&node), |b| {
         tree::child_node_members(b);
-        node::character_data_members(b);
+        tree::character::members(b);
         node::sibling_members(b);
     })?;
     let element = define(ctx, "Element", Some(&node), |b| {
@@ -196,7 +196,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         super::navigation::form_members,
     )?;
     super::navigation::install_request_submit(ctx, &form.proto)?;
-    let text = define(ctx, "Text", Some(&character_data), |_| {})?;
+    let text = define(
+        ctx,
+        "Text",
+        Some(&character_data),
+        tree::character::text_members,
+    )?;
     let comment = define(ctx, "Comment", Some(&character_data), |_| {})?;
     let document = define(ctx, "Document", Some(&node), |b| {
         node::document_members(b);

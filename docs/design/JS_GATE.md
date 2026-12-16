@@ -132,8 +132,8 @@ What Boa 0.22 allows for cutting this, checked against its source:
   destructuring and `new Map(iterable)` call `Symbol.iterator` and `Map.prototype.set`, so these
   are page-reachable as well. At least 12 of the 32 also write to existing prototypes; others are
   read by other shims at install (`fetch/api.js` reads `ReadableStream`, `xhr.js` reads
-  `ProgressEvent`, `interaction.js` calls `document.getSelection()`, `ranges.js` binds the `Node`
-  methods `walk.js` defines, `ranges.js` reads `DOMRect`) or are entered from Rust (`__lodeCustom`,
+  `ProgressEvent`, `interaction.js` calls `document.getSelection()`, `ranges.js` needs native
+  `Node` methods and `DOMRect`) or are entered from Rust (`__lodeCustom`,
   `__lodeInput`, `__lodeFonts`, `__lodeIdle`, `__lodeMediaChange`), which forces them, or what
   they depend on, to install early anyway. The first six became lazy after their callers were
   changed to go through the host. They were canvas, style sheets, IndexedDB,
@@ -674,9 +674,8 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   install-time code follows the first invariant, and its methods on prototypes are declared
   `METHOD`. Add its properties, in definition order, to its `install` in Rust and the `lazy` list
   of the surface test, and a trigger for it to the hostile test.
-- **What stays eager, and why.** `walk.js` and
-  traversal (only the core DOM operations that other shims bind at
-  install), the native `DOMRect` and `getBoundingClientRect` operations captured by ranges
+- **What stays eager, and why.** Native character data, transfer and
+  tree operations captured at installation, the native `DOMRect` and `getBoundingClientRect` operations captured by ranges
   and observers, the native transport and completion callback in `fetch.rs`,
   and the shared DOM entry points in `custom_core.js`.
   These include `HTMLElement`, `localName`, `tagName`, `createElement`, `cloneNode`,

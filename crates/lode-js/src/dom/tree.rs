@@ -6,7 +6,8 @@
 //! checks of "replace" (§4.2.3), run before anything is changed: a call that throws leaves the
 //! tree as it was. The node, depth and text size limits also apply to fragments and clones.
 mod batch;
-pub(super) mod copy;
+pub(super) mod character;
+mod copy;
 pub(super) use batch::parent_members;
 
 use boa_engine::{Context, JsResult, JsValue};
@@ -14,8 +15,7 @@ use lode_dom::{Document, DomError, NodeData, NodeId};
 
 use super::{
     Builder, MAX_DOC_NODES, MAX_TEXT_BYTES, MAX_TREE_DEPTH, Shared, arg_node, arg_node_opt,
-    arg_string, arg_string_required, invalid_character, method, this_document, this_wrapper,
-    type_error, wrap,
+    arg_string_required, invalid_character, method, this_document, this_wrapper, type_error, wrap,
 };
 use std::rc::Rc;
 
@@ -404,11 +404,10 @@ pub(super) fn set_text_content(
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
     let (id, shared) = this_wrapper(this)?;
-    let text = match args.first() {
-        None => String::new(),
-        Some(v) if v.is_null_or_undefined() => String::new(),
-        Some(_) => arg_string(args, 0, ctx)?,
-    };
+    super::read(&shared, id, |_| ())?;
+    let text = character::text_argument(&shared, args, ctx)?;
+    // A string conversion can transfer this node to a different document.
+    let (id, shared) = this_wrapper(this)?;
     check_text_size(&shared, &text)?;
     let mut doc = shared.doc_mut()?;
     live(&shared, &doc, &[Some(id)])?;
@@ -453,6 +452,7 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         let url = super::navigation::base_uri(&s);
         Ok(boa_engine::JsString::from(url.as_ref().map_or("about:blank", |u| u.as_str())).into())
     });
+    character::node_members(b);
     method(b, "cloneNode", 0, copy::clone_node);
     method(b, "normalize", 0, copy::normalize);
     method(b, "appendChild", 1, append_child);
@@ -534,20 +534,22 @@ fn create_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
 
 fn create_text_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, shared) = this_document(this)?;
-    let data = arg_string_required(args, 0, ctx, "createTextNode")?;
+    let data = character::initial_data(&shared, args, ctx)?;
     check_text_size(&shared, &data)?;
     create(&shared, |d| d.create_text(data))
 }
 
 fn create_comment(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, shared) = this_document(this)?;
-    let data = arg_string_required(args, 0, ctx, "createComment")?;
+    let data = character::initial_data(&shared, args, ctx)?;
     check_text_size(&shared, &data)?;
     create(&shared, |d| d.create_comment(data))
 }
 
 /// `Document.prototype`: the factory methods.
 pub(super) fn document_members(b: &mut Builder<'_>) {
+    method(b, "adoptNode", 1, |t, a, c| copy::transfer(t, a, c, true));
+    method(b, "importNode", 1, |t, a, c| copy::transfer(t, a, c, false));
     method(b, "createElement", 1, create_element);
     method(b, "createTextNode", 1, create_text_node);
     method(b, "createComment", 1, create_comment);

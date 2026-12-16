@@ -223,3 +223,37 @@ fn notify_in_order_of_first_matching_change() {
         "text|2|attr|1",
     );
 }
+
+#[test]
+fn native_character_data_enqueues_before_the_next_promise() {
+    check(
+        r#"
+        const mo=new MutationObserver(rs=>{
+            out.push(rs.map(r=>r.type+":"+r.oldValue).join(","));
+            if(t.data==="Xbc")t.insertData(1,"!");
+        });
+        mo.observe(t,{characterData:true,characterDataOldValue:true});
+        Promise.resolve().then(()=>out.push("before"));
+        t.replaceData(0,1,"X");
+        Promise.resolve().then(()=>out.push("after"));
+        out.push("sync");
+        "#,
+        "sync|before|characterData:abc|after|characterData:Xbc",
+    );
+}
+
+#[test]
+fn split_text_queues_the_insertion_before_the_text_change() {
+    check(
+        r#"
+        const mo=new MutationObserver(rs=>{
+            out.push(rs.length,rs[0].type,rs[0].target===p,rs[0].addedNodes[0]===tail,
+                     rs[1].type,rs[1].target===t,rs[1].oldValue,tail.data,t.data);
+        });
+        mo.observe(p,{subtree:true,childList:true,characterData:true,characterDataOldValue:true});
+        const tail=t.splitText(1);
+        Promise.resolve().then(()=>out.push("after"));
+        "#,
+        "2|childList|true|true|characterData|true|abc|bc|a|after",
+    );
+}

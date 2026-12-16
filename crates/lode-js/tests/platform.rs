@@ -1130,3 +1130,69 @@ fn document_position_uses_live_tree_order_and_distinct_roots() {
     "###,
     );
 }
+
+#[test]
+fn native_character_data_edits_use_current_text() {
+    check(
+        r###"
+
+    const t=a.firstChild;
+    t.appendData({toString(){t.data="longer";return "!"}});
+    ok(t.data==="longer!","append after reentry");
+    ok(t.substringData({valueOf(){t.data="🦦x";return 2}},1)==="x","live offset");
+    ok(t.substringData(2,{valueOf(){t.data="XYa";return -1}})==="a","live count");
+    t.replaceData(1,1,{toString(){t.data="01234";return "🍊"}});
+    ok(t.length===6 && t.data==="0🍊234" && t.substringData(1,1)==="\ud83c","UTF16");
+    const r=d.createRange(); r.setStart(t,1); r.setEnd(t,5);
+    const tail=t.splitText(3);
+    ok(r.startContainer===t && r.endContainer===tail && r.endOffset===2,"range split");
+    ok(t.wholeText===tail.wholeText && t.wholeText==="0🍊234","adjacent");
+    t.after(d.createComment("!"));
+    ok(t.wholeText==="0🍊" && tail.wholeText==="234","comment boundary");
+    const temp=d.createTextNode("abc"), detached=d.createRange();
+    detached.setStart(temp,2); detached.setEnd(temp,3);
+    const rest=temp.splitText(1);
+    ok(rest.data==="bc" && detached.endContainer===temp && detached.endOffset===1,"detached");
+    const other=new DOMParser().parseFromString("<p/>","text/html");
+    tail.insertData(0,{toString(){other.adoptNode(tail);return "A"}});
+    ok(tail.ownerDocument===other && tail.nodeValue==="A234","write after adoption");
+    tail.nodeValue=undefined;ok(tail.length===0,"nullable nodeValue");
+    tail.textContent={toString(){d.adoptNode(tail);return "back"}};
+    ok(tail.data==="back" && tail.ownerDocument===d,"textContent after adoption");
+    const span=d.createElement("span");
+    span.textContent={toString(){other.adoptNode(span);return "there"}};
+    ok(span.textContent==="there" && span.ownerDocument===other,"element after adoption");
+    t.data="\ud800"; ok(t.data==="\ufffd","unpaired unit in UTF-8 storage");
+    ok(d.createComment("\ud800").data==="\ufffd" && d.createTextNode("\udfff").data==="\ufffd","new nodes");
+    ok(d.createTextNode(null).data==="null" && d.createComment(undefined).data==="undefined","initial DOMString");
+    const half=d.createTextNode("🥭"),second=half.splitText(1);
+    ok(half.data==="\ufffd" && second.data==="\ufffd","split inside pair");
+    "###,
+    );
+}
+
+#[test]
+fn native_character_data_rejects_wrong_receivers_and_missing_arguments() {
+    check(
+        r###"
+
+    const C=CharacterData.prototype,t=a.firstChild,c=d.createComment("x");
+    const bad={valueOf(){throw Error("unexpected conversion")}};
+    throws("TypeError",()=>Text.prototype.splitText.call(c,0));
+    throws("TypeError",()=>Object.getOwnPropertyDescriptor(Text.prototype,"wholeText").get.call(c));
+    throws("TypeError",()=>C.insertData.call(m,bad,"x"));
+    throws("TypeError",()=>Object.getOwnPropertyDescriptor(C,"data").set.call(m,"oops"));
+    throws("TypeError",()=>Object.getOwnPropertyDescriptor(C,"length").get.call(m));
+    throws("TypeError",()=>t.replaceData(bad,0));
+    throws("TypeError",()=>t.appendData());
+    throws("TypeError",()=>t.substringData(0));
+    throws("TypeError",()=>t.splitText());
+    throws("TypeError",()=>t.deleteData(0));
+    throws("IndexSizeError",()=>t.insertData(-1,"x"));
+    throws("IndexSizeError",()=>t.splitText(4));
+    ok(m.firstChild===a && t.data==="one" && c.data==="x","no writes");
+    c.nodeValue=null; c.insertData(0,"ok");c.deleteData(1,99);
+    ok(c.nodeValue==="o" && c.length===1 && m.nodeValue===null,"comment");
+    "###,
+    );
+}
