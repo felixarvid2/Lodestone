@@ -686,3 +686,55 @@ fn rejected_text_edits_keep_the_old_value_ranges_and_observation_queue() {
         );
     }
 }
+
+#[test]
+fn live_collections_retain_the_current_root_only() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        r#"
+        var live, descendants;
+        (function() {
+            const parent=document.getElementById("a");
+            live=parent.children;
+            descendants=parent.getElementsByTagName("*");
+            const dest=new DOMParser().parseFromString("<main/>","text/html");
+            dest.adoptNode(parent);
+        })();
+    "#,
+    )
+    .unwrap();
+    c.collect_garbage();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.take_mutations();
+        assert!(!d.is_pinned(f.a));
+        assert!(d.collect() >= 4);
+        assert!(d.get(f.a).is_none());
+    }
+    assert_eq!(
+        c.eval(
+            r#"
+        (function(){
+            const child=live[0], parent=child.parentElement;
+            if(child!==descendants.item(0)||parent.children!==live)return false;
+            if(parent.ownerDocument===document)return false;
+            document.body.appendChild(document.adoptNode(parent));
+            return parent.children===live && live[0]===child && child.ownerDocument===document;
+        })()
+    "#
+        ),
+        Ok(Value::Bool(true))
+    );
+    c.collect_garbage();
+    let id = f.doc.borrow().node(f.body).last_child().unwrap();
+    assert!(f.doc.borrow().is_pinned(id));
+    c.eval("document.getElementById('a').remove(); live=descendants=null; true")
+        .unwrap();
+    c.collect_garbage();
+    let mut d = f.doc.borrow_mut();
+    d.take_mutations();
+    assert!(!d.is_pinned(id));
+    assert!(d.collect() >= 4);
+    assert!(d.get(id).is_none());
+}

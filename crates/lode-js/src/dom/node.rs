@@ -387,7 +387,8 @@ fn children(this: &JsValue, ctx: &mut Context, elements: bool) -> JsResult<JsVal
     super::collections::live_list(
         ctx,
         &shared,
-        super::collections::Source::Children { root, elements },
+        root,
+        super::collections::Source::Children { elements },
         elements,
     )
 }

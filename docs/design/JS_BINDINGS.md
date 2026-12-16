@@ -130,11 +130,15 @@ pin; the finalizer queues the unpin and `JsContext::sweep_wrappers` releases it 
 `dom.rs` and JS_GATE.md). So `a.parentNode === a.parentNode`, and a node that only script can reach
 stays alive across `Document::collect`.
 
-Anything else that holds `NodeId`s beyond one call (a collection, a future `Range` or
-`MutationObserver` record) must **pin them itself and release them in its own finalizer** the way
-`collections::Collection` does: `doc.pin(id)` at creation, `shared.release_later(&ids)` in
-`Finalize::finalize` (which must not touch the document). Otherwise the id can go stale or, worse,
-the slot can be reused by another node.
+A live collection holds a traced reference to the wrapper of its root. The wrapper owns
+the pin. Resolve the wrapper after argument conversion and use the same arena for the
+lookup and for wrapping the result. `adoptNode` can change both the document and the
+node ID of the root, including when an ancestor moves.
+
+Code that retains bare node IDs across calls must pin them at creation and queue the
+unpins for the next sweep. Static lists use `doc.pin(id)` and
+`shared.release_later(&ids)` to do that without creating wrappers for every match.
+A finalizer must never borrow the document.
 
 ## Errors
 

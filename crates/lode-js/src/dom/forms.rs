@@ -358,15 +358,15 @@ pub(super) fn collection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
                     HtmlList::Radios(name)
                 }
             };
-            live_list(ctx, &s, Source::Html { root, kind }, k != 9.)
+            live_list(ctx, &s, root, Source::Html { kind }, k != 9.)
         }
-        Some(0.) => live_list(ctx, &s, Source::Controls { root }, true),
-        Some(1.) => live_list(ctx, &s, Source::Options { root }, true),
+        Some(0.) => live_list(ctx, &s, root, Source::Controls, true),
+        Some(1.) => live_list(ctx, &s, root, Source::Options, true),
         Some(2.) => {
             if s.doc()?.element(root).and_then(forms::input_type) == Some(InputType::Hidden) {
                 return Ok(JsValue::null());
             }
-            live_list(ctx, &s, Source::Labels { root }, false)
+            live_list(ctx, &s, root, Source::Labels, false)
         }
         _ => Err(illegal()),
     }

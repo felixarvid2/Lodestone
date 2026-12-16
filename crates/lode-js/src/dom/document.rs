@@ -115,8 +115,8 @@ pub(super) fn members(b: &mut Builder<'_>) {
         collections::live_list(
             ctx,
             &s,
+            root,
             Source::Html {
-                root,
                 kind: collections::HtmlList::Anchors,
             },
             true,
@@ -125,12 +125,12 @@ pub(super) fn members(b: &mut Builder<'_>) {
     getter(b, "scripts", |t, _, c| list(t, c, "script"));
     getter(b, "links", |t, _, ctx| {
         let (root, s) = this_document(t)?;
-        collections::live_list(ctx, &s, Source::Links { root }, true)
+        collections::live_list(ctx, &s, root, Source::Links, true)
     });
     method(b, "getElementsByName", 1, |t, args, ctx| {
         let (root, s) = this_document(t)?;
         let name = arg_string_required(args, 0, ctx, "getElementsByName")?;
-        collections::live_list(ctx, &s, Source::Named { root, name }, false)
+        collections::live_list(ctx, &s, root, Source::Named { name }, false)
     });
     getter(b, "readyState", |t, _, _| {
         let (_, s) = this_document(t)?;
