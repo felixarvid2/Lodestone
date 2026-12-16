@@ -615,3 +615,22 @@ fn an_oversized_request_body_is_refused_before_the_first_request() {
     assert!(matches!(err, FetchError::TooLarge { .. }));
     assert!(m.calls().is_empty());
 }
+
+#[test]
+fn incremental_body_obeys_final_response_limits() {
+    for (length, count) in [("1025", 1), ("1", 1025)] {
+        let m = MockFetcher::new();
+        m.respond("https://a.test/", 302, &[("Location", "/next")], b"ignored")
+            .respond(
+                "https://a.test/next",
+                200,
+                &[("Content-Length", length)],
+                &vec![b'x'; count],
+            );
+        let fin = get(&m, "https://a.test/", Destination::Document, emb()).unwrap();
+        assert_eq!(
+            fin.read_body_chunks(|_| panic!("over limit")),
+            Err(FetchError::TooLarge { limit: 1024 })
+        );
+    }
+}

@@ -80,6 +80,7 @@ static BINDINGS: &[&Binding] = &[
     &super::platform::RANGES,
     &super::platform::READER,
     &super::fetch::XHR,
+    &super::fetch::EVENT_SOURCE,
     &super::media::MEDIA,
     &super::extras::TRACKS,
     &super::extras::PERIPHERALS,

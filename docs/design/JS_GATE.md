@@ -1208,8 +1208,27 @@ The document tracks up to 128 script-created images weakly. Connected candidates
 have priority, and inserting a decoded image with the same choice does not fire
 a second load. Replacing the selected source invalidates an outstanding decode.
 Decode promises are serviced at a rendering update. Video has a 300 by 150 fallback box, audio
-and video have no playback. The script Fetch host only completes a buffered
-body. EventSource awaits incremental delivery (backlog part 17).
+and video have no playback.
+
+### Server-sent events
+
+`EventSource` is lazy and uses the document's script Fetch host. Ordinary
+Fetch and XHR still return buffered responses. For a live HTTP(S) source the
+same worker, redirect and policy path returns the checked response to a
+bounded incremental parser. The cache is bypassed on each hop. Credentials
+default to same-origin and `withCredentials` selects include. Cross-origin
+responses must pass CORS, including on redirects.
+
+The worker never touches JS. The view alternates ready sources and gives
+timers a turn between notifications. It dispatches `open`, named or default
+`MessageEvent` objects with the final URL's origin and the last committed id,
+and `error` on retry or closure. EOF discards an unfinished event. A retry
+uses the original URL and the current policy, with its deadline exposed by
+`next_wakeup`. A 204 or any other non-200 status closes the source.
+`Last-Event-ID` uses the existing printable ASCII and tab header guard. It
+can require a cross-origin preflight. The normal Fetch limits, additional
+parser and queue caps and retry intervals are in `docs/SECURITY_MODEL.md`.
+This streaming path is specific to server-sent events.
 
 ### Reporting, priorities, locks and the screen
 

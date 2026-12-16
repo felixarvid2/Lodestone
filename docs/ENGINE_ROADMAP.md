@@ -2033,6 +2033,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   The script Fetch adapter checks preflight at every cross-origin hop that needs one, enforces
   `connect-src` and filters the response through `Access-Control-Expose-Headers`. The
   supported request and response types are described in `docs/design/JS_GATE.md`.
+  EventSource uses these checks for live HTTP(S) streams and retries. The view
+  delivers events incrementally and cancels sources on stop or page replacement.
   Not done: `Timing-Allow-Origin`, `crossorigin` on `<link rel=icon>`, `<video>` / `<audio>` / `<script>`
   (not supported), `Cross-Origin-Resource-Policy` and the `Cross-Origin-*-Policy` headers, Private Network
   Access, a `crossorigin` change after load for stylesheets of an already collected page beyond the normal re-collection.

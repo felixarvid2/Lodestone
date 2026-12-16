@@ -93,7 +93,7 @@ const NAMES: &str = r#"(() => {
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
-        "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "Range", "Selection", "CaretPosition", "getSelection",
+        "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "EventSource", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
         "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
@@ -191,6 +191,7 @@ fn touch(c: &mut Page) {
         "typeof Range",
         "typeof FileReader",
         "typeof XMLHttpRequest",
+        "typeof EventSource",
     ] {
         text(c, src);
     }
@@ -471,6 +472,10 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
         "delete window.FileReader; typeof ProgressEvent + typeof window.FileReader",
         "ProgressEvent = 8; typeof FileReader + ProgressEvent",
         "String(new XMLHttpRequest().readyState) + typeof XMLHttpRequest.prototype.open",
+        "String(EventSource.CONNECTING) + typeof MessageEvent",
+        "String(new MessageEvent('data', {data:4}).data) + typeof EventSource.prototype.close",
+        "delete window.EventSource; typeof MessageEvent + typeof window.EventSource",
+        "MessageEvent = 3; typeof EventSource + MessageEvent",
         "delete window.ProgressEvent; typeof __lodeProgressEvent('load') + typeof ProgressEvent",
         // Boa's inline caches: a site that installed a binding is used again.
         "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
@@ -678,6 +683,8 @@ fn installing_never_calls_page_code() {
             "typeof ProgressEvent",
             "typeof __lodeProgressEvent('load')",
             "typeof XMLHttpRequest",
+            "typeof MessageEvent",
+            "typeof EventSource",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {

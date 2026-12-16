@@ -910,6 +910,7 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
             && header(&req.headers, "pragma")
                 .is_some_and(|v| v.to_ascii_lowercase().contains("no-cache"));
         if !matches!(req.url.scheme(), "http" | "https")
+            || req.cache_mode == CacheMode::NoStore
             || req_cc.no_store
             || BYPASS_HEADERS.iter().any(|h| has_header(&req.headers, h))
         {
@@ -1400,6 +1401,13 @@ mod tests {
             .push(200, &[("Cache-Control", "max-age=100")], b"fresh");
         assert_eq!(r.body(&ns), (200, "fresh".into()));
         assert_eq!(r.body(&req), (200, "new".into()), "stored entry untouched");
+        // A live request can also select no-store without a script-supplied header.
+        let mut live = req.clone();
+        live.cache_mode = CacheMode::NoStore;
+        r.script
+            .push(200, &[("Cache-Control", "max-age=100")], b"stream");
+        assert_eq!(r.body(&live), (200, "stream".into()));
+        assert_eq!(r.body(&req), (200, "new".into()));
         // Request max-age=0 accepts no stored age: the entry (no validator) is refetched.
         r.advance(1);
         let mut ma = req.clone();
