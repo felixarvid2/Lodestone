@@ -399,6 +399,10 @@ lists the shared properties in definition order. Examples include
   script has read `visualViewport`. Resizing a window without observers needs no geometry
   binding. Forms, ranges and navigation bind method stand-ins without calling them.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `image.js` and `playback.js` install independently. Permanent media and
+  track constants remain eager. The image driver runs only for a pending
+  decode and a host checkpoint. The two bindings use each element's
+  original base URI and never issue a request themselves.
 - `tables.js` installs the row, cell and section members on first use.
   Edits use the owning document and original tree operations. Native
   position queries use the same traversal order as their live collections.

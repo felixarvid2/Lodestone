@@ -76,7 +76,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+    const lazy = ["Image","Audio","MediaError","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
@@ -174,6 +174,8 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof Image",
+        "typeof Audio",
         "typeof document.createElement('table').rows",
         "typeof XMLSerializer",
         "typeof document.createElement('input').type",
@@ -398,6 +400,10 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
         "typeof PromiseRejectionEvent",
+        "const i=new Image(12,13);String(i.width)+i.height+i.complete",
+        "const v=document.createElement('video');v.volume=.5;v.load();v.error.message+v.volume",
+        "const t=document.createElement('track');t.kind='captions';t.kind+new Audio().paused",
+        "delete window.Image;document.createElement('img').decoding+typeof window.Image",
         "const t=document.createElement('table');t.insertRow().insertCell();String(t.rows.length)+t.rows[0].cells.length",
         "const x=document.createElement('td');x.colSpan=5;String(x.colSpan)+x.cellIndex",
         "delete HTMLTableElement.prototype.rows;const t=document.createElement('table');t.createTHead();typeof t.rows+typeof t.tHead",
@@ -608,6 +614,8 @@ fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
     on_big_stack(|| {
         let cases = [
             "Object.freeze(Element.prototype); String(document.body.hasPointerCapture(77))",
+            "Object.freeze(HTMLImageElement.prototype);String(new Image(12).width)",
+            "Object.freeze(HTMLMediaElement.prototype);const media=new Audio();media.volume=.4;String(media.volume)",
             "Object.freeze(HTMLTableElement.prototype);const t=document.createElement('table');t.insertRow();String(t.rows.length)",
             "Object.freeze(Document.prototype);document.implementation.createHTMLDocument('x').title",
             "Object.freeze(HTMLInputElement.prototype);const field=document.createElement('input');field.type='text';field.placeholder='example';field.placeholder+field.type",
@@ -709,6 +717,11 @@ fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
             "typeof XMLSerializer",
+            "typeof Image",
+            "typeof Audio",
+            "typeof MediaError",
+            "typeof document.createElement('video').paused",
+            "typeof document.createElement('img').naturalWidth",
             "typeof document.createElement('td').rowSpan",
             "typeof document.createElement('table').rows",
             "typeof document.implementation",

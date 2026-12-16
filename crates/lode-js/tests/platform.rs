@@ -883,3 +883,63 @@ fn table_live_positions_share_the_collection_order_without_page_iterators() {
     "###,
     );
 }
+
+#[test]
+fn image_reflection_and_construction_use_saved_operations_and_owner_urls() {
+    check(
+        r###"
+        const doc=Document.parseHTMLUnsafe('<img src="https://images.test/website/dir/../pic.png">');
+        const image=doc.querySelector("img");
+        const ctor=HTMLImageElement.prototype;
+        function trap(){throw Error("unexpected image hook")}
+        Object.defineProperty(ctor,"width",{set:trap});
+        Object.defineProperty(Node.prototype,"baseURI",{get:trap});
+        Element.prototype.removeAttribute=globalThis.URL=globalThis.parseInt=Math.max=trap;
+        const created=new Image(10,11);
+        ok(created.getAttribute("width")==="10"&&created.height===11,"dimensions");
+        ok(image.src==="https://images.test/website/pic.png","owner base");
+        image.crossOrigin="use-credentials";image.crossOrigin=null;
+        ok(!image.hasAttribute("crossorigin")&&image.crossOrigin===null,"removed");
+        ok(!__lodeImages(),"unauthorized delivery");
+    "###,
+    );
+}
+
+#[test]
+fn borrowed_image_methods_and_media_values_check_the_real_receiver() {
+    check(
+        r###"
+        const p=HTMLImageElement.prototype,video=d.createElement("video"),img=d.createElement("img");
+        let calls=0;
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(p,"width").set.call(video,{valueOf(){calls++;return 1}}));
+        throws("TypeError",()=>p.decode.call(video));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(p,"naturalWidth").get.call(video));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype,"poster").get.call(img));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"volume").set.call(img,.4));
+        throws("TypeError",()=>video.load.call(img));
+        ok(!calls&&video.volume===1&&!video.error,"no changes");
+    "###,
+    );
+}
+
+#[test]
+fn audio_creation_and_error_delivery_keep_the_original_dom_operations() {
+    check(
+        r###"
+        const p=HTMLMediaElement.prototype, v=d.createElement("video");
+        function trap(){throw Error("unexpected audio hook")}
+        Object.defineProperty(p,"preload",{set:trap});
+        Object.defineProperty(p,"src",{set:trap});
+        Element.prototype.removeAttribute=globalThis.URL=globalThis.Event=trap;
+        const x=new Audio("https://media.test/music");
+        ok(x.getAttribute("preload")==="auto"&&x.currentSrc==="https://media.test/music","src");
+        v.crossOrigin="anonymous";v.crossOrigin=null;ok(v.crossOrigin===null,"remove");
+        let log="";
+        x.addEventListener("loadstart",()=>{log+="s";x.load()});
+        x.addEventListener("error",()=>{log+="e";x.load()});
+        x.load();
+        ok(log==="se"&&x.networkState===3&&x.error.code===4,"gated error");
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(MediaError.prototype,"code").get.call({}));
+    "###,
+    );
+}
