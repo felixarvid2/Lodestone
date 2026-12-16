@@ -1,4 +1,5 @@
 //! Secure device capabilities and activated input pickers. No direct I/O.
+pub(super) mod selection;
 use super::{
     illegal,
     permissions::{Decision, Request, activate, request},
@@ -19,6 +20,10 @@ fn kind(d: &Document, n: NodeId) -> Option<String> {
     matches!(k.as_str(), "file" | "color" | "date" | "time").then_some(k)
 }
 impl crate::JsContext {
+    pub(crate) fn sweep_selections(&self) {
+        selection::sweep(&self.ctx);
+    }
+
     pub(crate) fn picker_target(&self, n: NodeId) -> bool {
         self.dom
             .as_ref()
@@ -74,11 +79,7 @@ pub(super) fn device(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
     let n = |i: usize| a.get(i).and_then(JsValue::as_number).unwrap_or_default() as u32;
     let op = st(0);
     if op == "selected" {
-        let (id, s) = this_element(&a[1])?;
-        if let Some(b) = a.get(2).and_then(JsValue::as_boolean) {
-            s.doc_mut()?.set_files_selected(id, b)
-        }
-        return Ok(s.doc()?.files_selected(id).into());
+        return selection::access(a, ctx);
     }
     if op == "picker" {
         return pick(&a[1], ctx);
