@@ -114,6 +114,7 @@ mod lookup;
 mod markup;
 mod matrix;
 mod media;
+mod mime;
 pub mod navigation;
 mod node;
 mod numeric;

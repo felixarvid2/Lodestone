@@ -1746,3 +1746,112 @@ fn trusted_type_interface_tags_and_url_output_use_captured_intrinsics() {
         );
     });
 }
+
+#[test]
+fn reader_text_prefers_a_byte_order_mark_then_label_then_blob_charset() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            const log=[];
+            function read(data, type, label){
+                const file=new Blob([new Uint8Array(data)],{type});
+                const r=new FileReader();
+                r.onload=()=>log.push(r.result);
+                r.onerror=()=>log.push(r.error.name);
+                r.readAsText(file,label);
+            }
+            const mime='text/plain;note="x;charset=ascii"; charset="windows-1252"';
+            read([0x80],mime);
+            read([0x80],mime,"not-a-label");
+            read([0xc3,0xa5],mime,"utf-8");
+            read([0xef,0xbb,0xbf,0xc3,0xa5],mime,"windows-1252");
+            read([0xff,0xfe,0x61,0],mime,"utf-8");
+            read([0xfe,0xff,0,0x62],"","utf-16le");
+            read([0xc3,0xa5],"text/plain; charset=missing");
+            read([0x80],"not-a-type; charset=windows-1252");
+            true
+        "#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "log.join('|')"), "€|€|å|å|a|b|å|�");
+    });
+}
+
+#[test]
+fn reader_binary_strings_preserve_all_byte_values_and_ignore_page_decoders() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            const b=new Blob([Uint8Array.from({length:256},(_,i)=>i)]);
+            const a=new FileReader(),r=new FileReader(),log=[];
+            const trap=()=>{throw Error("page hook")};
+            Blob.prototype.arrayBuffer=Blob.prototype.bytes=TextDecoder.prototype.decode=trap;
+            globalThis.atob=globalThis.TextDecoder=String.fromCharCode=trap;
+            a.onprogress=e=>log.push(e.loaded);
+            a.onload=()=>{
+                let ok=a.result.length===256;
+                for(let i=0;i<256;i++)ok=ok&&a.result.charCodeAt(i)===i;
+                log.push(ok,a.readyState);
+            };
+            a.onloadend=e=>log.push(e.total);
+            r.onload=()=>log.push(r.result);
+            a.readAsBinaryString(b);
+            r.readAsText(new Blob(["ok"]));
+            true
+        "#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "log.join(',')"), "256,true,2,256,ok");
+    });
+}
+
+#[test]
+fn reader_text_converts_a_label_only_after_reader_and_file_validation() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        assert_eq!(
+            text(
+                c,
+                r#"
+            const f=new Blob(["a"]),r=new FileReader(),log=[];
+            const label={toString(){log.push("wrong order");return "utf-8"}};
+            for(const test of [()=>r.readAsText.call({},f,label),()=>r.readAsText({},label),
+                    ()=>r.readAsText(f,Symbol("bad"))]){
+                try{test()}catch(e){log.push(e.name)}
+            }
+            [log.join("/"),r.readyState,FileReader.prototype.readAsText.length].join()
+        "#
+            ),
+            "TypeError/TypeError/TypeError,0,1"
+        );
+    });
+}
+
+#[test]
+fn reader_type_hints_are_bounded_and_decoder_input_includes_the_first_text_character() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            const log=[],head="text/plain;charset=windows-1252;padding=";
+            for(const size of [65536,65537]){
+                const r=new FileReader(),type=head+"a".repeat(size-head.length);
+                r.onload=()=>log.push(r.result);
+                r.readAsText(new Blob([new Uint8Array([128])],{type}));
+            }
+            const r=new FileReader();
+            r.onload=()=>log.push(r.result.length,r.result.charCodeAt(0),r.result.charCodeAt(1));
+            r.readAsText(new Blob([new Uint8Array([239,187,191,239,187,191,65])]));
+            true
+        "#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "log.join('|')"), "€|�|2|65279|65");
+    });
+}
