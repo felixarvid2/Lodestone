@@ -808,7 +808,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     media::install(ctx, &lazy)?;
     geometry::install(ctx, &lazy, &protos.element)?;
     forms::install(ctx)?;
-    let nodes = platform::install(ctx, &lazy, &protos)?;
+    let (nodes, ranges) = platform::install(ctx, &lazy, &protos)?;
     reporting::install(ctx)?;
     touch::install(ctx)?;
     web::install_context(ctx)?;
@@ -820,8 +820,8 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     layers::install(ctx)?;
     canvas::install(ctx, &lazy, &protos.canvas)?;
     fonts::install(ctx, &lazy)?;
-    interaction::install(ctx)?;
-    permissions::install(ctx)?;
+    let editing = interaction::install(ctx)?;
+    permissions::install(ctx, &lazy, &protos.element, editing, ranges)?;
     capture::install(ctx)?;
     timeline::install(ctx)?;
     xpath::install(ctx, &lazy, &protos, nodes)?;

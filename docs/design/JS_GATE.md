@@ -426,6 +426,10 @@ lists the shared properties in definition order. Examples include
   the original request and response operations. Even when the public property is replaced,
   the private XHR path uses the same checked fetch and filtered responses. Private replies
   have no inherited promise hooks. The public fetch still resolves with a Response.
+- `permissions.js` installs the clipboard, permission snapshots, activation and
+  fullscreen interfaces as a group. Permanent getters on the original navigator
+  and document stay read-only before and after the first use. Editing gives the
+  group its copy handler. The selection reader is installed only if needed.
 - Only secure contexts register the lazy `CryptoKey` and `SubtleCrypto` constructors.
   The original crypto object's permanent read-only `subtle` getter shares the
   same installer. Using `getRandomValues` does not install Web Crypto keys.
@@ -1077,7 +1081,8 @@ With scripting enabled, the top document edits contenteditable hosts and designM
 the live selection. Click, drag, Shift, arrows, Home and End work on rendered text and logical
 lines. The caret and selection are painted. Backspace, Delete, Enter and inserted text run
 cancelable beforeinput followed by input on success. execCommand supports insertText, delete,
-forwardDelete, insertParagraph and selectAll. It returns false for other commands. Paragraph
+forwardDelete, insertParagraph, selectAll and host-mediated copy. It returns false
+for other commands. Paragraph
 splitting is basic, with a newline for plaintext-only. There is no rich text toolbar, IME or undo.
 
 Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Meta+V. Copy, cut
@@ -1094,7 +1099,11 @@ the event queue. Without a handler, permission queries return denied and clipboa
 A clipboard read needs an explicit Text or ClipboardPng reply. Writes use
 WriteClipboard or WriteClipboardPng with one preferred representation. User
 activation is single-use, local to the context and expires after five seconds.
-execCommand copy uses the same host grant. Print uses the dialog budget and
+execCommand copy uses the same host grant. It dispatches the same scoped clipboard
+event as keyboard copy. A cancelled event supplies the handler's text, otherwise
+copy reads the current selection. The transfer closes after dispatch, including on
+errors. Clipboard items use the backing Blob bytes and original media type.
+Print uses the dialog budget and
 host event. Print queries match during beforeprint and afterprint. The window
 continues to render the screen stylesheet. Fullscreen needs Grant,
 uses the top layer and exits on Escape or exitFullscreen. A second top layer prevents entry.

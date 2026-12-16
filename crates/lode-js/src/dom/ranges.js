@@ -431,4 +431,10 @@
     install(P.global,"Highlight",Highlight);
     install(P.global,"HighlightRegistry",HighlightRegistry);
     share(P.css,"highlights",{__proto__:null,value:new HighlightRegistry(token),configurable:true,enumerable:true});
+    // Copy commands read the current selection without a public toString hook.
+    return () => {
+        const s=get(selections,document);
+        const r=s&&selected(s).range;
+        return r?stringifyRange(r):"";
+    };
 })
