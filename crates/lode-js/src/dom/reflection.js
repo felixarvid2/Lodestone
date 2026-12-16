@@ -1,21 +1,18 @@
 // Wrapper identity is weakly keyed by the node wrapper. Retaining a list
 // or a map keeps its owner pinned through the usual NodeWrapper path.
-(function (tokens, dataNames) {
+(function(P,share,C,tokens,dataNames,check){
     "use strict";
-    const bind = fn => Function.call.bind(fn);
-    const get = bind(Element.prototype.getAttribute), set = bind(Element.prototype.setAttribute);
-    const remove = bind(Element.prototype.removeAttribute);
-    const find = bind(WeakMap.prototype.get), save = bind(WeakMap.prototype.set);
-    const apply = Reflect.apply, define = Object.defineProperty, ProxyCtor = Proxy;
-    const fallback = Reflect.get, has = Reflect.has, descriptor = Reflect.getOwnPropertyDescriptor;
-    const ownKeys = Reflect.ownKeys, removeKey = Reflect.deleteProperty, reflectSet = Reflect.set;
-    const defineKey = Reflect.defineProperty, setProto = Reflect.setPrototypeOf;
-    // A trap result the engine reads as a descriptor: without prototype, so only own fields count.
-    const own = (t,k) => { const d = descriptor(t,k); if (d !== undefined) setProto(d,null); return d; };
-    const OwnerError = TypeError, Exception = DOMException;
-    const arrayKeys = bind(Array.prototype.keys), bare = Object.setPrototypeOf;
-    const arrayValues = bind(Array.prototype.values), arrayEntries = bind(Array.prototype.entries);
-    const stringify = String, lower = bind(String.prototype.toLowerCase), upper = bind(String.prototype.toUpperCase);
+    const get=P.attr,set=P.attribute,remove=C.remove;
+    const find=P.weakMapGet,save=P.weakMapSet,WeakMap=P.WeakMap;
+    const apply=P.reflectApply,define=P.defineProperty,ProxyCtor=P.Proxy;
+    const fallback=P.reflectGet,has=C.has,descriptor=C.descriptor;
+    const ownKeys=C.ownKeys,removeKey=P.reflectDeleteProperty,reflectSet=P.reflectSet;
+    const defineKey=P.reflectDefineProperty,setProto=C.setProto;
+    const OwnerError=P.TypeError,Exception=P.DOMException;
+    const arrayKeys=P.arrayKeys,bare=P.setPrototypeOf;
+    const arrayValues=P.arrayValues,arrayEntries=P.arrayEntries;
+    const stringify=P.String,lower=P.lower,upper=P.toUpper;
+    const own=(t,k)=>{const d=descriptor(t,k);if(d!==undefined)setProto(d,null);return d};
     const isIndex = key => typeof key === "string" && key !== "4294967295" && stringify(key >>> 0) === key;
     const owners = new WeakMap(), lists = new WeakMap(), maps = new WeakMap();
     function owner(list) {
@@ -62,8 +59,8 @@
             for (let i = 0; i < values.length; ++i) apply(callback, receiver, [values[i], i, this]);
         }
     }
-    define(DOMTokenList.prototype, Symbol.iterator, {__proto__:null,value:DOMTokenList.prototype.values, configurable:true, writable:true});
-    const create = Object.create;
+    define(DOMTokenList.prototype, P.iterator, {__proto__:null,value:DOMTokenList.prototype.values, configurable:true, writable:true});
+    const create = P.create;
     function classList() {return makeList(this,false)}
     function makeList(node,output) {
         const cache=output===2?relLists:output?forLists:lists;
@@ -97,8 +94,8 @@
     function property(s) {
         let out = "";
         for (let i=0;i<s.length;++i) {
-            const c=s[i+1];
-            if (s[i]==="-" && c>="a" && c<="z") { out+=upper(c); ++i; }
+            const c=i+1<s.length?s[i+1]:undefined;
+            if (i+1<s.length && s[i]==="-" && c>="a" && c<="z") { out+=upper(c); ++i; }
             else out+=s[i];
         }
         return out;
@@ -108,13 +105,12 @@
         let out = "data-";
         for (let i=0;i<s.length;++i) {
             const c=s[i];
-            if (c==="-" && s[i+1]>="a" && s[i+1]<="z") return null;
+            if (c==="-" && i+1<s.length && s[i+1]>="a" && s[i+1]<="z") return null;
             out += c>="A" && c<="Z" ? "-"+lower(c) : c;
         }
         return out;
     }
     function dataset() {
-        get(this, "id");
         let data = find(maps, this);
         if (data) return data;
         const node = this;
@@ -154,33 +150,47 @@
         save(maps,node,data);
         return data;
     }
-    const URLCtor=URL;
-    const linkParts=["origin","protocol","username","password","host","hostname","port","pathname","search","hash"];
-    for(const p of [HTMLAnchorElement.prototype,HTMLAreaElement.prototype,HTMLLinkElement.prototype]){
-        define(p,"relList",{__proto__:null,get(){return makeList(this,2)},set(v){set(this,"rel",v)},enumerable:true,configurable:true});
-        if(p===HTMLLinkElement.prototype)continue;
-        const href=bind(descriptor(p,"href").get);
-        const parse=el=>{const s=href(el);try{return new URLCtor(s)}catch{return null}};
-        for(let i=0;i<linkParts.length;i++){
-            const k=linkParts[i];
-            define(p,k,{__proto__:null,configurable:true,enumerable:true,get(){
-                const u=parse(this);return u?u[k]:k==="protocol"?":":"";
-            },set(value){
-                value=stringify(value);const u=parse(this);if(!u)return;
-                if(k==="origin"){
-                    let other;try{other=new URLCtor(value)}catch{return}
-                    if(other.origin==="null")return;
-                    u.protocol=other.protocol;u.hostname=other.hostname;u.port=other.port;
-                }else u[k]=value;
-                set(this,"href",u.href);
-            }});
-        }
-        define(p,"text",{__proto__:null,get(){return this.textContent},set(v){this.textContent=stringify(v)},enumerable:true,configurable:true});
-        define(p,"toString",{__proto__:null,value:function(){return href(this)},configurable:true,writable:true});
+    function reflect(p,key,tag,read,write) {
+        share(p,key,{__proto__:null,configurable:true,enumerable:true,
+            get:function(){return read(check(this,tag))},
+            set:write?function(v){write(check(this,tag),v)}:undefined
+        });
     }
-    define(HTMLOutputElement.prototype,"htmlFor",{__proto__:null,get(){return makeList(this,true)},set(v){set(this,"for",v)},configurable:true,enumerable:true});
-    define(Element.prototype, "classList", {__proto__:null,get:classList, set(v){set(this,"class",v)}, configurable:true, enumerable:true});
-    define(HTMLElement.prototype, "dataset", {__proto__:null,get:dataset, configurable:true, enumerable:true});
-    define(globalThis, "DOMTokenList", {__proto__:null,value:DOMTokenList, writable:true, configurable:true});
-    define(globalThis, "DOMStringMap", {__proto__:null,value:DOMStringMap, writable:true, configurable:true});
+    function rel(p,tag){
+        reflect(p,"relList",tag,o=>makeList(o,2),(o,v)=>set(o,"rel",v));
+    }
+    function links(p,tag,href){
+        rel(p,tag);
+        const parse=el=>{const s=href(el);try{return new C.URL(s)}catch{return null}};
+        for(let i=0;i<C.keys.length;i++){
+            const k=C.keys[i];
+            reflect(p,k,tag,el=>{
+                const u=parse(el);return u?C.read[k](u):k==="protocol"?":":"";
+            },(el,value)=>{
+                if(typeof value==="symbol")throw new OwnerError("Expected link component");
+                value=stringify(value);
+                const u=parse(el);
+                if(!u)return;
+                if(k==="origin"){
+                    let other;try{other=new C.URL(value)}catch{return}
+                    if(C.read.origin(other)==="null")return;
+                    C.write.protocol(u,C.read.protocol(other));
+                    C.write.hostname(u,C.read.hostname(other));
+                    C.write.port(u,C.read.port(other));
+                }else C.write[k](u,value);
+                set(el,"href",C.href(u));
+            });
+        }
+        reflect(p,"text",tag,C.getText,(el,v)=>C.putText(el,stringify(v)));
+        share(p,"toString",{__proto__:null,value:function(){return href(this)},configurable:true,writable:true});
+    }
+    links(C.a,"a",C.anchorUrl);
+    links(C.area,"area",C.areaUrl);
+    rel(P.HTMLLinkElementPrototype,"link");
+    reflect(C.output,"htmlFor","output",o=>makeList(o,true),(o,v)=>set(o,"for",v));
+    share(P.ElementPrototype,"classList",{__proto__:null,get:classList,set(v){set(this,"class",v)},configurable:true,enumerable:true});
+    reflect(C.html,"dataset","html-element",el=>apply(dataset,el,[]));
+    reflect(C.svg,"dataset","svg-element",el=>apply(dataset,el,[]));
+    share(P.global,"DOMTokenList",{__proto__:null,value:DOMTokenList,writable:true,configurable:true});
+    share(P.global,"DOMStringMap",{__proto__:null,value:DOMStringMap,writable:true,configurable:true});
 })

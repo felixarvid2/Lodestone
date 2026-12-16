@@ -265,7 +265,11 @@ pub(super) fn install(
     lazy: &super::lazy::Lazy,
     canvas: &JsObject,
 ) -> JsResult<()> {
-    super::platform::factory(ctx, include_str!("svg.js"), &[bbox])?;
+    super::platform::factory(
+        ctx,
+        include_str!("svg.js"),
+        &[bbox, super::reflection::receiver],
+    )?;
     bitmap::install(ctx);
     let global = ctx.global_object();
     lazy.defer(
