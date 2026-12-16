@@ -41,7 +41,9 @@
         const a=P.setPrototypeOf([],null);a[0]=input(v);
         for(let i=0;i<args.length;i++)a[i+1]=args[i];
         const output=P.reflectApply(fn,undefined,a);
-        return make(type,input(output??""));
+        const result=input(output??"");
+        // URL outputs are scalar strings. HTML and script retain DOMString data.
+        return make(type,type===TrustedScriptURL?P.wellFormed(result):result);
     }
     class TrustedTypePolicy{
         constructor(k,r){if(k!==key)fail();set(policies,this,r)}
@@ -56,7 +58,7 @@
     function callback(fn){if(fn!==undefined&&typeof fn!=="function")fail();return fn}
     class TrustedTypePolicyFactory{
         constructor(k){if(k!==key)fail()}
-        createPolicy(name,options={}){
+        createPolicy(name,options=undefined){
             check(this);
             if(!arguments.length)fail();
             name=str(name);
@@ -98,7 +100,10 @@
         }
     }
     const factory=new TrustedTypePolicyFactory(key);
-    const expose=(k,v)=>share(P.global,k,{__proto__:null,value:v,writable:true,configurable:true});
+    const expose=(k,v)=>{
+        P.defineProperty(v.prototype,P.toStringTag,{__proto__:null,value:k,configurable:true});
+        share(P.global,k,{__proto__:null,value:v,writable:true,configurable:true});
+    };
     expose("TrustedHTML",TrustedHTML);expose("TrustedScript",TrustedScript);expose("TrustedScriptURL",TrustedScriptURL);
     expose("TrustedTypePolicy",TrustedTypePolicy);expose("TrustedTypePolicyFactory",TrustedTypePolicyFactory);
     share(P.global,"trustedTypes",{__proto__:null,value:factory,configurable:true});

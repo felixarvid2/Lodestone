@@ -15,14 +15,10 @@
     };
     const isFile=el=>ask("input",el);
     class FileList{
-        constructor(t,list){
+        constructor(t,files=P.setPrototypeOf([],null)){
             if(t!==token)throw new Type("Illegal constructor");
-            const files=P.setPrototypeOf([],null);
-            if(list)for(let i=0;i<list.length;i+=4){
-                const file=blob(list[i+3],"fromBytes",list[i+1],list[i],list[i+2]);
-                def(this,files.length,{__proto__:null,value:file,enumerable:true});
-                files[files.length]=file;
-            }
+            for(let i=0;i<files.length;i++)
+                def(this,i,{__proto__:null,value:files[i],enumerable:true});
             set(lists,this,files);
         }
         item(i){
@@ -35,7 +31,7 @@
     }
     def(FileList.prototype,"length",{__proto__:null,configurable:true,enumerable:true,
         get(){return filesOf(this).length}});
-    def(FileList.prototype,C.tag,{__proto__:null,value:"FileList",configurable:true});
+    def(FileList.prototype,P.toStringTag,{__proto__:null,value:"FileList",configurable:true});
     expose(P.global,"FileList",{__proto__:null,value:FileList,configurable:true,writable:true});
     const list=el=>{
         if(!isFile(el)){set(empty,el,null);return null}
@@ -78,11 +74,14 @@
         const result=ask("picker",el);
         if(result===null){fire(el,"cancel",true);return}
         if(isFile(el)){
-            const view=new FileList(token,result);
-            assign(el,view,filesOf(view),true);
+            const files=P.setPrototypeOf([],null);
+            for(let i=0;i<result.length;i+=4)
+                files[files.length]=blob(result[i+3],"fromBytes",result[i+1],result[i],result[i+2]);
+            assign(el,new FileList(token,files),files,true);
         }else writeValue(el,result);
         fire(el,"input",true);fire(el,"change",true);
     }
     expose(ip,"showPicker",{__proto__:null,configurable:true,writable:true,value:function(){pick(this)}});
-    return function defaultPick(el){try{pick(el)}catch{}};
+    return {__proto__:null,defaultPick(el){try{pick(el)}catch{}},
+        fileList:files=>new FileList(token,files)};
 })

@@ -232,7 +232,7 @@ pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<Js
         r#"(function(){
         const bind=f=>Function.call.bind(f),desc=Object.getOwnPropertyDescriptor;
         const input=HTMLInputElement.prototype,value=desc(input,"value");
-        return Object.freeze({__proto__:null,input,read:bind(value.get),write:bind(value.set),tag:Symbol.toStringTag,
+        return Object.freeze({__proto__:null,input,read:bind(value.get),write:bind(value.set),
             name:bind(desc(File.prototype,"name").get),toggle:bind(Element.prototype.toggleAttribute)});
     })()"#,
     )?;
@@ -291,7 +291,8 @@ pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<Js
         ctx,
         r#"(function(picker,secure){
         return function(cmd,el,id,type){
-            if(cmd==="picker")return picker()(el);
+            if(cmd==="picker")return picker().defaultPick(el);
+            if(cmd==="fileList")return picker().fileList(el);
             if(secure)return secure()(id,type);
         }
     })"#,

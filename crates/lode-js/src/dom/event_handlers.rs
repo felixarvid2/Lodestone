@@ -404,8 +404,39 @@ fn this_handler(this: &JsValue, ty: &str, ctx: &mut Context) -> JsResult<(Recv, 
             .ok_or_else(illegal)?;
             Ok((Recv::Key(owner), shared))
         }
+        Recv::Obj(_) if ty == BUFFER_FULL => Ok((recv, shared)),
         Recv::Obj(_) => Err(illegal()),
     }
+}
+
+const BUFFER_FULL: &str = "resourcetimingbufferfull";
+
+/// Only the private timeline binding passes its original Performance target.
+/// Reassigning keeps the listener's position and updates its script origin.
+/// Clearing it removes the listener, even during dispatch.
+pub(super) fn buffer_handler(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let (target, values) = args.split_first().ok_or_else(illegal)?;
+    if values.is_empty() {
+        return handler_get(BUFFER_FULL, target, ctx);
+    }
+    if values[0].as_callable().is_some() {
+        return handler_set(BUFFER_FULL, target, values, ctx);
+    }
+    let (recv, shared) = this_handler(target, BUFFER_FULL, ctx)?;
+    let removed = events::read_list(&shared, &recv, |listeners| {
+        listeners
+            .iter()
+            .find(|l| &*l.ty == BUFFER_FULL && matches!(l.cb, Cb::Handler(_)))
+            .map(|l| l.removed.clone())
+    });
+    if let Some(flag) = removed {
+        events::remove_listener(&shared, &recv, &flag);
+    }
+    Ok(JsValue::undefined())
 }
 
 fn handler_get(ty: &'static str, this: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {

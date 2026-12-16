@@ -82,7 +82,7 @@ const NAMES: &str = r#"(() => {
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
         "CustomElementRegistry","customElements",
-        "PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceResourceTiming",
+        "PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceMark","PerformanceMeasure","PerformanceResourceTiming",
         "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
         "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
         "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
@@ -1556,5 +1556,335 @@ fn a_wrapped_getter_can_delegate_after_the_first_script() {
                 "true,after,1"
             );
         }
+    });
+}
+
+#[test]
+fn resource_timing_refills_with_the_original_entries_after_a_listener_grows_the_buffer() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          const seen=[], notices=[];
+          performance.setResourceTimingBufferSize(1);
+          const observer=new PerformanceObserver(l=>seen.push(...l.getEntries()));
+          observer.observe({type:"resource"});
+          performance.addEventListener("resourcetimingbufferfull",()=>{
+              notices.push(performance.getEntriesByType("resource").length);
+              performance.setResourceTimingBufferSize(3);
+          });
+        "#,
+        )
+        .unwrap();
+        for name in ["a", "b", "c"] {
+            c.record_timing(name, "script");
+        }
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval(
+                r#"
+          const saved=performance.getEntriesByType("resource");
+          notices.join()==="1" && seen.length===3 && saved.length===3 &&
+          saved.every((v,i)=>v===seen[i]) && saved.map(v=>v.name).join()==="a,b,c"
+        "#
+            ),
+            Ok(Value::Bool(true))
+        );
+    });
+}
+
+#[test]
+fn resource_timing_clear_in_the_handler_preserves_waiting_records_in_order() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          const received=[];
+          const names=()=>performance.getEntriesByType("resource").map(e=>e.name).join();
+          performance.setResourceTimingBufferSize(1);
+          performance.onresourcetimingbufferfull=()=>{
+              received.push(names());
+              performance.clearResourceTimings();
+          };
+        "#,
+        )
+        .unwrap();
+        for name in ["one", "two", "three"] {
+            c.record_timing(name, "img");
+        }
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval("received.join()+'|'+names()"),
+            Ok(Value::String("one,two|three".into()))
+        );
+    });
+}
+
+#[test]
+fn resource_timing_stops_without_progress_and_allows_the_next_overflow_to_notify() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          let notices=0;
+          performance.setResourceTimingBufferSize(0);
+          performance.onresourcetimingbufferfull=()=>{++notices};
+        "#,
+        )
+        .unwrap();
+        for name in ["first", "next"] {
+            c.record_timing(name, "script");
+            c.flush_timeline().unwrap().unwrap();
+        }
+        assert_eq!(
+            c.eval("notices===2 && !performance.getEntriesByType('resource').length"),
+            Ok(Value::Bool(true))
+        );
+    });
+}
+
+#[test]
+fn user_timing_queries_and_observer_options_convert_in_order_before_registration() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(r#"
+            const order=[], rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+            const asKey=(v)=>({toString(){order.push(v);return v}});
+            let passed=false;
+            const obs=new PerformanceObserver(list=>{
+                passed=list.getEntriesByName("a","mark").length===1 &&
+                    rejects(()=>list.getEntriesByName()) && rejects(()=>list.getEntriesByType(Symbol()));
+            });
+            obs.observe({
+                get type(){order.push("type");return "mark"},
+                get entryTypes(){order.push("types");return undefined},
+                get buffered(){order.push("buffered");return false}
+            });
+            performance.mark("a");
+            performance.getEntriesByName(asKey("a"),asKey("mark"));
+            const errors=[()=>obs.observe({type:Symbol()}),
+                ()=>performance.getEntriesByName(),()=>performance.getEntriesByType(),
+                ()=>performance.setResourceTimingBufferSize(),()=>performance.setResourceTimingBufferSize(1n),
+                ()=>performance.getEntriesByType(Symbol())].every(rejects);
+        "#).unwrap();
+        assert_eq!(
+            c.eval("order.join()+'|'+passed+'|'+errors"),
+            Ok(Value::String("buffered,types,type,a,mark|true|true".into()))
+        );
+    });
+}
+
+#[test]
+fn user_timing_sequence_conversion_precedes_type_and_does_not_replace_a_registration_on_error() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        assert_eq!(
+            c.eval(
+                r#"
+          const events=[], observer=new PerformanceObserver(()=>{});
+          observer.observe({entryTypes:["measure"]});
+          try{
+              observer.observe({
+                  get entryTypes(){return [{toString(){events.push("item");return "mark"}}]},
+                  get type(){events.push("type");throw new Error("stop")}
+              });
+          }catch(e){events.push(e.message)}
+          try{observer.observe({entryTypes:"mark"})}catch(e){events.push(e.name)}
+          performance.mark("only a mark");
+          performance.measure("still observed");
+          events.push(observer.takeRecords().map(e=>e.name).join());
+          events.join()
+        "#
+            ),
+            Ok(Value::String(
+                "item,type,stop,TypeError,still observed".into()
+            ))
+        );
+    });
+}
+
+#[test]
+fn user_timing_entries_keep_their_brand_and_identity_through_buffers_and_observers() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+            const obs=new PerformanceObserver(()=>{});
+            obs.observe({entryTypes:["mark","measure"]});
+            const d={v:3};
+            const mark=performance.mark("a",{startTime:2,detail:d});
+            const measure=performance.measure("b",{start:"a",end:8,detail:d});
+            d.v=99;
+            const batch=obs.takeRecords();
+            const buffered=new PerformanceObserver(()=>{});
+            buffered.observe({type:"mark",buffered:true});
+            const record=buffered.takeRecords()[0];
+        "#,
+        )
+        .unwrap();
+        assert_eq!(c.eval(r#"
+            mark instanceof PerformanceMark && measure instanceof PerformanceMeasure &&
+            mark instanceof PerformanceEntry && measure instanceof PerformanceEntry &&
+            Object.prototype.toString.call(mark)==="[object PerformanceMark]" &&
+            batch[0]===mark && batch[1]===measure && record===mark &&
+            mark===performance.getEntriesByName("a")[0] && measure===performance.getEntriesByType("measure")[0] &&
+            measure.duration===6 && mark.detail.v===3 && measure.detail!==mark.detail &&
+            measure.toJSON().detail===measure.detail && mark.toJSON()!==mark.toJSON()
+        "#),Ok(Value::Bool(true)));
+    });
+}
+
+#[test]
+fn user_timing_detached_marks_clone_detail_without_notifying_or_consuming_a_slot() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        assert_eq!(c.eval(r#"
+            const obs=new PerformanceObserver(()=>{});
+            obs.observe({type:"mark"});
+            const d={data:[4,5]};
+            class Special extends PerformanceMark {}
+            const value=new Special("off",{startTime:12,detail:d});
+            const untouched=!obs.takeRecords().length && !performance.getEntriesByName("off").length;
+            d.data[0]=0;
+            for(let i=0;i<256;i++)performance.mark("in");
+            const last=new PerformanceMark("detached");
+            const error=fn=>{try{fn()}catch(e){return e.name}};
+            untouched && value instanceof Special && value instanceof PerformanceEntry &&
+            value.name==="off" && value.entryType==="mark" && value.duration===0 &&
+            value.startTime===12 && value.detail.data[0]===4 && last.detail===null &&
+            error(()=>performance.mark("full"))==="QuotaExceededError" &&
+            error(()=>new PerformanceMark("big".repeat(500)))==="QuotaExceededError" &&
+            error(()=>new PerformanceMark())==="TypeError" &&
+            error(()=>new PerformanceMark("bad",{startTime:-1}))==="TypeError" &&
+            error(()=>new PerformanceMark("no",{detail:()=>{}}))==="DataCloneError" &&
+            obs.takeRecords().length===256
+        "#),Ok(Value::Bool(true)));
+    });
+}
+
+#[test]
+fn user_timing_entry_prototypes_and_json_do_not_trust_page_objects() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        assert_eq!(
+            c.eval(
+                r#"
+            const fails=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+            const poison=()=>{throw Error("page operation")};
+            const illegal=[PerformanceEntry,PerformanceResourceTiming,PerformancePaintTiming,
+                PerformanceNavigationTiming,PerformanceMeasure].every(K=>fails(()=>new K()));
+            const fake=Object.create(PerformanceMark.prototype);
+            Object.defineProperty(fake,"name",{get:poison});
+            const branded=fails(()=>fake.toJSON());
+            const Mark=PerformanceMark;
+            Object.setPrototypeOf(Mark,class { constructor(){poison()} });
+            Object.defineProperty(PerformanceEntry.prototype,"name",{set:poison});
+            globalThis.PerformanceMark=poison;
+            globalThis.structuredClone=poison;
+            Object.keys=poison;
+            const a=performance.mark("yes",{detail:42});
+            const b=new Mark("detached",{detail:"ok"});
+            const json=a.toJSON();
+            json.name="changed";
+            illegal && branded && a.name==="yes" && a instanceof Mark &&
+              json.detail===42 && b.toJSON().detail==="ok" &&
+              performance.getEntriesByType("navigation")[0].toJSON().entryType==="navigation"
+        "#
+            ),
+            Ok(Value::Bool(true))
+        );
+    });
+}
+
+#[test]
+fn resource_timing_events_target_the_original_performance_object_in_registration_order() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          const p=performance, log=[];
+          const check=label=>function(e){
+              const valid=this===p && e.target===p && e.currentTarget===p &&
+                  e.composedPath().length===1 && e.composedPath()[0]===p;
+              log.push(label+":"+valid);
+          };
+          p.setResourceTimingBufferSize(0);
+          p.onresourcetimingbufferfull=check("old");
+          p.addEventListener("resourcetimingbufferfull",check("listener"));
+          p.onresourcetimingbufferfull=check("new");
+          globalThis.performance={};
+          EventTarget.prototype.dispatchEvent=()=>{throw new Error("patched dispatch")};
+        "#,
+        )
+        .unwrap();
+        c.record_timing("one", "script");
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval("log.join()"),
+            Ok(Value::String("new:true,listener:true".into()))
+        );
+    });
+}
+
+#[test]
+fn resource_timing_events_share_listener_limits_and_propagation_with_event_target() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        assert_eq!(
+            c.eval(
+                r#"
+          const p=performance, type="resourcetimingbufferfull", log=[];
+          const once=e=>{log.push("once");e.stopImmediatePropagation()};
+          const emit=()=>p.dispatchEvent(new Event(type));
+          EventTarget.prototype.addEventListener.call(p,type,once,{once:true});
+          p.onresourcetimingbufferfull=()=>log.push("first");
+          emit();emit();
+          p.onresourcetimingbufferfull=null;
+          emit();
+          const event=new Event("other",{cancelable:true});
+          p.addEventListener("other",e=>{log.push(e.target===p);e.preventDefault()});
+          log.push(EventTarget.prototype.dispatchEvent.call(p,event));
+          p instanceof EventTarget && log.join()==="once,first,true,false" &&
+            event.target===p && event.currentTarget===null
+        "#
+            ),
+            Ok(Value::Bool(true))
+        );
+    });
+}
+
+#[test]
+fn resource_timing_handler_quota_is_atomic_and_removal_frees_the_slot() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        assert_eq!(
+            c.eval(
+                r#"
+          const p=performance, first=()=>{};
+          p.addEventListener("type",first);
+          for(let i=1;i<1024;i++)p.addEventListener("type",()=>{});
+          let failure;
+          try{p.onresourcetimingbufferfull=first}catch(e){failure=e.name}
+          const empty=p.onresourcetimingbufferfull===null;
+          p.removeEventListener("type",first);
+          p.onresourcetimingbufferfull=first;
+          p.onresourcetimingbufferfull=null;
+          p.addEventListener("type",first);
+          failure==="QuotaExceededError" && empty && !p.onresourcetimingbufferfull
+        "#
+            ),
+            Ok(Value::Bool(true))
+        );
     });
 }

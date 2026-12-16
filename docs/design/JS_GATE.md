@@ -557,7 +557,9 @@ lists the shared properties in definition order. Examples include
   can also install them through the private driver. An item follows its
   original record, even when another item is removed. Closing the dispatch
   detaches every item. An accepted string read queues its snapshot on the
-  original job queue before the store is released.
+  original job queue before the store is released. The first read of
+  DataTransfer.files requests the private FileList constructor from the
+  picker installer without triggering a host request.
 - `picker.js` installs FileList and the input selection, value and picker
   operations. A trusted picker click uses the same installer. File selection
   and accepted external drops use the private Blob byte operation.
@@ -568,8 +570,8 @@ lists the shared properties in definition order. Examples include
   `CustomElementRegistry`. Only the first successful definition connects the
   registry to the construction, adoption and reaction hooks. References saved
   before that point keep working, including when their prototypes are frozen.
-- `timeline.js` installs PerformanceObserver and the timeline methods on the
-  original performance object. The first read drains the bounded native buffer,
+- `timeline.js` installs PerformanceObserver, PerformanceMark, PerformanceMeasure
+  and the timeline methods on the original performance object. The first read drains the bounded native buffer,
   using the initial document URL even after same-document navigation. Neither
   a paint nor a call to `performance.now()` installs the binding.
 - `permissions.js` installs the clipboard, permission snapshots, activation and
@@ -953,7 +955,12 @@ a Blob or File part. The script Fetch host refuses any body over 1 MiB before tr
 The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
 the host reserves credential and protocol fields. `Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.
-`Request` and `Response` support `clone`, `bodyUsed`, `text`, `json` and `arrayBuffer`.
+`Request` and `Response` support `clone`, `bodyUsed`, `text`, `json`, `bytes`, `blob`,
+`arrayBuffer` and `formData`. The last reads URL-encoded pairs or a flat CRLF-delimited
+multipart form starting with a boundary line. It preserves duplicate names, UTF-8 text
+and binary files in entry order. File parts with no type default to `text/plain`.
+Malformed multipart data, missing or unsupported media types and oversized form bodies
+reject with `TypeError`. Form parsing does not enable multipart navigation.
 Constructed responses support `Response.json`, `Response.redirect` and `Response.error`.
 An HTTP error status resolves normally. A network or access failure rejects with TypeError.
 
@@ -1310,7 +1317,11 @@ preedit text. There is no rich text toolbar or undo.
 Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Meta+V. Copy, cut
 and paste use string DataTransfer items. CopyRequested remains the host output. Within the page
 a primary pointer drag starts at four CSS pixels. Cancel dragover to accept a drop. Only dragstart
-can set the strings and only drop can read them after that. setDragImage is accepted without
+can add strings and files to the drag and only drop can read them after that.
+DataTransfer.items preserves mixed insertion order. clearData removes text,
+while items.clear removes files as well. The files getter returns a FileList
+snapshot that an input can accept. Closing the dispatch prevents further reads
+from that transfer. setDragImage is accepted without
 painting. View::drop_external delivers only host-supplied text and file bytes.
 It requires a target in the current page that accepts dragover. Protected items
 do not expose file contents. No cross-frame drags or OS data access are implicit.
@@ -1333,6 +1344,12 @@ The host manages the OS window. PermissionStatus is a snapshot.
 
 ### Performance timeline and messaging
 
+Recorded marks and measures retain one public PerformanceEntry object across
+queries and observer delivery. The timeline stores up to 256 user entries.
+`new PerformanceMark(name, options)` creates a detached mark without adding
+it to the timeline or notifying an observer. It uses the same limit of 1,024
+UTF-16 units for names and the same structured-clone limits for detail.
+
 PerformanceObserver reads User Timing, navigation, resource and paint entries on the
 performance.now clock. It supports entryTypes or type with buffered delivery. A pump delivers
 completed network images, stylesheets, fonts, external classic scripts and Fetch responses.
@@ -1340,6 +1357,11 @@ First paint is recorded by render, first contentful paint when the list includes
 image. The navigation entry follows ready-state changes, DOMContentLoaded and load, and
 reaches observers after load dispatch. Times use the last pump clock, so several milestones
 can share a timestamp. Unavailable network phases and sizes are zero.
+The resource buffer defaults to 250 entries and can grow to 1,024. Up to
+512 additional entries wait for the resourcetimingbufferfull handler. If it
+clears or enlarges the buffer, entries move into the new space in order.
+A notification that frees no space drops the remaining overflow. Observers
+receive each timing once, independently of these buffers.
 Only a basic Fetch response exposes body length and status. Other origins stay redacted even
 when a response has Timing-Allow-Origin until the loaders carry a verified result through
 every hop.
@@ -1660,7 +1682,10 @@ positions for blocked markup, so those fields remain empty or zero. Style change
 are reported from the final connected DOM at a rendering update. Listeners receive
 the document event and observers receive the corresponding local report.
 Trusted Types provides the factory and realm-local brands. The factory builds each value
-without invoking a constructor that page code can replace. Introspection uses the document's
+without invoking a constructor that page code can replace. Omitted policy options
+supply no callbacks, even when Object.prototype has callback names. Script URL
+outputs replace isolated UTF-16 surrogates with U+FFFD. HTML and script
+values keep their original UTF-16 units. Introspection uses the document's
 handler table and distinct attribute and element namespaces. Enforcement of the two policy
 directives is still a core task in part 17. Sanitizer removes foreign trees,
 active and raw-text containers, templates and custom elements even if explicitly requested.

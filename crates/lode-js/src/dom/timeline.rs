@@ -135,10 +135,14 @@ fn initial_url(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("timeline.js"),
-    hooks: &[take, initial_url],
+    hooks: &[take, initial_url, super::event_handlers::buffer_handler],
 };
 
-pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<()> {
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    event_target: &boa_engine::JsObject,
+) -> JsResult<()> {
     use super::lazy::{self, HIDDEN, METHOD, READ_ONLY};
     let g = ctx.global_object();
     let Some(p) = g
@@ -147,15 +151,25 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
     else {
         return Ok(());
     };
+    let Some(mark) = ctx.get_data::<crate::event_loop::DetachedMark>() else {
+        return Ok(());
+    };
+    let detached = mark.0.clone();
+    p.set_prototype(Some(event_target.clone()));
     ctx.insert_data(Timeline::default());
     let original = lazy::capture(
         ctx,
-        r#"Object.freeze({__proto__:null,
+        r#"detached=>Object.freeze({__proto__:null,detached,
         p:performance,mark:performance.mark,measure:performance.measure,user:performance.getEntries,
-        min:Math.min,max:Math.max,number:Number,
+        min:Math.min,max:Math.max,
         each:Function.call.bind(Map.prototype.forEach),
         size:Function.call.bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get)
     })"#,
+    )?;
+    let original = original.as_callable().ok_or_else(super::illegal)?.call(
+        &JsValue::undefined(),
+        &[detached],
+        ctx,
     )?;
     let ensure = lazy.defer_with(
         ctx,
@@ -164,6 +178,8 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
             (&g, "PerformanceObserver", HIDDEN),
             (&g, "PerformanceObserverEntryList", HIDDEN),
             (&g, "PerformanceEntry", HIDDEN),
+            (&g, "PerformanceMark", HIDDEN),
+            (&g, "PerformanceMeasure", HIDDEN),
             (&g, "PerformanceResourceTiming", HIDDEN),
             (&g, "PerformanceNavigationTiming", HIDDEN),
             (&g, "PerformancePaintTiming", HIDDEN),

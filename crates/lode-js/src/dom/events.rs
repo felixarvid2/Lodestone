@@ -58,8 +58,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use boa_engine::object::ConstructorBuilder;
 use boa_engine::object::builtins::JsArray;
+use boa_engine::object::{ConstructorBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{
     Context, JsData, JsError as BoaError, JsNativeError, JsObject, JsResult, JsString, JsValue,
@@ -237,7 +237,10 @@ impl EventsShared {
             store: Gc::new(Store {
                 map: GcRefCell::new(HashMap::new()),
             }),
-            total: Rc::new(Cell::new(0)),
+            total: ctx
+                .get_data::<ListenerTotal>()
+                .map(|t| t.0.clone())
+                .unwrap_or_default(),
             frames: RefCell::new(Vec::new()),
             pending_host: RefCell::new(None),
             reports: RefCell::new(EventReports::default()),
@@ -494,7 +497,7 @@ pub(super) fn push_listener(shared: &Rc<Shared>, recv: &Recv, l: Listener) -> Js
 }
 
 /// Removes the listener whose `removed` flag is `flag` from `recv`'s list.
-fn remove_listener(shared: &Rc<Shared>, recv: &Recv, flag: &Rc<Cell<bool>>) {
+pub(super) fn remove_listener(shared: &Rc<Shared>, recv: &Recv, flag: &Rc<Cell<bool>>) {
     let removed = write_list(shared, recv, |list| {
         match list.iter().position(|x| Rc::ptr_eq(&x.removed, flag)) {
             Some(i) => {
@@ -714,16 +717,29 @@ fn construct_event_target(
     Ok(standalone(&shared, proto).into())
 }
 
-pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {
-    JsObject::from_proto_and_data(
-        proto,
-        EventTargetData {
+impl EventTargetData {
+    fn new(total: Rc<Cell<usize>>) -> Self {
+        Self {
             media: Default::default(),
             listeners: GcRefCell::new(TargetListeners::default()),
             count: Cell::new(0),
-            total: shared.events.total.clone(),
-        },
-    )
+            total,
+        }
+    }
+}
+
+// The event loop creates performance before a document exists. Share the
+// same listener budget when the document attaches, preserving object identity.
+struct ListenerTotal(Rc<Cell<usize>>);
+
+pub(crate) fn performance_object(ctx: &mut Context) -> ObjectInitializer<'_> {
+    let total = Rc::new(Cell::new(0));
+    ctx.insert_data(ListenerTotal(total.clone()));
+    ObjectInitializer::with_native_data(EventTargetData::new(total), ctx)
+}
+
+pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {
+    JsObject::from_proto_and_data(proto, EventTargetData::new(shared.events.total.clone()))
 }
 
 // ---- the driver ----

@@ -1,6 +1,6 @@
 // Trusted bootstrap. Keep the network constructors private and route every
 // request and every request-header edit through the host's normalizer.
-(function (P, expose, C, beacon, blobBytes, encodeParts, uploadBytes, formControls) {
+(function (P, expose, C, beacon, blobBytes, encodeParts, uploadBytes, formControls, decodeForm) {
     "use strict";
     const RawRequest=C.RawRequest, start=C.start, streams=C.streams;
     const get=P.weakMapGet, set=P.weakMapSet, WeakMap=P.WeakMap;
@@ -21,7 +21,7 @@
     const add = (a, v) => { a[a.length] = v; };
     const removeAt = (a, i) => { for (let j = i; j < a.length - 1; ++j) a[j] = a[j + 1]; a.length--; };
     const keys=P.keys, create=P.create, define=P.defineProperty;
-    const apply=P.reflectApply, iterator=P.iterator, tag=C.tag;
+    const apply=P.reflectApply, iterator=P.iterator, tag=P.toStringTag;
     const Type=P.TypeError, Range=P.RangeError, finite=P.isFinite;
     const stringify=P.stringify, parse=P.parse, exec=P.regexpExec;
     const token = (re, value) => exec(re, value) !== null;
@@ -54,7 +54,7 @@
         if(typeof value==="symbol")throw new Type("Cannot convert symbol to string");
         return str(value);
     }
-    const scalar=value=>C.wellFormed(domString(value));
+    const scalar=value=>P.wellFormed(domString(value));
     function headerName(name) {
         const k = domString(name);
         if (k.length > 65536 || !token(/^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/, k))
@@ -567,6 +567,19 @@
             async json(){
                 const s=required(store,this);
                 return parse(readText(s.upload?(await owned(bufferStream(s))).data:consume(s)));
+            },
+            async formData(){
+                const s=required(store,this),data=s.upload?(await owned(bufferStream(s))).data:consume(s);
+                const bytes=blobBytes(data,"isBlob")?blobBytes(data,true)[1]:data;
+                const fields=decodeForm(bytes,find(s.headers,"content-type")??"");
+                const form=new FormData(), entries=get(formData,form);
+                for(let i=0;i<fields.length;i+=4){
+                    const name=fields[i],raw=fields[i+1],filename=fields[i+2];
+                    const value=filename===undefined?raw:
+                        blobBytes(raw,"fromBytes",fields[i+3],filename,P.dateTime(new P.Date()));
+                    entries.size=appendPair(entries.list,entries.size,tuple(name,value));
+                }
+                return form;
             },
             async blob(){
                 const s=required(store,this);

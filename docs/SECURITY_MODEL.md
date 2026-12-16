@@ -1754,8 +1754,11 @@ to 512 KiB of UTF-8 and 32 host files totalling at most 1 MiB. File names and MI
 types have the same 255-byte limits and path checks as file selection.
 Protected drag events expose types only. File construction is deferred until the target
 accepts the drop by canceling dragover.
-A drag store has at most 64 items and 524288 UTF-16 code units. Earlier event facades close
-after dispatch. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
+A drag store has at most 64 items including files and 524288 UTF-16 code units of text.
+Script may add genuine File objects in write mode, up to 32 files and 1 MiB of file data.
+Each script file name and MIME type is limited to 255 UTF-16 units. Host file checks
+still apply independently to external drops. Earlier event facades close after dispatch.
+A FileList copied into a file input during an accepted drop retains the permitted files. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
 
 ### Performance timeline and messaging
 
@@ -2340,6 +2343,10 @@ these facts:
   responses accept up to 1 MiB of binary or UTF-8 data, including multipart overhead.
   `FormData` stores at most 1024 fields with a combined budget of 1,048,576 units.
   Text, names and media types count UTF-16 units and file contents count bytes.
+  `Request.formData()` and `Response.formData()` read at most 1 MiB of encoded bytes
+  and use the same field and Blob limits. Multipart decoding accepts a 1–70 byte
+  boundary, at most 128 header lines and 64 KiB of headers per part. It checks the
+  complete body before creating any files. Part headers never become network headers.
   Binary `FormData` file parts have one core entry, `lode_js::dom::fetch::encode_form_data`:
   at most 1024 parts and 1 MiB for the encoded body (delimiters and part headers
   included), checked before the body is built. Names and file names escape `"`, CR and
