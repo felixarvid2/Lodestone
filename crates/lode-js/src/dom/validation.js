@@ -1,97 +1,26 @@
 // Called before the custom element registry is exposed. Control data used by
 // submission and selectors lives in the document, not on script-settable fields.
-(function(op,owner,collection,checkSubmitter){
+(function(op,owner,collection){
     "use strict";
     // Private collections are used only through methods taken before any page script.
-    const weakSetHas=Function.call.bind(WeakSet.prototype.has),weakSetAdd=Function.call.bind(WeakSet.prototype.add),weakSetDelete=Function.call.bind(WeakSet.prototype.delete);
     const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String, E=DOMException, bare=Object.setPrototypeOf;
     const get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set);
-    const attr=bind(Element.prototype.getAttribute),dispatch=bind(EventTarget.prototype.dispatchEvent);
-    const focus=bind(HTMLElement.prototype.focus), EventCtor=Event;
+    const attr=bind(Element.prototype.getAttribute);
     const Invalid=TypeError, apply=Reflect.apply;
     const contains=bind(Node.prototype.contains);
     const connected=bind(Object.getOwnPropertyDescriptor(Node.prototype,"isConnected").get);
     const slots=new WeakMap(), hosts=new WeakMap(), controls=bare([],null), key={__proto__:null};
-    const validSlots=new WeakMap(),stateSlots=new WeakMap();
+    const stateSlots=new WeakMap();
     function requireSlot(table,o){
         const value=get(table,o);
         if(!value)throw new Invalid("Illegal invocation");
         return value;
     }
     const internalsHost=o=>requireSlot(slots,o);
-    const validityHost=o=>requireSlot(validSlots,o);
     const states=o=>requireSlot(stateSlots,o);
     const flags=["valueMissing","typeMismatch","patternMismatch","tooLong","tooShort","rangeUnderflow","rangeOverflow","stepMismatch","badInput","customError"];
-    function prop(p,k,read,write){def(p,k,{__proto__:null,get:read,set:write,configurable:true,enumerable:true})}
     function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true})}
     function fail(name){throw new E(name,name)}
-    const cache=new WeakMap();
-    class ValidityState{
-        constructor(t,el){if(t!==key)throw new Invalid();set(validSlots,this,el)}
-        get valid(){return !op(validityHost(this),0)}
-    }
-    flags.forEach((name,i)=>prop(ValidityState.prototype,name,function(){return !!(op(validityHost(this),0)&(1<<i))}));
-    const validity=el=>{
-        let v=get(cache,el);
-        if(!v){v=new ValidityState(key,el);set(cache,el,v)}
-        return v;
-    };
-    const validating=new WeakSet();
-    function check(el,report,form=false,interactive=false){
-        if(weakSetHas(validating,el))return false;
-        weakSetAdd(validating,el);
-        try{
-            let first=null,valid=true;
-            // A snapshot, without prototype: invalid event listeners may change the form.
-            const list=bare([],null);
-            if(form){const all=collection(el,0),n=all.length;for(let i=0;i<n;i++)list[i]=all[i];}
-            else list[0]=el;
-            for(let i=0;i<list.length;i++){
-                const c=list[i];
-                if(!op(c,1))continue;
-                if(interactive)op(c,9);
-                if(!op(c,0))continue;
-                valid=false;
-                if(dispatch(c,new EventCtor("invalid",{__proto__:null,cancelable:true}))&&!first)first=c;
-            }
-            if(first&&report){op(first,4);focus(first)}
-            return valid;
-        }finally{weakSetDelete(validating,el)}
-    }
-    const form=HTMLFormElement.prototype,input=HTMLInputElement.prototype;
-    const request=bind(form.requestSubmit);
-    method(form,"requestSubmit",function(button){
-        if(button!=null)checkSubmitter(this,button);
-        if(attr(this,"novalidate")!==null||(button&&attr(button,"formnovalidate")!==null)||check(this,true,true,true))request(this,button);
-    });
-    function reflect(p,k,name,bool){
-        prop(p,k,function(){return bool?attr(this,name)!==null:attr(this,name)??""},function(v){
-            if(bool)this.toggleAttribute(name,!!v);else this.setAttribute(name,v)
-        });
-    }
-    reflect(form,"noValidate","novalidate",true);
-    for(const k of ["min","max","step","pattern"])reflect(input,k,k,false);
-    for(const p of [input,HTMLTextAreaElement.prototype]){
-        for(const k of ["maxLength","minLength"]){
-            const name=k.toLowerCase();
-            prop(p,k,function(){return attr(this,name)===null?-1:+attr(this,name)},function(v){if(v<0)fail("IndexSizeError");this.setAttribute(name,v|0)});
-        }
-    }
-    for(const p of [input,HTMLButtonElement.prototype])reflect(p,"formNoValidate","formnovalidate",true);
-    for(const ctor of [HTMLFieldSetElement,HTMLOutputElement,HTMLObjectElement]){
-        prop(ctor.prototype,"form",function(){return owner(this)});
-        reflect(ctor.prototype,"name","name",false);
-    }
-    reflect(HTMLFieldSetElement.prototype,"disabled","disabled",true);
-    for(const ctor of [HTMLInputElement,HTMLTextAreaElement,HTMLSelectElement,HTMLButtonElement,HTMLFieldSetElement,HTMLOutputElement,HTMLObjectElement,HTMLFormElement]){
-        const p=ctor.prototype;
-        prop(p,"validity",function(){return validity(this)});
-        prop(p,"willValidate",function(){return op(this,1)});
-        prop(p,"validationMessage",function(){return op(this,2)});
-        method(p,"setCustomValidity",function(value){value=str(value);op(this,3,value,value?512:0)});
-        method(p,"checkValidity",function(){return check(this,false,p===form)});
-        method(p,"reportValidity",function(){return check(this,true,p===form)});
-    }
     function host(o){
         const el=internalsHost(o);
         if(!get(hosts,el)?.associated)fail("NotSupportedError");
@@ -143,7 +72,7 @@
     const fileName=bind(desc(File.prototype,"name").get),blobSize=bind(desc(Blob.prototype,"size").get);
     // Fetch is attached after the document. Its private installer is
     // available only in realms with a form data implementation.
-    let ensureFetch;
+    let ensureFetch,ensureConstraints;
     const history=bare([],null);
     let used=0,historySize=0;
     function fields(value){
@@ -178,11 +107,11 @@
         constructor(t,el){if(t!==key)throw new Invalid();set(slots,this,el);def(this,"states",{__proto__:null,value:new CustomStateSet(key,el)})}
         get form(){return owner(host(this))}
         get labels(){return collection(host(this),2)}
-        get validity(){return validity(host(this))}
+        get validity(){return ensureConstraints().validity(host(this))}
         get willValidate(){return op(host(this),1)}
         get validationMessage(){return op(host(this),2)}
-        checkValidity(){return check(host(this),false)}
-        reportValidity(){return check(host(this),true)}
+        checkValidity(){return ensureConstraints().check(host(this),false)}
+        reportValidity(){return ensureConstraints().check(host(this),true)}
         setValidity(errors={},message="",anchor){
             const el=host(this);let bits=0;
             for(let i=0;i<flags.length;i++)if(errors[flags[i]])bits|=1<<i;
@@ -216,9 +145,11 @@
         }
         return result;
     }
-    for(const K of [ElementInternals,CustomStateSet,ValidityState])def(globalThis,K.name,{__proto__:null,value:K,configurable:true,writable:true});
+    for(const K of [ElementInternals,CustomStateSet])def(globalThis,K.name,{__proto__:null,value:K,configurable:true,writable:true});
     return {
         __proto__:null, entries, host:internalsHost,
+        flags:Object.freeze(flags),
+        connectValidation(ensure){ensureConstraints=ensure},
         connectFormData(ensure){ensureFetch=ensure},
         init(el,associated){
             set(hosts,el,{__proto__:null,associated,form:null,disabled:false,items:bare([],null),size:0});

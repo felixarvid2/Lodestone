@@ -482,6 +482,7 @@ const EXERCISE: &str = r#"(() => {
         reg.set("h", hl);
         let r = J(hl.size, hl.has(other), hl.type, reg.size, reg.get("h") === hl, reg.has("h"));
         keep(hl.values()); keep(hl.entries()); keep(reg.entries()); keep(reg.keys()); keep(reg.values());
+        keep(hl.keys()); keep(hl[Symbol.iterator]()); keep(reg[Symbol.iterator]());
         r = J(r, hl.delete(other), hl.size);
         hl.clear(); reg.delete("h"); reg.clear();
         const seen = keep([]);

@@ -505,26 +505,166 @@ fn selection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     .into())
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    use boa_engine::{NativeFunction, Script, Source};
-    let factory =
-        Script::parse(Source::from_bytes(include_str!("forms.js")), None, ctx)?.evaluate(ctx)?;
-    let hooks = [
-        collection as super::Native,
+// Use the same bounded order as form.elements, without consulting the
+// page's live collection (its length is replaceable). Release the document
+// borrow before wrapping any nodes, and never expose the array.
+pub(super) fn control_snapshot(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let (form, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let ids = {
+        let doc = s.doc()?;
+        lode_dom::forms::form_controls(&doc, form)
+    };
+    let items = ids
+        .into_iter()
+        .map(|id| super::wrap(&s, id))
+        .collect::<JsResult<Vec<_>>>()?;
+    let list = boa_engine::object::builtins::JsArray::from_iter(items, ctx);
+    list.set_prototype(None);
+    Ok(list.into())
+}
+
+// Validate a control against the actual HTML element before invoking an
+// argument conversion. HTMLElement members also accept custom elements.
+fn receiver(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let obj = args.first().ok_or_else(illegal)?;
+    if let Some(tag) = args.get(1).and_then(JsValue::as_string) {
+        control(obj, &tag.to_std_string_lossy())?;
+    } else {
+        let (id, shared) = this_element(obj)?;
+        if !read(&shared, id, |d| d.is_html_element(id))? {
+            return Err(illegal());
+        }
+    }
+    Ok(JsValue::undefined())
+}
+
+// The option interface remains with the specialized select collection.
+pub(super) fn option_index(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
+    let doc = shared.doc()?;
+    if !doc.is_html_element(id) || !doc.is_element(id, "option") {
+        return Err(illegal());
+    }
+    let position = forms::select_of(&doc, id)
+        .and_then(|s| forms::options(&doc, s).into_iter().position(|n| n == id))
+        .unwrap_or(0);
+    Ok((position as u32).into())
+}
+
+fn count(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (form, shared) = control(args.first().ok_or_else(illegal)?, "form")?;
+    read(&shared, form, |d| {
+        JsValue::from(forms::form_controls(d, form).len() as u32)
+    })
+}
+
+pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("forms.js"),
+    hooks: &[
+        collection,
         owner,
         reset,
         focus,
         selection,
         super::numeric::convert,
-    ]
-    .map(|f| {
-        NativeFunction::from_fn_ptr(f)
-            .to_js_function(ctx.realm())
-            .into()
-    });
-    factory
-        .as_callable()
-        .ok_or_else(illegal)?
-        .call(&JsValue::undefined(), &hooks, ctx)?;
+        receiver,
+        control_snapshot,
+        count,
+    ],
+};
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    p: &super::Protos,
+) -> JsResult<()> {
+    use super::lazy::{self, ENUMERABLE as RW, METHOD, READ_ONLY};
+    const RO: u8 = RW | READ_ONLY;
+    let input = &p.input;
+    let area = &p.textarea;
+    let select = &p.select;
+    let option = &p.option;
+    let button = &p.button;
+    let form = &p.form;
+    let mut surface = Vec::new();
+    for (target, labels) in [
+        (input, true),
+        (area, true),
+        (select, true),
+        (option, false),
+        (button, true),
+    ] {
+        surface.extend([(target, "disabled", RW), (target, "form", RO)]);
+        if labels {
+            surface.extend([(target, "name", RW), (target, "labels", RO)]);
+        }
+    }
+    for target in [input, area, select] {
+        surface.push((target, "required", RW));
+    }
+    for target in [input, select] {
+        surface.push((target, "multiple", RW));
+    }
+    surface.extend([
+        (button, "value", RW),
+        (form, "name", RW),
+        (form, "target", RW),
+        (input, "valueAsNumber", RW),
+        (input, "valueAsDate", RW),
+        (input, "stepUp", METHOD),
+        (input, "stepDown", METHOD),
+    ]);
+    for target in [button, input] {
+        for key in ["formTarget", "formAction", "formMethod", "formEnctype"] {
+            surface.push((target, key, RW));
+        }
+    }
+    surface.extend([(&p.details, "open", RW), (&p.details, "name", RW)]);
+    for key in [
+        "inputMode",
+        "enterKeyHint",
+        "autocapitalize",
+        "autocorrect",
+        "spellcheck",
+        "inert",
+        "autofocus",
+    ] {
+        surface.push((&p.html_element, key, RW));
+    }
+    surface.extend([
+        (option, "defaultSelected", RW),
+        (area, "type", RO),
+        (select, "type", RO),
+        (form, "length", RO),
+        (input, "type", RW),
+        (button, "type", RW),
+    ]);
+    for target in [input, area] {
+        surface.extend([
+            (target, "placeholder", RW),
+            (target, "setRangeText", METHOD),
+            (target, "readOnly", RW),
+            (target, "select", METHOD),
+            (target, "setSelectionRange", METHOD),
+            (target, "selectionStart", RW),
+            (target, "selectionEnd", RW),
+            (target, "selectionDirection", RW),
+        ]);
+    }
+    surface.extend([
+        (&p.output, "type", RO),
+        (&p.output, "value", RW),
+        (&p.output, "defaultValue", RW),
+        (form, "reset", METHOD),
+        (&p.events.input, "getTargetRanges", METHOD),
+        (&p.html_element, "focus", METHOD),
+        (&p.html_element, "blur", METHOD),
+    ]);
+    let ops = lazy::capture(ctx, include_str!("forms_capture.js"))?;
+    lazy.defer_with(ctx, &BINDING, &surface, Some(ops))?;
     Ok(())
 }

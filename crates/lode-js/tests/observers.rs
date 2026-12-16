@@ -93,6 +93,47 @@ fn reactions_run_in_microtask_order_and_callback_writes_start_another_batch() {
 }
 
 #[test]
+fn token_writes_flush_custom_reactions_before_return_and_notify_before_later_promises() {
+    check(
+        r#"
+        class Tokens extends HTMLElement {
+            static get observedAttributes() { return ['class']; }
+            attributeChangedCallback(name, old, value) { out.push('changed', old, value); }
+        }
+        customElements.define('x-tokens',Tokens);
+        const el=document.createElement('x-tokens');
+        const mo=new MutationObserver(rs=>out.push('records',rs.length));
+        mo.observe(el,{attributes:true});
+        el.classList.add('first');
+        out.push('sync');
+        Promise.resolve().then(()=>out.push('then'));
+        el.classList.replace('first','second');
+    "#,
+        "changed||first|sync|changed|first|second|records|2|then",
+    );
+}
+
+#[test]
+fn invoker_target_writes_queue_at_the_setter_including_removal_in_the_callback() {
+    check(
+        r#"
+        const button=document.createElement('button');
+        const mo=new MutationObserver(records=>{
+            out.push(records.map(r=>r.attributeName).join());
+            if (records.length===2) button.commandForElement=null;
+        });
+        mo.observe(button,{attributes:true});
+        Promise.resolve().then(()=>out.push('before'));
+        button.commandForElement=p;
+        Promise.resolve().then(()=>out.push('after'));
+        button.popoverTargetElement=p;
+        out.push('sync');
+    "#,
+        "sync|before|commandfor,popovertarget|after|commandfor",
+    );
+}
+
+#[test]
 fn disconnect_and_reobserve_replace_rules_without_replaying_edits() {
     check(
         r#"

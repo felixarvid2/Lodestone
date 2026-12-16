@@ -118,7 +118,7 @@ const RANGE_CAPTURE: &str = r#"(function(){
         fragment:bind(D.createDocumentFragment),append:bind(N.appendChild),insert:bind(N.insertBefore),
         remove:bind(N.removeChild),replace:bind(E.replaceChildren),rects:bind(E.getClientRects),
         Rect:DOMRect,rectData:bind(DOMRectReadOnly.prototype.toJSON),min:Math.min,max:Math.max,
-        Set,eachMap:bind(M.forEach),eachSet:bind(S.forEach),setHas:bind(S.has),setAdd:bind(S.add),
+        construct:Reflect.construct,Set,eachMap:bind(M.forEach),eachSet:bind(S.forEach),setHas:bind(S.has),setAdd:bind(S.add),
         setDelete:bind(S.delete),setClear:bind(S.clear),setSize:getter(S,"size"),
         setValues:bind(S.values),setEntries:bind(S.entries),mapSize:getter(M,"size"),
         mapEntries:bind(M.entries),mapValues:bind(M.values),mapKeys:bind(M.keys)
@@ -193,9 +193,10 @@ pub(super) fn install(
             super::forms::collection,
             super::forms::owner,
             super::collections::alias,
+            super::forms::option_index,
         ],
     )?;
-    super::image::install(ctx)?;
+    super::image::install(ctx, lazy, p)?;
     super::idle::install(ctx, lazy, &p.document)?;
     install_reader(ctx, lazy)?;
     Ok((nodes, ranges))

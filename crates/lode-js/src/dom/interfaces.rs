@@ -187,7 +187,6 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     )?;
     let fieldset = define(ctx, "HTMLFieldSetElement", Some(&html_element), |_| {})?;
     let output = define(ctx, "HTMLOutputElement", Some(&html_element), |_| {})?;
-    super::reflection::install(ctx)?;
     let object = define(ctx, "HTMLObjectElement", Some(&html_element), |_| {})?;
     let button = define(ctx, "HTMLButtonElement", Some(&html_element), |_| {})?;
     let form = define(

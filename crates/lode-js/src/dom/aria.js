@@ -1,29 +1,18 @@
 // Reflections on internals are defaults. They never write the author's attributes.
-(function(internalsHost){
+(function(P,share,K,references){
     "use strict";
-    const bind=f=>Function.call.bind(f), str=String, freeze=Object.freeze, Exception=DOMException, Invalid=TypeError;
-    const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
-    const type=getter(Node.prototype,"nodeType"),first=getter(Node.prototype,"firstChild"),
-        parent=getter(Node.prototype,"parentNode"),next=getter(Node.prototype,"nextSibling");
-    const docId=bind(Document.prototype.getElementById),fragmentId=bind(DocumentFragment.prototype.getElementById);
-    const slice=bind(String.prototype.slice);
-    const attr=bind(Element.prototype.getAttribute), put=bind(Element.prototype.setAttribute),
-        remove=bind(Element.prototype.removeAttribute),root=bind(Node.prototype.getRootNode);
-    const define=Object.defineProperty,bare=Object.setPrototypeOf,make=Object.create;
+    const str=P.String,freeze=P.freeze,Exception=P.DOMException,Invalid=P.TypeError;
+    const type=K.type,first=K.first,parent=K.parent,next=K.next,root=K.root;
+    const docId=K.docId,fragmentId=K.fragmentId,slice=P.stringSlice;
+    const attr=P.attr,put=P.attribute,remove=K.remove;
+    const define=P.defineProperty,bare=P.setPrototypeOf,make=P.create;
     function append(a,v){define(a,a.length,{__proto__:null,value:v,enumerable:true,writable:true,configurable:true})}
-    const slots=new WeakMap(),get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set);
+    const slots=new P.WeakMap(),get=P.weakMapGet,set=P.weakMapSet;
     function state(target){
         let s=get(slots,target);
         if(!s){s=make(null);set(slots,target,s)}
         return s;
     }
-    const names=("Atomic AutoComplete BrailleLabel BrailleRoleDescription Busy Checked ColCount ColIndex "+
-        "ColIndexText ColSpan Current Description Disabled DropEffect Expanded Grabbed HasPopup Hidden Invalid "+
-        "KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation Placeholder PosInSet "+
-        "Pressed ReadOnly Relevant Required RoleDescription RowCount RowIndex RowIndexText RowSpan "+
-        "Selected SetSize Sort ValueMax ValueMin ValueNow ValueText ActiveDescendant Controls DescribedBy "+
-        "Details ErrorMessage FlowTo LabelledBy Owns").split(" ");
-    const refs=["ActiveDescendant","Controls","DescribedBy","Details","ErrorMessage","FlowTo","LabelledBy","Owns"];
     function resolve(el,id){
         if(!id)return null;
         const scope=root(el),kind=type(scope);
@@ -62,46 +51,43 @@
         return result;
     }
     function install(proto,internal){
-        const owner=target=>internal?internalsHost(target):target;
+        const owner=target=>internal?K.host(target):target;
         function read(target,key){
             if(internal){owner(target);return state(target)[key]??null}
             return attr(target,key);
         }
         function write(target,key,value){
             if(internal){
-                owner(target);
+                const el=owner(target);
                 if(value!==null&&value.length>4096)throw new Exception("ARIA limit","QuotaExceededError");
                 state(target)[key]=value;
+                references(el,key,true,null);
             }else if(value===null)remove(target,key);
             else put(target,key,value);
-            delete state(target)["@"+key];
         }
-        for(const suffix of ["",...names]){
-            const key=suffix?"aria-"+suffix.toLowerCase():"role",prop=suffix?"aria"+suffix:"role";
-            Object.defineProperty(proto,prop,{__proto__:null,configurable:true,enumerable:true,
-                get(){return read(this,key)},
-                set(v){write(this,key,v==null?null:str(v))}
-            });
-            if(!refs.includes(suffix))continue;
-            const one=suffix==="ActiveDescendant";
-            Object.defineProperty(proto,prop+(one?"Element":"Elements"),{__proto__:null,configurable:true,enumerable:true,
+        for(let i=0;i<K.names.length;i++){
+            const prop=K.names[i],one=K.ends(prop,"Element"),many=K.ends(prop,"Elements");
+            const base=one?slice(prop,0,-7):many?slice(prop,0,-8):prop;
+            const key=prop==="role"?prop:"aria-"+P.lower(slice(base,4));
+            if(!one&&!many){
+                share(proto,prop,{__proto__:null,configurable:true,enumerable:true,
+                    get(){return read(this,key)},
+                    set(v){write(this,key,v==null?null:str(v))}
+                });
+                continue;
+            }
+            share(proto,prop,{__proto__:null,configurable:true,enumerable:true,
                 get(){
-                    const el=owner(this),value=read(this,key),s=state(this);
-                    if(value===null){delete s["@"+key];return null}
-                    let items=s["@"+key];
-                    if(items&&value===""){
-                        const scope=root(el);
-                        const result=[];
-                        for(let i=0;i<items.length;i++)if(root(items[i])===scope)append(result,items[i]);
-                        items=result;
-                    }else{
-                        delete s["@"+key];
-                        if(one)return resolve(el,value);
-                        items=resolveList(el,value);
+                    const el=owner(this),value=read(this,key);
+                    if(value===null)return null;
+                    if(value===""){
+                        const refs=references(el,key,internal);
+                        return one?(refs.length?refs[0]:null):freeze(refs);
                     }
-                    return one?(items.length?items[0]:null):freeze(items);
+                    return one?resolve(el,value):freeze(resolveList(el,value));
                 },
                 set(v){
+                    const el=owner(this);
                     if(v==null){write(this,key,null);return}
                     const items=bare([],null);
                     function add(ref){
@@ -111,11 +97,12 @@
                     }
                     if(one)add(v);
                     else for(const ref of v)add(ref);
-                    write(this,key,"");state(this)["@"+key]=items;
+                    write(this,key,"");
+                    references(el,key,internal,items);
                 }
             });
         }
     }
-    install(Element.prototype,false);
-    install(ElementInternals.prototype,true);
+    install(P.ElementPrototype,false);
+    install(K.internals,true);
 })

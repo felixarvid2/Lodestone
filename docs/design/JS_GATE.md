@@ -135,8 +135,8 @@ What Boa 0.22 allows for cutting this, checked against its source:
   `ProgressEvent`, `interaction.js` calls `document.getSelection()`, `ranges.js` binds the `Node`
   methods `walk.js` defines, `ranges.js` reads `DOMRect`) or are entered from Rust (`__lodeCustom`,
   `__lodeInput`, `__lodeFonts`, `__lodeIdle`, `__lodeMediaChange`), which forces them, or what
-  they depend on, to install early anyway. Six are now lazy, after the shims that read them were
-  changed to go through the host (see "Lazy bindings" below): canvas, style sheets, IndexedDB,
+  they depend on, to install early anyway. The first six became lazy after their callers were
+  changed to go through the host. They were canvas, style sheets, IndexedDB,
   streams with compression, URL patterns and layout observers. The ceiling of the approach:
   parsing the rarely used shims (canvas, ranges, walk, traversal, streams, XHR, fonts, sheets,
   layout observers, custom elements, idle, reader, geometry, media) is about half of the 16-frame
@@ -149,6 +149,33 @@ What Boa 0.22 allows for cutting this, checked against its source:
   percent at most.
 - **Switching off Boa's AST optimizer** around the trusted installs would save about its 1.3 percent;
   not done.
+
+### Startup after deferring additional JavaScript APIs (2026-12-16)
+
+All three revisions used the same `script_startup` fixture and release
+profile. Each Callgrind run used `LODE_MEASURE_RUNS=1` and collected
+`measured_startup_single` or `measured_startup_frames`. The table
+gives instruction counts. The single page column averages the warm-up and
+the measured load. The frame column counts one complete load of the parent
+and its 16 child documents.
+
+| Revision | One page | Page with 16 `srcdoc` frames |
+|---|---:|---:|
+| `585eab9a` | 522,781,505 | 9,583,445,152 |
+| `14806276` | 377,789,622 | 6,939,136,366 |
+| `6dc9fe73` | 235,067,046 | 4,555,013,238 |
+
+That is a reduction of 55.0% on the single page and 52.5% with frames.
+Repeating both measurements on the first and last binaries gave counts
+within 0.01% of the first runs. This checks repeatability within a build.
+The earlier measurements above show why the baseline matters across builds.
+
+These pages log one value per document. A page that uses an API pays its
+installation cost on first use. Page code may have changed descriptors by
+then, so each binding captures its dependencies before script runs and
+keeps all objects local to the realm. The first-use and eager comparison
+tests are in `crates/lode-js/tests/lazy_bindings.rs`. See
+[Lazy bindings](#lazy-bindings) for the surfaces and limitations.
 
 ### DOM micro-benchmark
 
@@ -399,6 +426,33 @@ lists the shared properties in definition order. Examples include
   script has read `visualViewport`. Resizing a window without observers needs no geometry
   binding. Forms, ranges and navigation bind method stand-ins without calling them.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `reflection.js` installs the token, dataset and link component members on
+  first use. Both HTML and SVG have their own dataset placeholder. A
+  temporary URL is read and written only through the original accessors.
+- `image.js` and `playback.js` install independently. Permanent media and
+  track constants remain eager. The image driver runs only for a pending
+  decode and a host checkpoint. The two bindings use each element's
+  original base URI and never issue a request themselves.
+- `tables.js` installs the row, cell and section members on first use.
+  Edits use the owning document and original tree operations. Native
+  position queries use the same traversal order as their live collections.
+- `markup/xml.js` installs the document factories, XMLSerializer and namespace
+  accessors on first use. DOMImplementation captures the original parser,
+  document and node operations. Namespace lookups read the DOM directly.
+- `forms.js` installs the control reflectors, selection, numeric stepping,
+  focus, output and reset on first use. Reset walks a private bounded
+  snapshot of the form's controls. The original URL and text operations
+  remain available even if a page replaces the public descriptors.
+- `constraints.js` installs validity, control constraints and interactive
+  submission on first use. Trusted activation and ElementInternals share
+  its original submission and validation paths. The early form association
+  record owns the flag order, without reading a public ValidityState.
+- `aria.js` installs the ARIA attributes and element references on
+  Element and ElementInternals. Direct references use weak generational
+  node IDs in the document. An attribute write, even to the same empty
+  string, clears that explicit list without changing internals defaults.
+  Every read checks the current tree scope. Removed and collected targets
+  cannot be replaced by a later element reusing the same node slot.
 - `attributes.js` installs `Element.attributes`, `Attr` and `NamedNodeMap` together.
   `traversal.js` captures the attribute operations when attaching the document. XPath uses
   the same private attribute cache. Ordinary node queries need no attribute wrappers.
@@ -1262,7 +1316,10 @@ last change for each target.
 
 CSS.highlights is a map-like HighlightRegistry. Each Highlight is a
 set-like collection of Range or StaticRange objects. Live ranges use
-the existing DOM position updates. Static ranges retain their endpoints.
+the existing DOM position updates. Static ranges read their endpoints once.
+The registry checks its receiver before converting names or changing the
+paint list. The set and map keep their original iterator aliases even if
+the page later replaces the public values or entries method.
 Backgrounds, glyph colors, text shadows and decorations come from the
 normal selector and declaration cascade for `::highlight(name)`. Priority
 orders the layers, registration order breaks ties, and selection is

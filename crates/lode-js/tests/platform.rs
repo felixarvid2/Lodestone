@@ -562,3 +562,509 @@ fn dialog_operations_require_an_actual_dialog() {
     "###,
     );
 }
+
+#[test]
+fn aria_references_do_not_survive_author_attribute_writes() {
+    check(
+        r###"
+        m.ariaControlsElements=[a,b];
+        m.ariaActiveDescendantElement=a;
+        m.setAttribute("ARIA-CONTROLS","");
+        ok(m.ariaControlsElements.length===0,"same-value attribute write");
+        ok(m.ariaActiveDescendantElement===a,"unrelated reference intact");
+        m.removeAttribute("aria-activedescendant");
+        m.setAttribute("aria-activedescendant","");
+        ok(m.ariaActiveDescendantElement===null,"remove and reinsert");
+        m.ariaLabelledByElements=[a];
+        ok(m.attributes.getNamedItem("aria-labelledby").value==="","empty attribute");
+        m.ariaLabelledBy="";
+        ok(m.ariaLabelledByElements.length===0,"reflected string write");
+        m.ariaControlsElements=[b];
+        throws("QuotaExceededError",()=>{m.ariaControlsElements=Array(257).fill(a)});
+        ok(m.ariaControlsElements[0]===b,"oversize write is atomic");
+        m.setAttribute("aria-controls","a b");
+        ok(m.ariaControlsElements[0]===a&&m.ariaControlsElements[1]===b,"id fallback");
+        class X extends HTMLElement{constructor(){super();this.i=this.attachInternals()}}
+        customElements.define("x-refs",X);
+        let x=d.createElement("x-refs");m.append(x);
+        x.ariaControlsElements=[b];x.i.ariaControlsElements=[a];
+        x.setAttribute("aria-controls","");
+        ok(!x.ariaControlsElements.length&&x.i.ariaControlsElements[0]===a,"independent defaults");
+        x.i.ariaControls="";
+        ok(!x.i.ariaControlsElements.length,"default was cleared");
+    "###,
+    );
+}
+#[test]
+fn aria_weak_targets_are_not_pinned_by_a_live_source() {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(|| {
+            let d = lode_html::parse_document("<!doctype html><body><main></main>").document;
+            let doc = Rc::new(RefCell::new(d));
+            let mut js = JsContext::new(Limits::default());
+            js.attach_document(doc.clone()).unwrap();
+            js.eval(
+                r#"const source=document.querySelector("main");(()=>{
+            const t=document.createElement("i");
+            source.append(t);source.ariaControlsElements=[t];
+            t.remove();
+        })();true"#,
+            )
+            .unwrap();
+            js.collect_garbage();
+            doc.borrow_mut().collect();
+            assert_eq!(js.tracked_wrappers(), 2, "only document and source");
+            assert_eq!(
+                js.eval(
+                    "source.append(document.createElement('i'));source.ariaControlsElements.length"
+                ),
+                Ok(Value::Number(0.))
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn validation_reflections_use_original_attributes_and_convert_lengths_once() {
+    check(
+        r###"
+        m.innerHTML='<form><input><textarea></textarea><button>Send</button></form>';
+        const f=m.firstChild,i=f.firstChild,button=f.lastChild,t=i.nextSibling;
+        function trap(){throw Error("unexpected attribute hook")}
+        Element.prototype.toggleAttribute=Element.prototype.setAttribute=trap;
+        let reads=0;
+        i.minLength={valueOf(){reads++;return reads===1?3:12}};
+        ok(i.minLength===3&&reads===1,"read once");
+        i.min=1;i.max=6;i.step=2;i.pattern="foo";t.maxLength=8;
+        f.noValidate=true;button.formNoValidate=true;i.formNoValidate=true;
+        ok(f.hasAttribute("novalidate")&&button.formNoValidate&&i.formNoValidate,"boolean");
+        ok(i.min==="1"&&i.max==="6"&&i.step==="2"&&i.pattern==="foo"&&t.maxLength===8,"strings");
+        throws("IndexSizeError",()=>{t.maxLength=-1});
+        ok(t.maxLength===8,"unchanged");
+        m.innerHTML='<textarea minlength="" maxlength="1e3"></textarea>';
+        ok(m.firstChild.minLength===-1 && m.firstChild.maxLength===-1,"invalid lengths");
+    "###,
+    );
+}
+
+#[test]
+fn validation_members_reject_an_unrelated_receiver_before_dispatch() {
+    check(
+        r###"
+        const proto=HTMLInputElement.prototype,btn=d.createElement("button");
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(proto,"validity").get.call(btn));
+        throws("TypeError",()=>proto.setCustomValidity.call(a,"x"));
+        throws("TypeError",()=>proto.checkValidity.call(a));
+        throws("TypeError",()=>HTMLFormElement.prototype.reportValidity.call(btn));
+        ok(btn.validity.valid,"unchanged");
+    "###,
+    );
+}
+
+#[test]
+fn validation_uses_one_private_snapshot_even_if_the_collection_is_changed() {
+    check(
+        r###"
+        m.innerHTML='<form><input required><input required></form>';
+        const f=m.firstChild,first=f.firstChild,last=f.lastChild;
+        let hits="",calls=0;
+        Object.defineProperty(HTMLCollection.prototype,"length",{configurable:true,get(){calls++;return 0}});
+        first.addEventListener("invalid",()=>{
+            hits+="1";
+            ok(!f.checkValidity(),"recursive check");
+            const extra=d.createElement("input");extra.required=true;f.append(extra);
+            extra.addEventListener("invalid",()=>{hits+="3"});
+        },{once:true});
+        last.addEventListener("invalid",()=>{hits+="2"});
+        ok(!f.checkValidity()&&hits==="12"&&!calls,"original controls");
+        ok(!f.checkValidity()&&hits==="1223"&&!calls,"new snapshot");
+    "###,
+    );
+}
+
+#[test]
+fn form_reset_and_output_use_original_node_operations() {
+    check(
+        r###"
+        m.innerHTML='<form><output>base</output><input value=one></form>';
+        const f=m.firstChild,o=f.firstChild,i=f.lastChild;
+        const text=Object.getOwnPropertyDescriptor(Node.prototype,"textContent");
+        function trap(){throw Error("replaced operation")}
+        Object.defineProperty(Node.prototype,"textContent",{get:trap,set:trap});
+        HTMLCollection.prototype[Symbol.iterator]=trap;
+        globalThis.String=trap;
+        i.value="two";o.value=42;
+        ok(text.get.call(o)==="42"&&o.value==="42"&&o.defaultValue==="base","private output");
+        o.defaultValue="three";
+        f.onreset=e=>e.preventDefault();f.reset();
+        ok(i.value==="two"&&o.value==="42","canceled");
+        f.onreset=null;f.reset();
+        ok(i.value==="one"&&text.get.call(o)==="three"&&o.defaultValue==="three","reset");
+    "###,
+    );
+}
+
+#[test]
+fn form_action_and_length_ignore_replaced_url_and_collection_accessors() {
+    check(
+        r###"
+        m.innerHTML='<form><button formaction="https://example.test/submit">Send</button></form>';
+        const f=m.firstChild,button=f.firstChild;
+        function trap(){throw Error("unexpected lookup")}
+        globalThis.URL=trap;
+        Object.defineProperty(Node.prototype,"ownerDocument",{get:trap});
+        Object.defineProperty(HTMLFormElement.prototype,"elements",{get:trap});
+        ok(button.formAction==="https://example.test/submit","target URL");
+        ok(f.length===1,"control count");
+    "###,
+    );
+}
+
+#[test]
+fn form_control_members_brand_before_converting_arguments() {
+    check(
+        r###"
+        const i=d.createElement("input"),t=d.createElement("textarea"),button=d.createElement("button");
+        let calls=0;
+        const value={toString(){++calls;return "x"},valueOf(){++calls;return 0}};
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"name").set.call(t,value));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype,"type").get.call(i));
+        throws("TypeError",()=>i.setRangeText.call(t,value));
+        throws("TypeError",()=>i.stepUp.call(t,value));
+        throws("TypeError",()=>HTMLFormElement.prototype.reset.call(button));
+        ok(calls===0&&!t.hasAttribute("name"),"no argument conversion");
+    "###,
+    );
+}
+
+#[test]
+fn xml_methods_keep_namespace_and_document_operations_after_page_replacements() {
+    check(
+        r###"
+        function trap(){throw Error("unexpected lookup")}
+        const title=Object.getOwnPropertyDescriptor(Document.prototype,"title").get;
+        const tag=Object.getOwnPropertyDescriptor(Node.prototype,"nodeName").get;
+        const parser=new DOMParser();
+        const doc=parser.parseFromString('<p:r xmlns:p="urn:p" p:l="ok" plain="v"/>',"text/xml");
+        const el=doc.documentElement;
+        Node.prototype.appendChild=Document.prototype.adoptNode=DOMParser.prototype.parseFromString=trap;
+        Element.prototype.getAttribute=Element.prototype.getAttributeNames=trap;
+        Object.defineProperty(Document.prototype,"title",{set:trap});
+        Object.defineProperty(Node.prototype,"nodeName",{get:trap});
+        globalThis.DOMParser=globalThis.TypeError=globalThis.String=trap;
+        const impl=d.implementation;
+        ok(impl===d.implementation&&impl.hasFeature(),"identity");
+        ok(el.prefix==="p"&&el.namespaceURI==="urn:p","prefix");
+        ok(el.getAttributeNS("urn:p","l")==="ok"&&el.getAttributeNS(null,"plain")==="v","namespace");
+        const x=impl.createHTMLDocument("Hello");
+        ok(title.call(x)==="Hello","title");
+        const dt=impl.createDocumentType("root"),y=impl.createDocument(null,"root",dt);
+        ok(y.doctype===dt&&tag.call(y.documentElement)==="root","tree");
+        ok(Document.parseHTMLUnsafe("<p>hi").querySelector("p").textContent==="hi","parse");
+    "###,
+    );
+}
+
+#[test]
+fn xml_brands_and_namespace_conversion_precede_lookups() {
+    check(
+        r###"
+        const doc=new DOMParser().parseFromString('<r xmlns:p="urn:p" p:a="v"/>',"application/xml");
+        const r=doc.documentElement,impl=d.implementation;
+        let ns=0,local=0;
+        ok(r.getAttributeNS({toString(){ns++;return "urn:p"}},{toString(){local++;return "a"}})==="v","converted");
+        ok(ns===1&&local===1,"once");
+        throws("TypeError",()=>impl.createDocument.call({},"","root"));
+        throws("TypeError",()=>impl.createHTMLDocument.call({},"Title"));
+        throws("TypeError",()=>impl.hasFeature.call({}));
+        throws("TypeError",()=>XMLSerializer.prototype.serializeToString.call({},r));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(Document.prototype,"contentType").get.call(r));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(Document.prototype,"implementation").get.call(r));
+        throws("TypeError",()=>Element.prototype.getAttributeNS.call(d,null,"x"));
+    "###,
+    );
+}
+
+#[test]
+fn xml_namespace_scopes_are_case_sensitive_and_default_namespaces_skip_attributes() {
+    check(
+        r###"
+        const doc=new DOMParser().parseFromString('<p:r xmlns:p="urn:p" xmlns="urn:d"><child xmlns:P="urn:P" P:A="up" p:b="low" xml:lang="sv" a="simple"/></p:r>',"text/xml");
+        const child=doc.documentElement.firstChild;
+        ok(child.lookupNamespaceURI("p")==="urn:p"&&child.lookupNamespaceURI("P")==="urn:P","prefix case");
+        ok(child.namespaceURI==="urn:d"&&child.prefix===null,"default");
+        ok(child.getAttributeNS("urn:P","A")==="up"&&child.getAttributeNS("urn:p","b")==="low","qualified");
+        ok(child.getAttributeNS("urn:p","A")===null&&child.getAttributeNS("urn:P","a")===null,"exact case");
+        ok(child.getAttributeNS(null,"a")==="simple"&&child.getAttributeNS("urn:d","a")===null,"unqualified");
+        ok(child.getAttributeNS("http://www.w3.org/XML/1998/namespace","lang")==="sv","xml prefix");
+        ok(doc.documentElement.getAttributeNS("http://www.w3.org/2000/xmlns/","xmlns")==="urn:d","declaration");
+        ok(d.body.lookupNamespaceURI(null)==="http://www.w3.org/1999/xhtml","HTML default");
+    "###,
+    );
+}
+
+#[test]
+fn table_edits_use_the_owner_document_and_survive_replaced_collection_members() {
+    check(
+        r###"
+        const doc=d.implementation.createHTMLDocument("Table"),table=doc.createElement("table");
+        doc.body.append(table);
+        const first=table.insertRow(),cell=first.insertCell(),rows=table.rows;
+        ok(first.ownerDocument===doc&&cell.ownerDocument===doc,"owner");
+        const last=table.createTFoot().insertRow();
+        function trap(){throw Error("unexpected table hook")}
+        HTMLCollection.prototype[Symbol.iterator]=Node.prototype.insertBefore=Element.prototype.remove=trap;
+        Object.defineProperty(HTMLCollection.prototype,"length",{get:trap});
+        Object.defineProperty(HTMLTableElement.prototype,"rows",{get:trap});
+        Object.defineProperty(Node.prototype,"firstChild",{get:trap});
+        Object.defineProperty(Element.prototype,"localName",{get:trap});
+        const head=table.createTHead(),row=head.insertRow(),middle=table.insertRow(1);
+        ok(rows[0]===row&&middle.rowIndex===1&&first.rowIndex===2&&last.rowIndex===3,"live order");
+        ok(first.sectionRowIndex===1&&cell.cellIndex===0,"positions");
+        first.insertCell(0);first.deleteCell(-1);ok(cell.cellIndex===-1,"detached");
+        table.deleteRow(0);ok(rows[0]===middle&&row.rowIndex===-1,"delete");
+        ok(table.createCaption()===table.caption,"caption");
+        table.deleteCaption();ok(!table.caption,"removed");
+    "###,
+    );
+}
+
+#[test]
+fn table_setters_cannot_lose_existing_sections_on_invalid_replacements() {
+    check(
+        r###"
+        const t=d.createElement("table"),head=t.createTHead(),foot=t.createTFoot();
+        const body=t.createTBody();
+        throws("HierarchyRequestError",()=>{t.tHead=body});
+        Object.defineProperty(body,"localName",{value:"thead"});
+        throws("HierarchyRequestError",()=>{t.tHead=body});
+        ok(t.tHead===head&&t.tFoot===foot,"wrong tag");
+        const outer=d.createElement("thead");outer.append(t);
+        throws("HierarchyRequestError",()=>{t.tHead=outer});
+        ok(t.tHead===head&&t.tFoot===foot&&t.parentElement===outer,"cycle");
+        let reads=0;
+        throws("TypeError",()=>HTMLTableElement.prototype.insertRow.call(body,{valueOf(){reads++;return 0}}));
+        ok(!reads,"brand first");
+        const row=t.insertRow();row.insertCell();
+        throws("TypeError",()=>t.deleteRow());
+        throws("TypeError",()=>row.deleteCell());
+        ok(row.cells.length===1&&t.rows.length===1,"required index");
+    "###,
+    );
+}
+
+#[test]
+fn table_live_positions_share_the_collection_order_without_page_iterators() {
+    check(
+        r###"
+        const t=d.createElement("table"),body=t.createTBody(),tail=t.createTFoot();
+        const raw=d.createElement("tr");t.append(raw);
+        const first=body.insertRow(),end=tail.insertRow(),direct=t.insertRow(1);
+        const header=t.createTHead(),r=header.insertRow();
+        const other=d.implementation.createHTMLDocument("elsewhere");
+        throws("WrongDocumentError",()=>{t.tHead=other.createElement("thead")});
+        ok(t.tHead===header&&r.parentElement===header,"unchanged");
+        const s=d.createElement("select");
+        s.innerHTML="<optgroup><option>one</option><option>two</option></optgroup>";
+        const opt=s.options[1];
+        const trap=()=>{throw Error("unexpected lookup")};
+        HTMLCollection.prototype[Symbol.iterator]=Element.prototype.closest=globalThis.parseInt=trap;
+        Math.min=Math.max=trap;
+        ok(r.rowIndex===0&&first.rowIndex===1&&direct.rowIndex===2&&raw.rowIndex===3&&end.rowIndex===4,"table order");
+        ok(first.sectionRowIndex===0&&direct.sectionRowIndex===2,"sections");
+        ok(opt.index===1,"option index");
+        const cell=direct.insertCell();cell.colSpan=5000;cell.rowSpan=0;
+        ok(cell.colSpan===1000&&cell.rowSpan===0,"span");
+        const loose=d.createElement("tbody"),detached=loose.insertRow();
+        ok(detached.rowIndex===-1&&detached.sectionRowIndex===0,"detached section");
+    "###,
+    );
+}
+
+#[test]
+fn image_reflection_and_construction_use_saved_operations_and_owner_urls() {
+    check(
+        r###"
+        const doc=Document.parseHTMLUnsafe('<img src="https://images.test/website/dir/../pic.png">');
+        const image=doc.querySelector("img");
+        const ctor=HTMLImageElement.prototype;
+        function trap(){throw Error("unexpected image hook")}
+        Object.defineProperty(ctor,"width",{set:trap});
+        Object.defineProperty(Node.prototype,"baseURI",{get:trap});
+        Element.prototype.removeAttribute=globalThis.URL=globalThis.parseInt=Math.max=trap;
+        const created=new Image(10,11);
+        ok(created.getAttribute("width")==="10"&&created.height===11,"dimensions");
+        ok(image.src==="https://images.test/website/pic.png","owner base");
+        image.crossOrigin="use-credentials";image.crossOrigin=null;
+        ok(!image.hasAttribute("crossorigin")&&image.crossOrigin===null,"removed");
+        ok(!__lodeImages(),"unauthorized delivery");
+    "###,
+    );
+}
+
+#[test]
+fn borrowed_image_methods_and_media_values_check_the_real_receiver() {
+    check(
+        r###"
+        const p=HTMLImageElement.prototype,video=d.createElement("video"),img=d.createElement("img");
+        let calls=0;
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(p,"width").set.call(video,{valueOf(){calls++;return 1}}));
+        throws("TypeError",()=>p.decode.call(video));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(p,"naturalWidth").get.call(video));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype,"poster").get.call(img));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"volume").set.call(img,.4));
+        throws("TypeError",()=>video.load.call(img));
+        ok(!calls&&video.volume===1&&!video.error,"no changes");
+    "###,
+    );
+}
+
+#[test]
+fn audio_creation_and_error_delivery_keep_the_original_dom_operations() {
+    check(
+        r###"
+        const p=HTMLMediaElement.prototype, v=d.createElement("video");
+        function trap(){throw Error("unexpected audio hook")}
+        Object.defineProperty(p,"preload",{set:trap});
+        Object.defineProperty(p,"src",{set:trap});
+        Element.prototype.removeAttribute=globalThis.URL=globalThis.Event=trap;
+        const x=new Audio("https://media.test/music");
+        ok(x.getAttribute("preload")==="auto"&&x.currentSrc==="https://media.test/music","src");
+        v.crossOrigin="anonymous";v.crossOrigin=null;ok(v.crossOrigin===null,"remove");
+        let log="";
+        x.addEventListener("loadstart",()=>{log+="s";x.load()});
+        x.addEventListener("error",()=>{log+="e";x.load()});
+        x.load();
+        ok(log==="se"&&x.networkState===3&&x.error.code===4,"gated error");
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(MediaError.prototype,"code").get.call({}));
+    "###,
+    );
+}
+
+#[test]
+fn link_components_keep_temporary_urls_and_text_off_page_prototypes() {
+    check(
+        r###"
+        const one=d.createElement("a"),two=d.createElement("area");
+        const trap=()=>{throw Error("unexpected link hook")};
+        const read=Object.getOwnPropertyDescriptor(Node.prototype,"textContent").get;
+        for(const key of ["origin","href","hostname","port","protocol","username","password","pathname","search","hash"]){
+            Object.defineProperty(URL.prototype,key,{get:trap,set:trap});
+        }
+        Object.defineProperty(Node.prototype,"textContent",{get:trap,set:trap});
+        globalThis.URL=globalThis.String=trap;
+        for(const link of [one,two]){
+            link.href="https://u:p@one.test:444/old?q=2#z";
+            ok(link.origin==="https://one.test:444"&&link.username==="u"&&link.password==="p","components");
+            link.origin="https://two.test:443";link.pathname="a b";link.search="?x=y";link.hash="hi";
+            ok(link.href==="https://u:p@two.test/a%20b?x=y#hi","edits");
+            link.text="next";ok(link.text==="next"&&read.call(link)==="next","text");
+        }
+    "###,
+    );
+}
+
+#[test]
+fn link_token_lists_and_output_reject_borrowed_accessors() {
+    check(
+        r###"
+        const o=d.createElement("output"),link=d.createElement("a"),area=d.createElement("area");
+        const get=(p,k)=>Object.getOwnPropertyDescriptor(p,k).get;
+        throws("TypeError",()=>get(HTMLAnchorElement.prototype,"relList").call(area));
+        throws("TypeError",()=>get(HTMLLinkElement.prototype,"relList").call(link));
+        throws("TypeError",()=>get(HTMLOutputElement.prototype,"htmlFor").call(link));
+        let reads=0;
+        const value={toString(){++reads;return "broken"}};
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype,"text").set.call(o,value));
+        ok(!reads,"check type first");
+        o.htmlFor="a b";link.relList="next";
+        ok(o.htmlFor[1]==="b"&&link.relList[0]==="next","separate names");
+    "###,
+    );
+}
+
+#[test]
+fn svg_dataset_and_class_tokens_are_independent_of_html_placeholders() {
+    check(
+        r###"
+        const svg=d.createElementNS("http://www.w3.org/2000/svg","svg");
+        const trap=()=>{throw Error("unexpected class hook")};
+        Object.defineProperty(HTMLElement.prototype,"dataset",{get:trap});
+        Element.prototype.getAttribute=Element.prototype.setAttribute=trap;
+        svg.dataset.fooBar="x";svg.className.baseVal="alpha";
+        svg.classList.add("beta");ok(svg.className.animVal==="alpha beta","live");
+        ok(svg.dataset.fooBar==="x"&&svg.dataset===svg.dataset,"dataset");
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(SVGElement.prototype,"className").get.call(a));
+    "###,
+    );
+}
+
+#[test]
+fn highlight_registry_checks_brand_before_argument_conversion_and_mutation() {
+    check(
+        r###"
+        const reg=CSS.highlights,hl=new Highlight();
+        reg.set("primary",hl);
+        const foreign=Object.create(HighlightRegistry.prototype);
+        let calls=0;
+        const key={toString(){++calls;return "primary"}};
+        throws("TypeError",()=>reg.delete.call(foreign,key));
+        throws("TypeError",()=>reg.get.call(foreign,key));
+        throws("TypeError",()=>reg.set.call(foreign,key,hl));
+        throws("TypeError",()=>reg.entries.call(foreign));
+        throws("TypeError",()=>reg.clear.call({}));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HighlightRegistry.prototype,"size").get.call({}));
+        ok(!calls&&reg.size===1&&reg.get("primary")===hl,"unchanged");
+        reg.clear();
+        throws("TypeError",()=>reg.forEach(null));
+        throws("TypeError",()=>hl.forEach(42));
+    "###,
+    );
+}
+
+#[test]
+fn highlight_iterators_keep_their_aliases_and_original_event_target() {
+    check(
+        r###"
+        let called=0;
+        Object.setPrototypeOf(Highlight,function(){called++;throw Error("unexpected parent")});
+        class Sub extends Highlight {}
+        const range=d.createRange(),hl=new Sub(range),reg=CSS.highlights;
+        ok(hl instanceof Sub&&hl instanceof Highlight&&hl instanceof EventTarget,"subclass");
+        hl.addEventListener("probe",()=>called++);
+        hl.dispatchEvent(new Event("probe"));
+        ok(called===1,"real target");
+        reg.set("one",hl);
+        ok(hl.keys===hl.values&&hl[Symbol.iterator]===hl.values&&reg[Symbol.iterator]===reg.entries,"aliases");
+        function trap(){throw Error("replaced iterator")}
+        hl.values=reg.entries=trap;
+        ok(hl.keys().next().value===range&&hl[Symbol.iterator]().next().value===range,"set");
+        const pair=reg[Symbol.iterator]().next().value;
+        ok(pair[0]==="one"&&pair[1]===hl,"map");
+        let hits=0;
+        hl.forEach((v,k,o)=>{if(v===range&&k===range&&o===hl)hits++});
+        reg.forEach((v,k,o)=>{if(v===hl&&k==="one"&&o===reg)hits++});
+        ok(hits===2,"callback receivers");
+    "###,
+    );
+}
+
+#[test]
+fn static_range_reads_each_boundary_once_and_keeps_it_private() {
+    check(
+        r###"
+        let x=0,y=0;
+        const init={startContainer:a,startOffset:0,endContainer:a,endOffset:1};
+        Object.defineProperty(init,"startOffset",{get(){return x++}});
+        Object.defineProperty(init,"endOffset",{get(){return ++y}});
+        const fixed=new StaticRange(init);
+        ok(fixed.startOffset===0&&fixed.endOffset===1&&x===1&&y===1,"once");
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(StaticRange.prototype,"startOffset").get.call({}));
+        const hl=new Highlight(fixed);
+        ok(hl.has(fixed)&&hl.size===1,"stored");
+    "###,
+    );
+}

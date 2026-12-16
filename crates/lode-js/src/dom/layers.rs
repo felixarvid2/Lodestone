@@ -100,7 +100,7 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     };
     Ok(value.into())
 }
-fn invoker(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn invoker(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     use lode_dom::InvokerTarget;
     let (id, s) = this_element(args.first().ok_or_else(super::illegal)?)?;
     let kind = if args.get(1).is_some_and(JsValue::to_boolean) {
@@ -126,6 +126,8 @@ fn invoker(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> 
                 s.doc_mut()?.remember_invoker_target(id, kind, target);
             }
         }
+        // Make the complete reflection visible before running reactions.
+        super::observer::after_mutation(ctx)?;
         return Ok(JsValue::undefined());
     }
     let target = s.doc()?.invoker_target(id, kind, super::MAX_ID_SCAN);

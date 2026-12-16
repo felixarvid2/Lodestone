@@ -78,6 +78,7 @@
 //! build) and [`MAX_SELECTOR_BYTES`]. All mutations go through [`Document`]'s mutation API, so
 //! the mutation log sees them.
 
+mod aria;
 mod canvas;
 mod capture;
 mod collections;
@@ -90,6 +91,7 @@ mod errors;
 pub mod fonts;
 pub mod interaction;
 pub mod permissions;
+mod tables;
 mod timeline;
 pub use document::ReadyState;
 mod channels;
@@ -805,17 +807,20 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     let matrix = matrix::install(ctx)?;
     // Before any page script: the DOM's primordials for the lazy bindings are captured here.
     let lazy = lazy::Lazy::extend_with_dom(ctx, matrix)?;
+    reflection::install(ctx, &lazy, &protos)?;
     media::install(ctx, &lazy)?;
     geometry::install(ctx, &lazy, &protos.element)?;
-    forms::install(ctx)?;
+    forms::install(ctx, &lazy, &protos)?;
+    tables::install(ctx, &lazy, &protos)?;
     let (nodes, ranges) = platform::install(ctx, &lazy, &protos)?;
     reporting::install(ctx, &lazy)?;
     touch::install(ctx, &lazy)?;
     web::install_context(ctx)?;
     fetch::install_signals(ctx)?;
     sheets::install(ctx, &lazy, &protos)?;
-    custom::install(ctx, &lazy)?;
-    markup::xml::install(ctx)?;
+    custom::install(ctx, &lazy, &protos)?;
+    aria::install(ctx, &lazy, &protos.element, &custom::form_controls(ctx)?)?;
+    markup::xml::install(ctx, &lazy, &protos)?;
     dialogs::install(ctx)?;
     canvas::install(ctx, &lazy, &protos.canvas)?;
     fonts::install(ctx, &lazy)?;
