@@ -557,7 +557,9 @@ lists the shared properties in definition order. Examples include
   can also install them through the private driver. An item follows its
   original record, even when another item is removed. Closing the dispatch
   detaches every item. An accepted string read queues its snapshot on the
-  original job queue before the store is released.
+  original job queue before the store is released. The first read of
+  DataTransfer.files requests the private FileList constructor from the
+  picker installer without triggering a host request.
 - `picker.js` installs FileList and the input selection, value and picker
   operations. A trusted picker click uses the same installer. File selection
   and accepted external drops use the private Blob byte operation.
@@ -1310,7 +1312,11 @@ preedit text. There is no rich text toolbar or undo.
 Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Meta+V. Copy, cut
 and paste use string DataTransfer items. CopyRequested remains the host output. Within the page
 a primary pointer drag starts at four CSS pixels. Cancel dragover to accept a drop. Only dragstart
-can set the strings and only drop can read them after that. setDragImage is accepted without
+can add strings and files to the drag and only drop can read them after that.
+DataTransfer.items preserves mixed insertion order. clearData removes text,
+while items.clear removes files as well. The files getter returns a FileList
+snapshot that an input can accept. Closing the dispatch prevents further reads
+from that transfer. setDragImage is accepted without
 painting. View::drop_external delivers only host-supplied text and file bytes.
 It requires a target in the current page that accepts dragover. Protected items
 do not expose file contents. No cross-frame drags or OS data access are implicit.

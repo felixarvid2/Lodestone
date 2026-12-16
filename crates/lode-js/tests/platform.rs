@@ -3008,3 +3008,79 @@ fn adopt_validation_preflights_combined_custom_entry_bytes_before_moving_anythin
     "###,
     );
 }
+
+#[test]
+fn transfer_files_are_branded_and_keep_mixed_item_order_and_identity() {
+    check(
+        r#"
+        const t=new DataTransfer(), items=t.items, input=d.createElement("input");
+        input.type="file";
+        const f=new File(["hello"],"a.txt",{type:"text/plain"});
+        const g=new File(["x"],"b.txt",{type:"text/plain"});
+        const a1=items.add(f), text=items.add("v","text/plain"), a2=items.add(g);
+        ok(items[0]===a1 && items[1]===text && items[2]===a2,"mixed order");
+        ok(a1.kind==="file" && a1.type==="text/plain" && a1.getAsFile()===f,"file");
+        ok(text.getAsFile()===null && t.getData("text")==="v","text");
+        ok(t.files instanceof FileList && t.files.item(1)===g && t.files[0]===f,"files");
+        ok(t.types.join()==="text/plain,Files","types");
+        input.files=t.files;
+        items.remove(0);
+        ok(a1.getAsFile()===null && items[0]===text && items[1]===a2 && a2.getAsFile()===g,"identity");
+        t.clearData();
+        ok(t.items.length===1 && t.items[0]===a2 && t.files[0]===g,"string clear");
+        items.clear();
+        ok(!items.length && !t.files.length && !t.types.length && a2.getAsFile()===null,"clear");
+        ok(input.files[0]===f && input.files[1]===g,"assigned list");
+    "#,
+    );
+}
+
+#[test]
+fn transfer_file_limits_are_atomic_and_use_real_file_metadata() {
+    check(
+        r#"
+        const t=new DataTransfer(), items=t.items;
+        const file=new File([new Uint8Array(1048576)],"big",{type:"image/gif"});
+        const small=new File(["x"],"small"), zero=new File([],"empty");
+        const trap=()=>{throw Error("public file operation")};
+        for(const key of ["name","size","type"])Object.defineProperty(file,key,{get:trap});
+        const view=FileList;
+        globalThis.FileList=trap;
+        const item=items.add(file);
+        ok(t.files instanceof view && t.files[0]===file && item.type==="image/gif","private");
+        throws("QuotaExceededError",()=>items.add(small));
+        throws("TypeError",()=>items.add(new Blob([])));
+        throws("TypeError",()=>items.add(Object.create(File.prototype)));
+        ok(t.files.length===1 && items.length===1,"atomic");
+        items.remove(0);
+        items.add(small);
+        for(let i=1;i<32;i++)items.add(zero);
+        throws("QuotaExceededError",()=>items.add(zero));
+        for(let i=0;i<32;i++)items.add("v","text/"+i);
+        throws("QuotaExceededError",()=>items.add("too many","more"));
+        ok(items.length===64 && t.files.length===32,"combined cap");
+        items.clear();
+        ok(items.add(file).getAsFile()===file,"reclaimed");
+    "#,
+    );
+}
+
+#[test]
+fn transfer_writable_file_references_cannot_be_spoofed_by_public_getters() {
+    check(
+        r#"
+        const t=new DataTransfer(), file=new File(["a"],"x");
+        const trap=()=>{throw Error("public read")};
+        const list=t.items, added=list.add(file);
+        Object.defineProperty(list,"length",{get:trap});
+        Object.defineProperty(added,"type",{get:trap});
+        Object.defineProperty(added,"kind",{get:trap});
+        const files=t.files;
+        Object.defineProperty(files,"length",{get:trap});
+        files[Symbol.iterator]=trap;
+        const field=d.createElement("input");field.type="file";field.files=files;
+        list.remove(0);
+        ok(added.getAsFile()===null && !t.files.length && field.files[0]===file,"snapshot");
+    "#,
+    );
+}

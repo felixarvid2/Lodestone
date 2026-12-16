@@ -2309,11 +2309,23 @@ fn external_drop_keeps_files_protected_until_accepted() {
         let (mut v, _) = load(
             true,
             r#"<div></div><script>
- const t=document.querySelector("div");let saved;
+ const t=document.querySelector("div"), f=document.createElement("form"), input=document.createElement("input");
+ input.type="file";input.name="upload";f.append(input);
+ let saved, transfer, file;
  Object.defineProperty(t,"isConnected",{value:false});
  globalThis.Symbol=null;
- t.ondragover=e=>{const d=e.dataTransfer;saved=d.items[1];console.log(d.types.join(),d.files.length,saved.getAsFile()===null);e.preventDefault()};
- t.ondrop=e=>{const d=e.dataTransfer;console.log(d.getData("text"),d.files[0].name,d.items[1].getAsFile().size,saved.getAsFile()===null)};
+ t.ondragover=e=>{
+     const d=e.dataTransfer;saved=d.items[1];
+     input.files=d.files;
+     console.log(d.types.join(),d.files.length,saved.getAsFile()===null,
+         d.files instanceof FileList,input.files.length,d.items.add(new File([],"x"))===null);
+     e.preventDefault();
+ };
+ t.ondrop=e=>{
+     transfer=e.dataTransfer;file=transfer.files[0];input.files=transfer.files;
+     console.log(transfer.getData("text"),file.name,transfer.items[1].getAsFile().size,
+         saved.getAsFile()===null,transfer.items[1].getAsFile()===file);
+ };
  </script>"#,
         );
         let file = lodestone::PickedFile {
@@ -2325,8 +2337,13 @@ fn external_drop_keeps_files_protected_until_accepted() {
         assert!(v.drop_external(10., 10., "hello", vec![file.clone()]));
         assert_eq!(
             messages(&settle(&mut v)),
-            ["text/plain,Files 0 true", "hello a.txt 1 true"]
+            [
+                "text/plain,Files 0 true true 0 true",
+                "hello a.txt 1 true true"
+            ]
         );
+        assert!(v.evaluate_script("console.log(transfer.files.length,transfer.items.length,input.files[0]===file,new FormData(f).get('upload')===file)"));
+        assert_eq!(messages(&settle(&mut v)), ["0 0 true true"]);
         assert!(!v.drop_external(10., 10., "", vec![file; 33]));
         assert!(!v.drop_external(10., 10., &"x".repeat(524289), vec![]));
     });
