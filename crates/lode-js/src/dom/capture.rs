@@ -3,6 +3,7 @@
 use super::{
     HostEvent, HostEventKind, HostTarget,
     events::shared_of,
+    lazy,
     permissions::{Decision, Request, activate, request},
     this_element, wrap_opt,
 };
@@ -212,8 +213,33 @@ impl crate::JsContext {
         result
     }
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("capture.js"),
+    hooks: &[capture],
+};
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &lazy::Lazy,
+    element: &boa_engine::JsObject,
+) -> JsResult<()> {
     ctx.insert_data(Pointers::default());
-    super::platform::factory(ctx, include_str!("capture.js"), &[capture])?;
+    let doc = ctx
+        .global_object()
+        .get(boa_engine::js_string!("document"), ctx)?
+        .as_object()
+        .ok_or_else(super::illegal)?;
+    lazy.defer(
+        ctx,
+        &BINDING,
+        &[
+            (element, "setPointerCapture", lazy::METHOD),
+            (element, "releasePointerCapture", lazy::METHOD),
+            (element, "hasPointerCapture", lazy::METHOD),
+            (&doc, "pointerLockElement", lazy::HIDDEN | lazy::READ_ONLY),
+            (&doc, "exitPointerLock", lazy::METHOD),
+            (element, "requestPointerLock", lazy::METHOD),
+        ],
+    )?;
     Ok(())
 }

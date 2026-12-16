@@ -76,7 +76,8 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
+    const lazy = ["Touch","TouchList","TouchEvent",
+        "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
         "CustomElementRegistry","customElements",
@@ -173,6 +174,8 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof Touch",
+        "typeof document.pointerLockElement",
         "typeof DataTransfer",
         "typeof FileList",
         "typeof Notification",
@@ -386,6 +389,11 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof Touch+typeof TouchList+typeof TouchEvent",
+        "delete window.TouchEvent;typeof Touch+typeof window.TouchEvent",
+        "TouchList=42;typeof TouchEvent+TouchList",
+        "String(document.pointerLockElement)+document.body.hasPointerCapture(2)",
+        "document.body.setPointerCapture=7;String(document.pointerLockElement)+document.body.setPointerCapture",
         "typeof DragEvent+typeof ClipboardEvent+typeof DataTransferItem+typeof DataTransferItemList",
         "delete window.DataTransfer; String(document.body.draggable) + typeof window.DataTransfer",
         "window.DragEvent = 44; typeof ClipboardEvent + DragEvent",
@@ -560,6 +568,8 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
 fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
     on_big_stack(|| {
         let cases = [
+            "Object.freeze(Element.prototype); String(document.body.hasPointerCapture(77))",
+            "Object.freeze(TouchList.prototype); String(new TouchList().item(0))",
             "Object.freeze(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
              typeof c.getContext('2d') + c.width",
             "Object.seal(Document.prototype); String(document.styleSheets.length) + document.styleSheets[0].cssRules.length",
@@ -653,6 +663,11 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof Touch",
+            "typeof TouchEvent",
+            "typeof TouchList",
+            "document.body.hasPointerCapture(77)",
+            "typeof document.pointerLockElement",
             "typeof DataTransfer",
             "typeof DragEvent",
             "typeof ClipboardEvent",

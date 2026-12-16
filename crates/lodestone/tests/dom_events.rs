@@ -3334,3 +3334,40 @@ fn freezing_transfer_items_does_not_break_copy_or_reopen_a_closed_item() {
         assert_eq!(messages(&settle(&mut v)), ["true 0 true"]);
     });
 }
+
+#[test]
+fn physical_touches_keep_their_coordinates_and_identity_after_page_replacements() {
+    use lodestone::TouchPhase::*;
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<div id=d style="touch-action:none"></div>
+        <script>
+        const d=document.getElementById("d");
+        let hits=0;
+        d.ontouchstart=e=>{
+            const p=e.changedTouches.item(0);
+            console.log(e.isTrusted,p.target===d,p.clientX,p.clientY,p.identifier,
+                e.touches.length,e.targetTouches.length,e.touches.item(e.touches.length-1)===p,
+                e.targetTouches.item(e.targetTouches.length-1)===p,hits);
+        };
+        function trap(){hits++;throw Error("unexpected touch hook")}
+        Array.prototype[Symbol.iterator]=Array.prototype.push=Number=UIEvent=trap;
+        Object.defineProperty(Object.prototype,"force",{set:trap,configurable:true});
+        </script>"#,
+        );
+        assert!(messages(&events).is_empty(), "{events:?}");
+        v.set_max_touch_points(2);
+        v.send_touch(Start, 7, 10., 35.);
+        v.send_touch(Start, 8, 15., 36.);
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            [
+                "true true 10 35 7 1 1 true true 0",
+                "true true 15 36 8 2 2 true true 0"
+            ],
+            "{events:?}"
+        );
+    });
+}

@@ -429,6 +429,12 @@ lists the shared properties in definition order. Examples include
   Only using XHR installs `fetch/xhr.js`. Its request and response operations
   are captured before exposing the new classes. Private replies have no
   inherited promise hooks. The public fetch still resolves with a Response.
+- `touch.js` installs Touch, TouchList and TouchEvent together. The first
+  host touch also installs them if necessary. Only the public constructor
+  consumes an iterable. The trusted path copies the bounded rows by index
+  and shares a point across the three lists. Pointer capture and pointer lock
+  install separately in `capture.js`. Native pointer tracking and the host
+  grant checks run independently of either installer.
 - `transfer.js` installs DataTransfer, its item and list types, the two
   event classes and draggable together. A host drag or clipboard dispatch
   can also install them through the private driver. An item follows its
