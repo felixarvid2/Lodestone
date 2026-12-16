@@ -429,6 +429,12 @@ lists the shared properties in definition order. Examples include
   Only using XHR installs `fetch/xhr.js`. Its request and response operations
   are captured before exposing the new classes. Private replies have no
   inherited promise hooks. The public fetch still resolves with a Response.
+- `navigation/api.js` installs the Navigation classes on first access or
+  history change. The native location and history API remain available at
+  attachment. Capture the initial position there, so a first push after a
+  URL change preserves both entries. The entry and event use different
+  private records. Interception checks its existing 32 handler limit
+  again after script-supplied options, before committing the new handler.
 - `reporting.js` installs PromiseRejectionEvent on access or the first
   rejection batch. Host events use the original Event constructor even if
   the page replaces or reparents the public class. Only cancellation of
