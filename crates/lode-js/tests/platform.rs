@@ -421,3 +421,54 @@ fn a_reconnected_stylesheet_owner_is_held_again_after_a_sweep() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn registry_methods_need_the_real_receiver_and_when_defined_uses_intrinsic_promises() {
+    check(
+        r###"
+        const ce=customElements, fake=Object.create(CustomElementRegistry.prototype);
+        class Box extends HTMLElement {}
+        throws("TypeError",()=>ce.define.call(fake,"x-stolen",Box));
+        throws("TypeError",()=>ce.upgrade.call(fake,d));
+        throws("TypeError",()=>fake.get("x-box"));
+        throws("TypeError",()=>fake.getName(Box));
+        ok(!ce.get("x-stolen"),"no stolen registration");
+        ce.define("x-box",Box);
+        const resolve=Promise.resolve, reject=Promise.reject;
+        Promise.resolve=Promise.reject=()=>{throw Error("replaced operation")};
+        let count=0;
+        globalThis.asyncResult=false;
+        try {
+            fake.whenDefined("x-box").catch(e=>{if(e.name==="TypeError")count++});
+            ce.whenDefined("x-box").then(ctor=>{if(ctor===Box)count++});
+            ce.whenDefined("invalid").catch(e=>{if(e.name==="SyntaxError")count++});
+        } finally {
+            Promise.resolve=resolve; Promise.reject=reject;
+        }
+        resolve.call(Promise).then(()=>{globalThis.asyncResult=count===3});
+    "###,
+    );
+}
+
+#[test]
+fn registration_and_construction_keep_the_original_dom_operations() {
+    check(
+        r###"
+        const base=HTMLElement, create=d.createElement.bind(d), before=create("x-entry");
+        m.appendChild(before);
+        class Entry extends base {
+            constructor(){super();this.works=true}
+        }
+        const hit=()=>{throw Error("page method")};
+        Document.prototype.createElement=hit;
+        Node.prototype.cloneNode=hit;
+        Reflect.construct=hit;
+        globalThis.HTMLElement=hit;
+        const registry=customElements;
+        registry.define("x-entry",Entry);
+        ok(before.works&&before instanceof Entry,"upgraded");
+        ok(create("x-entry").works&&new Entry().works,"constructed");
+        ok(HTMLElement===hit && d.createElement===hit && before.cloneNode===hit,"page replacements kept");
+    "###,
+    );
+}
