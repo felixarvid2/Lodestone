@@ -177,6 +177,31 @@ keeps all objects local to the realm. The first-use and eager comparison
 tests are in `crates/lode-js/tests/lazy_bindings.rs`. See
 [Lazy bindings](#lazy-bindings) for the surfaces and limitations.
 
+### Native tree operations and lazy form collections (2026-12-16)
+
+The follow-up profile attributed roughly 11.1 million instructions on a
+single page to loading `walk.js` and 16.9 million to `elements.js`. The
+table repeats the release fixture above on uninstrumented builds. The
+first row is the baseline immediately before this series.
+
+| Revision | One page | Page with 16 `srcdoc` frames |
+|---|---:|---:|
+| `4bccda7b` | 235,114,988 | 4,555,931,295 |
+| `ff2df7e9` | 224,733,108 | 4,371,473,333 |
+| `6d0d571f` | 212,772,223 | 4,170,898,251 |
+
+Native node comparisons, character edits and transfer operations replace
+`walk.js`. Traversal, XPath, ARIA and ranges share their captured operations
+within the realm. The form helpers retain small interceptors for a first
+`form.nameOfControl` or `select[0]` access. They create collection classes,
+proxies and caches on demand, even if a public property was replaced.
+The media and track constants are permanent native data properties.
+
+The full series saved 9.5% of the single-page instructions and 8.5% on the
+frame fixture. A script that uses a form collection pays for its installation
+on the first access. The two-context test in `lazy_bindings.rs` checks that
+an indexed lookup in one realm leaves the other realm's binding dormant.
+
 ### DOM micro-benchmark
 
 Fixture: a Rust arena of N = 10 000 nodes (parent, first child, next sibling, attributes) and one
