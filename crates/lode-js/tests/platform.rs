@@ -684,3 +684,58 @@ fn validation_uses_one_private_snapshot_even_if_the_collection_is_changed() {
     "###,
     );
 }
+
+#[test]
+fn form_reset_and_output_use_original_node_operations() {
+    check(
+        r###"
+        m.innerHTML='<form><output>base</output><input value=one></form>';
+        const f=m.firstChild,o=f.firstChild,i=f.lastChild;
+        const text=Object.getOwnPropertyDescriptor(Node.prototype,"textContent");
+        function trap(){throw Error("replaced operation")}
+        Object.defineProperty(Node.prototype,"textContent",{get:trap,set:trap});
+        HTMLCollection.prototype[Symbol.iterator]=trap;
+        globalThis.String=trap;
+        i.value="two";o.value=42;
+        ok(text.get.call(o)==="42"&&o.value==="42"&&o.defaultValue==="base","private output");
+        o.defaultValue="three";
+        f.onreset=e=>e.preventDefault();f.reset();
+        ok(i.value==="two"&&o.value==="42","canceled");
+        f.onreset=null;f.reset();
+        ok(i.value==="one"&&text.get.call(o)==="three"&&o.defaultValue==="three","reset");
+    "###,
+    );
+}
+
+#[test]
+fn form_action_and_length_ignore_replaced_url_and_collection_accessors() {
+    check(
+        r###"
+        m.innerHTML='<form><button formaction="https://example.test/submit">Send</button></form>';
+        const f=m.firstChild,button=f.firstChild;
+        function trap(){throw Error("unexpected lookup")}
+        globalThis.URL=trap;
+        Object.defineProperty(Node.prototype,"ownerDocument",{get:trap});
+        Object.defineProperty(HTMLFormElement.prototype,"elements",{get:trap});
+        ok(button.formAction==="https://example.test/submit","target URL");
+        ok(f.length===1,"control count");
+    "###,
+    );
+}
+
+#[test]
+fn form_control_members_brand_before_converting_arguments() {
+    check(
+        r###"
+        const i=d.createElement("input"),t=d.createElement("textarea"),button=d.createElement("button");
+        let calls=0;
+        const value={toString(){++calls;return "x"},valueOf(){++calls;return 0}};
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"name").set.call(t,value));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype,"type").get.call(i));
+        throws("TypeError",()=>i.setRangeText.call(t,value));
+        throws("TypeError",()=>i.stepUp.call(t,value));
+        throws("TypeError",()=>HTMLFormElement.prototype.reset.call(button));
+        ok(calls===0&&!t.hasAttribute("name"),"no argument conversion");
+    "###,
+    );
+}

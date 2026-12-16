@@ -129,7 +129,7 @@ pub(super) static VALIDATION: super::lazy::Binding = super::lazy::Binding {
     hooks: &[
         validity,
         super::forms::owner,
-        validation_controls,
+        super::forms::control_snapshot,
         super::navigation::form::check_submitter,
     ],
 };
@@ -139,24 +139,6 @@ pub(super) static VALIDATION: super::lazy::Binding = super::lazy::Binding {
 const CONTROL_TAGS: [&str; 8] = [
     "input", "textarea", "select", "button", "fieldset", "output", "object", "form",
 ];
-
-// Use the same bounded order as form.elements, without consulting the
-// page's live collection (its length is replaceable). Release the document
-// borrow before wrapping any nodes, and never expose the array.
-fn validation_controls(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (form, s) = this_element(args.first().ok_or_else(illegal)?)?;
-    let ids = {
-        let doc = s.doc()?;
-        lode_dom::forms::form_controls(&doc, form)
-    };
-    let items = ids
-        .into_iter()
-        .map(|id| wrap(&s, id))
-        .collect::<JsResult<Vec<_>>>()?;
-    let list = JsArray::from_iter(items, ctx);
-    list.set_prototype(None);
-    Ok(list.into())
-}
 
 fn constraints(
     ctx: &mut Context,
