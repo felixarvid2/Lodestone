@@ -1836,3 +1836,140 @@ fn cached_membership_does_not_cache_radio_state_or_omit_new_custom_controls() {
     "###,
     );
 }
+
+#[test]
+fn html_collection_iteration_follows_changes_between_steps() {
+    check(
+        r###"
+
+    a.className=b.className="x";
+    const lists=[m.children,m.getElementsByTagName("p"),m.getElementsByClassName("x")];
+    const iterators=lists.map(l=>l[Symbol.iterator]());
+    for(const it of iterators)ok(it.next().value===a,"first");
+    a.remove();const c=d.createElement("p");c.className="x";m.append(c);
+    for(const it of iterators)ok(it.next().value===c,"replacement");
+    m.append(a);
+    for(const it of iterators)ok(it.next().value===a && it.next().done,"growth");
+    m.append(d.createElement("p"));
+    for(const it of iterators)ok(it.next().done,"exhausted");
+    "###,
+    );
+}
+
+#[test]
+fn table_and_form_collection_iterators_track_current_membership() {
+    check(
+        r###"
+
+    m.innerHTML='<table><tbody><tr></tr><tr></tr></tbody></table><form><select multiple><option selected>A</option><option selected>B</option><option>C</option></select><input name=x></form>';
+    const table=m.firstChild, form=m.lastChild, select=form.firstChild;
+    const rows=table.rows, f=form.elements, o=select.options, s=select.selectedOptions;
+    const r=rows[Symbol.iterator](), fields=f[Symbol.iterator](), opts=o[Symbol.iterator](), picked=s[Symbol.iterator]();
+    ok(r.next().value===rows[0] && fields.next().value===select &&
+       opts.next().value===o[0] && picked.next().value===o[0],"start");
+    const tr=table.insertRow(1);const field=d.createElement("input");form.insertBefore(field,form.lastChild);
+    o[1].selected=false;o[2].selected=true;
+    ok(picked.next().value===o[2] && picked.next().done,"selected");
+    const fresh=new Option("new");o[1]=fresh;
+    ok(r.next().value===tr && fields.next().value===field && opts.next().value===fresh,"next");
+    table.deleteRow(2);form.lastChild.remove();select.remove(2);
+    ok(r.next().done && fields.next().done && opts.next().done,"shrink");
+    "###,
+    );
+}
+
+#[test]
+fn specialized_lists_distinguish_root_kind_and_document() {
+    check(
+        r###"
+
+    m.innerHTML='<table><tbody><tr><td></td></tr></tbody><tbody><tr></tr></tbody></table><label for=x>one</label><input id=x>';
+    const t=m.firstChild, bodies=t.tBodies, rows=t.rows, input=m.lastChild, labels=input.labels;
+    ok(rows.length===2 && rows[0]===bodies[0].firstChild && bodies[1]===rows[1].parentNode,"kinds");
+    ok(labels.length===1 && labels[0]===t.nextSibling,"label");
+    const d2=new DOMParser().parseFromString("<main></main>","text/html");
+    const iter=rows[Symbol.iterator]();ok(iter.next().value===rows[0],"first");
+    d2.adoptNode(m);t.deleteRow(1);
+    const added=t.insertRow();ok(iter.next().value===added && rows[1]===added,"adopt");
+    input.id="z";ok(labels.length===0 && labels[0]===undefined,"attributes");
+    ok(added.parentNode===bodies[0],"parent of the last row");
+    bodies[0].remove();
+    ok(rows.length===0 && bodies.length===1 && !rows.item(0),"both rows removed");
+    const replacement=bodies[0].insertRow();
+    ok(rows.length===1 && rows[0]===replacement && bodies[0].rows[0]===replacement,"repopulate");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_methods_use_the_current_document_after_string_conversion() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    let calls=0;
+    function move(to,name,then){
+        return {toString(){++calls;to.adoptNode(m);if(then)then();return name}};
+    }
+    const seen=new MutationObserver(()=>{});
+    seen.observe(a,{attributes:true,attributeOldValue:true});
+    a.setAttribute(move(other,"title"),"other");
+    ok(a.title==="other" && a.ownerDocument===other && calls===1,"write name");
+    a.setAttribute("title",move(d,"back"));
+    ok(a.title==="back" && calls===2,"write value");
+    ok(a.getAttribute(move(other,"title",()=>{a.title="changed"}))==="changed","read");
+    ok(!a.hasAttribute(move(d,"title",()=>a.removeAttribute("title"))),"membership");
+    ok(a.toggleAttribute(move(other,"required")) && a.hasAttribute("required"),"toggle");
+    a.removeAttribute(move(d,"required"));
+    ok(!a.hasAttribute("required") && calls===6,"remove");
+    const records=seen.takeRecords();
+    ok(records.length===6 && records.every(r=>r.target===a) && records[1].oldValue==="other","records");
+    "###,
+    );
+}
+
+#[test]
+fn element_and_fragment_queries_resolve_after_argument_conversion() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    a.className="match";
+    let count=0;
+    function move(root,to,what,edit){
+        return {toString(){++count;to.adoptNode(root);if(edit)edit();return what}};
+    }
+    ok(m.querySelector(move(m,other,"#a"))===a,"one");
+    const fixed=m.querySelectorAll(move(m,d,".match",()=>b.className="match"));
+    ok(fixed[0]===a && fixed[1]===b,"all");
+    const tags=m.getElementsByTagName(move(m,other,"p"));
+    const classes=m.getElementsByClassName(move(m,d,"match"));
+    ok(tags[0]===a && classes[1]===b,"live queries");
+    ok(a.matches(move(m,other,".new",()=>a.className="new")),"matches");
+    ok(a.closest(move(m,d,"main"))===m,"closest");
+    const frag=d.createDocumentFragment();frag.append(m);
+    ok(frag.getElementById(move(frag,other,"b"))===b && count===7,"fragment");
+    b.remove();ok(tags.length===1 && classes.length===0 && fixed[1]===b,"membership");
+    "###,
+    );
+}
+
+#[test]
+fn reentrant_attribute_validation_preserves_the_updated_target_on_failure() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    let seen="";
+    const name={toString(){seen+="n";other.adoptNode(m);return "data-test"}};
+    const value={toString(){seen+="v";a.setAttribute("data-test","nested");throw Error("stop")}};
+    throws("Error",()=>a.setAttribute(name,value));
+    ok(seen==="nv" && a.dataset.test==="nested","nested effect only");
+    throws("TypeError",()=>Element.prototype.setAttribute.call({},name,value));
+    ok(seen==="nv","brand first");
+    const invalid={toString(){d.adoptNode(m);return "bad name"}};
+    throws("InvalidCharacterError",()=>a.setAttribute(invalid,"ignored"));
+    ok(a.ownerDocument===d && a.dataset.test==="nested","failed validation");
+    "###,
+    );
+}

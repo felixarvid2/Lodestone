@@ -7,8 +7,7 @@
 //! finds the real object in a per-context weak map from proxy to target (never by a property
 //! read, which a page `Proxy` passed as `this` would see); a page accessor on the prototype gets
 //! the proxy as receiver, as for a platform object; `Object.getPrototypeOf(list)` is the interface
-//! prototype as usual. NodeList iterators read each position on demand. HTMLCollection
-//! iteration takes a snapshot when the iterator is created.
+//! prototype as usual. Both kinds of iterators read positions on demand.
 //!
 //! Live queries on tree structure and attributes can resume a forward index
 //! walk in the same revision. Form control lists track association changes
@@ -17,6 +16,7 @@
 pub(super) mod controls;
 mod cursor;
 mod indexed;
+pub(super) mod members;
 mod names;
 
 pub(super) mod radio;
@@ -25,7 +25,7 @@ pub(super) mod snapshot;
 use std::rc::Rc;
 
 use boa_engine::object::FunctionObjectBuilder;
-use boa_engine::object::builtins::{JsArray, JsWeakMap};
+use boa_engine::object::builtins::JsWeakMap;
 use boa_engine::property::PropertyKey;
 use boa_engine::{
     Context, JsData, JsObject, JsResult, JsSymbol, JsValue, NativeFunction, js_string,
@@ -96,12 +96,13 @@ pub(super) enum Source {
     Named { name: String },
     Links,
     Controls { group: Option<String> },
-    Options,
-    Labels,
     Html { kind: HtmlList },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HtmlList {
+    Options,
+    Labels,
     Rows,
     Section,
     Bodies,
@@ -115,6 +116,8 @@ impl HtmlList {
         let is = |n: NodeId, t: &str| d.is_html_element(n) && d.is_element(n, t);
         let children = |t: &str| d.children(root).filter(|&n| is(n, t)).collect::<Vec<_>>();
         match self {
+            Self::Options => lode_dom::forms::options(d, root),
+            Self::Labels => super::forms::labels(d, root),
             Self::Section => children("tr"),
             Self::Bodies => children("tbody"),
             Self::Cells => d
@@ -169,11 +172,7 @@ impl Source {
                     && matches!(e.name.as_str(), "a" | "area")
                     && e.attr("href").is_some()
             }
-            Source::Children { .. }
-            | Source::Html { .. }
-            | Source::Controls { .. }
-            | Source::Options
-            | Source::Labels => true,
+            Source::Children { .. } | Source::Html { .. } | Source::Controls { .. } => true,
         }
     }
 
@@ -190,11 +189,14 @@ impl Source {
         )
     }
 
-    fn control_ids(&self, shared: &Shared, d: &Document, root: NodeId) -> Option<Rc<[NodeId]>> {
-        let Source::Controls { group } = self else {
-            return None;
-        };
-        Some(shared.controls.members(d, root, group.as_deref()))
+    // Queries backed by a complete ID list can share it between the
+    // length read and the item read performed by an Array iterator.
+    fn indexed_ids(&self, shared: &Shared, d: &Document, root: NodeId) -> Option<Rc<[NodeId]>> {
+        match self {
+            Source::Controls { group } => Some(shared.controls.members(d, root, group.as_deref())),
+            Source::Html { kind } => Some(shared.members.ids(*kind, d, root)),
+            _ => None,
+        }
     }
 
     /// The matching nodes in document order, optionally resuming after
@@ -213,8 +215,6 @@ impl Source {
                 let ids = shared.controls.members(doc, root, group.as_deref());
                 Box::new((0..ids.len()).map(move |i| ids[i]))
             }
-            Source::Options => Box::new(lode_dom::forms::options(doc, root).into_iter()),
-            Source::Labels => Box::new(super::forms::labels(doc, root).into_iter()),
             Source::Children { elements } => {
                 let first = match after {
                     None => doc.node(root).first_child(),
@@ -425,16 +425,6 @@ fn this_collection(this: &JsValue, ctx: &mut Context) -> JsResult<JsObject> {
         Some(o) if o.is::<Collection>() => Ok(o.clone()),
         _ => Err(illegal()),
     }
-}
-
-fn with_collection<R>(
-    this: &JsValue,
-    ctx: &mut Context,
-    f: impl FnOnce(&Collection) -> JsResult<R>,
-) -> JsResult<R> {
-    let t = this_collection(this, ctx)?;
-    let c = t.downcast_ref::<Collection>().ok_or_else(illegal)?;
-    f(&c)
 }
 
 /// The wrapper of the `i`-th node, or `None` when there is none.
@@ -656,31 +646,6 @@ impl Interface {
     }
 }
 
-/// Snapshot for HTMLCollection iteration, including state-dependent lists.
-fn snapshot(this: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsValue>> {
-    with_collection(this, ctx, |c| match c {
-        Collection::Static(list, _) => list
-            .members()?
-            .iter()
-            .map(|member| {
-                let (shared, id) = member.resolve()?;
-                wrap(&shared, id)
-            })
-            .collect(),
-        Collection::Live { .. } => {
-            let (shared, ids) = c.read(|_, nodes| nodes.collect::<Vec<_>>())?;
-            ids.into_iter().map(|id| wrap(&shared, id)).collect()
-        }
-    })
-}
-
-fn html_values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let items = snapshot(this, ctx)?;
-    let array = JsArray::from_iter(items, ctx);
-    let values = ctx.intrinsics().objects().array_prototype_values();
-    values.call(&array.into(), &[], ctx)
-}
-
 // Pass the public list to the original Array iterators. They read length
 // and the next index on each step. No private target escapes, even if a
 // page changes the list prototype after creating the iterator.
@@ -761,11 +726,7 @@ pub(super) fn html_collection_members(b: &mut Builder<'_>) {
             None => Ok(JsValue::null()),
         }
     });
-    b.method(
-        NativeFunction::from_fn_ptr(html_values),
-        iterator_binding(),
-        0,
-    );
+    b.method(NativeFunction::from_fn_ptr(values), iterator_binding(), 0);
 }
 
 /// `NodeList.prototype`: indexed access, `forEach` and value iterators.

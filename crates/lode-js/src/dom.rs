@@ -289,6 +289,7 @@ pub(crate) struct Shared {
     /// Static lists can follow an adopted node before its first wrapper exists.
     snapshots: collections::snapshot::Pins,
     controls: collections::controls::Controls,
+    members: collections::members::Members,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
     scripts: RefCell<scripts::Created>,
@@ -326,6 +327,7 @@ impl Shared {
             map: RefCell::new(HashMap::new()),
             snapshots: Default::default(),
             controls: Default::default(),
+            members: Default::default(),
             released: RefCell::new(Vec::new()),
             scripts: RefCell::default(),
             protos,

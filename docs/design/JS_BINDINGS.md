@@ -106,6 +106,11 @@ nullable form (`null` and `undefined` give `None`). Convert every argument **bef
 document: `ToString` runs script (`toString` of an object), and script must never run while the
 document is borrowed.
 
+For movable receivers, check the interface before conversion, then resolve the wrapper
+again once all conversions have finished. For example, the name or value passed to
+`setAttribute` can adopt an ancestor during `toString`. Use the final document and
+node ID together for the entire lookup or edit.
+
 ## Reading and writing the document
 
 - Read: `read(&shared, id, |doc| ...)` borrows the document, checks `id` is alive (stale gives
@@ -192,6 +197,12 @@ before checking visibility because a prototype lookup can run page code.
 Descriptor reads for an enumeration can reuse one first-match table per
 realm. A form association or selection change can leave the tree revision
 unchanged, so these lists recheck the current state.
+Use the original Array value iterator on the public proxy for both interfaces.
+For tables, anchors, options and labels the document may keep one computed list
+of IDs. Validate the query kind, root, tree revision and form association revision
+before use. Recompute selected options on each read because selection can change
+independently of these inputs.
+
 The per-document form index relies on both `tree_revision` and
 `form_association_revision`. It reuses the control IDs returned by the
 core for the last form and stores no control values. A custom element
