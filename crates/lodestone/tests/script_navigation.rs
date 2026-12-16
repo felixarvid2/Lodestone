@@ -902,3 +902,44 @@ fn first_submission_fires_formdata_after_the_page_removes_fetch_globals() {
         assert_eq!(calls[0].body.as_deref(), Some(&b"x=changed&b=1"[..]));
     });
 }
+
+#[test]
+fn same_document_history_restores_private_form_entries_without_page_iterators() {
+    big_stack(|| {
+        let (mut v, _) = page("<form><x-amount name=amt></x-amount></form>");
+        run(
+            &mut v,
+            r##"
+            const Original=FormData;
+            const data=new Original();
+            data.append("k","saved");data.append("k","again");
+            data.append("f",new File(["abc"],"a.txt"));
+            class Field extends HTMLElement {
+                static formAssociated=true;
+                constructor(){super();this.i=this.attachInternals()}
+                formStateRestoreCallback(state,mode){
+                    console.log(mode,state instanceof Original,state.getAll("k").join(),state.get("f").name);
+                }
+            }
+            customElements.define("x-amount",Field);
+            const el=document.querySelector("x-amount");
+            const trap=()=>{throw Error("replaced operation")};
+            Original.prototype[Symbol.iterator]=trap;
+            el.i.setFormValue(data,data);
+            data.set("k","mutated");
+            console.log(new Original(document.forms[0]).getAll("k").join());
+            history.pushState({},"","#B");
+            el.i.setFormValue("next");
+            Object.defineProperty(el,"isConnected",{get:trap});
+            Original.prototype.append=trap;
+            window.FormData=trap;
+            history.back();
+        "##,
+        );
+        pump(&mut v);
+        assert_eq!(
+            messages(&mut v),
+            ["saved,again", "restore true saved,again a.txt"]
+        );
+    });
+}

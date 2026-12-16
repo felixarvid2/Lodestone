@@ -360,3 +360,79 @@ fn stream_callbacks_keep_their_own_promises_and_public_jobs_cannot_reorder_write
  "###,
     );
 }
+
+#[test]
+fn element_internals_validity_and_states_have_distinct_receivers() {
+    check(
+        r#"
+        class Field extends HTMLElement{
+            static formAssociated=true;
+            constructor(){super();this.i=this.attachInternals()}
+        }
+        customElements.define("x-checked",Field);
+        const el=new Field(), i=el.i, v=i.validity, s=i.states;
+        throws("TypeError",()=>ElementInternals.prototype.setFormValue.call(v,"forged"));
+        throws("TypeError",()=>ElementInternals.prototype.setValidity.call(s,{customError:true},"forged"));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(ValidityState.prototype,"valid").get.call(i));
+        throws("TypeError",()=>CustomStateSet.prototype.add.call(i,"forged"));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(ElementInternals.prototype,"role").get.call(v));
+        ok(!el.matches(":state(forged)") && v.valid,"no mutation on wrong receiver");
+        const outside=d.createElement("b");
+        el.contains=()=>true;
+        throws("NotFoundError",()=>i.setValidity({customError:true},"error",outside));
+        ok(v.valid,"invalid anchor kept previous state");
+    "#,
+    );
+}
+
+#[test]
+fn custom_states_ignore_a_replaced_parent_iterator_and_set_methods() {
+    check(
+        r#"
+        class Field extends HTMLElement {
+            constructor(){super();this.i=this.attachInternals()}
+        }
+        customElements.define("x-states",Field);
+        let leaks=0;
+        Object.setPrototypeOf(CustomStateSet,class extends Set {constructor(){super();leaks++}});
+        const el=new Field(), states=el.i.states;
+        ok(leaks===0 && states instanceof CustomStateSet,"custom state constructor");
+        throws("TypeError",()=>Set.prototype.add.call(states,"untracked"));
+        states.add(42).add("on").add("on");
+        const seen=[];
+        states.forEach((v,k,target)=>{if(target===states&&k===v)seen.push(v)});
+        ok(states.has("42")&&states.size===2&&seen.join()==="42,on","private setlike");
+        ok([...states].join()===[...states.keys()].join()&&[...states.entries()][0][0]==="42","iteration");
+        states.clear();
+        const trap=()=>{throw Error("replaced operation")};
+        Object.setPrototypeOf(CustomStateSet.prototype,{add:trap,delete:trap});
+        states[Symbol.iterator]=trap;
+        const methods=CustomStateSet.prototype;
+        methods.add.call(states,"on");methods.add.call(states,"busy");
+        ok(el.matches(":state(on):state(busy)"),"added");
+        ok(methods.delete.call(states,"on")&&!el.matches(":state(on)"),"deleted");
+        states.delete=trap;
+        methods.clear.call(states);
+        ok(!el.matches(":state(busy)"),"cleared");
+    "#,
+    );
+}
+
+#[test]
+fn custom_state_set_matches_native_limits_and_recovers_after_clear() {
+    check(
+        r#"
+        class Item extends HTMLElement {constructor(){super();this.i=this.attachInternals()}}
+        customElements.define("x-item",Item);
+        const el=new Item(), s=el.i.states;
+        for(let i=0;i<64;i++)s.add("s"+i);
+        throws("QuotaExceededError",()=>s.add("extra"));
+        throws("QuotaExceededError",()=>s.add("é".repeat(65)));
+        s.add("s63");
+        ok(s.size===64&&!el.matches(":state(extra)")&&el.matches(":state(s63)"),"quota is atomic");
+        s.clear();
+        s.add("next");
+        ok(s.size===1&&el.matches(":state(next)")&&!el.matches(":state(s63)"),"capacity returned");
+    "#,
+    );
+}

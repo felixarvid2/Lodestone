@@ -675,10 +675,11 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         .get_data::<super::web::Streams>()
         .map(|s| s.0.clone())
         .ok_or_else(illegal)?;
+    let controls = super::custom::form_controls(ctx)?;
     let capture = lazy::capture(ctx, include_str!("fetch/capture.js"))?;
     let original = capture.as_callable().ok_or_else(illegal)?.call(
         &JsValue::undefined(),
-        &[streams.into()],
+        &[streams.into(), controls.clone().into()],
         ctx,
     )?;
     let global = ctx.global_object();
@@ -701,6 +702,11 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         ],
         Some(original),
     )?;
+    controls
+        .get(js_string!("connectFormData"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[ensure.clone().into()], ctx)?;
     // A native submit can be the first consumer, even when the page has
     // removed all public Fetch properties. Keep the driver permanent.
     let submit = lazy::capture(

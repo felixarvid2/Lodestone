@@ -1082,8 +1082,12 @@ with full-string matching. Time and date controls retain their text-field behavi
 `static formAssociated` opts an autonomous element into form ownership, validation,
 reset and disabled callbacks. `attachInternals()` also exposes `states` for `:state()`.
 FormData retains files and form entry lists use the filename for text encodings.
-The navigation host still disallows multipart submissions. `formStateRestoreCallback`
-has no session-history integration.
+The navigation host still disallows multipart submissions. Same-document
+history traversal calls `formStateRestoreCallback` for connected controls with
+saved state. Private FormData snapshots preserve repeated names and files even
+if the page changes the constructor, iterator or append method. No control
+state moves between document contexts. `CustomStateSet` implements the setlike
+interface over a private set. Its mutations go through the native state quota.
 
 ### Editing, data transfer and host permissions
 
