@@ -2,6 +2,15 @@
 use super::{Document, Mutation, NodeId, forms as f};
 use std::collections::{HashMap, HashSet};
 
+mod adoption;
+
+const MAX_REGISTRY_NODES: usize = 4096;
+const MAX_ENTRY_BYTES: usize = 1 << 20;
+
+fn entry_bytes(entries: &[(String, String)]) -> usize {
+    entries.iter().map(|(n, v)| n.len() + v.len() + 16).sum()
+}
+
 // JS ValidityState uses these bits in the same order.
 pub const MISSING: u16 = 1;
 pub const TYPE: u16 = 2;
@@ -57,7 +66,7 @@ fn email(s: &str) -> bool {
 
 impl Document {
     pub fn associate_control(&mut self, id: NodeId) -> bool {
-        if self.validation.associated.len() >= 4096 {
+        if self.validation.associated.len() >= MAX_REGISTRY_NODES {
             return false;
         }
         if let std::collections::hash_map::Entry::Vacant(slot) =
@@ -80,20 +89,17 @@ impl Document {
         self.validation.associated.contains_key(&id)
     }
     pub fn set_custom_entries(&mut self, id: NodeId, items: Vec<(String, String)>) -> bool {
-        let size = |entries: &Vec<(String, String)>| {
-            entries
-                .iter()
-                .map(|(n, v)| n.len() + v.len() + 16)
-                .sum::<usize>()
-        };
         let total = self
             .validation
             .associated
             .iter()
             .filter(|(k, _)| **k != id)
-            .map(|(_, v)| size(v))
+            .map(|(_, v)| entry_bytes(v))
             .sum::<usize>();
-        if !self.is_associated(id) || items.len() > 1024 || total + size(&items) > 1 << 20 {
+        if !self.is_associated(id)
+            || items.len() > 1024
+            || total + entry_bytes(&items) > MAX_ENTRY_BYTES
+        {
             return false;
         }
         self.validation.associated.insert(id, items);
@@ -107,7 +113,8 @@ impl Document {
     }
     pub fn change_custom_state(&mut self, id: NodeId, name: String, on: bool) -> bool {
         if name.len() > 128
-            || (!self.validation.states.contains_key(&id) && self.validation.states.len() >= 4096)
+            || (!self.validation.states.contains_key(&id)
+                && self.validation.states.len() >= MAX_REGISTRY_NODES)
         {
             return false;
         }
@@ -130,7 +137,7 @@ impl Document {
             self.validation.errors.remove(&id);
         } else {
             if message.len() > 4096
-                || (self.validation.errors.len() >= 4096
+                || (self.validation.errors.len() >= MAX_REGISTRY_NODES
                     && !self.validation.errors.contains_key(&id))
             {
                 return false;
