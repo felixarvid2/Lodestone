@@ -15,7 +15,8 @@ and `docs/ENGINE_TESTING.md` before you change anything.
    `(claude session)` (reserved for Claude sessions, such as the JavaScript foundation; never take or
    edit them), and that is not marked `(after: NAME)` while any unchecked task is still marked
    `(tag: NAME)` (it depends on that work). The "Chosen task" section below, when present, names the
-   task these rules give. Skip a task only if
+   task these rules give (when agents run in parallel, each takes only its own share of the tasks,
+   so it may not be the first unchecked one; follow that section). Skip a task only if
    the file `$AGENT_CONTEXT/recent-failures.md` shows that it failed at least twice in the last
    runs (a task that failed twice is normally escalated to Claude). In that case, either take the
    next task, or split the failed task into smaller tasks and do the first. If it failed once, try
