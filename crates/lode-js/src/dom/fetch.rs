@@ -645,7 +645,7 @@ pub(super) static API: super::lazy::Binding = super::lazy::Binding {
 
 pub(super) static XHR: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("fetch/xhr.js"),
-    hooks: &[],
+    hooks: &[super::event_handlers::target_handler],
 };
 
 fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {

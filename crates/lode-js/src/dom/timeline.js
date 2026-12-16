@@ -1,6 +1,6 @@
 // Separate buffers keep a page that fills Resource Timing from evicting
 // User Timing marks. Native records have already passed the origin filter.
-(function(P,expose,C,takeNative,initialURL,bufferHandler){
+(function(P,expose,C,takeNative,initialURL,handler){
     "use strict";
     const p=C.p, def=P.defineProperty, freeze=P.freeze, apply=P.reflectApply;
     const mark=C.mark, measure=C.measure, user=C.user;
@@ -231,8 +231,8 @@
         expose(p,k,{__proto__:null,value:events[k],configurable:true});
     }
     expose(p,"onresourcetimingbufferfull",{__proto__:null,configurable:true,
-        get(){return bufferHandler(p)},
-        set(fn){drain();bufferHandler(p,fn)}
+        get(){return handler(p,"resourcetimingbufferfull")},
+        set(fn){drain();handler(p,"resourcetimingbufferfull",fn)}
     });
     // Resource Timing maintains a secondary buffer while its notification
     // is pending. Observers already received these entries. Never emit again.

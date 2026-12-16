@@ -1964,3 +1964,131 @@ fn timeline_drop_counts_survive_take_records_and_ignore_page_setters() {
         );
     });
 }
+
+#[test]
+fn progress_handlers_retain_position_and_are_separate_from_listener_registrations() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        assert_eq!(
+            text(
+                &mut page,
+                r#"
+              const run=target=>{
+                  const log=[], send=()=>target.dispatchEvent(new Event("load"));
+                  function fn(e){log.push(this===target && e.currentTarget===this?"f":"wrong")}
+                  target.onload=()=>log.push("old");
+                  target.addEventListener("load",()=>log.push("middle"));
+                  target.addEventListener("load",fn);
+                  target.onload=fn;
+                  send();
+                  target.removeEventListener("load",fn);
+                  send();
+                  target.onload=null;
+                  target.onload=fn;
+                  send();
+                  return log.join();
+              };
+              run(new FileReader())+"|"+run(new XMLHttpRequest())
+            "#
+            ),
+            "f,middle,f,f,middle,middle,f|f,middle,f,f,middle,middle,f"
+        );
+    });
+}
+
+#[test]
+fn progress_handlers_use_the_current_callback_during_dispatch_and_check_the_receiver() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        assert_eq!(
+            text(
+                &mut page,
+                r#"
+              const r=new FileReader(), x=new XMLHttpRequest(), log=[];
+              const next=()=>{log.push("new");return false};
+              for(const t of [r,x]){
+                  const desc=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t),"onprogress");
+                  for(const f of [desc.get,desc.set]){
+                      try{f.call(t===x?r:x,next)}catch(e){log.push(e.name)}
+                  }
+                  t.addEventListener("progress",()=>{t.onprogress=next},{once:true});
+                  t.onprogress=()=>log.push("old");
+                  log.push(t.dispatchEvent(new Event("progress",{cancelable:true})));
+                  t.onprogress=42;
+                  log.push(t.onprogress===null);
+              }
+              log.join()
+            "#
+            ),
+            "TypeError,TypeError,new,false,true,TypeError,TypeError,new,false,true"
+        );
+    });
+}
+
+#[test]
+fn progress_handlers_do_not_keep_a_value_on_quota_failure() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        assert_eq!(
+            text(
+                &mut page,
+                r#"
+              const r=new FileReader(), log=[], fn=()=>{};
+              r.addEventListener("a",fn);
+              for(let i=1;i<1024;++i)r.addEventListener("a",()=>{});
+              try{r.onloadend=fn}catch(e){log.push(e.name)}
+              log.push(r.onloadend===null);
+              r.removeEventListener("a",fn);
+              r.onloadend=fn;
+              r.onloadend=()=>log.push("ok");
+              r.dispatchEvent(new Event("loadend"));
+              r.onloadend=undefined;
+              r.addEventListener("a",fn);
+              log.join()
+            "#
+            ),
+            "QuotaExceededError,true,ok"
+        );
+    });
+}
+
+#[test]
+fn progress_handlers_reassigned_by_a_muted_script_do_not_report_its_error_details() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let mut script = |muted, src| {
+            let file = if muted {
+                "https://b.test/code"
+            } else {
+                "https://a.test/page"
+            };
+            let result = page
+                .0
+                .with_script_location(file, muted, |l| l.run_script_now(src));
+            assert!(
+                result.as_ref().is_ok_and(|r| r.result.is_ok()),
+                "{result:?}"
+            );
+        };
+        script(
+            false,
+            r#"
+          var errors=[], r=new FileReader(), x=new XMLHttpRequest();
+          onerror=(msg,url,line,col,error)=>{errors.push([msg,url,line,col,error===null].join());return true};
+          r.onload=x.onreadystatechange=()=>{};
+        "#,
+        );
+        script(
+            true,
+            r#"r.onload=x.onreadystatechange=()=>{throw new Error("private")}"#,
+        );
+        script(
+            false,
+            r#"x.dispatchEvent(new Event("readystatechange")); r.readAsText(new Blob(["x"]));"#,
+        );
+        assert_eq!(
+            text(&mut page, "errors.join('|')"),
+            "Script error.,,0,0,true|Script error.,,0,0,true"
+        );
+    });
+}

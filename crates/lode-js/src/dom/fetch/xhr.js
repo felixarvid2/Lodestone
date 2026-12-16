@@ -1,10 +1,10 @@
 // Async XHR uses exactly the Fetch entry point, its response filtering and
 // its real abort hook. A stale completion cannot affect a reopened object.
-(function (P,share,ensureFetch) {
+(function (P,share,ensureFetch,handler) {
     "use strict";
     const K=ensureFetch().xhr;
     const get=P.weakMapGet,set=P.weakMapSet,slots=new P.WeakMap();
-    const dispatch=P.dispatchEvent,listen=P.addEventListener,unlisten=P.removeEventListener;
+    const dispatch=P.dispatchEvent;
     const EventCtor=P.Event,Exception=P.DOMException,Invalid=P.TypeError;
     const define=P.defineProperty,str=P.String,parse=P.parse;
     const isSafe=P.isSafeInteger,exec=P.regexpExec;
@@ -98,7 +98,7 @@
         constructor() {
             super();
             set(slots,this,{__proto__:null,ready:0,active:null,request:null,type:"",timeout:0,credentials:false,
-                text:"",json:null,incoming:null,handlers:{__proto__:null}});
+                text:"",json:null,incoming:null});
         }
         open(method,url,async=true) {
             if (arguments.length<2) throw new Invalid("Expected method and URL");
@@ -187,13 +187,8 @@
     for(let i=0;i<events.length;++i){
         const type=events[i];
         define(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
-            get(){return state(this).handlers[type] ?? null},
-            set(fn) {
-                const h=state(this).handlers;
-                if (h[type]) unlisten(this,type,h[type]);
-                h[type]=typeof fn==="function" ? fn : null;
-                if (h[type]) listen(this,type,h[type]);
-            }
+            get(){state(this);return handler(this,type)},
+            set(fn){state(this);handler(this,type,fn)}
         });
     }
     share(P.global,"XMLHttpRequest",{__proto__:null,value:XMLHttpRequest,configurable:true,writable:true});
