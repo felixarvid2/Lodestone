@@ -12,9 +12,11 @@ pub(in crate::dom) fn value(_: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     {
         let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
         if !matches!(
-            c.src,
-            Source::Html {
-                kind: HtmlList::Radios(_),
+            &*c,
+            Collection::Live {
+                src: Source::Html {
+                    kind: HtmlList::Radios(_)
+                },
                 ..
             }
         ) {
@@ -24,8 +26,8 @@ pub(in crate::dom) fn value(_: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     let input = args.get(1).map(|v| v.to_string(ctx)).transpose()?;
     let (shared, matched) = {
         let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
-        let matched = c.read(|d| {
-            c.src.iter(d).find_map(|node| {
+        c.read(|d, mut nodes| {
+            nodes.find_map(|node| {
                 let element = d.element(node)?;
                 if forms::input_type(element) != Some(InputType::Radio) {
                     return None;
@@ -37,8 +39,7 @@ pub(in crate::dom) fn value(_: &JsValue, args: &[JsValue], ctx: &mut Context) ->
                 };
                 found.then_some((node, value))
             })
-        })?;
-        (c.shared.clone(), matched)
+        })?
     };
     if input.is_some() {
         if let Some((id, _)) = matched {

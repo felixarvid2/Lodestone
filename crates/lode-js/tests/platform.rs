@@ -1196,3 +1196,67 @@ fn native_character_data_rejects_wrong_receivers_and_missing_arguments() {
     "###,
     );
 }
+
+#[test]
+fn navigation_lists_follow_the_same_node_after_adoption() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    const kids=m.children, nodes=m.childNodes, tags=m.getElementsByTagName("p");
+    const classes=m.getElementsByClassName("picked");
+    const nested=a.childNodes, first=nested[0];
+    a.className="picked";
+    ok(classes[0]===a && kids.item(1)===b,"initial");
+    other.adoptNode(m);
+    ok(m.children===kids && m.childNodes===nodes,"same object");
+    ok(kids.namedItem("a")===a && nodes.item(1)===b && nested[0]===first,"adopted identities");
+    a.className=""; b.className="picked"; b.remove();
+    const p=other.createElement("p");p.id="new";p.className="picked";m.prepend(p);
+    ok(kids[0]===p && tags.length===2 && tags[1]===a,"live after move");
+    ok(classes[0]===p && classes.length===1 && !(2 in nodes),"updated");
+    let values=[];nodes.forEach(n=>values.push(n.id));
+    ok(values.join()==="new,a" && [...kids][0]===p,"iteration");
+    d.adoptNode(m);p.remove();
+    throws("WrongDocumentError",()=>m.append(b));
+    m.append(d.adoptNode(b));
+    ok(kids.namedItem("b")===b && nodes[1]===b && classes[0]===b,"return trip");
+    "###,
+    );
+}
+
+#[test]
+fn control_and_table_lists_follow_adopted_roots() {
+    check(
+        r###"
+
+    m.innerHTML='<form><select name=pet><option>cat</option><option>dog</option></select><input name=g value=a type=radio checked><input name=g value=b type=radio></form><table><tbody><tr><td>A</td></tr></tbody></table>';
+    const f=m.firstChild,s=f.pet,opts=s.options,selected=s.selectedOptions,els=f.elements,g=els.g;
+    const table=m.lastChild,rows=table.rows,cells=rows[0].cells,cell=cells[0];
+    const other=new DOMParser().parseFromString("<p></p>","text/html");
+    other.body.appendChild(other.adoptNode(m));
+    ok(s.options===opts && els[0]===s && opts[0]===s.firstChild,"same controls");
+    opts.selectedIndex=1;g.value="b";
+    ok(selected[0]===s.lastChild && g[1].checked && !g[0].checked,"selection");
+    s.length=3;g[0].remove();
+    ok(opts.length===3 && opts[2].ownerDocument===other && g.length===1 && els.length===2,"edits");
+    table.insertRow();cell.remove();
+    ok(rows.length===2 && rows[0]===table.rows[0] && cells.length===0,"table");
+    d.adoptNode(m);s.remove(1);
+    ok(opts.length===2 && s.options===opts && els[0]===s,"second adoption");
+    "###,
+    );
+}
+
+#[test]
+fn live_lookup_argument_conversion_can_adopt_the_root() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<p></p>","text/html"), kids=m.children;
+    ok(kids.item({valueOf(){other.adoptNode(m);return 1}})===b,"index after conversion");
+    ok(kids.namedItem({toString(){d.adoptNode(m);a.remove();return "a"}})===null,"name after conversion");
+    ok(kids.length===1 && kids[0]===b,"updated again");
+    "###,
+    );
+}
