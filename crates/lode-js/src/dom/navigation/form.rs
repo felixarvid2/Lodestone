@@ -64,14 +64,8 @@ fn schedule_entries(
     button: Option<NodeId>,
     entries: Option<Vec<(String, String)>>,
 ) -> JsResult<JsValue> {
-    if shared.navigation.borrow().is_none() {
+    if !can_submit(shared, id)? {
         return Ok(JsValue::undefined());
-    }
-    {
-        let doc = shared.doc()?;
-        if !doc.ancestors(id).any(|a| a == doc.root()) {
-            return Ok(JsValue::undefined());
-        }
     }
     nav(shared)?.borrow_mut().request(
         shared,
@@ -90,6 +84,14 @@ pub(in crate::dom) fn form_members(b: &mut Builder<'_>) {
     });
 }
 
+fn can_submit(shared: &Shared, id: NodeId) -> JsResult<bool> {
+    if shared.navigation.borrow().is_none() {
+        return Ok(false);
+    }
+    let doc = shared.doc()?;
+    Ok(doc.ancestors(id).any(|a| a == doc.root()))
+}
+
 // Check the submitter before exposing invalid events. The native submission
 // path repeats the same check after listeners have had a chance to edit it.
 pub(in crate::dom) fn check_submitter(
@@ -99,21 +101,13 @@ pub(in crate::dom) fn check_submitter(
 ) -> JsResult<JsValue> {
     let (id, s) = form(&args[0])?;
     submitter(&s, id, args.get(1))?;
-    Ok(JsValue::undefined())
+    Ok(can_submit(&s, id)?.into())
 }
 
 fn begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = form(&args[0])?;
     let button = submitter(&s, id, args.get(1))?;
-    if s.navigation.borrow().is_none() {
-        return Ok(false.into());
-    }
-    let n = nav(&s)?;
-    let connected = {
-        let doc = s.doc()?;
-        doc.ancestors(id).any(|a| a == doc.root())
-    };
-    if n.borrow().submitting || !connected {
+    if !can_submit(&s, id)? {
         return Ok(false.into());
     }
     let mut event = HostEvent::new("submit", true, true);
@@ -122,18 +116,16 @@ fn begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         schedule(&s, id, button)?;
         return Ok(false.into());
     }
-    n.borrow_mut().submitting = true;
     Ok(true.into())
 }
 
 fn finish(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (id, s) = form(&args[0])?;
-    nav(&s)?.borrow_mut().submitting = false;
-    if args[2].to_boolean() {
-        let button = arg_node_opt(&s, args.get(1), "submitter")?;
-        return schedule(&s, id, button);
+    if !can_submit(&s, id)? {
+        return Ok(JsValue::undefined());
     }
-    Ok(JsValue::undefined())
+    let button = arg_node_opt(&s, args.get(1), "submitter")?;
+    schedule(&s, id, button)
 }
 
 pub(in crate::dom) fn install_request_submit(ctx: &mut Context, proto: &JsObject) -> JsResult<()> {
@@ -141,10 +133,7 @@ pub(in crate::dom) fn install_request_submit(ctx: &mut Context, proto: &JsObject
         "use strict";
         return function requestSubmit() {
             const button = arguments[0];
-            if (!begin(this, button)) return;
-            let allowed = false;
-            try { allowed = dispatch(); }
-            finally { finish(this, button, allowed); }
+            if (begin(this, button) && dispatch()) finish(this, button);
         };
     })"#;
     let maker = Script::parse(Source::from_bytes(driver), None, ctx)?.evaluate(ctx)?;
