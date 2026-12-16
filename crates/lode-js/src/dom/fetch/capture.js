@@ -9,6 +9,7 @@
         headerEntries:bind(Headers.prototype.entries),
         tag:Symbol.toStringTag,viewKind:field(Object.getPrototypeOf(Uint8Array.prototype),Symbol.toStringTag),
         ArrayBuffer,isView:ArrayBuffer.isView,
+        wellFormed:bind(String.prototype.toWellFormed),
         encode:TextEncoder.prototype.encode.bind(new TextEncoder()),
         Decoder:TextDecoder,decode:bind(TextDecoder.prototype.decode),
         Params:URLSearchParams,params:bind(URLSearchParams.prototype.toString),

@@ -1268,7 +1268,8 @@ fn internals_supply_text_file_and_entry_list_values() {
         i.setFormValue("42");const n=new FormData(f).get("amt");
         i.setFormValue(new File(["x"],"a.txt"));const file=new FormData(f).get("amt");
         const entries=new FormData();entries.append("k","a");entries.append("k","b");
-        i.setFormValue(entries);console.log(n,file.name,new FormData(f).getAll("k").join());
+        i.setFormValue(entries);entries.append("k","later");
+        console.log(n,file.name,new FormData(f).getAll("k").join());
         "#,
         );
         assert_eq!(result, ["42 a.txt a,b"]);
@@ -2382,5 +2383,99 @@ fn formdata_checks_the_entry_limit_before_dispatch_and_releases_the_form_on_fail
         "#,
         );
         assert_eq!(result, ["TypeError 1024 1"]);
+    });
+}
+
+#[test]
+fn formdata_and_headers_check_the_receiver_before_conversion_or_iteration() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p></p>");
+        let result = run(
+            &mut v,
+            r#"
+          const f=new FormData(), calls=[], rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+          const k={toString(){ calls.push("key");return "name" }};
+          const bad=proto=>["keys","values","entries"].every(m=>rejects(()=>proto[m].call(null)));
+          console.log(["get","getAll","has","delete"].every(m=>rejects(()=>f[m]())),
+              ["get","getAll","has"].every(m=>rejects(()=>f[m].call({},k))),
+              rejects(()=>Headers.prototype.get.call(null,k)), calls.length,
+              bad(FormData.prototype),bad(Headers.prototype));
+        "#,
+        );
+        assert_eq!(result, ["true true true 0 true true"]);
+    });
+}
+
+#[test]
+fn formdata_and_headers_return_own_list_items_and_use_private_records() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p></p>");
+        let result = run(
+            &mut v,
+            r#"
+          const f=new FormData(), h=new Headers();
+          h.append("Set-Cookie","one");h.append("Set-Cookie","two");
+          f.append("name","one");f.append("name","two");
+          let calls=0;
+          f.get=()=>{calls++;return null};
+          const found=f.has("name");
+          let values,cookies;
+          Object.defineProperty(Array.prototype,0,{configurable:true,set(){calls++}});
+          try{values=f.getAll("name");cookies=h.getSetCookie()}finally{delete Array.prototype[0]}
+          console.log(found,calls,values.join(),cookies.join());
+        "#,
+        );
+        assert_eq!(result, ["true 0 one,two one,two"]);
+    });
+}
+
+#[test]
+fn formdata_uses_scalar_strings_and_processes_conversion_edits_before_commit() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p></p>");
+        let result = run(
+            &mut v,
+            r#"
+          String.prototype.toWellFormed=()=>{throw new Error("patched scalar conversion")};
+          const f=new FormData(), rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+          f.append("\ud800","a\udfff");
+          f.append("two",{toString(){f.append("one","1"); return "2"}});
+          f.append("blob",new Blob([]),"b\ud800");
+          const all=Array.from(f.keys());
+          console.log(all.join()==="\ufffd,one,two,blob", f.get("\ufffd")==="a\ufffd",
+              f.get("blob").name==="b\ufffd", f.has("\udfff"), rejects(()=>f.has(Symbol())),
+              rejects(()=>f.append("value",Symbol())),rejects(()=>f.append(Symbol(),"value")),
+              rejects(()=>new Headers().append("x",Symbol())));
+        "#,
+        );
+        assert_eq!(result, ["true true true true true true true true"]);
+    });
+}
+
+#[test]
+fn formdata_appends_are_live_and_atomic_at_the_size_and_count_limits() {
+    big_stack(|| {
+        let (mut v, _) = setup("<p></p>");
+        let result = run(
+            &mut v,
+            r#"
+          const f=new FormData(), rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+          f.append("a","first");
+          const it=f.values();
+          const first=it.next().value;
+          f.append("a","second");
+          const second=it.next().value;
+          // Stay below the VM repetition counter while testing FormData's separate quota.
+          f.set("a","x".repeat(1024).repeat(1024).slice(1));
+          const over=rejects(()=>f.append("x",""))&&rejects(()=>f.set("b","x"));
+          const same=f.get("a").length;
+          f.delete("a");
+          for(let i=0;i<1024;i++)f.append("b","v");
+          const full=rejects(()=>f.append("c","v")), count=f.getAll("b").length;
+          f.set("b","small");f.append("c","ok");
+          console.log(first,second,over,same,full,count,Array.from(f.values()).join());
+        "#,
+        );
+        assert_eq!(result, ["first second true 1048575 true 1024 small,ok"]);
     });
 }

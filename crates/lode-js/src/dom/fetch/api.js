@@ -50,14 +50,19 @@
         if (text.length > n || byteCount(encode(text)) > n) throw new Type("Fetch size limit");
         return text;
     }
+    function domString(value){
+        if(typeof value==="symbol")throw new Type("Cannot convert symbol to string");
+        return str(value);
+    }
+    const scalar=value=>C.wellFormed(domString(value));
     function headerName(name) {
-        const k = str(name);
+        const k = domString(name);
         if (k.length > 65536 || !token(/^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/, k))
             throw new Type("Invalid header name");
         return lower(k);
     }
     function headerValue(value) {
-        const v = str(value);
+        const v = domString(value);
         if (v.length > 65536 || token(/[^\t\x20-\x7e]/, v)) throw new Type("Invalid header value");
         return trim(v);
     }
@@ -115,7 +120,8 @@
         }
     }
     function find(h, name) {
-        const k = headerName(name), list = required(headerData,h).list;
+        const data = required(headerData,h);
+        const k = headerName(name), list = data.list;
         let value = null;
         for (let i = 0; i < list.length; ++i) {
             const pair = list[i];
@@ -123,8 +129,7 @@
         }
         return value;
     }
-    function* iterate(store, obj, which) {
-        const data = required(store, obj);
+    function* iterate(data, which) {
         for (let i = 0; i < data.list.length; ++i) {
             const pair = data.list[i];
             yield which === 2 ? [pair[0],pair[1]] : pair[which];
@@ -132,9 +137,9 @@
     }
     function iterable(proto, store, name) {
         const methods = {
-            entries() { return iterate(store,this,2); },
-            keys() { return iterate(store,this,0); },
-            values() { return iterate(store,this,1); },
+            entries() { return iterate(required(store,this),2); },
+            keys() { return iterate(required(store,this),0); },
+            values() { return iterate(required(store,this),1); },
             forEach(callback, receiver) {
                 if (typeof callback !== "function") throw new Type("Expected a callback");
                 const data = required(store,this);
@@ -178,10 +183,10 @@
             return find(this,name);
         }
         getSetCookie() {
-            const out = [], list = required(headerData,this).list;
+            const out = bare([],null), list = required(headerData,this).list;
             for (let i = 0; i < list.length; ++i)
-                if (list[i][0] === "set-cookie") out[out.length]=list[i][1];
-            return out;
+                if (list[i][0] === "set-cookie") add(out,list[i][1]);
+            return bare(out,P.arrayPrototype);
         }
     }
     iterable(Headers.prototype,headerData,"Headers");
@@ -189,11 +194,11 @@
     const customEntries=C.customEntries, fileName=C.fileName, blobSize=C.blobSize;
     function field(v,filename,mustBeBlob){
         if(blobBytes(v,"isBlob")){
-            const name=filename===undefined?undefined:bounded(str(filename),1048576);
+            const name=filename===undefined?undefined:bounded(scalar(filename),1048576);
             return blobBytes(v,"asFile",undefined,name);
         }
         if(mustBeBlob)throw new Type("Filename requires a Blob");
-        return bounded(str(v),1048576);
+        return bounded(scalar(v),1048576);
     }
     function appendPair(list,size,pair){
         const v=pair[1];
@@ -204,18 +209,39 @@
     }
     function formEdit(form, name, value, mode, filename, mustBeBlob=false) {
         const data = required(formData,form);
-        name = bounded(str(name),1048576);
-        const pair=mode==="delete"?null:bare([name,field(value,filename,mustBeBlob)],null);
+        name = bounded(scalar(name),1048576);
+        const pair=mode==="delete"?null:tuple(name,field(value,filename,mustBeBlob));
+        // Conversions may have edited the form. Read the current size only
+        // after them, and publish edits only after all quota checks pass.
+        if(mode==="append"){
+            data.size=appendPair(data.list,data.size,pair);
+            data.edited=true;
+            return;
+        }
         const list=bare([],null),previous=data.list;
         let size=0,placed=false;
         function add(p){size=appendPair(list,size,p)}
         for(let i=0;i<previous.length;i++){
             const item=previous[i];
-            if(mode==="append"||item[0]!==name)add(item);
+            if(item[0]!==name)add(item);
             else if(pair&&!placed){add(pair);placed=true}
         }
         if(pair&&!placed)add(pair);
         data.list = list;
+        data.size = size;
+        data.edited = true;
+    }
+    function lookup(form,key,argc,all){
+        const data=required(formData,form);
+        if(!argc)throw new Type("Missing form field name");
+        const name=scalar(key), list=data.list, out=all?bare([],null):null;
+        for(let i=0;i<list.length;i++){
+            const item=list[i];
+            if(item[0]!==name)continue;
+            if(!all)return item[1];
+            add(out,item[1]);
+        }
+        return all?bare(out,P.arrayPrototype):null;
     }
     const dispatchForm=P.dispatchEvent;
     const constructing=new C.WeakSet(), activeForm=C.activeForm, beginForm=C.beginForm, endForm=C.endForm;
@@ -234,9 +260,8 @@
         }
     }
     function populate(fd,form,submitter){
-        const items=formControls(form,submitter), list=get(formData,fd).list;
-        let size=0;
-        function append(k,v){size=appendPair(list,size,tuple(k,v))}
+        const items=formControls(form,submitter), data=get(formData,fd);
+        function append(k,v){data.size=appendPair(data.list,data.size,tuple(k,v))}
         for(let i=0;i<items.length;i+=2){
             const name=items[i],value=items[i+1];
             if(name===null){
@@ -256,14 +281,13 @@
     }
     class FormData {
         constructor(form=undefined,submitter=null){
-            const data={__proto__:null,list:bare([],null)};
+            const data={__proto__:null,list:bare([],null),size:0,edited:false};
             set(formData,this,data);
             if(form===undefined)return;
             if(activeForm(constructing,form))throw new Exception("Already constructing","InvalidStateError");
             beginForm(constructing,form);
             try{
                 populate(this,form,submitter);
-                data.initial=data.list;
                 // The public constructor may have a different superclass by now.
                 const event=new P.Event("formdata",{__proto__:null,bubbles:true});
                 dispatchForm(form,setEventData(event,this));
@@ -277,20 +301,13 @@
             if (arguments.length<2) throw new Type("Missing form field");
             formEdit(this,k,v,"set",filename,arguments.length>2);
         }
-        delete(k) {formEdit(this,k,"","delete");}
-        get(k) {
-            k = str(k);
-            const list = required(formData,this).list;
-            for (let i=0; i<list.length; ++i) if(list[i][0]===k) return list[i][1];
-            return null;
+        delete(k) {
+            if(!arguments.length)throw new Type("Missing form field name");
+            formEdit(this,k,"","delete");
         }
-        has(k) {return this.get(k)!==null;}
-        getAll(k) {
-            k=str(k);
-            const list = required(formData,this).list, out=[];
-            for (let i=0; i<list.length; ++i) if(list[i][0]===k) out[out.length]=list[i][1];
-            return out;
-        }
+        get(k) {return lookup(this,k,arguments.length,false);}
+        has(k) {return lookup(this,k,arguments.length,false)!==null;}
+        getAll(k) {return lookup(this,k,arguments.length,true);}
     }
     iterable(FormData.prototype,formData,"FormData");
 
@@ -616,7 +633,7 @@
     }});
     function submit(form,button){
         const data=get(formData,new FormData(form,button));
-        if(data.initial===data.list)return null;
+        if(!data.edited)return null;
         const out=bare([],null);
         for(let i=0;i<data.list.length;i++){
             const item=data.list[i],v=item[1];
@@ -648,15 +665,15 @@
         responseHeaders:accessor(Response,"headers"),responseStatus:accessor(Response,"status"),
         responseStatusText:accessor(Response,"statusText"),responseUrl:accessor(Response,"url")
     });
-    // Only branded FormData reaches here. Edits replace the list and
-    // never mutate a pair. History and the control each own their list.
+    // Pairs never change. History, controls and restored FormData each
+    // own their list so fast appends cannot alter an earlier snapshot.
     function formSnapshot(value){
         const data=get(formData,value);
         return data?copy(data.list):null;
     }
     function restoreForm(entries){
-        const result=new FormData();
-        get(formData,result).list=copy(entries);
+        const result=new FormData(), data=get(formData,result);
+        for(let i=0;i<entries.length;i++)data.size=appendPair(data.list,data.size,entries[i]);
         return result;
     }
     return {__proto__:null,xhr,submit,formSnapshot,restoreForm};
