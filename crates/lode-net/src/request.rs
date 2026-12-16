@@ -107,6 +107,9 @@ pub enum CacheMode {
     NoCache,
     /// Ignore stored responses; the new response replaces them.
     Reload,
+    /// Neither consult nor populate the HTTP cache. In particular a live
+    /// response must reach an incremental consumer without cache buffering.
+    NoStore,
 }
 
 /// A request handed to a [`Fetcher`]. Build it with [`FetchRequest::new`].
@@ -264,6 +267,11 @@ impl FetchResponse {
         deadline: Instant,
         cancel: &CancelToken,
     ) -> Result<Vec<u8>, FetchError> {
+        self.check_length(limit)?;
+        read_body(&mut self.body, limit, deadline, cancel)
+    }
+
+    pub(crate) fn check_length(&self, limit: u64) -> Result<(), FetchError> {
         if let Some(len) = self
             .header("content-length")
             .and_then(|v| v.trim().parse::<u64>().ok())
@@ -271,7 +279,7 @@ impl FetchResponse {
         {
             return Err(FetchError::TooLarge { limit });
         }
-        read_body(&mut self.body, limit, deadline, cancel)
+        Ok(())
     }
 }
 

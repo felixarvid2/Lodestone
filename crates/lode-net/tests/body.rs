@@ -272,3 +272,79 @@ fn a_lying_reader_is_an_io_error() {
         Err(FetchError::Io(_))
     ));
 }
+
+#[test]
+fn incremental_reads_share_the_budget_and_stop_on_consumer_failure() {
+    use lode_net::body::read_chunks;
+
+    let cancel = CancelToken::new();
+    let data = vec![b'x'; 2 * BODY_CHUNK_BYTES + 1];
+    let mut sizes = vec![];
+    read_chunks(
+        &mut Cursor::new(&data),
+        data.len() as u64,
+        far(),
+        &cancel,
+        |bytes| {
+            assert!(bytes.iter().all(|&b| b == b'x'));
+            sizes.push(bytes.len());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(sizes, [BODY_CHUNK_BYTES, BODY_CHUNK_BYTES, 1]);
+
+    let mut seen = 0;
+    let limit = BODY_CHUNK_BYTES as u64;
+    let mut input = Cursor::new(&data);
+    assert_eq!(
+        read_chunks(&mut input, limit, far(), &cancel, |bytes| {
+            seen += bytes.len();
+            Ok(())
+        }),
+        Err(FetchError::TooLarge { limit })
+    );
+    assert_eq!(seen, BODY_CHUNK_BYTES);
+    assert_eq!(input.position(), limit + 1);
+
+    let mut input = Cursor::new(&data);
+    assert_eq!(
+        read_chunks(&mut input, u64::MAX, far(), &cancel, |_| {
+            Err(FetchError::Cancelled)
+        }),
+        Err(FetchError::Cancelled)
+    );
+    assert_eq!(input.position(), limit);
+}
+
+#[test]
+fn no_chunk_escapes_a_cancel_or_deadline_during_read() {
+    use lode_net::body::read_chunks;
+
+    struct Stop(CancelToken);
+    impl Read for Stop {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.cancel();
+            buf[0] = 1;
+            Ok(1)
+        }
+    }
+
+    let cancel = CancelToken::new();
+    assert_eq!(
+        read_chunks(&mut Stop(cancel.clone()), 1, far(), &cancel, |_| panic!(
+            "cancelled"
+        )),
+        Err(FetchError::Cancelled)
+    );
+    assert_eq!(
+        read_chunks(
+            &mut Slow(Duration::from_millis(15)),
+            1,
+            Instant::now() + Duration::from_millis(5),
+            &CancelToken::new(),
+            |_| panic!("expired")
+        ),
+        Err(FetchError::TimedOut)
+    );
+}

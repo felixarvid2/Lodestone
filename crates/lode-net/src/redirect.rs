@@ -155,6 +155,36 @@ impl FinalResponse {
         sniff::has_nosniff(&self.response.headers)
     }
 
+    /// Check the declared size and remaining budget before announcing an
+    /// incremental response. Reading still checks the actual bytes and time.
+    pub fn check_body_budget(&self) -> Result<(), FetchError> {
+        self.response.check_length(self.max_body_bytes)?;
+        if self.cancel.is_cancelled() {
+            return Err(FetchError::Cancelled);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(FetchError::TimedOut);
+        }
+        Ok(())
+    }
+
+    /// Consume the final response incrementally, with the same Content-Length,
+    /// actual byte, cancellation and deadline checks as [`Self::read_body`].
+    /// Only call this after the final response passes caller-specific checks.
+    pub fn read_body_chunks(
+        mut self,
+        visit: impl FnMut(&[u8]) -> Result<(), FetchError>,
+    ) -> Result<(), FetchError> {
+        self.check_body_budget()?;
+        crate::body::read_chunks(
+            &mut self.response.body,
+            self.max_body_bytes,
+            self.deadline,
+            &self.cancel,
+            visit,
+        )
+    }
+
     /// Reads the body under the limits of the fetch (size, remaining time, cancel token).
     pub fn read_body(&mut self) -> Result<Vec<u8>, FetchError> {
         self.response
