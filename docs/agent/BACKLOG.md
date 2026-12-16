@@ -3643,3 +3643,108 @@ tasks come first.
   attributes), plus the missing interfaces it finds (`HTMLUnknownElement` for unknown tags,
   `HTMLTimeElement.dateTime`, `HTMLDataElement.value`, `HTMLProgressElement` `value`/`max`/
   `position`/`labels`, `HTMLMeterElement` `labels`). Tests in `lode-js`.
+
+## CSS, layout and paint, part 28
+
+Twenty more tasks for the DeepSeek agent, all static CSS, layout and paint with no networking,
+JavaScript or public API break. The rules of part 16 apply: parsing and computed-value tests in
+`lode-css`, layout or pixel tests where the feature draws, a robustness test for every new parser
+path, bounded work on adversarial input, an entry in `docs/features.toml`, and a plain note of what
+is not supported instead of a stub. Split a task that grows past about 1500 changed lines.
+
+- [ ] `writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`, and the SVG aliases mapped as
+  the spec says) and `text-orientation` (`mixed`, `upright`, `sideways`): parse, inherit and
+  serialize them, and resolve the logical properties (`inline-size`, `margin-block-start`,
+  `inset-inline-end` and the rest) against the element's writing mode instead of always
+  horizontal. Layout stays horizontal in this task (documented). Tests for computed values and the
+  logical-to-physical mapping in all three modes and both directions.
+- [ ] Vertical block layout for `writing-mode: vertical-rl | vertical-lr`: block boxes stack along
+  the horizontal axis, line boxes are vertical columns, text is drawn rotated 90 degrees
+  (`sideways`) or upright per character (`upright`, and `mixed` for scripts the bundled fonts mark
+  as upright), and an orthogonal flow (a vertical box in a horizontal parent) is sized with the
+  spec's fallback available size. Floats, tables, flex and grid in vertical modes may stay
+  unsupported (documented). Pixel tests for a vertical paragraph, a mixed upright run and an
+  orthogonal box.
+- [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
+  cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
+  above the cap height or below the baseline at the first and last line of a block container, as
+  CSS Inline 3 says, using the font's metrics. Tests for the trimmed block height with each edge
+  and a pixel test of a trimmed button label.
+- [ ] Anchor positioning, part 1: `anchor-name`, `position-anchor` and the `anchor()` function in the
+  inset properties of absolutely and fixed positioned boxes (`top`, `left`, `inset-*`, with
+  `anchor(--name side)`, the implicit anchor, percentages and a fallback value), the
+  acceptable-anchor rules (the anchor is laid out before the positioned box and is not inside it),
+  and `anchor-scope`. Tests for resolved insets, an invalid anchor falling back, and a pixel test of
+  a tooltip placed under its anchor.
+- [ ] Anchor positioning, part 2: `anchor-size()` in sizes and margins, `position-area` (the 3x3 grid
+  keywords, spans and logical forms) and `position-try-fallbacks` with `flip-block`,
+  `flip-inline`, `flip-start` and `@position-try` rules, choosing the first fallback that fits the
+  containing block, plus `position-try-order`. Tests for each keyword family and for a box that
+  flips when it would overflow.
+- [ ] `@starting-style`: rules at top level and nested in style rules, used as the before-change
+  style when an element first gets a style or changes from `display: none`, so transitions run
+  from them (`lodestone/src/transitions.rs`), together with `transition-behavior: allow-discrete`
+  for `display` and `content-visibility` as CSS Transitions 2 says. Tests through the transition
+  machinery for a fade-in on insertion and on `display` change.
+- [ ] `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size()` in sizing
+  properties: transitions between a length and `auto`, `min-content`, `max-content` or
+  `fit-content` when allowed, interpolating through `calc-size()`. Tests for the computed value,
+  the used size half-way through a transition, and that `numeric-only` keeps the discrete jump.
+- [ ] `backdrop-filter` with the filter functions `filter` already supports: the area behind the
+  element's border box (clipped by `border-radius`) is filtered before the element paints, and the
+  property creates a stacking context and a backdrop root as Filter Effects 2 says. Pixel tests for
+  `blur()` and `grayscale()` behind a translucent box, and that `none` changes nothing.
+- [ ] `background-blend-mode` (all sixteen separable and non-separable modes): each background
+  layer blends with the layers below it and the background colour, never with content behind the
+  element. Pixel tests for `multiply`, `screen`, `difference` and `luminosity` against known
+  values, and for the list repeating like the other background lists.
+- [ ] `shape-outside` on floats (`circle()`, `ellipse()`, `inset()`, `polygon()`, the box keywords,
+  and a `<basic-shape>` with a box) with `shape-margin`: line boxes beside the float wrap around
+  the shape instead of the margin box. Image shapes (`url()`, `shape-image-threshold`) stay out
+  (documented). Layout tests for line offsets beside each shape and a pixel test of text around a
+  circle, with a cap on polygon points.
+- [ ] `scrollbar-gutter: auto | stable | stable both-edges` on scroll containers and the root: the
+  gutter is reserved whether or not the content overflows (on both sides with `both-edges`), so
+  content does not move when a scrollbar appears. Layout tests for the content width with and
+  without overflow, and with `overflow: hidden` (gutter reserved only for `stable`).
+- [ ] The `zoom` property (`normal`, numbers, percentages, not inherited but multiplied down the
+  tree): scales the used values of lengths as the CSS Viewport spec now defines it, also for
+  `getComputedStyle` and hit testing, and resets to 1 in SVG and on `zoom: reset`. Layout tests for
+  a zoomed box's size, nested zoom, and a pixel test.
+- [ ] `overscroll-behavior` (`auto | contain | none`, the `-x`/`-y`/`-block`/`-inline` longhands):
+  when a nested scroll container reaches its end, a wheel or key scroll chains to the nearest
+  ancestor scroll container or the page only with `auto`. Tests through the `lodestone` API for the
+  page offset after scrolling past the end of an inner container with each value.
+- [ ] `text-indent` with `hanging` and `each-line`: `hanging` inverts which lines are indented,
+  `each-line` also indents the first line after a forced break (`<br>`, preserved newline), both
+  in any order with the length. Remove them from the invalid list. Layout tests for line offsets
+  with each combination and percentages.
+- [ ] `text-justify: auto | none | inter-word | inter-character` (inherited, `distribute` as a legacy
+  alias): `inter-character` spreads the extra space between grapheme clusters (not inside a
+  cluster or ligature), `none` turns justification off, `inter-word` keeps today's behaviour.
+  Layout tests for glyph offsets on a justified line with each value.
+- [ ] Fragmentation properties in multi-column layout: `break-before` / `break-after` (`auto`,
+  `avoid`, `column`, `avoid-column`, and `page`-family values treated as `auto` on screen) and
+  `break-inside: avoid | avoid-column`, honoured when columns are filled and balanced, plus the
+  legacy `page-break-*` aliases. Layout tests for which column a box starts in and for an
+  unbreakable box moved to the next column.
+- [ ] `backface-visibility: visible | hidden` and `transform-style: flat | preserve-3d`: a box whose
+  accumulated 3D transform (with `perspective`) faces away from the viewer is not painted under
+  `hidden`; `preserve-3d` keeps children in the parent's 3D space instead of flattening, without
+  depth sorting beyond paint order (documented). Pixel tests for a card flipped with `rotateY(180deg)`
+  with each value.
+- [ ] `will-change`: parse the property (`auto` or a list of custom idents, rejecting the reserved
+  words) and apply its side effects: a stacking context for properties that would create one
+  (`opacity`, `transform`, `filter`, `z-index`...), a containing block for fixed and absolute
+  descendants for `transform`, `perspective`, `filter` and `contain`. Tests for paint order and the
+  containing block of a fixed child.
+- [ ] `baseline-source: auto | first | last` and the inline-level baseline alignment it controls:
+  an `inline-block`, inline flex or inline grid box aligns by its first or last line's baseline
+  (`auto` keeps last for inline-block, first otherwise), and `alignment-baseline` /
+  `dominant-baseline` keywords on inline boxes map onto the existing `vertical-align` baselines.
+  Layout tests for the vertical position of inline blocks with several lines.
+- [ ] `math-style: normal | compact` and `math-depth: auto-add | add(<integer>) | <integer>` with
+  `font-size: math`: nested scripts in MathML (`msup`, `msub`, `mfrac` in `compact` style) get the
+  scaled font size from the spec's scale factor (0.71 per level, bounded), and the UA sheet sets
+  them as MathML Core does. Tests for computed font sizes at depths 0 to 4 and a pixel test of a
+  superscript.
