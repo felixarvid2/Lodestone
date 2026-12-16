@@ -855,3 +855,84 @@ fn live_signal_budget_is_shared_by_jobs_and_waiting_locks_then_released() {
         assert_eq!(l.timer_count(), 0);
     });
 }
+
+#[test]
+fn user_timing_reads_dictionary_members_once_in_webidl_order() {
+    let mut l = new_loop();
+    l.set_time(25);
+    run(
+        &mut l,
+        r#"
+      var log=[];
+      const p=performance, order=[];
+      const mark=p.mark("a",{get startTime(){order.push("time");return 4},
+          get detail(){order.push("detail");return {v:1}}});
+      log.push(order.join("/"),mark.startTime,mark.detail.v);
+      order.length=0;
+      const m=p.measure("range",{
+          get start(){order.push("start");return "a"},
+          get end(){order.push("end");return 9},
+          get detail(){order.push("detail");return null},
+          get duration(){order.push("duration");return undefined}
+      });
+      log.push(order.join("/"),m.startTime,m.duration);
+      p.mark("7",{startTime:2});p.mark("8",{startTime:15});
+      log.push(p.measure("numeric names",7,8).duration);
+      log.push(p.measure("empty",null).duration);
+    "#,
+    );
+    assert_eq!(
+        log(&mut l),
+        "detail/time,4,1,detail/duration/end/start,4,5,13,25"
+    );
+}
+
+#[test]
+fn user_timing_absent_options_do_not_consult_the_page_and_failed_conversions_are_atomic() {
+    let mut l = new_loop();
+    l.set_time(41);
+    run(
+        &mut l,
+        r#"
+      var log=[];
+      const p=performance;
+      Object.defineProperty(Object.prototype,"startTime",{get(){return 7},configurable:true});
+      Object.defineProperty(Object.prototype,"detail",{get(){return "surprise"},configurable:true});
+      const a=p.mark("plain");
+      delete Object.prototype.startTime;delete Object.prototype.detail;
+      log.push(a.startTime,a.detail===null);
+      const reject=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+      log.push([()=>p.mark(Symbol()),()=>p.mark("bad",false),()=>p.mark("bad",{startTime:1n}),
+        ()=>p.measure(Symbol()),()=>p.measure("bad",{duration:1n,start:0}),
+        ()=>p.getEntriesByName(),()=>p.getEntriesByType(),()=>p.clearMarks(Symbol()),
+        ()=>p.getEntriesByName(Symbol()),()=>p.clearMeasures(Symbol())].every(reject));
+      log.push(p.getEntries().length);
+    "#,
+    );
+    assert_eq!(log(&mut l), "41,true,true,1");
+}
+
+#[test]
+fn user_timing_limits_apply_before_detail_cloning_and_after_reentrant_getters() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        r#"
+      var log=[];
+      const p=performance, why=fn=>{try{fn();return "ok"}catch(e){return e.name}};
+      let reads=0;
+      // The clone codec rejects functions. Check admission before invoking it.
+      const detail=()=>{};
+      const large="x".repeat(1025);
+      log.push(why(()=>p.mark(large,{detail})),reads);
+      p.clearMarks();
+      for(let i=0;i<255;i++)p.mark("same");
+      log.push(why(()=>p.mark("outer",{get detail(){reads++;p.mark("inside");return 1}})),p.getEntries().length);
+      log.push(why(()=>p.measure("full",{start:0,detail})),reads);
+    "#,
+    );
+    assert_eq!(
+        log(&mut l),
+        "QuotaExceededError,0,QuotaExceededError,256,QuotaExceededError,1"
+    );
+}

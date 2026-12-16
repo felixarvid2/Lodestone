@@ -2,16 +2,24 @@
 // User Timing marks. Native records have already passed the origin filter.
 (function(P,expose,C,takeNative,initialURL){
     "use strict";
-    const p=C.p, def=P.defineProperty, freeze=P.freeze, str=P.String, apply=P.reflectApply;
+    const p=C.p, def=P.defineProperty, freeze=P.freeze, apply=P.reflectApply;
     const mark=C.mark, measure=C.measure, user=C.user;
     const queue=P.queueMicrotask, observers=new P.Map(), E=P.Event;
     const slots=new P.WeakMap(), Type=P.TypeError, Exception=P.DOMException;
     const set=P.weakMapSet, get=P.weakMapGet;
+    function str(value){
+        if(typeof value==="symbol")throw new Type("Cannot convert symbol to string");
+        return P.String(value);
+    }
+    function required(value,count){
+        if(!count)throw new Type("Missing entry name or type");
+        return str(value);
+    }
     const supported=freeze(["mark","measure","navigation","paint","resource"]);
     // The entry buffers, the observers' pending lists and the batches built from them are
     // internal: prototype-less, read and written by index, and handed to no method the page can
     // replace (the entries in them are public).
-    const bare=P.setPrototypeOf, max=C.max, min=C.min, toNumber=C.number, sort=P.sort;
+    const bare=P.setPrototypeOf, max=C.max, min=C.min, sort=P.sort;
     const buffer=()=>bare([],null), add=(a,v)=>{a[a.length]=v};
     const kinds=bare(["mark","measure","navigation","paint","resource"],null);
     const known=t=>{for(let i=0;i<kinds.length;i++)if(kinds[i]===t)return true;return false};
@@ -44,11 +52,11 @@
         constructor(){throw new Type("Illegal constructor")}
         getEntries(){return select(listOf(this),()=>true)}
         getEntriesByType(type){
-            const list=listOf(this), key=str(type);
+            const list=listOf(this), key=required(type,arguments.length);
             return select(list,e=>e.entryType===key);
         }
-        getEntriesByName(name,type){
-            const list=listOf(this), key=str(name), kind=type===undefined?undefined:str(type);
+        getEntriesByName(name,type=undefined){
+            const list=listOf(this), key=required(name,arguments.length), kind=type===undefined?undefined:str(type);
             return select(list,e=>e.name===key&&(kind===undefined||e.entryType===kind));
         }
     }
@@ -92,20 +100,16 @@
             set(slots,this,{__proto__:null,callback,one:undefined});
         }
         static get supportedEntryTypes(){return supported}
-        observe(options={}){
+        observe(options=undefined){
             const slot=observer(this);
-            const type=options.type, items=options.entryTypes, buffered=options.buffered;
-            const one=type!==undefined;
-            if(one===(items!==undefined)||!one&&buffered!==undefined)
-                throw new Type("Specify type or entryTypes");
-            // Caller-provided iterables and coercions can re-enter; finish
-            // conversion before reading the registration or charging a slot.
+            // Finish each dictionary conversion before reading the next
+            // member. Iteration and stringification can re-enter observe().
+            const buffered=options?.buffered, items=options?.entryTypes;
             const types={__proto__:null};
             let any=false,key;
-            if(one){
-                key=str(type);
-                any=known(key);
-            }else{
+            if(items!==undefined){
+                if(items===null||(typeof items!=="object"&&typeof items!=="function"))
+                    throw new Type("Expected entry types");
                 let count=0;
                 for(const item of items){
                     if(++count>128)quota();
@@ -113,6 +117,13 @@
                     if(known(t)){types[t]=true;any=true}
                 }
             }
+            const type=options?.type, one=type!==undefined;
+            if(one){
+                key=str(type);
+                any=known(key);
+            }
+            if(one===(items!==undefined)||!one&&buffered!==undefined)
+                throw new Type("Specify type or entryTypes");
             if(slot.one!==undefined&&slot.one!==one)
                 throw new Exception("Cannot switch observation mode","InvalidModificationError");
             if(!any)return;
@@ -263,9 +274,17 @@
         mark(...args){return emit(apply(mark,undefined,args))},
         measure(...args){return emit(apply(measure,undefined,args))},
         getEntries:entries,
-        getEntriesByType(type){return byType(str(type))},
-        getEntriesByName(name,type){return byType(type===undefined?undefined:str(type),str(name))},
-        setResourceTimingBufferSize(n){const size=toNumber(n)>>>0;drain();capacity=min(1024,size)},
+        getEntriesByType(type){return byType(required(type,arguments.length))},
+        getEntriesByName(name,type=undefined){
+            const key=required(name,arguments.length);
+            return byType(type===undefined?undefined:str(type),key);
+        },
+        setResourceTimingBufferSize(n){
+            if(!arguments.length)throw new Type("Missing buffer size");
+            const size=(+n)>>>0;
+            drain();
+            capacity=min(1024,size);
+        },
         clearResourceTimings(){drain();resources=buffer()}
     };
     const keys=keysOf(methods);
