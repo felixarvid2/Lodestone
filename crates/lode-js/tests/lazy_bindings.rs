@@ -48,6 +48,10 @@ impl Page {
 }
 
 fn context(eager: bool, limits: Limits) -> Page {
+    page_with_security(eager, limits, true)
+}
+
+fn page_with_security(eager: bool, limits: Limits, secure: bool) -> Page {
     lode_js::dom::lazy::set_eager_bindings(eager);
     let d = lode_html::parse_document(
         "<!doctype html><style>p { color: red }</style><body><canvas width=4 height=3></canvas>",
@@ -55,6 +59,7 @@ fn context(eager: bool, limits: Limits) -> Page {
     .document;
     let mut el = EventLoop::new(limits, LoopLimits::default());
     let c = el.js_mut();
+    c.set_secure_context(secure);
     c.attach_document(Rc::new(RefCell::new(d))).unwrap();
     c.attach_fetch(Rc::new(NoNetwork)).unwrap();
     lode_js::dom::lazy::set_eager_bindings(false);
@@ -606,6 +611,8 @@ fn installing_never_calls_page_code() {
             "typeof TrustedHTML",
             "typeof CSSTransformValue",
             "typeof Gamepad",
+            "typeof SpeechSynthesis",
+            "typeof navigator.getGamepads",
             "typeof DecompressionStream",
             "typeof XPathResult",
             "typeof NamedNodeMap",
@@ -726,5 +733,30 @@ fn installing_is_not_blocked_by_a_csp_without_unsafe_eval_or_by_a_deadline() {
             c.eval("typeof ImageData; const t = Date.now(); while (true) {}"),
             Err(JsError::DeadlineExceeded)
         );
+    });
+}
+
+#[test]
+fn gamepad_exposure_requires_a_secure_context_even_after_voice_delivery() {
+    on_big_stack(|| {
+        for eager in [false, true] {
+            let mut c = page_with_security(eager, Limits::default(), false);
+            let probe = r#"["Gamepad" in window,"GamepadEvent" in window,
+                "GamepadButton" in window,"GamepadHapticActuator" in window,
+                "getGamepads" in navigator,typeof speechSynthesis.speak].join()"#;
+            assert_eq!(
+                text(&mut c, probe),
+                "false,false,false,false,false,function"
+            );
+            c.eval("__lodeDeviceChange(true);__lodeDeviceChange(false);true")
+                .unwrap();
+            assert_eq!(
+                text(&mut c, probe),
+                "false,false,false,false,false,function"
+            );
+            let mut c = page_with_security(eager, Limits::default(), true);
+            assert_eq!(text(&mut c, probe), "true,true,true,true,true,function");
+            assert_eq!(text(&mut c, "String(navigator.getGamepads().length)"), "0");
+        }
     });
 }

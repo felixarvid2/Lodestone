@@ -1354,7 +1354,12 @@ active and raw-text containers, templates and custom elements even if explicitly
 
 ARIA references are filtered to the same root. ElementInternals defaults remain separate
 from author attributes. The embedding application receives ariaNotify, speech and gamepad
-requests as WebPermission events. Gamepad samples use fixed-point thousandths and a real
+requests as WebPermission events. Host notifications reach the lazy binding through an
+immutable driver. They do not depend on the current page's polling methods. Only secure
+contexts expose the gamepad globals. A slot reuses its actuator while the same device is
+present and invalidates it on removal, replacement or loss of vibration support. Speech end
+events use the UTF-16 length of the text submitted to the host. Gamepad samples use
+fixed-point thousandths and a real
 button press flag. The host can notify a view using gamepads_changed and speech_voices_changed.
 The headless host provides no devices or voices and speech yields a not-allowed error. The
 synchronous host grant acknowledges speech. Completion is delivered at a microtask checkpoint.

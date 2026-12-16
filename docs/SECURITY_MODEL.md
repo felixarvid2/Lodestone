@@ -2021,10 +2021,12 @@ import. No configuration enables foreign content, active markup, event attribute
 
 All host requests use the document permission handler and its 128-request budget.
 Announcements accept 1,024 bytes and eight messages per second. Headless announcements
-are dropped. Gamepads require a secure context and a host-confirmed physical button press.
+are dropped. The gamepad interfaces and polling method are exposed only in secure contexts.
+Snapshots require a host-confirmed physical button press.
 At most four slots with 128-byte IDs, 16 axes and 32 buttons are sampled. Axes and button
 values are clamped. Haptics need a reported actuator and an explicit grant and stop at
-5,000 ms. Speech accepts 32 voices with 128-byte names, 64-byte languages and 256-byte URIs.
+5,000 ms. A disconnected or replaced pad's actuator cannot target a new device in the same
+slot. The current actuator identity is checked after option conversion. Speech accepts 32 voices with 128-byte names, 64-byte languages and 256-byte URIs.
 Each utterance takes at most 8,192 bytes of text. The queue holds 16 entries. Speaking
 consumes transient native activation. No synthetic event can supply it.
 

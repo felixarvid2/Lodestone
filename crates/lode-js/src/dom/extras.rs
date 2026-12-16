@@ -118,25 +118,49 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
         .as_object()
         .ok_or_else(illegal)?;
     ctx.insert_data(super::peripherals::State::default());
-    lazy.defer_with(
-        ctx,
-        &PERIPHERALS,
-        &[
+    let secure = super::web::secure(ctx);
+    let mut surface = Vec::new();
+    if secure {
+        surface.extend([
             (&g, "Gamepad", HIDDEN),
             (&g, "GamepadEvent", HIDDEN),
             (&g, "GamepadButton", HIDDEN),
             (&g, "GamepadHapticActuator", HIDDEN),
-            (&g, "SpeechSynthesis", HIDDEN),
-            (&g, "SpeechSynthesisVoice", HIDDEN),
-            (&g, "SpeechSynthesisUtterance", HIDDEN),
-            (&g, "SpeechSynthesisEvent", HIDDEN),
-            (&g, "SpeechSynthesisErrorEvent", HIDDEN),
-            (&nav, "getGamepads", METHOD),
-            (&g, "speechSynthesis", super::lazy::READ_ONLY),
-            (&p.document, "ariaNotify", METHOD),
-            (&p.element, "ariaNotify", METHOD),
-        ],
-        Some(nav.clone().into()),
-    )?;
-    Ok(())
+        ]);
+    }
+    surface.extend([
+        (&g, "SpeechSynthesis", HIDDEN),
+        (&g, "SpeechSynthesisVoice", HIDDEN),
+        (&g, "SpeechSynthesisUtterance", HIDDEN),
+        (&g, "SpeechSynthesisEvent", HIDDEN),
+        (&g, "SpeechSynthesisErrorEvent", HIDDEN),
+    ]);
+    if secure {
+        surface.push((&nav, "getGamepads", METHOD));
+    }
+    surface.extend([
+        (&g, "speechSynthesis", super::lazy::READ_ONLY),
+        (&p.document, "ariaNotify", METHOD),
+        (&p.element, "ariaNotify", METHOD),
+    ]);
+    let target = if secure {
+        nav.clone().into()
+    } else {
+        boa_engine::JsValue::null()
+    };
+    let ensure = lazy.defer_with(ctx, &PERIPHERALS, &surface, Some(target))?;
+    // Host notifications must not invoke a page's replacement of either
+    // public polling method. The driver uses the same permission checks.
+    let run = super::lazy::capture(
+        ctx,
+        "(function(ensure){return function(voices){ensure()(!!voices)}})",
+    )?
+    .as_callable()
+    .ok_or_else(illegal)?
+    .call(&boa_engine::JsValue::undefined(), &[ensure.into()], ctx)?;
+    ctx.register_global_property(
+        boa_engine::js_string!("__lodeDeviceChange"),
+        run,
+        boa_engine::property::Attribute::empty(),
+    )
 }
