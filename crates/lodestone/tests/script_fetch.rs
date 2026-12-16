@@ -1547,13 +1547,26 @@ fn beacons_use_connect_src_and_cross_origin_json_needs_a_preflight() {
             });
             m.respond(API, 200, &[], b"denied")
                 .respond("https://a.test/sync", 200, &[], b"sync");
-            assert!(v.evaluate_script(r#"console.log(navigator.sendBeacon('https://b.test/api',new Blob(['{}'],{type:'application/json'})));fetch('/sync').then(()=>console.log('sync'))"#));
+            // Beacons are not load-blocking subresources. An independent
+            // fetch can finish first on another worker. A full-budget
+            // keepalive probe can start only after this beacon's two bytes
+            // have been released, including when CSP or preflight refused it.
+            assert!(v.evaluate_script(
+                r#"
+                const data=new Blob(['{}'],{type:'application/json'});
+                console.log(navigator.sendBeacon('https://b.test/api',data));
+                const full=new Uint8Array(65536);
+                function probe(){
+                    if(!navigator.sendBeacon('/sync',full)){
+                        setTimeout(probe,1);
+                        return;
+                    }
+                    console.log('sync');
+                }
+                probe();
+            "#
+            ));
             assert_eq!(wait(&mut v, 2), ["true", "sync"]);
-            let deadline = Instant::now() + Duration::from_secs(8);
-            while v.pending_subresources() > 0 {
-                assert!(Instant::now() < deadline);
-                v.pump(Instant::now());
-            }
             let calls = m.calls();
             let methods: Vec<_> = calls
                 .iter()
