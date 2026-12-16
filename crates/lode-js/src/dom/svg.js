@@ -1,26 +1,31 @@
-(function(bounds){
+(function(bounds,check){
     "use strict";
-    // Private collections are used only through methods taken before any page script.
-    const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
-    const p=SVGElement.prototype, names=new WeakMap(), owner=new WeakMap();
+    const bind=fn=>Function.call.bind(fn),get=bind(WeakMap.prototype.get),save=bind(WeakMap.prototype.set);
+    const attr=bind(Element.prototype.getAttribute),put=bind(Element.prototype.setAttribute);
+    const p=SVGElement.prototype,names=new WeakMap(),owners=new WeakMap();
+    const Rect=DOMRect,Invalid=TypeError,key={__proto__:null};
+    function owner(o){
+        const el=get(owners,o);
+        if(!el)throw new Invalid("Illegal invocation");
+        return el;
+    }
     class SVGAnimatedString {
-        get baseVal(){return weakGet(owner,this).getAttribute("class")||""}
-        set baseVal(v){weakGet(owner,this).setAttribute("class",String(v))}
-        get animVal(){return this.baseVal}
+        constructor(t,el){if(t!==key)throw new Invalid("Illegal constructor");save(owners,this,el)}
+        get baseVal(){return attr(owner(this),"class")||""}
+        set baseVal(v){put(owner(this),"class",v)}
+        get animVal(){return attr(owner(this),"class")||""}
     }
     Object.defineProperty(globalThis,"SVGAnimatedString",{__proto__:null,value:SVGAnimatedString,configurable:true,writable:true});
-    Object.defineProperties(p,{
-        dataset:Object.getOwnPropertyDescriptor(HTMLElement.prototype,"dataset"),
+    Object.defineProperties(p,{__proto__:null,
         className:{__proto__:null,configurable:true,enumerable:true,get(){
-            if(!weakHas(names,this)){
-                const value=new SVGAnimatedString();
-                weakSet(names,this,value);weakSet(owner,value,this);
-            }
-            return weakGet(names,this);
+            check(this,"svg-element");
+            let value=get(names,this);
+            if(!value){value=new SVGAnimatedString(key,this);save(names,this,value)}
+            return value;
         }},
         getBBox:{__proto__:null,configurable:true,writable:true,value:function getBBox(){
             const b=bounds(this);
-            return new DOMRect(b[0],b[1],b[2],b[3]);
+            return new Rect(b[0],b[1],b[2],b[3]);
         }}
     });
 })

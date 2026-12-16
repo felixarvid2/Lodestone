@@ -399,6 +399,9 @@ lists the shared properties in definition order. Examples include
   script has read `visualViewport`. Resizing a window without observers needs no geometry
   binding. Forms, ranges and navigation bind method stand-ins without calling them.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `reflection.js` installs the token, dataset and link component members on
+  first use. Both HTML and SVG have their own dataset placeholder. A
+  temporary URL is read and written only through the original accessors.
 - `image.js` and `playback.js` install independently. Permanent media and
   track constants remain eager. The image driver runs only for a pending
   decode and a host checkpoint. The two bindings use each element's

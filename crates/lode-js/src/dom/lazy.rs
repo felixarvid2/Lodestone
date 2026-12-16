@@ -82,6 +82,7 @@ static BINDINGS: &[&Binding] = &[
     &super::platform::READER,
     &super::permissions::BINDING,
     &super::timeline::BINDING,
+    &super::reflection::BINDING,
     &super::forms::BINDING,
     &super::tables::BINDING,
     &super::image::IMAGES,

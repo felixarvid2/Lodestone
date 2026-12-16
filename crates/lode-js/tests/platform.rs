@@ -943,3 +943,61 @@ fn audio_creation_and_error_delivery_keep_the_original_dom_operations() {
     "###,
     );
 }
+
+#[test]
+fn link_components_keep_temporary_urls_and_text_off_page_prototypes() {
+    check(
+        r###"
+        const one=d.createElement("a"),two=d.createElement("area");
+        const trap=()=>{throw Error("unexpected link hook")};
+        const read=Object.getOwnPropertyDescriptor(Node.prototype,"textContent").get;
+        for(const key of ["origin","href","hostname","port","protocol","username","password","pathname","search","hash"]){
+            Object.defineProperty(URL.prototype,key,{get:trap,set:trap});
+        }
+        Object.defineProperty(Node.prototype,"textContent",{get:trap,set:trap});
+        globalThis.URL=globalThis.String=trap;
+        for(const link of [one,two]){
+            link.href="https://u:p@one.test:444/old?q=2#z";
+            ok(link.origin==="https://one.test:444"&&link.username==="u"&&link.password==="p","components");
+            link.origin="https://two.test:443";link.pathname="a b";link.search="?x=y";link.hash="hi";
+            ok(link.href==="https://u:p@two.test/a%20b?x=y#hi","edits");
+            link.text="next";ok(link.text==="next"&&read.call(link)==="next","text");
+        }
+    "###,
+    );
+}
+
+#[test]
+fn link_token_lists_and_output_reject_borrowed_accessors() {
+    check(
+        r###"
+        const o=d.createElement("output"),link=d.createElement("a"),area=d.createElement("area");
+        const get=(p,k)=>Object.getOwnPropertyDescriptor(p,k).get;
+        throws("TypeError",()=>get(HTMLAnchorElement.prototype,"relList").call(area));
+        throws("TypeError",()=>get(HTMLLinkElement.prototype,"relList").call(link));
+        throws("TypeError",()=>get(HTMLOutputElement.prototype,"htmlFor").call(link));
+        let reads=0;
+        const value={toString(){++reads;return "broken"}};
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype,"text").set.call(o,value));
+        ok(!reads,"check type first");
+        o.htmlFor="a b";link.relList="next";
+        ok(o.htmlFor[1]==="b"&&link.relList[0]==="next","separate names");
+    "###,
+    );
+}
+
+#[test]
+fn svg_dataset_and_class_tokens_are_independent_of_html_placeholders() {
+    check(
+        r###"
+        const svg=d.createElementNS("http://www.w3.org/2000/svg","svg");
+        const trap=()=>{throw Error("unexpected class hook")};
+        Object.defineProperty(HTMLElement.prototype,"dataset",{get:trap});
+        Element.prototype.getAttribute=Element.prototype.setAttribute=trap;
+        svg.dataset.fooBar="x";svg.className.baseVal="alpha";
+        svg.classList.add("beta");ok(svg.className.animVal==="alpha beta","live");
+        ok(svg.dataset.fooBar==="x"&&svg.dataset===svg.dataset,"dataset");
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(SVGElement.prototype,"className").get.call(a));
+    "###,
+    );
+}

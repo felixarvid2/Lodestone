@@ -4,9 +4,7 @@ use super::{
     Builder, MAX_ATTR_VALUE_BYTES, accessor, arg_string, illegal, node, read, this_element,
     type_error,
 };
-use boa_engine::{
-    Context, JsNativeError, JsResult, JsString, JsValue, Script, Source, object::builtins::JsArray,
-};
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, object::builtins::JsArray};
 use lode_dom::ElementData;
 use std::collections::HashSet;
 
@@ -242,6 +240,7 @@ fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     }
     if value.is_some() || !names.is_empty() {
         node::set_named_attribute(&shared, id, attr, &names.join(" "))?;
+        super::observer::after_mutation(ctx)?;
     }
     Ok(result)
 }
@@ -261,16 +260,59 @@ fn data_names(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsArray::from_iter(names, ctx).into())
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    let init = Script::parse(Source::from_bytes(include_str!("reflection.js")), None, ctx)?
-        .evaluate(ctx)?;
-    let hooks = [tokens as super::Native, data_names].map(|f| {
-        super::observer::native(f)
-            .to_js_function(ctx.realm())
-            .into()
-    });
-    init.as_callable()
+pub(super) fn receiver(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let obj = args.first().ok_or_else(illegal)?;
+    let (id, shared) = this_element(obj)?;
+    let tag = args
+        .get(1)
+        .and_then(JsValue::as_string)
         .ok_or_else(illegal)?
-        .call(&JsValue::undefined(), &hooks, ctx)?;
+        .to_std_string_lossy();
+    let doc = shared.doc()?;
+    let el = doc.element(id).ok_or_else(illegal)?;
+    let valid = match tag.as_str() {
+        "svg-element" => el.namespace == lode_dom::Namespace::Svg,
+        "html-element" => el.namespace == lode_dom::Namespace::Html,
+        _ => el.namespace == lode_dom::Namespace::Html && el.name == tag,
+    };
+    if !valid {
+        return Err(illegal());
+    }
+    Ok(obj.clone())
+}
+
+pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("reflection.js"),
+    hooks: &[tokens, data_names, receiver],
+};
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    p: &super::Protos,
+) -> JsResult<()> {
+    use super::lazy::{self, ENUMERABLE, HIDDEN, METHOD, READ_ONLY};
+    let global = ctx.global_object();
+    let mut surface = Vec::new();
+    for target in [&p.extra_html["a"], &p.extra_html["area"]] {
+        for name in [
+            "relList", "origin", "protocol", "username", "password", "host", "hostname", "port",
+            "pathname", "search", "hash", "text",
+        ] {
+            surface.push((target, name, ENUMERABLE));
+        }
+        surface.push((target, "toString", METHOD));
+    }
+    surface.extend([
+        (&p.link, "relList", ENUMERABLE),
+        (&p.output, "htmlFor", ENUMERABLE),
+        (&p.element, "classList", ENUMERABLE),
+        (&p.html_element, "dataset", READ_ONLY | ENUMERABLE),
+        (&p.svg_element, "dataset", READ_ONLY | ENUMERABLE),
+        (&global, "DOMTokenList", HIDDEN),
+        (&global, "DOMStringMap", HIDDEN),
+    ]);
+    let ops = lazy::capture(ctx, include_str!("reflection_capture.js"))?;
+    lazy.defer_with(ctx, &BINDING, &surface, Some(ops))?;
     Ok(())
 }
