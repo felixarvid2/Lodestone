@@ -83,6 +83,7 @@ static BINDINGS: &[&Binding] = &[
     &super::permissions::BINDING,
     &super::timeline::BINDING,
     &super::custom::BINDING,
+    &super::layers::BINDING,
     &super::navigation::BINDING,
     &super::reporting::BINDING,
     &super::touch::BINDING,

@@ -141,6 +141,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
             validity,
             super::forms::owner,
             super::forms::collection,
+            super::navigation::form::check_submitter,
         ],
     )?;
     let controls = core

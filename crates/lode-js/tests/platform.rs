@@ -546,3 +546,19 @@ fn synthetic_rejections_do_not_read_the_promise_twice() {
     "###,
     );
 }
+
+#[test]
+fn dialog_operations_require_an_actual_dialog() {
+    check(
+        r###"
+        const proto=HTMLDialogElement.prototype;
+        throws("TypeError",()=>proto.show.call(a));
+        throws("TypeError",()=>proto.showModal.call(a));
+        throws("TypeError",()=>proto.requestClose.call(a));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(proto,"returnValue").set.call(a,"no"));
+        ok(!a.hasAttribute("open"),"unrelated element");
+        const dialog=d.createElement("dialog");
+        throws("InvalidStateError",()=>dialog.showModal());
+    "###,
+    );
+}

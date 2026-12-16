@@ -1,35 +1,33 @@
-(function(layer,invoker){
+// Public access and trusted form, click, Escape and details delivery share
+// one per-document installer. Only the native document owns layer state.
+(function(P,share,C,layer,invoker){
     "use strict";
-    const H=HTMLElement.prototype,D=HTMLDialogElement.prototype,F=HTMLFormElement.prototype;
-    const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String;
-    const attr=bind(Element.prototype.getAttribute), set=bind(Element.prototype.setAttribute);
-    const remove=bind(Element.prototype.removeAttribute), find=bind(Element.prototype.querySelector);
-    const contains=bind(Node.prototype.contains), closest=bind(Element.prototype.closest);
-    const send=bind(EventTarget.prototype.dispatchEvent), focus=bind(H.focus), E=Event, ME=MouseEvent;
-    const get=bind(WeakMap.prototype.get),save=bind(WeakMap.prototype.set);
-    const lower=bind(String.prototype.toLowerCase),ends=bind(String.prototype.endsWith),starts=bind(String.prototype.startsWith);
-    const local=bind(Object.getOwnPropertyDescriptor(Element.prototype,"localName").get);
-    const root=bind(Node.prototype.getRootNode),Invalid=TypeError;
+    const H=C.H,D=C.D,F=C.F,def=P.defineProperty,str=P.String;
+    const attr=P.attr,set=P.attribute,remove=C.remove,find=C.find;
+    const contains=C.contains,closest=C.closest,send=P.dispatchEvent,focus=C.focus,E=P.Event,ME=C.MouseEvent;
+    const get=P.weakMapGet,save=P.weakMapSet,lower=P.lower,ends=C.ends,starts=C.starts;
+    const local=C.local,root=C.root,Invalid=P.TypeError;
     const onPage=el=>root(el)===page,open=el=>attr(el,"open")!==null;
-    const Exception=DOMException, returns=new WeakMap(), previous=new WeakMap(), sources=new WeakMap();
-    const busy=new WeakMap(), page=document;
-    function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true})}
-    function prop(p,k,get,set){def(p,k,{__proto__:null,get,set,configurable:true,enumerable:true})}
+    const Exception=P.DOMException, returns=new P.WeakMap(), previous=new P.WeakMap(), sources=new P.WeakMap();
+    const busy=new P.WeakMap(), page=P.page;
+    const dialog=el=>layer(el,10);
+    function method(p,k,value){share(p,k,{__proto__:null,value,writable:true,configurable:true})}
+    function prop(p,k,get,set){share(p,k,{__proto__:null,get,set,configurable:true,enumerable:true})}
     function invalid(name="InvalidStateError"){throw new Exception("Invalid top layer state",name)}
-    const setProto=Object.setPrototypeOf;
+    const setProto=P.setPrototypeOf;
     class SubmitEvent extends E {
-        constructor(type,init){super(type,init);setProto(this,SubmitEvent.prototype);
+        constructor(type,init){super(type,init);setProto(this,new.target.prototype);
             def(this,"submitter",{__proto__:null,value:init?.submitter??null,enumerable:true})}
     }
     class ToggleEvent extends E {
-        constructor(type,init){super(type,init);setProto(this,ToggleEvent.prototype);
+        constructor(type,init){super(type,init);setProto(this,new.target.prototype);
             def(this,"oldState",{__proto__:null,value:str(init?.oldState??"")});
             def(this,"newState",{__proto__:null,value:str(init?.newState??"")});
             def(this,"source",{__proto__:null,value:init?.source??null})}
     }
     // The toggle events the bindings fire are made by the original Event constructor, so that a
     // parent the page swaps under ToggleEvent never runs and never gets the init record.
-    const construct=Reflect.construct;
+    const construct=C.construct;
     function toggleEvent(type,init){
         const e=construct(E,[type,init],ToggleEvent);
         setProto(e,ToggleEvent.prototype);
@@ -38,16 +36,15 @@
         def(e,"source",{__proto__:null,value:init.source??null});
         return e;
     }
-    def(globalThis,"SubmitEvent",{__proto__:null,value:SubmitEvent,configurable:true,writable:true});
-    def(globalThis,"ToggleEvent",{__proto__:null,value:ToggleEvent,configurable:true,writable:true});
-    def(globalThis,"__lodeSubmitEvent",{__proto__:null,value:e=>setProto(e,SubmitEvent.prototype)});
-    const Detail=HTMLDetailsElement;
-    def(globalThis,"__lodeDetails",{__proto__:null,value:function(){
+    method(P.global,"SubmitEvent",SubmitEvent);
+    method(P.global,"ToggleEvent",ToggleEvent);
+    const submitEvent=e=>setProto(e,SubmitEvent.prototype);
+    function details(){
         const batch=layer(8);
         for(let i=0;i<batch.length;i+=3)
             send(batch[i],toggleEvent("toggle",{__proto__:null,
                 oldState:batch[i+1]?"open":"closed",newState:batch[i+2]?"open":"closed"}));
-    }});
+    }
     const mode=el=>{
         const raw=attr(el,"popover");
         if(raw===null)return null;
@@ -110,7 +107,7 @@
         }
         if(layer(el)||(modal&&(!onPage(el))))invalid();
         if(!fire(el,"beforetoggle",true,source)||open(el)||(modal&&!onPage(el)))return;
-        save(previous,el,page.activeElement);
+        save(previous,el,C.active(page));
         if(modal)layer(el,1);
         set(el,"open","");
         focus(find(el,"[autofocus]")||find(el,"button:not(:disabled),input:not(:disabled),select,textarea,[tabindex]")||el);
@@ -137,13 +134,16 @@
         if(v==="any"||v==="none"||v==="closerequest")return v;
         return layer(el)===1?"closerequest":"none";
     }
-    prop(D,"closedBy",function(){return closedBy(this)},function(v){set(this,"closedby",v)});
-    prop(D,"open",function(){return attr(this,"open")!==null},function(v){if(v)set(this,"open","");else remove(this,"open")});
-    prop(D,"returnValue",function(){return get(returns,this)??""},function(v){save(returns,this,str(v))});
-    method(D,"show",function(){openDialog(this,false)});
-    method(D,"showModal",function(){openDialog(this,true)});
-    method(D,"close",function(v){close(this,v,false)});
-    method(D,"requestClose",function(v){close(this,v,true)});
+    prop(D,"closedBy",function(){return closedBy(dialog(this))},function(v){set(dialog(this),"closedby",v)});
+    prop(D,"open",function(){return open(dialog(this))},function(v){
+        const el=dialog(this);
+        if(v)set(el,"open","");else remove(el,"open");
+    });
+    prop(D,"returnValue",function(){return get(returns,dialog(this))??""},function(v){save(returns,dialog(this),str(v))});
+    method(D,"show",function(){openDialog(dialog(this),false)});
+    method(D,"showModal",function(){openDialog(dialog(this),true)});
+    method(D,"close",function(v){close(dialog(this),v,false)});
+    method(D,"requestClose",function(v){close(dialog(this),v,true)});
     function submit(form,button){
         const method=(button&&attr(button,"formmethod"))??attr(form,"method");
         if(lower(method??"")!=="dialog")return false;
@@ -152,18 +152,19 @@
         close(el,button?attr(button,"value")??"":undefined,false);
         return true;
     }
-    const rawSubmit=bind(F.submit);
+    const rawSubmit=C.submit;
     method(F,"submit",function(){if(!submit(this,null))rawSubmit(this)});
-    const rect=bind(Element.prototype.getBoundingClientRect);
+    const rect=C.rect;
     const popTarget=el=>invoker(el,true);
-    for(const proto of [HTMLButtonElement.prototype,HTMLInputElement.prototype]){
+    for(let i=0;i<2;i++){
+        const proto=i?C.input:C.button;
         prop(proto,"popoverTargetElement",function(){return popTarget(this)},function(v){invoker(this,true,v)});
         prop(proto,"popoverTargetAction",function(){
             const v=lower(attr(this,"popovertargetaction")??"");
             return v==="show"||v==="hide"?v:"toggle";
         },function(v){set(this,"popovertargetaction",v)});
     }
-    const buttonProto=HTMLButtonElement.prototype;
+    const buttonProto=C.button;
     const commands={__proto__:null,"show-modal":1,close:1,"request-close":1,"show-popover":1,"hide-popover":1,"toggle-popover":1};
     function command(button){
         const raw=attr(button,"command")??"";
@@ -183,7 +184,7 @@
         return e;
     }
     setProto(CommandEvent.prototype,E.prototype);
-    def(globalThis,"CommandEvent",{__proto__:null,value:CommandEvent,writable:true,configurable:true});
+    method(P.global,"CommandEvent",CommandEvent);
     function invoke(button){
         const el=invoker(button,false),k=command(button);
         if(!k||!el||!onPage(el)||layer(button,9))return;
@@ -223,29 +224,39 @@
     method(H,"click",function(){
         if(layer(this,9)||layer(this,4)||!send(this,new ME("click",{__proto__:null,bubbles:true,cancelable:true})))return;
         if(activate(this))return;
-        if(this.form&&this.type==="submit")this.form.requestSubmit(this);
-        else if(this.form&&this.type==="reset")this.form.reset();
-        else if(this.localName==="summary"&&this.parentElement instanceof Detail&&find(this.parentElement,"summary")===this)
-            this.parentElement.open=!this.parentElement.open;
+        const name=local(this);
+        if(name==="button"||name==="input"){
+            const form=C.owner(this);
+            if(!form)return;
+            const type=name==="button"?C.buttonType(this):C.inputType(this);
+            if(type==="submit"||type==="image")C.request(form,this);
+            else if(type==="reset")C.reset(form);
+        }else if(name==="summary"){
+            const parent=C.parent(this);
+            if(parent&&local(parent)==="details"&&find(parent,"summary")===this){
+                if(open(parent))remove(parent,"open");else set(parent,"open","");
+            }
+        }
     });
-    def(globalThis,"__lodeLayerDefault",{__proto__:null,value:function(target,e){
+    function handle(target,e){
         if(e.type==="submit"){
             if(submit(target,e.submitter))return false;
             if(!layer(target,7))return true;
-            const entries=globalThis.__lodeSubmitData?.(target,e.submitter);
+            const entries=P.global.__lodeSubmitData?.(target,e.submitter);
             if(entries!=null){layer(target,6,e.submitter,entries);return false}
             return true;
         }
-        if(e.type==="click"&&target.nodeType===1)return !activate(target,e);
+        if(e.type==="click"&&C.nodeType(target)===1)return !activate(target,e);
         if(e.type==="keydown"&&e.key==="Escape"){
             const list=layer();
             for(let i=list.length-1;i>=0;i--){
                 const el=list[i], kind=layer(el);
                 if(kind===2){pop(el,false,get(sources,el));return false}
                 if(kind===1){if(closedBy(el)!=="none")close(el,undefined,true);return false}
-                if(kind===5){page.exitFullscreen();return false}
+                if(kind===5){C.exit();return false}
             }
         }
         return true;
-    }});
+    }
+    return P.freeze({__proto__:null,details,submitEvent,handle});
 })

@@ -429,6 +429,12 @@ lists the shared properties in definition order. Examples include
   Only using XHR installs `fetch/xhr.js`. Its request and response operations
   are captured before exposing the new classes. Private replies have no
   inherited promise hooks. The public fetch still resolves with a Response.
+- `layers.js` installs the dialog, popover and command APIs on demand.
+  Host submissions, details changes, clicks and Escape can also install
+  them. Unrelated lifecycle events leave the binding untouched. Capture
+  the original form, focus and exit operations. Validate a button through
+  the same native submitter check before and after constraint validation.
+  Dialog methods and properties require an HTML dialog.
 - `navigation/api.js` installs the Navigation classes on first access or
   history change. The native location and history API remain available at
   attachment. Capture the initial position there, so a first push after a

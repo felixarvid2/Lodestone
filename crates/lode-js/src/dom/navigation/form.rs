@@ -90,6 +90,18 @@ pub(in crate::dom) fn form_members(b: &mut Builder<'_>) {
     });
 }
 
+// Check the submitter before exposing invalid events. The native submission
+// path repeats the same check after listeners have had a chance to edit it.
+pub(in crate::dom) fn check_submitter(
+    _: &JsValue,
+    args: &[JsValue],
+    _: &mut Context,
+) -> JsResult<JsValue> {
+    let (id, s) = form(&args[0])?;
+    submitter(&s, id, args.get(1))?;
+    Ok(JsValue::undefined())
+}
+
 fn begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = form(&args[0])?;
     let button = submitter(&s, id, args.get(1))?;
