@@ -106,6 +106,11 @@ nullable form (`null` and `undefined` give `None`). Convert every argument **bef
 document: `ToString` runs script (`toString` of an object), and script must never run while the
 document is borrowed.
 
+For movable receivers, check the interface before conversion, then resolve the wrapper
+again once all conversions have finished. For example, the name or value passed to
+`setAttribute` can adopt an ancestor during `toString`. Use the final document and
+node ID together for the entire lookup or edit.
+
 ## Reading and writing the document
 
 - Read: `read(&shared, id, |doc| ...)` borrows the document, checks `id` is alive (stale gives

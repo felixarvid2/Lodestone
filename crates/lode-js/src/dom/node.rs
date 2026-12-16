@@ -205,9 +205,12 @@ fn valid_attr_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Check the receiver first, then resolve it again after converting the
+// arguments. ToString can adopt this element or any of its ancestors.
 fn get_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_element(this)?;
+    this_element(this)?;
     let name = arg_string(args, 0, ctx)?;
+    let (id, shared) = this_element(this)?;
     let v = read(&shared, id, |d| {
         d.element(id).and_then(|e| e.attr(&name)).map(str::to_owned)
     })?;
@@ -215,9 +218,10 @@ fn get_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
 }
 
 fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_element(this)?;
+    this_element(this)?;
     let name = arg_string(args, 0, ctx)?;
     let value = arg_string(args, 1, ctx)?;
+    let (id, shared) = this_element(this)?;
     valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
     set_named_attribute(&shared, id, &name, &value)?;
     Ok(JsValue::undefined())
@@ -260,8 +264,9 @@ pub(super) fn set_named_attribute(
 }
 
 fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_element(this)?;
+    this_element(this)?;
     let name = arg_string(args, 0, ctx)?;
+    let (id, shared) = this_element(this)?;
     let mut doc = shared.doc_mut()?;
     if doc.get(id).is_none() {
         return Err(shared.stale());
@@ -276,8 +281,9 @@ fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
 pub(super) fn element_members(b: &mut Builder<'_>) {
     method(b, "getAttribute", 1, get_attribute);
     method(b, "hasAttribute", 1, |this, args, ctx| {
-        let (id, shared) = this_element(this)?;
+        this_element(this)?;
         let name = super::arg_string_required(args, 0, ctx, "hasAttribute")?;
+        let (id, shared) = this_element(this)?;
         read(&shared, id, |d| {
             d.element(id).and_then(|e| e.attr(&name)).is_some().into()
         })
@@ -294,8 +300,9 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
         })
     });
     method(b, "toggleAttribute", 1, |this, args, ctx| {
-        let (id, shared) = this_element(this)?;
+        this_element(this)?;
         let name = super::arg_string_required(args, 0, ctx, "toggleAttribute")?;
+        let (id, shared) = this_element(this)?;
         valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
         let old = read(&shared, id, |d| {
             d.element(id).and_then(|e| e.attr(&name)).is_some()
