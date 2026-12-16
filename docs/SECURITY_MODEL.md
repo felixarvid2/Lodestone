@@ -2175,6 +2175,10 @@ on the documents that scripts can create and modify.
   data in one enumeration throws `QuotaExceededError` before returning any keys.
   Indexed and individual named reads remain available. A realm can retain one
   collection's first-match index at a time. It holds no document or node pins.
+- Repeated indexing of table, anchor, option and label lists keeps at most
+  one computed list of node IDs per document, bounded by its live nodes.
+  The list holds no pins or JavaScript objects. Selected options are recomputed
+  under the existing option scan limit.
 - Form collection lookup retains the last form's control IDs per document,
   subject to the existing core form scan and control limits. Its optional
   lookup table uses at most 1 MiB of distinct ID and name text. Larger

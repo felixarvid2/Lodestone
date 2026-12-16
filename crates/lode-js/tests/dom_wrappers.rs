@@ -1074,3 +1074,52 @@ fn a_large_form_name_index_falls_back_to_the_same_controls() {
         Ok(Value::Bool(true))
     );
 }
+
+#[test]
+fn starting_a_table_iterator_does_not_wrap_or_keep_all_the_rows_alive() {
+    let f = fixture();
+    let table = {
+        let mut d = f.doc.borrow_mut();
+        let table = d.create_element("table", vec![]);
+        d.append_child(f.a, table).unwrap();
+        for _ in 0..2048 {
+            let row = d.create_element("tr", vec![]);
+            d.append_child(table, row).unwrap();
+        }
+        table
+    };
+    let mut c = ctx_with(&f);
+    let initial = c.tracked_wrappers();
+    assert_eq!(
+        c.eval("var table=document.querySelector('table'), rows=table.rows, it=rows[Symbol.iterator]();rows.length"),
+        Ok(Value::Number(2048.0))
+    );
+    assert_eq!(c.tracked_wrappers(), initial + 1);
+    assert_eq!(
+        c.eval("var first=it.next().value;first===rows[0]"),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(c.tracked_wrappers(), initial + 2);
+    {
+        let mut d = f.doc.borrow_mut();
+        let next = d
+            .node(table)
+            .first_child()
+            .and_then(|n| d.node(n).next_sibling())
+            .unwrap();
+        d.detach(next);
+        d.take_mutations();
+    }
+    assert_eq!(
+        c.eval("rows.length===2047 && it.next().value===first.nextSibling"),
+        Ok(Value::Bool(true))
+    );
+    c.eval("table.remove();table=rows=it=first=null;true")
+        .unwrap();
+    c.collect_garbage();
+    let mut d = f.doc.borrow_mut();
+    d.take_mutations();
+    d.collect();
+    assert!(!d.contains(table));
+    assert_eq!(c.tracked_wrappers(), initial);
+}

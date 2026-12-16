@@ -192,6 +192,12 @@ before checking visibility because a prototype lookup can run page code.
 Descriptor reads for an enumeration can reuse one first-match table per
 realm. A form association or selection change can leave the tree revision
 unchanged, so these lists recheck the current state.
+Use the original Array value iterator on the public proxy for both interfaces.
+For tables, anchors, options and labels the document may keep one computed list
+of IDs. Validate the query kind, root, tree revision and form association revision
+before use. Recompute selected options on each read because selection can change
+independently of these inputs.
+
 The per-document form index relies on both `tree_revision` and
 `form_association_revision`. It reuses the control IDs returned by the
 core for the last form and stores no control values. A custom element

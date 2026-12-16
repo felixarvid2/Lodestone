@@ -361,12 +361,28 @@ pub(super) fn collection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
             live_list(ctx, &s, root, Source::Html { kind }, true)
         }
         Some(0.) => live_list(ctx, &s, root, Source::Controls { group: None }, true),
-        Some(1.) => live_list(ctx, &s, root, Source::Options, true),
+        Some(1.) => live_list(
+            ctx,
+            &s,
+            root,
+            Source::Html {
+                kind: HtmlList::Options,
+            },
+            true,
+        ),
         Some(2.) => {
             if s.doc()?.element(root).and_then(forms::input_type) == Some(InputType::Hidden) {
                 return Ok(JsValue::null());
             }
-            live_list(ctx, &s, root, Source::Labels, false)
+            live_list(
+                ctx,
+                &s,
+                root,
+                Source::Html {
+                    kind: HtmlList::Labels,
+                },
+                false,
+            )
         }
         _ => Err(illegal()),
     }

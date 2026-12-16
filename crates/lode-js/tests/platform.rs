@@ -1836,3 +1836,67 @@ fn cached_membership_does_not_cache_radio_state_or_omit_new_custom_controls() {
     "###,
     );
 }
+
+#[test]
+fn html_collection_iteration_follows_changes_between_steps() {
+    check(
+        r###"
+
+    a.className=b.className="x";
+    const lists=[m.children,m.getElementsByTagName("p"),m.getElementsByClassName("x")];
+    const iterators=lists.map(l=>l[Symbol.iterator]());
+    for(const it of iterators)ok(it.next().value===a,"first");
+    a.remove();const c=d.createElement("p");c.className="x";m.append(c);
+    for(const it of iterators)ok(it.next().value===c,"replacement");
+    m.append(a);
+    for(const it of iterators)ok(it.next().value===a && it.next().done,"growth");
+    m.append(d.createElement("p"));
+    for(const it of iterators)ok(it.next().done,"exhausted");
+    "###,
+    );
+}
+
+#[test]
+fn table_and_form_collection_iterators_track_current_membership() {
+    check(
+        r###"
+
+    m.innerHTML='<table><tbody><tr></tr><tr></tr></tbody></table><form><select multiple><option selected>A</option><option selected>B</option><option>C</option></select><input name=x></form>';
+    const table=m.firstChild, form=m.lastChild, select=form.firstChild;
+    const rows=table.rows, f=form.elements, o=select.options, s=select.selectedOptions;
+    const r=rows[Symbol.iterator](), fields=f[Symbol.iterator](), opts=o[Symbol.iterator](), picked=s[Symbol.iterator]();
+    ok(r.next().value===rows[0] && fields.next().value===select &&
+       opts.next().value===o[0] && picked.next().value===o[0],"start");
+    const tr=table.insertRow(1);const field=d.createElement("input");form.insertBefore(field,form.lastChild);
+    o[1].selected=false;o[2].selected=true;
+    ok(picked.next().value===o[2] && picked.next().done,"selected");
+    const fresh=new Option("new");o[1]=fresh;
+    ok(r.next().value===tr && fields.next().value===field && opts.next().value===fresh,"next");
+    table.deleteRow(2);form.lastChild.remove();select.remove(2);
+    ok(r.next().done && fields.next().done && opts.next().done,"shrink");
+    "###,
+    );
+}
+
+#[test]
+fn specialized_lists_distinguish_root_kind_and_document() {
+    check(
+        r###"
+
+    m.innerHTML='<table><tbody><tr><td></td></tr></tbody><tbody><tr></tr></tbody></table><label for=x>one</label><input id=x>';
+    const t=m.firstChild, bodies=t.tBodies, rows=t.rows, input=m.lastChild, labels=input.labels;
+    ok(rows.length===2 && rows[0]===bodies[0].firstChild && bodies[1]===rows[1].parentNode,"kinds");
+    ok(labels.length===1 && labels[0]===t.nextSibling,"label");
+    const d2=new DOMParser().parseFromString("<main></main>","text/html");
+    const iter=rows[Symbol.iterator]();ok(iter.next().value===rows[0],"first");
+    d2.adoptNode(m);t.deleteRow(1);
+    const added=t.insertRow();ok(iter.next().value===added && rows[1]===added,"adopt");
+    input.id="z";ok(labels.length===0 && labels[0]===undefined,"attributes");
+    ok(added.parentNode===bodies[0],"parent of the last row");
+    bodies[0].remove();
+    ok(rows.length===0 && bodies.length===1 && !rows.item(0),"both rows removed");
+    const replacement=bodies[0].insertRow();
+    ok(rows.length===1 && rows[0]===replacement && bodies[0].rows[0]===replacement,"repopulate");
+    "###,
+    );
+}

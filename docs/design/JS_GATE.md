@@ -1029,9 +1029,9 @@ levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scri
 ### DOM traversal, mutation and document lifecycle
 
 The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a read-only
-`NamedNodeMap`. `children` and `childNodes` are live collections. NodeList iterators
-read each position when advanced, so a change to `childNodes` affects the next step
-while query results keep their fixed membership. `forEach` uses the initial length
+`NamedNodeMap`. `children` and `childNodes` are live collections. HTMLCollection
+and NodeList iterators read each position when advanced. A change to a live
+collection affects the next step while static query results keep their membership. `forEach` uses the initial length
 and visits the positions that still exist. `Object.keys`, `for...in` and property
 descriptors reflect the current indices of NodeList, HTMLCollection, form controls and
 option lists. Only the option collection permits indexed writes. An index is a
