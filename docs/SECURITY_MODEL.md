@@ -1889,8 +1889,14 @@ are taken from these rules.
 ### HTML collections and image events
 
 Table lists are pinned live views bounded by the DOM. An options length or indexed
-creation is limited to 10,000 options. Radio lists use the existing bounded form
-owner search. Output token lists use the same limits as classList.
+creation request is limited to 10,000 options. Live reads and selection
+still use the core's 512-node control scan, so a long list can have more
+DOM children than visible options. Padding checks the destination's
+node and depth budgets, the incoming node's document and the hierarchy
+before it adds any nodes. Collapsed option text is capped at 16 MiB of
+UTF-8. Radio lists use the existing bounded form owner search and read
+the checked state from the controls. Output token lists use the same limits
+as classList.
 Up to 128 pending decode promises are retained per context. The active document
 also tracks up to 128 weak image IDs created by script for detached source
 selection. Untracked images can load normally on insertion. Unpinned nodes

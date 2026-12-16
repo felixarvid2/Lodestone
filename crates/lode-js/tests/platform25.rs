@@ -287,3 +287,141 @@ fn specialized_collections_keep_their_own_receiver_on_symbol_lookups() {
     "###,
     );
 }
+
+#[test]
+fn option_edits_use_the_owner_and_original_dom_operations() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<select><optgroup><option>x</option></optgroup></select>","text/html");
+    const s=other.querySelector("select"),opts=s.options,g=s.firstChild;
+    const o=other.createElement("option"), old=opts[0], k=other.createElement("option");
+    const foreign=d.createElement("option");
+    const trap=(o,k)=>Object.defineProperty(o,k,{get(){throw Error("override "+k)},configurable:true});
+    const {get:length,set:fit}=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"length");
+    for(const key of ["options","length","contains","selectedIndex"])trap(s,key);
+    for(const key of ["contains","textContent","replaceWith","parentNode"])trap(old,key);
+    for(const key of ["length","item","remove","namedItem"])trap(opts,key);
+    for(const key of ["createElement","createDocumentFragment"])trap(d,key);
+    Object.defineProperty(HTMLOptionElement,Symbol.hasInstance,{value(){throw Error("instanceof")}});
+    s.add(o,old);
+    ok(o.parentNode===g && o.index===0 && length.call(s)===2,"add before");
+    opts[1]=k;ok(k.parentNode===g && k.index===1 && s.item(1)===k,"replace");
+    k.id="key";ok(s.namedItem("key")===k && s.key===k,"named item");
+    opts.selectedIndex=1;ok(opts.selectedIndex===1 && k.selected,"index");
+    s.remove(0); fit.call(s,3);
+    ok(length.call(s)===3 && opts[0]===k && opts[2].ownerDocument===other,"owner");
+    s[4]=o;ok(length.call(s)===5 && s[4]===o,"pad");
+    s[1]=null;ok(length.call(s)===4 && o.index===3,"delete");
+    throws("WrongDocumentError",()=>s[6]=foreign);
+    ok(length.call(s)===4 && !foreign.parentNode,"reject before padding");
+    "###,
+    );
+}
+
+#[test]
+fn option_edits_validate_receivers_and_keep_real_text() {
+    check(
+        r###"
+
+    const s=d.createElement("select"), l=s.options, o=d.createElement("option"), p=HTMLSelectElement.prototype;
+    const bad={valueOf(){throw Error("coerced")}};
+    for(const key of ["add","item","remove","namedItem"])throws("TypeError",()=>p[key].call(a,bad));
+    throws("TypeError",()=>Object.getOwnPropertyDescriptor(p,"length").set.call(a,bad));
+    throws("TypeError",()=>Object.getOwnPropertyDescriptor(p,"size").get.call(a));
+    throws("TypeError",()=>s.add(Object.create(HTMLOptionElement.prototype)));
+    throws("TypeError",()=>l[1]=Object.create(HTMLOptionElement.prototype));
+    throws("TypeError",()=>HTMLOptionsCollection.prototype.remove.call(s,0));
+    throws("TypeError",()=>l.add(a));
+    throws("TypeError",()=>s.item());
+    throws("TypeError",()=>s.namedItem());
+    throws("NotFoundError",()=>s.add(o,b));
+    throws("QuotaExceededError",()=>l[10000]=o);
+    ok(l.length===0 && !o.parentNode,"atomic");
+    const script=d.createElement("script");script.textContent="ignored";
+    o.append("\u00a0  dog\t",script,"\n bark \u00a0");
+    Object.defineProperty(o,"textContent",{get(){throw Error("bad text")}});
+    const text=Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype,"text");
+    Object.defineProperty(o,"text",{get(){throw Error("bad getter")}});
+    ok(text.get.call(o)==="\u00a0 dog bark \u00a0" && o.label===text.get.call(o),"ASCII whitespace");
+    text.set.call(o,null);
+    ok(o.label==="null","DOMString");
+    o.label="";ok(o.label==="","empty label");
+    throws("TypeError",()=>text.get.call(a));
+    s.add(o); l[0]=o;ok(s[0]===o && l.length===1,"same option");
+    l.remove(-1);ok(l.length===1,"negative");
+    const other=d.createElement("option");
+    l.add(other,{valueOf(){l.remove(0);return 0}});
+    ok(l.length===1 && l[0]===other,"reentrant reference");
+    const group=d.createElement("optgroup");group.append(s);
+    throws("HierarchyRequestError",()=>s.add(group));
+    "###,
+    );
+}
+
+#[test]
+fn option_constructor_and_size_do_not_follow_page_accessors() {
+    check(
+        r###"
+
+    const proto=HTMLOptionElement.prototype;
+    const fail=()=>{throw Error("page hook")};
+    const get=Object.getOwnPropertyDescriptor(proto,"text").get;
+    for(const k of ["defaultSelected","value","selected","text"])
+        Object.defineProperty(proto,k,{get:fail,set:fail,configurable:true});
+    String.prototype.trim=String.prototype.replace=RegExp.prototype.exec=globalThis.parseInt=fail;
+    const o=new Option("  hi\nx\t",0,true,false), s=d.createElement("select");
+    ok(get.call(o)==="hi x" && o.getAttribute("value")==="0" && o.hasAttribute("selected"),"original setters");
+    s.setAttribute("size","  +7rest");ok(s.size===7,"nonnegative integer");
+    s.setAttribute("size","3.5");ok(s.size===3,"fraction");
+    s.setAttribute("size","-1");ok(s.size===0,"negative");
+    "###,
+    );
+}
+
+#[test]
+fn failed_option_padding_is_atomic_for_foreign_nodes() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<option>foreign</option>","text/html");
+    const s=d.createElement("select"), foreign=other.querySelector("option");
+    const changes=new MutationObserver(()=>{});
+    changes.observe(s,{childList:true});
+    throws("WrongDocumentError",()=>s.options[4]=foreign);
+    ok(s.length===0 && changes.takeRecords().length===0,"partial padding");
+    const o=d.createElement("option");o.append(s);
+    throws("HierarchyRequestError",()=>s[2]=o);
+    ok(s.length===0 && changes.takeRecords().length===0,"cycle");
+    const r=d.createRange();r.selectNodeContents(s);
+    s.length=3;
+    const records=changes.takeRecords();
+    ok(records.length===1 && records[0].addedNodes.length===3 && r.endOffset===0,"single batch");
+    throws("QuotaExceededError",()=>s.length=10001);
+    ok(s.length===3 && changes.takeRecords().length===0,"limit");
+    "###,
+    );
+}
+
+#[test]
+fn option_insertion_cannot_cross_a_template_boundary() {
+    check(
+        r###"
+
+    const s=d.createElement("select"),template=d.createElement("template"),o=new Option("A");
+    template.innerHTML="<option>B</option>";s.append(template);
+    const ref=template.content.firstChild;
+    throws("NotFoundError",()=>s.add(o,ref));
+    throws("NotFoundError",()=>s.add(o,s));
+    throws("TypeError",()=>s.add(o,d.createComment("x")));
+    ok(o.parentNode===null && s.length===0 && template.content.firstChild===ref,"unmodified");
+    const alt=new DOMParser().parseFromString("<p/>","text/html");
+    o.value={toString(){alt.adoptNode(o);return "v"}};
+    ok(o.ownerDocument===alt && o.value==="v","value follows adoption");
+    s.length={valueOf(){alt.adoptNode(s);return 1}};
+    ok(s.ownerDocument===alt && s.lastChild.ownerDocument===alt,"length follows adoption");
+    s.add(o);s.selectedIndex={valueOf(){d.adoptNode(s);return 1}};
+    ok(s.ownerDocument===d && s.value==="v","selection follows adoption");
+    "###,
+    );
+}

@@ -14,7 +14,7 @@ use super::{
     node::set_named_attribute, read, this_element, tree,
 };
 
-fn control(this: &JsValue, name: &str) -> JsResult<(NodeId, Rc<Shared>)> {
+pub(super) fn control(this: &JsValue, name: &str) -> JsResult<(NodeId, Rc<Shared>)> {
     let (id, shared) = this_element(this)?;
     if !read(&shared, id, |d| {
         d.is_html_element(id) && d.is_element(id, name)
@@ -255,6 +255,7 @@ pub(super) fn labels(doc: &lode_dom::Document, node: NodeId) -> Vec<NodeId> {
 }
 
 pub(super) fn select_members(b: &mut Builder<'_>) {
+    tree::options::select_members(b);
     accessor(
         b,
         "selectedIndex",
@@ -269,8 +270,9 @@ pub(super) fn select_members(b: &mut Builder<'_>) {
             })
         },
         |this, args, ctx| {
-            let (id, s) = control(this, "select")?;
+            control(this, "select")?;
             let i = args.first().ok_or_else(illegal)?.to_i32(ctx)?;
+            let (id, s) = control(this, "select")?;
             s.doc_mut()?.select_index(id, usize::try_from(i).ok());
             Ok(JsValue::undefined())
         },
@@ -290,8 +292,9 @@ pub(super) fn select_members(b: &mut Builder<'_>) {
             })
         },
         |this, args, ctx| {
-            let (id, s) = control(this, "select")?;
+            control(this, "select")?;
             let v = arg_string(args, 0, ctx)?;
+            let (id, s) = control(this, "select")?;
             let mut d = s.doc_mut()?;
             let i = forms::options(&d, id)
                 .iter()
@@ -303,6 +306,7 @@ pub(super) fn select_members(b: &mut Builder<'_>) {
 }
 
 pub(super) fn option_members(b: &mut Builder<'_>) {
+    tree::options::option_members(b);
     accessor(
         b,
         "selected",
@@ -325,8 +329,10 @@ pub(super) fn option_members(b: &mut Builder<'_>) {
             read(&s, id, |d| string(&forms::option_value(d, id)))
         },
         |this, args, ctx| {
+            control(this, "option")?;
+            let value = arg_string(args, 0, ctx)?;
             let (id, s) = control(this, "option")?;
-            set_named_attribute(&s, id, "value", &arg_string(args, 0, ctx)?)?;
+            set_named_attribute(&s, id, "value", &value)?;
             Ok(JsValue::undefined())
         },
     );
@@ -540,19 +546,6 @@ pub(super) fn receiver(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResu
         }
     }
     Ok(JsValue::undefined())
-}
-
-// The option interface remains with the specialized select collection.
-pub(super) fn option_index(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
-    let doc = shared.doc()?;
-    if !doc.is_html_element(id) || !doc.is_element(id, "option") {
-        return Err(illegal());
-    }
-    let position = forms::select_of(&doc, id)
-        .and_then(|s| forms::options(&doc, s).into_iter().position(|n| n == id))
-        .unwrap_or(0);
-    Ok((position as u32).into())
 }
 
 fn count(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
