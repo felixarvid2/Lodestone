@@ -2595,19 +2595,18 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   profile), which took 16 scripted frames from 10 s to 1.2 s, but the cost per context is
   still there. Measure the release cost, then share the parsed bindings between contexts or
   install rarely used ones on first use, without letting one context reach another's objects.
-  Partial: measured (`lodestone/tests/script_startup.rs`: 375M instructions per context in
-  release, about 400M per frame for 16 frames), and the canvas and style sheet bindings now
-  install on first use from a frozen record of built-ins taken before any page script (−11% per
-  context; see "Lazy bindings" in `docs/design/JS_GATE.md`). Sharing parsed bindings between
-  contexts needs a change in Boa 0.22; decided against patching Boa for now (shared compiled code
-  would put one context's objects within another's reach, and a fork costs upkeep), so the work
-  goes on with lazy bindings. Open:
-  the other bindings, which eager shims or Rust read when they install (the core
-  operations in walk and traversal, geometry, fonts, idle, custom elements).
-  Streams, layout observers, media queries, screen, the TreeWalker and NodeIterator factories,
-  ranges, selection, caret position, highlights, FileReader, ProgressEvent, XMLHttpRequest,
-  Attr and NamedNodeMap are now lazy. Reading viewport dimensions does not install query
-  objects. Editing saves the selection factories without calling them.
+  Each realm now installs more bindings on first use. The release
+  `script_startup` fixture went from 523M to 235M instructions for one
+  context and from 9.58B to 4.56B for a page with 16 srcdoc frames
+  (`585eab9a` to `6dc9fe73`). The measurements and first-use tradeoffs
+  are in `docs/design/JS_GATE.md`.
+  Geometry, fonts, idle callbacks, the custom registry, fetch wrappers,
+  navigation, editing, controls, media and token reflection now install
+  lazily. Host delivery uses private drivers and original operations.
+  Profile the remaining eager work, including the shared tree
+  operations in `walk.js` and the select and form collection setup in
+  `elements.js`. Objects must stay local to the realm. Sharing parsed
+  bindings would require changes in Boa 0.22 and remains deferred.
 - [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
   option tables, and the native collections' proxy built with a prototype-less handler (see
   "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
@@ -2660,8 +2659,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Sanitizer uses captured JSON and WeakMap operations and copies nested attribute rules.
   Commands and popover invokers use native scoped ID lookup, weak explicit targets and
   the same disabled state as the editor.
-  Left: the remaining uses of replaceable built-ins
-  (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
+  The iterator pass now uses captured header entry reads and the original
+  Highlight set and registry iterators. Registration checks its receiver,
+  and Highlight constructs the original EventTarget. URL components, ARIA,
+  control validation and table edits also use their original operations.
+  Check the remaining public collection reads and page-replaceable
+  methods in the select, option and form collection helpers in `elements.js`.
 
 ## Engine work, part 18 (Claude sessions)
 
