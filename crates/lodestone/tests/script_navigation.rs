@@ -911,6 +911,7 @@ fn same_document_history_restores_private_form_entries_without_page_iterators() 
             &mut v,
             r##"
             const Original=FormData;
+            const append=Original.prototype.append;
             const data=new Original();
             data.append("k","saved");data.append("k","again");
             data.append("f",new File(["abc"],"a.txt"));
@@ -918,6 +919,7 @@ fn same_document_history_restores_private_form_entries_without_page_iterators() 
                 static formAssociated=true;
                 constructor(){super();this.i=this.attachInternals()}
                 formStateRestoreCallback(state,mode){
+                    append.call(state,"k","local");
                     console.log(mode,state instanceof Original,state.getAll("k").join(),state.get("f").name);
                 }
             }
@@ -926,6 +928,7 @@ fn same_document_history_restores_private_form_entries_without_page_iterators() 
             const trap=()=>{throw Error("replaced operation")};
             Original.prototype[Symbol.iterator]=trap;
             el.i.setFormValue(data,data);
+            data.append("k","later");
             data.set("k","mutated");
             console.log(new Original(document.forms[0]).getAll("k").join());
             history.pushState({},"","#B");
@@ -939,7 +942,7 @@ fn same_document_history_restores_private_form_entries_without_page_iterators() 
         pump(&mut v);
         assert_eq!(
             messages(&mut v),
-            ["saved,again", "restore true saved,again a.txt"]
+            ["saved,again", "restore true saved,again,local a.txt"]
         );
     });
 }
