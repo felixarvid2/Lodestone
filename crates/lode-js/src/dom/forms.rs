@@ -355,12 +355,12 @@ pub(super) fn collection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
                     if name.len() > super::MAX_ATTR_VALUE_BYTES {
                         return Err(s.exc("QuotaExceededError", "Control name too long"));
                     }
-                    HtmlList::Radios(name)
+                    return live_list(ctx, &s, root, Source::Controls { group: Some(name) }, false);
                 }
             };
-            live_list(ctx, &s, root, Source::Html { kind }, k != 9.)
+            live_list(ctx, &s, root, Source::Html { kind }, true)
         }
-        Some(0.) => live_list(ctx, &s, root, Source::Controls, true),
+        Some(0.) => live_list(ctx, &s, root, Source::Controls { group: None }, true),
         Some(1.) => live_list(ctx, &s, root, Source::Options, true),
         Some(2.) => {
             if s.doc()?.element(root).and_then(forms::input_type) == Some(InputType::Hidden) {

@@ -73,7 +73,7 @@ pub(super) fn candidates(obj: &JsObject, ctx: &Context) -> JsResult<Vec<Property
         let mut keys = Vec::new();
         let mut first = HashMap::new();
         let mut remaining = MAX_TEXT_BYTES;
-        for node in src.iter(doc, root, None) {
+        for node in src.iter(&shared, doc, root, None) {
             let Some(el) = doc.element(node) else {
                 continue;
             };
@@ -103,7 +103,7 @@ pub(super) fn candidates(obj: &JsObject, ctx: &Context) -> JsResult<Vec<Property
         // Form association and selectedness can change without a tree edit.
         if !matches!(
             src,
-            Source::Controls
+            Source::Controls { .. }
                 | Source::Html {
                     kind: HtmlList::Selected
                 }

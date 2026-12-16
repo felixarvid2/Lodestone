@@ -11,9 +11,10 @@
 //! iteration takes a snapshot when the iterator is created.
 //!
 //! Live queries on tree structure and attributes can resume a forward index
-//! walk in the same revision. Other lists can depend on live form state and
-//! always recompute. See [`cursor`] for the invalidation rules.
+//! walk in the same revision. Form control lists track association changes
+//! separately. Other state-dependent lists recompute on demand.
 
+pub(super) mod controls;
 mod cursor;
 mod indexed;
 mod names;
@@ -94,7 +95,7 @@ pub(super) enum Source {
     Children { elements: bool },
     Named { name: String },
     Links,
-    Controls,
+    Controls { group: Option<String> },
     Options,
     Labels,
     Html { kind: HtmlList },
@@ -107,7 +108,6 @@ pub(super) enum HtmlList {
     Cells,
     Selected,
     DataList,
-    Radios(String),
     Anchors,
 }
 impl HtmlList {
@@ -142,13 +142,6 @@ impl HtmlList {
             Self::Anchors => ElementsBelow::new(d, root)
                 .filter(|&n| is(n, "a") && d.element(n).is_some_and(|e| e.attr("name").is_some()))
                 .collect(),
-            Self::Radios(name) => lode_dom::forms::form_controls(d, root)
-                .into_iter()
-                .filter(|&n| {
-                    d.element(n)
-                        .is_some_and(|e| e.id() == Some(name) || e.attr("name") == Some(name))
-                })
-                .collect(),
         }
     }
 }
@@ -178,7 +171,7 @@ impl Source {
             }
             Source::Children { .. }
             | Source::Html { .. }
-            | Source::Controls
+            | Source::Controls { .. }
             | Source::Options
             | Source::Labels => true,
         }
@@ -197,10 +190,18 @@ impl Source {
         )
     }
 
+    fn control_ids(&self, shared: &Shared, d: &Document, root: NodeId) -> Option<Rc<[NodeId]>> {
+        let Source::Controls { group } = self else {
+            return None;
+        };
+        Some(shared.controls.members(d, root, group.as_deref()))
+    }
+
     /// The matching nodes in document order, optionally resuming after
     /// a match from this same tree walk.
     fn iter<'a>(
         &'a self,
+        shared: &Shared,
         doc: &'a Document,
         root: NodeId,
         after: Option<NodeId>,
@@ -208,7 +209,10 @@ impl Source {
         debug_assert!(after.is_none() || self.tree_only());
         match self {
             Source::Html { kind } => Box::new(kind.ids(doc, root).into_iter()),
-            Source::Controls => Box::new(lode_dom::forms::form_controls(doc, root).into_iter()),
+            Source::Controls { group } => {
+                let ids = shared.controls.members(doc, root, group.as_deref());
+                Box::new((0..ids.len()).map(move |i| ids[i]))
+            }
             Source::Options => Box::new(lode_dom::forms::options(doc, root).into_iter()),
             Source::Labels => Box::new(super::forms::labels(doc, root).into_iter()),
             Source::Children { elements } => {
@@ -286,7 +290,7 @@ impl Collection {
         match self {
             Self::Live { root, src, .. } => {
                 let (id, shared) = super::this_wrapper(root)?;
-                let result = super::read(&shared, id, |d| f(d, src.iter(d, id, None)))?;
+                let result = super::read(&shared, id, |d| f(d, src.iter(&shared, d, id, None)))?;
                 Ok((shared, result))
             }
             Self::Static(..) => Err(illegal()),
@@ -308,7 +312,14 @@ impl Collection {
             if let Some(hit) = names.lookup(&shared, id, doc, name) {
                 return hit;
             }
-            src.iter(doc, id, None).find(|&id| {
+            if matches!(src, Source::Controls { group: None }) {
+                return shared
+                    .controls
+                    .members(doc, id, Some(name))
+                    .first()
+                    .copied();
+            }
+            src.iter(&shared, doc, id, None).find(|&id| {
                 doc.element(id).is_some_and(|e| {
                     e.id() == Some(name)
                         || e.namespace == Namespace::Html && e.attr("name") == Some(name)

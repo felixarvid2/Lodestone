@@ -20,6 +20,7 @@ pub(super) struct Registry {
     touched: HashSet<NodeId>,
     report: Option<NodeId>,
     pub(super) associated: HashMap<NodeId, Vec<(String, String)>>,
+    association_revision: u64,
     states: HashMap<NodeId, HashSet<String>>,
 }
 
@@ -27,7 +28,9 @@ impl Registry {
     pub(super) fn forget(&mut self, n: NodeId) {
         self.errors.remove(&n);
         self.touched.remove(&n);
-        self.associated.remove(&n);
+        if self.associated.remove(&n).is_some() {
+            self.association_revision = self.association_revision.wrapping_add(1);
+        }
         self.states.remove(&n);
         if self.report == Some(n) {
             self.report = None
@@ -57,10 +60,22 @@ impl Document {
         if self.validation.associated.len() >= 4096 {
             return false;
         }
-        self.validation.associated.entry(id).or_default();
+        if let std::collections::hash_map::Entry::Vacant(slot) =
+            self.validation.associated.entry(id)
+        {
+            slot.insert(Vec::new());
+            self.validation.association_revision =
+                self.validation.association_revision.wrapping_add(1);
+        }
         self.record(Mutation::State { node: id });
         true
     }
+    /// Custom control membership can change on upgrade without a tree edit.
+    /// Pair this with tree_revision() when reusing form control identities.
+    pub fn form_association_revision(&self) -> u64 {
+        self.validation.association_revision
+    }
+
     pub fn is_associated(&self, id: NodeId) -> bool {
         self.validation.associated.contains_key(&id)
     }
