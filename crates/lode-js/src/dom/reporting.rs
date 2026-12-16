@@ -1,6 +1,6 @@
 //! Bound a whole batch of rejection events by one normal evaluation.
 //! No pending data is accessible to event handlers during delivery.
-use super::{illegal, platform::factory};
+use super::{illegal, lazy};
 use boa_engine::{Context, JsObject, JsResult, JsValue, object::builtins::JsArray};
 use std::cell::RefCell;
 type Row = (JsObject, JsValue, bool, usize);
@@ -38,10 +38,20 @@ impl crate::JsContext {
             .unwrap_or_default()
     }
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("reporting.js"),
+    hooks: &[batch, canceled],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
     ctx.insert_data(Violations::default());
-    factory(ctx, include_str!("reporting.js"), &[batch, canceled])?;
-    Ok(())
+    let global = ctx.global_object();
+    let ensure = lazy.defer(
+        ctx,
+        &BINDING,
+        &[(&global, "PromiseRejectionEvent", lazy::HIDDEN)],
+    )?;
+    lazy::delivery(ctx, "__lodeRejections", ensure)
 }
 
 /// One local CSP refusal. The enforcement side supplies the exact refusing
