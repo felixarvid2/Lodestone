@@ -69,19 +69,21 @@ impl crate::JsContext {
         result
     }
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<JsValue> {
     ctx.insert_data(Slot(RefCell::new(None)));
+    let device = super::devices::driver(ctx, lazy)?;
     factory(
         ctx,
         concat!(
-            "(function(a,b,c){return (",
+            "(function(a,b,blob){return function(device){return (",
             include_str!("interaction.js"),
             "(a,b,",
             include_str!("transfer.js"),
-            "(),",
-            include_str!("devices.js"),
-            "(c)))})"
+            "(blob),device))}})"
         ),
-        &[take, mode, super::devices::device],
-    )
+        &[take, mode, super::web::blob_bytes],
+    )?
+    .as_callable()
+    .ok_or_else(super::illegal)?
+    .call(&JsValue::undefined(), &[device], ctx)
 }

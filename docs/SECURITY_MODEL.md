@@ -1374,7 +1374,8 @@ rejects text over 400 bytes and non-finite results; the range sanitization is cl
 arithmetic with no loop whose length depends on the input (a tiny `step` over a huge range gives a huge
 but finite value, never a long computation); a range value is stored as text of at most about 330
 characters (inside the 2000-character `MAX_CONTROL_CHARS` budget). A slider drag reads one layout box
-per pointer move. A file input never reads the file system (there is no picker) and is never submitted.
+per pointer move. File inputs have no filesystem access. Only the host can supply picker bytes.
+See "Host devices and pickers" for limits and multipart handling.
 
 ### Text selection (`lodestone`)
 

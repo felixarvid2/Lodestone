@@ -429,6 +429,12 @@ lists the shared properties in definition order. Examples include
   Only using XHR installs `fetch/xhr.js`. Its request and response operations
   are captured before exposing the new classes. Private replies have no
   inherited promise hooks. The public fetch still resolves with a Response.
+- `picker.js` installs FileList and the input selection, value and picker
+  operations. A trusted picker click uses the same installer. File selection
+  and accepted external drops use the private Blob byte operation.
+  `devices.js` installs notifications, geolocation, sharing and vibration
+  separately, in secure contexts only. Notification delivery uses the
+  original target. Neither binding consults page promise hooks for delivery.
 - `custom.js` installs the registry on first access to `customElements` or
   `CustomElementRegistry`. Only the first successful definition connects the
   registry to the construction, adoption and reaction hooks. References saved
@@ -1303,6 +1309,8 @@ layout order. Vertical movement assumes horizontal, unidirectional text.
 
 The embedder may answer WebPermission with a location in ten-millionths of
 a degree, an accuracy in millimetres, a picked value or named byte buffers.
+A watch ID is converted once before removal. Sharing resolves a relative link
+using the original document URL and URL accessors before the native checks.
 The location provider must honour the requested deadline. View can relay
 notification clicks and closures by id. In-page FileList, required validation
 and FormData reflect a selection. File data can be sent in multipart Fetch

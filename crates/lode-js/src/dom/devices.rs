@@ -202,3 +202,92 @@ pub(super) fn file_list(
     }
     Ok(JsArray::from_iter(list, ctx).into())
 }
+
+pub(super) static PICKER: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("picker.js"),
+    hooks: &[device, web::blob_bytes],
+};
+pub(super) static SECURE: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("devices.js"),
+    hooks: &[device, super::lazy::later],
+};
+
+/// Keep only the two private installers in the input driver. A picker
+/// click need not install the secure APIs and cannot grant them access.
+pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<JsValue> {
+    use super::lazy::{self, ENUMERABLE, HIDDEN, METHOD};
+    use boa_engine::js_string;
+    let global = ctx.global_object();
+    let ops = lazy::capture(
+        ctx,
+        r#"(function(){
+        const bind=f=>Function.call.bind(f),desc=Object.getOwnPropertyDescriptor;
+        const input=HTMLInputElement.prototype,value=desc(input,"value");
+        return Object.freeze({__proto__:null,input,read:bind(value.get),write:bind(value.set),
+            name:bind(desc(File.prototype,"name").get),toggle:bind(Element.prototype.toggleAttribute)});
+    })()"#,
+    )?;
+    let input = ops
+        .as_object()
+        .ok_or_else(illegal)?
+        .get(js_string!("input"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let pick = lazy.defer_with(
+        ctx,
+        &PICKER,
+        &[
+            (&global, "FileList", HIDDEN),
+            (&input, "files", ENUMERABLE),
+            (&input, "value", ENUMERABLE),
+            (&input, "accept", ENUMERABLE),
+            (&input, "multiple", ENUMERABLE),
+            (&input, "webkitdirectory", ENUMERABLE),
+            (&input, "showPicker", METHOD),
+        ],
+        Some(ops),
+    )?;
+    let secure = if web::secure(ctx) {
+        let nav = global
+            .get(js_string!("navigator"), ctx)?
+            .as_object()
+            .ok_or_else(illegal)?;
+        let host = lazy::capture(
+            ctx,
+            r#"(function(){
+            const getter=(p,k)=>Function.call.bind(Object.getOwnPropertyDescriptor(p,k).get);
+            return Object.freeze({__proto__:null,nav:navigator,URL,
+                href:getter(URL.prototype,"href"),base:getter(Document.prototype,"URL"),
+                size:getter(Map.prototype,"size"),min:Math.min,max:Math.max,now:Date.now,
+                delay:globalThis.setTimeout,clear:globalThis.clearTimeout});
+        })()"#,
+        )?;
+        lazy.defer_with(
+            ctx,
+            &SECURE,
+            &[
+                (&global, "Notification", HIDDEN),
+                (&nav, "geolocation", HIDDEN),
+                (&nav, "canShare", METHOD),
+                (&nav, "share", METHOD),
+                (&nav, "vibrate", METHOD),
+            ],
+            Some(host),
+        )?
+        .into()
+    } else {
+        JsValue::undefined()
+    };
+    lazy::capture(
+        ctx,
+        r#"(function(picker,secure){
+        return function(cmd,el,id,type){
+            if(cmd==="picker")return picker()(el);
+            if(secure)return secure()(id,type);
+        }
+    })"#,
+    )?
+    .as_callable()
+    .ok_or_else(illegal)?
+    .call(&JsValue::undefined(), &[pick.into(), secure], ctx)
+}
