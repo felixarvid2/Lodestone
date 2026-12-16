@@ -1665,9 +1665,11 @@ Default stream queues allow 1024 chunks and 2 MiB of string or binary
 storage per stream. A view charges its backing buffer. Object chunks are
 counted by reference. Up to 1024 reads may be pending at once.
 
-A root abort signal and its request followers share 256 active subscriptions across stream
-pipes and half-duplex uploads. An operation over this limit rejects with `QuotaExceededError` before acquiring
-locks. Completion and cancellation release the subscription. Interrupts use the private signal
+A root abort signal and its followers share 256 active subscriptions across stream
+pipes, half-duplex uploads, scheduled jobs and queued Web Locks requests. An operation
+over this limit rejects with `QuotaExceededError` before acquiring locks or scheduling
+a job. Starting a job or granting a lock releases its subscription. Stream completion
+and cancellation release theirs. Interrupts use the private signal
 reason, independent of synthetic events, overridden listener methods and event propagation.
 Stream, reader, writer and controller brands are distinct. Built-in transforms and tees use
 the original controller methods. Stream job ordering uses private promises independently of
@@ -1875,7 +1877,10 @@ Media source and poster properties never start a request.
 The rejection tracker retains at most 128 unhandled, 128 notified and 128 late-handled
 promises per context. Events for unknown or muted origins are suppressed. Dispatch runs
 under the normal evaluation limits and reporting an error inside a handler cannot recurse.
-Signal composition accepts 128 inputs. A realm may queue 256 prioritized tasks, also
+Signal composition accepts 128 inputs and at most 128 distinct roots after flattening.
+Each root retains at most 256 dependent signals across Request and `AbortSignal.any`.
+A composite is removed from every root on the first abort. A subscription on a
+composite counts against each of its roots. A realm may queue 256 prioritized tasks, also
 charged against the ordinary timer limit, with delays up to 2,147,483,647 ms.
 Web Locks has 128 held and 128 pending requests with names up to 1,024 UTF-16 units.
 State belongs only to the realm and never crosses a document or frame boundary.

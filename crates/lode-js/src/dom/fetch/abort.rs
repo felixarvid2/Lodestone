@@ -12,7 +12,7 @@ use super::{bridge, illegal};
 pub(super) struct Signals {
     reason: JsObject,
     create: JsObject,
-    watch_pipe: JsObject,
+    watch_signal: JsObject,
 }
 
 impl Signals {
@@ -37,7 +37,7 @@ impl Signals {
         Ok(Self {
             reason: parts.get(2, ctx)?.as_callable().ok_or_else(illegal)?,
             create: parts.get(3, ctx)?.as_callable().ok_or_else(illegal)?,
-            watch_pipe: parts.get(4, ctx)?.as_callable().ok_or_else(illegal)?,
+            watch_signal: parts.get(4, ctx)?.as_callable().ok_or_else(illegal)?,
         })
     }
 
@@ -59,9 +59,9 @@ impl Signals {
     }
 }
 
-/// Streams can be installed before a document. Look up this realm's private
-/// signal operations at pipe time without requiring a network bridge.
-pub(in crate::dom) fn watch_pipe(
+/// Shared by stream pipes, uploads, scheduled jobs and queued locks. Resolve
+/// the private signal operation at call time, even without a network bridge.
+pub(in crate::dom) fn watch_signal(
     _: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
@@ -69,7 +69,7 @@ pub(in crate::dom) fn watch_pipe(
     let watch = ctx
         .get_data::<Signals>()
         .ok_or_else(illegal)?
-        .watch_pipe
+        .watch_signal
         .clone();
     watch.call(&JsValue::undefined(), args, ctx)
 }
