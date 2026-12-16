@@ -184,3 +184,35 @@ try{await navigator.share({text:"a"});ok(false)}catch(e){ok(e.name==="AbortError
 const i=d.createElement("input");i.type="file";throws("NotAllowedError",()=>i.showPicker());"#,
     );
 }
+
+#[test]
+fn matrix_point_and_quad_records_are_distinct_and_serialize_by_value() {
+    check(
+        r#"
+const p=new DOMPoint(1,2), r=new DOMMatrix().translate(3,4), q=DOMQuad.fromRect({width:4,height:3});
+throws("TypeError",()=>DOMMatrix.prototype.setMatrixValue.call(p,"scale(2)"));
+throws("TypeError",()=>DOMMatrixReadOnly.prototype.inverse.call(p));
+throws("TypeError",()=>DOMPointReadOnly.prototype.toJSON.call(r));
+throws("TypeError",()=>DOMQuad.prototype.getBounds.call(r));
+throws("TypeError",()=>Object.getOwnPropertyDescriptor(DOMPoint.prototype,"z").set.call(r,8));
+throws("TypeError",()=>DOMMatrix.fromFloat64Array(new Float32Array(6)));
+throws("TypeError",()=>DOMMatrix.fromFloat32Array(new Float32Array(5)));
+const values=new Float32Array([1,0,0,1,7,9]);
+values[Symbol.iterator]=()=>{throw Error("unexpected iteration")};
+const snapshot=DOMMatrixReadOnly.fromFloat32Array(values).toJSON();
+ok(snapshot.m41===7&&snapshot.f===9&&snapshot.is2D&&!snapshot.isIdentity,"matrix snapshot");
+const before=q.toJSON();
+q.p3.x=8;
+ok(before.p3.x===4&&q.getBounds().width===8&&JSON.parse(JSON.stringify(q)).p3.x===8,"quad snapshot");
+ok(p.x===1&&r.m11===1&&r.m41===3,"unchanged");
+let reads=0;
+const once={valueOf(){reads++;return 2}};
+const u=DOMMatrix.fromMatrix({m13:once,get is2D(){reads++;return false}});
+u.m23=once;
+u.scaleSelf(once);
+ok(reads===4&&u.m13===4&&u.m23===4,"single conversions");
+throws("TypeError",()=>DOMMatrix.fromMatrix({m12:2,b:3}));
+throws("TypeError",()=>DOMMatrix.fromMatrix({m13:1,is2D:true}));
+"#,
+    );
+}

@@ -45,19 +45,19 @@
         get is2D(){for(let i=0;i<this.length;i++)if(!this[i].is2D)return false;return true}
         toString(){return this.serialize(" ")}
         toMatrix(){
-            let m=new P.DOMMatrix();
-            for(let i=0;i<this.length;i++)m=P.matrixMultiply(m,this[i].toMatrix());
+            let m=P.matrix().create();
+            for(let i=0;i<this.length;i++)m=P.matrix().multiply(m,this[i].toMatrix());
             return m;
         }
     }
     class CSSMatrixComponent{
-        constructor(matrix){put(this,"matrix",P.matrixFrom(matrix))}
+        constructor(matrix){put(this,"matrix",P.matrix().from(matrix))}
         get is2D(){return this.matrix.is2D}
         toString(){return str(this.matrix)}
-        toMatrix(){return P.matrixFrom(this.matrix)}
+        toMatrix(){return P.matrix().from(this.matrix)}
     }
     class Component{
-        toMatrix(){return new P.DOMMatrix(this.toString())}
+        toMatrix(){return P.matrix().create(this.toString())}
     }
     class CSSTranslate extends Component{
         constructor(x,y,z){super();this.x=x;this.y=y;this.z=z;this.is2D=z===undefined}
@@ -83,7 +83,7 @@
             const value=P.create(CSSTransformValue.prototype);
             for(let i=0;i<parts.length;i++){
                 const c=P.create(CSSMatrixComponent.prototype);
-                try{put(c,"matrix",new P.DOMMatrix(parts[i]))}
+                try{put(c,"matrix",P.matrix().create(parts[i]))}
                 catch(e){if(e.name==="SyntaxError"||e.name==="TypeError")return;throw e}
                 put(value,i,c);
             }

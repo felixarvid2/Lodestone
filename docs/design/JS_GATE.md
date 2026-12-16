@@ -377,6 +377,10 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 document attached. The complete list is in `lazy.rs` (`BINDINGS`). Each binding's `install`
 lists the shared properties in definition order. Examples include
 
+- `matrix.js` installs the DOM matrix, point and quad classes. The CSS namespace stays eager.
+  Canvas and Typed OM capture a private function that installs geometry when a matrix is
+  actually requested. Using `CSS.supports`, numeric units or a drawing context alone needs
+  no matrix class.
 - `canvas.js`: `HTMLCanvasElement.prototype` `transferControlToOffscreen`, `width`, `height`,
   `getContext`, `toDataURL`, `toBlob`; the `OffscreenCanvas`,
   `OffscreenCanvasRenderingContext2D`, `CanvasRenderingContext2D`, `ImageData`,
@@ -438,7 +442,7 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   `Object.defineProperty` and friends, uncurried `WeakMap` and `Map` methods, `Reflect.get`/`set`,
   `Proxy`, the global object), and `primordials_dom.js` at the start of `dom::install`, a copy of
   the first with the DOM values added (`EventTarget`, `Event`, `dispatchEvent`, `queueMicrotask`,
-  `Blob` and its bytes, the DOM prototypes, `DOMMatrix` (made by `matrix.js` just before), a
+  `Blob` and its bytes, the DOM prototypes, the matrix installer, a
   maker of `<canvas>` elements and `setAttribute`). A binding that needs values made later in the install
   sequence (streams: `TextEncoder`, the compression natives' prototypes; layout observers:
   `performance.now`, the `devicePixelRatio` getter) gets a third, per-binding record, evaluated by the host at the point where
@@ -1214,7 +1218,10 @@ No orientation lock is available.
 ### Geometry and CSSOM
 
 DOMMatrix uses column-major coordinates and accepts absolute transforms
-through lode-css. Geometry's 3D math does not imply 3D page rendering.
+through lode-css. Matrix, point and quad methods check separate receiver types.
+Their JSON snapshots contain copies of the coordinates. Matrix typed array
+factories check the original element type and accept exactly six or sixteen
+entries. Geometry's 3D math does not imply 3D page rendering.
 CSS.supports shares the @supports parser. Layer, supports, container and page
 rules round-trip through the sheet mutation path. Page rules have no print
 renderer. OffscreenCanvas runs on the page thread, with a transferred HTML

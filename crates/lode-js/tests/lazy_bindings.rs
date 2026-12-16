@@ -76,7 +76,8 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
+    const lazy = ["DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
+        "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
         "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
@@ -166,6 +167,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof DOMMatrix",
         "typeof FontFace",
         "typeof IdleDeadline",
         "typeof Gamepad",
@@ -367,6 +369,9 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof DOMPoint + typeof DOMMatrixReadOnly + typeof DOMQuad",
+        "delete DOMPoint; typeof DOMMatrix + typeof DOMPoint",
+        "window.DOMMatrix = 3; typeof DOMPointReadOnly + DOMMatrix",
         "typeof document.fonts.ready",
         "typeof requestIdleCallback + typeof cancelIdleCallback",
         "document.fonts instanceof FontFaceSet ? typeof FontFaceSetLoadEvent : 'bad'",
@@ -587,6 +592,9 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof DOMMatrix",
+            "typeof DOMPoint",
+            "typeof DOMQuad",
             "typeof FontFace",
             "typeof FontFaceSet",
             "typeof document.fonts",
@@ -827,5 +835,38 @@ fn unused_idle_and_font_delivery_does_not_install_the_bindings() {
             Ok(Value::Bool(true))
         );
         assert_eq!(c.eval(pending), Ok(Value::String("false,false".into())));
+    });
+}
+
+#[test]
+fn css_and_canvas_install_geometry_only_when_they_need_a_matrix() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        let pending =
+            "typeof Object.getOwnPropertyDescriptor(globalThis,'DOMMatrix').get==='function'";
+        assert_eq!(
+            c.eval(r#"CSS.supports("display","block") && CSS.escape("a b")==="a\\ b""#),
+            Ok(Value::Bool(true))
+        );
+        c.eval("globalThis.ctx=document.querySelector('canvas').getContext('2d'); CSS.px(1); 1")
+            .unwrap();
+        assert_eq!(c.eval(pending), Ok(Value::Bool(true)));
+        c.eval(
+            "delete window.DOMMatrix; globalThis.DOMMatrix=function(){throw Error('replaced')}; 1",
+        )
+        .unwrap();
+        assert_eq!(
+            c.eval("ctx.getTransform().isIdentity"),
+            Ok(Value::Bool(true))
+        );
+        assert_eq!(
+            c.eval("new CSSTranslate(CSS.px(2),CSS.px(1)).toMatrix().e"),
+            Ok(Value::Number(2.0))
+        );
+        assert_eq!(
+            c.eval("ctx.getTransform() instanceof DOMMatrix"),
+            Ok(Value::Bool(false))
+        );
     });
 }
