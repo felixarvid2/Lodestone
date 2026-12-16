@@ -2887,3 +2887,66 @@ fn removing_a_missing_content_attribute_preserves_the_idl_handler() {
     "###,
     );
 }
+
+#[test]
+fn single_node_edits_reject_attributes_without_detaching_children() {
+    check(
+        r###"
+        const attr=a.attributes.id, frag=d.createDocumentFragment(), i=d.createElement("i");
+        frag.append(i);
+        const mo=new MutationObserver(()=>{});
+        mo.observe(m,{childList:true,subtree:true,attributes:true});
+        for(const f of [()=>m.appendChild(attr),()=>m.insertBefore(attr,a),
+                ()=>m.replaceChild(attr,b),()=>m.moveBefore(attr,null),()=>frag.appendChild(attr),
+                ()=>attr.appendChild(i),()=>attr.insertBefore(a,null),()=>attr.replaceChild(b,a)])
+            throws("HierarchyRequestError",f);
+        for(const f of [()=>m.removeChild(attr),()=>attr.removeChild(b),
+                ()=>m.insertBefore(frag,attr),()=>m.replaceChild(frag,attr),()=>m.moveBefore(b,attr)])
+            throws("NotFoundError",f);
+        ok(m.firstChild===a&&m.lastChild===b&&frag.firstChild===i&&attr.ownerElement===a,"tree");
+        ok(mo.takeRecords().length===0&&attr.normalize()===undefined,"no mutation");
+        mo.disconnect();
+    "###,
+    );
+}
+
+#[test]
+fn attribute_tree_arguments_preserve_brand_checks_and_preflight_order() {
+    check(
+        r###"
+        const detached=a.removeAttributeNode(a.attributes.id);
+        const bogus=Object.create(Attr.prototype);
+        for(const f of [()=>m.insertBefore(detached),()=>m.replaceChild(detached,null),
+                ()=>m.insertBefore(detached,{}),()=>m.moveBefore(detached,{}),
+                ()=>detached.appendChild(null),()=>detached.removeChild(),()=>m.appendChild(bogus),
+                ()=>m.removeChild(bogus),()=>m.insertBefore({},detached)])
+            throws("TypeError",f);
+        const foreignParent=d.createElement("i");
+        for(const f of [()=>foreignParent.replaceChild(detached,b),()=>m.insertBefore(detached,detached),
+                ()=>m.replaceChild(a,detached),()=>m.removeChild(detached)])
+            throws("NotFoundError",f);
+        throws("HierarchyRequestError",()=>m.insertBefore(m,detached));
+        throws("HierarchyRequestError",()=>m.appendChild(detached));
+        throws("HierarchyRequestError",()=>a.firstChild.insertBefore(b,detached));
+        ok(detached.normalize()===undefined&&detached.value==="a"&&m.firstChild===a&&m.lastChild===b,"detached");
+        ok(m.appendChild(a,detached)===a&&m.removeChild(a,detached)===a,"extra arguments ignored");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_order_uses_original_spelling_even_when_local_names_only_differ_in_case() {
+    check(
+        r###"
+        const x=new DOMParser().parseFromString('<r xmlns:p="u" xmlns:P="v" p:Key="a" p:key="b" P:key="c"/>',"application/xml");
+        const e=x.documentElement, a1=e.attributes["p:Key"],a2=e.attributes["p:key"],a3=e.attributes["P:key"];
+        for(const [first,last] of [[a1,a2],[a2,a3],[a1,a3]]) {
+            ok(first.compareDocumentPosition(last)===36&&last.compareDocumentPosition(first)===34,"order");
+        }
+        d.adoptNode(e);
+        e.removeAttributeNode(a1);
+        ok(a2.compareDocumentPosition(a3)===36&&a3.compareDocumentPosition(a2)===34,"survivors");
+        ok(a2.namespaceURI==="u"&&a3.namespaceURI==="v","case-sensitive prefixes");
+    "###,
+    );
+}

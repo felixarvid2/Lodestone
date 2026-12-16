@@ -65,6 +65,11 @@ impl AttrNode {
         &self.name[self.start..]
     }
 
+    pub fn matches(&self, attr: &lode_dom::Attribute) -> bool {
+        let prefix = (self.start > 0).then(|| &self.name[..self.start - 1]);
+        attr.name == self.local() && attr.prefix.as_deref() == prefix
+    }
+
     pub fn value(&self) -> JsResult<String> {
         if let Some(value) = self.handle.removed_value() {
             return Ok(value.to_owned());

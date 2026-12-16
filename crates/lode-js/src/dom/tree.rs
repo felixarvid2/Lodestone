@@ -15,8 +15,8 @@ use boa_engine::{Context, JsResult, JsValue};
 use lode_dom::{Document, DomError, NodeData, NodeId};
 
 use super::{
-    Builder, MAX_DOC_NODES, MAX_TEXT_BYTES, MAX_TREE_DEPTH, Shared, arg_node, arg_node_opt,
-    arg_string_required, invalid_character, method, this_document, this_wrapper, type_error, wrap,
+    Builder, MAX_DOC_NODES, MAX_TEXT_BYTES, MAX_TREE_DEPTH, Shared, arg_node, arg_string_required,
+    invalid_character, method, this_document, this_wrapper, type_error, wrap,
 };
 use std::rc::Rc;
 
@@ -84,20 +84,17 @@ fn element_precedes(doc: &Document, child: NodeId) -> bool {
     false
 }
 
-/// The DOM checks for inserting `node` into `parent` before `child` (`replace` false), or for
-/// replacing `child` with `node` (`replace` true, `child` is then the node being replaced).
-fn validate(
+fn validate_position(
     doc: &Document,
     parent: NodeId,
-    node: NodeId,
+    node: Option<NodeId>,
     child: Option<NodeId>,
-    replace: bool,
-) -> Result<(), Fail> {
+) -> Result<Kind, Fail> {
     let pk = kind(doc.data(parent));
     if !matches!(pk, Kind::Document | Kind::Element | Kind::Fragment) {
         return Err(hierarchy("this node type cannot have children"));
     }
-    if doc.is_inclusive_ancestor(node, parent) {
+    if node.is_some_and(|id| doc.is_inclusive_ancestor(id, parent)) {
         return Err(hierarchy(
             "the new child contains the parent (it would become its own ancestor)",
         ));
@@ -110,6 +107,19 @@ fn validate(
             "the child is not a child of this node",
         ));
     }
+    Ok(pk)
+}
+
+/// The DOM checks for inserting `node` into `parent` before `child` (`replace` false), or for
+/// replacing `child` with `node` (`replace` true, `child` is then the node being replaced).
+fn validate(
+    doc: &Document,
+    parent: NodeId,
+    node: NodeId,
+    child: Option<NodeId>,
+    replace: bool,
+) -> Result<(), Fail> {
+    let pk = validate_position(doc, parent, Some(node), child)?;
     let nk = kind(doc.data(node));
     match nk {
         Kind::Document => return Err(hierarchy("a document cannot be inserted")),
@@ -258,35 +268,106 @@ pub(super) fn pre_insert(
     Ok(())
 }
 
+// Attr implements Node without having an arena ID. Keep it distinct
+// from a non-node (TypeError) and from a nullable reference (append).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Append,
+    Insert,
+    Replace,
+    Remove,
+    Move,
+}
+
+struct ChildEdit {
+    parent: NodeId,
+    shared: Rc<Shared>,
+    node: NodeId,
+    reference: Option<NodeId>,
+}
+
+fn child_edit(this: &JsValue, args: &[JsValue], op: Operation) -> JsResult<ChildEdit> {
+    use super::traversal::AttrNode;
+    let (parent, shared) = match this_wrapper(this) {
+        Ok((id, s)) => (Some(id), s),
+        Err(e) if op != Operation::Move => (None, AttrNode::from_value(this).ok_or(e)?.owner),
+        Err(e) => return Err(e),
+    };
+    let pair = matches!(op, Operation::Insert | Operation::Replace | Operation::Move);
+    if args.is_empty() || (pair && args.len() < 2) {
+        return Err(type_error("missing child node argument"));
+    }
+    let input = |v: &JsValue, label| match arg_node(&shared, v, label) {
+        Ok(id) => Ok(Some(id)),
+        Err(_) if AttrNode::from_value(v).is_some() => Ok(None),
+        Err(error) => Err(error),
+    };
+    let node = input(&args[0], "parameter 1")?;
+    let has_reference = pair && (op == Operation::Replace || !args[1].is_null_or_undefined());
+    let reference = if has_reference {
+        input(&args[1], "parameter 2")?
+    } else {
+        None
+    };
+    let reference_is_attribute = has_reference && reference.is_none();
+    let missing = || shared.exc("NotFoundError", "the reference is not a child of this node");
+    let invalid = || {
+        shared.exc(
+            "HierarchyRequestError",
+            "an attribute cannot participate in a child tree",
+        )
+    };
+    let Some(parent) = parent else {
+        return Err(if op == Operation::Remove {
+            missing()
+        } else {
+            invalid()
+        });
+    };
+    if let Some(node) = node
+        && !reference_is_attribute
+    {
+        return Ok(ChildEdit {
+            parent,
+            shared,
+            node,
+            reference,
+        });
+    }
+    if op == Operation::Remove {
+        return Err(missing());
+    }
+    // An attribute cannot have an arena ID. Respect the same ordering
+    // of parent, cycle and membership checks as for arena nodes.
+    let doc = shared.doc()?;
+    live(&shared, &doc, &[Some(parent), node, reference])?;
+    validate_position(&doc, parent, node, reference).map_err(|f| fail(&shared, f))?;
+    Err(if reference_is_attribute {
+        missing()
+    } else {
+        invalid()
+    })
+}
+
 fn append_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (parent, shared) = this_wrapper(this)?;
-    let arg = args.first().cloned().unwrap_or_default();
-    let node = arg_node(&shared, &arg, "parameter 1")?;
-    pre_insert(&shared, parent, node, None)?;
-    Ok(arg)
+    let edit = child_edit(this, args, Operation::Append)?;
+    pre_insert(&edit.shared, edit.parent, edit.node, None)?;
+    Ok(args[0].clone())
 }
 
 fn insert_before(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (parent, shared) = this_wrapper(this)?;
-    if args.len() < 2 {
-        return Err(type_error(format!(
-            "Failed to execute 'insertBefore': 2 arguments required, but only {} present.",
-            args.len()
-        )));
-    }
-    let node = arg_node(&shared, &args[0], "parameter 1")?;
-    let child = arg_node_opt(&shared, args.get(1), "parameter 2")?;
-    pre_insert(&shared, parent, node, child)?;
+    let edit = child_edit(this, args, Operation::Insert)?;
+    pre_insert(&edit.shared, edit.parent, edit.node, edit.reference)?;
     Ok(args[0].clone())
 }
 
 fn move_before(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (parent, shared) = this_wrapper(this)?;
-    if args.len() < 2 {
-        return Err(type_error("moveBefore needs a node and reference"));
-    }
-    let node = arg_node(&shared, &args[0], "node")?;
-    let child = arg_node_opt(&shared, args.get(1), "reference")?;
+    let ChildEdit {
+        parent,
+        shared,
+        node,
+        reference: child,
+    } = child_edit(this, args, Operation::Move)?;
     let mut doc = shared.doc_mut()?;
     live(&shared, &doc, &[Some(parent), Some(node), child])?;
     if is_kind(&doc, node, Kind::Doctype) {
@@ -299,9 +380,12 @@ fn move_before(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<Js
 }
 
 fn remove_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (parent, shared) = this_wrapper(this)?;
-    let arg = args.first().cloned().unwrap_or_default();
-    let child = arg_node(&shared, &arg, "parameter 1")?;
+    let ChildEdit {
+        parent,
+        shared,
+        node: child,
+        ..
+    } = child_edit(this, args, Operation::Remove)?;
     let mut doc = shared.doc_mut()?;
     live(&shared, &doc, &[Some(parent), Some(child)])?;
     if super::node::parent(&doc, child) != Some(parent) {
@@ -311,20 +395,17 @@ fn remove_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<J
         ));
     }
     doc.detach(child);
-    Ok(arg)
+    Ok(args[0].clone())
 }
 
 fn replace_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (parent, shared) = this_wrapper(this)?;
-    if args.len() < 2 {
-        return Err(type_error(format!(
-            "Failed to execute 'replaceChild': 2 arguments required, but only {} present.",
-            args.len()
-        )));
-    }
-    let node = arg_node(&shared, &args[0], "parameter 1")?;
-    let child = arg_node(&shared, &args[1], "parameter 2")?;
-    replace(&shared, parent, node, child)?;
+    let edit = child_edit(this, args, Operation::Replace)?;
+    replace(
+        &edit.shared,
+        edit.parent,
+        edit.node,
+        edit.reference.ok_or_else(super::illegal)?,
+    )?;
     Ok(args[1].clone())
 }
 
