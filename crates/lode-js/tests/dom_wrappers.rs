@@ -423,6 +423,12 @@ fn a_stale_wrapper_throws_and_never_panics() {
         "w.setAttribute('a', 'b')",
         "w.removeAttribute('id')",
         "t.textContent",
+        "t.nodeValue",
+        "t.wholeText",
+        "t.length",
+        "t.substringData(0,1)",
+        "t.deleteData(0,1)",
+        "t.splitText(1)",
     ] {
         let r = c.eval(src);
         assert!(
@@ -526,8 +532,13 @@ fn template_contents_are_not_exposed_as_a_child() {
 fn a_document_held_by_the_host_is_a_js_error_not_a_panic() {
     let f = fixture();
     let mut c = ctx_with(&f);
+    c.eval("var t=document.createTextNode('test')").unwrap();
     let _guard = f.doc.borrow_mut();
     for src in [
+        "t.splitText(2)",
+        "t.appendData('x')",
+        "t.nodeValue='y'",
+        "t.wholeText",
         "document.getRootNode()",
         "document.isConnected",
         "document.isEqualNode(document)",
@@ -649,4 +660,29 @@ fn queued_details_can_create_their_first_wrapper_during_delivery() {
         s("one,closed,open,true|two,closed,closed,true")
     );
     assert!(!f.doc.borrow().has_detail_toggles());
+}
+
+#[test]
+fn rejected_text_edits_keep_the_old_value_ranges_and_observation_queue() {
+    let f = fixture();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.set_text(f.text, "x".repeat(lode_js::dom::MAX_TEXT_BYTES));
+        d.take_mutations();
+    }
+    let mut c = ctx_with(&f);
+    c.eval("var t=document.getElementById('a').firstChild,r=document.createRange(),mo=new MutationObserver(()=>{});r.setStart(t,1);r.setEnd(t,2);mo.observe(t,{characterData:true});").unwrap();
+    // The first exceeds the code unit budget. The second fits that
+    // budget but replaces an ASCII byte with a multi-byte character.
+    for src in ["t.appendData('x')", "t.replaceData(0,1,'ñ')"] {
+        assert!(
+            matches!(c.eval(src), Err(JsError::Thrown(m)) if m.contains("QuotaExceededError")),
+            "{src}"
+        );
+        assert!(!f.doc.borrow().has_pending_mutations());
+        assert_eq!(
+            c.eval("r.startOffset===1 && r.endOffset===2 && t.length===16777216 && t.substringData(0,1)==='x' && mo.takeRecords().length===0"),
+            Ok(Value::Bool(true))
+        );
+    }
 }

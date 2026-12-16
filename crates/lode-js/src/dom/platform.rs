@@ -97,7 +97,7 @@ pub(super) static RANGES: lazy::Binding = lazy::Binding {
     ],
 };
 
-// After walk.js has installed core node operations and before any page script.
+// Ranges, traversal, ARIA and XPath share these original operations in one realm.
 const RANGE_CAPTURE: &str = r#"(function(){
     "use strict";
     const desc=Object.getOwnPropertyDescriptor, bind=f=>Function.call.bind(f);
@@ -105,7 +105,8 @@ const RANGE_CAPTURE: &str = r#"(function(){
     const N=Node.prototype, D=Document.prototype, C=CharacterData.prototype, E=Element.prototype;
     const M=Map.prototype, S=Set.prototype, L=NodeList.prototype;
     return Object.freeze({
-        __proto__:null,cmp:bind(N.compareDocumentPosition),root:bind(N.getRootNode),
+        __proto__:null,call:bind(Function.prototype.call),name:getter(N,"nodeName"),
+        cmp:bind(N.compareDocumentPosition),root:bind(N.getRootNode),
         type:getter(N,"nodeType"),parent:getter(N,"parentNode"),next:getter(N,"nextSibling"),
         previous:getter(N,"previousSibling"),owner:getter(N,"ownerDocument"),
         first:getter(N,"firstChild"),last:getter(N,"lastChild"),parentElement:getter(N,"parentElement"),
@@ -143,11 +144,7 @@ pub(super) fn install(
             super::storage::estimate,
         ],
     )?;
-    let nodes = factory(
-        ctx,
-        include_str!("walk.js"),
-        &[super::tree::copy::transfer, super::positions::edit],
-    )?;
+    let nodes = lazy::capture(ctx, RANGE_CAPTURE)?;
     let global = ctx.global_object();
     let method = lazy::METHOD | lazy::ENUMERABLE;
     lazy.defer_with(
@@ -166,7 +163,7 @@ pub(super) fn install(
         .get(boa_engine::js_string!("CSS"), ctx)?
         .as_object()
         .ok_or_else(illegal)?;
-    let captured = lazy::capture(ctx, RANGE_CAPTURE)?;
+    let captured = nodes.clone();
     let ranges = lazy.defer_with(
         ctx,
         &RANGES,

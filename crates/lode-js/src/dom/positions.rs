@@ -1,5 +1,5 @@
 //! Opaque handles shared by live Range and NodeIterator objects.
-use super::{MAX_TEXT_BYTES, Shared, arg_node, illegal, this_wrapper, wrap};
+use super::{Shared, arg_node, illegal, this_wrapper, wrap};
 use boa_engine::{Context, JsData, JsObject, JsResult, JsValue, object::builtins::JsArray};
 use boa_gc::{Finalize, Trace};
 use lode_dom::positions::{Position, PositionHandle};
@@ -74,32 +74,6 @@ pub(super) fn access(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     })
 }
 
-pub(super) fn edit(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_wrapper(args.first().ok_or_else(illegal)?)?;
-    let n = |i: usize| {
-        args.get(i)
-            .and_then(JsValue::as_number)
-            .map(|v| v as usize)
-            .ok_or_else(illegal)
-    };
-    let text = args
-        .get(1)
-        .and_then(JsValue::as_string)
-        .ok_or_else(illegal)?;
-    if text.len() > MAX_TEXT_BYTES {
-        return Err(s.exc("QuotaExceededError", "Text is too long"));
-    }
-    let text = text.to_std_string_lossy();
-    if text.len() > MAX_TEXT_BYTES {
-        return Err(s.exc("QuotaExceededError", "Text is too long"));
-    }
-    let mut d = s.doc_mut()?;
-    if let Some(v) = args.get(5) {
-        d.move_split_points(id, arg_node(&s, v, "sibling")?, n(2)?);
-    }
-    d.set_edited_text(id, text, n(2)?, n(3)?, n(4)?);
-    Ok(JsValue::undefined())
-}
 pub(super) fn rects(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_wrapper(args.first().ok_or_else(illegal)?)?;
     let off = |i: usize| {

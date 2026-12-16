@@ -1590,7 +1590,12 @@ bindings read no device, system locale, network or cookie configuration.
 Each document tracks at most 256 live ranges and 256 iterators. Dead handles stop
 keeping nodes alive at collection. A selection holds at most one range. Range rects
 are capped at 16,384, text at 16 MiB. Imports and adoption check the existing node,
-text and depth limits before detaching anything. TreeWalker and NodeIterator receive original
+text and depth limits before detaching anything. CharacterData edits use UTF-16
+offsets. Each resulting text or comment node must fit in 16 MiB of UTF-8.
+Substring reads can return individual UTF-16 units. The arena replaces unpaired
+surrogates with U+FFFD on writes, including a split inside a surrogate pair.
+The limit on `wholeText` is 16,777,216 UTF-16 units across adjacent text nodes.
+TreeWalker and NodeIterator receive original
 node accessors at installation. A filter gets the candidate node and never the traversal stack.
 A detached ARIA lookup examines at most 8192 descendant elements for each of 256 ID tokens.
 
