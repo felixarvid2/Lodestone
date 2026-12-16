@@ -71,8 +71,8 @@ impl AttrNode {
         }
         let doc = self.owner.doc()?;
         doc.element(self.element)
-            .and_then(|el| el.attr(&self.name))
-            .map(str::to_owned)
+            .and_then(|el| el.qualified_attribute(&self.name))
+            .map(|a| a.value.clone())
             .ok_or_else(|| self.owner.stale())
     }
 }
@@ -151,11 +151,7 @@ pub(super) fn watch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
     let mut start = 0;
     let namespace = if name.contains(':') || name == "xmlns" {
         let el = doc.element(id).ok_or_else(illegal)?;
-        let attr = el
-            .attrs
-            .iter()
-            .find(|a| a.matches(&name))
-            .ok_or_else(illegal)?;
+        let attr = el.qualified_attribute(&name).ok_or_else(illegal)?;
         start = attr.prefix.as_ref().map_or(0, |p| p.len() + 1);
         crate::dom::markup::xml::attribute_namespace(&doc, id, el, attr)
             .map(|uri| owner.protos.attributes.namespaces.intern(uri))

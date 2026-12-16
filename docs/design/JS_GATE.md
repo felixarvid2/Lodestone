@@ -1060,6 +1060,12 @@ has an empty child list and does not belong to the owner's subtree.
 A detached attribute uses a stable order within the realm. `isEqualNode` compares
 its namespace, local name and value without reading page-defined properties.
 
+Qualified attribute reads, writes and removals fold ASCII case on HTML
+elements. XML and foreign elements preserve case, so `viewBox` and
+`viewbox` can coexist. Updating an existing qualified name preserves its
+prefix. A newly created attribute with a literal colon has no namespace.
+The host's existing case-insensitive lookup and mutation methods are unchanged.
+
 Namespace-aware lookups, including
 `hasAttributeNS` and `getNamedItemNS`, match the local name exactly and use the same
 namespace resolver as `getAttributeNS`. Indexed map access and iteration read the
