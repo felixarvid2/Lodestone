@@ -1,7 +1,8 @@
 // Async XHR uses exactly the Fetch entry point, its response filtering and
 // its real abort hook. A stale completion cannot affect a reopened object.
-(function (P,share,K) {
+(function (P,share,ensureFetch) {
     "use strict";
+    const K=ensureFetch().xhr;
     const get=P.weakMapGet,set=P.weakMapSet,slots=new P.WeakMap();
     const dispatch=P.dispatchEvent,listen=P.addEventListener,unlisten=P.removeEventListener;
     const EventCtor=P.Event,Exception=P.DOMException,Invalid=P.TypeError;
