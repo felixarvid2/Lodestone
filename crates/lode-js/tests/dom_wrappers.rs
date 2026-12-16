@@ -602,3 +602,34 @@ fn many_wrappers_on_a_wide_tree() {
         "only the document node: the walk's wrappers were all collected"
     );
 }
+
+#[test]
+fn queued_details_can_create_their_first_wrapper_during_delivery() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        "globalThis.seen = []; document.addEventListener('toggle', e => {
+            seen.push([e.target.id, e.oldState, e.newState, e.target === document.getElementById(e.target.id)].join());
+        }, true);",
+    ).unwrap();
+    // No script has seen either element. The first dispatch has to pin both
+    // nodes, which needs a mutable document borrow even to read a wrapper.
+    {
+        let mut d = f.doc.borrow_mut();
+        for name in ["one", "two"] {
+            let item = d.create_element("details", vec![Attribute::new("id", name)]);
+            d.append_child(f.body, item).unwrap();
+            d.set_attribute(item, "open", "");
+            if name == "two" {
+                d.remove_attribute(item, "open");
+            }
+        }
+        assert!(d.has_detail_toggles());
+    }
+    c.eval("0").unwrap();
+    assert_eq!(
+        c.eval("seen.join('|')"),
+        s("one,closed,open,true|two,closed,closed,true")
+    );
+    assert!(!f.doc.borrow().has_detail_toggles());
+}

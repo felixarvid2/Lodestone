@@ -1,6 +1,6 @@
 //! FontFaceSet bridge. One bounded registry per document, with no JS
 //! objects in the loader. Only descriptors and statuses cross back to JS.
-use super::{cssom::query, events::shared_of, illegal, platform::factory};
+use super::{cssom::query, events::shared_of, illegal, lazy};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArrayBuffer};
 use lode_css::{FontFaceRule, FontFaceStyle};
 use std::{cell::RefCell, rc::Rc};
@@ -156,7 +156,21 @@ fn create(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         return Err(quota());
     }
     let bytes = if let Some(buf) = buffer {
-        let b = buf.data().ok_or_else(illegal)?;
+        // A view refers to a subrange of its backing buffer. Validate that
+        // range and the byte budget before making the one owned copy.
+        let data = buf.data().ok_or_else(illegal)?;
+        let offset = args
+            .get(7)
+            .and_then(JsValue::as_number)
+            .ok_or_else(illegal)? as usize;
+        let length = args
+            .get(8)
+            .and_then(JsValue::as_number)
+            .ok_or_else(illegal)? as usize;
+        let b = data
+            .get(offset..)
+            .and_then(|tail| tail.get(..length))
+            .ok_or_else(illegal)?;
         if b.len() as u64 > set.max_bytes.min(set.left) {
             return Err(quota());
         }
@@ -279,10 +293,45 @@ impl crate::JsContext {
     }
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("fonts.js"),
+    hooks: &[create, action, snapshot],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
     if ctx.get_data::<Registry>().is_none() {
         ctx.insert_data(Registry::new(256, 0, 0));
     }
-    factory(ctx, include_str!("fonts.js"), &[create, action, snapshot])?;
-    Ok(())
+    let global = ctx.global_object();
+    let page = global
+        .get(boa_engine::js_string!("document"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let captured = lazy::capture(
+        ctx,
+        r#"(function(){
+        const bind=f=>Function.call.bind(f);
+        const S=Set.prototype;
+        return Object.freeze({__proto__:null,Set,Promise,construct:Reflect.construct,max:Math.max,
+            setHas:bind(S.has),setAdd:bind(S.add),setDelete:bind(S.delete),
+            setSize:bind(Object.getOwnPropertyDescriptor(S,"size").get),
+            setValues:bind(S.values),setEntries:bind(S.entries),
+            setNext:bind(Object.getPrototypeOf(new Set().values()).next),
+            isView:ArrayBuffer.isView,hex:bind(Number.prototype.toString),
+            point:bind(String.prototype.codePointAt)
+        });
+    })()"#,
+    )?;
+    let ensure = lazy.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&page, "fonts", lazy::READ_ONLY),
+            (&global, "FontFace", lazy::HIDDEN),
+            (&global, "FontFaceSet", lazy::HIDDEN),
+            (&global, "FontFaceSetLoadEvent", lazy::HIDDEN),
+        ],
+        Some(captured),
+    )?;
+    lazy::delivery(ctx, "__lodeFonts", ensure)
 }

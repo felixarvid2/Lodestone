@@ -1,34 +1,37 @@
-(function(gate,remaining,hits){
+(function(P,expose,C,gate,remaining,hits){
     "use strict";
-    const define=Object.defineProperty, bind=f=>Function.call.bind(f), now=globalThis.performance?.now??(()=>0);
-    const queue=new Map(), put=bind(Map.prototype.set), del=bind(Map.prototype.delete);
-    const get=bind(Map.prototype.get), each=bind(Map.prototype.forEach);
-    const size=bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get);
-    const bare=Object.setPrototypeOf, key={}, deadlines=new WeakMap(), set=bind(WeakMap.prototype.set), data=bind(WeakMap.prototype.get);
+    const now=C.now, queue=new P.Map(), put=P.mapSet, del=P.mapDelete;
+    const get=P.mapGet, each=C.each, size=C.size;
+    const key={__proto__:null}, deadlines=new P.WeakMap(), set=P.weakMapSet, data=P.weakMapGet;
+    function deadline(receiver){
+        const s=data(deadlines,receiver);
+        if(!s)throw new P.TypeError("Expected IdleDeadline");
+        return s;
+    }
     let next=0, period=0;
     class IdleDeadline {
         constructor(token,expired){
-            if(token!==key)throw new TypeError("Illegal constructor");
+            if(token!==key)throw new P.TypeError("Illegal constructor");
             set(deadlines,this,{__proto__:null,expired,period});
         }
-        get didTimeout(){return data(deadlines,this).expired}
+        get didTimeout(){return deadline(this).expired}
         timeRemaining(){
-            const s=data(deadlines,this);
+            const s=deadline(this);
             return s.period===period&&!s.expired?remaining():0;
         }
     }
-    function requestIdleCallback(callback,options={}){
-        if(typeof callback!=="function")throw new TypeError("Expected callback");
+    function requestIdleCallback(callback,options={__proto__:null}){
+        if(typeof callback!=="function")throw new P.TypeError("Expected callback");
         const timeout=options?.timeout>>>0;
-        if(size(queue)>=128)throw new DOMException("Idle callback limit","QuotaExceededError");
+        if(size(queue)>=128)throw new P.DOMException("Idle callback limit","QuotaExceededError");
         put(queue,++next,{__proto__:null,callback,due:timeout?now()+timeout:Infinity});
         gate(true);
         return next;
     }
     function cancelIdleCallback(id){del(queue,+id);gate(size(queue)>0)}
-    define(globalThis,"__lodeIdle",{__proto__:null,value:function(){
+    function deliver(){
         if(!gate())return false;
-        const batch=bare([],null);
+        const batch=P.setPrototypeOf([],null);
         each(queue,(_,id)=>{batch[batch.length]=id});
         period++;
         let ran=false;
@@ -40,17 +43,21 @@
             del(queue,id);
             ran=true;
             const callback=s.callback;
-            try{callback(new IdleDeadline(key,expired))}catch(e){try{console.error(e)}catch{}}
+            try{callback(new IdleDeadline(key,expired))}catch(e){try{C.log?.(e)}catch{}}
         }
         gate(size(queue)>0);
         return ran;
-    }});
-    for(const f of [requestIdleCallback,cancelIdleCallback,IdleDeadline])
-        define(globalThis,f.name,{__proto__:null,value:f,writable:true,configurable:true});
-    const page=document;
-    for(const name of ["elementFromPoint","elementsFromPoint"])
-        define(Document.prototype,name,{__proto__:null,configurable:true,writable:true,value:function(x,y){
-            const result=this===page?hits(+x,+y):[];
-            return name==="elementFromPoint"?(result[0]??null):result;
+    }
+    const api=[requestIdleCallback,cancelIdleCallback,IdleDeadline];
+    for(let i=0;i<api.length;i++)
+        expose(P.global,api[i].name,{__proto__:null,value:api[i],writable:true,configurable:true});
+    const names=["elementFromPoint","elementsFromPoint"];
+    for(let i=0;i<names.length;i++){
+        const name=names[i];
+        expose(P.DocumentPrototype,name,{__proto__:null,configurable:true,writable:true,value:function(x,y){
+            const result=this===P.page?hits(+x,+y):[];
+            return name==="elementFromPoint"?(result.length?result[0]:null):result;
         }});
+    }
+    return deliver;
 })

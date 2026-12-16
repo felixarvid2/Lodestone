@@ -6,10 +6,7 @@ use super::{
     illegal, lazy, type_error,
 };
 use crate::{JsContext, JsError, Value};
-use boa_engine::{
-    Context, JsObject, JsResult, JsString, JsValue, js_string, object::builtins::JsArray,
-    property::Attribute,
-};
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
 use lode_css::{MediaCondition, Viewport};
 use std::cell::{Cell, RefCell};
 
@@ -205,14 +202,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
             (&g, "ScreenOrientation", lazy::HIDDEN),
         ],
     )?;
-    let run = lazy::capture(
-        ctx,
-        "(function(ensure){return function(){return ensure()()}})",
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
-    ctx.register_global_property(js_string!("__lodeMediaChange"), run, Attribute::empty())
+    lazy::delivery(ctx, "__lodeMediaChange", ensure)
 }
 
 impl JsContext {

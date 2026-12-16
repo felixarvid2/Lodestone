@@ -70,6 +70,8 @@ static BINDINGS: &[&Binding] = &[
     &super::web::PATTERN,
     &super::web::INTL,
     &super::geometry::LAYOUT_OBSERVERS,
+    &super::idle::BINDING,
+    &super::fonts::BINDING,
     &super::traversal::ATTRIBUTES,
     &super::xpath::BINDING,
     &super::platform::ITERATORS,
@@ -235,6 +237,24 @@ impl Lazy {
             .as_object()
             .ok_or_else(illegal)
     }
+}
+
+/// Route a zero-argument host notification to the binding's original driver.
+/// The host checks for pending work before calling. The driver also checks its
+/// native delivery gate: calling the permanent property from script grants nothing.
+pub(super) fn delivery(ctx: &mut Context, name: &'static str, ensure: JsObject) -> JsResult<()> {
+    let run = capture(
+        ctx,
+        "(function(ensure){return function(){return ensure()()}})",
+    )?
+    .as_callable()
+    .ok_or_else(illegal)?
+    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
+    ctx.register_global_property(
+        JsString::from(name),
+        run,
+        boa_engine::property::Attribute::empty(),
+    )
 }
 
 /// Evaluates `source`, a small trusted script, typically one whose value is a record of the values a

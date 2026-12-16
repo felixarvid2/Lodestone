@@ -819,7 +819,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     dialogs::install(ctx)?;
     layers::install(ctx)?;
     canvas::install(ctx, &lazy, &protos.canvas)?;
-    fonts::install(ctx)?;
+    fonts::install(ctx, &lazy)?;
     interaction::install(ctx)?;
     permissions::install(ctx)?;
     capture::install(ctx)?;

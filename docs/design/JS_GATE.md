@@ -405,6 +405,12 @@ lists the shared properties in definition order. Examples include
   `CaretPosition`, `StaticRange`, `Highlight`, `HighlightRegistry` and `CSS.highlights` together.
   They share private position handles. Editing binds the original document method stubs before
   the first page script, so it can start selection work even after the page replaces them.
+- `fonts.js` installs `document.fonts`, `FontFace`, `FontFaceSet` and `FontFaceSetLoadEvent`.
+  A layout publishing CSS rules does not install these bindings. The host checks for interest
+  from a font query or an explicit face before delivering a registry change.
+- `idle.js` installs the two idle callback functions and `IdleDeadline` along with the
+  document hit-test methods. Only a queued callback requests an idle delivery. The host
+  sets the deadline and opens the delivery gate for a single snapshot.
 - `reader.js` installs `FileReader` and `ProgressEvent` together. A private driver retained
   by XHR installs them at the first progress event if necessary. File reads use the original
   Blob byte operation at a microtask checkpoint and check the read identity after each event.
@@ -444,8 +450,7 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   through `expose` on the recorded global object. Built-ins its functions use later, when page
   code calls them, follow the call-time rule of [JS_BINDINGS.md](JS_BINDINGS.md) ("JavaScript
   shims"): any that receive an internal object come from the record too (`sheets.js`,
-  `web/pattern.js`; `storage/indexed.js` not yet: its request and transaction records still reach
-  `Object.assign`, `push`, `shift` and `Map` methods, see the shim hardening item in the backlog);
+  `web/pattern.js`, `storage/indexed.js` and the font and idle queues);
   an eager install has the same call-time behaviour. The test
   replaces `Function.prototype.call`, `bind` and `apply`, `Object.defineProperty` and the other
   `Object` and `Reflect` statics, `WeakMap` and `Map` methods, `Array.prototype.push`, `keys`,
@@ -546,8 +551,7 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   traversal (only the core DOM operations that other shims bind at
   install), `geometry` (`DOMRect` and friends are captured for ranges and observers and used
   by layout code), `fetch/api.js` (entered from Rust when
-  a response arrives), fonts and idle (entered from Rust by `__lodeFonts` and
-  `__lodeIdle` whatever the page does), and custom elements (`custom.js`
+  a response arrives), and custom elements (`custom.js`
   redefines the core `HTMLElement` constructor, `Element.prototype` `localName` and `tagName`
   and `document.createElement`, so every page reaches it). Each would need its readers changed to
   go through `ensure` first, or a split of the binding.
@@ -1016,7 +1020,10 @@ overwriting pixels does not restore permission.
 and script additions. The set supports iteration, `add`, `has`, `delete`, `clear`,
 `check`, `load`, `status`, `ready` and loading events. CSS-connected faces cannot be
 removed by script. `FontFace` accepts a source list or a copy of an ArrayBuffer or
-view. Binary sources start loading on construction. Calling `load` on a detached
+view. For a view the native registry checks the byte offset, length and existing
+font budgets before copying just the requested slice. Binary sources start loading
+on construction. Concurrent set loads share per-face completion from the registry
+and return their own ordered lists. Calling `load` on a detached
 face works without making it selectable. Adding or removing a loaded face updates
 the next layout and keeps existing display-list font IDs valid.
 

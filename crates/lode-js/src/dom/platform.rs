@@ -188,7 +188,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
         ],
     )?;
     super::image::install(ctx)?;
-    super::idle::install(ctx)?;
+    super::idle::install(ctx, lazy, &p.document)?;
     install_reader(ctx, lazy)?;
     Ok(nodes)
 }
