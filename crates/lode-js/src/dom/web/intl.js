@@ -1,152 +1,331 @@
-// Deterministic en-US/root data, independent of OS locale and timezone.
+// Deterministic English/root data, independent of OS locale and time zone.
+// The locale helpers share the original algorithms, not public constructors.
 (function(P,share,segments){
     "use strict";
-    const str=P.String,cut=P.stringSlice,def=P.defineProperty,abs=P.abs;
+    const str=P.String,cut=P.stringSlice,def=P.defineProperty,abs=P.abs,lower=P.toLower;
     const two=i=>i<10?"0"+i:str(i);
     const invalid=()=>{throw new P.RangeError("Invalid Intl option")};
-    const slot=new P.WeakMap(),get=o=>{const s=P.weakMapGet(slot,o);if(!s)throw new P.TypeError();return s};
-    const put=(o,s)=>P.weakMapSet(slot,o,s);
+    const illegal=()=>{throw new P.TypeError("Invalid Intl receiver or argument")};
+    const slot=new P.WeakMap();
+    function get(o,kind){
+        const s=P.weakMapGet(slot,o);
+        if(!s||s.kind!==kind)illegal();
+        return s;
+    }
+    function put(o,kind,options,action){
+        P.weakMapSet(slot,o,{__proto__:null,kind,options,action});
+    }
+    const text=value=>typeof value==="symbol"?illegal():str(value);
+    function choice(value,pattern,fallback){
+        if(value===undefined)return fallback;
+        const s=text(value);
+        if(!P.regexpExec(pattern,s))invalid();
+        return s;
+    }
+    const push=(a,v)=>def(a,a.length,{__proto__:null,value:v,writable:true,configurable:true,enumerable:true});
+    function canonical(value){
+        if(value===null||typeof value!=="string"&&typeof value!=="object"&&typeof value!=="function")illegal();
+        const tag=text(value);
+        if(tag.length>128||!P.regexpExec(/^(?:[a-zA-Z]{2,3}|[a-zA-Z]{5,8})(?:-[a-zA-Z0-9]{1,8})*$/,tag))invalid();
+        let out="",start=0,part=0,script=false,region=false,ext=false,privateUse=false,needs=false;
+        const seen={__proto__:null};
+        for(let i=0;i<=tag.length;i++)if(i===tag.length||tag[i]==="-"){
+            let s=lower(cut(tag,start,i));start=i+1;
+            if(part){
+                if(!privateUse&&s.length===1){
+                    if(needs||seen[s])invalid();
+                    seen[s]=true;needs=ext=true;privateUse=s==="x";
+                }else if(ext)needs=false;
+                else if(!script&&!region&&P.regexpExec(/^[a-z]{4}$/,s)){
+                    s=P.toUpper(s[0])+cut(s,1);script=true;
+                }else if(!region&&P.regexpExec(/^(?:[a-z]{2}|\d{3})$/,s)){
+                    s=P.toUpper(s);region=true;
+                }else{
+                    if(seen[s]||!P.regexpExec(/^(?:[a-z0-9]{5,8}|\d[a-z0-9]{3})$/,s))invalid();
+                    seen[s]=true;script=region=true;
+                }
+            }
+            out+=(part?"-":"")+s;part++;
+        }
+        if(needs)invalid();
+        return out;
+    }
     function locales(arg){
+        if(arg===null)illegal();
         const src=typeof arg==="string"?[arg]:arg??[],out=[];
-        if(src.length>64)invalid();
-        for(let i=0;i<src.length;i++){
-            const l=str(src[i]);if(l.length>128||!P.regexpExec(/^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$/,l))invalid();
-            const k=P.toLower(l);
-            const canonical=k==="en-us"?"en-US":k;
-            let seen=false;for(let j=0;j<out.length;j++)if(out[j]===canonical)seen=true;
-            if(!seen)def(out,out.length,{__proto__:null,value:canonical,writable:true,configurable:true,enumerable:true});
+        // Get length once. Its getter can change both the object and future reads.
+        const length=P.floor(+src.length)||0;
+        if(length>64)invalid();
+        for(let i=0;i<length;i++){
+            if(!(i in src))continue;
+            const tag=canonical(src[i]);
+            let seen=false;for(let j=0;j<out.length;j++)if(out[j]===tag)seen=true;
+            if(!seen)push(out,tag);
         }
         return out;
     }
-    function locale(arg){const v=locales(arg);return v[0]==="en"?"en":"en-US"}
-    class Format{
-        static supportedLocalesOf(arg){
-            const list=locales(arg),out=[];
-            for(let i=0;i<list.length;i++)if(P.regexpExec(/^en(-|$)/,list[i]))
-                def(out,out.length,{__proto__:null,value:list[i],writable:true,enumerable:true,configurable:true});
-            return out;
-        }
-        resolvedOptions(){return {...get(this)}}
+    function supported(arg){
+        const list=locales(arg),out=[];
+        for(let i=0;i<list.length;i++)if(P.regexpExec(/^en(-|$)/,list[i]))push(out,list[i]);
+        return out;
     }
-    class NumberFormat extends Format{
-        constructor(l,o={__proto__:null}){
-            super();
-            const style=o.style??"decimal",currency=o.currency,places=style==="currency"?2:0,
-                a=+(o.minimumFractionDigits??places),b=+(o.maximumFractionDigits??(style==="decimal"?(a>3?a:3):a));
-            if(a<0||b<a||b>20||a%1!==0||b%1!==0)invalid();
-            if(style==="currency"&&(!currency||!P.regexpExec(/^[a-zA-Z]{3}$/,str(currency))))invalid();
-            put(this,{__proto__:null,locale:locale(l),style,currency,useGrouping:o.useGrouping!==false,
-                minimumFractionDigits:a,maximumFractionDigits:b,numberingSystem:"latn"});
+    function locale(arg){
+        const v=supported(arg);
+        return v.length&&v[0]==="en"?"en":"en-US";
+    }
+    function digits(x,fallback){
+        if(x===undefined)return fallback;
+        x=+x;if(!(x>=0&&x<=20))invalid();
+        return P.floor(x);
+    }
+    const symbols={__proto__:null,USD:"$",EUR:"€",GBP:"£",JPY:"¥",CAD:"CA$",AUD:"A$",CNY:"CN¥",INR:"₹"};
+    function numberOptions(l,o={__proto__:null}){
+        const lang=locale(l);
+        const style=choice(o.style,/^(decimal|percent|currency)$/,"decimal");
+        const code=o.currency,currency=code===undefined?undefined:P.toUpper(choice(code,/^[a-zA-Z]{3}$/));
+        if(style==="currency"&&!currency)illegal();
+        const places=style==="currency"&&currency!=="JPY"?2:0;
+        const min=digits(o.minimumFractionDigits),max=digits(o.maximumFractionDigits);
+        const a=min??(max!==undefined&&max<places?max:places),base=style==="decimal"?3:places;
+        const b=max??(a>base?a:base);
+        if(b<a)invalid();
+        const options={__proto__:null,locale:lang,style,useGrouping:o.useGrouping!==false,
+            minimumFractionDigits:a,maximumFractionDigits:b,numberingSystem:"latn"};
+        if(style==="currency")options.currency=currency;
+        return options;
+    }
+    function formatNumber(s,x){
+        const n=+x*(s.style==="percent"?100:1);
+        const sign=n<0||1/n===-Infinity?"-":"";
+        const prefix=s.style==="currency"?symbols[s.currency]??s.currency+" ":"";
+        const suffix=s.style==="percent"?"%":"";
+        if(!P.isFinite(n))return sign+prefix+(n!==n?"NaN":"∞")+suffix;
+        let v=P.fixed(abs(n),s.maximumFractionDigits),places=s.maximumFractionDigits;
+        if(abs(n)>=1e21){
+            // toFixed uses exponential notation for this range.
+            const raw=str(abs(n)),e=P.indexString(raw,"e");
+            if(e<0)return sign+prefix+raw+suffix;
+            v=raw[0]+(e>1?cut(raw,2,e):"");
+            const size=1+(+cut(raw,e+1));
+            while(v.length<size)v+="0";
+            places=s.minimumFractionDigits;
+            if(places){v+=".";for(let i=0;i<places;i++)v+="0"}
         }
-        get format(){
-            const s=get(this);
-            return x=>{
-                const n=+x*(s.style==="percent"?100:1);
-                if(!P.isFinite(n))return n!==n?"NaN":n<0?"-∞":"∞";
-                let v=P.fixed(abs(n),s.maximumFractionDigits);
-                if(abs(n)>=1e21)return str(n);
-                let places=s.maximumFractionDigits;
-                while(places>s.minimumFractionDigits&&v[v.length-1]==="0"){places--;v=cut(v,0,-1)}
-                if(v[v.length-1]===".")v=cut(v,0,-1);
-                const len=v.length-(places?places+1:0);
-                let r=n<0?"-":"";
-                if(s.style==="currency")r+=s.currency==="USD"?"$":s.currency==="EUR"?"€":s.currency==="GBP"?"£":s.currency+" ";
-                for(let i=0;i<v.length;i++){if(s.useGrouping&&i>0&&i<len&&(len-i)%3===0)r+=",";r+=v[i]}
-                return r+(s.style==="percent"?"%":"");
-            };
-        }
+        while(places>s.minimumFractionDigits&&v[v.length-1]==="0"){places--;v=cut(v,0,-1)}
+        if(v[v.length-1]===".")v=cut(v,0,-1);
+        const len=v.length-(places?places+1:0);
+        let r=sign+prefix;
+        for(let i=0;i<v.length;i++){if(s.useGrouping&&i>0&&i<len&&(len-i)%3===0)r+=",";r+=v[i]}
+        return r+suffix;
+    }
+    function NumberFormat(l=undefined,o){
+        if(!new.target)return new NumberFormat(l,o);
+        const s=numberOptions(l,o);
+        put(this,NumberFormat,s,x=>formatNumber(s,x));
     }
     const months=["January","February","March","April","May","June","July","August","September","October","November","December"];
-    class DateTimeFormat extends Format{
+    const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+    function dateOptions(l,o={__proto__:null},usage="format"){
+        const lang=locale(l),zone=o.timeZone,h12=o.hour12;
+        if(zone!==undefined&&lower(text(zone))!=="utc")invalid();
+        const num=/^(numeric|2-digit)$/,styles=/^(full|long|medium|short)$/;
+        const year=choice(o.year,num),month=choice(o.month,/^(numeric|2-digit|long|short|narrow)$/);
+        const day=choice(o.day,num),weekday=choice(o.weekday,/^(long|short|narrow)$/);
+        const hour=choice(o.hour,num),minute=choice(o.minute,num),second=choice(o.second,num);
+        const dateStyle=choice(o.dateStyle,styles),timeStyle=choice(o.timeStyle,styles);
+        const date=year||month||day||weekday,time=hour||minute||second;
+        if((dateStyle||timeStyle)&&(date||time))illegal();
+        if(usage==="date"&&timeStyle||usage==="time"&&dateStyle)illegal();
+        const s={__proto__:null,locale:lang,calendar:"gregory",numberingSystem:"latn",timeZone:"UTC"};
+        if(dateStyle||timeStyle){
+            if(dateStyle)s.dateStyle=dateStyle;
+            if(timeStyle)s.timeStyle=timeStyle;
+        }else{
+            const defaultDate=!date&&usage!=="time"&&(!time||usage==="date");
+            const defaultTime=!time&&usage!=="date"&&(usage==="time"||usage==="both"&&!date);
+            if(defaultDate||year)s.year=year??"numeric";
+            if(defaultDate||month)s.month=month??"numeric";
+            if(defaultDate||day)s.day=day??"numeric";
+            if(weekday)s.weekday=weekday;
+            if(defaultTime||hour)s.hour=hour??"numeric";
+            if(defaultTime||minute)s.minute=minute??"2-digit";
+            if(defaultTime||second)s.second=second??"2-digit";
+        }
+        if(s.hour||timeStyle){
+            s.hour12=h12===undefined||!!h12;
+            s.hourCycle=s.hour12?"h12":"h23";
+        }
+        return s;
+    }
+    const short=(name,width)=>width==="long"?name:cut(name,0,width==="short"?3:1);
+    function formatDate(s,x){
+        const d=x===undefined?new P.Date():new P.Date(+x);
+        if(!P.isFinite(P.dateTime(d)))invalid();
+        const m=P.month(d),day=P.day(d),year=P.year(d),ds=s.dateStyle,ts=s.timeStyle;
+        const mo=ds?ds==="short"?"numeric":ds==="medium"?"short":"long":s.month;
+        const week=ds==="full"?"long":s.weekday;
+        const named=mo==="long"||mo==="short"||mo==="narrow";
+        let r="";
+        if(mo)r=named?short(months[m],mo):mo==="2-digit"?two(m+1):str(m+1);
+        if(s.day||ds)r+=(r?named?" ":"/":"")+(s.day==="2-digit"?two(day):str(day));
+        if(s.year||ds)r+=(r?named?s.day||ds?", ":" ":"/":"")+(s.year==="2-digit"||ds==="short"?two(year%100):str(year));
+        if(week)r=short(days[P.weekday(d)],week)+(r?", "+r:"");
+        let t="",h=P.hours(d);
+        if(s.hour||ts){
+            const hr=s.hour12?h%12||12:h;
+            t=s.hour==="2-digit"||!s.hour12?two(hr):str(hr);
+        }
+        if(s.minute||ts)t+=(t?":":"")+two(P.minutes(d));
+        if(s.second||ts&&ts!=="short")t+=(t?":":"")+two(P.seconds(d));
+        if(s.hour12)t+=h<12?" AM":" PM";
+        if(ts==="long"||ts==="full")t+=ts==="long"?" UTC":" Coordinated Universal Time";
+        return r+(r&&t?(ds==="long"||ds==="full"?" at ":", "):"")+t;
+    }
+    function DateTimeFormat(l=undefined,o){
+        if(!new.target)return new DateTimeFormat(l,o);
+        const s=dateOptions(l,o);
+        put(this,DateTimeFormat,s,x=>formatDate(s,x));
+    }
+    function dateString(self,l,o,usage){
+        const value=P.dateTime(self);
+        return P.isFinite(value)?formatDate(dateOptions(l,o,usage),value):"Invalid Date";
+    }
+    function collatorOptions(l,o={__proto__:null}){
+        return {__proto__:null,locale:locale(l),sensitivity:choice(o.sensitivity,/^(variant|accent|case|base)$/,"variant"),
+            numeric:!!o.numeric,caseFirst:choice(o.caseFirst,/^(upper|lower|false)$/,"false")};
+    }
+    const digit=c=>c>="0"&&c<="9";
+    function compare(s,a,b){
+        a=text(a);b=text(b);
+        if(a.length>65536||b.length>65536)invalid();
+        if(a===b)return 0;
+        const x=lower(a),y=lower(b);
+        if(x!==y)return s.numeric?compareDigits(x,y):x<y?-1:1;
+        if(s.sensitivity==="base"||s.sensitivity==="accent")return 0;
+        return (a<b)===(s.caseFirst==="upper")?-1:1;
+    }
+    function compareDigits(x,y){
+        let i=0,j=0;
+        while(i<x.length&&j<y.length){
+            if(digit(x[i])&&digit(y[j])){
+                while(x[i]==="0")i++;
+                while(y[j]==="0")j++;
+                const u=i,v=j;
+                while(digit(x[i]))i++;
+                while(digit(y[j]))j++;
+                if(i-u!==j-v)return i-u<j-v?-1:1;
+                const left=cut(x,u,i),right=cut(y,v,j);
+                if(left!==right)return left<right?-1:1;
+            }else{
+                if(x[i]!==y[j])return x[i]<y[j]?-1:1;
+                i++;j++;
+            }
+        }
+        if(i<x.length||j<y.length)return i<x.length?1:-1;
+        return 0;
+    }
+    function Collator(l=undefined,o){
+        if(!new.target)return new Collator(l,o);
+        const s=collatorOptions(l,o);
+        put(this,Collator,s,(a,b)=>compare(s,a,b));
+    }
+    class PluralRules{
         constructor(l,o={__proto__:null}){
-            super();
-            if(o.timeZone&&P.toLower(str(o.timeZone))!=="utc")invalid();
-            const date=!o.hour&&!o.minute&&!o.second&&!o.timeStyle&&!o.year&&!o.month&&!o.day||o.dateStyle;
-            put(this,{__proto__:null,locale:locale(l),calendar:"gregory",timeZone:"UTC",hour12:o.hour12!==false,
-                year:o.year??(date?"numeric":undefined),month:o.month??(date?"numeric":undefined),day:o.day??(date?"numeric":undefined),
-                hour:o.hour??o.timeStyle,minute:o.minute??o.timeStyle,second:o.second??(o.timeStyle&&o.timeStyle!=="short")});
+            put(this,PluralRules,{__proto__:null,locale:locale(l),type:choice(o.type,/^(ordinal|cardinal)$/,"cardinal")});
         }
-        get format(){
-            const s=get(this);return x=>{
-                const d=x===undefined?new P.Date():new P.Date(+x);if(!P.isFinite(P.dateTime(d)))invalid();
-                const m=P.month(d),day=P.day(d),year=P.year(d),named=s.month==="long"||s.month==="short";
-                let r="";
-                if(s.month)r=named?(s.month==="long"?months[m]:cut(months[m],0,3)):s.month==="2-digit"?two(m+1):str(m+1);
-                if(s.day)r+=(r?named?" ":"/":"")+(s.day==="2-digit"?two(day):str(day));
-                if(s.year)r+=(r?named?s.day?", ":" ":"/":"")+(s.year==="2-digit"?two(year%100):str(year));
-                let t="",h=P.hours(d);
-                if(s.hour)t=s.hour12?str(h%12||12):two(h);
-                if(s.minute)t+=(t?":":"")+two(P.minutes(d));
-                if(s.second)t+=(t?":":"")+two(P.seconds(d));
-                if(s.hour&&s.hour12)t+=h<12?" AM":" PM";
-                return r+(r&&t?", ":"")+t;
-            };
+        select(n){
+            const s=get(this,PluralRules).options;
+            n=abs(+n);
+            if(s.type!=="ordinal")return n===1?"one":"other";
+            return n%100>=11&&n%100<=13?"other":n%10===1?"one":n%10===2?"two":n%10===3?"few":"other";
         }
     }
-    class Collator extends Format{
-        constructor(l,o={__proto__:null}){super();put(this,{__proto__:null,locale:locale(l),sensitivity:o.sensitivity??"variant",numeric:!!o.numeric})}
-        get compare(){const s=get(this);return (a,b)=>{
-            a=str(a);b=str(b);
-            if(s.numeric&&P.isFinite(+a)&&P.isFinite(+b))return +a-+b;
-            const x=P.toLower(a),y=P.toLower(b);
-            return x!==y?x<y?-1:1:a===b||s.sensitivity==="base"?0:a<b?1:-1;
-        }}
-    }
-    class PluralRules extends Format{
-        constructor(l,o={__proto__:null}){super();put(this,{__proto__:null,locale:locale(l),type:o.type??"cardinal"})}
-        select(n){n=abs(+n);if(get(this).type!=="ordinal")return n===1?"one":"other";
-            return n%100>=11&&n%100<=13?"other":n%10===1?"one":n%10===2?"two":n%10===3?"few":"other"}
-    }
-    class RelativeTimeFormat extends Format{
-        constructor(l,o={__proto__:null}){super();put(this,{__proto__:null,locale:locale(l),numeric:o.numeric??"always"})}
+    class RelativeTimeFormat{
+        constructor(l,o={__proto__:null}){
+            put(this,RelativeTimeFormat,{__proto__:null,locale:locale(l),numeric:choice(o.numeric,/^(auto|always)$/,"always")});
+        }
         format(n,u){
-            n=+n;u=str(u);if(!P.isFinite(n)||!P.regexpExec(/^(second|minute|hour|day|week|month|quarter|year)s?$/,u))invalid();
+            const s=get(this,RelativeTimeFormat).options;
+            n=+n;u=text(u);if(!P.isFinite(n)||!P.regexpExec(/^(second|minute|hour|day|week|month|quarter|year)s?$/,u))invalid();
             if(u[u.length-1]==="s")u=cut(u,0,-1);
-            if(get(this).numeric==="auto"&&n%1===0&&abs(n)<=1){
+            if(s.numeric==="auto"&&n%1===0&&abs(n)<=1){
                 if(u==="day")return n<0?"yesterday":n>0?"tomorrow":"today";
                 if(u==="second"&&!n)return "now";
+                if(!n&&(u==="hour"||u==="minute"))return "this "+u;
                 if(u!=="second"&&u!=="minute"&&u!=="hour")return (n<0?"last ":n>0?"next ":"this ")+u;
             }
-            const v=abs(n)+" "+u+(abs(n)===1?"":"s");return n<0?v+" ago":"in "+v;
+            const v=abs(n)+" "+u+(abs(n)===1?"":"s");return n<0||1/n===-Infinity?v+" ago":"in "+v;
         }
     }
-    class ListFormat extends Format{
-        constructor(l,o={__proto__:null}){super();put(this,{__proto__:null,locale:locale(l),type:o.type??"conjunction",style:o.style??"long"})}
-        format(values){
-            const s=get(this);let r="",last,count=0;
+    class ListFormat{
+        constructor(l,o={__proto__:null}){
+            put(this,ListFormat,{__proto__:null,locale:locale(l),
+                type:choice(o.type,/^(conjunction|disjunction|unit)$/,"conjunction"),
+                style:choice(o.style,/^(long|short|narrow)$/,"long")});
+        }
+        format(values=undefined){
+            const s=get(this,ListFormat).options;
+            if(values===undefined)return "";
+            let r="",last="",count=0;
+            const join=s.style==="narrow"&&s.type==="unit"?" ":", ";
             for(const v of values){
-                if(typeof v!=="string")throw new P.TypeError();
-                if(++count>1024||r.length+v.length>65536)invalid();
-                if(count>1)r+=(count>2?", ":"")+last;
+                if(typeof v!=="string")illegal();
+                if(++count>1024||r.length+last.length+v.length>65536)invalid();
+                if(count>1)r+=(count>2?join:"")+last;
                 last=v;
             }
-            const sep=s.type==="unit"?", ":(count>2?",":"")+(s.type==="disjunction"?" or ":s.style==="short"?" & ":" and ");
-            if(r.length+(last?.length??0)>65536)invalid();
-            return r+(count>1?sep:"")+(last??"");
+            const sep=count<2?"":s.type==="unit"||s.type==="conjunction"&&s.style==="narrow"?join:
+                (count>2?",":"")+(s.type==="disjunction"?" or ":s.style==="short"?" & ":" and ");
+            if(r.length+sep.length+last.length>65536)invalid();
+            return r+sep+last;
         }
     }
-    class Segmenter extends Format{
+    class Segmenter{
         constructor(l,o={__proto__:null}){
-            super();const granularity=o.granularity??"grapheme";
-            if(granularity!=="word"&&granularity!=="sentence"&&granularity!=="grapheme")invalid();
-            put(this,{__proto__:null,locale:locale(l),granularity});
+            put(this,Segmenter,{__proto__:null,locale:locale(l),
+                granularity:choice(o.granularity,/^(word|sentence|grapheme)$/,"grapheme")});
         }
         segment(input){
-            input=str(input);const g=get(this).granularity,word=g==="word",a=segments(input,word?1:g==="sentence"?2:0);
+            const g=get(this,Segmenter).options.granularity;
+            input=text(input);
+            const word=g==="word",a=segments(input,word?1:g==="sentence"?2:0);
             function item(i){
                 const index=i?a[i-2]:0,segment=cut(input,index,a[i]);
                 return word?{segment,index,input,isWordLike:a[i+1]}:{segment,index,input};
             }
             return {*[P.iterator](){for(let i=0;i<a.length;i+=2)yield item(i)},
-                containing(x){x=P.floor(+x);if(x>=0)for(let i=0;i<a.length;i+=2)if(x<a[i])return item(i)}};
+                containing(x){
+                    x=+x||0;x=x<0?-P.floor(-x):P.floor(x);
+                    if(x<0||x>=input.length)return;
+                    let lo=0,hi=a.length/2;
+                    while(lo<hi){
+                        const mid=(lo+hi)>>>1;
+                        if(x<a[mid*2])hi=mid;else lo=mid+1;
+                    }
+                    return item(lo*2);
+                }};
         }
     }
+    function setup(C,action){
+        def(C,"supportedLocalesOf",{__proto__:null,configurable:true,writable:true,value:supported});
+        def(C.prototype,"resolvedOptions",{__proto__:null,configurable:true,writable:true,
+            value:function resolvedOptions(){return {...get(this,C).options}}});
+        if(action)def(C.prototype,action,{__proto__:null,configurable:true,get(){return get(this,C).action}});
+    }
+    setup(NumberFormat,"format");setup(DateTimeFormat,"format");setup(Collator,"compare");
+    setup(PluralRules);setup(RelativeTimeFormat);setup(ListFormat);setup(Segmenter);
     const Intl={NumberFormat,DateTimeFormat,Collator,PluralRules,RelativeTimeFormat,ListFormat,Segmenter,getCanonicalLocales:locales};
     const method=(p,k,value)=>share(p,k,{__proto__:null,value,writable:true,configurable:true});
     method(P.global,"Intl",Intl);
-    method(P.numberProto,"toLocaleString",function(l,o){return new NumberFormat(l,o).format(P.numberValue(this))});
-    method(P.stringProto,"localeCompare",function(s,l,o){return new Collator(l,o).compare(this,s)});
-    method(P.dateProto,"toLocaleString",function(l,o){return new DateTimeFormat(l,o??{__proto__:null,dateStyle:"short",timeStyle:"medium"}).format(P.dateTime(this))});
-    method(P.dateProto,"toLocaleDateString",function(l,o){return new DateTimeFormat(l,o).format(P.dateTime(this))});
-    method(P.dateProto,"toLocaleTimeString",function(l,o){return new DateTimeFormat(l,o??{__proto__:null,timeStyle:"medium"}).format(P.dateTime(this))});
+    // Replacing a public formatter or its parent does not affect these built-ins.
+    method(P.numberProto,"toLocaleString",function(l,o){
+        const n=P.numberValue(this);return formatNumber(numberOptions(l,o),n);
+    });
+    method(P.stringProto,"localeCompare",function(s,l,o){
+        if(this==null)illegal();
+        const left=text(this),right=text(s);return compare(collatorOptions(l,o),left,right);
+    });
+    method(P.dateProto,"toLocaleString",function(l,o){return dateString(this,l,o,"both")});
+    method(P.dateProto,"toLocaleDateString",function(l,o){return dateString(this,l,o,"date")});
+    method(P.dateProto,"toLocaleTimeString",function(l,o){return dateString(this,l,o,"time")});
 })

@@ -386,3 +386,87 @@ fn vtt_limits_hold_for_inline_and_programmatic_tracks() {
 "###,
     );
 }
+
+#[test]
+fn intl_locale_lists_and_formatter_slots_are_bounded() {
+    check(
+        r###"
+ let calls=0;
+ const locales={0:'en-US',get length(){return ++calls===1?1:65},get 1(){throw Error("past declared length")}};
+ ok(Intl.getCanonicalLocales(locales).join()==="en-US"&&calls===1,"length snapshot");
+ ok(Intl.getCanonicalLocales(["EN-us","zh-hant-tw","en-US"]).join()==="en-US,zh-Hant-TW","canonical");
+ ok(Intl.DateTimeFormat.supportedLocalesOf(["ja","en-us",,"en"]).join()==="en-US,en","supported");
+ throws("RangeError",()=>Intl.getCanonicalLocales({length:65}));
+ throws("RangeError",()=>Intl.getCanonicalLocales(["en-UK-US"]));
+ throws("RangeError",()=>Intl.getCanonicalLocales("en-x"));
+ throws("TypeError",()=>Intl.getCanonicalLocales([3]));
+ const n=Intl.NumberFormat("en",{style:"currency",currency:"usd"});
+ ok(n instanceof Intl.NumberFormat&&n.format===n.format,"stable format");
+ const bound=n.format;
+ ok(bound(12345)==="$12,345.00"&&n.resolvedOptions().currency==="USD","currency");
+ ok(Intl.NumberFormat('en',{style:'currency',currency:'JPY'}).format(20)==="¥20","currency precision");
+ ok(Intl.NumberFormat().format(-0)==="-0","negative zero");
+ ok(Intl.NumberFormat().format(1e21)==="1,000,000,000,000,000,000,000","large");
+ ok(Intl.NumberFormat('en',{style:'percent',maximumFractionDigits:1}).format(.125)==="12.5%","percent");
+ const lf=new Intl.ListFormat();
+ throws("TypeError",()=>Intl.PluralRules.prototype.select.call(n,1));
+ throws("TypeError",()=>Intl.Segmenter.prototype.segment.call(lf,"x"));
+ throws("RangeError",()=>Intl.NumberFormat("en",{style:"not-a-style"}));
+ throws("RangeError",()=>new Intl.ListFormat("en",{type:"bad"}));
+ ok(lf.format(["x".repeat(65530),"y"]).length===65536,"cap");
+ throws("RangeError",()=>lf.format(["x".repeat(65531),"y"]));
+ throws("RangeError",()=>lf.format(Array(1025).fill("a")));
+ const cmp=Intl.Collator("en",{numeric:true});
+ ok(cmp.compare===cmp.compare&&cmp.compare("page9","page12")<0,"compare");
+ ok(cmp.compare("0009","9")===0&&cmp.compare("n100000000000000000002","n100000000000000000001")>0,"digit runs");
+ throws("RangeError",()=>cmp.compare("x".repeat(65537),"x"));
+ const seg=new Intl.Segmenter().segment("e\u0301😀x");
+ ok(seg.containing().index===0&&seg.containing(3).index===2&&seg.containing(5)===undefined,"segment index");
+"###,
+    );
+}
+
+#[test]
+fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
+    check(
+        r###"
+ const f=Intl.DateTimeFormat("en-US",{dateStyle:"full",timeZone:"UTC"});
+ ok(f.format===f.format&&f.format(0)==="Thursday, January 1, 1970","weekday");
+ ok(new Intl.DateTimeFormat("en",{timeStyle:"short",hour12:false}).format(0)==="00:00","time");
+ ok(new Intl.DateTimeFormat("en",{dateStyle:"short"}).format(0)==="1/1/70","short");
+ throws("TypeError",()=>Intl.DateTimeFormat("en",{dateStyle:"short",year:"numeric"}));
+ throws("RangeError",()=>Intl.DateTimeFormat("en",{timeZone:"Europe/Stockholm"}));
+ throws("RangeError",()=>f.format(NaN));
+ const bad=()=>{throw Error("replaced")};
+ for(const C of [Intl.Collator,Intl.NumberFormat,Intl.DateTimeFormat]){
+    Object.defineProperty(C.prototype,C===Intl.Collator?"compare":"format",{get:bad});
+    Object.setPrototypeOf(C,bad);
+ }
+ String.prototype.toUpperCase=Date.prototype.getUTCDay=Number.prototype.toFixed=bad;
+ ok((1234.5).toLocaleString()==="1,234.5","number helper");
+ ok(new Date(0).toLocaleDateString("en",{weekday:"short"})==="Thu","date helper");
+ ok(new Date(0).toLocaleTimeString()==="12:00:00 AM","time helper");
+ ok(new Date(0).toLocaleString()==="1/1/1970, 12:00:00 AM","date and time");
+ ok(new Date(NaN).toLocaleString()==="Invalid Date","invalid date");
+ ok("p2".localeCompare("p12","en",{numeric:true})<0,"independent compare");
+"###,
+    );
+}
+
+#[test]
+fn intl_first_use_keeps_the_original_builtins() {
+    check(
+        r###"
+ const bad=()=>{throw Error("unexpected hook")};
+ Date.prototype.getUTCDay=Number.prototype.toFixed=String.prototype.toUpperCase=bad;
+ String.prototype.toLowerCase=WeakMap.prototype.get=WeakMap.prototype.set=bad;
+ Object.defineProperty(Array.prototype,"0",{set:bad,configurable:true});
+ Array.prototype[Symbol.iterator]=bad;
+ const s=new Date(0).toLocaleDateString("EN-us",{weekday:"long"});
+ ok(s==="Thursday","first use");
+ ok(new Intl.NumberFormat("en",{style:"currency",currency:"eur"}).format(9)==="€9.00","captured currency");
+ ok(Intl.Collator("en",{sensitivity:"base"}).compare("ABC","abc")===0,"case");
+ ok(Intl.Collator("en",{caseFirst:"upper"}).compare("ABC","abc")<0,"case first");
+"###,
+    );
+}

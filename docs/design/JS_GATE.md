@@ -1312,8 +1312,12 @@ through captured bindings.
 ### Documents, language, media and controls
 
 The lazy Intl subset uses embedded English formatting, deterministic comparisons and Unicode
-segmentation. Locale negotiation resolves to en-US. Full ICU tailoring, calendars and time
-zones are outside this subset. XPath supports HTML case folding, predicates, axes, scalar
+segmentation. It canonicalizes a subset of language tags and supports English with en-US as
+the fallback and UTC as the only time zone. Date and number formatting, numeric collation
+and English plural rules run on captured intrinsics. Formatters retain their own bound
+functions. Full ICU tailoring, other calendars and time zones are outside this subset.
+
+XPath supports HTML case folding, predicates, axes, scalar
 expressions, namespace resolvers and all ten result kinds. There are no variables or namespace
 axis. Iterators observe document revisions independently of the observer queue. XPath
 uses the original DOM getters and attribute slots for traversal, name tests and string values.
