@@ -61,12 +61,19 @@
             (el,v)=>{if(bool)C.toggle(el,name,!!v);else P.attribute(el,name,v)});
     }
     const input=0,textarea=1,button=3,fieldset=4,object=6,form=7;
-    method(targets[form],"requestSubmit",function(submitter){
+    // The firing-submission-events flag belongs to the form, including
+    // during interactive validation. Listeners can adopt it into another
+    // document, so release the flag by wrapper identity in all cases.
+    const submitting=new P.WeakMap();
+    method(targets[form],"requestSubmit",function(submitter=null){
         const el=brand(this,form);
-        if(submitter!=null)checkSubmitter(el,submitter);
-        if(attr(el,"novalidate")!==null||(submitter&&attr(submitter,"formnovalidate")!==null)||check(el,true,true,true)){
-            C.request(el,submitter);
-        }
+        if(!checkSubmitter(el,submitter)||get(submitting,el))return;
+        set(submitting,el,true);
+        try{
+            if(attr(el,"novalidate")!==null||(submitter&&attr(submitter,"formnovalidate")!==null)||check(el,true,true,true)){
+                C.request(el,submitter);
+            }
+        }finally{set(submitting,el,false)}
     });
     reflect(form,"noValidate","novalidate",true);
     const constraints=["min","max","step","pattern"];
