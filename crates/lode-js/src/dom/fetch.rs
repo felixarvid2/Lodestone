@@ -7,7 +7,7 @@ mod event_source;
 pub(super) use event_source::BINDING as EVENT_SOURCE;
 mod form_body;
 use abort::Signals;
-pub(super) use abort::watch_pipe;
+pub(super) use abort::watch_signal;
 pub use form_body::{
     FormPart, MAX_FORM_PARTS, MAX_REQUEST_BODY_BYTES, encode_form_data,
     encode_form_data_with_boundary,
@@ -536,14 +536,46 @@ fn deliver(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+pub(super) static TASKS: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("tasks.js"),
+    hooks: &[crate::event_loop::scheduled, watch_signal],
+};
+
 pub(super) fn install_signals(ctx: &mut Context) -> JsResult<()> {
+    use super::lazy::{self, HIDDEN, READ_ONLY};
     let signals = Signals::install(ctx)?;
     ctx.insert_data(signals);
-    super::platform::factory(
+    let global = ctx.global_object();
+    let nav = global
+        .get(js_string!("navigator"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let mut surface = vec![];
+    if global.get(js_string!("setTimeout"), ctx)?.is_callable() {
+        for name in ["TaskController", "TaskSignal", "scheduler"] {
+            surface.push((&global, name, HIDDEN));
+        }
+    }
+    surface.extend([
+        (&global, "Lock", HIDDEN),
+        (&global, "LockManager", HIDDEN),
+        (&nav, "locks", READ_ONLY),
+    ]);
+    let captured = lazy::capture(
         ctx,
-        include_str!("tasks.js"),
-        &[crate::event_loop::scheduled],
+        r#"(function(){
+        const bind = fn => Function.call.bind(fn);
+        const getter = (p,k) => bind(Object.getOwnPropertyDescriptor(p,k).get);
+        return Object.freeze({__proto__:null, navigator, Promise, Set,
+            timed:typeof setTimeout==="function", construct:Reflect.construct,
+            Controller:AbortController, Signal:AbortSignal,
+            reason:getter(AbortSignal.prototype,"reason"), signal:getter(AbortController.prototype,"signal"),
+            add:bind(Set.prototype.add), del:bind(Set.prototype.delete), each:bind(Set.prototype.forEach),
+            size:getter(Set.prototype,"size")
+        });
+    })()"#,
     )?;
+    lazy::Lazy::of(ctx)?.defer_with(ctx, &TASKS, &surface, Some(captured))?;
     Ok(())
 }
 

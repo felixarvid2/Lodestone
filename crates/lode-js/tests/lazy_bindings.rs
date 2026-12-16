@@ -94,6 +94,7 @@ const NAMES: &str = r#"(() => {
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
         "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "EventSource", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
+        "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
         "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
@@ -192,6 +193,7 @@ fn touch(c: &mut Page) {
         "typeof FileReader",
         "typeof XMLHttpRequest",
         "typeof EventSource",
+        "typeof scheduler",
     ] {
         text(c, src);
     }
@@ -476,6 +478,11 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
         "String(new MessageEvent('data', {data:4}).data) + typeof EventSource.prototype.close",
         "delete window.EventSource; typeof MessageEvent + typeof window.EventSource",
         "MessageEvent = 3; typeof EventSource + MessageEvent",
+        "String(navigator.locks instanceof LockManager) + typeof scheduler.postTask",
+        "String(new TaskController().signal instanceof TaskSignal) + typeof Lock",
+        "delete navigator.locks; typeof TaskSignal + typeof navigator.locks",
+        "TaskController = 5; typeof navigator.locks.request + TaskController",
+        "delete window.scheduler; typeof Lock + typeof window.scheduler",
         "delete window.ProgressEvent; typeof __lodeProgressEvent('load') + typeof ProgressEvent",
         // Boa's inline caches: a site that installed a binding is used again.
         "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
@@ -685,6 +692,9 @@ fn installing_never_calls_page_code() {
             "typeof XMLHttpRequest",
             "typeof MessageEvent",
             "typeof EventSource",
+            "typeof navigator.locks",
+            "typeof TaskSignal",
+            "typeof scheduler",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {

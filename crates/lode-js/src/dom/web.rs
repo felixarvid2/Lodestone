@@ -234,7 +234,7 @@ pub(super) static STREAMS: lazy::Binding = lazy::Binding {
         compression::open,
         compression::step,
         encoding::transfer,
-        super::fetch::watch_pipe,
+        super::fetch::watch_signal,
     ],
 };
 

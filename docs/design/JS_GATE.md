@@ -426,6 +426,9 @@ lists the shared properties in definition order. Examples include
   the original request and response operations. Even when the public property is replaced,
   the private XHR path uses the same checked fetch and filtered responses. Private replies
   have no inherited promise hooks. The public fetch still resolves with a Response.
+- `tasks.js` installs Web Locks and, on pages with a timer clock, the scheduler
+  on first use. It retains the original signal, priority, collection and promise
+  operations. Using AbortController alone does not install these bindings.
 
 At the point of the install sequence where the binding used to be evaluated, each of these
 properties gets a configurable placeholder with the property's final enumerability (declared with
@@ -1236,7 +1239,11 @@ reportError uses the existing window error dispatcher. A rejection remaining unh
 at a task boundary may fire unhandledrejection, followed by rejectionhandled on later
 handling while retained. Reporting is suppressed when the origin is unknown or muted.
 Scheduler jobs with equal priority retain FIFO order among due jobs and run as separate
-event-loop tasks. LockManager arbitrates only within one realm. Storage estimates sum
+event-loop tasks. LockManager arbitrates only within one realm. Queued locks and
+tasks subscribe to internal abort steps until granted or started. Signal composition
+flattens the input roots, marks all affected signals before notifying listeners and
+unsubscribes from the remaining roots on the first abort. A synthetic abort event or
+a listener stopping event propagation cannot change cancellation. Storage estimates sum
 local, session and indexed usage. Persistence requests return false. View::set_online
 sets a connectivity hint, and screen orientation follows coarse viewport dimensions.
 No orientation lock is available.

@@ -2176,3 +2176,29 @@ fn font_set_waits_for_the_host_even_when_public_load_hooks_change() {
 
 #[path = "script_fetch/event_source.rs"]
 mod event_source;
+
+#[test]
+fn nested_signal_cancellation_reaches_an_inflight_request_before_observers() {
+    big_stack(|| {
+        let fetcher = Arc::new(Blocked::default());
+        let mut v = view(fetcher.clone(), None);
+        assert!(v.evaluate_script(
+            r#"
+            const c=new AbortController(), base=c.signal;
+            const combined=AbortSignal.any([new AbortController().signal,AbortSignal.any([base])]);
+            const req=new Request('/blocked',{signal:combined});
+            base.addEventListener("abort",e=>{
+                e.stopImmediatePropagation();
+                console.log("during",combined.reason,req.signal.reason);
+            });
+            fetch(req).catch(e=>console.log("rejected",e));
+            combined.dispatchEvent(new Event("abort"));
+        "#
+        ));
+        wait_flag(&fetcher.entered);
+        assert!(messages(&mut v).is_empty());
+        assert!(v.evaluate_script("c.abort('stop')"));
+        wait_flag(&fetcher.cancelled);
+        assert_eq!(wait(&mut v, 2), ["during stop stop", "rejected stop"]);
+    });
+}

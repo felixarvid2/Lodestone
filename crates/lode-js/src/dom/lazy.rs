@@ -79,6 +79,7 @@ static BINDINGS: &[&Binding] = &[
     &super::platform::ITERATORS,
     &super::platform::RANGES,
     &super::platform::READER,
+    &super::fetch::TASKS,
     &super::fetch::XHR,
     &super::fetch::EVENT_SOURCE,
     &super::media::MEDIA,
