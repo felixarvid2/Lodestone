@@ -1900,3 +1900,76 @@ fn specialized_lists_distinguish_root_kind_and_document() {
     "###,
     );
 }
+
+#[test]
+fn attribute_methods_use_the_current_document_after_string_conversion() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    let calls=0;
+    function move(to,name,then){
+        return {toString(){++calls;to.adoptNode(m);if(then)then();return name}};
+    }
+    const seen=new MutationObserver(()=>{});
+    seen.observe(a,{attributes:true,attributeOldValue:true});
+    a.setAttribute(move(other,"title"),"other");
+    ok(a.title==="other" && a.ownerDocument===other && calls===1,"write name");
+    a.setAttribute("title",move(d,"back"));
+    ok(a.title==="back" && calls===2,"write value");
+    ok(a.getAttribute(move(other,"title",()=>{a.title="changed"}))==="changed","read");
+    ok(!a.hasAttribute(move(d,"title",()=>a.removeAttribute("title"))),"membership");
+    ok(a.toggleAttribute(move(other,"required")) && a.hasAttribute("required"),"toggle");
+    a.removeAttribute(move(d,"required"));
+    ok(!a.hasAttribute("required") && calls===6,"remove");
+    const records=seen.takeRecords();
+    ok(records.length===6 && records.every(r=>r.target===a) && records[1].oldValue==="other","records");
+    "###,
+    );
+}
+
+#[test]
+fn element_and_fragment_queries_resolve_after_argument_conversion() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    a.className="match";
+    let count=0;
+    function move(root,to,what,edit){
+        return {toString(){++count;to.adoptNode(root);if(edit)edit();return what}};
+    }
+    ok(m.querySelector(move(m,other,"#a"))===a,"one");
+    const fixed=m.querySelectorAll(move(m,d,".match",()=>b.className="match"));
+    ok(fixed[0]===a && fixed[1]===b,"all");
+    const tags=m.getElementsByTagName(move(m,other,"p"));
+    const classes=m.getElementsByClassName(move(m,d,"match"));
+    ok(tags[0]===a && classes[1]===b,"live queries");
+    ok(a.matches(move(m,other,".new",()=>a.className="new")),"matches");
+    ok(a.closest(move(m,d,"main"))===m,"closest");
+    const frag=d.createDocumentFragment();frag.append(m);
+    ok(frag.getElementById(move(frag,other,"b"))===b && count===7,"fragment");
+    b.remove();ok(tags.length===1 && classes.length===0 && fixed[1]===b,"membership");
+    "###,
+    );
+}
+
+#[test]
+fn reentrant_attribute_validation_preserves_the_updated_target_on_failure() {
+    check(
+        r###"
+
+    const other=new DOMParser().parseFromString("<main></main>","text/html");
+    let seen="";
+    const name={toString(){seen+="n";other.adoptNode(m);return "data-test"}};
+    const value={toString(){seen+="v";a.setAttribute("data-test","nested");throw Error("stop")}};
+    throws("Error",()=>a.setAttribute(name,value));
+    ok(seen==="nv" && a.dataset.test==="nested","nested effect only");
+    throws("TypeError",()=>Element.prototype.setAttribute.call({},name,value));
+    ok(seen==="nv","brand first");
+    const invalid={toString(){d.adoptNode(m);return "bad name"}};
+    throws("InvalidCharacterError",()=>a.setAttribute(invalid,"ignored"));
+    ok(a.ownerDocument===d && a.dataset.test==="nested","failed validation");
+    "###,
+    );
+}

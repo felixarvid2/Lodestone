@@ -17,9 +17,12 @@ use super::{
 };
 use std::rc::Rc;
 
+// Conversions can move a fragment or element between document arenas.
+// Validate first, then start the lookup from the wrapper after conversion.
 fn get_element_by_id(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_parent_node(this)?;
+    this_parent_node(this)?;
     let wanted = arg_string(args, 0, ctx)?;
+    let (id, shared) = this_parent_node(this)?;
     if wanted.is_empty() {
         return Ok(JsValue::null());
     }
@@ -39,8 +42,9 @@ fn get_elements_by_tag_name(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
-    let (id, shared) = this_parent_node(this)?;
+    this_parent_node(this)?;
     let name = arg_string_required(args, 0, ctx, "getElementsByTagName")?;
+    let (id, shared) = this_parent_node(this)?;
     collections::new_by_tag_name(ctx, &shared, id, &name)
 }
 
@@ -49,8 +53,9 @@ fn get_elements_by_class_name(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
-    let (id, shared) = this_parent_node(this)?;
+    this_parent_node(this)?;
     let names = arg_string_required(args, 0, ctx, "getElementsByClassName")?;
+    let (id, shared) = this_parent_node(this)?;
     collections::new_by_class_name(ctx, &shared, id, &names)
 }
 
@@ -62,8 +67,9 @@ fn query(
     first_only: bool,
     name: &str,
 ) -> JsResult<(Rc<Shared>, Vec<lode_dom::NodeId>)> {
-    let (id, shared) = this_parent_node(this)?;
+    this_parent_node(this)?;
     let text = arg_string_required(args, 0, ctx, name)?;
+    let (id, shared) = this_parent_node(this)?;
     let list = parse(&shared, &text)?;
     let found = read(&shared, id, |d: &Document| list.select(d, id, first_only))?
         .map_err(|e| shared.exc("QuotaExceededError", e.to_string()))?;
@@ -91,9 +97,11 @@ fn closest(
     ctx: &mut Context,
     ancestors: bool,
 ) -> JsResult<JsValue> {
-    let (id, shared) = this_element(this)?;
+    this_element(this)?;
     let name = if ancestors { "closest" } else { "matches" };
-    let list = parse(&shared, &arg_string_required(args, 0, ctx, name)?)?;
+    let text = arg_string_required(args, 0, ctx, name)?;
+    let (id, shared) = this_element(this)?;
+    let list = parse(&shared, &text)?;
     let found = read(&shared, id, |d| list.closest(d, id, ancestors))?
         .map_err(|e| shared.exc("QuotaExceededError", e.to_string()))?;
     if ancestors {
