@@ -1888,3 +1888,79 @@ fn resource_timing_handler_quota_is_atomic_and_removal_frees_the_slot() {
         );
     });
 }
+
+#[test]
+fn timeline_drop_counts_are_cumulative_per_type_and_only_reported_once_per_observe() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          performance.setResourceTimingBufferSize(0);
+          const counts=[], seen=new Set();
+          const po=new PerformanceObserver((entries, observer, options)=>{
+              if(!options || observer!==po || seen.has(options))return;
+              seen.add(options);
+              counts.push(Object.hasOwn(options,"droppedEntriesCount")
+                  ? options.droppedEntriesCount : "-");
+              if(counts.length===2){
+                  observer.observe({type:"mark"});
+                  performance.mark("reentered");
+              }
+          });
+          po.observe({type:"resource"});
+        "#,
+        )
+        .unwrap();
+        for name in ["one", "two"] {
+            c.record_timing(name, "script");
+            c.flush_timeline().unwrap().unwrap();
+        }
+        assert_eq!(c.eval("counts.join()"), Ok(Value::String("1,-,2".into())));
+        c.eval(
+            r#"
+          po.disconnect();
+          performance.clearResourceTimings();
+          const watch=label=>new PerformanceObserver((list,observer,options)=>{
+              counts.push(label+options.droppedEntriesCount);
+          });
+          watch("m").observe({type:"mark"});
+          watch("both").observe({entryTypes:["mark","resource"]});
+          performance.mark("after");
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            c.eval("counts.slice(-2).join()"),
+            Ok(Value::String("m0,both2".into()))
+        );
+    });
+}
+
+#[test]
+fn timeline_drop_counts_survive_take_records_and_ignore_page_setters() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          const result=[];
+          Object.defineProperty(Object.prototype,"droppedEntriesCount",{
+              set(){result.push("setter")}
+          });
+          const po=new PerformanceObserver((list,obs,opts)=>{
+              result.push(list.getEntries()[0].name,opts?.droppedEntriesCount);
+          });
+          po.observe({type:"mark"});
+          performance.mark("taken");
+          result.push(po.takeRecords().length);
+        "#,
+        )
+        .unwrap();
+        c.eval("performance.mark('later')").unwrap();
+        assert_eq!(
+            c.eval("result.join()"),
+            Ok(Value::String("1,later,0".into()))
+        );
+    });
+}

@@ -220,3 +220,81 @@ fn parameter_sequence_still_uses_and_closes_the_callers_iterators() {
         "TypeError:1:1",
     );
 }
+
+#[test]
+fn parameter_append_checks_receiver_and_required_arity_before_converting() {
+    check(
+        r#"
+        const p=new URLSearchParams("x=1"), log=[];
+        const arg={toString(){log.push("converted");return "x"}};
+        for(const key of ["get","set","append","has","getAll","delete"]){
+            try{p[key].call({},arg,arg)}catch(e){log.push(e.name)}
+        }
+        for(const key of ["append","set"]){
+            try{p[key](arg)}catch(e){log.push(e.name)}
+        }
+        [log.length,log.every(x=>x==="TypeError"),String(p)].join()
+    "#,
+        "8,true,x=1",
+    );
+}
+
+#[test]
+fn parameter_append_is_live_and_atomic_through_reentrant_writes_and_url_resets() {
+    check(
+        r#"
+        const u=new URL("https://e.test/?q=%20&x=~#t"),p=u.searchParams, out=[];
+        p.append("a+b","&");out.push(u.search);
+        p.append({toString(){u.search="?z=%20";return "q"}},{toString(){p.append("x","💚");return "z"}});
+        out.push(u.search);
+        p.set("q","1");p.sort();p.append("","");out.push(u.search);
+        p.delete("");p.delete("z");p.delete("q");p.delete("x");p.append("a","b");
+        out.push(u.href);
+        u.href="https://example.org/path?#new";p.append("c","d");
+        out.push(u.href);
+        const linked=String(p);
+        try{p.append("huge","é".repeat(2800))}catch(e){out.push(e.name)}
+        out.push(String(p)===linked,p===u.searchParams,u.href);
+        out.join("|")
+    "#,
+        "?q=+&x=%7E&a%2Bb=%26|?z=+&x=%F0%9F%92%9A&q=z|?q=1&x=%F0%9F%92%9A&z=+&=|https://e.test/?a=b#t|https://example.org/path?c=d#new|RangeError|true|true|https://example.org/path?c=d#new",
+    );
+}
+
+#[test]
+fn parameter_append_honors_exact_encoded_and_linked_limits_with_fragments() {
+    check(
+        r#"
+        const result=[];
+        for (const u of [null,new URL("https://a.test/x#f")]){
+            const p=u?u.searchParams:new URLSearchParams();
+            p.append("x","é");
+            const remaining=16384-(u?u.href:String(p)).length-3;
+            p.append("y","a".repeat(remaining));
+            const before=u?u.href:String(p);
+            try{p.append("","")}catch(e){result.push(e.name)}
+            result.push(before.length,before===(u?u.href:String(p)),p.size);
+            p.delete("y");p.append("z","~");
+            result.push(String(p),u?.hash);
+        }
+        result.join("|")
+    "#,
+        "RangeError|16384|true|2|x=%C3%A9&z=%7E||RangeError|16384|true|2|x=%C3%A9&z=%7E|#f",
+    );
+}
+
+#[test]
+fn parameter_append_at_the_pair_limit_retains_values_and_can_recover() {
+    check(
+        r#"
+        const u=new URL("https://a.test/?q=0#tail"), p=u.searchParams;
+        for(let i=1;i<2048;i++)p.append("q",String(i));
+        let failure;
+        try{p.append("q","overflow")}catch(e){failure=e.name}
+        const before=p.size;
+        p.delete("q","3");p.append("q","end");
+        [before,failure,p.size,p.getAll("q")[2047],u.href.endsWith("&q=end#tail")].join()
+    "#,
+        "2048,RangeError,2048,end,true",
+    );
+}

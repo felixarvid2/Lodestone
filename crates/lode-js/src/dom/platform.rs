@@ -46,7 +46,12 @@ pub(super) static ITERATORS: lazy::Binding = lazy::Binding {
 
 pub(super) static READER: lazy::Binding = lazy::Binding {
     source: include_str!("reader.js"),
-    hooks: &[super::web::data_url, super::web::blob_bytes],
+    hooks: &[
+        super::web::data_url,
+        super::web::blob_bytes,
+        super::web::binary,
+        super::mime::charset,
+    ],
 };
 
 const READER_CAPTURE: &str = r#"(function(){

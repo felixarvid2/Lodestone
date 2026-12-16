@@ -1,6 +1,6 @@
 // Installed on demand. Only the private Blob byte hook supplies data.
 // XHR reaches progressEvent through the same per-realm installation.
-(function(P,share,K,base64,blob){
+(function(P,share,K,base64,blob,binary,charset){
     "use strict";
     const slots=new P.WeakMap(), progress=new P.WeakMap();
     const get=P.weakMapGet, set=P.weakMapSet;
@@ -34,8 +34,24 @@
     function fire(reader,type,loaded=0,total=0){
         dispatch(reader,progressEvent(type,loaded,total));
     }
+    function decoder(buffer,file,encoding){
+        // File API packaging uses BOM sniffing even when a caller has
+        // supplied a different label. The decoder removes the BOM once.
+        const bytes=new P.Uint8Array(buffer);
+        if(bytes[0]===0xef&&bytes[1]===0xbb&&bytes[2]===0xbf)return new Decode();
+        if(bytes[0]===0xff&&bytes[1]===0xfe)return new Decode("utf-16le");
+        if(bytes[0]===0xfe&&bytes[1]===0xff)return new Decode("utf-16be");
+        if(encoding!==undefined){
+            try{return new Decode(encoding)}catch{}
+        }
+        try{return new Decode(charset(mime(file)))}catch{return new Decode()}
+    }
     function start(r,file,mode,encoding){
         const s=state(r), total=size(file);
+        if(encoding!==undefined){
+            if(typeof encoding==="symbol")throw new P.TypeError("Expected an encoding label");
+            encoding=P.String(encoding);
+        }
         if(s.ready===1) throw new Exception("Already reading","InvalidStateError");
         s.ready=1; s.result=s.error=null;
         const id=++s.id;
@@ -49,9 +65,9 @@
             try{
                 const buffer=blob(file,true)[1];
                 if(mode==="text"){
-                    let decoder;
-                    try{decoder=new Decode(encoding)}catch{decoder=new Decode()}
-                    s.result=decode(decoder,buffer);
+                    s.result=decode(decoder(buffer,file,encoding),buffer);
+                }else if(mode==="binary"){
+                    s.result=binary(buffer);
                 }else if(mode==="url"){
                     s.result="data:"+(mime(file)||"application/octet-stream")+";base64,"+base64(buffer);
                 }else s.result=buffer;
@@ -66,7 +82,8 @@
         get readyState(){return state(this).ready}
         get result(){return state(this).result}
         get error(){return state(this).error}
-        readAsText(blob,encoding){start(this,blob,"text",encoding===undefined?undefined:P.String(encoding))}
+        readAsText(blob,encoding=undefined){start(this,blob,"text",encoding)}
+        readAsBinaryString(blob){start(this,blob,"binary")}
         readAsArrayBuffer(blob){start(this,blob,"buffer")}
         readAsDataURL(blob){start(this,blob,"url")}
         abort(){

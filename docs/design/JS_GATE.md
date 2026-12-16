@@ -1186,8 +1186,11 @@ Script selections are not painted.
 object can contain 1 MiB from up to 4096 parts. Slices count toward the
 16 MiB per-context total until collection. `FileReader` completes at a
 microtask checkpoint with one progress sample per successful buffered read.
-`Response.blob()` uses only the bytes and Content-Type visible to Fetch.
-Binary uploads await the core support tracked in part 17.
+`readAsText` uses the existing TextDecoder. A UTF-8 or UTF-16 byte order mark
+wins over the explicit encoding label, then a Blob charset and finally UTF-8.
+`readAsBinaryString` returns one code unit per byte. `Response.blob()` uses
+only bytes and Content-Type visible to Fetch. Binary request bodies go through
+the Fetch host, including multipart file parts.
 
 `URL.createObjectURL(blob)` copies the blob's bytes and type into the document's
 `blob:` URL store in the core (`lode_net::blob`, one store per document, owned by
@@ -1368,7 +1371,12 @@ The resource buffer defaults to 250 entries and can grow to 1,024. Up to
 512 additional entries wait for the resourcetimingbufferfull handler. If it
 clears or enlarges the buffer, entries move into the new space in order.
 A notification that frees no space drops the remaining overflow. Observers
-receive each timing once, independently of these buffers.
+receive each timing once, independently of these buffers. The first callback
+after observe() gets droppedEntriesCount in its third argument. It reports
+cumulative primary resource buffer overflows for observers of resources,
+including entries later recovered from the secondary buffer, and zero for
+other types. The count excludes native and per-observer queue limits.
+takeRecords() and clearResourceTimings() do not reset it.
 Only a basic Fetch response exposes body length and status. Other origins stay redacted even
 when a response has Timing-Allow-Origin until the loaders carry a verified result through
 every hop.
