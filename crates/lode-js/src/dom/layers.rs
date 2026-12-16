@@ -37,7 +37,10 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         let changes = s.doc_mut()?.take_detail_toggles();
         let mut batch = vec![];
         for (id, old) in changes {
-            if let Some(new) = s.doc()?.element(id).map(|e| e.attr("open").is_some()) {
+            // A new wrapper pins the node. Release the read borrow first,
+            // including when a previously seen wrapper has been collected.
+            let open = s.doc()?.element(id).map(|e| e.attr("open").is_some());
+            if let Some(new) = open {
                 batch.extend([wrap(&s, id)?, old.into(), new.into()]);
             }
         }
