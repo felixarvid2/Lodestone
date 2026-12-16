@@ -256,9 +256,12 @@ pub(crate) enum Prop {
     TransitionDelay,
     TransitionBehavior,
     ColorScheme,
+    ScrollSnapType,
+    ScrollSnapAlign,
+    ScrollSnapStop,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ColorScheme as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ScrollSnapStop as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -471,6 +474,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TransitionDelay,
     Prop::TransitionBehavior,
     Prop::ColorScheme,
+    Prop::ScrollSnapType,
+    Prop::ScrollSnapAlign,
+    Prop::ScrollSnapStop,
 ];
 
 /// The `border-image` longhands.
@@ -740,6 +746,9 @@ pub(crate) enum Value {
     Visibility(Visibility),
     TouchNone(bool),
     SmoothScroll(bool),
+    ScrollSnapType(crate::ScrollSnapType),
+    ScrollSnapAlign(crate::ScrollSnapAlign),
+    ScrollSnapStop(crate::ScrollSnapStop),
     PointerEvents(PointerEvents),
     Cursor(Cursor),
     UserSelect(UserSelect),
@@ -1156,6 +1165,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "scroll-padding-right" => vec![Prop::ScrollPaddingRight],
         "scroll-padding-bottom" => vec![Prop::ScrollPaddingBottom],
         "scroll-padding-left" => vec![Prop::ScrollPaddingLeft],
+        "scroll-snap-type" => vec![Prop::ScrollSnapType],
+        "scroll-snap-align" => vec![Prop::ScrollSnapAlign],
+        "scroll-snap-stop" => vec![Prop::ScrollSnapStop],
         "padding" => all(Prop::padding),
         "padding-top" => vec![Prop::PaddingTop],
         "padding-right" => vec![Prop::PaddingRight],
@@ -1487,6 +1499,78 @@ fn expand_box<T: Clone>(v: Vec<T>) -> Option<[T; 4]> {
 /// One side of `scroll-margin`: a `<length>` (no percentages); negative values are allowed.
 fn scroll_margin_one(toks: &[Token]) -> Option<Lp> {
     parse_length_only(toks, true)
+}
+
+/// One axis keyword of `scroll-snap-type` with `strict`; `block` is `y` and `inline` is `x`
+/// (writing mode is always `horizontal-tb`).
+fn kw1(toks: &[Token]) -> Option<String> {
+    match toks {
+        [t] => kw(t),
+        _ => None,
+    }
+}
+
+fn snap_type_axis(k: &str, strict: crate::ScrollSnapStrictness) -> Option<crate::ScrollSnapType> {
+    use crate::ScrollSnapType::{Both, X, Y};
+    Some(match k {
+        "x" => X(strict),
+        "y" | "block" => Y(strict),
+        "inline" => X(strict),
+        "both" => Both(strict),
+        _ => return None,
+    })
+}
+
+/// `scroll-snap-type`: `none`, or `[ x | y | block | inline | both ] [ mandatory | proximity ]?`;
+/// the strictness defaults to `proximity`.
+fn parse_snap_type(toks: &[Token]) -> Option<crate::ScrollSnapType> {
+    use crate::ScrollSnapStrictness::{Mandatory, Proximity};
+    let parts = components(toks)?;
+    match parts.as_slice() {
+        [a] => {
+            let k = kw1(a)?;
+            if k == "none" {
+                return Some(crate::ScrollSnapType::None);
+            }
+            snap_type_axis(&k, Proximity)
+        }
+        [a, b] => {
+            let axis = kw1(a)?;
+            let strict = match kw1(b)?.as_str() {
+                "mandatory" => Mandatory,
+                "proximity" => Proximity,
+                _ => return None,
+            };
+            snap_type_axis(&axis, strict)
+        }
+        _ => None,
+    }
+}
+
+/// One keyword of `scroll-snap-align`.
+fn snap_align_keyword(toks: &[Token]) -> Option<crate::SnapAlign> {
+    Some(match kw1(toks)?.as_str() {
+        "none" => crate::SnapAlign::None,
+        "start" => crate::SnapAlign::Start,
+        "end" => crate::SnapAlign::End,
+        "center" => crate::SnapAlign::Center,
+        _ => return None,
+    })
+}
+
+/// `scroll-snap-align`: one or two of `[ none | start | end | center ]`; the first is the block
+/// axis and the second the inline axis, and one value sets both.
+fn parse_snap_align(toks: &[Token]) -> Option<crate::ScrollSnapAlign> {
+    let parts = components(toks)?;
+    let (block, inline) = match parts.as_slice() {
+        [a] => {
+            let v = snap_align_keyword(a)?;
+            (v, v)
+        }
+        [a, b] => (snap_align_keyword(a)?, snap_align_keyword(b)?),
+        _ => return None,
+    };
+    Some(crate::ScrollSnapAlign { block, inline })
 }
 
 fn border_width_one(toks: &[Token]) -> Option<Lp> {
@@ -3808,6 +3892,24 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         | "scroll-padding-left" => {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Lpa(parse_lpa(toks, false)?));
+        }
+        "scroll-snap-type" => spec(
+            out,
+            Prop::ScrollSnapType,
+            Value::ScrollSnapType(parse_snap_type(toks)?),
+        ),
+        "scroll-snap-align" => spec(
+            out,
+            Prop::ScrollSnapAlign,
+            Value::ScrollSnapAlign(parse_snap_align(toks)?),
+        ),
+        "scroll-snap-stop" => {
+            let v = match kw(one()?)?.as_str() {
+                "normal" => crate::ScrollSnapStop::Normal,
+                "always" => crate::ScrollSnapStop::Always,
+                _ => return None,
+            };
+            spec(out, Prop::ScrollSnapStop, Value::ScrollSnapStop(v));
         }
         "border-top-left-radius"
         | "border-top-right-radius"

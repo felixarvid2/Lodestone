@@ -27,17 +27,463 @@
 //!   scroll snap area (its border box grown by `scroll-margin`) is aligned instead of the bare
 //!   border box, and the window a container or the viewport offers is its padding box inset by
 //!   `scroll-padding` (the root element's for the viewport).
+//! - **Snapping** (CSS Scroll Snap 1 §2, §6): after wheel, scroll-key, Tab-focus and fragment
+//!   scrolling, a scroll container whose `scroll-snap-type` is not `none` (and the viewport,
+//!   from the root element's) settles on the nearest snap position. Its snap targets are the
+//!   descendants whose nearest scroll container ancestor it is, at most
+//!   [`MAX_SNAP_TARGETS`] per document in tree order; each target's border box grown by
+//!   `scroll-margin` is aligned by `scroll-snap-align` (`start` / `end` follow `direction`
+//!   on the horizontal axis) in the `scroll-padding`-inset snapport, and positions are
+//!   clamped to the scroll range. `mandatory` always snaps; `proximity` snaps within
+//!   [`SNAP_PROXIMITY_FRACTION`] (half) of the snapport on that axis; `scroll-snap-stop:
+//!   always` stops at the first such position crossed in the direction of the scroll, while
+//!   fragment navigation and scroll-into-view take the nearest position. Limits: programmatic
+//!   scrolling (`set_scroll_offset_of`, CSSOM `scrollTo`), scrollbar dragging, smooth scroll
+//!   animation targets and find's page scroll do not snap; page snapping is vertical only.
 //! - Scrollbars are overlays (no gutter is reserved) and opt-in, see the `scrollbar` module.
 //!   Scrolled content is translated inside the container's existing clip; boxes are not followed
 //!   through transforms.
 //! - [`View::scroll_offset_of`] reads an offset and [`View::set_scroll_offset_of`] sets one
 //!   programmatically (also for `overflow: hidden`), clamped.
 
-use lode_css::{Edges, LengthPercentageAuto, StyledDocument};
-use lode_dom::NodeId;
-use lode_layout::{Rect, ScrollContainer};
+use std::collections::{HashMap, HashSet};
+
+use lode_css::{
+    Direction, Edges, LengthPercentageAuto, ScrollSnapAlign, ScrollSnapStop, ScrollSnapStrictness,
+    ScrollSnapType, SnapAlign, StyledDocument,
+};
+use lode_dom::{Document, NodeId};
+use lode_layout::{LayoutBox, LayoutTree, Point, Rect, ScrollContainer};
 
 use crate::{NodeHandle, Page, View};
+
+/// Most snap targets considered per document, in tree order; further elements with
+/// `scroll-snap-align` are ignored (see `docs/SECURITY_MODEL.md`).
+pub(crate) const MAX_SNAP_TARGETS: usize = 4096;
+
+/// `proximity` snaps when the nearest snap position is within this fraction of the
+/// snapport's size on that axis (the UA-defined threshold of CSS Scroll Snap 1 §6.1).
+pub(crate) const SNAP_PROXIMITY_FRACTION: f32 = 0.5;
+
+/// The snap positions of each snap container of a document.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SnapData {
+    /// Keyed by the container's element; `None` is the viewport (the root element's
+    /// `scroll-snap-type`). Only containers whose `scroll-snap-type` is not `none` are present.
+    groups: HashMap<Option<NodeId>, SnapGroup>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SnapGroup {
+    strict_x: Option<ScrollSnapStrictness>,
+    strict_y: Option<ScrollSnapStrictness>,
+    /// `(offset, stop)` snap positions per axis, clamped to the scroll range.
+    x: Vec<(f32, ScrollSnapStop)>,
+    y: Vec<(f32, ScrollSnapStop)>,
+    /// The snapport: the port inset by `scroll-padding` (for the viewport, the viewport).
+    region: Rect,
+    max_x: f32,
+    max_y: f32,
+    /// The container's `direction`: `start` / `end` swap on the horizontal axis.
+    rtl: bool,
+}
+
+fn finite_nonneg(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+fn clamp_offset(v: f32, max: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(0.0, finite_nonneg(max))
+    }
+}
+
+fn inset_region(p: &Edges<LengthPercentageAuto>, w: f32, h: f32) -> Rect {
+    let (l, r) = (
+        padding_px(p.left.clone(), w),
+        padding_px(p.right.clone(), w),
+    );
+    let (t, b) = (
+        padding_px(p.top.clone(), h),
+        padding_px(p.bottom.clone(), h),
+    );
+    Rect {
+        x: l,
+        y: t,
+        width: finite_nonneg(w - l - r),
+        height: finite_nonneg(h - t - b),
+    }
+}
+
+fn add_box(out: &mut HashMap<NodeId, Rect>, node: NodeId, r: Rect) {
+    if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
+        return;
+    }
+    if !(r.width > 0.0 && r.height > 0.0) {
+        return;
+    }
+    out.entry(node)
+        .and_modify(|a| {
+            let (x0, y0) = (a.x.min(r.x), a.y.min(r.y));
+            let (x1, y1) = (
+                (a.x + a.width).max(r.x + r.width),
+                (a.y + a.height).max(r.y + r.height),
+            );
+            *a = Rect {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            };
+        })
+        .or_insert(r);
+}
+
+/// The border boxes of the elements in `wanted` (their own boxes and inline fragments,
+/// not their descendants'), in document px.
+fn target_boxes(root: &LayoutBox, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
+    let mut out = HashMap::new();
+    let mut stack: Vec<(&LayoutBox, Point)> = vec![(root, Point::default())];
+    while let Some((b, frame)) = stack.pop() {
+        let own = lode_layout::content_origin(b, frame);
+        if let Some(n) = b.node
+            && wanted.contains(&n)
+        {
+            add_box(&mut out, n, lode_layout::placed(b, frame).border_box());
+        }
+        for line in &b.lines {
+            for ib in &line.inline_boxes {
+                if wanted.contains(&ib.node) {
+                    add_box(
+                        &mut out,
+                        ib.node,
+                        Rect {
+                            x: own.x + ib.rect.x,
+                            y: own.y + ib.rect.y,
+                            width: ib.rect.width,
+                            height: ib.rect.height,
+                        },
+                    );
+                }
+            }
+            stack.extend(line.atomics.iter().map(|a| (&a.layout, own)));
+        }
+        stack.extend(b.children.iter().map(|c| (c, own)));
+    }
+    out
+}
+
+/// The offset that aligns `align` of `area` on one axis of `region`.
+fn align_position(align: SnapAlign, area: Rect, region: Rect, horizontal: bool, rtl: bool) -> f32 {
+    let (start, len, p_start, p_len) = if horizontal {
+        (area.x, area.width, region.x, region.width)
+    } else {
+        (area.y, area.height, region.y, region.height)
+    };
+    let align = match (align, horizontal, rtl) {
+        (SnapAlign::Start, true, true) => SnapAlign::End,
+        (SnapAlign::End, true, true) => SnapAlign::Start,
+        (a, _, _) => a,
+    };
+    match align {
+        SnapAlign::None => 0.0,
+        SnapAlign::Start => start - p_start,
+        SnapAlign::End => (start + len) - (p_start + p_len),
+        SnapAlign::Center => (start + len * 0.5) - (p_start + p_len * 0.5),
+    }
+}
+
+/// Snap positions of every snap container (and of the viewport) from the unscrolled
+/// `layout` and the computed `styles`. `viewport` is the viewport's CSS size; `viewport_x`
+/// says whether the viewport scrolls horizontally (true for frames, false for the page).
+pub(crate) fn build_snaps(
+    styles: &StyledDocument,
+    document: &Document,
+    layout: &LayoutTree,
+    scrollers: &HashMap<NodeId, ScrollContainer>,
+    viewport: (f32, f32),
+    viewport_x: bool,
+) -> SnapData {
+    let mut groups: HashMap<Option<NodeId>, SnapGroup> = HashMap::new();
+    let root = document.document_element();
+    if let Some(s) = root.and_then(|n| styles.get(n)) {
+        let t = s.scroll_snap_type;
+        if t != ScrollSnapType::None {
+            let (w, h) = (finite_nonneg(viewport.0), finite_nonneg(viewport.1));
+            let sx = if viewport_x { t.horizontal() } else { None };
+            let sy = t.vertical();
+            if sx.is_some() || sy.is_some() {
+                groups.insert(
+                    None,
+                    SnapGroup {
+                        strict_x: sx,
+                        strict_y: sy,
+                        x: Vec::new(),
+                        y: Vec::new(),
+                        region: inset_region(&s.scroll_padding, w, h),
+                        max_x: finite_nonneg(layout.document_width - w),
+                        max_y: finite_nonneg(layout.document_height - h),
+                        rtl: s.direction == Direction::Rtl,
+                    },
+                );
+            }
+        }
+    }
+    for (&node, c) in scrollers {
+        let Some(s) = styles.get(node) else {
+            continue;
+        };
+        let t = s.scroll_snap_type;
+        if t == ScrollSnapType::None {
+            continue;
+        }
+        let sx = if c.scrolls_x { t.horizontal() } else { None };
+        let sy = if c.scrolls_y { t.vertical() } else { None };
+        if sx.is_none() && sy.is_none() {
+            continue;
+        }
+        groups.insert(
+            Some(node),
+            SnapGroup {
+                strict_x: sx,
+                strict_y: sy,
+                x: Vec::new(),
+                y: Vec::new(),
+                region: viewing_region(styles, c),
+                max_x: finite_nonneg(c.max_x()),
+                max_y: finite_nonneg(c.max_y()),
+                rtl: s.direction == Direction::Rtl,
+            },
+        );
+    }
+    if groups.is_empty() {
+        return SnapData { groups };
+    }
+
+    struct Info {
+        node: NodeId,
+        align: ScrollSnapAlign,
+        stop: ScrollSnapStop,
+        owner: Option<NodeId>,
+    }
+    // Tree order (depth-first, children in order), with the nearest strict scroll
+    // container ancestor of each node.
+    let mut targets: Vec<Info> = Vec::new();
+    let mut stack: Vec<(NodeId, Option<NodeId>)> = vec![(document.root(), None)];
+    while let Some((n, owner)) = stack.pop() {
+        let next = if scrollers.contains_key(&n) {
+            Some(n)
+        } else {
+            owner
+        };
+        if let Some(s) = styles.get(n) {
+            let align = s.scroll_snap_align;
+            if (align.block != SnapAlign::None || align.inline != SnapAlign::None)
+                && targets.len() < MAX_SNAP_TARGETS
+            {
+                targets.push(Info {
+                    node: n,
+                    align,
+                    stop: s.scroll_snap_stop,
+                    owner,
+                });
+            }
+        }
+        let kids: Vec<NodeId> = document.children(n).collect();
+        stack.extend(kids.into_iter().rev().map(|c| (c, next)));
+    }
+    if targets.is_empty() {
+        return SnapData { groups };
+    }
+    let wanted: HashSet<NodeId> = targets.iter().map(|t| t.node).collect();
+    let mut boxes = match &layout.root {
+        Some(root_box) => target_boxes(root_box, &wanted),
+        None => HashMap::new(),
+    };
+    // An inline element without a box or painted fragment falls back to the union of
+    // its content (see `keyboard::element_rects`).
+    let missing: HashSet<NodeId> = wanted
+        .iter()
+        .copied()
+        .filter(|n| !boxes.contains_key(n))
+        .collect();
+    if !missing.is_empty()
+        && let Some(root_box) = &layout.root
+    {
+        boxes.extend(crate::keyboard::element_rects(document, &missing, root_box));
+    }
+    for t in targets {
+        let Some(&rect) = boxes.get(&t.node) else {
+            continue;
+        };
+        let Some(g) = groups.get_mut(&t.owner) else {
+            continue;
+        };
+        let area = snap_area(styles, t.node, rect);
+        if g.strict_y.is_some() && t.align.block != SnapAlign::None {
+            let pos = align_position(t.align.block, area, g.region, false, false);
+            let pos = clamp_offset(pos, g.max_y);
+            g.y.push((pos, t.stop));
+        }
+        if g.strict_x.is_some() && t.align.inline != SnapAlign::None {
+            let pos = align_position(t.align.inline, area, g.region, true, g.rtl);
+            let pos = clamp_offset(pos, g.max_x);
+            g.x.push((pos, t.stop));
+        }
+    }
+    SnapData { groups }
+}
+
+fn snap_axis(
+    strict: Option<ScrollSnapStrictness>,
+    positions: &[(f32, ScrollSnapStop)],
+    before: f32,
+    after: f32,
+    port: f32,
+    directional: bool,
+) -> f32 {
+    let Some(strict) = strict else {
+        return after;
+    };
+    if positions.is_empty() {
+        return after;
+    }
+    if directional {
+        if before == after {
+            return after;
+        }
+        let delta = after - before;
+        let mut stop_at: Option<f32> = None;
+        for &(p, stop) in positions {
+            if stop != ScrollSnapStop::Always {
+                continue;
+            }
+            let crossed = if delta > 0.0 {
+                p > before && p <= after
+            } else {
+                p < before && p >= after
+            };
+            if !crossed {
+                continue;
+            }
+            match stop_at {
+                None => stop_at = Some(p),
+                Some(b) => {
+                    let closer = if delta > 0.0 { p < b } else { p > b };
+                    if closer {
+                        stop_at = Some(p);
+                    }
+                }
+            }
+        }
+        if let Some(p) = stop_at {
+            return p;
+        }
+    }
+    let mut best = after;
+    let mut best_d = f32::INFINITY;
+    let mut found = false;
+    for &(p, _) in positions {
+        let d = (p - after).abs();
+        if !found || d < best_d || (d == best_d && p < best) {
+            best = p;
+            best_d = d;
+            found = true;
+        }
+    }
+    if !found {
+        return after;
+    }
+    if strict == ScrollSnapStrictness::Proximity
+        && best_d > finite_nonneg(port) * SNAP_PROXIMITY_FRACTION
+    {
+        return after;
+    }
+    best
+}
+
+impl SnapData {
+    /// The elements that own a snap container (not the viewport).
+    pub(crate) fn container_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.groups.keys().filter_map(|k| *k)
+    }
+
+    /// The offset of `key`'s container (or of the viewport for `None`) after snapping from
+    /// `before` to `after`. `directional` stops at a `scroll-snap-stop: always` position
+    /// crossed in the direction of `before` -> `after`; without it only the nearest position
+    /// is chosen (scroll-into-view, fragment navigation).
+    pub(crate) fn snap(
+        &self,
+        key: Option<NodeId>,
+        before: (f32, f32),
+        after: (f32, f32),
+        directional: bool,
+    ) -> (f32, f32) {
+        let Some(g) = self.groups.get(&key) else {
+            return after;
+        };
+        (
+            snap_axis(
+                g.strict_x,
+                &g.x,
+                before.0,
+                after.0,
+                g.region.width,
+                directional,
+            ),
+            snap_axis(
+                g.strict_y,
+                &g.y,
+                before.1,
+                after.1,
+                g.region.height,
+                directional,
+            ),
+        )
+    }
+
+    pub(crate) fn snap_nearest(&self, key: Option<NodeId>, after: (f32, f32)) -> (f32, f32) {
+        self.snap(key, after, after, false)
+    }
+}
+
+/// Snaps the scroll offsets (in `offsets`) of the snap containers whose offset changed
+/// since `before`; returns whether an offset changed. `scrollers` clamps the result.
+pub(crate) fn snap_offsets(
+    snaps: &SnapData,
+    scrollers: &HashMap<NodeId, ScrollContainer>,
+    offsets: &mut HashMap<NodeId, (f32, f32)>,
+    before: &HashMap<NodeId, (f32, f32)>,
+    directional: bool,
+) -> bool {
+    let mut updates: Vec<(NodeId, (f32, f32))> = Vec::new();
+    for n in snaps.container_nodes() {
+        let Some(c) = scrollers.get(&n) else {
+            continue;
+        };
+        let old = before.get(&n).copied().unwrap_or((0.0, 0.0));
+        let now = offsets.get(&n).copied().unwrap_or((0.0, 0.0));
+        if old == now {
+            continue;
+        }
+        let snapped = c.clamp(snaps.snap(Some(n), old, now, directional));
+        if snapped != now {
+            updates.push((n, snapped));
+        }
+    }
+    let mut changed = false;
+    for (n, to) in updates {
+        if to == (0.0, 0.0) {
+            offsets.remove(&n);
+        } else {
+            offsets.insert(n, to);
+        }
+        changed = true;
+    }
+    changed
+}
 
 /// The px of one `scroll-padding` side against `base`; never negative or NaN.
 pub(crate) fn padding_px(v: LengthPercentageAuto, base: f32) -> f32 {
@@ -91,8 +537,8 @@ pub(crate) fn viewing_region(styles: &StyledDocument, c: &ScrollContainer) -> Re
 }
 
 impl Page {
-    /// Recomputes what depends on the layout: sticky flag, scroll containers, and the offsets
-    /// (re-clamped; unknown boxes and zero offsets are dropped).
+    /// Recomputes what depends on the layout: sticky flag, scroll containers, snap
+    /// positions, and the offsets (re-clamped; unknown boxes and zero offsets are dropped).
     pub(crate) fn refresh_scroll(&mut self) {
         self.has_viewport_effects = lode_layout::has_viewport_effects(&self.layout);
         let list = lode_layout::scroll_containers(&self.layout);
@@ -106,8 +552,32 @@ impl Page {
             }
             None => false,
         });
+        self.snaps = build_snaps(
+            &self.styles,
+            &self.document,
+            &self.layout,
+            scrollers,
+            (self.layout.viewport.width, self.layout.viewport.height),
+            false,
+        );
         self.apply_reveal();
         self.refresh_find();
+    }
+
+    /// Snaps the scroll containers whose offset changed since `before`; returns whether
+    /// an offset changed. The caller rebuilds painting.
+    pub(crate) fn snap_containers(
+        &mut self,
+        before: &HashMap<NodeId, (f32, f32)>,
+        directional: bool,
+    ) -> bool {
+        snap_offsets(
+            &self.snaps,
+            &self.scrollers,
+            &mut self.offsets,
+            before,
+            directional,
+        )
     }
 
     pub(crate) fn offset(&self, node: NodeId) -> (f32, f32) {
@@ -204,6 +674,12 @@ impl View {
         if !(dx.is_finite() && dy.is_finite()) {
             return;
         }
+        let before = self
+            .page
+            .as_ref()
+            .map(|p| p.offsets.clone())
+            .unwrap_or_default();
+        let before_y = self.scroll_y;
         let located = self.locate(x, y);
         let mut rest = (dx, dy);
         // A frame under the pointer scrolls first (the innermost one that can move, its own
@@ -228,6 +704,64 @@ impl View {
         let (_, rest_y) = self.scroll_chain(&chain, rest.0, rest.1);
         if rest_y != 0.0 {
             self.scroll_page_by(rest_y);
+        }
+        self.snap_after_scroll(&before, before_y);
+    }
+
+    /// Snaps the containers and the viewport whose offset changed since `before` (the
+    /// viewport from `before_y`), stopping at `scroll-snap-stop: always` positions crossed
+    /// in the direction of the scroll. Rebuilds painting when an offset changed.
+    pub(crate) fn snap_after_scroll(
+        &mut self,
+        before: &HashMap<NodeId, (f32, f32)>,
+        before_y: f32,
+    ) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let mut changed = page.snap_containers(before, true);
+        let before = (0.0, before_y);
+        let after = (0.0, self.scroll_y);
+        if before != after {
+            let snapped = page.snaps.snap(None, before, after, true);
+            let max = finite_nonneg(page.layout.document_height - self.viewport.css_size().height);
+            let to = clamp_offset(snapped.1, max);
+            if to != self.scroll_y {
+                self.scroll_y = to;
+                changed = true;
+            }
+        }
+        if changed {
+            self.offsets_changed();
+        }
+    }
+
+    /// The page offset nearest to `y` among the viewport's snap positions (clamped to the
+    /// document), for fragment navigation before the offset is applied.
+    pub(crate) fn snap_viewport_y(&self, y: f32) -> f32 {
+        let Some(page) = self.page.as_ref() else {
+            return y;
+        };
+        let max = finite_nonneg(page.layout.document_height - self.viewport.css_size().height);
+        let y = clamp_offset(y, max);
+        clamp_offset(page.snaps.snap_nearest(None, (0.0, y)).1, max)
+    }
+
+    /// Snaps the page viewport to the nearest snap position to its current offset (fragment
+    /// navigation and scroll-into-view); returns whether it moved.
+    pub(crate) fn snap_viewport_nearest(&mut self) -> bool {
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
+        let max = finite_nonneg(page.layout.document_height - self.viewport.css_size().height);
+        let after = (0.0, clamp_offset(self.scroll_y, max));
+        let to = clamp_offset(page.snaps.snap_nearest(None, after).1, max);
+        if to != self.scroll_y {
+            self.scroll_y = to;
+            self.offsets_changed();
+            true
+        } else {
+            false
         }
     }
 
@@ -256,21 +790,35 @@ impl View {
 
     /// A key scroll by `dy`: through `chain` (see [`View::scroll_chain`]), then the page.
     pub(crate) fn key_scroll_by(&mut self, chain: &[NodeId], dy: f32) {
+        let before = self
+            .page
+            .as_ref()
+            .map(|p| p.offsets.clone())
+            .unwrap_or_default();
+        let before_y = self.scroll_y;
         let (_, rest) = self.scroll_chain(chain, 0.0, dy);
         if rest != 0.0 {
             self.scroll_page_by(rest);
         }
+        self.snap_after_scroll(&before, before_y);
     }
 
     /// Home / End: the innermost container of `chain` jumps to its start or end (no chaining);
     /// without one the page does.
     pub(crate) fn key_scroll_edge(&mut self, chain: &[NodeId], end: bool) {
+        let before = self
+            .page
+            .as_ref()
+            .map(|p| p.offsets.clone())
+            .unwrap_or_default();
+        let before_y = self.scroll_y;
         let Some(&n) = chain.first() else {
             if end {
                 self.scroll_page_by(self.document_height());
             } else {
                 self.scroll_page_by(-self.scroll_y);
             }
+            self.snap_after_scroll(&before, before_y);
             return;
         };
         let Some(page) = self.page.as_mut() else {
@@ -279,10 +827,13 @@ impl View {
         let Some(c) = page.scrollers.get(&n).copied() else {
             return;
         };
-        let before = page.offset(n);
-        page.set_offset(n, (before.0, if end { c.max_y() } else { 0.0 }));
-        if page.offset(n) != before {
+        let old = page.offset(n);
+        let new = page
+            .set_offset(n, (old.0, if end { c.max_y() } else { 0.0 }))
+            .unwrap_or(old);
+        if new != old {
             self.offsets_changed();
+            self.snap_after_scroll(&before, before_y);
         }
     }
 
@@ -331,9 +882,15 @@ impl View {
                 0.0
             };
             let old = page.offset(n);
-            let new = page
+            let mut new = page
                 .set_offset(n, (old.0 + ddx, old.1 + ddy))
                 .unwrap_or(old);
+            if new != old {
+                let snapped = c.clamp(page.snaps.snap(Some(n), old, new, false));
+                if snapped != new {
+                    new = page.set_offset(n, snapped).unwrap_or(new);
+                }
+            }
             cur.x -= new.0 - old.0;
             cur.y -= new.1 - old.1;
             changed |= new != old;

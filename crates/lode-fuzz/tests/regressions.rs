@@ -694,3 +694,22 @@ fn initial_letter_hostile_drop_caps() {
     run_all("initial letter huge", &page(css, &body));
     fuzz_css(css.as_bytes());
 }
+
+#[test]
+fn hostile_scroll_snap_properties() {
+    // Huge, negative, percentage and `calc()` scroll padding and margins with every snap
+    // axis, strictness and stop, on deeply nested scroll containers: bounded and panic-free.
+    for style in [
+        "scroll-snap-type:y mandatory;scroll-snap-align:start end;scroll-snap-stop:always",
+        "overflow:auto;scroll-snap-type:both proximity;scroll-snap-align:center;scroll-padding:calc(1e30px + 5%) 50%;scroll-margin:-1e30px",
+        "overflow:auto;scroll-snap-type:x mandatory;white-space:nowrap;scroll-snap-align:start;scroll-padding:1e9px;scroll-margin:calc(1e30px*1e30px)",
+        "overflow:scroll;scroll-snap-type:block mandatory;scroll-snap-align:end center;scroll-padding:auto 100% 0 -0",
+    ] {
+        run_all(
+            "hostile scroll snap",
+            &page("", &nest("div", style, 300, "x")),
+        );
+        fuzz_css(style.as_bytes());
+        fuzz_style_attr(style.as_bytes());
+    }
+}

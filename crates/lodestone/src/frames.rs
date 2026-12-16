@@ -538,6 +538,8 @@ pub(crate) struct FrameDoc {
     has_viewport_effects: bool,
     /// The scroll containers of `layout` by element (see the `scroll` module).
     scrollers: HashMap<NodeId, ScrollContainer>,
+    /// The snap positions of the scroll containers and the frame viewport.
+    snaps: crate::scroll::SnapData,
     /// The scroll containers in tree order (outer before inner), for their bars.
     scroll_order: Vec<NodeId>,
     /// The scroll offset of each scrolled container, in the frame's document px (never zero,
@@ -2307,6 +2309,8 @@ impl FrameDoc {
     /// Scrolls `chain` (innermost first) and then this frame by `dy`. Returns the part nobody
     /// took and whether anything moved.
     fn key_scroll_by(&mut self, chain: &[NodeId], dy: f32) -> (f32, bool) {
+        let before = self.offsets.clone();
+        let before_scroll = (self.scroll_x, self.scroll_y);
         let mut rest = dy;
         let mut changed = false;
         for &n in chain {
@@ -2335,6 +2339,9 @@ impl FrameDoc {
                 changed = true;
             }
         }
+        if self.snap_after_scroll(&before, before_scroll) {
+            changed = true;
+        }
         if changed {
             self.stale = true;
         }
@@ -2355,6 +2362,8 @@ impl FrameDoc {
     /// Scrolls `chain` (innermost first) and then this frame by `dx`. Returns the part nobody
     /// took and whether anything moved.
     fn key_scroll_by_x(&mut self, chain: &[NodeId], dx: f32) -> (f32, bool) {
+        let before = self.offsets.clone();
+        let before_scroll = (self.scroll_x, self.scroll_y);
         let mut rest = dx;
         let mut changed = false;
         for &n in chain {
@@ -2382,6 +2391,9 @@ impl FrameDoc {
                 changed = true;
             }
         }
+        if self.snap_after_scroll(&before, before_scroll) {
+            changed = true;
+        }
         if changed {
             self.stale = true;
         }
@@ -2391,14 +2403,20 @@ impl FrameDoc {
     /// Home / End: the innermost container of `chain` jumps to its start or end (no
     /// chaining); without one this frame does. Returns whether anything moved.
     fn key_scroll_edge(&mut self, chain: &[NodeId], end: bool) -> bool {
+        let before_offsets = self.offsets.clone();
+        let before_scroll = (self.scroll_x, self.scroll_y);
         let Some(&n) = chain.first() else {
             let to = if end { self.max_scroll() } else { 0.0 };
             if to == self.scroll_y {
                 return false;
             }
             self.scroll_y = to;
-            self.stale = true;
-            return true;
+            let mut changed = true;
+            if self.snap_after_scroll(&before_offsets, before_scroll) {
+                changed = true;
+            }
+            self.stale |= changed;
+            return changed;
         };
         let Some(c) = self.scrollers.get(&n).copied() else {
             return false;
@@ -2409,8 +2427,46 @@ impl FrameDoc {
             return false;
         }
         self.set_offset(n, to);
-        self.stale = true;
-        true
+        let mut changed = true;
+        if self.snap_after_scroll(&before_offsets, before_scroll) {
+            changed = true;
+        }
+        self.stale |= changed;
+        changed
+    }
+
+    /// Snaps the frame's containers whose offset changed since `before`; returns whether
+    /// an offset changed.
+    fn snap_containers(&mut self, before: &HashMap<NodeId, (f32, f32)>, directional: bool) -> bool {
+        crate::scroll::snap_offsets(
+            &self.snaps,
+            &self.scrollers,
+            &mut self.offsets,
+            before,
+            directional,
+        )
+    }
+
+    /// Snaps the frame's containers and its own viewport whose scroll changed since `before`
+    /// (the viewport from `before_scroll`), directional; returns whether anything changed.
+    fn snap_after_scroll(
+        &mut self,
+        before: &HashMap<NodeId, (f32, f32)>,
+        before_scroll: (f32, f32),
+    ) -> bool {
+        let mut changed = self.snap_containers(before, true);
+        let after = (self.scroll_x, self.scroll_y);
+        if before_scroll != after {
+            let snapped = self.snaps.snap(None, before_scroll, after, true);
+            let x = snapped.0.clamp(0.0, self.max_scroll_x());
+            let y = snapped.1.clamp(0.0, self.max_scroll());
+            if x != self.scroll_x || y != self.scroll_y {
+                self.scroll_x = x;
+                self.scroll_y = y;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Sets the offset of `n` (clamped, zero dropped). The caller marks the frame stale.
@@ -2481,9 +2537,15 @@ impl FrameDoc {
                 0.0
             };
             let old = self.offset(n);
-            let new = self
+            let mut new = self
                 .set_offset(n, (old.0 + ddx, old.1 + ddy))
                 .unwrap_or(old);
+            if new != old {
+                let snapped = c.clamp(self.snaps.snap(Some(n), old, new, false));
+                if snapped != new {
+                    new = self.set_offset(n, snapped).unwrap_or(new);
+                }
+            }
             cur.x -= new.0 - old.0;
             cur.y -= new.1 - old.1;
             changed |= new != old;
@@ -2527,6 +2589,16 @@ impl FrameDoc {
         }
         if dx.is_finite() && dx != 0.0 {
             self.scroll_x = (self.scroll_x + dx).clamp(0.0, self.max_scroll_x());
+            self.stale = true;
+        }
+        let snapped = self
+            .snaps
+            .snap_nearest(None, (self.scroll_x, self.scroll_y));
+        let x = snapped.0.clamp(0.0, self.max_scroll_x());
+        let y = snapped.1.clamp(0.0, self.max_scroll());
+        if x != self.scroll_x || y != self.scroll_y {
+            self.scroll_x = x;
+            self.scroll_y = y;
             self.stale = true;
         }
     }
@@ -2891,6 +2963,7 @@ impl FrameDoc {
             scroll_y: 0.0,
             has_viewport_effects: false,
             scrollers: HashMap::new(),
+            snaps: Default::default(),
             scroll_order: Vec::new(),
             offsets: HashMap::new(),
             list: lode_paint::DisplayList {
@@ -2945,8 +3018,8 @@ impl FrameDoc {
         }
     }
 
-    /// Recomputes the scroll containers and the sticky flag from `layout` and re-clamps the
-    /// offsets (unknown containers and zero offsets are dropped).
+    /// Recomputes the scroll containers, the snap positions and the sticky flag from `layout`
+    /// and re-clamps the offsets (unknown containers and zero offsets are dropped).
     fn refresh_scroll(&mut self) {
         self.has_viewport_effects = lode_layout::has_viewport_effects(&self.layout);
         let list = lode_layout::scroll_containers(&self.layout);
@@ -2960,6 +3033,14 @@ impl FrameDoc {
             }
             None => false,
         });
+        self.snaps = crate::scroll::build_snaps(
+            &self.styles,
+            &self.document,
+            &self.layout,
+            scrollers,
+            (self.size.width, self.size.height),
+            true,
+        );
     }
 
     fn offset(&self, node: NodeId) -> (f32, f32) {
@@ -3359,6 +3440,8 @@ impl FrameDoc {
         } else {
             0.0
         };
+        let snapped = self.snaps.snap_nearest(None, (self.scroll_x, to));
+        let to = snapped.1.clamp(0.0, self.max_scroll());
         if to != self.scroll_y {
             self.scroll_y = to;
             self.rebuild_paint();
@@ -3372,6 +3455,8 @@ impl FrameDoc {
         if !(dx.is_finite() && dy.is_finite()) {
             return (dx, dy);
         }
+        let before = self.offsets.clone();
+        let before_scroll = (self.scroll_x, self.scroll_y);
         let hit = self.hit_node(x, y);
         let mut rest = (dx, dy);
         let mut moved = false;
@@ -3402,6 +3487,9 @@ impl FrameDoc {
                 moved = true;
                 rest.1 = 0.0;
             }
+        }
+        if self.snap_after_scroll(&before, before_scroll) {
+            moved = true;
         }
         if moved {
             self.stale = true;

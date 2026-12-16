@@ -1142,6 +1142,35 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("scroll-padding-top", |s, _| {
         lpa(s.scroll_padding.top.clone())
     }),
+    ("scroll-snap-align", |s, _| {
+        let a = s.scroll_snap_align;
+        let name = |v| match v {
+            crate::SnapAlign::None => "none",
+            crate::SnapAlign::Start => "start",
+            crate::SnapAlign::End => "end",
+            crate::SnapAlign::Center => "center",
+        };
+        format!("{} {}", name(a.block), name(a.inline))
+    }),
+    ("scroll-snap-stop", |s, _| {
+        match s.scroll_snap_stop {
+            crate::ScrollSnapStop::Normal => "normal",
+            crate::ScrollSnapStop::Always => "always",
+        }
+        .into()
+    }),
+    ("scroll-snap-type", |s, _| {
+        let strict = |v| match v {
+            crate::ScrollSnapStrictness::Proximity => "proximity",
+            crate::ScrollSnapStrictness::Mandatory => "mandatory",
+        };
+        match s.scroll_snap_type {
+            crate::ScrollSnapType::None => "none".into(),
+            crate::ScrollSnapType::X(v) => format!("x {}", strict(v)),
+            crate::ScrollSnapType::Y(v) => format!("y {}", strict(v)),
+            crate::ScrollSnapType::Both(v) => format!("both {}", strict(v)),
+        }
+    }),
     ("scrollbar-color", |s, _| match s.scrollbar_color {
         crate::ScrollbarColor::Auto => "auto".into(),
         crate::ScrollbarColor::Colors { thumb, track } => {
@@ -1642,6 +1671,9 @@ mod tests {
             ("scroll-padding-left", "auto"),
             ("scroll-padding-right", "auto"),
             ("scroll-padding-top", "auto"),
+            ("scroll-snap-align", "none none"),
+            ("scroll-snap-stop", "normal"),
+            ("scroll-snap-type", "none"),
             ("scrollbar-color", "auto"),
             ("scrollbar-width", "auto"),
             ("text-align-last", "auto"),

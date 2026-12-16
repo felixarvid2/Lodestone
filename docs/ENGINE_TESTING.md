@@ -192,6 +192,11 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   `crates/lodestone/tests/iframes_scrollbars.rs` feeds a 10^8 px frame document, a 100 000 px
   frame and NaN / infinite pointer points through rendering, press, drag and release, asserting
   no panic and a finite scroll offset.
+- Scroll snapping considers at most 4,096 targets per document (`MAX_SNAP_TARGETS`), built in
+  one iterative walk of the DOM and the layout tree; wheel, key and fragment snaps clamp every
+  offset to the scrollable overflow. `hostile_scroll_snap_properties` in
+  `crates/lode-fuzz/tests/regressions.rs` feeds huge, negative and `calc()` padding and
+  margins with every snap axis and stop on 300 nested scroll containers under the budget.
 - Measured in release builds (2026-12-05, architecture review). HTML and CSS parsing stays linear:
   1M unclosed `(` in 0.23 s, 1M stray end tags in 0.14 s, 200k nested divs in 0.44 s.
 - Regressions found and fixed in the review, each with a measured before and after:
