@@ -76,7 +76,8 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
+    const lazy = ["Touch","TouchList","TouchEvent",
+        "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
         "CustomElementRegistry","customElements",
@@ -174,7 +175,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 fn touch(c: &mut Page) {
     for src in [
         "typeof Touch",
-        "document.pointerLockElement",
+        "typeof document.pointerLockElement",
         "typeof DataTransfer",
         "typeof FileList",
         "typeof Notification",
@@ -567,6 +568,8 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
 fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
     on_big_stack(|| {
         let cases = [
+            "Object.freeze(Element.prototype); String(document.body.hasPointerCapture(77))",
+            "Object.freeze(TouchList.prototype); String(new TouchList().item(0))",
             "Object.freeze(HTMLCanvasElement.prototype); const c = document.querySelector('canvas'); \
              typeof c.getContext('2d') + c.width",
             "Object.seal(Document.prototype); String(document.styleSheets.length) + document.styleSheets[0].cssRules.length",
