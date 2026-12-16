@@ -391,9 +391,27 @@ lists the shared properties in definition order. Examples include
   `CompressionStream`, `DecompressionStream`).
 - `web/pattern.js`: `URLPattern`.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `attributes.js` installs `Element.attributes`, `Attr` and `NamedNodeMap` together.
+  `traversal.js` captures the attribute operations when attaching the document. XPath uses
+  the same private attribute cache. Ordinary node queries need no attribute wrappers.
 - `iterators.js` installs `TreeWalker`, `NodeIterator`, `NodeFilter` and both document factories.
   The factories are enumerable prototype methods. The core node methods in `walk.js` return
   frozen, private accessors for navigation. Neither ARIA nor a document load needs an iterator.
+- `media.js` installs `matchMedia`, the query list and event, `screen`, `Screen` and
+  `ScreenOrientation`. The getters for viewport dimensions and pixel ratio stay eager so
+  layout can use the original getters. Host resize delivery only calls into the binding
+  after a list has a listener or the page has read the screen orientation.
+- `ranges.js` installs `Range`, `Selection`, the selection getters and the document factories,
+  `CaretPosition`, `StaticRange`, `Highlight`, `HighlightRegistry` and `CSS.highlights` together.
+  They share private position handles. Editing binds the original document method stubs before
+  the first page script, so it can start selection work even after the page replaces them.
+- `reader.js` installs `FileReader` and `ProgressEvent` together. A private driver retained
+  by XHR installs them at the first progress event if necessary. File reads use the original
+  Blob byte operation at a microtask checkpoint and check the read identity after each event.
+- `fetch/xhr.js` installs `XMLHttpRequest` independently. Attaching the network captures
+  the original request and response operations. Even when the public property is replaced,
+  the private XHR path uses the same checked fetch and filtered responses. Private replies
+  have no inherited promise hooks. The public fetch still resolves with a Response.
 
 At the point of the install sequence where the binding used to be evaluated, each of these
 properties gets a configurable placeholder with the property's final enumerability (declared with
@@ -410,7 +428,7 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
 
 - **No page code during an install.** Two records of built-ins are taken per context before any
   page script, frozen and prototype-less: `primordials.js` when the context is made (right after
-  `URL`, so it holds the language built-ins, `structuredClone`, `URL`, `Symbol.asyncIterator`,
+  `URL`, so it holds the language built-ins, `structuredClone`, `Symbol.asyncIterator`,
   `Object.defineProperty` and friends, uncurried `WeakMap` and `Map` methods, `Reflect.get`/`set`,
   `Proxy`, the global object), and `primordials_dom.js` at the start of `dom::install`, a copy of
   the first with the DOM values added (`EventTarget`, `Event`, `dispatchEvent`, `queueMicrotask`,
@@ -524,16 +542,12 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   install-time code follows the first invariant, and its methods on prototypes are declared
   `METHOD`. Add its properties, in definition order, to its `install` in Rust and the `lazy` list
   of the surface test, and a trigger for it to the hostile test.
-- **What stays eager, and why.** `ranges.js` (made lazy once, then eager again when it
-  merged with the highlights work: `StaticRange`, `Highlight`, `HighlightRegistry` and
-  `CSS.highlights` are installed with the ranges, read `window.CSS` at install and share the
-  ranges' private state; `interaction.js` also needs the document's selection), `walk.js` and
+- **What stays eager, and why.** `walk.js` and
   traversal (only the core DOM operations that other shims bind at
-  install), `geometry` (`DOMRect` and friends are read by ranges and observers at install and used
-  by layout code), `reader.js` and `xhr.js` (`reader.js` defines `ProgressEvent`, which `xhr.js`
-  reads at install; XHR shares fetch's request machinery), `fetch/api.js` (entered from Rust when
-  a response arrives), fonts, idle and media (entered from Rust by `__lodeFonts`,
-  `__lodeIdle`, `__lodeMediaChange` whatever the page does), and custom elements (`custom.js`
+  install), `geometry` (`DOMRect` and friends are captured for ranges and observers and used
+  by layout code), `fetch/api.js` (entered from Rust when
+  a response arrives), fonts and idle (entered from Rust by `__lodeFonts` and
+  `__lodeIdle` whatever the page does), and custom elements (`custom.js`
   redefines the core `HTMLElement` constructor, `Element.prototype` `localName` and `tagName`
   and `document.createElement`, so every page reaches it). Each would need its readers changed to
   go through `ensure` first, or a split of the binding.
@@ -1301,7 +1315,9 @@ The lazy Intl subset uses embedded English formatting, deterministic comparisons
 segmentation. Locale negotiation resolves to en-US. Full ICU tailoring, calendars and time
 zones are outside this subset. XPath supports HTML case folding, predicates, axes, scalar
 expressions, namespace resolvers and all ten result kinds. There are no variables or namespace
-axis. Iterators observe document revisions independently of the observer queue.
+axis. Iterators observe document revisions independently of the observer queue. XPath
+uses the original DOM getters and attribute slots for traversal, name tests and string values.
+Attribute nodes precede the owner's children and use the owner's revision for invalidation.
 
 Created documents have no browsing context. Opening a document resets listeners and children
 without navigating. Controls coalesce selection notifications. Command buttons dispatch a
@@ -1328,7 +1344,9 @@ or muted compilation has no source, location or sample. The parser has no source
 positions for blocked markup, so those fields remain empty or zero. Style changes
 are reported from the final connected DOM at a rendering update. Listeners receive
 the document event and observers receive the corresponding local report.
-Trusted Types provides the factory and brands. Enforcement of the two policy
+Trusted Types provides the factory and realm-local brands. The factory builds each value
+without invoking a constructor that page code can replace. Introspection uses the document's
+handler table and distinct attribute and element namespaces. Enforcement of the two policy
 directives is still a core task in part 17. Sanitizer removes foreign trees,
 active and raw-text containers, templates and custom elements even if explicitly requested.
 
@@ -1336,7 +1354,12 @@ active and raw-text containers, templates and custom elements even if explicitly
 
 ARIA references are filtered to the same root. ElementInternals defaults remain separate
 from author attributes. The embedding application receives ariaNotify, speech and gamepad
-requests as WebPermission events. Gamepad samples use fixed-point thousandths and a real
+requests as WebPermission events. Host notifications reach the lazy binding through an
+immutable driver. They do not depend on the current page's polling methods. Only secure
+contexts expose the gamepad globals. A slot reuses its actuator while the same device is
+present and invalidates it on removal, replacement or loss of vibration support. Speech end
+events use the UTF-16 length of the text submitted to the host. Gamepad samples use
+fixed-point thousandths and a real
 button press flag. The host can notify a view using gamepads_changed and speech_voices_changed.
 The headless host provides no devices or voices and speech yields a not-allowed error. The
 synchronous host grant acknowledges speech. Completion is delivered at a microtask checkpoint.

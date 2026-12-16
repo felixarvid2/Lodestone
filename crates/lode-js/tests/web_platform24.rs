@@ -198,3 +198,30 @@ fn indexeddb_keys_ranges_and_origin_gate() {
  "#,
     );
 }
+
+#[test]
+fn pattern_parsing_does_not_dispatch_to_page_url_or_regexp_accessors() {
+    check(
+        r###"
+ let calls=0;
+ function unexpected(){calls++;throw Error("page hook")}
+ for(const k of ["protocol","hostname","username","password","pathname","port","hash","search"]){
+     Object.defineProperty(URL.prototype,k,{get:unexpected,configurable:true});
+     Object.defineProperty(Object.prototype,k,{set:unexpected,configurable:true});
+ }
+ RegExp.prototype.exec=unexpected;
+ RegExp.prototype[Symbol.replace]=unexpected;
+ RegExp.prototype[Symbol.search]=unexpected;
+ String.prototype.slice=unexpected;
+ String.prototype.indexOf=unexpected;
+ const p=new URLPattern("https://:sub.example.org:443/files/:id(\\d+)\\?v=:n#tab");
+ const result=p.exec("https://shop.example.org/files/42?v=a#tab");
+ ok(result.hostname.groups.sub==="shop"&&result.pathname.groups.id==="42"&&
+    result.search.groups.n==="a"&&result.port.input==="","match");
+ const nested=new URLPattern({baseURL:"https://shop.example.org/files/",pathname:":id"});
+ ok(nested.exec("../files/log","https://shop.example.org/base/").pathname.groups.id==="log","relative");
+ ok(!nested.test("https://shop.example.org/files/log?"+"x&".repeat(2049)),"URL pair limit");
+ ok(calls===0,"hook");
+ "###,
+    );
+}

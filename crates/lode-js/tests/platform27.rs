@@ -264,3 +264,59 @@ fn xpath_expanded_names_attributes_functions_and_order() {
 "###,
     );
 }
+
+#[test]
+fn xpath_xml_whitespace_infinities_and_attribute_context_axes() {
+    check(
+        r###"
+ const q=(s,n=d)=>d.evaluate(s,n);
+ ok(q("number(1 div 0)").numberValue===Infinity,"positive infinity");
+ ok(q("number(-1 div 0)").numberValue===-Infinity,"negative infinity");
+ ok(q("1 div 0 > 2").booleanValue,"numeric comparison");
+ ok(q("1 div 0 + 2").numberValue===Infinity,"numeric addition");
+ ok(q("normalize-space('  \u00a0 b  c \t ')").stringValue==="\u00a0 b c","preserve NBSP");
+ ok(Number.isNaN(q("number('\u00a01')").numberValue),"XPath whitespace");
+ ok(q("number(' \t -1.5 \n')").numberValue===-1.5,"decimal");
+ const id=d.evaluate("//main/*[1]/@id",d,null,9).singleNodeValue;
+ ok(q("string(following::text()[1])",id).stringValue==="one","attribute before children");
+ ok(q("count(preceding::main)",id).numberValue===0,"ancestor excluded");
+ ok(q("count(parent::*)",id).numberValue===1,"attribute parent");
+ ok(q("count(ancestor::main)",id).numberValue===1,"attribute ancestor");
+ ok(q("count(child::node())",id).numberValue===0,"attribute children");
+ const it=q("//main/*[1]/@*",id);a.title="changed";
+ ok(it.invalidIteratorState,"attribute iterator revision");
+ throws("InvalidStateError",()=>it.iterateNext());
+"###,
+    );
+}
+
+#[test]
+fn xpath_result_kinds_and_resolver_callbacks() {
+    check(
+        r###"
+ const expr=d.createExpression("//main/p"), t=XPathResult;
+ const result=expr.evaluate(d,t.ANY_TYPE);
+ ok(result.resultType===4 && result.iterateNext()===a,"any");
+ for(const type of [4,5,6,7,8,9]){
+     const r=expr.evaluate(d,type,null);
+     ok(r.resultType===type,"kind "+type);
+     if(type<=5){
+         ok(r.iterateNext()===a&&r.iterateNext()===b&&r.iterateNext()===null,"iter "+type);
+         throws("TypeError",()=>r.snapshotItem(0));
+     }else if(type<=7){
+         ok(r.snapshotLength===2&&r.snapshotItem(0)===a&&r.snapshotItem(2)===null,"snap "+type);
+         throws("TypeError",()=>r.iterateNext());
+     }else ok(r.singleNodeValue===a,"single "+type);
+ }
+ ok(expr.evaluate(d,t.STRING_TYPE).stringValue==="one","string");
+ ok(expr.evaluate(d,t.BOOLEAN_TYPE).booleanValue,"boolean");
+ ok(Number.isNaN(expr.evaluate(d,t.NUMBER_TYPE).numberValue),"number");
+ const xml=new DOMParser().parseFromString('<n:root xmlns:n="urn:t"/>',"application/xml");
+ let calls=0;
+ const resolve=name=>{calls++;ok(name==="q","prefix");return "urn:t"};
+ Object.defineProperty(resolve,"nodeType",{get(){throw Error("unexpected read")}});
+ const q=d.createExpression("//q:root",resolve);
+ ok(q.evaluate(xml,9).singleNodeValue===xml.documentElement&&calls===1,"resolver");
+"###,
+    );
+}

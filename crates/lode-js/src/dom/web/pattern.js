@@ -1,13 +1,22 @@
 // Installed lazily (lazy.rs): until the function returns, read built-ins only from the
 // primordials record `P`, define on shared objects only through `share`, use descriptors without
 // prototype and index own elements instead of iterating.
-(function(P,share,match){
+(function(P,share,match,parse){
     "use strict";
-    const URLCtor=P.URL,keys=["protocol","username","password","hostname","port","pathname","search","hash"];
+    const keys=["protocol","username","password","hostname","port","pathname","search","hash"];
     const slots=new P.WeakMap(),def=P.defineProperty,str=P.String,wget=P.weakMapGet,wset=P.weakMapSet,bare=P.setPrototypeOf;
-    const bad=()=>{throw new TypeError("Invalid URLPattern")};
+    const slice=P.stringSlice, index=P.indexString, last=P.lastIndexString, execRe=P.regexpExec;
+    const defaults={__proto__:null,http:"80",https:"443",ws:"80",wss:"443",ftp:"21"};
+    const bad=()=>{throw new P.TypeError("Invalid URLPattern")};
     const limit=v=>{v=str(v);if(v.length>8192)bad();return v};
-    const esc=s=>s.replace(/[\\^$.*+?()[\]{}|]/g,"\\$&");
+    function esc(s){
+        let out="";
+        for(let i=0;i<s.length;i++){
+            if(index("\\^$.*+?()[]{}|",s[i])>=0)out+="\\";
+            out+=s[i];
+        }
+        return out;
+    }
     function compile(s,k,ic){
         const groups=bare([],null),segment=k==="pathname"?"[^/]+?":k==="hostname"?"[^.]+?":".+?";
         let i=0,number=0,source="^",custom=false;
@@ -20,7 +29,7 @@
                 if(c==="[")cls=true;
                 if(c==="]")cls=false;
                 if(!cls&&c===")")return out||bad();
-                if(!cls&&c==="("||c.charCodeAt(0)>127)bad();
+                if(!cls&&c==="("||c>"\x7f")bad();
                 out+=c;
             }
             bad();
@@ -30,27 +39,27 @@
             const braced=s[i]==="{";
             if(braced){
                 i++;
-                while(i<s.length&&!":(*}".includes(s[i]))prefix+=s[i++];
-            }else if(k==="pathname"&&s[i]==="/"&&i+1<s.length&&":(*".includes(s[i+1]))prefix=s[i++];
-            if(s[i]===":"){
-                const m=/^:([a-zA-Z_$][a-zA-Z0-9_$]*)/.exec(s.slice(i));
+                while(i<s.length&&index(":(*}",s[i])<0)prefix+=s[i++];
+            }else if(k==="pathname"&&s[i]==="/"&&i+1<s.length&&index(":(*",s[i+1])>=0)prefix=s[i++];
+            if(i<s.length&&s[i]===":"){
+                const m=execRe(/^:([a-zA-Z_$][a-zA-Z0-9_$]*)/,slice(s,i));
                 if(!m)bad();
                 name=m[1];i+=m[0].length;
             }
-            if(s[i]==="("){atom=group();custom=true}
+            if(i<s.length&&s[i]==="("){atom=group();custom=true}
             else if(name)atom=segment;
-            else if(s[i]==="*"){atom=".*";i++}
+            else if(i<s.length&&s[i]==="*"){atom=".*";i++}
             else if(!braced){
                 let c=s[i++];
                 if(c==="\\"){if(i>=s.length)bad();c=s[i++]}
-                else if(")?+}".includes(c))bad();
+                else if(index(")?+}",c)>=0)bad();
                 source+=esc(c);continue;
             }
             if(braced){
                 while(i<s.length&&s[i]!=="}")suffix+=s[i++];
-                if(s[i++]!=="}")bad();
+                if(i>=s.length||s[i++]!=="}")bad();
             }
-            const m=i<s.length&&"?+*".includes(s[i])?s[i++]:"";
+            const m=i<s.length&&index("?+*",s[i])>=0?s[i++]:"";
             const pre=esc(prefix),post=esc(suffix);
             if(atom===undefined){source+="(?:"+pre+post+")"+m;continue}
             name=name??str(number++);
@@ -67,46 +76,47 @@
         return {__proto__:null,source,groups,custom};
     }
     function url(s,base){
-        const u=base===undefined?new URLCtor(limit(s)):new URLCtor(limit(s),limit(base));
-        return {protocol:u.protocol.slice(0,-1),username:u.username,password:u.password,hostname:u.hostname,
-            port:u.port,pathname:u.pathname,search:u.search.slice(1),hash:u.hash.slice(1)};
+        const data=parse(limit(s),base===undefined?undefined:limit(base)),obj={__proto__:null};
+        for(let i=0;i<keys.length;i++)obj[keys[i]]=data[i];
+        return obj;
     }
     function split(s,baseURL){
-        const obj={baseURL};
+        const obj={__proto__:null,baseURL};
         let depth=0;
         for(let i=0;i<s.length;i++){
             const c=s[i];
-            if(c==="\\"){if(s[i+1]!=="?"||depth){i++;continue}}
+            if(c==="\\"){if(i+1===s.length||s[i+1]!=="?"||depth){i++;continue}}
             if(c==="("||c==="{")depth++;
             if(c===")"||c==="}")depth--;
             if(depth)continue;
-            if(c==="#"){obj.hash=s.slice(i+1);s=s.slice(0,i);break}
+            if(c==="#"){obj.hash=slice(s,i+1);s=slice(s,0,i);break}
             if((c==="\\"||c==="?")&&obj.search===undefined){
-                if(c==="?"&&/([*)}]|:[\w$]+)$/.test(s.slice(0,i)))continue;
-                const j=s.indexOf("#",i);
-                obj.search=s.slice(i+(c==="\\"?2:1),j<0?undefined:j);
-                if(j>=0)obj.hash=s.slice(j+1);
-                s=s.slice(0,i);break;
+                if(c==="?"&&execRe(/([*)}]|:[\w$]+)$/,slice(s,0,i)))continue;
+                const j=index(s,"#",i);
+                obj.search=slice(s,i+(c==="\\"?2:1),j<0?undefined:j);
+                if(j>=0)obj.hash=slice(s,j+1);
+                s=slice(s,0,i);break;
             }
         }
-        const idx=s.indexOf("://");
-        if(idx>=0||s.startsWith("//")){
-            if(idx>=0)obj.protocol=s.slice(0,idx);
-            s=s.slice(idx>=0?idx+3:2);
-            const j=s.indexOf("/");
-            let auth=j<0?s:s.slice(0,j);
-            s=j<0?"":s.slice(j);
-            const at=auth.lastIndexOf("@");
+        const idx=index(s,"://");
+        if(idx>=0||slice(s,0,2)==="//"){
+            if(idx>=0)obj.protocol=slice(s,0,idx);
+            s=slice(s,idx>=0?idx+3:2);
+            const j=index(s,"/");
+            let auth=j<0?s:slice(s,0,j);
+            s=j<0?"":slice(s,j);
+            const at=last(auth,"@");
             if(at>=0){
-                const user=auth.slice(0,at),c=user.indexOf(":",1);
-                obj.username=c<0?user:user.slice(0,c);
-                if(c>=0)obj.password=user.slice(c+1);
-                auth=auth.slice(at+1);
+                const user=slice(auth,0,at),c=index(user,":",1);
+                obj.username=c<0?user:slice(user,0,c);
+                if(c>=0)obj.password=slice(user,c+1);
+                auth=slice(auth,at+1);
             }
-            let p=auth.search(/:(?=[:*(0-9]|$)/);
-            if(auth.startsWith("["))p=auth.indexOf(":",auth.lastIndexOf("]")+1);
-            obj.hostname=p<0?auth:auth.slice(0,p);
-            obj.port=p<0?"":auth.slice(p+1);
+            const port=execRe(/:(?=[:*(0-9]|$)/,auth);
+            let p=port?port.index:-1;
+            if(slice(auth,0,1)==="[")p=index(auth,":",last(auth,"]")+1);
+            obj.hostname=p<0?auth:slice(auth,0,p);
+            obj.port=p<0?"":slice(auth,p+1);
             if(!s&&(obj.hash!==undefined||obj.search!==undefined))s="/";
             if(obj.hash!==undefined)obj.search??="";
         }else if(baseURL===undefined)bad();
@@ -128,14 +138,14 @@
                 continue;
             }
             inherit=false;v=limit(v);
-            if(k==="protocol")v=v.replace(/:$/,"");
-            if(k==="search")v=v.replace(/^\?/,"");
-            if(k==="hash")v=v.replace(/^#/,"");
-            if(k==="pathname"&&b&&!v.startsWith("/")&&!v.startsWith("{/"))v=b.pathname.slice(0,b.pathname.lastIndexOf("/")+1)+v;
-            if(k==="pathname"&&!/[:*{}()\\?+]/.test(v)&&v.startsWith("/"))v=url("https://a.test"+v).pathname;
-            if(k==="hostname"&&!/[:*{}()\\?+]/.test(v)&&v)v=url("https://"+v).hostname;
-            if(k==="protocol"&&!/[:*{}()\\?+]/.test(v))v=v.toLowerCase();
-            if(k==="port"&&v&&/^\d+$/.test(v)&&v==={http:"80",https:"443",ws:"80",wss:"443",ftp:"21"}[obj.protocol])v="";
+            if(k==="protocol"&&v.length&&v[v.length-1]===":")v=slice(v,0,-1);
+            if(k==="search"&&v.length&&v[0]==="?")v=slice(v,1);
+            if(k==="hash"&&v.length&&v[0]==="#")v=slice(v,1);
+            if(k==="pathname"&&b&&slice(v,0,1)!=="/"&&slice(v,0,2)!=="{/")v=slice(b.pathname,0,last(b.pathname,"/")+1)+v;
+            if(k==="pathname"&&!execRe(/[:*{}()\\?+]/,v)&&slice(v,0,1)==="/")v=url("https://a.test"+v).pathname;
+            if(k==="hostname"&&!execRe(/[:*{}()\\?+]/,v)&&v)v=url("https://"+v).hostname;
+            if(k==="protocol"&&!execRe(/[:*{}()\\?+]/,v))v=P.toLower(v);
+            if(k==="port"&&v&&v===defaults[obj.protocol])v="";
             obj[k]=v;
         }
         return obj;
@@ -169,7 +179,7 @@
             if(!v)return null;
             const groups=bare({},null);
             for(let i=0;i<r.groups.length;i++)groups[r.groups[i]]=v[i];
-            result[k]={input:data[k],groups};
+            def(result,k,{__proto__:null,value:{input:data[k],groups},enumerable:true,configurable:true,writable:true});
         }
         return result;
     }

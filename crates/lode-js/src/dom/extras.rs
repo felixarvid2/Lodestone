@@ -18,8 +18,22 @@ pub(super) static POLICY: Binding = Binding {
 };
 pub(super) static TRUSTED: Binding = Binding {
     source: include_str!("trusted.js"),
-    hooks: &[],
+    hooks: &[handler_attribute],
 };
+
+/// Sink introspection uses the handlers supported by this document. It does not
+/// decide whether script may be compiled or run.
+fn handler_attribute(
+    _: &boa_engine::JsValue,
+    args: &[boa_engine::JsValue],
+    _: &mut Context,
+) -> JsResult<boa_engine::JsValue> {
+    let name = args
+        .first()
+        .and_then(boa_engine::JsValue::as_string)
+        .ok_or_else(illegal)?;
+    Ok(super::event_handlers::is_handler_attribute(&name.to_std_string_escaped()).into())
+}
 pub(super) static TYPED_EXTRAS: Binding = Binding {
     source: include_str!("typed_extras.js"),
     hooks: &[],
@@ -104,25 +118,49 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
         .as_object()
         .ok_or_else(illegal)?;
     ctx.insert_data(super::peripherals::State::default());
-    lazy.defer_with(
-        ctx,
-        &PERIPHERALS,
-        &[
+    let secure = super::web::secure(ctx);
+    let mut surface = Vec::new();
+    if secure {
+        surface.extend([
             (&g, "Gamepad", HIDDEN),
             (&g, "GamepadEvent", HIDDEN),
             (&g, "GamepadButton", HIDDEN),
             (&g, "GamepadHapticActuator", HIDDEN),
-            (&g, "SpeechSynthesis", HIDDEN),
-            (&g, "SpeechSynthesisVoice", HIDDEN),
-            (&g, "SpeechSynthesisUtterance", HIDDEN),
-            (&g, "SpeechSynthesisEvent", HIDDEN),
-            (&g, "SpeechSynthesisErrorEvent", HIDDEN),
-            (&nav, "getGamepads", METHOD),
-            (&g, "speechSynthesis", super::lazy::READ_ONLY),
-            (&p.document, "ariaNotify", METHOD),
-            (&p.element, "ariaNotify", METHOD),
-        ],
-        Some(nav.clone().into()),
-    )?;
-    Ok(())
+        ]);
+    }
+    surface.extend([
+        (&g, "SpeechSynthesis", HIDDEN),
+        (&g, "SpeechSynthesisVoice", HIDDEN),
+        (&g, "SpeechSynthesisUtterance", HIDDEN),
+        (&g, "SpeechSynthesisEvent", HIDDEN),
+        (&g, "SpeechSynthesisErrorEvent", HIDDEN),
+    ]);
+    if secure {
+        surface.push((&nav, "getGamepads", METHOD));
+    }
+    surface.extend([
+        (&g, "speechSynthesis", super::lazy::READ_ONLY),
+        (&p.document, "ariaNotify", METHOD),
+        (&p.element, "ariaNotify", METHOD),
+    ]);
+    let target = if secure {
+        nav.clone().into()
+    } else {
+        boa_engine::JsValue::null()
+    };
+    let ensure = lazy.defer_with(ctx, &PERIPHERALS, &surface, Some(target))?;
+    // Host notifications must not invoke a page's replacement of either
+    // public polling method. The driver uses the same permission checks.
+    let run = super::lazy::capture(
+        ctx,
+        "(function(ensure){return function(voices){ensure()(!!voices)}})",
+    )?
+    .as_callable()
+    .ok_or_else(illegal)?
+    .call(&boa_engine::JsValue::undefined(), &[ensure.into()], ctx)?;
+    ctx.register_global_property(
+        boa_engine::js_string!("__lodeDeviceChange"),
+        run,
+        boa_engine::property::Attribute::empty(),
+    )
 }

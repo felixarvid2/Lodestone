@@ -1074,3 +1074,382 @@ fn tree_cursors_stacks_and_aria_lists_use_captured_operations() {
         assert_eq!(result, "true:");
     })
 }
+
+#[test]
+fn range_edit_plans_and_boundary_snapshots_are_private() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        let c = event_loop.js_mut();
+        c.eval(
+            r#"
+            const box=document.createElement("div");
+            box.innerHTML="<b>one</b><i>two</i><span>three</span>";
+            document.body.appendChild(box);
+            const a=box.firstChild.firstChild,b=box.lastChild.firstChild;
+            const app=Reflect.apply,create=document.createRange,read=document.getSelection;
+            function replaced(){throw Error("page hook")}
+            Node.prototype.cloneNode=replaced;
+            CharacterData.prototype.deleteData=replaced;
+            Document.prototype.getSelection=replaced;
+            Document.prototype.createRange=replaced;
+            Promise.prototype.then=replaced;
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(text(c, PATCH), "ok");
+        let report = text(
+            c,
+            r#"
+            __rec.start();
+            const r=app(create,document,[]),s=app(read,document,[]);
+            r.setStart(a,1);r.setEnd(b,2);
+            const copy=r.cloneRange(), clone=r.cloneContents();
+            const same=copy.compareBoundaryPoints(0,r)===0&&copy.intersectsNode(a)&&!r.collapsed;
+            const val=String(r);
+            s.setBaseAndExtent(b,2,a,1);
+            const backwards=s.focusNode===a&&s.anchorNode===b&&s.containsNode(a,true);
+            const fragment=r.extractContents();
+            __rec.stop();
+            [same,val,backwards,clone.textContent,fragment.textContent,box.textContent,
+             r.collapsed,copy.collapsed,s.rangeCount].join("|")+"|"+
+                __rec.leaks([document,a,b,box,r,copy,s,clone,fragment])
+        "#,
+        );
+        assert_eq!(
+            report,
+            "true|netwoth|true|netwoth|netwoth|oree|true|false|1|"
+        );
+    })
+}
+
+#[test]
+fn stream_pipe_budget_follows_the_root_signal_and_recovers_on_settlement() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            const ac=new AbortController(), signal=ac.signal;
+            const follower=new Request("/follow",{signal}).signal;
+            const sources=[],pipes=[];
+            const start=()=>{for(let i=0;i<16;i++){
+                const source=new ReadableStream({start(c){sources.push(c)}});
+                const pipe=source.pipeTo(new WritableStream(),{signal});
+                pipes.push(pipe);
+            }};
+            true"#,
+        )
+        .unwrap();
+        for _ in 0..16 {
+            c.eval("start(); true").unwrap();
+        }
+        c.eval(
+            r#"
+            let result="";
+            const source=new ReadableStream({start(c){c.close()}});
+            const sink=new WritableStream();
+            source.pipeTo(sink,{signal:follower}).catch(e=>result=e.name);
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(
+            text(c, "result+':'+source.locked+':'+sink.locked"),
+            "QuotaExceededError:false:false"
+        );
+        c.eval(
+            r#"
+            sources[128].close();
+            pipes[128].then(()=>source.pipeTo(sink,{signal:follower})).then(()=>result="ok");
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "result"), "ok");
+        for i in (0..256).step_by(16) {
+            c.eval(&format!(
+                "for(let k={i};k<{};k++)if(k!==128)sources[k].close();true",
+                i + 16
+            ))
+            .unwrap();
+        }
+        c.eval(
+            r#"
+            let received;
+            const pending=new ReadableStream().pipeTo(new WritableStream(),{signal:follower});
+            pending.catch(e=>received=e);ac.abort('parent');true"#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "String(received)"), "parent");
+    });
+}
+
+#[test]
+fn stream_promise_chains_do_not_use_page_then_or_species() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            let result="pending",traps=0;
+            function unexpected(){traps++;throw Error("unexpected promise hook")}
+            (async()=>{
+                await 0;
+                try{
+                    Object.defineProperty(Promise,Symbol.species,{get:unexpected});
+                    Promise.prototype.then=unexpected;
+                    const messages=[];
+                    const r=ReadableStream.from(["a","b"]);
+                    const t=new TransformStream({transform(c,k){k.enqueue(c+"!")}});
+                    await r.pipeThrough(t).pipeTo(new WritableStream({write(v){messages.push(v)}}));
+                    result=messages.join("");
+                }catch(e){result=e.name+" "+e.message}
+            })();
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "result+'|'+traps"), "a!b!|0");
+    })
+}
+
+#[test]
+fn private_stream_jobs_do_not_escape_to_a_promise_constructor_getter() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            let out="",hooks=0;
+            Object.defineProperty(Promise.prototype,"constructor",{configurable:true,
+                get(){hooks++;return Promise}});
+            const r=new ReadableStream({start(c){c.enqueue("x");c.close()}});
+            const transform=new TransformStream();
+            const w=new WritableStream({write(v){out+=v},close(){out+="/"}});
+            const done=r.pipeThrough(transform).pipeTo(w);
+            const a=new AbortController();
+            new Blob(["!"]).stream().pipeTo(new WritableStream({write(v){out+=v[0]}}),{signal:a.signal});
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                "[out.includes('x'),out.includes('33'),out.includes('/'),hooks,Object.hasOwn(done,'constructor')].join()"
+            ),
+            "true,true,true,0,false"
+        );
+    });
+}
+
+#[test]
+fn trusted_type_factories_check_receivers_and_never_use_replaceable_parents() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            const t=trustedTypes;
+            let hits=0, calls=0;
+            const policy=t.createPolicy("default",{
+                createHTML(v, a, n){"use strict";if(this===undefined&&a===policy)calls++;return v+n},
+                createScript:s=>s,createScriptURL:s=>s
+            });
+            const rejects=fn=>{try{fn();return false}catch(e){return e instanceof TypeError}};
+            for(const C of [TrustedHTML,TrustedScript,TrustedScriptURL]) {
+                Object.setPrototypeOf(C,class {constructor(){hits++}});
+            }
+            const a=policy.createHTML("a",policy,1), b=policy.createScript("b"), d=policy.createScriptURL("c");
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[hits,calls,a instanceof TrustedHTML,t.isHTML(a),!t.isScript(a),
+                t.isScript(b),t.isScriptURL(d),String(a),JSON.stringify(b),String(d),
+                t.defaultPolicy===policy,t.isScript(t.emptyScript),t.isHTML(t.emptyHTML),
+                rejects(()=>TrustedScript.prototype.toString.call(a)),rejects(()=>t.isHTML.call({},a)),
+                rejects(()=>policy.createHTML()),rejects(()=>t.createPolicy("default",{})),
+                rejects(()=>new TrustedHTML()),rejects(()=>new TrustedTypePolicy()),
+                !t.isHTML(Object.create(a))].join("|")"#
+            ),
+            r#"0|1|true|true|true|true|true|a1|"b"|c|true|true|true|true|true|true|true|true|true|true"#
+        );
+    });
+}
+
+#[test]
+fn trusted_type_info_uses_supported_handlers_and_checks_limits_after_reentry() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            const t=trustedTypes;
+            const rejects=fn=>{try{fn();return false}catch(e){return e instanceof TypeError}};
+            const tooLarge=fn=>{try{fn();return false}catch(e){return e instanceof RangeError}};
+            let full="a"; for(let i=0;i<20;i++)full+=full;
+            const nested=rejects(()=>t.createPolicy("default",{get createHTML(){
+                t.createPolicy("default",{createHTML:s=>s,createScript:s=>full+"z"});
+                return s=>"changed";
+            }}));
+            for(let i=0;i<62;i++)t.createPolicy(String(i));
+            const last=rejects(()=>t.createPolicy("outer",{get createScript(){t.createPolicy("last")}}));
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[nested,last,String(t.defaultPolicy.createHTML("kept")),
+                rejects(()=>t.createPolicy("extra")),tooLarge(()=>t.defaultPolicy.createScript("s")),
+                tooLarge(()=>t.defaultPolicy.createHTML(full+"a")),
+                String(t.defaultPolicy.createHTML(full)).length,t.getAttributeType("button","ONCLICK"),t.getAttributeType("span","only")===null,
+                t.getPropertyType("IFRAME","srcdoc"),t.getPropertyType("script","textContent"),
+                t.getPropertyType("script","SRC")===null,t.getAttributeType("script","SRC"),
+                t.getAttributeType("script","src","urn:other")===null,
+                t.getAttributeType("script","href","http://www.w3.org/2000/svg","http://www.w3.org/1999/xlink")].join("|")"#
+            ),
+            "true|true|kept|true|true|true|1048576|TrustedScript|true|TrustedHTML|TrustedScript|true|TrustedScriptURL|true|TrustedScriptURL"
+        );
+    });
+}
+
+#[test]
+fn reader_avoids_page_promise_hooks_and_abandoned_progress() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            let log="", hooks=0;
+            const replaced=()=>{hooks++;throw 1};
+            Promise.prototype.then=replaced;
+            Object.defineProperty(Promise.prototype,"constructor",{get:replaced});
+            Object.defineProperty(Promise,Symbol.species,{get:replaced});
+            Blob.prototype.arrayBuffer=replaced;
+            const b=new Blob(["hi"]),r=new FileReader();
+            Object.setPrototypeOf(ProgressEvent,class {constructor(){replaced()}});
+            r.onloadstart=function(e){
+                log+="S"+e.total;
+                if(e.total===3)r.abort();
+            };
+            r.onabort=()=>{log+="A"; r.readAsText(b)};
+            r.onprogress=e=>{log+="P"+e.loaded};
+            r.onload=e=>{log+="L"+r.result+(e instanceof ProgressEvent)};
+            r.onloadend=e=>{log+="E"+e.total};
+            r.readAsDataURL(new Blob(["abc"]));
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(
+            text(c, "[log,hooks,r.readyState,r.error===null].join()"),
+            "S3AS2P2LhitrueE2,0,2,true"
+        );
+    });
+}
+
+#[test]
+fn reader_stops_after_progress_or_load_starts_another_read() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            const r=new FileReader(),b=new File(["!"],"a",{type:"text/plain"});
+            let log="";
+            r.onprogress=()=>{log+="P";r.onprogress=null;r.abort()};
+            r.onabort=()=>{log+="A";r.readAsDataURL(b)};
+            r.onload=()=>{log+="L"+r.result;r.onload=null;r.readAsArrayBuffer(b)};
+            r.onloadend=()=>{log+="E"+new Uint8Array(r.result)[0]};
+            r.readAsText(b);
+            try{r.readAsText(b)}catch(e){log+=e.name+"/"}
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(
+            text(c, "log"),
+            "InvalidStateError/PALdata:text/plain;base64,IQ==E33"
+        );
+    });
+}
+
+#[test]
+fn only_a_progress_event_installs_the_reader_for_xhr() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        let probe = r#"["FileReader","ProgressEvent","XMLHttpRequest"].map(
+            k=>typeof Object.getOwnPropertyDescriptor(globalThis,k).get
+        ).join()"#;
+        assert_eq!(text(c, probe), "function,function,function");
+        c.eval("const x=new XMLHttpRequest();x.open('GET','https://a.test/x');true")
+            .unwrap();
+        assert_eq!(text(c, probe), "function,function,undefined");
+        c.eval("x.onloadstart=()=>x.abort();x.send();true").unwrap();
+        assert_eq!(text(c, probe), "undefined,undefined,undefined");
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval("new FileReader();true").unwrap();
+        assert_eq!(text(c, probe), "undefined,undefined,function");
+    });
+}
+
+#[test]
+fn xpath_uses_original_navigation_and_attribute_slots() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            const d=document,p=d.getElementById('p');
+            p.setAttribute('lang','en-US');
+            let calls=0;
+            function trap(){calls++;throw Error("page hook")}
+            function getter(o,k){Object.defineProperty(o,k,{configurable:true,get:trap})}
+            for(const [o,keys] of [[Node.prototype,['nodeType','firstChild','previousSibling','nextSibling',
+                    'ownerDocument','parentNode','textContent','nodeName']],
+                    [Element.prototype,['attributes','localName']]]) {
+                for(const k of keys)if(Object.getOwnPropertyDescriptor(o,k)?.configurable)getter(o,k);
+            }
+            for(const name of ["contains","getRootNode","compareDocumentPosition"])Node.prototype[name]=trap;
+            for(const name of ["getAttribute","getAttributeNames","lookupNamespaceURI"])Element.prototype[name]=trap;
+            Document.prototype.getElementById=trap;
+            getter(Object.prototype,"ownerElement");
+            const q=(s,n=d,t=0)=>d.evaluate(s,n,null,t);
+            const id=q("//p/@id",d,9).singleNodeValue;
+            getter(id,"name");getter(id,"localName");getter(id,"value");
+            getter(id,"nodeType");getter(id,"ownerElement");
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[q("count(//p[@id='p'])").numberValue,q("string(id('p'))").stringValue,
+                q("name(.)",id).stringValue,q("string(.)",id).stringValue,
+                q("name(..)",id).stringValue,q("lang('en')",id).booleanValue,
+                q("name(following::*[1])",id).stringValue,
+                q("name(//li[1]/preceding::p[1])").stringValue,
+                q("count(//li[1]/preceding::ul)").numberValue,
+                q("name(//li[1]/../preceding-sibling::*[1])").stringValue,
+                q("string(//li[1]/following-sibling::li[1])").stringValue,
+                q("//p/@id | //p/@title",p,7).snapshotItem(0)===id,calls].join("|")"#
+            ),
+            "1|x|id|p|p|true|ul|p|0|p|2|true|0"
+        );
+    });
+}
+
+#[test]
+fn named_node_map_and_xpath_share_private_wrappers_on_first_use() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            const d=document;
+            const xml=new DOMParser().parseFromString('<r xmlns:f="urn:t"><p f:k="v"/></r>',"application/xml");
+            const x=xml.documentElement.firstChild;
+            const check=k=>typeof Object.getOwnPropertyDescriptor(globalThis,k).get;
+            const before=check('Attr');
+            const count=xml.evaluate("count(//p)",xml).numberValue;
+            const after=check("NamedNodeMap");
+            const a=xml.evaluate("//p/@f:k",xml,()=>"urn:t",9).singleNodeValue;
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[before,count,after,check("Attr"),x.attributes instanceof NamedNodeMap,
+                a instanceof Attr,a===x.attributes.item(0),a.ownerDocument===xml,
+                a.nodeName,a.prefix,a.localName,a.nodeValue].join("|")"#
+            ),
+            "function|1|function|undefined|true|true|true|true|f:k|f|k|v"
+        );
+    });
+}

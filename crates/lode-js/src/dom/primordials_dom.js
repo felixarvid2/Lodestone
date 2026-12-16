@@ -27,13 +27,11 @@
     record.Document = Document;
     record.page = document;
     record.create = Object.create;
-    record.indexString=base.uncurry(String.prototype.indexOf);
     record.lower = base.uncurry(String.prototype.toLowerCase);
     record.trim = base.uncurry(String.prototype.trim);
     record.cut = base.uncurry(String.prototype.slice);
     record.sort = base.uncurry(Array.prototype.sort);
     record.arrayPrototype = Array.prototype;
-    record.arrayPush = base.uncurry(Array.prototype.push);
     record.arrayShift = base.uncurry(Array.prototype.shift);
     record.isInteger = Number.isInteger;
     record.isSafeInteger = Number.isSafeInteger;

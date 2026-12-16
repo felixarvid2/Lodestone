@@ -118,3 +118,41 @@ fn list_cap_applies_only_to_subscriptions_and_is_reusable() {
         );
     });
 }
+
+#[test]
+fn viewport_events_do_not_install_unused_media_queries_or_call_a_replaced_parent() {
+    run(|js| {
+        js.eval(
+            r#"
+            const pending=()=>typeof Object.getOwnPropertyDescriptor(window,'matchMedia').get;
+            const order=[];
+            window.onresize=()=>order.push(innerWidth,pending());
+        "#,
+        )
+        .unwrap();
+        resize(js, 500., 800., 1.);
+        assert_eq!(
+            js.eval("order.join(':')"),
+            Ok(Value::String("500:function".into()))
+        );
+        js.eval(
+            r#"
+            function replaced(){throw Error("unexpected page call")}
+            Object.setPrototypeOf(MediaQueryList,replaced);
+            Object.setPrototypeOf(MediaQueryListEvent,replaced);
+            Object.setPrototypeOf(ScreenOrientation,replaced);
+            const m=matchMedia('(min-width:600px)');
+            m.onchange=e=>order.push(e instanceof MediaQueryListEvent,e.matches,e.isTrusted);
+            screen.orientation.onchange=()=>order.push(screen.orientation.type);
+        "#,
+        )
+        .unwrap();
+        resize(js, 900., 500., 1.);
+        assert_eq!(
+            js.eval("order.join(':')"),
+            Ok(Value::String(
+                "500:function:900:undefined:landscape-primary:true:true:true".into()
+            ))
+        );
+    });
+}

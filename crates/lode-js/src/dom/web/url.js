@@ -19,14 +19,28 @@
     put("entries", entries);
     put(iterator, entries);
     put("keys", function* keys() {
-        for (const p of apply(entries, this, [])) yield p[0];
+        for (let i=0;;i++) {
+            const p=pair(this,i);
+            if (!p) return;
+            yield p[0];
+        }
     });
     put("values", function* values() {
-        for (const p of apply(entries, this, [])) yield p[1];
+        for (let i=0;;i++) {
+            const p=pair(this,i);
+            if (!p) return;
+            yield p[1];
+        }
     });
     put("forEach", function forEach(callback, receiver = undefined) {
         if (typeof callback !== "function") throw new Type("Expected a callback");
-        for (const p of apply(entries, this, [])) apply(callback, receiver, [p[1], p[0], this]);
+        // A callback can mutate the list. Read the live pair by index but
+        // do not dispatch through a page-replaceable generator prototype.
+        for (let i=0;;i++) {
+            const p=pair(this,i);
+            if (!p) return;
+            apply(callback,receiver,[p[1],p[0],this]);
+        }
     });
     // Normalize records and sequences without retaining any user objects.
     return function (init, maxPairs, maxUnits) {
@@ -42,12 +56,13 @@
         if (method == null) {
             const names = keys(init);
             if (names.length > maxPairs) throw new Range("Too many URL parameters");
-            for (const name of names) {
+            for (let i=0;i<names.length;i++) {
+                const name=names[i];
                 push(name);
                 push(init[name]);
             }
         } else {
-            for (const p of { [iterator]() { return apply(method, init, []); } }) {
+            for (const p of { __proto__:null, [iterator]() { return apply(method, init, []); } }) {
                 if (p === null || (typeof p !== "object" && typeof p !== "function"))
                     throw new Type("Expected a parameter pair");
                 let count = 0;

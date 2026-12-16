@@ -549,16 +549,21 @@ fn lazily_installed_bindings_work_under_a_policy_without_unsafe_eval() {
     big_stack(|| {
         // Canvas and style sheets are installed on first use (lode_js::dom::lazy), by the host and
         // not through eval: a policy that blocks eval does not block them.
+        // Give each first-use install its own ordinary script deadline on
+        // the same page. Check that the policy is still active in each script.
         let html = r#"<style>p { color: red }</style><canvas width=2 height=2></canvas><script>
             try { eval("1") } catch (e) { console.log(e.name) }
             const g = document.querySelector('canvas').getContext('2d');
             g.fillRect(0, 0, 1, 1);
-            console.log(g.getImageData(0, 0, 1, 1).data[3], typeof ImageData,
-                document.styleSheets.length, document.styleSheets[0].cssRules[0].selectorText);
+            const pixel = g.getImageData(0, 0, 1, 1).data[3], imageType = typeof ImageData;
+            </script><script>
+            try { eval("1") } catch (e) { console.log(e.name) }
+            console.log(pixel, imageType, document.styleSheets.length,
+                document.styleSheets[0].cssRules[0].selectorText);
             </script>"#;
         check(
             setup(html, "script-src 'unsafe-inline'"),
-            &["EvalError", "255 function 1 p"],
+            &["EvalError", "EvalError", "255 function 1 p"],
         );
     });
 }

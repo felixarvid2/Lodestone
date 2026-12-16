@@ -1,28 +1,15 @@
 // Async XHR uses exactly the Fetch entry point, its response filtering and
 // its real abort hook. A stale completion cannot affect a reopened object.
-(function (fetch, Request, Controller) {
+(function (P,share,K) {
     "use strict";
-    const bind = fn => Function.call.bind(fn);
-    const get = bind(WeakMap.prototype.get), set = bind(WeakMap.prototype.set);
-    const dispatch = bind(EventTarget.prototype.dispatchEvent);
-    const listen = bind(EventTarget.prototype.addEventListener);
-    const unlisten = bind(EventTarget.prototype.removeEventListener);
-    const append = bind(Headers.prototype.append), header = bind(Headers.prototype.get);
-    const each = bind(Headers.prototype.forEach);
-    const cancel = bind(Controller.prototype.abort);
-    const signal = bind(Object.getOwnPropertyDescriptor(Controller.prototype,"signal").get);
-    const EventCtor = Event, Exception = DOMException, Invalid = TypeError;
-    const define = Object.defineProperty, str = String, parse = JSON.parse;
-    const timer = setTimeout, clear = clearTimeout, now = performance.now, min = Math.min;
-    const slots = new WeakMap();
-    const isSafe = Number.isSafeInteger, exec = bind(RegExp.prototype.exec);
-    // The request and response are internal: read them with the getters of the shim's classes,
-    // taken here, never with the page's.
-    const field = (C, k) => bind(Object.getOwnPropertyDescriptor(C.prototype, k).get);
-    const requestHeaders = field(Request, "headers"), requestMethod = field(Request, "method");
-    const responseHeaders = field(Response, "headers"), responseStatus = field(Response, "status");
-    const responseStatusText = field(Response, "statusText"), responseUrl = field(Response, "url");
-    const progress = globalThis.__lodeProgressEvent;
+    const get=P.weakMapGet,set=P.weakMapSet,slots=new P.WeakMap();
+    const dispatch=P.dispatchEvent,listen=P.addEventListener,unlisten=P.removeEventListener;
+    const EventCtor=P.Event,Exception=P.DOMException,Invalid=P.TypeError;
+    const define=P.defineProperty,str=P.String,parse=P.parse;
+    const isSafe=P.isSafeInteger,exec=P.regexpExec;
+    const {Request,Controller,readXHR,progress,timer,clear,now,min,append,header,each,
+        cancel,signal,requestHeaders,requestMethod,responseHeaders,responseStatus,
+        responseStatusText,responseUrl}=K;
     function state(xhr) {
         const s=get(slots,xhr);
         if (!s) throw new Invalid("Illegal invocation");
@@ -74,15 +61,15 @@
     async function send(xhr,s,active,body) {
         let response, result, total=0;
         try {
-            response=await fetch(s.request,{__proto__:null,body,credentials:s.credentials?"include":"same-origin",
-                signal:signal(active.controller)});
+            response=(await readXHR.send(s.request,{__proto__:null,body,credentials:s.credentials?"include":"same-origin",
+                signal:signal(active.controller)})).response;
             if (s.active!==active) return;
             s.incoming=response;
             transition(xhr,s,2);
             if (s.active!==active) return;
             const size=header(responseHeaders(response),"content-length");
             if (size!==null && exec(/^[0-9]+$/,size) && isSafe(+size)) total=+size;
-            result=readXHR(response);
+            result=readXHR.read(response);
         } catch (_) {
             fail(xhr,s,active,"error");
             return;
@@ -106,7 +93,7 @@
         fire(xhr,"load",loaded,total);
         fire(xhr,"loadend",loaded,total);
     }
-    class XMLHttpRequest extends EventTarget {
+    class XMLHttpRequest extends P.EventTarget {
         constructor() {
             super();
             set(slots,this,{__proto__:null,ready:0,active:null,request:null,type:"",timeout:0,credentials:false,
@@ -195,7 +182,9 @@
         define(proto,names[i],{__proto__:null,value:i,enumerable:true});
         define(XMLHttpRequest,names[i],{__proto__:null,value:i,enumerable:true});
     }
-    for (const type of ["readystatechange","loadstart","progress","load","error","abort","timeout","loadend"]) {
+    const events=["readystatechange","loadstart","progress","load","error","abort","timeout","loadend"];
+    for(let i=0;i<events.length;++i){
+        const type=events[i];
         define(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
             get(){return state(this).handlers[type] ?? null},
             set(fn) {
@@ -206,5 +195,5 @@
             }
         });
     }
-    define(globalThis,"XMLHttpRequest",{__proto__:null,value:XMLHttpRequest,configurable:true,writable:true});
-})(fetch, Request, AbortController);
+    share(P.global,"XMLHttpRequest",{__proto__:null,value:XMLHttpRequest,configurable:true,writable:true});
+})

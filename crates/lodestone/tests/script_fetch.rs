@@ -1547,13 +1547,26 @@ fn beacons_use_connect_src_and_cross_origin_json_needs_a_preflight() {
             });
             m.respond(API, 200, &[], b"denied")
                 .respond("https://a.test/sync", 200, &[], b"sync");
-            assert!(v.evaluate_script(r#"console.log(navigator.sendBeacon('https://b.test/api',new Blob(['{}'],{type:'application/json'})));fetch('/sync').then(()=>console.log('sync'))"#));
+            // Beacons are not load-blocking subresources. An independent
+            // fetch can finish first on another worker. A full-budget
+            // keepalive probe can start only after this beacon's two bytes
+            // have been released, including when CSP or preflight refused it.
+            assert!(v.evaluate_script(
+                r#"
+                const data=new Blob(['{}'],{type:'application/json'});
+                console.log(navigator.sendBeacon('https://b.test/api',data));
+                const full=new Uint8Array(65536);
+                function probe(){
+                    if(!navigator.sendBeacon('/sync',full)){
+                        setTimeout(probe,1);
+                        return;
+                    }
+                    console.log('sync');
+                }
+                probe();
+            "#
+            ));
             assert_eq!(wait(&mut v, 2), ["true", "sync"]);
-            let deadline = Instant::now() + Duration::from_secs(8);
-            while v.pending_subresources() > 0 {
-                assert!(Instant::now() < deadline);
-                v.pump(Instant::now());
-            }
             let calls = m.calls();
             let methods: Vec<_> = calls
                 .iter()
@@ -1981,5 +1994,98 @@ fn detached_images_keep_the_loaders_origin_and_canvas_taint_decisions() {
         let mut v = view(mock.clone(), None);
         assert_eq!(wait(&mut v, 1), ["SecurityError false 2"]);
         assert_eq!(mock.calls().len(), 2);
+    });
+}
+
+#[test]
+fn xhr_uses_the_private_fetch_response_even_if_the_page_replaces_promise_hooks() {
+    big_stack(|| {
+        let (mut v, m) = setup("<p>xhr</p>");
+        m.respond("https://a.test/x", 200, &[("content-length", "2")], b"ok");
+        assert!(v.evaluate_script(r#"
+            let traps=0;
+            Object.defineProperty(Promise.prototype,"constructor",{get(){traps++;return Promise}});
+            Object.defineProperty(Response.prototype,"then",{get(){traps++}});
+            Object.defineProperty(Object.prototype,"then",{get(){
+                if(typeof this.takeBytes==="function")traps++
+            }});
+            const RealEvent=Event;
+            globalThis.ProgressEvent=class {constructor(){traps++}};
+            globalThis.Request=globalThis.Response=globalThis.AbortController=class {constructor(){traps++}};
+            globalThis.fetch=()=>{traps++};
+            const x=new XMLHttpRequest();
+            x.open("GET","/x");
+            x.onload=e=>console.log(x.responseText,x.status,e instanceof RealEvent,e.loaded,e.total,traps);
+            x.onerror=()=>console.log("failed",traps);
+            x.send();
+        "#));
+        assert_eq!(wait(&mut v, 1), ["ok 200 true 2 2 0"]);
+        assert_eq!(m.calls().len(), 2);
+        assert_eq!(m.calls()[1].url.path(), "/x");
+    });
+}
+
+#[test]
+fn half_duplex_abort_cannot_be_blocked_or_faked_by_a_page_listener() {
+    big_stack(|| {
+        let (mut v, m) = setup("<p>cancel</p>");
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+            const ac=new AbortController();
+            let reason="none";
+            const s=new ReadableStream({cancel(e){reason=e}});
+            const r=new Request("/denied",{method:"POST",signal:ac.signal,duplex:"half",body:s});
+            r.signal.addEventListener("abort",e=>e.stopImmediatePropagation());
+            const p=r.bytes();
+            r.signal.dispatchEvent(new Event("abort"));
+            console.log(reason,s.locked);
+            p.then(()=>console.log("unexpected"),e=>console.log(e,reason,s.locked));
+            ac.abort("stopped");
+        "#
+            ),
+            ["none true", "stopped stopped false"]
+        );
+        assert_eq!(m.calls().len(), 1);
+        assert_eq!(m.calls()[0].url.as_str(), PAGE);
+    });
+}
+
+#[test]
+fn streamed_upload_and_blob_body_reads_use_original_byte_operations() {
+    big_stack(|| {
+        let (mut v, m) = setup("<p>bytes</p>");
+        m.respond("https://a.test/upload", 200, &[], b"OK");
+        assert!(v.evaluate_script(r#"
+            let leaks=0;
+            const promiseThen=Function.call.bind(Promise.prototype.then);
+            const replaced=()=>{leaks++;throw 1};
+            Promise.prototype.then=replaced;
+            Blob.prototype.arrayBuffer=Blob.prototype.text=replaced;
+            ReadableByteStreamController.prototype.enqueue=ReadableByteStreamController.prototype.close=replaced;
+            Object.defineProperty(Uint8Array,Symbol.hasInstance,{value:replaced});
+            Object.defineProperty(Object.prototype,"then",{get(){
+                if(Object.hasOwn(this,"done")||typeof this.takeBytes==="function")leaks++
+            }});
+            const s=new ReadableStream({start(c){c.enqueue(new Uint8Array([65,66]));c.close()}});
+            const done=fetch("/upload",{method:"POST",duplex:"half",body:s});
+            promiseThen(done,r=>{promiseThen(r.text(),v=>console.log(v,leaks,s.locked))},e=>console.log("failed",leaks));
+            const b=new Blob(['{"value":42}']);
+            const json=new Response(b).json();
+            promiseThen(json,v=>console.log(v.value,Object.hasOwn(json,"constructor")));
+            const r=new Response(b);
+            const body=r.body;
+            promiseThen(r.text(),v=>console.log(v,body.locked));
+        "#));
+        let out = wait(&mut v, 3);
+        assert!(
+            out.contains(&"42 false".into())
+                && out.contains(&"OK 0 false".into())
+                && out.contains(&r#"{"value":42} false"#.into()),
+            "{out:?}"
+        );
+        assert_eq!(m.calls().len(), 2);
+        assert_eq!(m.calls()[1].body.as_deref(), Some(b"AB".as_slice()));
     });
 }

@@ -1,27 +1,25 @@
-// Trusted bootstrap, sharing the normal event target, listener and dispatch machinery.
-(function (init, matches, changes, size) {
+// Installed on first use. Viewport dimensions keep their original getters
+// in media.rs. A host frame calls the driver only after a list has a listener
+// or the page has read the orientation.
+(function (P, share, init, matches, changes, size, watch) {
     "use strict";
-    const key = {}, lists = new WeakMap(), events = new WeakMap();
-    const bind = fn => Function.call.bind(fn);
-    const get = bind(WeakMap.prototype.get), set = bind(WeakMap.prototype.set);
-    const call = bind(Function.prototype.call);
-    const listen = bind(EventTarget.prototype.addEventListener);
-    const remove = bind(EventTarget.prototype.removeEventListener);
-    const dispatch = bind(EventTarget.prototype.dispatchEvent);
-    const setPrototype = Object.setPrototypeOf, define = Object.defineProperty;
-    const stringify = String, ErrorCtor = TypeError;
+    const lists = new P.WeakMap(), events = new P.WeakMap();
+    const get = P.weakMapGet, set = P.weakMapSet, apply = P.reflectApply;
+    const listen = P.addEventListener, remove = P.removeEventListener;
+    const dispatch = P.dispatchEvent, setPrototype = P.setPrototypeOf;
+    const stringify = P.String, ErrorCtor = P.TypeError;
+    const Target = P.EventTarget, EventCtor = P.Event;
+    function publish(name,value){
+        share(P.global,name,{__proto__:null,value,configurable:true,writable:true});
+    }
     function state(map, obj) {
         const s = get(map, obj);
         if (!s) throw new ErrorCtor("Illegal invocation");
         return s;
     }
 
-    class MediaQueryList extends EventTarget {
-        constructor(token, value) {
-            if (token !== key) throw new ErrorCtor("Illegal constructor");
-            super();
-            set(lists, this, {media: init(this, value), handler: null, wrapper: null});
-        }
+    class MediaQueryList extends Target {
+        constructor() { throw new ErrorCtor("Illegal constructor"); }
         get media() { return state(lists, this).media; }
         get matches() { return matches(this); }
         addListener(callback) { state(lists, this); listen(this, "change", callback); }
@@ -35,51 +33,51 @@
                 return;
             }
             if (!s.wrapper) {
-                const f = e => call(s.handler, this, e);
+                const f = e => apply(s.handler, this, [e]);
                 listen(this, "change", f);
                 s.wrapper = f;
             }
             s.handler = value;
         }
     }
-    class MediaQueryListEvent extends Event {
+    class MediaQueryListEvent extends EventCtor {
         constructor(type, options = {}) {
             super(type, options);
             const media = options?.media;
-            set(events, this, {media: media === undefined ? "" : stringify(media), matches: !!options?.matches});
+            set(events, this, {__proto__:null, media: media === undefined ? "" : stringify(media), matches: !!options?.matches});
         }
         get media() { return state(events, this).media; }
         get matches() { return state(events, this).matches; }
     }
     function matchMedia(query) {
         if (!arguments.length) throw new ErrorCtor("Expected a media query");
-        return new MediaQueryList(key, query);
+        const list=setPrototype(new Target(),MediaQueryList.prototype);
+        set(lists,list,{__proto__:null,media:init(list,query),handler:null,wrapper:null});
+        return list;
     }
-    for (const [name, value] of [["matchMedia", matchMedia], ["MediaQueryList", MediaQueryList],
-        ["MediaQueryListEvent", MediaQueryListEvent]]) {
-        define(globalThis, name, {__proto__:null,value, writable:true, configurable:true});
-    }
-    for (const [name, index] of [["innerWidth", 0], ["innerHeight", 1], ["devicePixelRatio", 2]]) {
-        define(globalThis, name, {__proto__:null,get: () => size(index), enumerable:true, configurable:true});
-    }
+    publish("matchMedia",matchMedia);
+    publish("MediaQueryList",MediaQueryList);
+    publish("MediaQueryListEvent",MediaQueryListEvent);
 
-    const round=Math.round, max=Math.max, EventCtor=Event, Exception=DOMException;
-    function coarse(i){return max(100,round(size(i)/100)*100)}
+    const round=P.mathRound, Exception=P.DOMException;
+    function coarse(i){const v=round(size(i)/100)*100;return v<100?100:v}
     function landscape(){return coarse(0)>coarse(1)}
-    let changeHandler=null, last=null;
-    class ScreenOrientation extends EventTarget{
+    let last=null;
+    const handlers=new P.WeakMap();
+    class ScreenOrientation extends Target{
         get angle(){return landscape()?90:0}
         get type(){return landscape()?"landscape-primary":"portrait-primary"}
         async lock(){throw new Exception("Unavailable","NotSupportedError")}
         unlock(){}
-        get onchange(){return changeHandler}
+        get onchange(){return get(handlers,this)??null}
         set onchange(v){
-            if(changeHandler)remove(this,"change",changeHandler);
-            changeHandler=typeof v==="function"?v:null;
-            if(changeHandler)listen(this,"change",changeHandler);
+            const previous=get(handlers,this),next=typeof v==="function"?v:null;
+            if(previous)remove(this,"change",previous);
+            if(next)listen(this,"change",next);
+            set(handlers,this,next);
         }
     }
-    const orientation=new ScreenOrientation();
+    const orientation=setPrototype(new Target(),ScreenOrientation.prototype);
     class Screen{
         get width(){return coarse(0)}
         get height(){return coarse(1)}
@@ -87,21 +85,21 @@
         get availHeight(){return coarse(1)}
         get colorDepth(){return 24}
         get pixelDepth(){return 24}
-        get orientation(){if(last===null)last=landscape();return orientation}
+        get orientation(){if(last===null){last=landscape();watch()}return orientation}
     }
     const screen=new Screen();
-    define(globalThis,"screen",{__proto__:null,get:()=>screen,configurable:true});
-    define(globalThis,"Screen",{__proto__:null,value:Screen,configurable:true,writable:true});
-    define(globalThis,"ScreenOrientation",{__proto__:null,value:ScreenOrientation,configurable:true,writable:true});
+    share(P.global,"screen",{__proto__:null,get:()=>screen,configurable:true});
+    publish("Screen",Screen);
+    publish("ScreenOrientation",ScreenOrientation);
     // Only the host can supply a batch. Calling the driver from script is a no-op.
     return function () {
         const batch = changes();
         if (!batch) return;
-        if(last!==null&&last!==landscape()){last=landscape();dispatch(orientation,new EventCtor('change'))}
+        if(last!==null&&last!==landscape()){last=landscape();dispatch(orientation,new EventCtor("change",{__proto__:null}))}
         for (let i = 0; i < batch.length; i += 3) {
             const list = batch[i], event = batch[i+2];
             setPrototype(event, MediaQueryListEvent.prototype);
-            set(events, event, {media: state(lists, list).media, matches: batch[i+1]});
+            set(events, event, {__proto__:null, media: state(lists, list).media, matches: batch[i+1]});
             dispatch(list, event);
         }
     };

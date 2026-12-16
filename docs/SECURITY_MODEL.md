@@ -1668,6 +1668,15 @@ Default stream queues allow 1024 chunks and 2 MiB of string or binary
 storage per stream. A view charges its backing buffer. Object chunks are
 counted by reference. Up to 1024 reads may be pending at once.
 
+A root abort signal and its request followers share 256 active subscriptions across stream
+pipes and half-duplex uploads. An operation over this limit rejects with `QuotaExceededError` before acquiring
+locks. Completion and cancellation release the subscription. Interrupts use the private signal
+reason, independent of synthetic events, overridden listener methods and event propagation.
+Stream, reader, writer and controller brands are distinct. Built-in transforms and tees use
+the original controller methods. Stream job ordering uses private promises independently of
+changes to a writer's public promise. The implementation never pins a constructor on a
+promise supplied by a source, sink or transformer.
+
 ### Canvas 2D
 
 Canvas backing storage is limited to the image decoder's maximum side and pixel count,
@@ -1974,7 +1983,9 @@ locale lookup runs. Locale lists take up to 64 names of 128 UTF-16 units. Format
 accepts 1,024 entries and 65,536 units. Segmentation accepts 65,536 units and 16,384 parts.
 XPath bounds each expression to 4,096 units, 512 tokens and 32 nesting levels, each set to
 4,096 nodes and traversal and pair comparison to 65,536 visits or pairs. Concatenation,
-substring, string-length and translation work are bounded to 1,048,576 units or comparisons.
+substring, string-length, normalize-space and translation work are bounded to 1,048,576 units
+or comparisons. The lazily installed NamedNodeMap caches at most 1,024 Attr wrappers per
+element, matching the attribute count limit. XPath uses the same cache.
 
 Created documents share the inert parser's 16-document budget. Doctype public and system
 identifiers share 16 KiB. Whole-text reads stop at 16 Mi UTF-16 units. State-preserving moves
@@ -2015,10 +2026,12 @@ import. No configuration enables foreign content, active markup, event attribute
 
 All host requests use the document permission handler and its 128-request budget.
 Announcements accept 1,024 bytes and eight messages per second. Headless announcements
-are dropped. Gamepads require a secure context and a host-confirmed physical button press.
+are dropped. The gamepad interfaces and polling method are exposed only in secure contexts.
+Snapshots require a host-confirmed physical button press.
 At most four slots with 128-byte IDs, 16 axes and 32 buttons are sampled. Axes and button
 values are clamped. Haptics need a reported actuator and an explicit grant and stop at
-5,000 ms. Speech accepts 32 voices with 128-byte names, 64-byte languages and 256-byte URIs.
+5,000 ms. A disconnected or replaced pad's actuator cannot target a new device in the same
+slot. The current actuator identity is checked after option conversion. Speech accepts 32 voices with 128-byte names, 64-byte languages and 256-byte URIs.
 Each utterance takes at most 8,192 bytes of text. The queue holds 16 entries. Speaking
 consumes transient native activation. No synthetic event can supply it.
 
@@ -2026,6 +2039,8 @@ Fetch accepts up to 16 concurrent half-duplex body reads, each bounded to 4,096 
 and 1 MiB total. The body is buffered before passing to the core for validation and dispatch.
 Streaming bodies cannot use keepalive or no-cors. Keepalive and beacons share the existing
 65,536-byte in-flight budget. Each signal supports up to 256 dependent request signals.
+Upload interruption uses the same private subscription pool as stream pipes. The host
+receives bytes only after the read completes and the abort state is checked again.
 
 ### JavaScript evaluation gate (`lode-js`, D11)
 
@@ -2146,19 +2161,21 @@ on the documents that scripts can create and modify.
   `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) and a
   superclass a page swaps under a derived interface never receive an internal object from the
   audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
-  fonts, SVG, patterns, validation, channels, tree walking, ARIA, `IndexedDB` requests, transaction snapshots,
+  fonts, SVG, patterns, validation, channels, tree walking, ARIA, media, layout observers,
+  `URLSearchParams`, `URLPattern`, streams and compression transformers, `IndexedDB` requests,
+  transaction snapshots,
   keys and cursor state, fetch, `Headers`,
   `FormData`, `Request`, `Response`, XHR, abort signals, file reader, drag and clipboard data,
   blob, structured clone, cookie store, idle callbacks, user timing, the timeline's entry buffers,
-  highlights, custom element definitions and Web Crypto key records): they call
+  range edit plans, selection state, highlights, custom element definitions and Web Crypto key
+  records): they call
   originals captured before any page script and loop by index over prototype-less internal arrays
   and records. `tests/call_time_builtins.rs` includes a cookie jar and a database area. The
   events these bindings fire themselves (progress, font loading, cookie change, version change,
   drag, clipboard, toggle and composition) are made by the original
   parent constructor, and every init record they hand an event constructor has no prototype, so
-  that a parent the page swaps under the interface never runs. Not yet audited: the
-  `Range` and `Selection` part of ranges, media and URL, plus `await` and `.then`
-  on internal promises (fetch, XHR, file reader). The
+  that a parent the page swaps under the interface never runs. The remaining promise audit
+  covers `await` and `.then` in fetch, XHR and file reader. The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the
   painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not
@@ -2345,7 +2362,13 @@ these facts:
     1024 rounds per checkpoint and uses the existing microtask and execution limits.
   - `matchMedia` accepts up to 4096 UTF-8 bytes per query, subject to the CSS parser's
     media limits. At most 256 lists per realm can subscribe to changes. The host batches
-    viewport changes until the next pump and uses normal event dispatch limits.
+    viewport changes until the next pump and uses normal event dispatch limits. The media
+    binding installs on first use. The window and visual viewport still receive resize events
+    without a query listener. Orientation observation starts when the page reads the orientation.
+  - Resize and intersection observers together allow 64 active observers and 256 targets per
+    realm. An intersection observer takes at most 256 thresholds and a root margin of at most
+    256 trimmed UTF-16 units. Geometry sampling uses the native rectangle values and dispatch
+    transfers only complete batches of entries to callbacks.
   - Timers, animation frames and promise jobs run from `View::pump` (512 live timers and 512
     queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
     starting tasks (and cuts a frame) after **16 ms** of wall-clock time

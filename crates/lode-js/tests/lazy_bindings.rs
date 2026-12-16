@@ -48,6 +48,10 @@ impl Page {
 }
 
 fn context(eager: bool, limits: Limits) -> Page {
+    page_with_security(eager, limits, true)
+}
+
+fn page_with_security(eager: bool, limits: Limits, secure: bool) -> Page {
     lode_js::dom::lazy::set_eager_bindings(eager);
     let d = lode_html::parse_document(
         "<!doctype html><style>p { color: red }</style><body><canvas width=4 height=3></canvas>",
@@ -55,6 +59,7 @@ fn context(eager: bool, limits: Limits) -> Page {
     .document;
     let mut el = EventLoop::new(limits, LoopLimits::default());
     let c = el.js_mut();
+    c.set_secure_context(secure);
     c.attach_document(Rc::new(RefCell::new(d))).unwrap();
     c.attach_fetch(Rc::new(NoNetwork)).unwrap();
     lode_js::dom::lazy::set_eager_bindings(false);
@@ -85,7 +90,9 @@ const NAMES: &str = r#"(() => {
         "TransformStream", "TransformStreamDefaultController", "TextEncoderStream",
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
-        "NodeIterator", "NodeFilter", "XPathExpression", "XPathEvaluator", "XPathResult"];
+        "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
+        "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "Range", "Selection", "CaretPosition", "getSelection",
+        "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
     out.push("global:" + g.map(flags(globalThis)).join(","));
@@ -109,15 +116,21 @@ const SHAPES: &str = r#"(() => {
         return k + "=" + v + "e" + d.enumerable + "c" + d.configurable;
     };
     const out = [], g = Object.getOwnPropertyNames(globalThis).slice(START, START+BATCH);
-    out.push("global:" + g.map(k => shape(globalThis, k)).join(","));
+    const offset = OFFSET, end = offset + CHUNK;
+    let more = false;
+    if (!offset) out.push("global:" + g.map(k => shape(globalThis, k)).join(","));
     for (const n of g) {
         const d = Object.getOwnPropertyDescriptor(globalThis, n);
         if (!("value" in d) || typeof d.value !== "function") continue;
         const p = Object.getOwnPropertyDescriptor(d.value, "prototype");
-        if (p && p.value && typeof p.value === "object")
-            out.push(n + ":" + Object.getOwnPropertyNames(p.value).map(k => shape(p.value, k)).join(","));
+        if (p && p.value && typeof p.value === "object") {
+            const keys = Object.getOwnPropertyNames(p.value);
+            if (keys.length > end) more = true;
+            if (!offset || keys.length > offset)
+                out.push(n + ":" + keys.slice(offset,end).map(k => shape(p.value, k)).join(","));
+        }
     }
-    return out.join("\n");
+    return (more ? "+" : ".") + out.join("\n");
 })()"#;
 
 /// Inspect the complete surface in bounded runs. Each run keeps the ordinary
@@ -126,26 +139,52 @@ fn shapes(c: &mut Page) -> Vec<String> {
     let count = text(c, "String(Object.getOwnPropertyNames(globalThis).length)")
         .parse::<usize>()
         .unwrap();
-    // CSSStyleDeclaration alone has hundreds of descriptors. Limit its neighbors
-    // without reducing coverage or changing the normal script deadline.
+    // CSSStyleDeclaration alone has hundreds of descriptors. Bound both the
+    // global batch and each prototype slice without skipping any descriptor.
     const BATCH: usize = 16;
-    let probe = SHAPES.replace("BATCH", &BATCH.to_string());
-    (0..count)
-        .step_by(BATCH)
-        .map(|start| text(c, &probe.replace("START", &start.to_string())))
-        .collect()
+    const CHUNK: usize = 96;
+    let probe = SHAPES
+        .replace("BATCH", &BATCH.to_string())
+        .replace("CHUNK", &CHUNK.to_string());
+    let mut results = Vec::new();
+    for start in (0..count).step_by(BATCH) {
+        let group = probe.replace("START", &start.to_string());
+        for offset in (0..).step_by(CHUNK) {
+            let page = text(c, &group.replace("OFFSET", &offset.to_string()));
+            let more = page.starts_with('+');
+            results.push(page);
+            if !more {
+                break;
+            }
+        }
+    }
+    results
 }
 
-/// Trigger all binding groups. Give each batch the same per-script deadline as
-/// a normal page, independently of how many groups the engine exposes.
+/// Exercise every binding under the normal page deadline. Use one script per
+/// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
-        "typeof Gamepad + typeof CSSTransformValue + typeof TrustedHTML",
-        "typeof ReportingObserver + typeof Sanitizer + typeof TextTrack",
-        "typeof ImageData + typeof CSSRule",
-        "typeof indexedDB + typeof URLPattern",
-        "typeof WritableStream + typeof IntersectionObserver",
-        "typeof XPathResult + typeof Intl + typeof TreeWalker",
+        "typeof Gamepad",
+        "typeof CSSTransformValue",
+        "typeof TrustedHTML",
+        "typeof ReportingObserver",
+        "typeof Sanitizer",
+        "typeof TextTrack",
+        "typeof ImageData",
+        "typeof CSSRule",
+        "typeof indexedDB",
+        "typeof URLPattern",
+        "typeof WritableStream",
+        "typeof IntersectionObserver",
+        "typeof XPathResult",
+        "typeof Attr",
+        "typeof Intl",
+        "typeof TreeWalker",
+        "typeof matchMedia",
+        "typeof Range",
+        "typeof FileReader",
+        "typeof XMLHttpRequest",
     ] {
         text(c, src);
     }
@@ -324,79 +363,104 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
-    on_big_stack(|| {
-        let cases = [
-            "typeof ImageData + typeof CanvasGradient",
-            "String(new ImageData(2, 1).data.length)",
-            "String(document.querySelector('canvas').width)",
-            "document.querySelector('canvas').height = 7; String(document.querySelector('canvas').getAttribute('height'))",
-            "typeof document.querySelector('canvas').getContext('2d').fillRect",
-            "typeof HTMLCanvasElement.prototype.toDataURL",
-            "const o = document.querySelector('canvas').transferControlToOffscreen(); \
-             typeof o.getContext('2d').fillRect + o.width + (o instanceof OffscreenCanvas)",
-            "String(new OffscreenCanvas(3, 2).height) + typeof OffscreenCanvasRenderingContext2D",
-            "typeof CSSGroupingRule + typeof CSSLayerBlockRule + typeof CSSLayerStatementRule + \
-             typeof CSSSupportsRule + typeof CSSContainerRule + typeof CSSPageRule",
-            "const s = new CSSStyleSheet(); s.replaceSync('@layer a { p {} } @supports (color: red) { p {} } @page { margin: 1cm }'); \
-             String(s.cssRules[0] instanceof CSSLayerBlockRule) + (s.cssRules[1] instanceof CSSSupportsRule) + \
-             (s.cssRules[2] instanceof CSSPageRule)",
-            "String(typeof CanvasRenderingContext2D === 'function' && document.querySelector('canvas').getContext('2d') instanceof CanvasRenderingContext2D)",
-            "window.ImageData = 5; String(ImageData) + Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext').writable",
-            "HTMLCanvasElement.prototype.getContext = 1; String(document.querySelector('canvas').getContext)",
-            "const c = document.querySelector('canvas'); c.getContext = 2; String(c.getContext) + Object.hasOwn(c, 'getContext') + typeof HTMLCanvasElement.prototype.getContext",
-            "delete window.ImageData; typeof CanvasGradient + ('ImageData' in window)",
-            "function ImageData() { return 1 } typeof CanvasGradient + String(ImageData())",
-            "var ImageData; typeof ImageData",
-            "String(document.styleSheets.length) + document.styleSheets[0].cssRules[0].selectorText",
-            "typeof CSSStyleSheet + new CSSStyleSheet().cssRules.length",
-            "document.adoptedStyleSheets = [new CSSStyleSheet()]; String(document.adoptedStyleSheets.length)",
-            "String(CSSRule.MEDIA_RULE) + typeof MediaList",
-            "const s = document.createElement('style'); s.textContent = 'a{}b{}'; document.body.append(s); String(s.sheet.cssRules.length) + s.disabled",
-            "String(document.querySelector('style').sheet instanceof CSSStyleSheet)",
-            "delete Document.prototype.styleSheets; typeof CSSRule + typeof document.styleSheets",
-            "const g = Object.getOwnPropertyDescriptor(globalThis, 'ImageData').get; typeof g.call(globalThis) + typeof g.call(globalThis)",
-            "typeof indexedDB.open + typeof IDBKeyRange.only(1).includes",
-            "String(indexedDB instanceof IDBFactory) + (IDBKeyRange.bound(1, 3).includes(2))",
-            "String(Object.getPrototypeOf(IDBRequest.prototype) === EventTarget.prototype) + ('onsuccess' in IDBRequest.prototype)",
-            "indexedDB = 1; typeof indexedDB",
-            "(function () { 'use strict'; try { indexedDB = 1; return 'no' } catch (e) { return e.name } })() + typeof indexedDB",
-            "const o = Object.create(window); (function () { 'use strict'; try { o.indexedDB = 1; return 'no' } catch (e) { return e.name } })() + Object.hasOwn(o, 'indexedDB')",
-            "window.IDBKeyRange = 2; String(IDBKeyRange) + typeof IDBCursor",
-            "delete window.indexedDB; typeof IDBFactory + ('indexedDB' in window)",
-            "var IDBIndex; typeof IDBIndex + typeof indexedDB",
-            "String(new URLPattern({ pathname: '/a/:id' }).exec('https://x.test/a/7').pathname.groups.id)",
-            "URLPattern = 1; typeof URLPattern + typeof ReadableStream",
-            "typeof new ReadableStream().getReader + typeof new CompressionStream('gzip').readable",
-            "String(new TextEncoderStream().writable instanceof WritableStream)",
-            "typeof new Blob(['a']).stream().getReader",
-            "typeof new ReadableStream({ type: 'bytes' }).getReader({ mode: 'byob' }).read + \
-             typeof ReadableByteStreamController + typeof ReadableStreamBYOBRequest",
-            "Blob.prototype.stream = 3; String(Blob.prototype.stream) + typeof ReadableStream",
-            "delete Blob.prototype.stream; typeof new Blob(['a']).stream + typeof ReadableStream",
-            "window.ReadableStream = 4; String(new Response('x').body instanceof TransformStream) + typeof new Response('x').body.getReader",
-            "delete window.ReadableStream; typeof new Request('https://a.test/', { method: 'POST', body: 'x' }).body.getReader",
-            "delete window.WritableStream; const b = new Response('x').body; typeof b.getReader + TransformStream.name",
-            "class ReadableStream {} String(new Response('x').bodyUsed)",
-            "const o = new ResizeObserver(() => {}); o.observe(document.body); typeof o.disconnect + typeof IntersectionObserver",
-            "String(new IntersectionObserver(() => {}, { threshold: [0.5, 0] }).thresholds)",
-            "typeof __lodeLayoutObservers() + typeof ResizeObserver",
-            "ResizeObserver = 1; typeof IntersectionObserver.prototype.observe",
-            "const w = document.createTreeWalker(document,1); w.nextNode().tagName + typeof NodeIterator",
-            "const i = document.createNodeIterator(document); String(i.referenceNode === i.nextNode()) + NodeFilter.FILTER_SKIP",
-            "delete Document.prototype.createTreeWalker; typeof NodeIterator + typeof document.createTreeWalker",
-            "const original = document.createTreeWalker; Document.prototype.createTreeWalker = 1; \
-             String(original.call(document,document).root === document) + document.createTreeWalker",
-            "TreeWalker = 1; typeof NodeFilter + TreeWalker",
-            // Boa's inline caches: a site that installed a binding is used again.
-            "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
-            "let r = 0; for (let i = 0; i < 3; i++) r += new CSSStyleSheet().cssRules.length + IDBKeyRange.only(i).lower; String(r)",
-            "const c = document.querySelector('canvas'); let r = ''; for (let i = 0; i < 3; i++) r += c.width + typeof c.getContext; r",
-            "let r = ''; for (let i = 0; i < 3; i++) { window.ImageData = i; r += ImageData } r",
-            "let r = ''; for (let i = 0; i < 3; i++) r += typeof new OffscreenCanvas(1, 1).getContext + \
-             typeof HTMLCanvasElement.prototype.transferControlToOffscreen; r",
-            "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ReadableStream().locked + typeof new Blob([]).stream; r",
-        ];
-        for src in cases {
+    let cases = [
+        "typeof ImageData + typeof CanvasGradient",
+        "String(new ImageData(2, 1).data.length)",
+        "String(document.querySelector('canvas').width)",
+        "document.querySelector('canvas').height = 7; String(document.querySelector('canvas').getAttribute('height'))",
+        "typeof document.querySelector('canvas').getContext('2d').fillRect",
+        "typeof HTMLCanvasElement.prototype.toDataURL",
+        "const o = document.querySelector('canvas').transferControlToOffscreen(); \
+         typeof o.getContext('2d').fillRect + o.width + (o instanceof OffscreenCanvas)",
+        "String(new OffscreenCanvas(3, 2).height) + typeof OffscreenCanvasRenderingContext2D",
+        "typeof CSSGroupingRule + typeof CSSLayerBlockRule + typeof CSSLayerStatementRule + \
+         typeof CSSSupportsRule + typeof CSSContainerRule + typeof CSSPageRule",
+        "const s = new CSSStyleSheet(); s.replaceSync('@layer a { p {} } @supports (color: red) { p {} } @page { margin: 1cm }'); \
+         String(s.cssRules[0] instanceof CSSLayerBlockRule) + (s.cssRules[1] instanceof CSSSupportsRule) + \
+         (s.cssRules[2] instanceof CSSPageRule)",
+        "String(typeof CanvasRenderingContext2D === 'function' && document.querySelector('canvas').getContext('2d') instanceof CanvasRenderingContext2D)",
+        "window.ImageData = 5; String(ImageData) + Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext').writable",
+        "HTMLCanvasElement.prototype.getContext = 1; String(document.querySelector('canvas').getContext)",
+        "const c = document.querySelector('canvas'); c.getContext = 2; String(c.getContext) + Object.hasOwn(c, 'getContext') + typeof HTMLCanvasElement.prototype.getContext",
+        "delete window.ImageData; typeof CanvasGradient + ('ImageData' in window)",
+        "function ImageData() { return 1 } typeof CanvasGradient + String(ImageData())",
+        "var ImageData; typeof ImageData",
+        "String(document.styleSheets.length) + document.styleSheets[0].cssRules[0].selectorText",
+        "typeof CSSStyleSheet + new CSSStyleSheet().cssRules.length",
+        "document.adoptedStyleSheets = [new CSSStyleSheet()]; String(document.adoptedStyleSheets.length)",
+        "String(CSSRule.MEDIA_RULE) + typeof MediaList",
+        "const s = document.createElement('style'); s.textContent = 'a{}b{}'; document.body.append(s); String(s.sheet.cssRules.length) + s.disabled",
+        "String(document.querySelector('style').sheet instanceof CSSStyleSheet)",
+        "delete Document.prototype.styleSheets; typeof CSSRule + typeof document.styleSheets",
+        "const g = Object.getOwnPropertyDescriptor(globalThis, 'ImageData').get; typeof g.call(globalThis) + typeof g.call(globalThis)",
+        "typeof indexedDB.open + typeof IDBKeyRange.only(1).includes",
+        "String(indexedDB instanceof IDBFactory) + (IDBKeyRange.bound(1, 3).includes(2))",
+        "String(Object.getPrototypeOf(IDBRequest.prototype) === EventTarget.prototype) + ('onsuccess' in IDBRequest.prototype)",
+        "indexedDB = 1; typeof indexedDB",
+        "(function () { 'use strict'; try { indexedDB = 1; return 'no' } catch (e) { return e.name } })() + typeof indexedDB",
+        "const o = Object.create(window); (function () { 'use strict'; try { o.indexedDB = 1; return 'no' } catch (e) { return e.name } })() + Object.hasOwn(o, 'indexedDB')",
+        "window.IDBKeyRange = 2; String(IDBKeyRange) + typeof IDBCursor",
+        "delete window.indexedDB; typeof IDBFactory + ('indexedDB' in window)",
+        "var IDBIndex; typeof IDBIndex + typeof indexedDB",
+        "String(new URLPattern({ pathname: '/a/:id' }).exec('https://x.test/a/7').pathname.groups.id)",
+        "URLPattern = 1; typeof URLPattern + typeof ReadableStream",
+        "typeof new ReadableStream().getReader + typeof new CompressionStream('gzip').readable",
+        "String(new TextEncoderStream().writable instanceof WritableStream)",
+        "typeof new Blob(['a']).stream().getReader",
+        "typeof new ReadableStream({ type: 'bytes' }).getReader({ mode: 'byob' }).read + \
+         typeof ReadableByteStreamController + typeof ReadableStreamBYOBRequest",
+        "Blob.prototype.stream = 3; String(Blob.prototype.stream) + typeof ReadableStream",
+        "delete Blob.prototype.stream; typeof new Blob(['a']).stream + typeof ReadableStream",
+        "window.ReadableStream = 4; String(new Response('x').body instanceof TransformStream) + typeof new Response('x').body.getReader",
+        "delete window.ReadableStream; typeof new Request('https://a.test/', { method: 'POST', body: 'x' }).body.getReader",
+        "delete window.WritableStream; const b = new Response('x').body; typeof b.getReader + TransformStream.name",
+        "class ReadableStream {} String(new Response('x').bodyUsed)",
+        "const o = new ResizeObserver(() => {}); o.observe(document.body); typeof o.disconnect + typeof IntersectionObserver",
+        "String(new IntersectionObserver(() => {}, { threshold: [0.5, 0] }).thresholds)",
+        "typeof __lodeLayoutObservers() + typeof ResizeObserver",
+        "ResizeObserver = 1; typeof IntersectionObserver.prototype.observe",
+        "const w = document.createTreeWalker(document,1); w.nextNode().tagName + typeof NodeIterator",
+        "const i = document.createNodeIterator(document); String(i.referenceNode === i.nextNode()) + NodeFilter.FILTER_SKIP",
+        "delete Document.prototype.createTreeWalker; typeof NodeIterator + typeof document.createTreeWalker",
+        "const original = document.createTreeWalker; Document.prototype.createTreeWalker = 1; \
+         String(original.call(document,document).root === document) + document.createTreeWalker",
+        "TreeWalker = 1; typeof NodeFilter + TreeWalker",
+        "typeof matchMedia('all').matches + typeof screen.orientation",
+        "screen = 1; typeof screen + String(screen instanceof Screen)",
+        "const f=matchMedia; matchMedia=1; String(f('all') instanceof MediaQueryList)+matchMedia",
+        "delete window.Screen; typeof screen + typeof Screen",
+        "typeof __lodeMediaChange() + typeof MediaQueryList",
+        "String(document.getSelection() === getSelection()) + typeof StaticRange",
+        "typeof document.caretRangeFromPoint(1,1) + typeof Range",
+        "String(new Range().collapsed) + typeof Selection",
+        "String(CSS.highlights instanceof HighlightRegistry) + typeof document.createRange",
+        "CSS.highlights = 1; String(CSS.highlights instanceof HighlightRegistry)",
+        "const f = document.createRange; delete Document.prototype.createRange; \
+         String(f.call(document).collapsed) + typeof document.createRange",
+        "Range = 1; String(document.createRange().collapsed) + Range",
+        "delete window.Selection; typeof getSelection() + typeof Selection",
+        "delete window.Attr; typeof document.documentElement.attributes.item + typeof Attr",
+        "NamedNodeMap = 3; typeof document.body.attributes.item + NamedNodeMap",
+        "String(document.body.attributes instanceof NamedNodeMap) + typeof Attr",
+        "const p=Element.prototype; delete p.attributes; typeof p.attributes + typeof NamedNodeMap",
+        "String(new FileReader().readyState) + (new ProgressEvent('start') instanceof Event)",
+        "delete window.FileReader; typeof ProgressEvent + typeof window.FileReader",
+        "ProgressEvent = 8; typeof FileReader + ProgressEvent",
+        "String(new XMLHttpRequest().readyState) + typeof XMLHttpRequest.prototype.open",
+        "delete window.ProgressEvent; typeof __lodeProgressEvent('load') + typeof ProgressEvent",
+        // Boa's inline caches: a site that installed a binding is used again.
+        "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
+        "let r = 0; for (let i = 0; i < 3; i++) r += new CSSStyleSheet().cssRules.length + IDBKeyRange.only(i).lower; String(r)",
+        "const c = document.querySelector('canvas'); let r = ''; for (let i = 0; i < 3; i++) r += c.width + typeof c.getContext; r",
+        "let r = ''; for (let i = 0; i < 3; i++) { window.ImageData = i; r += ImageData } r",
+        "let r = ''; for (let i = 0; i < 3; i++) r += typeof new OffscreenCanvas(1, 1).getContext + \
+         typeof HTMLCanvasElement.prototype.transferControlToOffscreen; r",
+        "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ReadableStream().locked + typeof new Blob([]).stream; r",
+    ];
+    for src in cases {
+        // Boa's heap is thread-local. Keep one pair of pages on it at a time,
+        // so collecting earlier cases never consumes a later script's deadline.
+        on_big_stack(move || {
             let mut eager = context(true, Limits::default());
             let mut lazy = context(false, Limits::default());
             let want = eager.eval(src);
@@ -409,8 +473,8 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             } else {
                 assert_eq!(lazy.eval(src), Ok(Value::String("functionfunction".into())));
             }
-        }
-    });
+        });
+    }
 }
 
 #[test]
@@ -547,8 +611,13 @@ fn installing_never_calls_page_code() {
             "typeof TrustedHTML",
             "typeof CSSTransformValue",
             "typeof Gamepad",
+            "typeof SpeechSynthesis",
+            "typeof navigator.getGamepads",
             "typeof DecompressionStream",
             "typeof XPathResult",
+            "typeof NamedNodeMap",
+            "typeof Attr",
+            "typeof canvas.attributes",
             "typeof Intl",
             "typeof blob.stream",
             "blob.stream()",
@@ -556,6 +625,14 @@ fn installing_never_calls_page_code() {
             "typeof response.body",
             "typeof ResizeObserver",
             "typeof TreeWalker",
+            "typeof MediaQueryList",
+            "typeof CSS.highlights",
+            "typeof Range",
+            "typeof document.createRange().collapsed",
+            "typeof FileReader",
+            "typeof ProgressEvent",
+            "typeof __lodeProgressEvent('load')",
+            "typeof XMLHttpRequest",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {
@@ -656,5 +733,30 @@ fn installing_is_not_blocked_by_a_csp_without_unsafe_eval_or_by_a_deadline() {
             c.eval("typeof ImageData; const t = Date.now(); while (true) {}"),
             Err(JsError::DeadlineExceeded)
         );
+    });
+}
+
+#[test]
+fn gamepad_exposure_requires_a_secure_context_even_after_voice_delivery() {
+    on_big_stack(|| {
+        for eager in [false, true] {
+            let mut c = page_with_security(eager, Limits::default(), false);
+            let probe = r#"["Gamepad" in window,"GamepadEvent" in window,
+                "GamepadButton" in window,"GamepadHapticActuator" in window,
+                "getGamepads" in navigator,typeof speechSynthesis.speak].join()"#;
+            assert_eq!(
+                text(&mut c, probe),
+                "false,false,false,false,false,function"
+            );
+            c.eval("__lodeDeviceChange(true);__lodeDeviceChange(false);true")
+                .unwrap();
+            assert_eq!(
+                text(&mut c, probe),
+                "false,false,false,false,false,function"
+            );
+            let mut c = page_with_security(eager, Limits::default(), true);
+            assert_eq!(text(&mut c, probe), "true,true,true,true,true,function");
+            assert_eq!(text(&mut c, "String(navigator.getGamepads().length)"), "0");
+        }
     });
 }

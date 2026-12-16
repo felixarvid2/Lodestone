@@ -2591,9 +2591,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   contexts needs a change in Boa 0.22; decided against patching Boa for now (shared compiled code
   would put one context's objects within another's reach, and a fork costs upkeep), so the work
   goes on with lazy bindings. Open:
-  the other bindings, which eager shims or Rust read when they install (ranges, the core
-  operations in walk and traversal, geometry, reader, fonts, idle, media, custom elements).
-  Streams, layout observers and the TreeWalker and NodeIterator factories are now lazy.
+  the other bindings, which eager shims or Rust read when they install (the core
+  operations in walk and traversal, geometry, fonts, idle, custom elements).
+  Streams, layout observers, media queries, screen, the TreeWalker and NodeIterator factories,
+  ranges, selection, caret position, highlights, FileReader, ProgressEvent, XMLHttpRequest,
+  Attr and NamedNodeMap are now lazy. Reading viewport dimensions does not install query
+  objects. Editing saves the selection factories without calling them.
 - [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
   option tables, and the native collections' proxy built with a prototype-less handler (see
   "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
@@ -2624,9 +2627,22 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   the constructors reparented. The performance entry list also uses the captured sort.
   Tree comparison, equality, split text, NodeIterator, TreeWalker and ARIA use original methods
   and private traversal state, including the live native cursor result and detached ID lookup.
-  Left: streams, `Range`/`Selection`, layout observers, media, URL,
-  internal transformers in compression and streams,
-  `await`/`.then` on internal promises and the remaining uses of replaceable built-ins
+  Media queries and screen orientation use captured event targets. Layout observers keep
+  their margins, queues, target records and geometry out of replaceable page operations.
+  Live ranges, selection and cursor positions read private boundary snapshots by index. Edits
+  use captured node operations and private plans. Selection changes use the original task queue.
+  URLSearchParams reads native live pairs by index. URLPattern parses through the native URL
+  entry point and does not expose its temporary URL or component records to page getters.
+  Stream controllers, readers and writers check their brands. Built-in sources, transforms,
+  tees and pipes use captured operations and keep private promises off page accessors. Signal
+  interruption is independent of event dispatch, with at most 256 active subscriptions per
+  root signal shared by pipes and uploads. Fetch and XHR keep the original network promises,
+  response records and upload reads private. FileReader copies Blob bytes at the microtask
+  checkpoint without consulting page promise hooks. XPath shares the walker's captured node
+  operations and the attribute map's private wrapper cache. Host gamepad and voice changes
+  use the original polling methods. Speech and gamepad events use the original Event even
+  when their public constructors have a different parent.
+  Left: the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
 
 ## Engine work, part 18 (Claude sessions)
@@ -3540,6 +3556,9 @@ tasks come first.
   `setHTMLUnsafe`, `document.write`, script `src` and text, string timers, `eval` through the
   core's CSP hook). Enforcement only adds refusals. Directive parsing lives in the core (part 17
   task if missing). Tests through `lodestone`.
+  The policy factory, default-policy slot, value types, receiver and brand checks and sink
+  introspection are available. The policy core still needs to provide directive and sink
+  checks (part 17). No binding treats a trusted value as permission to execute.
 - [x] (claimed: claude) The Sanitizer API: `Element.setHTML`, `ShadowRoot`-free `Document.parseHTML`, and
   `Sanitizer` with its configuration (`elements`, `removeElements`, `replaceWithChildrenElements`,
   `attributes`, `removeAttributes`, `comments`, `dataAttributes`) on top of a baseline that always

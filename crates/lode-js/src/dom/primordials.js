@@ -37,6 +37,7 @@
         hours:uncurry(Date.prototype.getUTCHours),minutes:uncurry(Date.prototype.getUTCMinutes),seconds:uncurry(Date.prototype.getUTCSeconds),
         fixed:uncurry(Number.prototype.toFixed),abs:Math.abs, floor:Math.floor,
         stringSlice:uncurry(String.prototype.slice),toLower:uncurry(String.prototype.toLowerCase),
+        indexString:uncurry(String.prototype.indexOf), lastIndexString:uncurry(String.prototype.lastIndexOf),
         String,
         TypeError,
         RangeError,
@@ -59,10 +60,10 @@
         mapSet: uncurry(Map.prototype.set),
         Proxy,
         arrayFrom: Array.from,
+        arrayPush: uncurry(Array.prototype.push),
         arrayValues: uncurry(Array.prototype.values),
         iterator: Symbol.iterator,
         asyncIterator: Symbol.asyncIterator,
-        URL,
     };
     return O.freeze(record);
 })()

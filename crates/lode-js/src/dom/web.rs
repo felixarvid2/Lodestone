@@ -216,7 +216,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
 /// into it.
 pub(super) static PATTERN: lazy::Binding = lazy::Binding {
     source: include_str!("web/pattern.js"),
-    hooks: &[pattern::groups],
+    hooks: &[pattern::groups, url::pattern_parts],
 };
 
 /// The streams and compression streams, installed lazily (see `lazy.rs`): Rust never calls into
@@ -224,13 +224,18 @@ pub(super) static PATTERN: lazy::Binding = lazy::Binding {
 /// needs a stream.
 pub(super) static STREAMS: lazy::Binding = lazy::Binding {
     source: concat!(
-        "(function (record, share, C, open, step, move) { const S = (",
+        "(function (record, share, C, open, step, move, watch) { const S = (",
         include_str!("web/streams.js"),
-        ")(record, share, C, move);\n(",
+        ")(record, share, C, move, watch);\n(",
         include_str!("web/compression.js"),
         ")(C, share, S.TransformStream, S.enqueue, open, step);\nreturn S; })"
     ),
-    hooks: &[compression::open, compression::step, encoding::transfer],
+    hooks: &[
+        compression::open,
+        compression::step,
+        encoding::transfer,
+        super::fetch::watch_pipe,
+    ],
 };
 
 /// The globals of [`STREAMS`], in the order it defines them.
@@ -270,7 +275,7 @@ const STREAMS_CAPTURE: &str = r#"(function () {
         asyncIterator: Symbol.asyncIterator, iterator: Symbol.iterator,
         setPrototypeOf: O.setPrototypeOf, create: O.create, RangeError,
         arrayShift: uncurry(Array.prototype.shift), call: uncurry(F.call),
-        promiseThen: uncurry(Promise.prototype.then), min: Math.min,
+        min: Math.min,
         isSafeInteger: Number.isSafeInteger, DataView,
         typedTag: uncurry(desc(typed, Symbol.toStringTag).get),
         typedKinds: O.freeze({

@@ -2856,3 +2856,142 @@ fn detached_images_obey_csp_and_reject_a_replaced_decode() {
         );
     });
 }
+
+#[test]
+fn editing_uses_the_original_lazy_selection_factory() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<div id=a contenteditable>abc</div>
+        <script>
+        const el=document.getElementById('a');
+        const initial=typeof Object.getOwnPropertyDescriptor(window,'Range').get;
+        const read=Document.prototype.getSelection;
+        Document.prototype.getSelection=()=>{throw Error("page callback")};
+        window.getSelection=()=>{throw Error("page callback")};
+        el.focus();
+        document.execCommand('selectAll');
+        console.log(initial,String(read.call(document)),typeof Range);
+        document.execCommand('insertText',false,'x');
+        console.log(el.textContent,read.call(document).isCollapsed);
+        </script>"#,
+        );
+        assert_eq!(
+            messages(&events),
+            ["function abc function", "x true"],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn device_notifications_use_private_methods_and_retire_replaced_actuators() {
+    big_stack(|| {
+        use lodestone::{GamepadSnapshot, WebDecision as D, WebRequest as R};
+        use std::{cell::Cell, rc::Rc};
+        let id = Rc::new(Cell::new("first"));
+        let next = id.clone();
+        let pulses = Rc::new(Cell::new(0));
+        let count = pulses.clone();
+        let mut v = hosted_page(
+            r#"<script>
+            let traps=0,oldPad,pad;
+            function trap(){traps++;throw Error("page hook")}
+            const poll=navigator.getGamepads.bind(navigator);
+            for(const [C,k] of [[Gamepad,"index"],[Gamepad,"vibrationActuator"],
+                [GamepadEvent,"gamepad"],[GamepadButton,"value"],[GamepadHapticActuator,"type"]])
+                Object.defineProperty(C.prototype,k,{set:trap});
+            Object.setPrototypeOf(GamepadEvent,trap);
+            navigator.getGamepads=trap;
+            addEventListener("gamepadconnected",e=>{
+                pad=e.gamepad;
+                console.log("on",pad.id,e instanceof GamepadEvent,pad.index,pad.buttons[0].value,traps);
+            });
+            addEventListener("gamepaddisconnected",e=>{
+                console.log("off",e.gamepad.id,e.gamepad.connected,e.gamepad.vibrationActuator===null);
+                oldPad.vibrationActuator.reset().then(()=>console.log("bad"),e=>console.log(e.name));
+            });
+        </script>"#,
+            move |r| match r {
+                R::Gamepads => D::Gamepads(vec![GamepadSnapshot {
+                    id: next.get().into(),
+                    index: 1,
+                    button_press: true,
+                    buttons: vec![900],
+                    vibration: true,
+                    ..Default::default()
+                }]),
+                R::GamepadPulse { index: 1, .. } => {
+                    count.set(count.get() + 1);
+                    D::Grant
+                }
+                _ => D::Deny,
+            },
+        );
+        settle(&mut v);
+        v.gamepads_changed();
+        assert_eq!(messages(&settle(&mut v)), ["on first true 1 0.9 0"]);
+        assert!(v.evaluate_script("oldPad=pad;const pads=poll();console.log(pads[0]===null,pads[1].vibrationActuator===pad.vibrationActuator)"));
+        assert_eq!(messages(&settle(&mut v)), ["true true"]);
+        id.set("second");
+        v.gamepads_changed();
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "off first false true",
+                "on second true 1 0.9 0",
+                "NotAllowedError"
+            ]
+        );
+        assert_eq!(pulses.get(), 0);
+        assert!(v.evaluate_script("pad.vibrationActuator.reset().then(v=>console.log(v,traps))"));
+        assert_eq!(messages(&settle(&mut v)), ["complete 0"]);
+        assert_eq!(pulses.get(), 1);
+    });
+}
+
+#[test]
+fn speech_notifications_do_not_use_swapped_parents_or_re_read_utterance_text() {
+    big_stack(|| {
+        use lodestone::{SpeechVoice, WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<style>body{margin:0}button{display:block;width:140px;height:50px}</style><button>Speak</button><script>
+            let traps=0;
+            const s=speechSynthesis,u=new SpeechSynthesisUtterance("Hi");
+            function trap(){traps++;throw Error("page hook")}
+            s.getVoices=trap;
+            for(const [C,k] of [[SpeechSynthesisVoice,"name"],[SpeechSynthesisEvent,"charIndex"],
+                [SpeechSynthesisErrorEvent,"error"]])Object.defineProperty(C.prototype,k,{set:trap});
+            Object.setPrototypeOf(SpeechSynthesisEvent,trap);
+            Object.setPrototypeOf(SpeechSynthesisErrorEvent,trap);
+            s.onvoiceschanged=e=>console.log(e.type,traps);
+            u.onerror=e=>console.log(e.error,e instanceof SpeechSynthesisErrorEvent,e.utterance===u,traps);
+            u.onstart=e=>{u.text="changed";console.log(e.type,e instanceof SpeechSynthesisEvent)};
+            u.onend=e=>console.log(e.type,e.charIndex,s.speaking,traps);
+            const b=document.querySelector("button");b.onclick=()=>s.speak(u);
+            try{s.speak(Object.create(SpeechSynthesisUtterance.prototype))}catch(e){console.log(e.name)}
+            try{s.getVoices=SpeechSynthesis.prototype.getVoices;s.getVoices.call({})}catch(e){console.log(e.name)}
+            s.getVoices=trap;b.click();
+        </script>"#,
+            |r| match r {
+                R::SpeechVoices => D::Voices(vec![SpeechVoice {
+                    name: "voice".into(),
+                    lang: "en".into(),
+                    uri: "local".into(),
+                    local: true,
+                    default: true,
+                }]),
+                R::Speak { text, .. } if text == "Hi" => D::Grant,
+                _ => D::Deny,
+            },
+        );
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["TypeError", "TypeError", "not-allowed true true 0"]
+        );
+        v.speech_voices_changed();
+        assert_eq!(messages(&settle(&mut v)), ["voiceschanged 0"]);
+        click_at(&mut v, 5., 5.);
+        assert_eq!(messages(&settle(&mut v)), ["start true", "end 2 false 0"]);
+    });
+}

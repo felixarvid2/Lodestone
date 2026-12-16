@@ -239,3 +239,124 @@ fn byte_tee_forwards_buffer_demand_and_counts_queued_bytes() {
 "###,
     );
 }
+
+#[test]
+fn stream_roles_cannot_be_borrowed_to_release_locks_or_inject_chunks() {
+    check(
+        r###"
+ let rc,sc;
+ const data=new ReadableStream({start(c){rc=c}}),reader=data.getReader();
+ const sink=new WritableStream({start(c){sc=c}}),writer=sink.getWriter();
+ const readers=ReadableStreamDefaultReader.prototype,writers=WritableStreamDefaultWriter.prototype;
+ for(const o of [reader,data,writer,sink,sc]){
+    throws("TypeError",()=>ReadableStreamDefaultController.prototype.enqueue.call(o,"fake"));
+    throws("TypeError",()=>ReadableByteStreamController.prototype.close.call(o));
+ }
+ throws("TypeError",()=>readers.releaseLock.call(data));
+ throws("TypeError",()=>writers.releaseLock.call(sink));
+ throws("TypeError",()=>writers.releaseLock.call(reader));
+ throws("TypeError",()=>new WritableStreamDefaultWriter(sc));
+ throws("TypeError",()=>new ReadableStreamDefaultReader(rc));
+ try{await readers.read.call(data);throw Error("read")}catch(e){ok(e.name==="TypeError","brand")}
+ try{await writers.write.call(reader,1);throw Error("write")}catch(e){ok(e.name==="TypeError","writer brand")}
+ ok(data.locked&&sink.locked,"still locked");
+ rc.enqueue("real");rc.close();
+ ok((await reader.read()).value==="real"&&(await reader.read()).done,"no forged data");
+ await writer.write(1);await writer.close();
+ reader.releaseLock();writer.releaseLock();
+ reader.releaseLock();writer.releaseLock();
+ ok(!data.locked&&!sink.locked,"released");
+ "###,
+    );
+}
+
+#[test]
+fn pipe_cancellation_uses_private_signal_state_and_releases_both_locks() {
+    check(
+        r###"
+ const ac=new AbortController(),signal=ac.signal;
+ let stopped=0,aborted=0,reason={},traps=0;
+ const source=new ReadableStream({cancel(e){if(e===reason)stopped++}});
+ const sink=new WritableStream({abort(e){if(e===reason)aborted++}});
+ signal.addEventListener("abort",e=>e.stopImmediatePropagation());
+ for(const k of ["addEventListener","removeEventListener","aborted","reason"])
+     Object.defineProperty(signal,k,{get(){traps++;throw Error("hook")}});
+ const pipe=source.pipeTo(sink,{signal});
+ signal.dispatchEvent(new Event("abort"));await 0;
+ ok(!stopped&&!aborted&&source.locked&&sink.locked,"synthetic");
+ ac.abort(reason);
+ try{await pipe;throw Error("fulfilled")}catch(e){ok(e===reason,"private reason")}
+ ok(!traps&&!source.locked&&!sink.locked&&stopped===1&&aborted===1,"released");
+ const fake=Object.create(AbortSignal.prototype),r=new ReadableStream(),w=new WritableStream();
+ try{await r.pipeTo(w,{signal:fake});throw Error("accepted")}catch(e){ok(e.name==="TypeError","signal")}
+ ok(!r.locked&&!w.locked,"invalid signal");
+ const second=new AbortController();second.abort(7);
+ try{await r.pipeTo(w,{signal:second.signal,preventAbort:true,preventCancel:true})}
+ catch(e){ok(e===7,"pre-aborted")}
+ ok(!r.locked&&!w.locked,"pre-abort released");
+ "###,
+    );
+}
+
+#[test]
+fn builtin_transforms_use_original_controllers_and_private_readers() {
+    check(
+        r###"
+ let traps=0;
+ function replaced(){traps++;throw Error("page hook")}
+ const read=ReadableStreamDefaultReader.prototype.read;
+ for(const proto of [ReadableStreamDefaultController.prototype,ReadableByteStreamController.prototype,
+                     TransformStreamDefaultController.prototype,WritableStreamDefaultController.prototype]){
+    for(const k of ["enqueue","close","error"])proto[k]=replaced;
+    Object.defineProperty(proto,"desiredSize",{get:replaced});
+ }
+ for(const k of ["read","releaseLock","cancel"])ReadableStreamDefaultReader.prototype[k]=replaced;
+ for(const k of ["write","releaseLock","close","abort"])WritableStreamDefaultWriter.prototype[k]=replaced;
+ for(const C of [CompressionStream,DecompressionStream,TextDecoderStream,TextEncoderStream])
+     Object.setPrototypeOf(C,replaced);
+ const left=ReadableStream.from(["abc","def"]).tee();
+ const roundtrip=left[0].pipeThrough(new TextEncoderStream()).pipeThrough(new CompressionStream("gzip"))
+     .pipeThrough(new DecompressionStream("gzip")).pipeThrough(new TextDecoderStream());
+ let out="",other="",bytes=0;
+ await roundtrip.pipeTo(new WritableStream({write(v){out+=v}}));
+ for await(const c of left[1])other+=c;
+ const reader=new Blob(["a"]).stream().getReader();
+ bytes=(await read.call(reader)).value[0];
+ ok(out==="abcdef"&&other===out&&bytes===97&&!traps,"original controllers");
+ "###,
+    );
+}
+
+#[test]
+fn stream_callbacks_keep_their_own_promises_and_public_jobs_cannot_reorder_writes() {
+    check(
+        r###"
+ const frozen=Object.freeze(Promise.resolve("ok"));
+ const transform=new TransformStream({
+    start(){return frozen},
+    transform(v,c){c.enqueue(v+1);return frozen},
+    flush(){return frozen}
+ });
+ let order="";
+ const dst=new WritableStream({
+    start(){return frozen},
+    write(x){order+=x;return frozen},
+    close(){return frozen}
+ });
+ const src=new ReadableStream({start(c){c.enqueue(1);c.close();return frozen}});
+ await src.pipeThrough(transform).pipeTo(dst);
+ ok(order==="2"&&!Object.hasOwn(frozen,"constructor"),"caller promises");
+ let release;
+ const pause=new Promise(resolve=>{release=resolve});
+ const writer=new WritableStream({write(v){order+=v;return v===1?pause:frozen}}).getWriter();
+ const job=writer.write(1);
+ ok(!Object.hasOwn(job,"constructor"),"public write");
+ Object.defineProperty(job,"constructor",{get(){throw Error("internal dependency")}});
+ const second=writer.write(3);
+ await 0;await 0;await 0;
+ ok(!order.includes("3"),"order before release");
+ release();await second;await writer.close();
+ ok(order==="213","writes in order");
+ "###,
+    );
+}
