@@ -3,6 +3,8 @@
 
 use std::{cell::RefCell, collections::HashSet, fmt::Write, rc::Rc};
 
+mod form;
+
 use lode_dom::Document;
 use lode_js::{EventLoop, Limits, LoopLimits, Value};
 
@@ -330,6 +332,34 @@ const PROBES: &[&str] = &[
         return first==="HierarchyRequestError"&&second==="NotFoundError"&&
             !e.hasChildNodes()&&f.firstChild===b&&attr.value===String(m);
     "#,
+    r#"
+        const s=document.createElement("select"),g=document.createElement("optgroup");
+        g.append(" ",new Option("first"));s.appendChild(g);
+        const size=510-(n%4),l=s.options;
+        l.length=size;
+        const last=new Option("last",String(m));
+        l[size-1]=last;s.selectedIndex=size-1;
+        let error="";
+        try{l[510+n]=new Option("hidden")}catch(e){error=e.name}
+        if(error!=="QuotaExceededError"||s.length!==size||s.value!==String(m))return false;
+        s.add(last,0);
+        return s.length===size&&l[0]===last&&last.selected&&s.selectedIndex===0;
+    "#,
+    r#"
+        const key="event"+n,detail={value:m};
+        const local=new PerformanceMark(key,{startTime:n,detail});
+        if(performance.getEntriesByName(key).length)return false;
+        const mark=performance.mark(key,{startTime:n,detail});
+        const measure=performance.measure(key,{start:key,duration:m,detail});
+        detail.value=-1;
+        const list=performance.getEntriesByName(key);
+        performance.clearMeasures(key);
+        performance.clearMarks(key);
+        return local!==mark&&local.detail.value===m&&mark.detail.value===m
+            &&measure instanceof PerformanceMeasure&&measure.detail.value===m
+            &&measure.startTime===n&&measure.duration===m&&list.length===2
+            &&list.includes(mark)&&list.includes(measure)&&!performance.getEntriesByName(key).length;
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {
@@ -385,6 +415,11 @@ fn run(data: &[u8]) {
         limits,
     );
     page.js_mut().attach_document(doc.clone()).unwrap();
+    // Exercise body parsing on a subset of pages, preserving pages
+    // without a Fetch host and the full DOM sequence on both paths.
+    if data.first().is_some_and(|b| b & 15 == 14) {
+        form::check(&mut page, data);
+    }
     let data = &data[..data.len().min(STEPS)];
     if let (Some(&first), Some(&last)) = (data.first(), data.last()) {
         check_binding(&mut page, first, last);
