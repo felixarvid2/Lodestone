@@ -1891,10 +1891,14 @@ are taken from these rules.
 
 ### HTML collections and image events
 
-Table lists are pinned live views bounded by the DOM. An options length or indexed
-creation request is limited to 10,000 options. Live reads and selection
-still use the core's 512-node control scan, so a long list can have more
-DOM children than visible options. Padding checks the destination's
+Table lists are pinned live views bounded by the DOM. The select and options collection
+setters and `add()` check growth against the same 512-node scan as reads,
+selection, validation and submission. Each direct child costs one visit,
+as does each child of a direct HTML optgroup, including text and comments.
+Moves reuse their old visits. An edit that needs more visits throws
+`QuotaExceededError` before insertion. Markup and general DOM methods can
+still create longer lists. A length change on a truncated list throws until
+the excess nodes are removed. Padding checks the destination's
 node and depth budgets, the incoming node's document and the hierarchy
 before it adds any nodes. Collapsed option text is capped at 16 MiB of
 UTF-8. Radio lists use the existing bounded form owner search and read
@@ -2097,8 +2101,11 @@ slot. The current actuator identity is checked after option conversion. Speech a
 Each utterance takes at most 8,192 bytes of text. The queue holds 16 entries. Speaking
 consumes transient native activation. No synthetic event can supply it.
 
-Fetch accepts up to 16 concurrent half-duplex body reads, each bounded to 4,096 byte chunks
-and 1 MiB total. The body is buffered before passing to the core for validation and dispatch.
+Fetch accepts up to 16 concurrent stream body reads across half-duplex requests and
+script-created responses. Body readers consume at most 4,096 Uint8Array chunks and 1 MiB
+total per read. A busy reader pool refuses the next read before locking its source.
+Direct stream access uses the ordinary queue limits. Fetch clones copy byte chunks
+between active branches. Uploads are buffered before core validation and dispatch.
 Streaming bodies cannot use keepalive or no-cors. Keepalive and beacons share the existing
 65,536-byte in-flight budget. Each signal supports up to 256 dependent request signals.
 Upload interruption uses the same private subscription pool as stream pipes. The host

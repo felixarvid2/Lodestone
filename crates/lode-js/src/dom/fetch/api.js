@@ -367,27 +367,37 @@
         return extract(item,h);
     }
     const viewKind=C.viewKind, setBytes=P.typedSet, byteCount=P.typedLength;
-    let uploads=0;
+    let bodyReads=0;
+    function chunkSize(chunk){
+        if(!isView(chunk)||viewKind(chunk)!=="Uint8Array")throw new Type("Expected Uint8Array");
+        return byteCount(chunk);
+    }
+    function cloneChunk(chunk){
+        if(chunkSize(chunk)>1048576)throw new Type("Body stream limit");
+        return new Bytes(chunk);
+    }
+    function bodyUsed(s){
+        return s.used||!!s.stream&&streamApi().disturbed(s.stream);
+    }
     async function bufferStream(s){
-        const api=streamApi(),signal=s.raw.signal;
-        if(s.used||locked(s.stream)||api.disturbed(s.stream)||uploads>=16)throw new Type("Unavailable request stream");
-        checkAbort(signal);
+        const api=streamApi(),signal=s.raw?.signal;
+        if(unavailable(s)||bodyReads>=16)throw new Type("Unavailable body stream");
+        if(signal!==undefined)checkAbort(signal);
         let reader,total=0;
         const pieces=bare([],null);
         async function stop(reason){
             try{await owned(api.cancel(reader,reason))}catch{}
         }
         // Reserve the subscription before disturbing or locking the stream.
-        const unsubscribe=api.watch(signal,stop);
+        const unsubscribe=signal===undefined?null:api.watch(signal,stop);
         try{
             reader=api.reader(s.stream);
-            s.used=true;uploads++;
+            s.used=true;bodyReads++;
             for(;;){
-                const part=await owned(api.read(reader));checkAbort(signal);
+                const part=await owned(api.read(reader));if(signal!==undefined)checkAbort(signal);
                 if(part.done)break;
-                if(!isView(part.value)||viewKind(part.value)!=="Uint8Array")throw new Type("Expected Uint8Array");
-                const length=byteCount(part.value);
-                if(pieces.length>=4096||length>1048576-total)throw new Type("Request stream limit");
+                const length=chunkSize(part.value);
+                if(pieces.length>=4096||length>1048576-total)throw new Type("Body stream limit");
                 add(pieces,new Bytes(part.value));total+=length;
             }
             const out=new Bytes(total);let index=0;
@@ -396,33 +406,47 @@
         }catch(e){if(reader)stop(e);throw e}
         finally{
             unsubscribe?.();
-            if(reader){uploads--;api.release(reader)}
+            if(reader){bodyReads--;api.release(reader)}
         }
+    }
+    function unavailable(s){
+        return bodyUsed(s)||!!s.stream&&locked(s.stream);
+    }
+    function usedBuffer(s){
+        s.used=true;
+        s.body=null;
+        if(s.controller)streamApi().finishConsumed(s.controller);
     }
     function makeRequest(target,input,init,clone) {
         const previous=get(requests,input);
-        if (previous?.used||previous?.stream&&(locked(previous.stream)||streamApi().disturbed(previous.stream))) throw new Type("Body already used");
         if (init == null) init={__proto__:null};
         if (typeof init !== "object") throw new Type("Invalid request options");
         const fields=init.headers;
         const h=fields===undefined && previous ? copied(get(headerData,previous.headers).list,"none") : new Headers(fields);
         const item=init.body;
+        const inherit=previous&&item==null;
+        if(inherit&&unavailable(previous))throw new Type("Body already used");
         const keepalive=!!(init.keepalive??previous?.keepalive);
         const duplex=init.duplex;
         if(duplex!==undefined&&duplex!=="half")throw new Type("Invalid duplex");
         const supplied=item!=null&&typeof item==="object"&&streamApi().readable(item);
-        let stream=supplied?item:item==null&&previous?.upload?previous.stream:null;
+        let stream=supplied?item:item==null&&previous?.streaming?previous.stream:null;
         if(stream&&(keepalive||supplied&&duplex!=="half"||locked(stream)||streamApi().disturbed(stream)))throw new Type("Invalid request stream");
         const body=stream?new AB(0):item==null?previous?.body??null:upload(item,h);
         const options={__proto__:null,method:init.method,mode:init.mode,credentials:init.credentials,
             signal:init.signal,headers:get(headerData,h).list,body};
         const raw=new RawRequest(previous ? previous.raw : input,options);
+        // Option getters and conversions can consume or lock the source.
+        if(inherit&&unavailable(previous))throw new Type("Body already used");
         if(stream&&raw.mode==="no-cors")throw new Type("Stream needs CORS mode");
         if(stream&&!supplied&&clone){
-            const branches=streamApi().tee(stream);previous.stream=branches[0];stream=branches[1];
+            const branches=streamApi().tee(stream,cloneChunk);previous.stream=branches[0];stream=branches[1];
         }
-        if (previous && item==null && body!==null && !clone) previous.used=true;
-        set(requests,target,{__proto__:null,raw,headers:requestHeaders(raw),body,stream,upload:!!stream,used:false,keepalive});
+        if(inherit&&body!==null&&!clone){
+            if(previous.streaming)previous.used=true;
+            else usedBuffer(previous);
+        }
+        set(requests,target,{__proto__:null,raw,headers:requestHeaders(raw),body,stream,streaming:!!stream,used:false,keepalive});
     }
     class Request {
         constructor(input,init = undefined) {
@@ -435,15 +459,15 @@
         get credentials(){return required(requests,this).raw.credentials}
         get headers(){return required(requests,this).headers}
         get signal(){return required(requests,this).raw.signal}
-        get cache(){return "default"}
-        get redirect(){return "follow"}
-        get destination(){return ""}
-        get referrer(){return "about:client"}
-        get referrerPolicy(){return ""}
-        get integrity(){return ""}
+        get cache(){required(requests,this);return "default"}
+        get redirect(){required(requests,this);return "follow"}
+        get destination(){required(requests,this);return ""}
+        get referrer(){required(requests,this);return "about:client"}
+        get referrerPolicy(){required(requests,this);return ""}
+        get integrity(){required(requests,this);return ""}
         get keepalive(){return required(requests,this).keepalive}
-        get duplex(){return "half"}
-        get bodyUsed(){const s=required(requests,this);return s.used||!!s.stream&&streamApi().disturbed(s.stream)}
+        get duplex(){required(requests,this);return "half"}
+        get bodyUsed(){return bodyUsed(required(requests,this))}
         get body(){return bodyStream(required(requests,this))}
         clone(){
             required(requests,this);
@@ -473,11 +497,17 @@
         if (body!=null && (status===204 || status===205 || status===304)) throw new Type("Status forbids a body");
         const headers=responseHeaders(init?.headers,false);
         if (json && find(headers,"content-type")===null) edit(headers,"content-type","application/json","set");
-        const value=blobBytes(body,"isBlob")?body:upload(body,headers);
+        // A local response can own a script stream. The network path
+        // still supplies only filtered, buffered results from the host.
+        const isBlob=blobBytes(body,"isBlob");
+        const stream=body!==null&&typeof body==="object"&&!isBlob&&!isView(body)
+            &&!get(formData,body)&&streamApi().readable(body)?body:null;
+        if(stream&&(locked(stream)||streamApi().disturbed(stream)))throw new Type("Invalid response stream");
+        const value=stream?null:isBlob?body:upload(body,headers);
         if (blobBytes(value,"isBlob") && blobType(value) && find(headers,"content-type")===null)
             edit(headers,"content-type",blobType(value),"set");
         set(responses,target,{__proto__:null,status,statusText,type:"default",url:"",redirected:false,
-            headers,body:value,used:false});
+            headers,body:value,stream,streaming:!!stream,used:false});
     }
     class Response {
         constructor(body=null,init=undefined) {initResponse(this,body,init,false)}
@@ -488,14 +518,19 @@
         get url(){return required(responses,this).url}
         get redirected(){return required(responses,this).redirected}
         get headers(){return required(responses,this).headers}
-        get bodyUsed(){return required(responses,this).used}
+        get bodyUsed(){return bodyUsed(required(responses,this))}
         get body(){return bodyStream(required(responses,this))}
         clone(){
             const s=required(responses,this);
-            if (s.used || (s.stream&&locked(s.stream))) throw new Type("Body already used");
+            if (unavailable(s)) throw new Type("Body already used");
             const from=get(headerData,s.headers);
             const headers=copied(from.list,from.guard==="immutable"?"immutable":"response");
-            return makeResponse({__proto__:null,...s,headers,stream:null,controller:null});
+            let stream=null;
+            if(s.streaming){
+                const branches=streamApi().tee(s.stream,cloneChunk);
+                s.stream=branches[0];stream=branches[1];
+            }
+            return makeResponse({__proto__:null,...s,headers,stream,controller:null});
         }
         static json(data,init=undefined){
             const value=stringify(data);
@@ -522,7 +557,7 @@
     }
     function bodyStream(s){
         if(s.stream)return s.stream;
-        if(s.body===null)return null;
+        if(s.body===null&&!s.used)return null;
         const api=streamApi();
         // Only already filtered, complete responses reach this point.
         s.stream=new api.ReadableStream({__proto__:null,type:"bytes",
@@ -534,16 +569,18 @@
             },
             cancel(){s.used=true;s.body=null}
         },{__proto__:null,highWaterMark:0});
+        // A consumed body still has a stream even if this is its first
+        // access. Only a null body should return null.
+        if(s.used)api.finishConsumed(s.controller);
         return s.stream;
     }
     // The shared byte buffer is never exposed. A clone can be consumed independently.
     function consume(s,streamRead=false) {
-        if (s.used || (!streamRead&&s.stream&&locked(s.stream))) throw new Type("Body already used");
+        if (streamRead?s.used:unavailable(s)) throw new Type("Body already used");
         if (s.body===null) return new AB(0);
-        s.used=true;
-        if(!streamRead&&s.controller)streamApi().finishByte(s.controller);
         const body=s.body;
-        s.body=null;
+        if(streamRead){s.used=true;s.body=null}
+        else usedBuffer(s);
         return typeof body==="string" ? bufferOf(encode(body)) : body;
     }
     function readText(data) {
@@ -562,14 +599,14 @@
         const methods={
             async text(){
                 const s=required(store,this);
-                return readText(s.upload?(await owned(bufferStream(s))).data:consume(s));
+                return readText(s.streaming?(await owned(bufferStream(s))).data:consume(s));
             },
             async json(){
                 const s=required(store,this);
-                return parse(readText(s.upload?(await owned(bufferStream(s))).data:consume(s)));
+                return parse(readText(s.streaming?(await owned(bufferStream(s))).data:consume(s)));
             },
             async formData(){
-                const s=required(store,this),data=s.upload?(await owned(bufferStream(s))).data:consume(s);
+                const s=required(store,this),data=s.streaming?(await owned(bufferStream(s))).data:consume(s);
                 const bytes=blobBytes(data,"isBlob")?blobBytes(data,true)[1]:data;
                 const fields=decodeForm(bytes,find(s.headers,"content-type")??"");
                 const form=new FormData(), entries=get(formData,form);
@@ -583,14 +620,14 @@
             },
             async blob(){
                 const s=required(store,this);
-                return blobBytes(s.upload?(await owned(bufferStream(s))).data:consume(s),"fromBytes",find(s.headers,"content-type")??"");
+                return blobBytes(s.streaming?(await owned(bufferStream(s))).data:consume(s),"fromBytes",find(s.headers,"content-type")??"");
             },
             async bytes(){
-                const s=required(store,this),data=s.upload?(await owned(bufferStream(s))).data:consume(s);
+                const s=required(store,this),data=s.streaming?(await owned(bufferStream(s))).data:consume(s);
                 return new Bytes(snapshot(data));
             },
             async arrayBuffer(){
-                const s=required(store,this),data=s.upload?(await owned(bufferStream(s))).data:consume(s);
+                const s=required(store,this),data=s.streaming?(await owned(bufferStream(s))).data:consume(s);
                 return snapshot(data);
             }
         };
@@ -620,7 +657,7 @@
         const req=new Request(input,init),state=get(requests,req);
         let raw=state.raw;
         checkAbort(raw.signal);
-        if(state.upload){
+        if(state.streaming){
             const payload=(await owned(bufferStream(state))).data;
             checkAbort(raw.signal);
             raw=new RawRequest(raw,{__proto__:null,body:payload});

@@ -2690,10 +2690,13 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   use native data or captured operations. Tests in `platform25.rs` and
   `lazy_bindings.rs` cover replaced methods, constructors, accessors,
   frozen prototypes and a named lookup before any collection access.
-- [ ] (claude session) Reconcile the 10,000-option creation request limit
+- [x] (claude session) Reconcile the 10,000-option creation request limit
   with the 512-node control scan used for reading a select. Check repeated
   length changes, indexed writes, optgroups, selectedness and submission
   on large lists. Keep the form and layout work bounded across all callers.
+  Select-specific writes now preflight the existing 512-visit budget, including
+  optgroup children. Tests cover full lists, moves, failed writes, selectedness,
+  FormData and native form submission. Layout and the core scan are unchanged.
 
 ## Engine work, part 18 (Claude sessions)
 
@@ -2908,6 +2911,10 @@ part 17 instead of working around it.
   Done: `script` in the stable driver and `fuzz/fuzz_targets/script.rs` run bounded
   sequences of DOM and form edits, events, microtasks and timers. They check callback
   counts, queue limits, reachability, tree links, wrappers and pins after collection.
+  The script harness probes option scan limits and User Timing entries. Inputs with
+  low nibble 14 also exercise up to 256 bytes through file transfers, FormData,
+  URL-encoded data and malformed multipart bodies with a network-refusing host.
+  Source stays within 4 KiB and only numeric literals come from input bytes.
 - [x] M4 end-to-end, part 1: a TodoMVC-style page (vanilla JS, no framework, written in the test)
   that adds, toggles, edits, filters (with buttons) and deletes items through simulated clicks and
   typing in the `lodestone` API, checked by DOM state and pixels. Fix what it finds in the bindings;

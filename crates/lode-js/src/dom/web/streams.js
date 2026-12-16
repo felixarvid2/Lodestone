@@ -423,8 +423,12 @@
         }
         tee(){
             const original=state(this,ReadableStream),byte=original.byte;
+            // Only Fetch tees clone default-stream byte chunks. Ordinary
+            // stream.tee() retains its reference-sharing behaviour.
+            const cloneChunk=arguments[0]===token?arguments[1]:null;
             const finish=byte?finishByte:finishDefault,enqueue=byte?enqueueByte:enqueueDefault,error=byte?failByte:failDefault;
             const r=new ReadableStreamDefaultReader(this),controllers=bare([],null),cancelled=bare([false,false],null),reasons=[undefined,undefined];
+            if(cloneChunk)original.upload=true;
             // A tee with a BYOB consumer needs to pass read demand to
             // pull-only byte sources. Use fresh storage so neither branch
             // can hold the other branch's buffer across cancellation.
@@ -438,8 +442,9 @@
             function forward(item){
                 pending=null;ended=item.done;
                 let second;
-                if(byte&&!ended&&!cancelled[0]&&!cancelled[1]){
-                    second=new Bytes(len(item.value));writeBytes(second,item.value);
+                if(!ended&&!cancelled[0]&&!cancelled[1]){
+                    if(byte){second=new Bytes(len(item.value));writeBytes(second,item.value)}
+                    else if(cloneChunk)second=cloneChunk(item.value);
                 }
                 for(let j=0;j<2;j++)if(!cancelled[j]){
                     if(ended)finish(controllers[j]);
@@ -653,11 +658,17 @@
           stopUpload=ReadableStreamDefaultReader.prototype.cancel,releaseUpload=ReadableStreamDefaultReader.prototype.releaseLock;
     return {__proto__:null,ReadableStream,TransformStream,locked:s=>C.reflectApply(lockedGet,s,[]),
         readable:s=>!!lookup(s,ReadableStream),disturbed:s=>!!state(s,ReadableStream).disturbed,
-        tee:s=>C.reflectApply(tee,s,[]),reader(s){
+        tee:(s,copy)=>C.reflectApply(tee,s,[token,copy]),reader(s){
             const r=C.reflectApply(reader,s,[]);
             state(s,ReadableStream).upload=true;
             return r;
         },
         read:r=>C.reflectApply(read,r,[]),cancel:(r,e)=>C.reflectApply(stopUpload,r,[e]),release:r=>C.reflectApply(releaseUpload,r,[]),
+        // Fetch read a buffered body directly. A later reference to
+        // its stream must not be usable as a fresh upload.
+        finishConsumed(c){
+            state(c,ReadableByteStreamController).disturbed=true;
+            finishByte(c);
+        },
         enqueue:enqueueOutput,enqueueByte,finishByte,watch};
 })
