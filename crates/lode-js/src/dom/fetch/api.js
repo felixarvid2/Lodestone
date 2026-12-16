@@ -86,7 +86,7 @@
         for (let i = 0; i < list.length; ++i) total += list[i][0].length + list[i][1].length;
         if (list.length > 128 || total > 65536) throw new Type("Header limit");
         if (data.guard === "request") {
-            list = copy(new RawRequest(data.raw, {__proto__:null,headers:list}).headers.entries());
+            list = copy(C.headerEntries(new RawRequest(data.raw, {__proto__:null,headers:list}).headers));
         }
         data.list = sort(list, byName);
     }
@@ -344,7 +344,7 @@
         return headers;
     }
     function requestHeaders(raw) {
-        const headers = hostHeaders(raw.headers.entries(), "none");
+        const headers = hostHeaders(C.headerEntries(raw.headers), "none");
         const h = get(headerData,headers);
         h.guard="request";
         h.raw=raw;
@@ -615,7 +615,7 @@
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
         const response=makeResponse({__proto__:null,status,statusText:phrases[status] || "",type:result.type,url:result.url,
-            redirected:result.redirected,headers:immutable(hostHeaders(result.headers.entries(),"response")),
+            redirected:result.redirected,headers:immutable(hostHeaders(C.headerEntries(result.headers),"response")),
             body:empty ? null : result.takeBytes(),used:false});
         // Resolving XHR's private promise must never consult a page-added
         // Response.prototype.then. Public fetch still resolves with the Response.

@@ -1001,3 +1001,70 @@ fn svg_dataset_and_class_tokens_are_independent_of_html_placeholders() {
     "###,
     );
 }
+
+#[test]
+fn highlight_registry_checks_brand_before_argument_conversion_and_mutation() {
+    check(
+        r###"
+        const reg=CSS.highlights,hl=new Highlight();
+        reg.set("primary",hl);
+        const foreign=Object.create(HighlightRegistry.prototype);
+        let calls=0;
+        const key={toString(){++calls;return "primary"}};
+        throws("TypeError",()=>reg.delete.call(foreign,key));
+        throws("TypeError",()=>reg.get.call(foreign,key));
+        throws("TypeError",()=>reg.set.call(foreign,key,hl));
+        throws("TypeError",()=>reg.entries.call(foreign));
+        throws("TypeError",()=>reg.clear.call({}));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(HighlightRegistry.prototype,"size").get.call({}));
+        ok(!calls&&reg.size===1&&reg.get("primary")===hl,"unchanged");
+        reg.clear();
+        throws("TypeError",()=>reg.forEach(null));
+        throws("TypeError",()=>hl.forEach(42));
+    "###,
+    );
+}
+
+#[test]
+fn highlight_iterators_keep_their_aliases_and_original_event_target() {
+    check(
+        r###"
+        let called=0;
+        Object.setPrototypeOf(Highlight,function(){called++;throw Error("unexpected parent")});
+        class Sub extends Highlight {}
+        const range=d.createRange(),hl=new Sub(range),reg=CSS.highlights;
+        ok(hl instanceof Sub&&hl instanceof Highlight&&hl instanceof EventTarget,"subclass");
+        hl.addEventListener("probe",()=>called++);
+        hl.dispatchEvent(new Event("probe"));
+        ok(called===1,"real target");
+        reg.set("one",hl);
+        ok(hl.keys===hl.values&&hl[Symbol.iterator]===hl.values&&reg[Symbol.iterator]===reg.entries,"aliases");
+        function trap(){throw Error("replaced iterator")}
+        hl.values=reg.entries=trap;
+        ok(hl.keys().next().value===range&&hl[Symbol.iterator]().next().value===range,"set");
+        const pair=reg[Symbol.iterator]().next().value;
+        ok(pair[0]==="one"&&pair[1]===hl,"map");
+        let hits=0;
+        hl.forEach((v,k,o)=>{if(v===range&&k===range&&o===hl)hits++});
+        reg.forEach((v,k,o)=>{if(v===hl&&k==="one"&&o===reg)hits++});
+        ok(hits===2,"callback receivers");
+    "###,
+    );
+}
+
+#[test]
+fn static_range_reads_each_boundary_once_and_keeps_it_private() {
+    check(
+        r###"
+        let x=0,y=0;
+        const init={startContainer:a,startOffset:0,endContainer:a,endOffset:1};
+        Object.defineProperty(init,"startOffset",{get(){return x++}});
+        Object.defineProperty(init,"endOffset",{get(){return ++y}});
+        const fixed=new StaticRange(init);
+        ok(fixed.startOffset===0&&fixed.endOffset===1&&x===1&&y===1,"once");
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(StaticRange.prototype,"startOffset").get.call({}));
+        const hl=new Highlight(fixed);
+        ok(hl.has(fixed)&&hl.size===1,"stored");
+    "###,
+    );
+}
