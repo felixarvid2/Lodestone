@@ -514,7 +514,8 @@ impl View {
         // The target's scroll snap area (see `reveal_in_containers`) is aligned to the padded top
         // edge of each container, then of the viewport (the root element's `scroll-padding`).
         let y = self.reveal_in_containers(node, rect, true).y;
-        (y - self.viewport_padding().top).max(0.0)
+        let y = (y - self.viewport_padding().top).max(0.0);
+        self.snap_viewport_y(y)
     }
 
     /// The current document's origin: that of its URL, except for HTML given to

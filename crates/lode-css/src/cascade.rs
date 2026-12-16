@@ -1431,6 +1431,24 @@ fn compute_element_into(
         Act::Value(Value::SmoothScroll(v)) => *v,
         _ => false,
     };
+    s.scroll_snap_type = match act(cascaded, Prop::ScrollSnapType) {
+        Act::Inherit => parent.scroll_snap_type,
+        Act::Initial => crate::ScrollSnapType::None,
+        Act::Value(Value::ScrollSnapType(v)) => *v,
+        Act::Value(_) => crate::ScrollSnapType::None,
+    };
+    s.scroll_snap_align = match act(cascaded, Prop::ScrollSnapAlign) {
+        Act::Inherit => parent.scroll_snap_align,
+        Act::Initial => crate::ScrollSnapAlign::default(),
+        Act::Value(Value::ScrollSnapAlign(v)) => *v,
+        Act::Value(_) => crate::ScrollSnapAlign::default(),
+    };
+    s.scroll_snap_stop = match act(cascaded, Prop::ScrollSnapStop) {
+        Act::Inherit => parent.scroll_snap_stop,
+        Act::Initial => crate::ScrollSnapStop::Normal,
+        Act::Value(Value::ScrollSnapStop(v)) => *v,
+        Act::Value(_) => crate::ScrollSnapStop::Normal,
+    };
     s.pointer_events = match act(cascaded, Prop::PointerEvents) {
         Act::Inherit => parent.pointer_events,
         Act::Initial => PointerEvents::Auto,

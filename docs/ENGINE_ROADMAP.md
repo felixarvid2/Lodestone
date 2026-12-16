@@ -1883,7 +1883,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   scrollport width/height) and the root element's insets the viewport's; Tab focus and fragment
   navigation align the snap area to that region (least movement, or the top edge for fragments) with the
   usual clamping, and both have their logical forms (`scroll-{margin,padding}-{inline,block}[-start|-end]`)
-  and the one-to-four-value physical shorthands. Scrollbars: **overlay** scrollbars (like macOS, Android and GTK: they take no layout space and are
+  and the one-to-four-value physical shorthands. Scroll snapping (CSS Scroll Snap 1 §2, §6):
+  **Partial**. `scroll-snap-type` (`none | [ x | y | block | inline | both ] [ mandatory |
+  proximity ]?`, not inherited; `block`/`inline` map to `y`/`x`, the strictness defaults to
+  `proximity`), `scroll-snap-align` (`[ none | start | end | center ]{1,2}`, block then inline,
+  not inherited) and `scroll-snap-stop` (`normal | always`, not inherited) are parsed, computed
+  and serialized. Each snap container's targets are the descendants whose nearest scroll
+  container ancestor is that container; the viewport uses the root element's
+  `scroll-snap-type`. A target's snap area is its border box grown by `scroll-margin`, aligned
+  to the `scroll-padding`-inset snapport (`start`/`end` follow `direction` on the horizontal
+  axis), clamped to the scroll range; at most 4 096 targets per document, in tree order.
+  Wheel scrolling, scroll keys, Tab focus and fragment navigation settle on the nearest snap
+  position (`mandatory` always; `proximity` when it is within half the snapport on that axis;
+  `scroll-snap-stop: always` stops at the first such position crossed in the direction of the
+  scroll; fragment navigation takes the nearest position). Limits: programmatic scrolling
+  (`set_scroll_offset_of`, CSSOM `scrollTo`), scrollbar dragging, smooth scroll animation
+  targets and find's page scroll do not snap; page snapping stays vertical (no horizontal page
+  scroll); targets are attached to the nearest scroll container, so an outer container does
+  not see targets inside an inner scroll container. Scrollbars: **overlay** scrollbars (like macOS, Android and GTK: they take no layout space and are
   drawn over the content at the right and bottom edges of the padding box), on when
   `EngineConfig::show_scrollbars` is set (off by default, so existing pages and reftests render unchanged; the
   `lode-shell` window turns it on). The viewport gets a vertical bar when the document is taller than it;
@@ -1898,7 +1915,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   transforms. Not supported: classic gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover feedback, auto-hide
   timers, a light variant for dark backgrounds, RTL placement (the bars stay at the right), the root's `overflow`
   (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`, `overscroll-behavior`,
-  scroll snapping, `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a
+  `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance | pretty | stable` and the
   `text-wrap` shorthand (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and

@@ -585,6 +585,7 @@ impl View {
         if dy != 0.0 {
             self.scroll_page_by(dy);
         }
+        self.snap_viewport_nearest();
     }
 
     /// A pointer press at the page element `target` or inside the frame at `frame`: focuses the

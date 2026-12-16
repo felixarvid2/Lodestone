@@ -2302,10 +2302,22 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   remembered size is kept (the length is always used), documented in the roadmap. Tests:
   `lode-css/tests/contain_intrinsic.rs`, `lode-layout/src/tests/contain_intrinsic.rs`,
   `lodestone/tests/dom_events.rs`.
-- [ ] `scroll-snap-type` and `scroll-snap-align` / `scroll-snap-stop` on scroll containers: after a
+- [x] `scroll-snap-type` and `scroll-snap-align` / `scroll-snap-stop` on scroll containers: after a
   wheel or keyboard scroll in `lodestone`, settle on the nearest snap position (`mandatory` always,
   `proximity` within a threshold), also for fragment navigation. Tests through the `lodestone` API
   for the final scroll offset, with `scroll-padding` and `scroll-margin` applied.
+  Done: the non-inherited properties in `lode-css` (`scroll-snap-type` `none | [ x | y | block |
+  inline | both ] [ mandatory | proximity ]?`, with `block`/`inline` mapped to `y`/`x`;
+  `scroll-snap-align` `[ none | start | end | center ]{1,2}` block then inline; `scroll-snap-stop`
+  `normal | always`), serialized by `getComputedStyle`. `lodestone` collects per-container snap
+  positions from the border box grown by `scroll-margin` aligned in the `scroll-padding`-inset
+  snapport (the nearest scroll container ancestor owns a target; the viewport uses the root
+  element's `scroll-snap-type`; at most 4 096 targets), and wheel, scroll keys, Tab focus and
+  fragment navigation snap to the nearest position (`proximity` within half the snapport on that
+  axis; `always` stops at the first `scroll-snap-stop: always` position crossed in the direction
+  of the scroll; fragment navigation takes the nearest). Programmatic scrolling and scrollbar
+  dragging do not snap; page scrolling stays vertical. Tests: `lode-css/tests/scroll_snap.rs`,
+  `lodestone/tests/scroll_snap.rs`, `lode-fuzz/tests/regressions.rs`.
 - [ ] `image-set()` (and `-webkit-image-set()`) in `background-image`, `content` and `list-style-image`:
   pick the candidate whose resolution best matches the device pixel ratio (and a supported `type()`),
   and scale the intrinsic size by the chosen resolution. Tests for the chosen URL at ratios 1 and 2

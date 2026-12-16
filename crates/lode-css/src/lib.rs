@@ -1800,6 +1800,84 @@ pub enum InitialLetter {
     Drop { size: f32, sink: u32 },
 }
 
+/// How strictly a scroll container snaps (`scroll-snap-type`, CSS Scroll Snap 1 §2.1).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ScrollSnapStrictness {
+    /// `proximity`: snap only when the nearest snap position is within the threshold.
+    #[default]
+    Proximity,
+    /// `mandatory`: always snap to the nearest snap position.
+    Mandatory,
+}
+
+/// `scroll-snap-type` (CSS Scroll Snap 1 §2.1), not inherited. Writing mode is always
+/// `horizontal-tb`, so the `block` keyword is the vertical axis (`y`) and `inline` the
+/// horizontal one (`x`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ScrollSnapType {
+    /// No snapping.
+    #[default]
+    None,
+    /// Snap on the horizontal axis only.
+    X(ScrollSnapStrictness),
+    /// Snap on the vertical axis only.
+    Y(ScrollSnapStrictness),
+    /// Snap on both axes, independently.
+    Both(ScrollSnapStrictness),
+}
+
+impl ScrollSnapType {
+    /// The strictness on the horizontal axis, if it snaps there.
+    pub fn horizontal(self) -> Option<ScrollSnapStrictness> {
+        match self {
+            Self::X(s) | Self::Both(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The strictness on the vertical axis, if it snaps there.
+    pub fn vertical(self) -> Option<ScrollSnapStrictness> {
+        match self {
+            Self::Y(s) | Self::Both(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+/// One axis alignment of `scroll-snap-align` (CSS Scroll Snap 1 §2.2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum SnapAlign {
+    /// This axis does not snap.
+    #[default]
+    None,
+    /// Align the start edge of the snap area with the start edge of the snapport.
+    Start,
+    /// Align the end edge of the snap area with the end edge of the snapport.
+    End,
+    /// Align the centres.
+    Center,
+}
+
+/// `scroll-snap-align` (CSS Scroll Snap 1 §2.2), not inherited. The first value aligns the
+/// block axis (vertical here), the second the inline axis (horizontal); one value sets both.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct ScrollSnapAlign {
+    /// The block (vertical) axis alignment.
+    pub block: SnapAlign,
+    /// The inline (horizontal) axis alignment.
+    pub inline: SnapAlign,
+}
+
+/// `scroll-snap-stop` (CSS Scroll Snap 1 §2.2), not inherited.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ScrollSnapStop {
+    /// `normal`: scrolling may pass over this snap position.
+    #[default]
+    Normal,
+    /// `always`: scrolling stops at the first such snap position it encounters.
+    Always,
+}
+
 /// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
 /// 1em of the font the line is drawn with); lengths compute to px.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -2596,6 +2674,13 @@ pub struct ComputedStyle {
     /// `scroll-padding` (CSS Scroll Snap 1 §3.2): the optimal viewing region of a scroll
     /// container is its padding box inset by this; `auto` acts as 0 (not inherited).
     pub scroll_padding: Edges<LengthPercentageAuto>,
+    /// `scroll-snap-type` (CSS Scroll Snap 1 §2.1; not inherited). Applies to a scroll
+    /// container, and to the viewport for the root element.
+    pub scroll_snap_type: ScrollSnapType,
+    /// `scroll-snap-align` (CSS Scroll Snap 1 §2.2; not inherited).
+    pub scroll_snap_align: ScrollSnapAlign,
+    /// `scroll-snap-stop` (CSS Scroll Snap 1 §2.2; not inherited).
+    pub scroll_snap_stop: ScrollSnapStop,
     /// px; already 0 where the side's style is `none`.
     pub border_width: Edges<f32>,
     pub border_style: Edges<BorderStyle>,
@@ -2918,6 +3003,9 @@ impl Default for ComputedStyle {
             padding: Edges::all(LengthPercentage::Px(0.0)),
             scroll_margin: Edges::all(0.0),
             scroll_padding: Edges::all(LengthPercentageAuto::Auto),
+            scroll_snap_type: ScrollSnapType::None,
+            scroll_snap_align: ScrollSnapAlign::default(),
+            scroll_snap_stop: ScrollSnapStop::Normal,
             border_width: Edges::all(0.0),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),

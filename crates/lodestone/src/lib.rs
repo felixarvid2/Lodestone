@@ -948,6 +948,8 @@ struct Page {
     /// The scroll containers of `layout` by element, see [`scroll`].
     smooth: smooth::Scrolls,
     scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
+    /// The snap positions of the scroll containers and the viewport, see [`scroll`].
+    snaps: scroll::SnapData,
     /// The scroll offset of each scrolled container (never zero, never past its maximum), kept
     /// across restyles and relayouts and dropped with the page on navigation.
     offsets: std::collections::HashMap<lode_dom::NodeId, (f32, f32)>,
@@ -2400,7 +2402,14 @@ impl View {
             }
             InputEvent::Wheel { delta_y } => {
                 if delta_y.is_finite() && self.dom_wheel(None, 0.0, delta_y) {
+                    let before = self
+                        .page
+                        .as_ref()
+                        .map(|p| p.offsets.clone())
+                        .unwrap_or_default();
+                    let before_y = self.scroll_y;
                     self.scroll_page_by(delta_y);
+                    self.snap_after_scroll(&before, before_y);
                 }
             }
             InputEvent::WheelAt {
@@ -3728,6 +3737,7 @@ impl View {
             hit_map: lode_paint::HitMap::default(),
             has_viewport_effects,
             scrollers: Default::default(),
+            snaps: Default::default(),
             smooth: Default::default(),
             offsets: Default::default(),
             pointer_rules,

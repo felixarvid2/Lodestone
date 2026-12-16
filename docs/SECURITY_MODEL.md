@@ -1827,6 +1827,14 @@ Hidden views stop animation frame callbacks and apply a 1,000 ms minimum
 timer interval. At most 32 scrolling boxes can animate at once, with
 additional requests falling back to instant scroll. Up to 256 scrollend
 targets are tracked, using the existing 128-box scroll delivery batches.
+Scroll snapping builds at most 4,096 snap targets per document
+(`MAX_SNAP_TARGETS`, in tree order; further elements with
+`scroll-snap-align` are ignored) in one iterative walk of the DOM and one
+of the layout tree, one snap position per applicable axis and target; each
+scroll event walks only the snap containers of the document and clamps
+every offset to the scrollable overflow area. All arithmetic is finite
+and the proximity threshold is half the snapport on that axis
+(`SNAP_PROXIMITY_FRACTION`).
 
 ### Custom text highlights
 
