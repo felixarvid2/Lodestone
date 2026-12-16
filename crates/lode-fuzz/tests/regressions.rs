@@ -749,3 +749,27 @@ fn hostile_image_set_values() {
         fuzz_style_attr(css.as_bytes());
     }
 }
+
+/// `::placeholder` (CSS Pseudo-Elements 4 §3.4): huge font sizes and opacity, rules on every
+/// element, malformed single-colon and chained pseudo-elements, and many controls stay
+/// bounded and panic-free.
+#[test]
+fn hostile_placeholder_rules() {
+    let css = "input::placeholder{color:red;font-size:1000000px;opacity:1000000}\
+               textarea::placeholder{color:blue;font:1px/1px serif}\
+               input:placeholder-shown::placeholder{color:green}\
+               *::placeholder{background:red;margin:1e30px}\
+               input::placeholder::before{color:red}\
+               input:placeholder{color:red}";
+    let controls = "<input placeholder='Name'><input value='x' placeholder='Name'>\
+                    <textarea placeholder='Hi'></textarea><div placeholder='no'></div>"
+        .repeat(50);
+    run_all("hostile placeholder", &page(css, &controls));
+    fuzz_css(css.as_bytes());
+    fuzz_style_attr(css.as_bytes());
+    let long = format!(
+        "input{}::placeholder{{color:red}}",
+        ":placeholder-shown".repeat(100)
+    );
+    fuzz_css(long.as_bytes());
+}

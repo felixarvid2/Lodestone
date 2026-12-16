@@ -197,6 +197,7 @@ impl Snapshot<'_> {
             Pseudo::Before => self.styles.pseudo(node, lode_css::PseudoElement::Before)?,
             Pseudo::After => self.styles.pseudo(node, lode_css::PseudoElement::After)?,
             Pseudo::Marker => self.styles.pseudo(node, lode_css::PseudoElement::Marker)?,
+            Pseudo::Placeholder => self.styles.placeholder_style(node)?,
             Pseudo::FirstLine | Pseudo::FirstLetter | Pseudo::Invalid => return None,
         };
         if property.starts_with("--") {

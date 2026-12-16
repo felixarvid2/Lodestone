@@ -76,6 +76,8 @@ pub enum Pseudo {
     Before,
     After,
     Marker,
+    /// `::placeholder` on a text field or `textarea`.
+    Placeholder,
     /// `::first-line`, `::first-letter`: parsed, but the page does not expose their style.
     FirstLine,
     FirstLetter,
@@ -92,6 +94,7 @@ impl Pseudo {
             "::before" | ":before" => Pseudo::Before,
             "::after" | ":after" => Pseudo::After,
             "::marker" => Pseudo::Marker,
+            "::placeholder" => Pseudo::Placeholder,
             "::first-line" | ":first-line" => Pseudo::FirstLine,
             "::first-letter" | ":first-letter" => Pseudo::FirstLetter,
             _ => Pseudo::Invalid,

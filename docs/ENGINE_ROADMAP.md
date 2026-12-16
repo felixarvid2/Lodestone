@@ -243,7 +243,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     elements keep their normal style on the line; later blocks with rules get none); the search
     for the block of the first line visits at most 100 000 boxes and items.
     `::selection` supports `color` and `background-color` only (inherited down the tree).
-    Not supported: `::placeholder`.
+    `::placeholder` (CSS Pseudo-Elements 4 §3.4) styles the placeholder text of text fields
+    (`input` of a text type) and `textarea`; only `color`, the font properties and `opacity`
+    apply (other properties are ignored), it inherits from the control, and the UA default is
+    the grey `#757575` (`input::placeholder, textarea::placeholder` in the UA sheet); its rule
+    takes part in the cascade and `getComputedStyle(el, '::placeholder')`; selectors for other
+    elements match nothing.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
   in total.
@@ -2280,8 +2285,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   advance of `0`), a textarea `cols` x `rows` (default 20 x 2, line-height 1.2), checkbox and radio
   13 x 13, a button or `input type=submit | reset | button` its label (`value`, else "Submit" /
   "Reset"), a select the selected option's label plus the arrow room. Content: the value (a password as
-  U+2022 bullets, `number` only when it parses, line breaks removed), else the `placeholder` in grey
-  (#757575), one line clipped to the content box; a textarea shows its text, wrapped; an empty
+  U+2022 bullets, `number` only when it parses, line breaks removed), else the `placeholder` styled by
+  `::placeholder` (default grey #757575; color, font properties and opacity apply), one line clipped
+  to the content box; a textarea shows its text, wrapped; an empty
   control keeps one line (a no-break space). Checkbox and radio are replaced boxes
   (`ReplacedContent::control`) painted with a check or dot from rounded rects and discs, accent blue
   when checked, grey when disabled; a select draws a four-row arrow (`BoxExtra::Decor`). A select shows

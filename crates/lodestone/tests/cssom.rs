@@ -179,6 +179,33 @@ fn forced_flush_sees_script_writes_and_counts() {
 }
 
 #[test]
+fn computed_values_of_placeholder() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>input::placeholder{color:red;font-size:20px;opacity:.5}</style>\
+             <input id=i placeholder='Name'><div id=d></div>",
+        );
+        let m = run(
+            &mut v,
+            "var p=getComputedStyle(document.getElementById('i'),'::placeholder');\
+             console.log('color='+p.color);\
+             console.log('font-size='+p.fontSize);\
+             console.log('opacity='+p.opacity);\
+             console.log('div='+getComputedStyle(document.getElementById('d'),'::placeholder').length);",
+        );
+        assert_eq!(
+            m,
+            [
+                "color=rgb(255, 0, 0)",
+                "font-size=20px",
+                "opacity=0.5",
+                "div=0"
+            ]
+        );
+    });
+}
+
+#[test]
 fn computed_values() {
     big_stack(|| {
         let (mut v, _) = load(

@@ -624,6 +624,8 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "marker" if len == 3 => Some((PseudoElement::Marker, len)),
         "backdrop" if len == 3 => Some((PseudoElement::Backdrop, len)),
         "selection" if len == 3 => Some((PseudoElement::Selection, len)),
+        // `::placeholder` (CSS Pseudo-Elements 4 §3.4): only the double-colon form.
+        "placeholder" if len == 3 => Some((PseudoElement::Placeholder, len)),
         _ => None,
     }
 }
@@ -3361,6 +3363,12 @@ mod tests {
         assert_eq!(pe("::marker"), Some(PseudoElement::Marker));
         assert_eq!(pe("p::selection"), Some(PseudoElement::Selection));
         assert_eq!(pe("::SELECTION"), Some(PseudoElement::Selection));
+        assert_eq!(pe("input::placeholder"), Some(PseudoElement::Placeholder));
+        assert_eq!(
+            pe("textarea::PLACEHOLDER"),
+            Some(PseudoElement::Placeholder)
+        );
+        assert_eq!(pe("::placeholder"), Some(PseudoElement::Placeholder));
         assert!(parse("p:selection").is_err());
         assert!(parse("p::selection b").is_err());
         assert_eq!(pe("LI::MARKER"), Some(PseudoElement::Marker));
@@ -3409,6 +3417,16 @@ mod tests {
             "p::",
             "p:",
             "p:::before",
+            "p:placeholder",
+            "p:PLACEHOLDER",
+            "p::placeholder b",
+            "p::placeholder:hover",
+            "p::placeholder::before",
+            "p::placeholder.x",
+            "p::placeholder[a]",
+            ":not(::placeholder)",
+            ":is(input::placeholder)",
+            "p::placeholder(1)",
             "p::first-letter b",
             "p::first-letter > b",
             "p::first-letter:hover",

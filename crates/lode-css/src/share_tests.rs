@@ -38,6 +38,7 @@ fn dump(st: &StyledDocument, n: NodeId) -> String {
         PseudoElement::Before,
         PseudoElement::After,
         PseudoElement::Marker,
+        PseudoElement::Placeholder,
     ] {
         s.push_str(&format!("|{which:?} {:?}", st.pseudo(n, which)));
         s.push_str(&format!("|fl {:?}", st.first_line_pseudo(n, which)));

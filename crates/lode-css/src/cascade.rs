@@ -122,6 +122,7 @@ pub(crate) struct RuleIndex<'a> {
     first_letter: Buckets<'a>,
     first_line: Buckets<'a>,
     selection: Buckets<'a>,
+    placeholder: Buckets<'a>,
     highlights: Vec<(std::sync::Arc<str>, Buckets<'a>)>,
     backdrop: Buckets<'a>,
     /// Whether any `::first-line` rule is indexed (most documents have none).
@@ -287,6 +288,7 @@ impl<'a> RuleIndex<'a> {
             first_letter: Buckets::default(),
             first_line: Buckets::default(),
             selection: Buckets::default(),
+            placeholder: Buckets::default(),
             highlights: vec![],
             backdrop: Buckets::default(),
             has_first_line: false,
@@ -326,6 +328,7 @@ impl<'a> RuleIndex<'a> {
                         Some(PseudoElement::Marker) => &mut ix.marker,
                         Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
                         Some(PseudoElement::Selection) => &mut ix.selection,
+                        Some(PseudoElement::Placeholder) => &mut ix.placeholder,
                         Some(PseudoElement::Highlight(_)) => {
                             let Some(name) = &sel.highlight_name else {
                                 continue;
@@ -379,6 +382,7 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::FirstLetter) => &self.first_letter,
             Some(PseudoElement::FirstLine) => &self.first_line,
             Some(PseudoElement::Selection) => &self.selection,
+            Some(PseudoElement::Placeholder) => &self.placeholder,
             Some(PseudoElement::Highlight(i)) => &self.highlights[i as usize].1,
             Some(PseudoElement::Backdrop) => &self.backdrop,
         };
@@ -2773,6 +2777,28 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 62] = [
     Prop::InitialLetter,
 ];
 
+/// The properties that apply to `::placeholder` (CSS Pseudo-Elements 4 §3.4) among the supported
+/// ones: `color`, the font properties and `opacity`. Browsers also accept some other text and
+/// background properties; those are ignored here. Custom properties always apply.
+const PLACEHOLDER_PROPS: [Prop; 16] = [
+    Prop::Color,
+    Prop::FontSize,
+    Prop::FontWeight,
+    Prop::FontStyle,
+    Prop::FontPalette,
+    Prop::FontVariantCaps,
+    Prop::FontVariantLigatures,
+    Prop::FontVariantNumeric,
+    Prop::FontFeatureSettings,
+    Prop::FontKerning,
+    Prop::FontSizeAdjust,
+    Prop::FontSynthesisWeight,
+    Prop::FontSynthesisStyle,
+    Prop::FontSynthesisSmallCaps,
+    Prop::FontFamily,
+    Prop::Opacity,
+];
+
 /// The properties that apply to `::first-line` (CSS Pseudo-Elements 4 §2.1) among the supported
 /// ones: the font properties, `color`, `background-color`, `word-spacing`, `letter-spacing`,
 /// `text-decoration` and its longhands, `text-decoration-skip-ink`, `text-transform`,
@@ -4021,6 +4047,52 @@ impl<'a, 'o> Pass<'a, 'o> {
                     PseudoElement::Marker,
                     ps,
                     pseudos_before.get(PseudoElement::Marker),
+                );
+            }
+        }
+        // `::placeholder` of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4): only
+        // `color`, the font properties and `opacity` are cascaded; it inherits from the control.
+        if lode_dom::forms::text_control(doc, el).is_some() {
+            let mut matched = index.matching_rules(
+                path,
+                filter,
+                &mut *budget,
+                scopes,
+                Some(PseudoElement::Placeholder),
+            );
+            cq.filter(sheets, &mut matched, vp, rem);
+            if !matched.is_empty() {
+                let (mut pc, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &index.layer_keys,
+                    (&[], &[]),
+                    &VarEnv {
+                        vars: &vars,
+                        reg: &*registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                        cq: cq.units(vp),
+                        fonts,
+                    },
+                    &*hasher,
+                    &mut *var_budget,
+                    &mut *spare,
+                );
+                let mut allowed = spare.take();
+                for p in PLACEHOLDER_PROPS {
+                    allowed[p as usize] = pc[p as usize].take();
+                }
+                spare.give(pc);
+                let (ps, _) =
+                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                spare.give(allowed);
+                out.keep_pseudo(
+                    el,
+                    PseudoElement::Placeholder,
+                    ps,
+                    pseudos_before.get(PseudoElement::Placeholder),
                 );
             }
         }

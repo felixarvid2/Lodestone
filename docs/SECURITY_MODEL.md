@@ -564,6 +564,9 @@ In place or being built:
   charged to the match budget), its content is charged to the same 4 MiB `MAX_GENERATED_BYTES`
   budget (past it the marker keeps the default `list-style-type` marker) and only the allowed
   properties are cascaded, so a marker can add no box, size or paint beyond one text run per item.
+  `::placeholder` adds one selector match per text field and `textarea` (charged to the same
+  match budget), cascades only `color`, the font properties and `opacity` in one computed style
+  per such control, and the placeholder text stays one text run capped by `MAX_CONTROL_CHARS`.
 - Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
   tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
   `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,

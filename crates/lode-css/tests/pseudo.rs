@@ -228,9 +228,7 @@ fn pseudo_element_selectors_do_not_style_elements() {
 
 #[test]
 fn unsupported_pseudo_element_rules_are_dropped() {
-    let s = author(
-        "p::placeholder { color: red } p::before b { color: red } p::before { content: 'a' }",
-    );
+    let s = author("p::cue { color: red } p::before b { color: red } p::before { content: 'a' }");
     assert_eq!(s.rule_count(), 1);
     assert_eq!(s.diagnostics().len(), 2, "{:?}", s.diagnostics());
 }
@@ -274,12 +272,14 @@ fn content_with_var_and_custom_properties_on_the_pseudo_element() {
 }
 
 #[test]
-fn supports_selector_accepts_the_generated_content_pseudo_elements() {
+fn supports_selector_accepts_the_pseudo_elements() {
     let s = author(
         "@supports selector(::before) { p { width: 1px } } \
          @supports selector(a::after) { p { height: 2px } } \
          @supports selector(p:before) { p { margin-top: 3px } } \
          @supports selector(::placeholder) { p { margin-left: 9px } } \
+         @supports selector(input::placeholder) { p { padding-top: 4px } } \
+         @supports selector(p:placeholder) { p { padding-left: 5px } } \
          @supports selector(a::before b) { p { margin-right: 9px } }",
     );
     let (mut d, body) = skeleton();
@@ -289,6 +289,84 @@ fn supports_selector_accepts_the_generated_content_pseudo_elements() {
     assert_eq!(c.width, px(1.0));
     assert_eq!(c.height, px(2.0));
     assert_eq!(c.margin.top, px(3.0));
-    assert_eq!(c.margin.left, px(0.0));
+    assert_eq!(c.margin.left, px(9.0));
     assert_eq!(c.margin.right, px(0.0));
+    assert_eq!(c.padding.top, LengthPercentage::Px(4.0));
+    // The single-colon form is not valid for `::placeholder`.
+    assert_eq!(c.padding.left, LengthPercentage::Px(0.0));
+}
+
+#[test]
+fn placeholder_applies_to_text_fields_and_textareas() {
+    let (mut d, body) = skeleton();
+    let text = el(&mut d, body, "input", &[("placeholder", "Name")]);
+    let password = el(&mut d, body, "input", &[("type", "password")]);
+    let checkbox = el(&mut d, body, "input", &[("type", "checkbox")]);
+    let area = el(&mut d, body, "textarea", &[]);
+    let div = el(&mut d, body, "div", &[]);
+    let select = el(&mut d, body, "select", &[]);
+    let sheet = author(
+        "input::placeholder { color: red; font-size: 30px; opacity: 0.5 } \
+         textarea::placeholder { color: blue }",
+    );
+    // With the UA sheet, the default placeholder colour stays with the UA rule.
+    let ua = user_agent_stylesheet();
+    let st = compute_styles(&d, &[ua, &sheet]);
+    let p = st.placeholder_style(text).unwrap();
+    assert_eq!(p.color, Color::rgb(255, 0, 0));
+    assert_eq!(p.font_size, 30.0);
+    assert_eq!(p.opacity, 0.5);
+    let p = st.placeholder_style(password).unwrap();
+    assert_eq!(p.color, Color::rgb(255, 0, 0));
+    let p = st.placeholder_style(area).unwrap();
+    assert_eq!(p.color, Color::rgb(0, 0, 255));
+    // `::placeholder` does not exist on other controls or elements.
+    assert!(st.placeholder_style(checkbox).is_none());
+    assert!(st.placeholder_style(div).is_none());
+    assert!(st.placeholder_style(select).is_none());
+    // Without author rules, the UA default is the grey used before.
+    let st = compute_styles(&d, &[ua]);
+    let p = st.placeholder_style(text).unwrap();
+    assert_eq!(p.color, Color::rgb(117, 117, 117));
+    assert_eq!(
+        st.placeholder_style(area).unwrap().color,
+        Color::rgb(117, 117, 117)
+    );
+    assert!(st.placeholder_style(div).is_none());
+}
+
+#[test]
+fn placeholder_inherits_from_the_control_and_ignores_other_properties() {
+    let (mut d, body) = skeleton();
+    let input = el(&mut d, body, "input", &[("placeholder", "x")]);
+    let st = only(
+        &d,
+        "input { color: #102030; font-size: 20px; font-family: serif; text-transform: uppercase } \
+         input::placeholder { font-weight: bold; width: 200px; margin-top: 12px; \
+           background: red; text-transform: lowercase }",
+    );
+    let p = st.placeholder_style(input).unwrap();
+    // Inherited from the control: colour, relative font size and text transform.
+    assert_eq!(p.color, Color::rgb(0x10, 0x20, 0x30));
+    assert_eq!(p.font_size, 20.0);
+    assert_eq!(p.text_transform, TextTransform::Uppercase);
+    // Declared on the placeholder: the font properties apply, the rest do not.
+    assert_eq!(p.font_weight, 700);
+    assert_eq!(p.width, LengthPercentageAuto::Auto);
+    assert_eq!(p.margin.top, px(0.0));
+    assert_eq!(p.background_color, Color::TRANSPARENT);
+}
+
+#[test]
+fn placeholder_uses_variables_and_custom_properties() {
+    let (mut d, body) = skeleton();
+    let input = el(&mut d, body, "input", &[("placeholder", "x")]);
+    let st = only(
+        &d,
+        "input { --c: #0a0b0c } \
+         input::placeholder { --c: #0d0e0f; color: var(--c); font-size: 1.5em }",
+    );
+    let p = st.placeholder_style(input).unwrap();
+    assert_eq!(p.color, Color::rgb(13, 14, 15));
+    assert_eq!(p.font_size, 16.0 * 1.5);
 }

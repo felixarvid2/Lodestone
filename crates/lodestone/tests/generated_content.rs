@@ -24,6 +24,7 @@ fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 128, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 /// Number of pixels in `x0..x1`, `y0..y1` that are not white.
 fn ink(f: &Frame, x0: u32, y0: u32, x1: u32, y1: u32) -> usize {
@@ -182,6 +183,6 @@ fn supports_selector_before_is_true() {
         60,
         40,
     );
-    assert_eq!(px(&f, 5, 5), GREEN);
-    let _ = RED;
+    // `::placeholder` is supported now, so the second `@supports` applies too.
+    assert_eq!(px(&f, 5, 5), BLUE);
 }
