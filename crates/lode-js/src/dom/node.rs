@@ -288,14 +288,25 @@ fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     this_element(this)?;
     let name = super::arg_string_required(args, 0, ctx, "removeAttribute")?;
     let (id, shared) = this_element(this)?;
+    remove_named_attribute(&shared, id, &name)?;
+    Ok(JsValue::undefined())
+}
+
+pub(super) fn remove_named_attribute(
+    shared: &std::rc::Rc<super::Shared>,
+    id: NodeId,
+    name: &str,
+) -> JsResult<()> {
     let mut doc = shared.doc_mut()?;
     if doc.get(id).is_none() {
         return Err(shared.stale());
     }
-    doc.remove_qualified_attribute(id, &name);
+    let removed = doc.remove_qualified_attribute(id, name);
     drop(doc);
-    super::event_handlers::attribute_changed(&shared, id, &name, None);
-    Ok(JsValue::undefined())
+    if removed {
+        super::event_handlers::attribute_changed(shared, id, name, None);
+    }
+    Ok(())
 }
 
 /// `Element.prototype`: the attribute methods.

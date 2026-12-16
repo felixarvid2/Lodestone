@@ -37,9 +37,26 @@ fn lookup(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(string_or_null(attr.map(|a| a.qualified_name())))
 }
 
+/// Removing by node identity must never remove a replacement with the same name.
+fn remove(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
+    let attr = args
+        .get(1)
+        .and_then(AttrNode::from_value)
+        .ok_or_else(illegal)?;
+    if !std::rc::Rc::ptr_eq(&shared, &attr.owner) || attr.element() != Some(id) {
+        return Err(shared.exc(
+            "NotFoundError",
+            "The attribute does not belong to this element",
+        ));
+    }
+    super::node::remove_named_attribute(&shared, id, &attr.name)?;
+    Ok(JsValue::undefined())
+}
+
 pub(super) static ATTRIBUTES: lazy::Binding = lazy::Binding {
     source: include_str!("attributes.js"),
-    hooks: &[lookup, watch::watch, watch::status],
+    hooks: &[lookup, watch::watch, watch::status, remove],
 };
 
 pub(super) struct Attributes {
@@ -58,6 +75,11 @@ pub(super) fn install(ctx: &mut Context, element: &JsObject) -> JsResult<Attribu
         &[
             (element, "attributes", lazy::ENUMERABLE | lazy::READ_ONLY),
             (element, "getAttributeNode", lazy::ENUMERABLE | lazy::METHOD),
+            (
+                element,
+                "removeAttributeNode",
+                lazy::ENUMERABLE | lazy::METHOD,
+            ),
             (
                 element,
                 "getAttributeNodeNS",

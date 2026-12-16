@@ -1,6 +1,6 @@
 // Lazily installed attribute wrappers. The original methods and cache
 // are captured when the node interfaces are created.
-(function(P,share,K,lookup,watch,status){
+(function(P,share,K,lookup,watch,status,remove){
     "use strict";
     const {Node,E,create,has,names,read,attrs}=K;
     const get=P.weakMapGet,set=P.weakMapSet,maps=new P.WeakMap();
@@ -72,6 +72,16 @@
     function required(n,count){
         if(n<count)throw new ErrorCtor("Missing argument");
     }
+    function take(el,attr){
+        remove(el,attr);
+        get(attrs,attr).el=null;
+        return attr;
+    }
+    function removeAttributeNode(attr){return take(this,attr)}
+    function removeItem(s,attr){
+        if(attr===null)throw new P.DOMException("No matching attribute","NotFoundError");
+        return take(s.el,attr);
+    }
     class NamedNodeMap {
         constructor(){throw new ErrorCtor("Illegal constructor");}
         get length(){return lookup(state(maps,this).el)}
@@ -89,6 +99,16 @@
             const s=state(maps,this);
             required(arguments.length,2);
             return byNS(s,ns,local);
+        }
+        removeNamedItem(key){
+            const s=state(maps,this);
+            required(arguments.length,1);
+            return removeItem(s,named(s,key));
+        }
+        removeNamedItemNS(ns,local){
+            const s=state(maps,this);
+            required(arguments.length,2);
+            return removeItem(s,byNS(s,ns,local));
         }
         [P.iterator](){state(maps,this);return P.arrayValues(this)}
     }
@@ -150,6 +170,7 @@
         return byNS(s,ns,local);
     }
     share(E,"getAttributeNode",{__proto__:null,enumerable:true,configurable:true,writable:true,value:getAttributeNode});
+    share(E,"removeAttributeNode",{__proto__:null,enumerable:true,configurable:true,writable:true,value:removeAttributeNode});
     share(E,"getAttributeNodeNS",{__proto__:null,enumerable:true,configurable:true,writable:true,value:getAttributeNodeNS});
     share(P.global,"NamedNodeMap",{__proto__:null,value:NamedNodeMap,writable:true,configurable:true});
     share(P.global,"Attr",{__proto__:null,value:Attr,writable:true,configurable:true});
