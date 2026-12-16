@@ -99,6 +99,7 @@ mod channels;
 mod event_handlers;
 mod event_types;
 mod events;
+pub(crate) use events::performance_object;
 mod extras;
 pub mod fetch;
 mod forms;
@@ -845,7 +846,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     layers::install(ctx, &lazy, &protos)?;
     interaction::connect_click(ctx, &editing)?;
     capture::install(ctx, &lazy, &protos.element)?;
-    timeline::install(ctx, &lazy)?;
+    timeline::install(ctx, &lazy, &protos.event_target)?;
     xpath::install(ctx, &lazy, &protos, nodes)?;
     channels::install(ctx)?;
     storage::install_indexed(ctx, &lazy)?;

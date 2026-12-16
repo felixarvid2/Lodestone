@@ -1803,3 +1803,88 @@ fn user_timing_entry_prototypes_and_json_do_not_trust_page_objects() {
         );
     });
 }
+
+#[test]
+fn resource_timing_events_target_the_original_performance_object_in_registration_order() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        c.eval(
+            r#"
+          const p=performance, log=[];
+          const check=label=>function(e){
+              const valid=this===p && e.target===p && e.currentTarget===p &&
+                  e.composedPath().length===1 && e.composedPath()[0]===p;
+              log.push(label+":"+valid);
+          };
+          p.setResourceTimingBufferSize(0);
+          p.onresourcetimingbufferfull=check("old");
+          p.addEventListener("resourcetimingbufferfull",check("listener"));
+          p.onresourcetimingbufferfull=check("new");
+          globalThis.performance={};
+          EventTarget.prototype.dispatchEvent=()=>{throw new Error("patched dispatch")};
+        "#,
+        )
+        .unwrap();
+        c.record_timing("one", "script");
+        c.flush_timeline().unwrap().unwrap();
+        assert_eq!(
+            c.eval("log.join()"),
+            Ok(Value::String("new:true,listener:true".into()))
+        );
+    });
+}
+
+#[test]
+fn resource_timing_events_share_listener_limits_and_propagation_with_event_target() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        assert_eq!(
+            c.eval(
+                r#"
+          const p=performance, type="resourcetimingbufferfull", log=[];
+          const once=e=>{log.push("once");e.stopImmediatePropagation()};
+          const emit=()=>p.dispatchEvent(new Event(type));
+          EventTarget.prototype.addEventListener.call(p,type,once,{once:true});
+          p.onresourcetimingbufferfull=()=>log.push("first");
+          emit();emit();
+          p.onresourcetimingbufferfull=null;
+          emit();
+          const event=new Event("other",{cancelable:true});
+          p.addEventListener("other",e=>{log.push(e.target===p);e.preventDefault()});
+          log.push(EventTarget.prototype.dispatchEvent.call(p,event));
+          p instanceof EventTarget && log.join()==="once,first,true,false" &&
+            event.target===p && event.currentTarget===null
+        "#
+            ),
+            Ok(Value::Bool(true))
+        );
+    });
+}
+
+#[test]
+fn resource_timing_handler_quota_is_atomic_and_removal_frees_the_slot() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let c = page.0.js_mut();
+        assert_eq!(
+            c.eval(
+                r#"
+          const p=performance, first=()=>{};
+          p.addEventListener("type",first);
+          for(let i=1;i<1024;i++)p.addEventListener("type",()=>{});
+          let failure;
+          try{p.onresourcetimingbufferfull=first}catch(e){failure=e.name}
+          const empty=p.onresourcetimingbufferfull===null;
+          p.removeEventListener("type",first);
+          p.onresourcetimingbufferfull=first;
+          p.onresourcetimingbufferfull=null;
+          p.addEventListener("type",first);
+          failure==="QuotaExceededError" && empty && !p.onresourcetimingbufferfull
+        "#
+            ),
+            Ok(Value::Bool(true))
+        );
+    });
+}
