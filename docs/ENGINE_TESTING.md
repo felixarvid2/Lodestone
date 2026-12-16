@@ -256,8 +256,9 @@ and form values with dispatched events, microtasks, and timers on a simulated cl
 For nonempty inputs the first and last bytes of the bounded sequence also
 select two short checks, one before and one after those operations. They
 cover transfer items, touch lists, matrix transforms, popovers, live range
-offsets, editability, performance marks and image data (at most 16 by 16
-pixels). Each check runs as a separate task, with the same 4096 byte source
+offsets, editability, performance marks, image data (at most 16 by 16
+pixels), node equality and order, UTF-16 splits, named radio groups and
+indexed option edits. Each check runs as a separate task, with the same 4096 byte source
 and queue limits. The input never supplies JavaScript text. A single byte
 repeats a check across task boundaries. The target checks callback counts,
 checkbox state, queue limits, tree links and reachability after collection.

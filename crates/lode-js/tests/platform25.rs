@@ -216,3 +216,74 @@ throws("TypeError",()=>DOMMatrix.fromMatrix({m13:1,is2D:true}));
 "#,
     );
 }
+
+#[test]
+fn form_lookups_and_radios_use_the_real_control_state() {
+    check(
+        r###"
+
+    m.innerHTML='<form><input type=radio name=g checked value=a><input type=radio name=g value=b><input name=x></form>';
+    const f=m.firstChild,l=f.elements,rad=l.namedItem("g"),one=f[0],two=f[1],x=f[2];
+    const fail=()=>{throw Error("unexpected page property")};
+    const trap=(o,k)=>Object.defineProperty(o,k,{get:fail,set:fail,configurable:true});
+    trap(l,"namedItem");trap(NodeList.prototype,"length");trap(NodeList.prototype,"item");
+    trap(rad,Symbol.iterator);trap(f,"elements");
+    for(const n of [one,two])for(const k of ["type","value","checked"])trap(n,k);
+    ok(f.x===x && l.x===x && l[0]===one && f[1]===two,"original form lookup");
+    ok(rad.value==="a" && f.g.value==="a" && l.g.value==="a","private read");
+    rad.value="b";
+    ok(rad.value==="b" && f.g.value==="b" && l.g.value==="b","private edit");
+    rad.value={toString(){two.remove(); return "a"}};
+    ok(f.g===one && rad.value==="a","live after conversion");
+    trap(d,"embeds");
+    ok(d.plugins===Object.getOwnPropertyDescriptor(Document.prototype,"embeds").get.call(d),"plugins");
+    "###,
+    );
+}
+
+#[test]
+fn form_collections_brand_before_coercion_and_skip_non_radios() {
+    check(
+        r###"
+
+    m.innerHTML='<form><input name=g value=wrong><input type=radio name=g checked><input type=radio name=g value=""></form>';
+    const f=m.firstChild,l=f.elements,rad=l.g,bad={toString(){throw Error("coerced")}};
+    const {get,set}=Object.getOwnPropertyDescriptor(RadioNodeList.prototype,"value");
+    const named=HTMLFormControlsCollection.prototype.namedItem;
+    ok(rad.value==="on","default value");
+    rad.value="wrong";ok(rad.value==="on","non-radio skipped");
+    rad.value="";ok(rad[2].checked && rad.value==="","empty value");
+    throws("TypeError",()=>get.call(m.childNodes));
+    throws("TypeError",()=>set.call(l,bad));
+    throws("TypeError",()=>named.call(rad,bad));
+    throws("TypeError",()=>named.call(l));
+    throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLFormElement.prototype,"elements").get.call(m));
+    throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLDataListElement.prototype,"options").get.call(f));
+    ok(l.namedItem("")===null && l.namedItem("unknown")===null,"no match");
+    for(const ctor of [RadioNodeList,HTMLFormControlsCollection,HTMLOptionsCollection]){
+        Object.setPrototypeOf(ctor,class { constructor(){throw Error("swapped superclass")} });
+        throws("TypeError",()=>new ctor());
+    }
+    "###,
+    );
+}
+
+#[test]
+fn specialized_collections_keep_their_own_receiver_on_symbol_lookups() {
+    check(
+        r###"
+
+    m.innerHTML='<form><select name=pet><option>cat</option></select></form>';
+    const f=m.firstChild,els=f.elements,opts=f.pet.options,key=Symbol();
+    Object.defineProperty(HTMLCollection.prototype,key,{get(){return this},configurable:true});
+    ok(els[key]===els && opts[key]===opts,"public receiver");
+    for(const l of [els,opts]){
+        const parent=Object.getPrototypeOf(l);
+        Object.setPrototypeOf(l,null);
+        ok(!(key in l) && l[key]===undefined,"hidden list stays private");
+        Object.setPrototypeOf(l,parent);
+        ok(l.length===1 && [...l].length===1,"iteration");
+    }
+    "###,
+    );
+}

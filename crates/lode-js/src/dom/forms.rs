@@ -529,7 +529,7 @@ pub(super) fn control_snapshot(
 
 // Validate a control against the actual HTML element before invoking an
 // argument conversion. HTMLElement members also accept custom elements.
-fn receiver(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+pub(super) fn receiver(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let obj = args.first().ok_or_else(illegal)?;
     if let Some(tag) = args.get(1).and_then(JsValue::as_string) {
         control(obj, &tag.to_std_string_lossy())?;

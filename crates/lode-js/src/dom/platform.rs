@@ -188,9 +188,10 @@ pub(super) fn install(
         include_str!("elements.js"),
         &[
             super::forms::collection,
-            super::forms::owner,
+            super::forms::receiver,
             super::collections::alias,
             super::forms::option_index,
+            super::collections::radio::value,
         ],
     )?;
     super::image::install(ctx, lazy, p)?;
