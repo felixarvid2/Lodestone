@@ -334,6 +334,11 @@ status = "supported"
 note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, length and percentage on inline elements and inline-blocks; fixed 0.2em / 0.34em sub/super offsets; in table cells `top`, `middle`, `bottom`, `baseline` (other values act as baseline)"
 
 [[category.feature]]
+name = "`writing-mode`, `text-orientation` and vertical block layout"
+status = "partial"
+note = "`writing-mode: horizontal-tb | vertical-rl | vertical-lr` (and the SVG aliases `lr`, `lr-tb`, `rl`, `rl-tb`, `tb`, `tb-rl`), `text-orientation: mixed | upright | sideways` (and the `sideways-right` alias), inherited and serialized by `getComputedStyle`. In `vertical-rl` and `vertical-lr`, block boxes stack along the horizontal axis (right to left / left to right), lines are vertical columns broken at the content height, and text fragments are drawn rotated 90 degrees clockwise (`sideways`) or unrotated per character centred in the column (`upright`; `mixed` uses the CJK, Hangul, Kana, Yi and fullwidth ranges). An orthogonal box (a vertical box in a horizontal parent) takes the containing block's block size as its available inline size (the viewport height when indefinite) and its fit-content content size as its block size; `auto` `height` fills the containing block and `auto` `width` is the content block size. Not done: logical property mapping in vertical modes, floats, tables, flex and grid containers, inline-blocks, out-of-flow boxes, horizontal block descendants of vertical boxes, list markers, text decorations, emphasis marks, shadows, selection and find highlights, `border-radius` and outlines of vertical inline boxes, and vertical glyph metrics (glyphs advance by their horizontal advance)."
+
+[[category.feature]]
 name = "Flexbox"
 status = "partial"
 note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis` (`auto`, `content`, lengths, percentages), `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto` (`overflow: clip` does not zero it); an `aspect-ratio` gives an item's auto cross size from its used main size, and `flex-basis: content` with a definite cross size takes the base size from it (single-line containers); inline `::before`/`::after` are blockified items; a flex container can float; a stretched item gives its children a definite height; no `last baseline`; baseline alignment in rows only; `direction: rtl` runs a row right to left and starts a column's cross axis at the right, and the static position of an out-of-flow child follows the direction and the axis reversals (Flexbox §4.1)"
@@ -529,7 +534,7 @@ note = "`normal | <number [1,∞]> <integer [1,∞]>?` on `::first-letter` only 
 [[category.feature]]
 name = "Bidirectional text (RTL)"
 status = "partial"
-note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end, `direction: rtl` in flex (row, row-reverse, justify-content, column cross-start, auto margins, gap, an out-of-flow child's static position), grid (column 1 is the rightmost, placement and justify-* mirror) and tables (column order, colspan, collapsed borders), `text-overflow: ellipsis` at the left end of RTL blocks; no vertical text, no `justify-content: left | right`"
+note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end, `direction: rtl` in flex (row, row-reverse, justify-content, column cross-start, auto margins, gap, an out-of-flow child's static position), grid (column 1 is the rightmost, placement and justify-* mirror) and tables (column order, colspan, collapsed borders), `text-overflow: ellipsis` at the left end of RTL blocks; vertical writing modes lay out columns without bidi reordering, no `justify-content: left | right`"
 demo = "bidi"
 
 [[category]]

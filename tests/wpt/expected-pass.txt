@@ -739,6 +739,7 @@ css/css-position/sticky/position-sticky-stacking-context-002.html
 css/css-sizing/aspect-ratio/abspos-007.html
 css/css-sizing/aspect-ratio/abspos-018.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-006.html
+css/css-sizing/aspect-ratio/block-aspect-ratio-014.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-036.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-050.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-058.html

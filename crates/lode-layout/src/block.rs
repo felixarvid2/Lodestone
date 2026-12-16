@@ -965,6 +965,9 @@ pub(crate) struct BlockResult<'b> {
 pub(crate) struct BlockLayout<'a, T> {
     pub doc: &'a Document,
     pub text: &'a T,
+    /// The viewport size: the fallback available size for an orthogonal (vertical) box whose
+    /// containing block's block size is indefinite (CSS Writing Modes 3 §7.3.1).
+    pub viewport: crate::Size,
     /// Shaped text kept between layouts of the document (see [`crate::LayoutCache`]).
     pub cache: Option<&'a crate::LayoutCache>,
     /// Flex item re-layouts still allowed in this layout pass (see
@@ -1470,6 +1473,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
+        if b.style.writing_mode.is_vertical()
+            && matches!(flow, Flow::Normal | Flow::Root)
+            && !matches!(
+                b.style.display,
+                lode_css::Display::Flex
+                    | lode_css::Display::InlineFlex
+                    | lode_css::Display::InlineGrid
+                    | lode_css::Display::InlineGridLanes
+            )
+            && !b.style.is_grid_layout()
+            && !b.style.display.is_table()
+            && !b.style.display.is_table_internal()
+        {
+            return crate::vertical::layout_vertical_block(self, b, cb, y, incoming, flow);
+        }
         let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
             self.flow_content(b, &mut state, y);
@@ -2540,12 +2558,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> BlockResult<'b> {
         let marker = self.marker(b, &dims, st.first_baseline);
         let abs = st.abs;
+        // This path lays the box out horizontally: a vertical box that is not laid out as
+        // vertical here (a flex / grid item, an inline-block, a table cell, a float or an
+        // out-of-flow box; see `vertical`) is painted horizontally, so its layout style says
+        // horizontal-tb (the computed style stays as declared).
+        let mut style = b.style.clone();
+        if style.writing_mode.is_vertical() {
+            style.writing_mode = lode_css::WritingMode::HorizontalTb;
+        }
         BlockResult {
             layout: LayoutBox {
                 kind: b.kind,
                 node: b.node,
                 order: b.order,
-                style: b.style.clone(),
+                style,
                 dimensions: dims,
                 children: st.children,
                 lines: st.lines.into(),

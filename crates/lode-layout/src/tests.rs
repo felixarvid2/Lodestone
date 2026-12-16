@@ -6,7 +6,7 @@
 use lode_css::{
     BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
     LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TabSize,
-    TextAlign, TextAlignLast, TextTransform, WhiteSpace,
+    TextAlign, TextAlignLast, TextOrientation, TextTransform, WhiteSpace, WritingMode,
 };
 use lode_dom::{Document, NodeId};
 use lode_text::{
@@ -10529,4 +10529,263 @@ fn content_visibility_hidden_preserves_the_principal_box_across_formatting_conte
         assert!(find(root, child).is_none());
         assert!(tree.document_height < 700.);
     }
+}
+
+// ---------------------------------------------------------------- vertical writing modes
+
+fn vertical(mode: WritingMode) -> ComputedStyle {
+    ComputedStyle {
+        writing_mode: mode,
+        font_size: 20.0,
+        line_height: LineHeight::Px(24.0),
+        ..block()
+    }
+}
+
+fn vertical_sized(mode: WritingMode, height: f32, width: Option<f32>) -> ComputedStyle {
+    ComputedStyle {
+        height: LPA::Px(height),
+        width: width.map_or(LPA::Auto, LPA::Px),
+        ..vertical(mode)
+    }
+}
+
+#[test]
+fn vertical_paragraph_lines_are_columns_that_run_down() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let div = d.el(
+        body,
+        "div",
+        vertical_sized(WritingMode::VerticalRl, 60.0, None),
+    );
+    d.text(div, "aa aa aa aa");
+    let t = d.layout();
+    let b = get(&t, div);
+    // Line height 24 -> each column is 24 wide; FakeText advances 10px per character, so
+    // the text wraps at the 60px height into two lines of 50px ("aa aa").
+    assert_eq!(b.lines.len(), 2);
+    assert!(b.lines.iter().all(|l| approx(l.rect.width, 24.0)));
+    assert!(b.lines.iter().all(|l| approx(l.rect.height, 60.0)));
+    // Auto width is the block size: 2 columns * 24.
+    assert!(approx(b.dimensions.content.width, 48.0));
+    assert!(approx(b.dimensions.content.height, 60.0));
+    // In vertical-rl the first column is at the right, the last at the left.
+    let xs: Vec<f32> = b
+        .lines
+        .iter()
+        .map(|l| l.rect.x - b.dimensions.content.x)
+        .collect();
+    assert!(approx(xs[0], 24.0) && approx(xs[1], 0.0));
+    // Text starts at the top of the column and the baseline is a vertical line inside it.
+    let f = &b.lines[0].fragments[0];
+    assert!(approx(
+        f.origin.y,
+        b.dimensions.content.y + b.lines[0].rect.y - b.dimensions.content.y
+    ));
+    // 48px of columns: the first column's baseline is 18px from its right edge, 30 from
+    // the content left.
+    assert!(approx(b.lines[0].baseline, 30.0));
+    assert!(approx(f.origin.x - b.dimensions.content.x, 30.0));
+}
+
+#[test]
+fn vertical_lr_places_columns_left_to_right() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let div = d.el(
+        body,
+        "div",
+        vertical_sized(WritingMode::VerticalLr, 60.0, None),
+    );
+    d.text(div, "aa aa aa aa");
+    let t = d.layout();
+    let b = get(&t, div);
+    let xs: Vec<f32> = b
+        .lines
+        .iter()
+        .map(|l| l.rect.x - b.dimensions.content.x)
+        .collect();
+    assert_eq!(xs.len(), 2);
+    assert!(approx(xs[0], 0.0) && approx(xs[1], 24.0));
+    assert!(approx(b.lines[0].baseline, 18.0));
+}
+
+#[test]
+fn vertical_block_children_stack_along_the_horizontal_axis() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let parent = d.el(
+        body,
+        "div",
+        vertical_sized(WritingMode::VerticalRl, 40.0, Some(100.0)),
+    );
+    let a = d.el(
+        parent,
+        "div",
+        vertical_sized(WritingMode::VerticalRl, 40.0, Some(20.0)),
+    );
+    let b = d.el(
+        parent,
+        "div",
+        vertical_sized(WritingMode::VerticalRl, 40.0, Some(30.0)),
+    );
+    let t = d.layout();
+    let p = get(&t, parent).dimensions;
+    let da = get(&t, a).dimensions;
+    let db = get(&t, b).dimensions;
+    // First child at the right (block-start), second to its left.
+    assert!(approx(da.content.x - p.content.x + 20.0, 100.0));
+    assert!(approx(db.content.x - p.content.x + 30.0, 80.0));
+    assert!(approx(da.content.y, p.content.y) && approx(db.content.y, p.content.y));
+    // In vertical-lr the same children stack from the left.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let parent = d.el(
+        body,
+        "div",
+        vertical_sized(WritingMode::VerticalLr, 40.0, Some(100.0)),
+    );
+    let a = d.el(
+        parent,
+        "div",
+        vertical_sized(WritingMode::VerticalLr, 40.0, Some(20.0)),
+    );
+    let b = d.el(
+        parent,
+        "div",
+        vertical_sized(WritingMode::VerticalLr, 40.0, Some(30.0)),
+    );
+    let t = d.layout();
+    let p = get(&t, parent).dimensions;
+    assert!(approx(get(&t, a).dimensions.content.x, p.content.x));
+    assert!(approx(get(&t, b).dimensions.content.x - p.content.x, 20.0));
+}
+
+#[test]
+fn an_orthogonal_box_uses_the_fallback_available_size() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let div = d.el(body, "div", vertical(WritingMode::VerticalRl));
+    d.text(div, "aa aa aa aa aa aa aa aa aa aa");
+    let t = d.layout_at(Size {
+        width: 400.0,
+        height: 50.0,
+    });
+    let b = get(&t, div);
+    // The parent body's block size (its height) is indefinite: the fallback available inline
+    // size is the viewport height, 50px, so the lines wrap at 50px into several columns.
+    assert!(approx(b.dimensions.content.height, 50.0));
+    // "aa aa" is exactly 50px: five columns.
+    assert_eq!(b.lines.len(), 5);
+    // Auto width (the block size) is fit-content: 5 columns * 24.
+    assert!(approx(b.dimensions.content.width, 120.0));
+    // With the height definite, the box uses it instead of the fallback.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let div = d.el(
+        body,
+        "div",
+        vertical_sized(WritingMode::VerticalRl, 100.0, None),
+    );
+    d.text(div, "aa aa aa aa aa aa aa aa aa aa");
+    let t = d.layout_at(Size {
+        width: 400.0,
+        height: 50.0,
+    });
+    let b = get(&t, div);
+    assert!(approx(b.dimensions.content.height, 100.0));
+    // Three "aa" words (80px) fit in 100px: four columns.
+    assert_eq!(b.lines.len(), 4);
+    assert!(approx(b.dimensions.content.width, 96.0));
+}
+
+#[test]
+fn text_orientation_splits_mixed_fragments_and_positions_upright_glyphs() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let div = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            text_orientation: TextOrientation::Mixed,
+            ..vertical_sized(WritingMode::VerticalRl, 200.0, None)
+        },
+    );
+    d.text(div, "a\u{4E00}b");
+    let t = d.layout();
+    let b = get(&t, div);
+    assert_eq!(b.lines.len(), 1);
+    let frags = &b.lines[0].fragments;
+    // Three fragments: sideways 'a', upright CJK, sideways 'b'.
+    assert_eq!(frags.len(), 3);
+    assert_eq!(frags[0].text.as_ref(), "a");
+    assert_eq!(frags[1].text.as_ref(), "\u{4E00}");
+    assert_eq!(frags[2].text.as_ref(), "b");
+    // Sideways fragments share the column baseline (6px from the content left); the upright
+    // glyph is centred in the 24px column: (24 - 10) / 2 = 7.
+    assert!(approx(frags[0].origin.x - b.dimensions.content.x, 6.0));
+    assert!(approx(frags[1].origin.x - b.dimensions.content.x, 7.0));
+    assert!(approx(frags[2].origin.x - b.dimensions.content.x, 6.0));
+    // Sideways fragments start at the pen position (10px per FakeText character); the
+    // upright fragment's origin is its baseline, centred in its 10px advance (11px below the
+    // pen start: (10 + 16 - 4) / 2).
+    assert!(approx(frags[0].origin.y - b.dimensions.content.y, 0.0));
+    assert!(approx(frags[1].origin.y - b.dimensions.content.y, 21.0));
+    assert!(approx(frags[2].origin.y - b.dimensions.content.y, 20.0));
+    // `text-orientation: upright` stands 'a' upright too.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let div = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            text_orientation: TextOrientation::Upright,
+            ..vertical_sized(WritingMode::VerticalRl, 200.0, None)
+        },
+    );
+    d.text(div, "ab");
+    let t = d.layout();
+    let b = get(&t, div);
+    assert_eq!(b.lines[0].fragments.len(), 2);
+    assert!(approx(
+        b.lines[0].fragments[0].origin.x - b.dimensions.content.x,
+        7.0
+    ));
+    // `sideways` keeps both glyphs in one rotated run.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let div = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            text_orientation: TextOrientation::Sideways,
+            ..vertical_sized(WritingMode::VerticalRl, 200.0, None)
+        },
+    );
+    d.text(div, "a\u{4E00}");
+    let t = d.layout();
+    let b = get(&t, div);
+    assert_eq!(b.lines[0].fragments.len(), 1);
+    assert_eq!(b.lines[0].fragments[0].width, 20.0);
+}
+
+#[test]
+fn deeply_nested_vertical_boxes_do_not_overflow_the_stack_or_blow_up() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut parent = body;
+    for _ in 0..400 {
+        parent = d.el(
+            parent,
+            "div",
+            vertical_sized(WritingMode::VerticalRl, 40.0, None),
+        );
+    }
+    d.text(parent, "aa");
+    let t = d.layout();
+    // Box generation stops at MAX_DEPTH; the boxes that exist are laid out with finite sizes.
+    let b = get(&t, body);
+    assert!(b.dimensions.border_box().width.is_finite());
+    assert!(b.dimensions.border_box().height.is_finite());
 }

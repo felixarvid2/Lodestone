@@ -1290,6 +1290,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("text-emphasis-style", |s, _| text::emphasis(s)),
     ("text-indent", |s, _| lp(s.text_indent.clone())),
+    ("text-orientation", |s, _| {
+        match s.text_orientation {
+            crate::TextOrientation::Mixed => "mixed",
+            crate::TextOrientation::Upright => "upright",
+            crate::TextOrientation::Sideways => "sideways",
+        }
+        .into()
+    }),
     ("text-overflow", |s, _| {
         match s.text_overflow {
             TextOverflow::Clip => "clip",
@@ -1409,6 +1417,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("word-spacing", |s, _| spacing(s.word_spacing)),
+    ("writing-mode", |s, _| {
+        match s.writing_mode {
+            crate::WritingMode::HorizontalTb => "horizontal-tb",
+            crate::WritingMode::VerticalRl => "vertical-rl",
+            crate::WritingMode::VerticalLr => "vertical-lr",
+        }
+        .into()
+    }),
     ("z-index", |s, _| {
         s.z_index.map_or("auto".into(), |z| z.to_string())
     }),

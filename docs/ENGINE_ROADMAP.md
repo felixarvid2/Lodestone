@@ -1594,6 +1594,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   from the baseline (from the font's descent with `under`); `auto` is the font's underline
   position. Limits: `from-font`, `left` and `right` are not supported (the declaration is
   invalid); only underlines move; they also apply in `::first-letter` rules.
+- `writing-mode: horizontal-tb | vertical-rl | vertical-lr` (SVG aliases `lr`, `lr-tb`, `rl`,
+  `rl-tb`, `tb`, `tb-rl`) and `text-orientation: mixed | upright | sideways` (alias
+  `sideways-right`), both inherited: **Partial**. The properties parse, compute and serialize.
+  In `vertical-rl` and `vertical-lr`, block boxes stack along the horizontal axis, line boxes are
+  vertical columns broken at the content height, and text is painted rotated 90 degrees clockwise
+  (`sideways`) or unrotated per character centred in the column (`upright`; `mixed` stands the
+  CJK, Hangul, Kana, Yi and fullwidth ranges upright). An orthogonal box (a vertical box in a
+  horizontal parent) uses the containing block's block size, or the viewport height as the
+  fallback, as its available inline size and its content's block size (fit-content) as its
+  block size. Limits: logical properties still resolve against a horizontal writing mode; floats,
+  tables, flex and grid containers, inline-blocks, out-of-flow boxes, horizontal descendants of
+  vertical boxes, list markers, text decorations, emphasis marks, shadows, selection and find
+  highlights, and vertical glyph metrics are not supported in vertical modes; parent-child margins
+  do not collapse along the block axis and `auto` margins are 0.
 - `hanging-punctuation: none | [first || [force-end | allow-end] || last]` (CSS Text 3 §8.2.1):
   **Partial** (see the limits below), inherited. `first` hangs an opening bracket or quote (a listed set of Ps / Pi
   characters and the ASCII quotes) at the start of the block's first line; `last` hangs a closing

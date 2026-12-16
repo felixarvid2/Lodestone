@@ -3673,13 +3673,19 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   `inset-inline-end` and the rest) against the element's writing mode instead of always
   horizontal. Layout stays horizontal in this task (documented). Tests for computed values and the
   logical-to-physical mapping in all three modes and both directions.
-- [ ] Vertical block layout for `writing-mode: vertical-rl | vertical-lr`: block boxes stack along
+- [x] Vertical block layout for `writing-mode: vertical-rl | vertical-lr`: block boxes stack along
   the horizontal axis, line boxes are vertical columns, text is drawn rotated 90 degrees
   (`sideways`) or upright per character (`upright`, and `mixed` for scripts the bundled fonts mark
   as upright), and an orthogonal flow (a vertical box in a horizontal parent) is sized with the
   spec's fallback available size. Floats, tables, flex and grid in vertical modes may stay
   unsupported (documented). Pixel tests for a vertical paragraph, a mixed upright run and an
-  orthogonal box.
+  orthogonal box. Done: `vertical.rs` lays out vertical block containers and paragraphs as columns
+  (block-start at the right for `vertical-rl`, left for `vertical-lr`, inline top to bottom),
+  rotates line and inline-box geometry, splits `mixed` fragments per `upright_in_mixed`, and paints
+  `sideways` text with a 90-degree rotation and upright glyphs unrotated; orthogonal boxes use the
+  containing block's block size or the viewport height as the fallback inline size and the content
+  block size as their fit-content width; deviations are documented in the module; tests in
+  `lode-css/tests/writing_mode.rs`, `lode-layout` and `lodestone/tests/vertical_writing.rs`.
 - [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as

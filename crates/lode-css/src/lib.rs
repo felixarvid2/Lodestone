@@ -1071,6 +1071,37 @@ pub enum Direction {
     Rtl,
 }
 
+/// `writing-mode` (CSS Writing Modes 3 §7.1; inherited): the axis the block flow runs along.
+/// The SVG 1.1 aliases `lr`, `lr-tb`, `rl`, `rl-tb` map to `HorizontalTb` and `tb`, `tb-rl`
+/// to `VerticalRl`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum WritingMode {
+    #[default]
+    HorizontalTb,
+    VerticalRl,
+    VerticalLr,
+}
+
+impl WritingMode {
+    /// Whether the block flow runs along the horizontal axis (`vertical-rl` / `vertical-lr`).
+    pub fn is_vertical(self) -> bool {
+        !matches!(self, WritingMode::HorizontalTb)
+    }
+}
+
+/// `text-orientation` (CSS Writing Modes 3 §5.1; inherited): how characters stand in a
+/// vertical writing mode. `Mix` (the keyword `mixed`) stands the scripts that are upright by
+/// default upright and rotates the others, `Upright` stands every character upright and
+/// `Sideways` rotates every character 90 degrees clockwise. In a horizontal writing mode it has
+/// no effect. `sideways-right` is an alias of `Sideways`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextOrientation {
+    #[default]
+    Mixed,
+    Upright,
+    Sideways,
+}
+
 /// `unicode-bidi` (CSS Writing Modes 3 §2.4; not inherited).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum UnicodeBidi {
@@ -2590,6 +2621,10 @@ pub struct ComputedStyle {
     pub text_align_last: TextAlignLast,
     /// Inherited.
     pub direction: Direction,
+    /// Inherited.
+    pub writing_mode: WritingMode,
+    /// Inherited.
+    pub text_orientation: TextOrientation,
     /// Not inherited.
     pub unicode_bidi: UnicodeBidi,
     /// `white-space-collapse` (inherited): decides collapsing; the `white-space` shorthand sets
@@ -2989,6 +3024,8 @@ impl Default for ComputedStyle {
             text_align: TextAlign::Start,
             text_align_last: TextAlignLast::Auto,
             direction: Direction::Ltr,
+            writing_mode: WritingMode::HorizontalTb,
+            text_orientation: TextOrientation::Mixed,
             unicode_bidi: UnicodeBidi::Normal,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,

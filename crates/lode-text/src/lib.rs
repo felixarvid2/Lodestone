@@ -96,6 +96,29 @@ pub fn synthetic_bold_extra(size_px: f32) -> f32 {
     size * (1.0 / 24.0 + (1.0 / 32.0 - 1.0 / 24.0) * t)
 }
 
+/// Whether `text-orientation: mixed` stands the character `c` upright: the CJK, Hangul,
+/// Kana, Yi and fullwidth forms ranges (the scripts that are upright in vertical writing).
+/// The bundled DejaVu faces have no vertical metrics and mostly no glyphs for these scripts,
+/// so an upright character they do not cover draws the requested face's `.notdef` upright.
+pub fn upright_in_mixed(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x11FF
+            | 0x2E80..=0x2FFF
+            | 0x3000..=0x303F
+            | 0x3040..=0x30FF
+            | 0x3100..=0x31FF
+            | 0x3200..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x3FFFF
+    )
+}
+
 /// Vertical metrics scaled to a font size, in px. `descent` is positive (below the baseline).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FontMetrics {
@@ -2503,5 +2526,22 @@ mod tests {
             assert!(!object_break_forbidden(Some(c), None), "{c:?} before");
         }
         assert!(!object_break_forbidden(None, None));
+    }
+}
+
+#[cfg(test)]
+mod upright_tests {
+    use super::upright_in_mixed;
+
+    #[test]
+    fn cjk_and_hangul_are_upright_and_latin_is_not() {
+        assert!(upright_in_mixed('\u{4E00}'));
+        assert!(upright_in_mixed('\u{3042}'));
+        assert!(upright_in_mixed('\u{30A2}'));
+        assert!(upright_in_mixed('\u{AC00}'));
+        assert!(upright_in_mixed('\u{FF01}'));
+        assert!(!upright_in_mixed('a'));
+        assert!(!upright_in_mixed(' '));
+        assert!(!upright_in_mixed('\u{00E9}'));
     }
 }

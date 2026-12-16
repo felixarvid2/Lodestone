@@ -1240,8 +1240,9 @@ enum Work<'a> {
     Context(&'a lode_layout::LayoutBox, Point),
     /// A layered box of the context being painted: its ancestors' clips, then the box.
     Entry(Entry<'a>),
-    /// A text fragment and the rectangle of the line it sits on (in document px).
-    Text(&'a lode_layout::TextFragment, Rect, Point),
+    /// A text fragment and the rectangle of the line it sits on (in document px), with the
+    /// orientation of text in a vertical writing mode.
+    Text(&'a lode_layout::TextFragment, Rect, Point, Vertical),
     InlineBox(&'a lode_layout::InlineBoxFragment, Point),
     /// The outline ring of an inline element's fragment, after the content of its line.
     InlineOutline(&'a lode_layout::InlineBoxFragment, Point),
@@ -1261,6 +1262,30 @@ enum Work<'a> {
     PopMask,
     PopBlend,
     PopClip,
+}
+
+/// How text in a vertical writing mode is painted: unrotated (`sideways`), rotated 90 degrees
+/// clockwise, or split per character (`mixed`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Vertical {
+    None,
+    Sideways,
+    Upright,
+    Mixed,
+}
+
+impl Vertical {
+    /// The vertical orientation of the text of `style` (`None` in a horizontal writing mode).
+    fn of(style: &lode_css::ComputedStyle) -> Vertical {
+        if !style.writing_mode.is_vertical() {
+            return Vertical::None;
+        }
+        match style.text_orientation {
+            lode_css::TextOrientation::Mixed => Vertical::Mixed,
+            lode_css::TextOrientation::Upright => Vertical::Upright,
+            lode_css::TextOrientation::Sideways => Vertical::Sideways,
+        }
+    }
 }
 
 /// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, a
@@ -1906,7 +1931,11 @@ fn build_lists(
                     None => {}
                 }
             }
-            Work::Text(f, line, at) => {
+            Work::Text(f, line, at, vertical) => {
+                if vertical != Vertical::None {
+                    push_vertical_fragment(&mut out, f, at, line, vertical);
+                    continue;
+                }
                 if out.record_hits && f.visible && f.hittable && f.width > 0.0 {
                     let rect = Rect {
                         x: at.x + f.origin.x,
@@ -2354,6 +2383,7 @@ fn push_content<'a>(
         let flow = |a: &'a lode_layout::AtomicInline| {
             (!is_layered(&a.layout)).then_some(Work::Pseudo(&a.layout, own))
         };
+        let vertical = Vertical::of(&b.style);
         for (i, f) in line.fragments.iter().enumerate().rev() {
             while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
                 stack.extend(flow(a));
@@ -2361,7 +2391,7 @@ fn push_content<'a>(
             while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
                 stack.push(Work::InlineBox(b, own));
             }
-            stack.push(Work::Text(f, moved(line.rect, own), own));
+            stack.push(Work::Text(f, moved(line.rect, own), own, vertical));
         }
         for a in atomics {
             stack.extend(flow(a));
@@ -3247,6 +3277,106 @@ fn push_selected_fragment(
             push_fragment(out, frag, at);
             out.pop_clip();
         }
+    }
+}
+
+/// Pushes text in a vertical writing mode: `sideways` rotates the glyphs 90 degrees clockwise
+/// about the fragment's origin (so the pen advances down and the glyph tops face right);
+/// `upright` draws each character unrotated at the position layout gave it; `mixed` chooses
+/// per fragment from its first character with [`lode_text::upright_in_mixed`] (layout splits
+/// mixed fragments by orientation).
+fn push_vertical_fragment(
+    out: &mut ListBuilder,
+    f: &lode_layout::TextFragment,
+    at: Point,
+    line: Rect,
+    vertical: Vertical,
+) {
+    let opacity = sane_opacity(f.opacity);
+    if !f.visible || f.glyphs.is_empty() || opacity <= 0.0 {
+        return;
+    }
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let origin = Point {
+        x: finite(at.x + f.origin.x),
+        y: finite(at.y + f.origin.y),
+    };
+    let size = finite(f.font_size);
+    let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
+    let upright = match vertical {
+        Vertical::Upright => true,
+        Vertical::Sideways => false,
+        Vertical::Mixed => f
+            .text
+            .chars()
+            .find(|c| !c.is_whitespace())
+            .map(lode_text::upright_in_mixed)
+            .unwrap_or(false),
+        Vertical::None => false,
+    };
+    if out.record_hits && f.hittable && f.width > 0.0 {
+        let rect = if upright {
+            Rect {
+                x: origin.x,
+                y: finite(origin.y - size),
+                width: advance.max(size * 0.5),
+                height: size * 1.4,
+            }
+        } else {
+            Rect {
+                x: finite(origin.x - size * 0.25),
+                y: origin.y,
+                width: size * 1.25,
+                height: advance.max(line.height),
+            }
+        };
+        if rect.width > 0.0 && rect.height > 0.0 {
+            out.hit_region(rect, CornerRadii::ZERO, f.node);
+        }
+    }
+    let color = fade(f.color, opacity);
+    if upright {
+        let extent = || {
+            Extent::of(
+                origin.x - size * 0.5,
+                origin.y - size * 1.5,
+                origin.x + advance + size * 0.5,
+                origin.y + size * 0.75,
+            )
+        };
+        out.push_lazy(
+            DisplayItem::Text {
+                origin,
+                font: f.font,
+                font_size: f.font_size,
+                color,
+                glyphs: f.glyphs.clone(),
+                skew: f.skew,
+            },
+            extent,
+        );
+    } else {
+        let lean = skew_reach(f.skew, size);
+        // Local text (pen along +x, glyph top along -y) rotated 90 degrees clockwise about the
+        // fragment's origin: +x maps to +y (down) and -y maps to +x (right).
+        out.push_transform([0.0, 1.0, -1.0, 0.0, origin.x, origin.y]);
+        out.push(
+            DisplayItem::Text {
+                origin: Point { x: 0.0, y: 0.0 },
+                font: f.font,
+                font_size: f.font_size,
+                color,
+                glyphs: f.glyphs.clone(),
+                skew: f.skew,
+            },
+            Extent::of(
+                -0.5 * size - lean,
+                -1.5 * size,
+                advance + 0.5 * size + lean,
+                0.75 * size,
+            ),
+        );
+        out.pop_group();
     }
 }
 
