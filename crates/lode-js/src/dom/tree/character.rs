@@ -32,6 +32,9 @@ fn text(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
 }
 
 fn node_value(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    if let Some(attr) = crate::dom::traversal::AttrNode::from_value(this) {
+        return Ok(JsString::from(attr.value()?).into());
+    }
     let (id, s) = this_wrapper(this)?;
     read(&s, id, |d| {
         data(d, id).map_or_else(JsValue::null, |v| JsString::from(v).into())

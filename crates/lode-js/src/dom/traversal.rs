@@ -1,6 +1,6 @@
 //! Collection memoization is eager. Attribute wrappers are built on first use.
 mod watch;
-pub(super) use watch::Watched;
+pub(super) use watch::{AttrNode, Watched};
 
 use super::{illegal, lazy, markup::xml, string_or_null, this_element};
 use boa_engine::{Context, JsObject, JsResult, JsValue};
@@ -29,21 +29,14 @@ fn lookup(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
         if op == "ns" {
             let local = text(args.get(3).ok_or_else(illegal)?)?;
             xml::find_attribute(&doc, id, e, &key, &local)
-        } else {
+        } else if op == "name" {
             // Only HTML elements fold ASCII case. A literal colon does not
             // qualify an attribute created with setAttribute.
-            let attr = e.attrs.iter().find(|a| {
-                if e.namespace == Namespace::Html {
-                    a.matches(&key)
-                } else {
-                    a.matches(&key) && a.qualified_name() == key
-                }
-            });
-            match op.as_str() {
-                "prefix" => return Ok(string_or_null(attr.and_then(|a| a.prefix.clone()))),
-                "name" => attr,
-                _ => return Err(illegal()),
-            }
+            e.attrs.iter().find(|a| {
+                a.matches(&key) && (e.namespace == Namespace::Html || a.qualified_name() == key)
+            })
+        } else {
+            return Err(illegal());
         }
     };
     Ok(string_or_null(attr.map(|a| a.qualified_name())))
@@ -58,6 +51,7 @@ pub(super) struct Attributes {
     pub ensure: JsObject,
     pub captured: JsValue,
     namespaces: watch::Namespaces,
+    next_serial: std::cell::Cell<u64>,
 }
 
 pub(super) fn install(ctx: &mut Context, element: &JsObject) -> JsResult<Attributes> {
@@ -83,5 +77,6 @@ pub(super) fn install(ctx: &mut Context, element: &JsObject) -> JsResult<Attribu
         ensure,
         captured,
         namespaces: Default::default(),
+        next_serial: Default::default(),
     })
 }

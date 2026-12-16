@@ -2,6 +2,7 @@
 //! Mutating members live in `tree`, lookups in `lookup`.
 
 mod relation;
+use super::traversal::AttrNode;
 
 use boa_engine::object::builtins::JsArray;
 use boa_engine::property::Attribute;
@@ -100,6 +101,17 @@ fn link(
     wrap_opt(&shared, target)
 }
 
+// Attributes have an owner but no parent, siblings or children.
+fn node_link(
+    this: &JsValue,
+    pick: impl FnOnce(&Document, NodeId) -> Option<NodeId>,
+) -> JsResult<JsValue> {
+    if AttrNode::from_value(this).is_some() {
+        return Ok(JsValue::null());
+    }
+    link(this, pick)
+}
+
 /// `Node.prototype`: constants, tree-reading accessors, `textContent`, and the mutation methods.
 pub(super) fn node_members(b: &mut Builder<'_>) {
     for (name, value) in NODE_CONSTANTS {
@@ -108,23 +120,29 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         b.property(JsString::from(*name), *value, Attribute::ENUMERABLE);
     }
     getter(b, "nodeType", |this, _, _| {
+        if AttrNode::from_value(this).is_some() {
+            return Ok(2.into());
+        }
         let (id, shared) = this_wrapper(this)?;
         read(&shared, id, |d| JsValue::from(node_type(d.data(id))))
     });
     getter(b, "nodeName", |this, _, _| {
+        if let Some(attr) = AttrNode::from_value(this) {
+            return Ok(JsString::from(&*attr.name).into());
+        }
         let (id, shared) = this_wrapper(this)?;
         read(&shared, id, |d| {
             JsValue::from(JsString::from(node_name(d.data(id)).as_str()))
         })
     });
-    getter(b, "parentNode", |this, _, _| link(this, parent));
+    getter(b, "parentNode", |this, _, _| node_link(this, parent));
     getter(b, "parentElement", |this, _, _| {
-        link(this, |d, id| {
+        node_link(this, |d, id| {
             parent(d, id).filter(|&p| d.element(p).is_some())
         })
     });
     getter(b, "previousSibling", |this, _, _| {
-        link(this, |d, id| {
+        node_link(this, |d, id| {
             parent(d, id)?;
             d.node(id)
                 .prev_sibling()
@@ -132,42 +150,35 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         })
     });
     getter(b, "lastChild", |this, _, _| {
-        link(this, |d, id| {
+        node_link(this, |d, id| {
             d.node(id)
                 .last_child()
                 .filter(|&c| !matches!(d.data(c), NodeData::TemplateContents))
         })
     });
     getter(b, "childNodes", |this, _, ctx| children(this, ctx, false));
-    method(b, "contains", 1, |this, args, _| {
-        let (root, shared) = this_wrapper(this)?;
-        let other = args.first().ok_or_else(super::illegal)?;
-        if other.is_null_or_undefined() {
+    method(b, "contains", 1, relation::contains);
+    method(b, "hasChildNodes", 0, |this, _, _| {
+        if AttrNode::from_value(this).is_some() {
             return Ok(false.into());
         }
-        let (node, owner) = this_wrapper(other)?;
-        if !std::rc::Rc::ptr_eq(&owner, &shared) {
-            return Ok(false.into());
-        }
-        read(&shared, node, |d| {
-            let mut at = Some(node);
-            while let Some(n) = at {
-                if n == root {
-                    return true.into();
-                }
-                at = parent(d, n);
-            }
-            false.into()
+        let (id, shared) = this_wrapper(this)?;
+        read(&shared, id, |d| {
+            visible_children(d, id).next().is_some().into()
         })
     });
     getter(b, "ownerDocument", |this, _, _| {
+        if let Some(attr) = AttrNode::from_value(this) {
+            let root = attr.owner.doc()?.root();
+            return super::wrap(&attr.owner, root);
+        }
         link(this, |d, id| (id != d.root()).then_some(d.root()))
     });
     getter(b, "firstChild", |this, _, _| {
-        link(this, |d, id| visible_children(d, id).next())
+        node_link(this, |d, id| visible_children(d, id).next())
     });
     getter(b, "nextSibling", |this, _, _| {
-        link(this, |d, id| {
+        node_link(this, |d, id| {
             parent(d, id).and_then(|_| d.node(id).next_sibling())
         })
     });
@@ -175,6 +186,9 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         b,
         "textContent",
         |this, _, _| {
+            if let Some(attr) = AttrNode::from_value(this) {
+                return Ok(JsString::from(attr.value()?).into());
+            }
             let (id, shared) = this_wrapper(this)?;
             read(&shared, id, |d| string_or_null(text_content(d, id)))
         },
@@ -279,6 +293,12 @@ fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
 
 /// `Element.prototype`: the attribute methods.
 pub(super) fn element_members(b: &mut Builder<'_>) {
+    method(b, "hasAttributes", 0, |this, _, _| {
+        let (id, shared) = this_element(this)?;
+        read(&shared, id, |d| {
+            d.element(id).is_some_and(|e| !e.attrs.is_empty()).into()
+        })
+    });
     method(b, "getAttribute", 1, get_attribute);
     method(b, "hasAttribute", 1, |this, args, ctx| {
         this_element(this)?;
@@ -386,6 +406,9 @@ pub(super) fn visible_children(d: &Document, id: NodeId) -> impl Iterator<Item =
 }
 
 fn children(this: &JsValue, ctx: &mut Context, elements: bool) -> JsResult<JsValue> {
+    if !elements && let Some(attr) = AttrNode::from_value(this) {
+        return super::collections::new_static_list(ctx, &attr.owner, Vec::new());
+    }
     let (root, shared) = if elements {
         super::this_parent_node(this)?
     } else {

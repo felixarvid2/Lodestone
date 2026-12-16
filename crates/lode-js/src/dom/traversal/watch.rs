@@ -36,14 +36,51 @@ impl Namespaces {
     }
 }
 
+/// An attribute participates in Node comparisons but has no node ID
+/// of its own. Its saved element ID is meaningful only while attached.
+#[derive(Clone)]
+pub(in crate::dom) struct AttrNode {
+    pub owner: Rc<Shared>,
+    pub namespace: Option<Rc<str>>,
+    pub serial: u64,
+    pub name: Rc<str>,
+    element: NodeId,
+    start: usize,
+    handle: AttributeHandle,
+}
+
+impl AttrNode {
+    pub fn from_value(value: &JsValue) -> Option<Self> {
+        Some(value.as_object()?.downcast_ref::<Attr>()?.node.clone())
+    }
+
+    pub fn element(&self) -> Option<NodeId> {
+        self.handle
+            .removed_value()
+            .is_none()
+            .then_some(self.element)
+    }
+
+    pub fn local(&self) -> &str {
+        &self.name[self.start..]
+    }
+
+    pub fn value(&self) -> JsResult<String> {
+        if let Some(value) = self.handle.removed_value() {
+            return Ok(value.to_owned());
+        }
+        let doc = self.owner.doc()?;
+        doc.element(self.element)
+            .and_then(|el| el.attr(&self.name))
+            .map(str::to_owned)
+            .ok_or_else(|| self.owner.stale())
+    }
+}
+
 #[derive(Trace, Finalize, JsData)]
 struct Attr {
     #[unsafe_ignore_trace]
-    owner: Rc<Shared>,
-    #[unsafe_ignore_trace]
-    handle: AttributeHandle,
-    #[unsafe_ignore_trace]
-    namespace: Option<Rc<str>>,
+    node: AttrNode,
     #[allow(dead_code)]
     cell: Gc<WrapCell>,
 }
@@ -53,7 +90,7 @@ pub(in crate::dom) struct Watched(HashMap<String, WeakGc<WrapCell>>);
 
 fn attached(weak: &WeakGc<WrapCell>) -> Option<JsObject> {
     let obj = weak.upgrade()?.obj.borrow().clone()?;
-    let attached = obj.downcast_ref::<Attr>()?.handle.removed_value().is_none();
+    let attached = obj.downcast_ref::<Attr>()?.node.element().is_some();
     attached.then_some(obj)
 }
 
@@ -70,8 +107,9 @@ impl Watched {
             let Some(handle) = doc.watch_attribute(id, name) else {
                 return false;
             };
-            attr.handle = handle;
-            attr.owner = dest.clone();
+            attr.node.handle = handle;
+            attr.node.element = id;
+            attr.node.owner = dest.clone();
             true
         });
     }
@@ -110,6 +148,7 @@ pub(super) fn watch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
 
     let mut doc = owner.doc_mut()?;
     let handle = doc.watch_attribute(id, &name).ok_or_else(illegal)?;
+    let mut start = 0;
     let namespace = if name.contains(':') || name == "xmlns" {
         let el = doc.element(id).ok_or_else(illegal)?;
         let attr = el
@@ -117,21 +156,31 @@ pub(super) fn watch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
             .iter()
             .find(|a| a.matches(&name))
             .ok_or_else(illegal)?;
+        start = attr.prefix.as_ref().map_or(0, |p| p.len() + 1);
         crate::dom::markup::xml::attribute_namespace(&doc, id, el, attr)
             .map(|uri| owner.protos.attributes.namespaces.intern(uri))
     } else {
         None
     };
     drop(doc);
+    let next = &owner.protos.attributes.next_serial;
+    let serial = next.get();
+    next.set(serial.wrapping_add(1));
     let cell = Gc::new(WrapCell {
         obj: GcRefCell::new(None),
     });
     let attr = JsObject::from_proto_and_data(
         proto,
         Attr {
-            owner,
-            handle,
-            namespace,
+            node: AttrNode {
+                owner,
+                handle,
+                namespace,
+                serial,
+                element: id,
+                start,
+                name: Rc::from(name.as_str()),
+            },
             cell: cell.clone(),
         },
     );
@@ -149,11 +198,15 @@ pub(super) fn status(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
     let attr = obj.downcast_ref::<Attr>().ok_or_else(illegal)?;
+    let attr = &attr.node;
     match args.get(1).and_then(JsValue::as_number) {
         Some(1.) => Ok(string_or_null(
             attr.handle.removed_value().map(str::to_owned),
         )),
         Some(3.) => Ok(string_or_null(attr.namespace.as_deref().map(str::to_owned))),
+        Some(4.) => Ok(string_or_null(
+            (attr.start > 0).then(|| attr.name[..attr.start - 1].to_owned()),
+        )),
         Some(2.) => {
             let root = attr.owner.doc()?.root();
             wrap(&attr.owner, root)

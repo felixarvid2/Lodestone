@@ -2330,3 +2330,104 @@ fn token_cache_distinguishes_attributes_and_rejects_oversized_sets() {
     "###,
     );
 }
+
+#[test]
+fn attribute_nodes_have_no_children_or_dom_parent() {
+    check(
+        r###"
+        const id=a.attributes.id;
+        ok(d.hasChildNodes()&&m.hasChildNodes()&&a.hasChildNodes()&&!a.firstChild.hasChildNodes(),"children");
+        const t=d.createElement("template");
+        t.innerHTML="<b></b>";
+        ok(!t.hasChildNodes()&&t.content.hasChildNodes(),"template content");
+        ok(a.hasAttributes()&&!m.hasAttributes(),"attribute count");
+        ok(!id.isConnected&&id.getRootNode()===id&&id.getRootNode({composed:true})===id,"root");
+        ok(id.parentNode===null&&id.parentElement===null&&id.nextSibling===null&&id.previousSibling===null,"parent");
+        ok(id.firstChild===null&&id.lastChild===null&&!id.hasChildNodes(),"empty");
+        const list=id.childNodes;
+        ok(list instanceof NodeList&&list===id.childNodes&&!list.length&&list.item(0)===null,"list");
+        ok(id.contains(id)&&!a.contains(id)&&!id.contains(a)&&!id.contains(null),"contains");
+        ok(!d.contains(id)&&id.isEqualNode(id)&&!id.isEqualNode(a)&&!a.isEqualNode(id),"attribute");
+        for(const fn of [()=>id.contains(),()=>id.contains({}),()=>id.getRootNode(1),()=>id.isEqualNode({}),
+            ()=>id.compareDocumentPosition(null),()=>a.hasAttributes.call(id),()=>a.hasChildNodes.call({})])
+            throws("TypeError",fn);
+        a.removeAttribute("id");
+        ok(!a.hasAttributes()&&id.getRootNode()===id&&id.contains(id)&&!id.hasChildNodes(),"detached");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_order_uses_owner_and_attribute_list_without_treating_it_as_a_child() {
+    check(
+        r###"
+        a.setAttribute("data-next","v");
+        const id=a.attributes.id,last=a.attributes[1],c=a.firstChild;
+        function pair(x,y,xy,yx){
+            ok(x.compareDocumentPosition(y)===xy&&y.compareDocumentPosition(x)===yx,"pair "+xy+","+yx);
+        }
+        pair(id,id,0,0);pair(a,id,20,10);pair(m,id,20,10);pair(id,last,36,34);pair(id,c,4,2);
+        pair(id,b,4,2);pair(id,b.attributes.id,4,2);
+        function separate(x,y){
+            const f=x.compareDocumentPosition(y),r=y.compareDocumentPosition(x);
+            ok((f===35||f===37)&&(f^r)===6&&x.compareDocumentPosition(y)===f,"disconnected");
+        }
+        const other=d.implementation.createHTMLDocument();
+        other.adoptNode(a);
+        separate(id,b);pair(id,last,36,34);pair(a,id,20,10);
+        a.removeAttribute("id");
+        separate(id,a);separate(id,last);pair(id,id,0,0);
+        a.removeAttribute("data-next");
+        separate(id,last);pair(last,last,0,0);
+        a.setAttribute("id","a");
+        ok(id.isEqualNode(a.attributes.id)&&!id.isSameNode(a.attributes.id),"same value");
+        separate(id,a.attributes.id);
+    "###,
+    );
+}
+
+#[test]
+fn attribute_equality_reads_native_namespaces_local_names_and_values() {
+    check(
+        r###"
+        function parse(p,ns,value){
+            const x=new DOMParser().parseFromString('<e xmlns:'+p+'="'+ns+'" '+p+':k="'+value+'"/>',"application/xml");
+            return x.documentElement.getAttributeNodeNS(ns,"k");
+        }
+        const x=parse("p","urn:key","A"),y=parse("q","urn:key","A"),z=parse("q","urn:other","A"),v=parse("p","urn:key","a");
+        const trap=()=>{throw Error("descriptor")};
+        for(const key of ["ownerElement","name","localName","value","namespaceURI","nodeValue","prefix"]){
+            Object.defineProperty(x,key,{get:trap});Object.defineProperty(y,key,{get:trap});
+        }
+        ok(x.isEqualNode(y)&&y.isEqualNode(x)&&!x.isEqualNode(z)&&!x.isEqualNode(v),"equality");
+        ok((x.compareDocumentPosition(y)&33)===33&&!x.contains(y),"comparison");
+        let n=0;
+        ok(x.getRootNode({get composed(){n++;return true}})===x&&n===1,"dictionary");
+        const name=a.attributes.id,copy=a.cloneNode().attributes.id;
+        ok(copy.isEqualNode(name),"initial");
+        a.id="new";ok(!copy.isEqualNode(name),"current");
+        a.removeAttribute("id");a.id="a";
+        ok(!copy.isEqualNode(name)&&copy.isEqualNode(a.attributes.id),"frozen");
+    "###,
+    );
+}
+
+#[test]
+fn node_getters_accept_attributes_and_attr_getters_enforce_their_brand() {
+    check(
+        r###"
+        const id=a.attributes.id, own=Object.getOwnPropertyDescriptor;
+        for(const [key,value] of [["nodeName","id"],["nodeType",2],["nodeValue","a"],["textContent","a"],
+            ["firstChild",null],["nextSibling",null],["parentElement",null],["ownerDocument",d],["isConnected",false]]){
+            ok(own(Node.prototype,key).get.call(id)===value,key);
+        }
+        for(const key of ["name","namespaceURI","ownerElement","specified","parentNode","parentElement","nodeType"]){
+            const get=own(Attr.prototype,key).get;
+            throws("TypeError",()=>get.call(a));
+            throws("TypeError",()=>get.call(Object.create(Attr.prototype)));
+        }
+        a.id="new";a.removeAttribute("id");
+        ok(own(Node.prototype,"nodeValue").get.call(id)==="new","detached value");
+    "###,
+    );
+}
