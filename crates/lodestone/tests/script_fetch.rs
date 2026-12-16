@@ -2815,3 +2815,191 @@ fn buffered_body_streams_cannot_be_uploaded_again_after_direct_consumption() {
         assert_eq!(mock.calls().len(), 1);
     });
 }
+
+#[test]
+fn local_response_stream_keeps_its_source_and_shares_all_body_readers() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const stream=(...parts)=>new ReadableStream({start(c){
+                    for(const part of parts)c.enqueue(Uint8Array.from(part));
+                    c.close();
+                }});
+                const bytes=s=>new TextEncoder().encode(s);
+                const src=stream([0x61,0xf0,0x9f],[0x98,0x80]);
+                const r=new Response(src), result=[];
+                result.push(r.body===src,!r.bodyUsed,r.headers.get("content-type"));
+                result.push(await r.text(),r.bodyUsed,!src.locked);
+                try{await r.json()}catch(e){result.push(e.name)}
+                const make=()=>new Response(stream([0,255],[2]));
+                const b=await make().blob(), binary=new Uint8Array(await make().arrayBuffer());
+                const json=await new Response(stream(bytes('{"n":'),bytes("42}"))).json();
+                const fd=await new Response(stream(bytes("q=%"),bytes("C3%A5")),
+                    {headers:{"Content-Type":"application/x-www-form-urlencoded"}}).formData();
+                console.log(...result,b.size,(await make().bytes()).join(","),binary.join(","),json.n,fd.get("q"));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            out,
+            ["true true null a😀 true true TypeError 3 0,255,2 0,255,2 42 å"]
+        );
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn local_response_stream_rejects_locked_used_and_invalid_chunks() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const source=new ReadableStream({start(c){c.enqueue(new Uint8Array([1]));c.close()}});
+                const r=new Response(source),reader=source.getReader(),errors=[];
+                const attempt=fn=>{try{fn()}catch(e){errors.push(e.name)}};
+                attempt(()=>new Response(source));
+                attempt(()=>r.clone());
+                try{await r.blob()}catch(e){errors.push(e.name)}
+                const before=r.bodyUsed;
+                await reader.read();reader.releaseLock();
+                attempt(()=>new Response(source));attempt(()=>r.clone());
+                const cancelled=[];
+                for(const value of ["not bytes",new Uint16Array([1]),new Uint8Array(1048577)]){
+                    const body=new ReadableStream({start(c){c.enqueue(value)},cancel(e){cancelled.push(e.name)}});
+                    const res=new Response(body);
+                    try{await res.bytes()}catch(e){errors.push(e.name)}
+                    if(!res.bodyUsed||body.locked)throw Error("reader");
+                }
+                console.log(before,r.bodyUsed,errors.length,errors.every(e=>e==="TypeError"),
+                    cancelled.join(","));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(out, ["false true 8 true TypeError,TypeError,TypeError"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn local_response_stream_clones_are_independent_even_for_default_byte_chunks() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const log=[];
+                for(const type of [undefined,"bytes"]){
+                    const src=new ReadableStream({type,start(c){
+                        c.enqueue(new Uint8Array([2,9]));c.close();
+                    }});
+                    const first=new Response(src),second=first.clone();
+                    const view=first.body.getReader();
+                    (await view.read()).value[0]=99;
+                    log.push(src.locked,first.bodyUsed,second.bodyUsed,(await second.bytes()).join(","));
+                }
+                console.log(log.join("|"));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(out, ["true|true|false|2,9|true|true|false|2,9"]);
+    });
+}
+
+#[test]
+fn local_response_stream_reports_producer_errors_and_bounds_concurrent_readers() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const reason={id:1};
+                const failed=new Response(new ReadableStream({start(c){c.error(reason)}}));
+                let same,denied;
+                try{await failed.bytes()}catch(e){same=e===reason}
+                const controls=[],reads=[];
+                for(let i=0;i<16;i++){
+                    const s=new ReadableStream({start(c){controls.push(c)}});
+                    reads.push(new Response(s).text());
+                }
+                const extra=new Response(new ReadableStream({start(c){c.close()}}));
+                try{await extra.text()}catch(e){denied=e.name}
+                const unused=!extra.bodyUsed&&!extra.body.locked;
+                for(const c of controls)c.close();
+                await Promise.all(reads);
+                console.log(same,denied,unused,await extra.text()==="",extra.bodyUsed);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(out, ["true TypeError true true true"]);
+    });
+}
+
+#[test]
+fn local_response_stream_respects_the_combined_byte_limit_and_null_body_statuses() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const body=n=>new ReadableStream({start(c){
+                    c.enqueue(new Uint8Array(524288));
+                    c.enqueue(new Uint8Array(n));
+                    c.close();
+                }});
+                const good=await new Response(body(524288)).bytes();
+                const tooBig=new Response(body(524289));
+                let error;
+                try{await tooBig.blob()}catch(e){error=e.name}
+                const unused=body(1),errors=[];
+                for(const status of [204,205,304]){
+                    try{new Response(unused,{status})}catch(e){errors.push(e.name)}
+                }
+                console.log(good.length,error,tooBig.bodyUsed,errors.join(","),unused.locked);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            out,
+            ["1048576 TypeError true TypeError,TypeError,TypeError false"]
+        );
+    });
+}
+
+#[test]
+fn local_response_stream_clone_copies_privately_without_changing_public_tee() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const stream=chunk=>new ReadableStream({start(c){c.enqueue(chunk);c.close()}});
+                const sentinel={value:1};
+                const [a,b]=stream(sentinel).tee();
+                const one=await a.getReader().read(),two=await b.getReader().read();
+                const data=new Uint8Array([0,1,2,3]).subarray(1,3);
+                const req=new Request("/",{method:"POST",duplex:"half",body:stream(data)});
+                const res=new Response(stream(data));
+                const trap=()=>{throw Error("page method")};
+                ReadableStream.prototype.tee=ReadableStream.prototype.getReader=trap;
+                ReadableStreamDefaultReader.prototype.read=trap;
+                Uint8Array.prototype.slice=trap;
+                const rc=req.clone(), sc=res.clone();
+                const first=await req.bytes(), next=await res.bytes();
+                data[0]=99;
+                console.log(one.value===sentinel,two.value===sentinel,first.join("/"),next.join("/"),
+                    (await rc.bytes()).join("/"),(await sc.bytes()).join("/"));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(out, ["true true 1/2 1/2 1/2 1/2"]);
+    });
+}

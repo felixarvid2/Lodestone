@@ -2101,8 +2101,11 @@ slot. The current actuator identity is checked after option conversion. Speech a
 Each utterance takes at most 8,192 bytes of text. The queue holds 16 entries. Speaking
 consumes transient native activation. No synthetic event can supply it.
 
-Fetch accepts up to 16 concurrent half-duplex body reads, each bounded to 4,096 byte chunks
-and 1 MiB total. The body is buffered before passing to the core for validation and dispatch.
+Fetch accepts up to 16 concurrent stream body reads across half-duplex requests and
+script-created responses. Body readers consume at most 4,096 Uint8Array chunks and 1 MiB
+total per read. A busy reader pool refuses the next read before locking its source.
+Direct stream access uses the ordinary queue limits. Fetch clones copy byte chunks
+between active branches. Uploads are buffered before core validation and dispatch.
 Streaming bodies cannot use keepalive or no-cors. Keepalive and beacons share the existing
 65,536-byte in-flight budget. Each signal supports up to 256 dependent request signals.
 Upload interruption uses the same private subscription pool as stream pipes. The host

@@ -973,7 +973,10 @@ A worker wakes the view when a result arrives. Each completion runs inside the d
 lease as a bounded task and drains microtasks. `AbortController`, `AbortSignal.abort` and
 `AbortSignal.timeout` support cancellation, the abort event, `reason` and `throwIfAborted`.
 The embedding page must have a web origin. See the [security model](../SECURITY_MODEL.md)
-for limits. Response streams read the buffered body. Service workers remain unsupported.
+for limits. Network response streams read the filtered, buffered body. Scripts can also
+construct a local `Response` from an unused `ReadableStream`. Fetch readers require
+Uint8Array chunks and apply the same limits as half-duplex uploads. Cloning tees the
+stream and gives each branch independent bytes. Service workers remain unsupported.
 
 `XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
 It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
