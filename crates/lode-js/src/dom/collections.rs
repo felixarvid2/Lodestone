@@ -91,6 +91,7 @@ fn unwrap_data(ctx: &Context) -> JsResult<Rc<Unwrap>> {
 /// What a collection contains.
 pub(super) enum Source {
     Tag { lower: String, exact: String },
+    Namespace { uri: String, local: String },
     Class { classes: Vec<String> },
     Children { elements: bool },
     Named { name: String },
@@ -163,6 +164,17 @@ impl Source {
                         e.name == *exact
                     }
             }
+            Source::Namespace { uri, local } => {
+                let name = match e.namespace {
+                    Namespace::Xml => e.name.split_once(':').map_or(e.name.as_str(), |(_, n)| n),
+                    _ => &e.name,
+                };
+                // The namespace wildcard and a local-name miss need no
+                // ancestor walk, even in a deeply nested XML document.
+                (local == "*" || local == name)
+                    && (uri == "*"
+                        || super::markup::xml::element_namespace(doc, el, e).unwrap_or("") == uri)
+            }
             Source::Class { classes } => classes.iter().all(|c| e.has_class(c)),
             Source::Named { name } => {
                 e.namespace == Namespace::Html && e.attr("name") == Some(name.as_str())
@@ -182,6 +194,7 @@ impl Source {
         matches!(
             self,
             Source::Tag { .. }
+                | Source::Namespace { .. }
                 | Source::Class { .. }
                 | Source::Named { .. }
                 | Source::Links
@@ -229,7 +242,11 @@ impl Source {
                     ),
                 )
             }
-            Source::Tag { .. } | Source::Class { .. } | Source::Named { .. } | Source::Links => {
+            Source::Tag { .. }
+            | Source::Namespace { .. }
+            | Source::Class { .. }
+            | Source::Named { .. }
+            | Source::Links => {
                 let mut walk = ElementsBelow::new(doc, root);
                 if let Some(prev) = after {
                     walk.next = walk.after(prev);

@@ -1037,7 +1037,10 @@ The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a rea
 a cache of up to 1,024 wrappers per element. Namespace-aware lookups, including
 `hasAttributeNS` and `getNamedItemNS`, match the local name exactly and use the same
 namespace resolver as `getAttributeNS`. Indexed map access and iteration read the
-current attribute order. `children` and `childNodes` are live collections. HTMLCollection
+current attribute order. `getElementsByTagNameNS` on documents and elements returns
+a live HTMLCollection in tree order. It reads namespaces as `namespaceURI` does,
+compares local names case-sensitively even in HTML and accepts a wildcard for
+either argument. `children` and `childNodes` are live collections. HTMLCollection
 and NodeList iterators read each position when advanced. A change to a live
 collection affects the next step while static query results keep their membership. `forEach` uses the initial length
 and visits the positions that still exist. `Object.keys`, `for...in` and property

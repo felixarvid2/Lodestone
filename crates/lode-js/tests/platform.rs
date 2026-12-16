@@ -2059,3 +2059,75 @@ fn attribute_lookups_keep_captured_methods_when_page_replaces_descriptors() {
     "###,
     );
 }
+
+#[test]
+fn namespace_collections_match_local_names_case_and_wildcards() {
+    check(
+        r###"
+        const xml=new DOMParser().parseFromString('<r xmlns:p="urn:one" xmlns:q="urn:two"><p:Item id="a"/><p:item/><q:Item/><Item/></r>',"application/xml");
+        const r=xml.documentElement;
+        const upper=xml.getElementsByTagNameNS("*","Item"),one=r.getElementsByTagNameNS("urn:one","*");
+        ok(upper instanceof HTMLCollection&&one.length===2&&upper.length===3,"length");
+        ok(upper[0]===one.item(0)&&upper.namedItem("a")===one[0],"identity");
+        ok(one[1]===r.children[1]&&upper[1]===r.children[2],"case");
+        ok(r.getElementsByTagNameNS(null,"Item")[0]===r.lastChild&&r.getElementsByTagNameNS("","*").length===1,"unqualified");
+        ok(xml.getElementsByTagNameNS(undefined,"r")[0]===r,"undefined");
+        ok(!xml.getElementsByTagNameNS("urn:one","p:Item").length,"only local");
+        ok(xml.getElementsByTagNameNS("*","*").length===5&&r.getElementsByTagNameNS("*","*").length===4,"root");
+        ok(r.getElementsByTagNameNS("urn:absent","*").length===0,"missing");
+        const extra=xml.createElementNS("urn:one","alt:Item");
+        r.prepend(extra);
+        ok(one.length===3&&one[0]===extra&&upper[0]===extra,"live");
+        extra.remove();
+        ok(one.length===2&&one[0]===upper[0],"remove");
+    "###,
+    );
+}
+
+#[test]
+fn namespace_collections_use_native_resolution_and_live_tree_order() {
+    check(
+        r###"
+        const html="http://www.w3.org/1999/xhtml",svg="http://www.w3.org/2000/svg";
+        const ps=m.getElementsByTagNameNS(html,"p"),drawings=d.getElementsByTagNameNS(svg,"*");
+        ok(ps.length===2&&!d.getElementsByTagNameNS(html,"P").length,"HTML case");
+        const shape=d.createElementNS(svg,"linearGradient"),t=d.createElement("template");
+        t.content.append(d.createElementNS(svg,"circle"));
+        m.append(shape,t);
+        ok(drawings.length===1&&drawings[0]===shape,"template");
+        ok(m.getElementsByTagNameNS(svg,"linearGradient")[0]===shape&&!m.getElementsByTagNameNS(svg,"lineargradient").length,"SVG case");
+        for(const target of [shape,a,b,m]){
+            Object.defineProperty(target,"namespaceURI",{get(){throw Error("namespace trap")}});
+            Object.defineProperty(target,"localName",{get(){throw Error("name trap")}});
+        }
+        const list=m.getElementsByTagNameNS(svg,"*"),other=d.implementation.createHTMLDocument();
+        const it=list[Symbol.iterator]();
+        ok(it.next().value===shape,"first");
+        other.adoptNode(m);
+        const circle=other.createElementNS(svg,"circle");
+        m.append(circle);
+        ok(drawings.length===0&&list.length===2&&list[1]===circle&&it.next().value===circle,"move");
+        ok(ps.length===2&&ps[1]===b,"HTML move");
+    "###,
+    );
+}
+
+#[test]
+fn namespace_queries_validate_the_interface_before_converting_arguments() {
+    check(
+        r###"
+        let order="";
+        const other=d.implementation.createHTMLDocument();
+        const ns={toString(){order+="1";return "*"}};
+        const name={toString(){order+="2";other.adoptNode(m);return "p"}};
+        for(const fn of [()=>d.getElementsByTagNameNS.call(a,ns,name),()=>a.getElementsByTagNameNS.call(d,ns,name),
+            ()=>m.getElementsByTagNameNS.call(d.createDocumentFragment(),ns,name),
+            ()=>m.getElementsByTagNameNS(ns),()=>d.getElementsByTagNameNS(),()=>d.getElementsByTagNameNS(Symbol(),name)])
+            throws("TypeError",fn);
+        ok(order==="","validate first");
+        const list=m.getElementsByTagNameNS(ns,name);
+        ok(order==="12"&&list.length===2&&list[1]===b&&b.ownerDocument===other,"reentrant");
+        throws("TypeError",()=>d.getElementsByTagNameNS(null,Symbol()));
+    "###,
+    );
+}
