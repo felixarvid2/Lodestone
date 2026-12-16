@@ -2479,3 +2479,35 @@ fn formdata_appends_are_live_and_atomic_at_the_size_and_count_limits() {
         assert_eq!(result, ["first second true 1048575 true 1024 small,ok"]);
     });
 }
+
+#[test]
+fn rescheduled_resource_timings_keep_cross_origin_fields_redacted() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<p>ready</p>");
+        mock.respond(API, 200, &[ORIGIN], b"private");
+        assert!(v.evaluate_script(
+            r#"
+          performance.setResourceTimingBufferSize(0);
+          performance.onresourcetimingbufferfull=()=>{
+              performance.setResourceTimingBufferSize(2);
+              console.log("resized");
+          };
+          fetch("https://b.test/api");
+        "#
+        ));
+        assert_eq!(wait(&mut v, 1), ["resized"]);
+        let result = run(
+            &mut v,
+            r#"
+          const list=performance.getEntriesByType("resource"), entry=list[0];
+          const po=new PerformanceObserver(()=>{});
+          po.observe({type:"resource",buffered:true});
+          const buffered=po.takeRecords();
+          console.log(list.length,entry.name,entry.transferSize,entry.responseStatus,
+              entry.encodedBodySize,entry.decodedBodySize,entry.responseStart,
+              buffered.length,buffered[0]===entry);
+        "#,
+        );
+        assert_eq!(result, ["1 https://b.test/api 0 0 0 0 0 1 true"]);
+    });
+}

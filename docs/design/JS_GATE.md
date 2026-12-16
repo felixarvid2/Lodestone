@@ -1340,6 +1340,11 @@ First paint is recorded by render, first contentful paint when the list includes
 image. The navigation entry follows ready-state changes, DOMContentLoaded and load, and
 reaches observers after load dispatch. Times use the last pump clock, so several milestones
 can share a timestamp. Unavailable network phases and sizes are zero.
+The resource buffer defaults to 250 entries and can grow to 1,024. Up to
+512 additional entries wait for the resourcetimingbufferfull handler. If it
+clears or enlarges the buffer, entries move into the new space in order.
+A notification that frees no space drops the remaining overflow. Observers
+receive each timing once, independently of these buffers.
 Only a basic Fetch response exposes body length and status. Other origins stay redacted even
 when a response has Timing-Allow-Origin until the loaders carry a verified result through
 every hop.
