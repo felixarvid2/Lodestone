@@ -659,5 +659,11 @@
             return r;
         },
         read:r=>C.reflectApply(read,r,[]),cancel:(r,e)=>C.reflectApply(stopUpload,r,[e]),release:r=>C.reflectApply(releaseUpload,r,[]),
+        // Fetch read a buffered body directly. A later reference to
+        // its stream must not be usable as a fresh upload.
+        finishConsumed(c){
+            state(c,ReadableByteStreamController).disturbed=true;
+            finishByte(c);
+        },
         enqueue:enqueueOutput,enqueueByte,finishByte,watch};
 })
