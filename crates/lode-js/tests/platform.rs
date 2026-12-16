@@ -1617,3 +1617,74 @@ fn specialized_lists_keep_public_receivers_and_ignore_inherited_descriptors() {
     "###,
     );
 }
+
+#[test]
+fn collection_names_are_live_and_do_not_shadow_members() {
+    check(
+        r###"
+
+    a.className=b.className="x";
+    a.setAttribute("name","second");b.id="second";
+    const byClass=m.getElementsByClassName("x"), all=m.children;
+    for(const l of [all,byClass]){
+        ok(l.a===a && l.second===a && l.namedItem("second")===a,"tree order");
+        ok("a" in l && "second" in l && !("none" in l),"membership");
+    }
+    a.setAttribute("name","item");a.id="length";
+    for(const l of [all,byClass]){
+        ok(l.second===b && l.length===2 && typeof l.item==="function","prototype wins");
+        ok(l.namedItem("length")===a && l.namedItem("item")===a && !("a" in l),"namedItem");
+    }
+    b.className="removed";
+    ok(all.second===b && byClass.second===undefined,"refilter");
+    b.id="0";
+    ok(all[0]===a && all.namedItem("0")===b,"index priority");
+    b.id="__proto__";ok(all.__proto__===HTMLCollection.prototype && all.namedItem("__proto__")===b,"proto");
+    b.id="constructor";ok(all.constructor===HTMLCollection && all.namedItem("constructor")===b,"constructor");
+    "###,
+    );
+}
+
+#[test]
+fn html_named_access_skips_empty_and_foreign_names_and_all_node_lists() {
+    check(
+        r###"
+
+    m.innerHTML='<svg name="shape" id="drawing"></svg><i name=""></i><form><input type=radio name=g id=r><input type=radio name=g></form>';
+    const all=m.children,f=m.lastChild, radios=f.elements.g;
+    ok(all.drawing===m.firstChild && !("shape" in all) && all.namedItem("shape")===null,"foreign name");
+    ok(all[""]===undefined && all.namedItem("")===null,"empty");
+    for(const l of [m.childNodes,radios,d.getElementsByName("g"),m.querySelectorAll("input")]){
+        ok(l.r===undefined && !("r" in l) && !("g" in l) && l.drawing===undefined,"NodeList");
+    }
+    ok(radios.length===2 && f.elements.r===radios[0],"controls");
+    "###,
+    );
+}
+
+#[test]
+fn dom_collection_methods_validate_the_interface_before_arguments() {
+    check(
+        r###"
+
+    const html=m.children, nodes=m.childNodes, fixed=m.querySelectorAll("p");
+    const H=HTMLCollection.prototype, L=NodeList.prototype;
+    let conversions=0;
+    const convert={toString(){conversions++;return "a"},valueOf(){conversions++;return 0}};
+    for(const other of [nodes,fixed]){
+        throws("TypeError",()=>H.item.call(other,convert));
+        throws("TypeError",()=>H.namedItem.call(other,convert));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(H,"length").get.call(other));
+    }
+    throws("TypeError",()=>L.item.call(html,convert));
+    throws("TypeError",()=>H.item.call({},convert));
+    throws("TypeError",()=>H.namedItem.call({},""));
+    ok(conversions===0,"receiver first");
+    const empty=m.getElementsByClassName("");
+    ok(empty.length===0 && empty.item(0)===null && empty.namedItem("a")===null,"empty html collection");
+    Object.setPrototypeOf(html,L);
+    ok(H.item.call(html,0)===a,"brand independent of prototype");
+    throws("TypeError",()=>L.item.call(html,0));
+    "###,
+    );
+}

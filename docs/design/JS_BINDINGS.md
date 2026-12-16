@@ -181,6 +181,10 @@ partial answer.
 handler shared within the realm is allocated on first use. Virtual slots must never
 collide with real expandos. Reject indexed definitions and writes on a read-only
 list, deletion of a present index and attempts to make the proxy non-extensible.
+The private interface tag determines whether the list supports named lookup and
+whether `length`, `item` and `namedItem` accept the receiver. Check it before
+converting arguments. Never infer it from the public prototype, the current
+contents or whether the list uses the static representation.
 The specialized form proxies follow the same rules except for option writes, which
 go through the select edit hook. Create a list with `new_by_tag_name`,
 `new_by_class_name` or `new_static_list`; to add another live query add a `Source` variant and its
@@ -283,6 +287,6 @@ default `Limits`; do not raise them to make a test pass.
 
 `DocumentFragment` and `template.content`, `Attr`/`attributes`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`,
-`id`/`className`/`classList`, `style`, `HTMLCollection.namedItem`, named access,
+`id`/`className`/`classList`, `style`,
 `CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,
 `document.title`. Each is a normal addition following this page.
