@@ -9,6 +9,92 @@ use lode_js::{EventLoop, Limits, LoopLimits, Value};
 const STEPS: usize = 24;
 const SOURCE_BYTES: usize = 4096;
 
+// The first and last bytes also select bounded checks on either side of
+// the DOM sequence. A one-byte input exercises the same binding twice,
+// across a microtask checkpoint. Only numeric literals vary in the source.
+const PROBES: &[&str] = &[
+    r#"
+        const t=new DataTransfer(), list=t.items;
+        const a=list.add(String(n),"text/plain"), b=list.add(String(m),"text/html");
+        list.remove(n&1);
+        const first=(n&1)?a:b;
+        if(list.length!==1||list[0]!==first)return false;
+        list.clear();
+        return !t.types.length&&!list.length&&list.add("new",first.type)!==first;
+    "#,
+    r#"
+        const t=new Touch({target:box,identifier:n,clientX:m});
+        const e=new TouchEvent("touchstart",{touches:[t],changedTouches:[t]});
+        return !e.isTrusted&&e.touches.item(0)===t&&e.changedTouches.item(0).target===box
+            &&e.changedTouches[0].clientX===m&&e.touches.item(1)===null;
+    "#,
+    r#"
+        const a=new DOMMatrix([1,0,0,1,n,m]),p=a.transformPoint({x:m,y:n});
+        a.e=-1;
+        return p.x===n+m&&p.y===n+m&&a.transformPoint().x===-1;
+    "#,
+    r#"
+        const mode=(n&1)?"manual":"auto";
+        box.popover=mode;
+        box.showPopover();
+        const open=box.matches(":popover-open");
+        box.hidePopover();
+        box.popover=null;
+        return open&&!box.matches(":popover-open")&&!box.hasAttribute("popover");
+    "#,
+    r#"
+        const r=document.createRange(),start=box.childNodes.length;
+        r.selectNodeContents(box);
+        const temp=document.createElement("i");
+        box.insertBefore(temp,box.firstChild);
+        const end=r.endOffset;
+        box.removeChild(temp);
+        return r.startContainer===box&&r.endContainer===box&&r.endOffset===start
+            &&end===(start?start+1:0);
+    "#,
+    r#"
+        const mode=(n&1)?"true":"plaintext-only";
+        box.contentEditable=mode;
+        const editable=box.isContentEditable&&box.contentEditable===mode;
+        box.contentEditable="inherit";
+        return editable&&!box.isContentEditable&&!box.hasAttribute("contenteditable");
+    "#,
+    r#"
+        const name="probe"+n;
+        performance.mark(name,{startTime:m});
+        const entries=performance.getEntriesByName(name,"mark");
+        performance.clearMarks(name);
+        return entries.length===1&&entries[0].startTime===m
+            &&performance.getEntriesByName(name,"mark").length===0;
+    "#,
+    r#"
+        const image=new ImageData(n+1,m+1);
+        const last=image.width*image.height*4-1;
+        image.data[last]=n+m;
+        return image.data.length===4*(n+1)*(m+1)&&image.data[last]===n+m;
+    "#,
+];
+
+fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {
+    let index = usize::from(op) % PROBES.len();
+    let src = format!(
+        "((box,n,m)=>{{ {} }})(document.querySelector('main'),{},{})",
+        PROBES[index],
+        op >> 4,
+        arg >> 4
+    );
+    assert!(src.len() <= SOURCE_BYTES);
+    assert_eq!(
+        page.run_script_now(&src).unwrap().result,
+        Ok(Value::Bool(true)),
+        "binding {index}, op {op}, arg {arg}"
+    );
+    assert_eq!(page.timer_count(), 0);
+    assert_eq!(page.queued_microtasks(), 0);
+    assert_eq!(page.queued_tasks(), 0);
+    assert_eq!(page.js().tracked_listeners(), 0);
+}
+
 pub fn fuzz_script(data: &[u8]) {
     // The Boa parser and VM need a large native stack, including in the debug test suite.
     std::thread::scope(|scope| {
@@ -42,6 +128,10 @@ fn run(data: &[u8]) {
         limits,
     );
     page.js_mut().attach_document(doc.clone()).unwrap();
+    let data = &data[..data.len().min(STEPS)];
+    if let (Some(&first), Some(&last)) = (data.first(), data.last()) {
+        check_binding(&mut page, first, last);
+    }
     let mut src = String::from(
         r#"
         (function() {
@@ -58,7 +148,7 @@ fn run(data: &[u8]) {
     );
     let mut timers = 0;
     let mut ticks = 0;
-    for &byte in data.iter().take(STEPS) {
+    for &byte in data {
         let n = byte >> 4;
         match byte & 15 {
             0 => write!(src, "box.innerHTML = '<i>{n}</i><b>two</b>';").unwrap(),
@@ -114,6 +204,9 @@ fn run(data: &[u8]) {
             .eval("Number(document.querySelector('main').getAttribute('data-ticks'))"),
         Ok(Value::Number(f64::from(ticks)))
     );
+    if let (Some(&first), Some(&last)) = (data.first(), data.last()) {
+        check_binding(&mut page, last, first);
+    }
     page.js_mut().collect_garbage();
     let mut doc = doc.borrow_mut();
     doc.collect();
@@ -143,6 +236,13 @@ fn check_tree(doc: &Document) {
         assert_eq!(doc.node(parent).last_child(), previous);
     }
     assert_eq!(seen.len(), doc.live_count());
+}
+
+#[test]
+fn every_binding_is_checked_before_and_after_dom_edits() {
+    for probe in 0..PROBES.len() as u8 {
+        fuzz_script(&[probe | 0xf0, 0, 11, 12, 13, probe]);
+    }
 }
 
 #[test]
