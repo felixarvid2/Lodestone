@@ -2631,7 +2631,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   operations and the attribute map's private wrapper cache. Host gamepad and voice changes
   use the original polling methods. Speech and gamepad events use the original Event even
   when their public constructors have a different parent. Media selection and live WebVTT
-  lists use original getters, private lists and captured event targets.
+  lists use original getters, private lists and captured event targets. Locale helpers use
+  captured formatting algorithms and private, type-checked formatter state.
   Left: the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
 
