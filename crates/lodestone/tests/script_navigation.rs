@@ -1027,3 +1027,26 @@ fn entry_creation_ignores_reparented_classes_and_brands_are_distinct() {
         assert!(mock.calls().is_empty());
     });
 }
+
+#[test]
+fn inert_images_do_not_resolve_against_the_active_pages_base() {
+    big_stack(|| {
+        let (mut v, mock) = page("<base href='/active/'><body>");
+        run(
+            &mut v,
+            r#"
+            const parsed=Document.parseHTMLUnsafe('<img src="inert.png">');
+            const img=parsed.querySelector("img");
+            console.log(img.baseURI,img.src,img.complete,img.currentSrc==="");
+            document.querySelector("base").setAttribute("href","/changed/");
+            console.log(img.src);
+        "#,
+        );
+        pump(&mut v);
+        assert_eq!(
+            messages(&mut v),
+            ["about:blank inert.png false true", "inert.png"]
+        );
+        assert!(mock.calls().is_empty());
+    });
+}

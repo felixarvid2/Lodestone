@@ -196,7 +196,7 @@ pub(super) fn install(
             super::forms::option_index,
         ],
     )?;
-    super::image::install(ctx)?;
+    super::image::install(ctx, lazy, p)?;
     super::idle::install(ctx, lazy, &p.document)?;
     install_reader(ctx, lazy)?;
     Ok((nodes, ranges))

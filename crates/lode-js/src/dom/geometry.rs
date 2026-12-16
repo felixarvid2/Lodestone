@@ -8,7 +8,7 @@ use super::{
 };
 use boa_engine::{Context, JsObject, JsResult, JsValue, object::builtins::JsArray};
 
-fn metrics(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn metrics(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = args.first().ok_or_else(illegal)?;
     let (node, shared) = if target.is_null() {
         (None, events::shared_of(ctx)?)
