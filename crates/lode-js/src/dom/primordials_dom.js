@@ -3,7 +3,7 @@
 // read here is the one the bindings would read if they were installed eagerly at that point. The
 // first record's values are copied from it, not read again. Frozen, without prototype, and only
 // ever passed to trusted code as an argument.
-(function (base) {
+(function (base, matrix) {
     "use strict";
     const record = { __proto__: null }, names = base.keys(base);
     for (let i = 0; i < names.length; i++) record[names[i]] = base[names[i]];
@@ -47,13 +47,11 @@
     record.createElement = base.uncurry(Document.prototype.createElement);
     record.canvasElement = base.bind(Document.prototype.createElement, document, "canvas");
     record.attribute = base.uncurry(Element.prototype.setAttribute);
-    // Made by matrix.js, which runs before this.
-    record.DOMMatrix = DOMMatrix;
+    // A private ensure function. Capturing the public class would install it.
+    record.matrix = matrix;
     record.css=CSS;
     record.arrayKeys = base.uncurry(Array.prototype.keys);
     record.arrayEntries = base.uncurry(Array.prototype.entries);
-    record.matrixFrom = base.bind(DOMMatrix.fromMatrix, DOMMatrix);
-    record.matrixMultiply = base.uncurry(DOMMatrix.prototype.multiply);
     record.computedStyle = getComputedStyle;
     const declaration = CSSStyleDeclaration.prototype;
     record.computedGet = base.uncurry(declaration.getPropertyValue);

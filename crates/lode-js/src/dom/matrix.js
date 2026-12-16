@@ -1,11 +1,18 @@
 // Column-major matrices. The last slot records whether a 3D operation has
 // occurred, even if its numerical result happens to be planar.
-(function(parse,supports){
+(function(P,share,C,parse){
     "use strict";
-    const def=Object.defineProperty,F32=Float32Array,F64=Float64Array,finite=Number.isFinite,
-        T=TypeError,E=DOMException,Rect=DOMRect,str=String,rad=Math.PI/180,
-        {sin,cos,tan,hypot,atan2,abs,min,max}=Math;
-    const records=new WeakMap(),get=WeakMap.prototype.get.bind(records),set=WeakMap.prototype.set.bind(records);
+    const def=P.defineProperty,F32=C.F32,F64=C.F64,finite=P.isFinite;
+    const T=P.TypeError,E=P.DOMException,Rect=C.Rect,str=P.String,rad=P.PI/180;
+    const sin=C.sin,cos=C.cos,tan=C.tan,hypot=C.hypot,atan2=C.atan2,abs=P.abs,min=C.min,max=C.max;
+    const matrices=new P.WeakMap(),points=new P.WeakMap(),quads=new P.WeakMap();
+    const lookup=P.weakMapGet,store=P.weakMapSet;
+    function fields(map,receiver){
+        const data=lookup(map,receiver);
+        if(!data)throw new T("Illegal invocation");
+        return data;
+    }
+    const get=o=>fields(matrices,o),set=(o,data)=>store(matrices,o,data);
     const empty={__proto__:null};
     const keys=["m11","m12","m13","m14","m21","m22","m23","m24","m31","m32","m33","m34","m41","m42","m43","m44"];
     const aliases=[0,1,4,5,12,13],letters="abcdef";
@@ -21,15 +28,16 @@
     function init(o){
         const a=unit();
         for(let i=0;i<16;i++){
-            const k=keys[i],v=o?.[k];
+            const raw=o?.[keys[i]],v=raw===undefined?undefined:+raw;
             let j=0;while(j<6&&aliases[j]!==i)j++;
             if(j<6){
-                const x=o?.[letters[j]];
-                if(v!==undefined&&x!==undefined&&+x!==+v&&!(+v!==+v&&+x!==+x))throw new T("Conflicting aliases");
-                if(v!==undefined||x!==undefined)a[i]=+(v===undefined?x:v);
-            }else if(v!==undefined&&+v!==a[i]){a[i]=+v;a[16]=1}
+                const alias=o?.[letters[j]],x=alias===undefined?undefined:+alias;
+                if(v!==undefined&&x!==undefined&&x!==v&&!(v!==v&&x!==x))throw new T("Conflicting aliases");
+                if(v!==undefined||x!==undefined)a[i]=v===undefined?x:v;
+            }else if(v!==undefined&&v!==a[i]){a[i]=v;a[16]=1}
         }
-        if(o?.is2D===false)a[16]=1;else if(o?.is2D&&a[16])throw new T("Expected a 2D matrix");
+        const planar=o?.is2D;
+        if(planar!==undefined&&!planar)a[16]=1;else if(planar&&a[16])throw new T("Expected a 2D matrix");
         return a;
     }
     function mul(a,b){
@@ -58,13 +66,15 @@
         return r;
     }
     function translation(x=0,y=0,z=0){
-        const a=unit();a[12]=+x;a[13]=+y;a[14]=+z;a[16]=+z!==0;return a;
+        const a=unit();a[12]=+x;a[13]=+y;a[14]=+z;a[16]=a[14]!==0;return a;
     }
-    function scale(x=1,y=x,z=1,ox=0,oy=0,oz=0){
-        const a=unit();a[0]=+x;a[5]=+y;a[10]=+z;a[16]=+z!==1||+oz!==0;
+    function scale(x=1,y,z=1,ox=0,oy=0,oz=0){
+        x=+x;y=y===undefined?x:+y;z=+z;oz=+oz;
+        const a=unit();a[0]=x;a[5]=y;a[10]=z;a[16]=z!==1||oz!==0;
         a[12]=ox*(1-x);a[13]=oy*(1-y);a[14]=oz*(1-z);return a;
     }
     function axis(x=0,y=0,z=0,t=0){
+        x=+x;y=+y;z=+z;
         const a=unit(),d=hypot(x,y,z);if(!d)return a;
         x/=d;y/=d;z/=d;
         const c=cos(t*rad),s=sin(t*rad),h=1-c;
@@ -105,19 +115,57 @@
         }
         return out;
     }
-    function result(a,C=DOMMatrix){const m=new C();set(m,a);return m}
+    // Create results without calling a mutable constructor or a swapped superclass.
+    // The backing arrays never become properties of a page-visible object.
+    function result(a,cls=DOMMatrix){
+        const m=C.create(cls===DOMMatrixReadOnly?DOMMatrixReadOnly.prototype:DOMMatrix.prototype);
+        set(m,a);
+        return m;
+    }
+    function makePoint(x=0,y=0,z=0,w=1,cls=DOMPoint){
+        const p=C.create(cls===DOMPointReadOnly?DOMPointReadOnly.prototype:DOMPoint.prototype);
+        store(points,p,[+x,+y,+z,+w]);
+        return p;
+    }
+    function fromPoint(p=empty,cls=DOMPoint){
+        return makePoint(p?.x,p?.y,p?.z,p?.w,cls);
+    }
+    function typed(cls,input,name){
+        if(C.typedName(input)!==name)throw new T("Wrong matrix array type");
+        const n=C.typedLength(input);
+        if(n!==6&&n!==16)throw new T("Expected 6 or 16 entries");
+        const a=unit();
+        for(let i=0;i<n;i++)a[n===6?aliases[i]:i]=input[i];
+        if(n===16)a[16]=1;
+        return result(a,cls);
+    }
+    function identity(a){
+        for(let i=0;i<16;i++)if(a[i]!==+(i%5===0))return false;
+        return true;
+    }
     function point(a,p){
         const x=+(p?.x??0),y=+(p?.y??0),z=+(p?.z??0),w=+(p?.w??1);
         const row=i=>a[i]*x+a[i+4]*y+a[i+8]*z+a[i+12]*w;
-        return new DOMPoint(row(0),row(1),row(2),row(3));
+        return makePoint(row(0),row(1),row(2),row(3));
     }
     class DOMMatrixReadOnly{
         constructor(o){set(this,o===undefined?unit():typeof o==="string"?css(o):sequence(o))}
         static fromMatrix(o){return result(init(o),this)}
-        static fromFloat32Array(o){if(!(o instanceof F32))throw new T();return new this(o)}
-        static fromFloat64Array(o){if(!(o instanceof F64))throw new T();return new this(o)}
+        static fromFloat32Array(o){return typed(this,o,"Float32Array")}
+        static fromFloat64Array(o){return typed(this,o,"Float64Array")}
         get is2D(){return !get(this)[16]}
-        get isIdentity(){const a=get(this),b=unit();for(let i=0;i<16;i++)if(a[i]!==b[i])return false;return true}
+        get isIdentity(){return identity(get(this))}
+        toJSON(){
+            const a=get(this);
+            return {
+                a:a[0],b:a[1],c:a[4],d:a[5],e:a[12],f:a[13],
+                m11:a[0],m12:a[1],m13:a[2],m14:a[3],
+                m21:a[4],m22:a[5],m23:a[6],m24:a[7],
+                m31:a[8],m32:a[9],m33:a[10],m34:a[11],
+                m41:a[12],m42:a[13],m43:a[14],m44:a[15],
+                is2D:!a[16],isIdentity:identity(a)
+            };
+        }
         transformPoint(p){return point(get(this),p)}
         toFloat32Array(){return copy(get(this),F32,16)}
         toFloat64Array(){return copy(get(this),F64,16)}
@@ -136,69 +184,83 @@
     }
     class DOMMatrix extends DOMMatrixReadOnly{
         invertSelf(){set(this,inverse(get(this)));return this}
-        preMultiplySelf(o){set(this,mul(init(o),get(this)));return this}
-        setMatrixValue(s){set(this,css(str(s)));return this}
+        preMultiplySelf(o){const a=get(this);set(this,mul(init(o),a));return this}
+        setMatrixValue(s){get(this);set(this,css(str(s)));return this}
     }
     const ops={__proto__:null,multiply:init,translate:translation,scale,
-        scale3d:(s=1,x,y,z)=>scale(s,s,s,x,y,z),rotateAxisAngle:axis,
+        scale3d(s=1,x,y,z){s=+s;return scale(s,s,s,x,y,z)},rotateAxisAngle:axis,
         rotate(x=0,y,z){if(y===undefined&&z===undefined)return axis(0,0,1,x);
             return mul(mul(axis(0,0,1,z),axis(0,1,0,y)),axis(1,0,0,x))},
         rotateFromVector:(x=0,y=0)=>axis(0,0,1,atan2(y,x)/rad),skewX:skew,skewY:x=>skew(0,x)};
     const expose=(o,k,value)=>def(o,k,{__proto__:null,value,configurable:true,writable:true});
-    for(const k of Object.keys(ops)){
-        const op=ops[k];
-        expose(DOMMatrixReadOnly.prototype,k,function(...v){return result(mul(get(this),op(...v)))});
-        expose(DOMMatrix.prototype,k+"Self",function(...v){set(this,mul(get(this),op(...v)));return this});
+    const operations=P.keys(ops);
+    for(let i=0;i<operations.length;i++){
+        const k=operations[i],op=ops[k];
+        expose(DOMMatrixReadOnly.prototype,k,function(...v){return result(mul(get(this),P.reflectApply(op,undefined,v)))});
+        expose(DOMMatrix.prototype,k+"Self",function(...v){set(this,mul(get(this),P.reflectApply(op,undefined,v)));return this});
+    }
+    function pointJSON(p){
+        const a=fields(points,p);
+        return {x:a[0],y:a[1],z:a[2],w:a[3]};
     }
     class DOMPointReadOnly{
-        constructor(x=0,y=0,z=0,w=1){set(this,[+x,+y,+z,+w])}
-        static fromPoint(p=empty){return new this(p.x,p.y,p.z,p.w)}
-        matrixTransform(o){return point(init(o),this)}
-        toJSON(){return {x:this.x,y:this.y,z:this.z,w:this.w}}
+        constructor(x=0,y=0,z=0,w=1){store(points,this,[+x,+y,+z,+w])}
+        static fromPoint(p){return fromPoint(p,this)}
+        matrixTransform(o){return point(init(o),pointJSON(this))}
+        toJSON(){return pointJSON(this)}
     }
     class DOMPoint extends DOMPointReadOnly{}
-    function field(ro,rw,k,i,dim=false){
-        const read=function(){return get(this)[i]};
+    function field(map,ro,rw,k,i,dim=false){
+        const read=function(){return fields(map,this)[i]};
         def(ro.prototype,k,{__proto__:null,get:read,enumerable:true,configurable:true});
-        def(rw.prototype,k,{__proto__:null,get:read,set(v){const a=get(this);a[i]=+v;if(dim&&+v!==(i%5===0?1:0))a[16]=1},
-            enumerable:true,configurable:true});
+        def(rw.prototype,k,{__proto__:null,get:read,set(v){
+            const a=fields(map,this),value=+v;
+            a[i]=value;
+            if(dim&&value!==(i%5===0?1:0))a[16]=1;
+        },enumerable:true,configurable:true});
     }
-    for(let i=0;i<16;i++)field(DOMMatrixReadOnly,DOMMatrix,keys[i],i,!aliases.includes(i));
-    for(let i=0;i<6;i++)field(DOMMatrixReadOnly,DOMMatrix,letters[i],aliases[i]);
-    for(let i=0;i<4;i++)field(DOMPointReadOnly,DOMPoint,"xyzw"[i],i);
+    for(let i=0;i<16;i++){
+        const planar=i===0||i===1||i===4||i===5||i===12||i===13;
+        field(matrices,DOMMatrixReadOnly,DOMMatrix,keys[i],i,!planar);
+    }
+    for(let i=0;i<6;i++)field(matrices,DOMMatrixReadOnly,DOMMatrix,letters[i],aliases[i]);
+    for(let i=0;i<4;i++)field(points,DOMPointReadOnly,DOMPoint,"xyzw"[i],i);
     class DOMQuad{
         constructor(a,b,c,d){
-            for(const [k,p] of [["p1",a],["p2",b],["p3",c],["p4",d]])
-                def(this,k,{__proto__:null,value:DOMPoint.fromPoint(p),enumerable:true});
+            const list=[fromPoint(a),fromPoint(b),fromPoint(c),fromPoint(d)];
+            store(quads,this,list);
+            for(let i=0;i<4;i++)def(this,"p"+(i+1),{__proto__:null,value:list[i],enumerable:true});
         }
         static fromQuad(q=empty){return new DOMQuad(q.p1,q.p2,q.p3,q.p4)}
         static fromRect(r=empty){
             const x=+(r.x??0),y=+(r.y??0),u=x+(r.width??0)*1,v=y+(r.height??0)*1;
-            return new DOMQuad({x,y},{x:u,y},{x:u,y:v},{x,y:v});
+            return new DOMQuad({__proto__:null,x,y},{__proto__:null,x:u,y},
+                {__proto__:null,x:u,y:v},{__proto__:null,x,y:v});
         }
         getBounds(){
-            const a=this.p1,b=this.p2,c=this.p3,d=this.p4;
-            const x=min(a.x,b.x,c.x,d.x),y=min(a.y,b.y,c.y,d.y),
-                right=max(a.x,b.x,c.x,d.x),bottom=max(a.y,b.y,c.y,d.y);
+            const list=fields(quads,this);
+            let x=Infinity,y=Infinity,right=-Infinity,bottom=-Infinity;
+            for(let i=0;i<4;i++){
+                const p=fields(points,list[i]);
+                x=min(x,p[0]);y=min(y,p[1]);right=max(right,p[0]);bottom=max(bottom,p[1]);
+            }
             return new Rect(x,y,right-x,bottom-y);
         }
-    }
-    for(const C of [DOMMatrixReadOnly,DOMMatrix,DOMPointReadOnly,DOMPoint,DOMQuad])expose(globalThis,C.name,C);
-    const code=Function.call.bind(String.prototype.charCodeAt),hex=Function.call.bind(Number.prototype.toString);
-    const ns=globalThis.CSS??{};
-    expose(ns,"supports",function(a,b){return arguments.length>1?supports(str(a),str(b)):supports(str(a))});
-    expose(ns,"escape",function(v){
-        const s=str(v);let out="";
-        if(s.length>16384)throw new E("Identifier too long","QuotaExceededError");
-        for(let i=0;i<s.length;i++){
-            const n=code(s,i),digit=n>=48&&n<=57;
-            if(!n)out+="\ufffd";
-            else if(n<32||n===127||digit&&(!i||i===1&&s[0]==="-"))out+="\\"+hex(n,16)+" ";
-            else if(n===45&&s.length===1)out+="\\-";
-            else if(n>=128||n===45||n===95||digit||n>=65&&n<=90||n>=97&&n<=122)out+=s[i];
-            else out+="\\"+s[i];
+        toJSON(){
+            const a=fields(quads,this);
+            return {p1:pointJSON(a[0]),p2:pointJSON(a[1]),p3:pointJSON(a[2]),p4:pointJSON(a[3])};
         }
-        return out;
+    }
+    const api=[DOMMatrixReadOnly,DOMMatrix,DOMPointReadOnly,DOMPoint,DOMQuad];
+    for(let i=0;i<api.length;i++)
+        share(P.global,api[i].name,{__proto__:null,value:api[i],writable:true,configurable:true});
+
+    // Canvas and Typed OM use this private factory even if a page replaces
+    // the globals or the public conversion and multiplication methods.
+    function data(o){return lookup(matrices,o)??init(o)}
+    return P.freeze({__proto__:null,
+        create:s=>result(s===undefined?unit():css(s)),
+        from:o=>result(copy(data(o))),
+        multiply:(a,b)=>result(mul(get(a),data(b)))
     });
-    expose(globalThis,"CSS",ns);
 })

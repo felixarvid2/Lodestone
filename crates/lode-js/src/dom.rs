@@ -802,9 +802,9 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     platform::lifecycle(ctx)?;
-    matrix::install(ctx)?;
+    let matrix = matrix::install(ctx)?;
     // Before any page script: the DOM's primordials for the lazy bindings are captured here.
-    let lazy = lazy::Lazy::extend_with_dom(ctx)?;
+    let lazy = lazy::Lazy::extend_with_dom(ctx, matrix)?;
     media::install(ctx, &lazy)?;
     geometry::install(ctx, &lazy)?;
     forms::install(ctx)?;

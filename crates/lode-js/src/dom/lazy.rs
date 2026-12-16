@@ -63,6 +63,7 @@ pub(super) struct Binding {
 
 /// Every lazy binding, by id.
 static BINDINGS: &[&Binding] = &[
+    &super::matrix::BINDING,
     &super::canvas::BINDING,
     &super::sheets::BINDING,
     &super::storage::indexed::BINDING,
@@ -156,7 +157,7 @@ impl Lazy {
     /// from here on. Must run before any page script, once the DOM interfaces exist: it runs
     /// when the document is attached, as the eager installs do. The language built-ins are
     /// copied from the first record, not read again.
-    pub(super) fn extend_with_dom(ctx: &mut Context) -> JsResult<Self> {
+    pub(super) fn extend_with_dom(ctx: &mut Context, matrix: JsObject) -> JsResult<Self> {
         let lazy = Self::of(ctx)?;
         let extend = Script::parse(
             Source::from_bytes(include_str!("primordials_dom.js")),
@@ -167,7 +168,11 @@ impl Lazy {
         let record = extend
             .as_callable()
             .ok_or_else(illegal)?
-            .call(&JsValue::undefined(), &[lazy.record.into()], ctx)?
+            .call(
+                &JsValue::undefined(),
+                &[lazy.record.into(), matrix.into()],
+                ctx,
+            )?
             .as_object()
             .ok_or_else(illegal)?
             .clone();

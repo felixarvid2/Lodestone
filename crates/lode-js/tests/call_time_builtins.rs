@@ -1599,3 +1599,31 @@ fn first_font_and_idle_use_avoids_replaced_queues_promises_and_iterators() {
         assert!(!c.pending_idle());
     });
 }
+
+#[test]
+fn geometry_results_do_not_run_a_replaced_parent_or_reveal_intermediate_arrays() {
+    on_big_stack(|| {
+        let (mut event_loop, _) = context();
+        assert_eq!(
+            text(
+                event_loop.js_mut(),
+                r#"(() => {
+            const m=new DOMMatrix().translate(2,3);
+            const c=document.querySelector("canvas").getContext("2d");
+            const list=new CSSTransformValue([new CSSMatrixComponent(m)]);
+            const fail=()=>{throw new Error("replaced operation")};
+            Object.setPrototypeOf(DOMPoint,fail);
+            Object.setPrototypeOf(DOMMatrix,fail);
+            DOMPoint.fromPoint=DOMMatrix.fromMatrix=DOMMatrix.prototype.multiply=fail;
+            WeakMap.prototype.set=WeakMap.prototype.get=fail;
+            Array.prototype[Symbol.iterator]=fail;
+            DOMMatrixReadOnly.prototype.translate.call(m,2);
+            const p=m.transformPoint({x:1,y:2});
+            const q=DOMQuad.fromRect({x:-2,width:4});
+            return [p.x,p.y,q.getBounds().left,m.inverse().e,c.getTransform().a,list.toMatrix().f].join();
+        })()"#
+            ),
+            "3,5,-2,-2,1,3"
+        );
+    });
+}
