@@ -91,6 +91,9 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
 }
 
 pub(super) fn normalize(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    if crate::dom::traversal::AttrNode::from_value(this).is_some() {
+        return Ok(JsValue::undefined());
+    }
     let (id, shared) = this_wrapper(this)?;
     let mut d = shared.doc_mut()?;
     live(&shared, &d, &[Some(id)])?;

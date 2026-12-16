@@ -148,11 +148,21 @@ impl Position {
             return match (&self.attr, &other.attr) {
                 (Some(left), Some(right)) => {
                     let attrs = &d.element(a).ok_or_else(illegal)?.attrs;
+                    // Both wrappers already have the actual spelling. A
+                    // case-insensitive lookup would conflate XML siblings.
                     let first = attrs
                         .iter()
-                        .find(|attr| attr.matches(&left.name) || attr.matches(&right.name))
+                        .find_map(|attr| {
+                            if left.matches(attr) {
+                                Some(true)
+                            } else if right.matches(attr) {
+                                Some(false)
+                            } else {
+                                None
+                            }
+                        })
                         .ok_or_else(illegal)?;
-                    Ok(IMPLEMENTATION_SPECIFIC | order(first.matches(&left.name)))
+                    Ok(IMPLEMENTATION_SPECIFIC | order(first))
                 }
                 (Some(_), None) => Ok(PRECEDING | CONTAINS),
                 (None, Some(_)) => Ok(FOLLOWING | CONTAINED_BY),
