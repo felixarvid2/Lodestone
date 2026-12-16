@@ -233,6 +233,9 @@ pub(super) fn transfer(
     if adopt {
         from.detach(id);
         cursors.finish(&source, &dest, &mut to, &ids)?;
+        for (&(old, _, _), &new) in nodes.iter().zip(&ids) {
+            from.adopt_input_state(old, &mut to, new);
+        }
         crate::dom::devices::selection::adopt(
             ctx,
             (&source, &mut from),
