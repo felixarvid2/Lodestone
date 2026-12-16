@@ -32,6 +32,9 @@ struct Params {
 struct Data {
     url: Option<Url>,
     pairs: Pairs,
+    // None after a URL write. Its query can still use raw URL syntax
+    // (e.g. %20 and ~), so the first parameter edit must reserialize it.
+    encoded_len: Option<usize>,
 }
 
 struct Classes {
@@ -96,7 +99,39 @@ impl Data {
         Ok(Self {
             url: Some(url),
             pairs,
+            encoded_len: None,
         })
+    }
+
+    fn append(&mut self, key: String, value: String) -> JsResult<JsValue> {
+        let Some(current) = self.encoded_len else {
+            return self.change(|pairs| pairs.push((key, value)));
+        };
+        if self.pairs.len() >= MAX_PAIRS {
+            return Err(limit());
+        }
+        // Both inputs are bounded by MAX_URL_BYTES. Count exactly what
+        // the serializer writes, including '=' and an optional '&'. The
+        // full URL always grows by one separator, either '?' or '&'.
+        let encoded = |s: &str| {
+            form_urlencoded::byte_serialize(s.as_bytes())
+                .map(str::len)
+                .sum::<usize>()
+        };
+        let pair = encoded(&key) + 1 + encoded(&value);
+        let next = current + usize::from(current != 0) + pair;
+        if next > MAX_URL_BYTES {
+            return Err(limit());
+        }
+        if let Some(url) = &mut self.url {
+            if url.as_str().len() + 1 + pair > MAX_URL_BYTES {
+                return Err(limit());
+            }
+            url.query_pairs_mut().append_pair(&key, &value);
+        }
+        self.pairs.push((key, value));
+        self.encoded_len = Some(next);
+        Ok(JsValue::undefined())
     }
 
     // Work on a private candidate so failed limit checks leave both views unchanged.
@@ -115,6 +150,7 @@ impl Data {
             }
             self.url = Some(url);
         }
+        self.encoded_len = Some(encoded.len());
         self.pairs = next;
         Ok(JsValue::undefined())
     }
@@ -276,8 +312,16 @@ fn construct_params(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
         let s = string(&init, ctx)?;
         pairs(s.strip_prefix('?').unwrap_or(&s))?
     };
-    serialize(&pairs)?;
-    Ok(params_object(proto, Data { url: None, pairs }).into())
+    let encoded_len = Some(serialize(&pairs)?.len());
+    Ok(params_object(
+        proto,
+        Data {
+            url: None,
+            pairs,
+            encoded_len,
+        },
+    )
+    .into())
 }
 
 fn param_method(
@@ -286,8 +330,14 @@ fn param_method(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
-    let key = argument(args, 0, ctx)?;
+    // Check receiver and arity before calling a page conversion.
+    // Drop the borrow first so conversions can update this same list.
+    with_params(this, |_| Ok(()))?;
     let required = matches!(op, "append" | "set");
+    if required && args.len() < 2 {
+        return Err(type_error("Missing URL argument"));
+    }
+    let key = argument(args, 0, ctx)?;
     let value = if required
         || (matches!(op, "has" | "delete") && args.get(1).is_some_and(|v| !v.is_undefined()))
     {
@@ -314,7 +364,7 @@ fn param_method(
             .into()),
             "has" => Ok(p.pairs.iter().any(matches).into()),
             "delete" => p.change(|pairs| pairs.retain(|pair| !matches(pair))),
-            "append" => p.change(|pairs| pairs.push((key, value.unwrap_or_default()))),
+            "append" => p.append(key, value.unwrap_or_default()),
             "set" => p.change(|pairs| {
                 let mut v = value;
                 pairs.retain_mut(|(name, old)| {
@@ -420,4 +470,43 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         normalize,
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_appends_match_full_serialization_and_rejections() {
+        let cases = [
+            "https://example.org/?flag&x=%20&cat=~#fragment",
+            "https://example.org/?#",
+            "data:,abc",
+            "file:///a/b?x=1%20#section",
+            "custom:/path",
+            "mailto:test@example.org?x=%ff",
+        ];
+        let strings = [
+            "", " ", "~", "a+b %25", "='\"&?#/", "%", "å", "あ", "🙂", "\0\r\n\t",
+        ];
+        for source in cases {
+            let url = Url::parse(source).unwrap();
+            let mut fast = Data::with_url(url.clone()).unwrap();
+            let mut slow = Data::with_url(url).unwrap();
+            for i in 0..=strings.len() * strings.len() {
+                let key = strings[i % strings.len()].to_owned();
+                let value = if i % 23 == 14 {
+                    "+".repeat(MAX_URL_BYTES / 2)
+                } else {
+                    strings[i / strings.len() % strings.len()].to_owned()
+                };
+                let actual = fast.append(key.clone(), value.clone());
+                let expected = slow.change(|pairs| pairs.push((key, value)));
+                assert_eq!(actual.is_ok(), expected.is_ok(), "{source} {i}");
+                assert_eq!(fast.url, slow.url, "{source} {i}");
+                assert_eq!(fast.pairs, slow.pairs);
+                assert_eq!(fast.encoded_len, slow.encoded_len);
+            }
+        }
+    }
 }
