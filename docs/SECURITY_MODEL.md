@@ -1754,8 +1754,11 @@ to 512 KiB of UTF-8 and 32 host files totalling at most 1 MiB. File names and MI
 types have the same 255-byte limits and path checks as file selection.
 Protected drag events expose types only. File construction is deferred until the target
 accepts the drop by canceling dragover.
-A drag store has at most 64 items and 524288 UTF-16 code units. Earlier event facades close
-after dispatch. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
+A drag store has at most 64 items including files and 524288 UTF-16 code units of text.
+Script may add genuine File objects in write mode, up to 32 files and 1 MiB of file data.
+Each script file name and MIME type is limited to 255 UTF-16 units. Host file checks
+still apply independently to external drops. Earlier event facades close after dispatch.
+A FileList copied into a file input during an accepted drop retains the permitted files. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
 
 ### Performance timeline and messaging
 

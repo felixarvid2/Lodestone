@@ -291,7 +291,8 @@ pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<Js
         ctx,
         r#"(function(picker,secure){
         return function(cmd,el,id,type){
-            if(cmd==="picker")return picker()(el);
+            if(cmd==="picker")return picker().defaultPick(el);
+            if(cmd==="fileList")return picker().fileList(el);
             if(secure)return secure()(id,type);
         }
     })"#,
