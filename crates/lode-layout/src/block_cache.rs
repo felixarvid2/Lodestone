@@ -263,6 +263,7 @@ fn bounded(s: &ComputedStyle) -> bool {
 fn other_lists_empty(s: &ComputedStyle) -> bool {
     s.font_feature_settings.is_empty()
         && s.background_image.is_empty()
+        && !s.background_sets.iter().any(Option::is_some)
         && s.background_layers.len() <= 1
         && s.box_shadow.is_empty()
         && s.text_shadow.is_empty()

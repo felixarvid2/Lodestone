@@ -1,7 +1,7 @@
 //! Computed gradients, layers, filters, shadows and basic shapes.
 //! Each image layer follows the cascade's resolved parallel lists. A URL
 //! occupies a layer but consumes no entry of the compact gradient list.
-use super::{color, lp, pair, percent, px, quad, scalar, url};
+use super::{color, lp, pair, percent, px, quad, scalar, string, url};
 use crate::{
     BackgroundAttachment, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BasicShape, BorderImageOutset,
@@ -111,6 +111,23 @@ fn gradient(g: &Gradient) -> String {
     format!("{prefix}{kind}-gradient({})", args.join(", "))
 }
 
+/// A computed `image-set()`: every option in source order, `url("...") <resolution>x` with
+/// `type("...")` when present.
+pub(crate) fn image_set(s: &crate::ImageSet) -> String {
+    let options: Vec<String> = s
+        .options
+        .iter()
+        .map(|o| {
+            let mut out = format!("{} {}x", url(&o.url), scalar(o.resolution));
+            if let Some(m) = &o.mime {
+                out.push_str(&format!(" type({})", string(m)));
+            }
+            out
+        })
+        .collect();
+    format!("image-set({})", options.join(", "))
+}
+
 fn repeat(r: BackgroundRepeat) -> String {
     use BackgroundRepeatStyle::*;
     let one = |v| match v {
@@ -185,6 +202,7 @@ const INITIAL_REPEAT: BackgroundRepeat = BackgroundRepeat {
 pub(super) fn background(style: &ComputedStyle, part: Layer) -> String {
     let default = BackgroundLayerStyle {
         has_image: false,
+        image_density: 1.0,
         position: INITIAL_POSITION,
         size: INITIAL_SIZE,
         repeat: INITIAL_REPEAT,
@@ -207,10 +225,17 @@ pub(super) fn background(style: &ComputedStyle, part: Layer) -> String {
                     gradients.next().map(gradient)
                 } else {
                     style
-                        .background_urls
+                        .background_sets
                         .get(i)
                         .and_then(|v| v.as_deref())
-                        .map(url)
+                        .map(image_set)
+                        .or_else(|| {
+                            style
+                                .background_urls
+                                .get(i)
+                                .and_then(|v| v.as_deref())
+                                .map(url)
+                        })
                 }
                 .unwrap_or_else(|| "none".into())
             };

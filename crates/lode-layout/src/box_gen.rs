@@ -2175,7 +2175,7 @@ impl Builder<'_> {
                     }
                     self.in_root_content(el)
                 }
-                C::Image(_) => false,
+                C::Image(_) | C::ImageSet(_) => false,
             };
             if !ok {
                 return None;

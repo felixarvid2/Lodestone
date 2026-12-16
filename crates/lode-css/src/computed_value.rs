@@ -1009,9 +1009,11 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         LineHeight::Px(v) => px(v),
     }),
     ("list-style-image", |s, _| {
-        s.list_style_image
-            .as_ref()
-            .map_or_else(|| "none".into(), |u| url(u))
+        s.list_style_image_set
+            .as_deref()
+            .map(images::image_set)
+            .or_else(|| s.list_style_image.as_ref().map(|u| url(u)))
+            .unwrap_or_else(|| "none".into())
     }),
     ("list-style-position", |s, _| {
         match s.list_style_position {

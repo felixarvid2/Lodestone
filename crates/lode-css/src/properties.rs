@@ -753,7 +753,7 @@ pub(crate) enum Value {
     Cursor(Cursor),
     UserSelect(UserSelect),
     ListStyleType(ListStyleType),
-    ListStyleImage(Option<Arc<str>>),
+    ListStyleImage(Option<background::SpecImg>),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
     BoxDecorationBreak(crate::BoxDecorationBreak),
@@ -1819,18 +1819,46 @@ fn list_style_position_kw(k: &str) -> Option<ListStylePosition> {
     }
 }
 
+/// `list-style-image`: `none | <url> | <image-set()>`.
+fn parse_list_style_image(toks: &[Token]) -> Option<Option<background::SpecImg>> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(None);
+    }
+    if let Some(set) = crate::image_set::parse_image_set(toks) {
+        return Some(Some(background::SpecImg::Set(set)));
+    }
+    let (url, end) = crate::background::url_at(toks, 0)?;
+    if end != toks.len() {
+        return None;
+    }
+    Some(Some(background::SpecImg::Url(url)))
+}
+
 /// `list-style: [type] [position] [image]` in any order.
 fn parse_list_style(
     toks: &[Token],
-) -> Option<(ListStyleType, ListStylePosition, Option<Arc<str>>)> {
+) -> Option<(
+    ListStyleType,
+    ListStylePosition,
+    Option<background::SpecImg>,
+)> {
     let mut image = None;
     let mut ty = None;
     let mut pos = None;
     let mut nones = 0u8;
     let mut i = 0;
     while i < toks.len() {
+        if let Some((set, next)) = crate::image_set::parse_image_set_call(toks, i) {
+            if image.replace(background::SpecImg::Set(set)).is_some() {
+                return None;
+            }
+            i = next;
+            continue;
+        }
         if let Some((url, next)) = crate::background::url_at(toks, i) {
-            if image.replace(Arc::from(url)).is_some() {
+            if image.replace(background::SpecImg::Url(url)).is_some() {
                 return None;
             }
             i = next;
@@ -4916,15 +4944,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));
         }
         "list-style-image" => {
-            let image = if toks.len() == 1 && kw(&toks[0]).as_deref() == Some("none") {
-                None
-            } else {
-                let (url, end) = crate::background::url_at(toks, 0)?;
-                if end != toks.len() {
-                    return None;
-                }
-                Some(Arc::from(url))
-            };
+            let image = parse_list_style_image(toks)?;
             spec(out, Prop::ListStyleImage, Value::ListStyleImage(image));
         }
         "list-style-position" => {

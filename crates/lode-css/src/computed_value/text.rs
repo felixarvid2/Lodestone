@@ -138,6 +138,7 @@ pub(super) fn content(s: &ComputedStyle) -> String {
         .map(|item| match item {
             ContentItem::Text(t) => string(t),
             ContentItem::Image(u) => url(u),
+            ContentItem::ImageSet(set) => super::images::image_set(set),
             ContentItem::Counter { name, style } => {
                 format!("counter({}{})", ident(name), counter_style(style))
             }

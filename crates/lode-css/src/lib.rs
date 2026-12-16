@@ -36,6 +36,7 @@ pub use page::{
     PageSize,
 };
 mod gradient;
+mod image_set;
 mod logical;
 mod mask;
 mod media;
@@ -97,6 +98,7 @@ pub use font_features::{
     FontFeatureSetting, FontKerning, FontSizeAdjust, FontVariantLigatures, FontVariantNumeric,
     MAX_FONT_FEATURES, MAX_SIZE_ADJUST, NumericFigure, NumericFraction, NumericSpacing,
 };
+pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
@@ -2282,6 +2284,10 @@ pub struct BackgroundLayerStyle {
     /// the entries of [`ComputedStyle::background_image`], in the same order. A `url()` layer
     /// is `false` here and listed in [`ComputedStyle::background_urls`].
     pub has_image: bool,
+    /// Resolution (device pixels per CSS pixel) of the chosen `image-set()` option of a URL
+    /// layer, or 1 for a plain `url()`. The intrinsic size is the decoded pixel size divided
+    /// by it.
+    pub image_density: f32,
     pub size: BackgroundSize,
     pub position: GradientPoint,
     pub repeat: BackgroundRepeat,
@@ -2648,6 +2654,9 @@ pub struct ComputedStyle {
     pub vertical_align: VerticalAlign,
     pub list_style_type: ListStyleType,
     pub list_style_image: Option<Arc<str>>,
+    /// The computed `image-set()` of `list-style-image` when it is one, for serialization;
+    /// `list_style_image` holds the URL chosen for the device pixel ratio.
+    pub list_style_image_set: Option<Arc<ImageSet>>,
     pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
@@ -2659,6 +2668,10 @@ pub struct ComputedStyle {
     /// at most one of gradient and URL). Not resolved: the string as written in the style
     /// sheet, escapes decoded.
     pub background_urls: Vec<Option<std::sync::Arc<str>>>,
+    /// The computed `image-set()` of each layer that is one, for serialization (same
+    /// indexing as [`ComputedStyle::background_layers`]; `background_urls` holds the URL
+    /// chosen for the device pixel ratio).
+    pub background_sets: Vec<Option<Arc<ImageSet>>>,
     /// One entry per `background-image` layer (`none` layers included), top-most first, with
     /// `background-size`, `-position`, `-repeat`, `-origin` and `-clip` already repeated or
     /// truncated to the layer count (CSS Backgrounds 3 §3). Never empty after the cascade.
@@ -2993,10 +3006,12 @@ impl Default for ComputedStyle {
             vertical_align: VerticalAlign::Baseline,
             list_style_type: ListStyleType::Disc,
             list_style_image: None,
+            list_style_image_set: None,
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
             background_image: Vec::new(),
             background_urls: Vec::new(),
+            background_sets: Vec::new(),
             background_layers: Vec::new(),
             background_color_clip: BackgroundBox::BorderBox,
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
@@ -3118,10 +3133,18 @@ impl Default for ComputedStyle {
 impl ComputedStyle {
     /// A single generated image. URL resolution is shared with background images.
     pub fn content_image(&self) -> Option<&Arc<str>> {
-        if let Some([ContentItem::Image(url)]) = self.content.as_deref() {
-            Some(url)
-        } else {
-            None
+        match self.content.as_deref()? {
+            [ContentItem::Image(url)] => Some(url),
+            [ContentItem::ImageSet(set)] => set.chosen().map(|o| &o.url),
+            _ => None,
+        }
+    }
+    /// The resolution of the generated image chosen from an `image-set()` (1 otherwise), which
+    /// divides its intrinsic size.
+    pub fn content_image_density(&self) -> f32 {
+        match self.content.as_deref() {
+            Some([ContentItem::ImageSet(set)]) => set.chosen().map_or(1.0, |o| o.resolution),
+            _ => 1.0,
         }
     }
     /// Whether this is a `grid-lanes` container whose grid axis is the inline axis (column
@@ -3254,6 +3277,7 @@ impl ComputedStyle {
             text_indent: parent.text_indent.clone(),
             list_style_type: parent.list_style_type.clone(),
             list_style_image: parent.list_style_image.clone(),
+            list_style_image_set: parent.list_style_image_set.clone(),
             list_style_position: parent.list_style_position,
             quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),
@@ -3765,6 +3789,7 @@ impl StyledDocument {
             s.background_color = fl.background_color;
             s.background_image = fl.background_image.clone();
             s.background_urls = fl.background_urls.clone();
+            s.background_sets = fl.background_sets.clone();
             s.background_layers = fl.background_layers.clone();
             s.background_color_clip = fl.background_color_clip;
         }

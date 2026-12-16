@@ -205,8 +205,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     when `content` is not `normal` / `none` (an empty string counts) and `display` is not `none`; it inherits from
     its originating element and is the first (`::before`) or last (`::after`) child, inline,
     `inline-block` or block by its `display`. The DOM is untouched (box generation reads the
-    pseudo styles from `StyledDocument::pseudo`). `url()`, `attr()` with a type or fallback,
-    `image-set()` etc. make the declaration invalid; `content` has no effect on elements. Not
+    pseudo styles from `StyledDocument::pseudo`). A single `url()` or `image-set()` item is a
+    generated image (a `::before` / `::after` box sized at its font size when `width`/`height` are
+    `auto`, painted with the chosen `image-set()` option's density); `attr()` with a type or fallback
+    and other functions make the declaration invalid; `content` has no effect on elements. Not
     generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
     strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
     pseudo-elements generate no box; computed items are charged 32 bytes each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
@@ -794,7 +796,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
-  U+25AA instead of shapes. URL image markers use a one-em box. The markers are the value of the
+  U+25AA instead of shapes. URL image markers use a one-em box; `list-style-image` takes a `url()`
+  or an `image-set()` chosen by the device pixel ratio. The markers are the value of the
   implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
   interact as in CSS Lists 3; the one non-unified part is that a `display: list-item` generated
@@ -2220,9 +2223,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   bilinear filtering (`image-rendering` applies to `<img>` only). `repeat` and `round` are one
   repeating shader pattern (no tile cap); `space` paints tiles one by one, at most 10 000
   (`MAX_BACKGROUND_IMAGE_TILES`; a layer needing more paints only its first tile). A broken or unloaded image
-  paints nothing for its layer; the other layers and the colour still paint. Not supported: `url()` in
-  `border-image-source` and `mask-image`, image
-  sets, background images on inline elements' own fragments. `http(s)` background images load
+  paints nothing for its layer; the other layers and the colour still paint.
+  `image-set()` (and `-webkit-image-set()`): `url()` or bare-string candidates with a resolution
+  (`x`/`dppx`/`dpi`/`dpcm`, default `1x`; positive and finite) and an optional `type()` (supported:
+  bmp, png, jpeg, gif, webp, svg+xml; other types are skipped), at most 64 candidates and 256
+  bytes per type string; URLs resolve against the sheet's base URL when the sheet has one. The
+  cascade picks the smallest resolution at least the device pixel ratio (within 1e-6), else the
+  largest (the first of equal resolutions), stores it in `BackgroundLayerStyle::image_density` and
+  divides the intrinsic size by it; `getComputedStyle` serializes `image-set(...)` with every
+  option in `dppx` (`x`) and its `type()`. The same value is accepted in `content` (a single item,
+  the chosen option's density scaling the content image placement) and `list-style-image`. Gradients
+  inside `image-set()` are not supported (the declaration is invalid). Not supported: `url()` in
+  `border-image-source` and `mask-image`, background images on inline elements' own fragments. `http(s)` background images load
   asynchronously with relayout on arrival (images part 2b).
   `object-fit`, `object-position`, `image-rendering` and images inserted or changed by DOM mutation
   are done for `<img>` (see Replaced elements).

@@ -197,6 +197,11 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   offset to the scrollable overflow. `hostile_scroll_snap_properties` in
   `crates/lode-fuzz/tests/regressions.rs` feeds huge, negative and `calc()` padding and
   margins with every snap axis and stop on 300 nested scroll containers under the budget.
+- `image-set()` parsing is bounded: at most 64 options, 8192-byte URLs and 256-byte `type()`
+  strings, with one linear pass and one sort of at most 64 resolutions per computed value.
+  `hostile_image_set_values` in `crates/lode-fuzz/tests/regressions.rs` feeds 64, 65 and 500
+  candidates, huge and tiny resolutions, 5000-byte type strings, nested and unclosed calls
+  through `background-image`, `content` and `list-style-image` under the budget.
 - Measured in release builds (2026-12-05, architecture review). HTML and CSS parsing stays linear:
   1M unclosed `(` in 0.23 s, 1M stray end tags in 0.14 s, 200k nested divs in 0.44 s.
 - Regressions found and fixed in the review, each with a measured before and after:

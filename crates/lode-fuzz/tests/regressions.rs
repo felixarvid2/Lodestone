@@ -713,3 +713,39 @@ fn hostile_scroll_snap_properties() {
         fuzz_style_attr(style.as_bytes());
     }
 }
+
+/// `image-set()` parsing in `background-image`, `content` and `list-style-image`: huge lists,
+/// resolutions, type strings and nesting stay bounded and panic-free.
+#[test]
+fn hostile_image_set_values() {
+    let many = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("url(u{i}.png) {}x type(\"image/png\")", i + 1))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let long = "a".repeat(5000);
+    let values = [
+        format!("image-set({})", many(64)),
+        format!("image-set({})", many(65)),
+        format!("image-set({})", many(500)),
+        "image-set(url(a.png) 1e308x, url(b.png) 1e-308dppx, url(c.png) 1e308dpi)".to_string(),
+        "image-set(url(a.png) type(\"image/png; charset=x\"))".to_string(),
+        format!("image-set(url(a.png) 1x type(\"{long}\"))"),
+        "image-set(url(a.png) 1x, url(b.png) 2x, url(c.png) 3x,)".to_string(),
+        "image-set(\"\", url(a.png))".to_string(),
+        "image-set(url(a.png) 1x type(\"\"))".to_string(),
+        "image-set(url(a.png) 1x type(\"image/svg+xml\"))".to_string(),
+        "-webkit-image-set(image-set(url(a.png) 1x) 1x)".to_string(),
+        format!("image-set({}", "url(a.png) 1x,".repeat(200)),
+    ];
+    for v in values {
+        let css = format!(
+            "div{{background-image:{v};content:{v};list-style-image:{v}}}\
+             div::before{{content:{v}}}"
+        );
+        run_all("hostile image set", &page(&css, "<div>x</div>"));
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}

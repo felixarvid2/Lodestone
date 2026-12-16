@@ -887,6 +887,7 @@ fn propagate_background(
         b.style.background_color = Color::TRANSPARENT;
         root_box.style.background_image = std::mem::take(&mut b.style.background_image);
         root_box.style.background_urls = std::mem::take(&mut b.style.background_urls);
+        root_box.style.background_sets = std::mem::take(&mut b.style.background_sets);
         root_box.style.background_layers = std::mem::take(&mut b.style.background_layers);
         return if c.is_transparent() { Color::WHITE } else { c };
     }
