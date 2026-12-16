@@ -183,17 +183,7 @@ pub(super) fn install(
         ],
         Some(captured),
     )?;
-    factory(
-        ctx,
-        include_str!("elements.js"),
-        &[
-            super::forms::collection,
-            super::forms::receiver,
-            super::collections::alias,
-            super::tree::options::indexed,
-            super::collections::radio::value,
-        ],
-    )?;
+    super::elements::install(ctx, lazy, p)?;
     super::image::install(ctx, lazy, p)?;
     super::idle::install(ctx, lazy, &p.document)?;
     install_reader(ctx, lazy)?;

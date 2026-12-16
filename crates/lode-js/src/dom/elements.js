@@ -1,60 +1,61 @@
 // The same pinned live collections and DOM edits as children and appendChild.
-(function(list, receiver, alias, setIndex, radio){
+(function(P,share,C,list,receiver,alias,setIndex,radio){
     "use strict";
-    const Invalid=TypeError;
-    const define=Object.defineProperty, desc=Object.getOwnPropertyDescriptor, create=Object.create;
-    const bind=fn=>Function.call.bind(fn), get=bind(Element.prototype.getAttribute);
-    const attr=bind(Element.prototype.setAttribute), toggle=bind(Element.prototype.toggleAttribute);
-    const has=bind(Element.prototype.hasAttribute), lower=bind(String.prototype.toLowerCase);
-    const read=bind(WeakMap.prototype.get), save=bind(WeakMap.prototype.set);
-    const make=Document.prototype.createElement.bind(document), str=String;
-    const proxy=Proxy, lookup=Reflect.get, exists=Reflect.has, write=Reflect.set, proto=Object.setPrototypeOf;
-    const numeric=k=>typeof k==="string"&&k!=="4294967295"&&str(k>>>0)===k;
-    function prop(p,k,get,set){define(p,k,{__proto__:null,get,set,enumerable:true,configurable:true})}
-    function method(p,k,value){define(p,k,{__proto__:null,value,enumerable:true,configurable:true,writable:true})}
-    function expose(k,v){define(window,k,{__proto__:null,value:v,configurable:true,writable:true})}
-    function reflect(p,k,b=false,name=lower(k)){
-        const tag=p===group?"optgroup":p===HTMLTimeElement.prototype?"time":"data";
-        prop(p,k,function(){receiver(this,tag);return b?has(this,name):get(this,name)??""},
-            function(v){receiver(this,tag);if(b)toggle(this,name,!!v);else attr(this,name,v)});
+    const Invalid=P.TypeError, read=P.weakMapGet, save=P.weakMapSet;
+    const get=P.attr, attr=P.attribute, str=P.String, proto=P.setPrototypeOf;
+    const owners=new P.WeakMap(), collections=new P.WeakMap();
+    function prop(p,k,get,set){
+        share(p,k,{__proto__:null,get,set,enumerable:true,configurable:true});
     }
-    function live(p,k,kind,tag,convert){
-        const cache=new WeakMap();
+    function method(p,k,value){
+        share(p,k,{__proto__:null,value,enumerable:true,configurable:true,writable:true});
+    }
+    function expose(k,value){
+        share(P.global,k,{__proto__:null,value,configurable:true,writable:true});
+    }
+    function reflect(p,k,tag,boolean=false){
+        const name=P.lower(k);
         prop(p,k,function(){
             receiver(this,tag);
-            let l=read(cache,this);
-            if(!l){l=list(this,kind);if(convert)l=convert(l,this);save(cache,this,l)}
-            return l;
+            return boolean?get(this,name)!==null:get(this,name)??"";
+        },function(v){
+            receiver(this,tag);
+            if(boolean)C.toggle(this,name,!!v);else attr(this,name,v);
         });
     }
-    const sel=HTMLSelectElement.prototype, opt=HTMLOptionElement.prototype;
-    const group=HTMLOptGroupElement.prototype, form=HTMLFormElement.prototype;
-    const owners=new WeakMap(), collections=new WeakMap();
-    const lengthOf=bind(desc(HTMLCollection.prototype,"length").get);
-    const item=bind(HTMLCollection.prototype.item), named=bind(HTMLCollection.prototype.namedItem);
-    const nodeLength=bind(desc(NodeList.prototype,"length").get), nodeItem=bind(NodeList.prototype.item);
-    const selectIndex=bind(desc(sel,"selectedIndex").get), setIndexValue=bind(desc(sel,"selectedIndex").set);
-    const setLength=bind(desc(sel,"length").set), add=bind(sel.add), removeAt=bind(sel.remove);
-    const setText=bind(desc(opt,"text").set),setValue=bind(desc(opt,"value").set);
-    const setSelected=bind(desc(opt,"selected").set);
-    class HTMLOptionsCollection extends HTMLCollection{
+    function live(p,k,kind,tag,convert){
+        const cache=new P.WeakMap();
+        function fetch(el){
+            receiver(el,tag);
+            let l=read(cache,el);
+            if(!l){
+                l=list(el,kind);
+                if(convert)l=convert(l,el);
+                save(cache,el,l);
+            }
+            return l;
+        }
+        prop(p,k,function(){return fetch(this)});
+        return fetch;
+    }
+    class HTMLOptionsCollection {
         constructor(){throw new Invalid("Illegal constructor")}
         get length(){
             receiver(read(owners,this),"select");
-            return lengthOf(read(collections,this));
+            return C.lengthOf(read(collections,this));
         }
-        set length(n){setLength(read(owners,this),n)}
-        get selectedIndex(){return selectIndex(read(owners,this))}
-        set selectedIndex(n){setIndexValue(read(owners,this),n)}
-        add(e,before){add(read(owners,this),e,before)}
+        set length(n){C.setLength(read(owners,this),n)}
+        get selectedIndex(){return C.selectIndex(read(owners,this))}
+        set selectedIndex(n){C.setIndexValue(read(owners,this),n)}
+        add(e,before){C.add(read(owners,this),e,before)}
         remove(i){
             const s=read(owners,this);
             receiver(s,"select");
             if(!arguments.length)throw new Invalid("Missing index");
-            removeAt(s,i);
+            C.removeAt(s,i);
         }
     }
-    class RadioNodeList extends NodeList{
+    class RadioNodeList {
         constructor(){throw new Invalid("Illegal constructor")}
         get value(){return radio(this)}
         set value(v){radio(this,v)}
@@ -63,9 +64,9 @@
         receiver(f,"form");
         if(!k)return null;
         const matches=list(f,9,k);
-        return nodeLength(matches)<2?nodeItem(matches,0):proto(matches,RadioNodeList.prototype);
+        return C.nodeLength(matches)<2?C.nodeItem(matches,0):proto(matches,RadioNodeList.prototype);
     }
-    class HTMLFormControlsCollection extends HTMLCollection{
+    class HTMLFormControlsCollection {
         constructor(){throw new Invalid("Illegal constructor")}
         namedItem(k){
             const f=read(owners,this);
@@ -74,78 +75,96 @@
             return controls(f,str(k));
         }
     }
+    // Link the private classes to the original prototypes without
+    // evaluating a superclass expression against a public constructor.
+    function inherit(cls,base,parent){
+        proto(cls.prototype,parent);
+        proto(cls,base);
+    }
+    inherit(HTMLOptionsCollection,C.HTMLCollection,C.H);
+    inherit(HTMLFormControlsCollection,C.HTMLCollection,C.H);
+    inherit(RadioNodeList,C.NodeList,C.L);
+
     function specialized(l,el,options){
-        const target=create(options?HTMLOptionsCollection.prototype:HTMLFormControlsCollection.prototype);
-        const p=new proxy(target,{__proto__:null,
+        const target=P.create(options?HTMLOptionsCollection.prototype:HTMLFormControlsCollection.prototype);
+        const p=new P.Proxy(target,{__proto__:null,
             get(t,k,r){
-                if(numeric(k))return l[k];
-                if(typeof k==="symbol"||exists(t,k))return lookup(t,k,r);
-                return (options?named(l,k):controls(el,k))??undefined;
+                if(C.numeric(k))return l[k];
+                if(typeof k==="symbol"||C.has(t,k))return P.reflectGet(t,k,r);
+                return (options?C.named(l,k):controls(el,k))??undefined;
             },
-            has(t,k){return exists(t,k)||(typeof k==="string"&&exists(l,k))},
-            set(t,k,v,r){return options&&numeric(k)?setIndex(el,k>>>0,v):write(t,k,v,r)}
+            has(t,k){return C.has(t,k)||(typeof k==="string"&&C.has(l,k))},
+            set(t,k,v,r){return options&&C.numeric(k)?setIndex(el,k>>>0,v):P.reflectSet(t,k,v,r)}
         });
         save(owners,p,el);save(collections,p,l);alias(p,l);return p;
     }
-    live(sel,"options",1,"select",(l,s)=>specialized(l,s,true));
-    live(form,"elements",0,"form",(l,f)=>specialized(l,f,false));
-    live(sel,"selectedOptions",7,"select");
-    live(HTMLDataListElement.prototype,"options",8,"datalist");
-    for(const [name,C] of [["HTMLOptionsCollection",HTMLOptionsCollection],["RadioNodeList",RadioNodeList],["HTMLFormControlsCollection",HTMLFormControlsCollection]])expose(name,C);
-    for(const p of [form,sel]){
-        const collection=bind(desc(p,p===form?"elements":"options").get);
-        const parent=create(HTMLElement.prototype);
-        proto(p,new proxy(parent,{__proto__:null,
-            get(t,k,r){
-                if(typeof k!=="string"||exists(t,k)||r===p)return lookup(t,k,r);
-                const l=collection(r);
-                return numeric(k)?l[k]:(p===form?controls(r,k):named(l,k))??undefined;
-            },
-            set(t,k,v,r){return p===sel&&numeric(k)?setIndex(r,k>>>0,v):write(t,k,v,r)}
-        }));
-    }
-    const options=bind(desc(sel,"options").get);
-    method(sel,"item",function(i){
+    const options=live(C.sel,"options",1,"select",(l,s)=>specialized(l,s,true));
+    const elements=live(C.form,"elements",0,"form",(l,f)=>specialized(l,f,false));
+    live(C.sel,"selectedOptions",7,"select");
+    live(C.datalist,"options",8,"datalist");
+    expose("HTMLOptionsCollection",HTMLOptionsCollection);
+    expose("RadioNodeList",RadioNodeList);
+    expose("HTMLFormControlsCollection",HTMLFormControlsCollection);
+    method(C.sel,"item",function(i){
         receiver(this,"select");
         if(!arguments.length)throw new Invalid("Missing index");
-        return item(options(this),i);
+        return C.item(options(this),i);
     });
-    method(sel,"namedItem",function(k){
+    method(C.sel,"namedItem",function(k){
         receiver(this,"select");
         if(!arguments.length)throw new Invalid("Missing name");
-        return named(options(this),k);
+        return C.named(options(this),k);
     });
-    reflect(group,"label");reflect(group,"disabled",true);
+    reflect(C.group,"label","optgroup");
+    reflect(C.group,"disabled","optgroup",true);
     function Option(text="",value,defaultSelected=false,selected=false){
-        const o=make("option");
-        setText(o,text);
-        if(value!==undefined)setValue(o,value);
-        toggle(o,"selected",!!defaultSelected);
-        setSelected(o,selected);
+        const o=P.createElement(P.page,"option");
+        C.setText(o,text);
+        if(value!==undefined)C.setValue(o,value);
+        C.toggle(o,"selected",!!defaultSelected);
+        C.setSelected(o,selected);
         return o;
     }
-    Option.prototype=opt;expose("Option",Option);
-    for(const k of ["anchors","embeds"]){
-        const fetch=bind(desc(Document.prototype,k).get), cache=new WeakMap();
-        prop(Document.prototype,k,function(){let l=read(cache,this);if(!l){l=fetch(this);save(cache,this,l)}return l});
+    P.defineProperty(Option,"prototype",{__proto__:null,value:C.opt});
+    expose("Option",Option);
+
+    reflect(C.time,"dateTime","time");
+    reflect(C.data,"value","data");
+    live(C.progress,"labels",2,"progress");
+    live(C.meter,"labels",2,"meter");
+    function maximum(el){
+        const n=+get(el,"max");
+        return n>0&&P.isFinite(n)?n:1;
     }
-    const embeds=bind(desc(Document.prototype,"embeds").get);
-    prop(Document.prototype,"plugins",function(){return embeds(this)});
-    reflect(HTMLTimeElement.prototype,"dateTime");
-    reflect(HTMLDataElement.prototype,"value");
-    const progress=HTMLProgressElement.prototype;
-    live(progress,"labels",2,"progress");live(HTMLMeterElement.prototype,"labels",2,"meter");
-    const finite=Number.isFinite;
-    function positive(n){const x=+n;if(!finite(x))throw new TypeError("Expected finite number");return x}
-    prop(progress,"max",function(){const n=+get(this,"max");return n>0&&finite(n)?n:1},function(v){attr(this,"max",positive(v))});
-    prop(progress,"value",function(){
-        const n=+get(this,"value");return n>0&&finite(n)?Math.min(n,this.max):0
-    },function(v){attr(this,"value",positive(v))});
-    prop(progress,"position",function(){return has(this,"value")?this.value/this.max:-1});
-    // Permanent data properties stay present before either lazy binding.
-    const media=HTMLMediaElement.prototype,track=HTMLTrackElement.prototype;
-    for(const [name,n] of [["NONE",0],["LOADING",1],["LOADED",2],["ERROR",3]])
-        for(const p of [track,HTMLTrackElement])define(p,name,{__proto__:null,value:n});
-    const consts={NETWORK_EMPTY:0,NETWORK_IDLE:1,NETWORK_LOADING:2,NETWORK_NO_SOURCE:3,HAVE_NOTHING:0,HAVE_METADATA:1,HAVE_CURRENT_DATA:2,HAVE_FUTURE_DATA:3,HAVE_ENOUGH_DATA:4};
-    for(const k of Object.keys(consts))for(const p of [media,HTMLMediaElement])define(p,k,{__proto__:null,value:consts[k]});
+    function value(el,max){
+        const n=+get(el,"value");
+        return n>0&&P.isFinite(n)?n<max?n:max:0;
+    }
+    function setter(name){
+        return function(v){
+            receiver(this,"progress");
+            const n=+v;
+            if(!P.isFinite(n))throw new Invalid("Expected finite number");
+            attr(this,name,n);
+        };
+    }
+    prop(C.progress,"max",function(){
+        receiver(this,"progress");
+        return maximum(this);
+    },setter("max"));
+    prop(C.progress,"value",function(){
+        receiver(this,"progress");
+        return value(this,maximum(this));
+    },setter("value"));
+    prop(C.progress,"position",function(){
+        receiver(this,"progress");
+        if(get(this,"value")===null)return -1;
+        const max=maximum(this);
+        return value(this,max)/max;
+    });
+    return P.freeze({__proto__:null,setIndex,lookup(el,key,isSelect){
+        const l=isSelect?options(el):elements(el);
+        if(C.numeric(key))return l[key];
+        return (isSelect?C.named(l,key):controls(el,key))??undefined;
+    }});
 })
