@@ -76,7 +76,8 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CustomElementRegistry","customElements",
+    const lazy = ["Headers","FormData","FormDataEvent","Request","Response","fetch",
+        "CustomElementRegistry","customElements",
         "PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceResourceTiming",
         "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
         "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
@@ -170,6 +171,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof fetch",
         "typeof CustomElementRegistry",
         "typeof PerformanceObserver",
         "typeof VisualViewport",
@@ -379,6 +381,10 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "typeof Headers+typeof Request+typeof Response+typeof fetch+typeof FormData+typeof FormDataEvent",
+        "delete window.fetch; typeof XMLHttpRequest + typeof window.fetch",
+        "Request=3; typeof FormData + typeof XMLHttpRequest + Request",
+        "navigator.sendBeacon=7; typeof Response + navigator.sendBeacon",
         "typeof customElements + typeof CustomElementRegistry",
         "delete window.customElements; typeof CustomElementRegistry + typeof window.customElements",
         "CustomElementRegistry=7; typeof customElements.define + CustomElementRegistry",
@@ -633,6 +639,12 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof fetch",
+            "typeof Headers",
+            "typeof Request",
+            "typeof new Response('x').body",
+            "typeof FormData",
+            "typeof FormDataEvent",
             "typeof CustomElementRegistry",
             "typeof customElements",
             "typeof PerformanceObserver",
@@ -707,7 +719,6 @@ fn installing_never_calls_page_code() {
             "typeof blob.stream",
             "blob.stream()",
             "blob.constructor.prototype.stream = 1",
-            "typeof response.body",
             "typeof ResizeObserver",
             "typeof TreeWalker",
             "typeof MediaQueryList",
@@ -736,7 +747,7 @@ fn installing_never_calls_page_code() {
             let mut c = context(false, Limits::default());
             c.eval(
                 "globalThis.canvas = document.querySelector('canvas'); \
-                 globalThis.blob = new Blob(['x']); globalThis.response = new Response('x'); 1",
+                 globalThis.blob = new Blob(['x']); 1",
             )
             .unwrap();
             c.eval(HOSTILE).unwrap();
@@ -1154,5 +1165,57 @@ fn normal_creation_clone_adoption_and_form_reset_do_not_install_the_registry() {
         .unwrap();
         assert_eq!(c.eval("el instanceof Original && imported instanceof Original && clone() instanceof Original && create('x-original') instanceof Original"),Ok(Value::Bool(true)));
         assert_eq!(c.eval(pending), Ok(Value::String("undefined".into())));
+    });
+}
+
+#[test]
+fn the_fetch_surface_waits_for_a_consumer_and_shares_an_installer_with_xhr() {
+    on_big_stack(|| {
+        for trigger in [
+            "typeof XMLHttpRequest",
+            "typeof FormData",
+            "typeof fetch",
+            "new Response('x').status",
+            "typeof Headers",
+        ] {
+            let mut page = context(false, Limits::default());
+            let c = page.0.js_mut();
+            let pending = r#"typeof Object.getOwnPropertyDescriptor(globalThis,"Request").get"#;
+            c.eval("new AbortController().abort(); new Blob([]); new URLSearchParams(); 1")
+                .unwrap();
+            assert_eq!(c.eval(pending), Ok(Value::String("function".into())));
+            c.eval(trigger).unwrap();
+            assert_eq!(
+                c.eval(pending),
+                Ok(Value::String("undefined".into())),
+                "{trigger}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_formdata_event_uses_the_real_event_and_reads_its_init_once() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        let result = text(
+            &mut page,
+            r#"(()=>{
+            const data=new FormData(), form=document.createElement("form");
+            const other=new FormData();
+            let n=0,calls=0,seen="";
+            const one=new FormDataEvent("formdata",{get formData(){return ++n===1?data:other}});
+            form.addEventListener("formdata",e=>{
+                seen=String(e instanceof FormDataEvent && e.bubbles && e.formData instanceof FormData);
+                e.formData.append("test","ok");
+            });
+            Object.setPrototypeOf(FormDataEvent,class extends Event {
+                constructor(...args){super(...args);calls++}
+            });
+            const built=new FormData(form);
+            return [n,one.formData===data,calls,seen,built.get("test")].join();
+        })()"#,
+        );
+        assert_eq!(result, "1,true,0,true,ok");
     });
 }

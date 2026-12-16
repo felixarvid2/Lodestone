@@ -2224,3 +2224,36 @@ fn late_timeline_keeps_the_navigation_url_across_history_edits() {
         assert_eq!(logs, [format!("{PAGE} 2 /changed")]);
     });
 }
+
+#[test]
+fn xhr_installs_after_fetch_globals_are_replaced_and_keeps_native_header_guards() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond(
+            "https://a.test/first",
+            200,
+            &[("Set-Cookie", "private")],
+            b"ok",
+        );
+        let logs = run(
+            &mut v,
+            r#"
+            function replacement(){throw Error("unexpected lookup")}
+            for(const k of ["fetch","Headers","Request","Response","AbortController","TextDecoder"])
+                Object.defineProperty(globalThis,k,{value:replacement,configurable:true});
+            const x=new XMLHttpRequest();
+            x.open("GET","/first");
+            x.setRequestHeader("Cookie","forbidden");
+            x.setRequestHeader("X-Ok","visible");
+            x.onload=()=>console.log(x.status,x.responseText,x.getResponseHeader("set-cookie"),fetch===replacement);
+            x.send();
+        "#,
+        );
+        assert_eq!(logs, ["200 ok null true"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2); // Initial document, then exactly one XHR.
+        assert_eq!(calls[1].url.as_str(), "https://a.test/first");
+        assert_eq!(header(&calls[1], "cookie"), None);
+        assert_eq!(header(&calls[1], "x-ok"), Some("visible"));
+    });
+}

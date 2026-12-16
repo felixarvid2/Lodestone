@@ -16,7 +16,7 @@ pub use form_body::{
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use boa_engine::{
-    Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction, Script, Source,
+    Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction,
     builtins::promise::ResolvingFunctions,
     js_string,
     object::{ConstructorBuilder, builtins::JsPromise},
@@ -629,6 +629,11 @@ fn encode_parts(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsArray::from_iter([buffer, JsString::from(content_type).into()], ctx).into())
 }
 
+pub(super) static API: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("fetch/api.js"),
+    hooks: &[beacon, super::web::blob_bytes, encode_parts, upload_bytes],
+};
+
 pub(super) static XHR: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("fetch/xhr.js"),
     hooks: &[],
@@ -663,48 +668,54 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         1,
         NativeFunction::from_fn_ptr(fetch),
     )?;
-    // The public wrappers retain these realm-private constructors. All requests
-    // are still normalized here and started by the same FetchHost.
-    // Pass XHR a private body reader so progress counts the original bytes,
-    // including invalid UTF-8, without a second copy. Progress events come from reader.js's
-    // constructor through the non-writable `__lodeProgressEvent` global.
-    let source = concat!(
-        "(function (beacon,blobBytes,encodeParts,streams,uploadBytes) { const readXHR = ",
-        include_str!("fetch/api.js"),
-        "\n",
-        include_str!("fetch/xhr_capture.js"),
-        "\n})"
-    );
+    // Capture only trusted operations now. The private network constructor
+    // and transport are never looked up on the global after attachment.
+    use super::lazy::{self, HIDDEN, METHOD};
     let streams = ctx
         .get_data::<super::web::Streams>()
         .map(|s| s.0.clone())
         .ok_or_else(illegal)?;
-    let factory = Script::parse(Source::from_bytes(source), None, ctx)?.evaluate(ctx)?;
-    let args = [
-        NativeFunction::from_fn_ptr(beacon)
-            .to_js_function(ctx.realm())
-            .into(),
-        NativeFunction::from_fn_ptr(super::web::blob_bytes)
-            .to_js_function(ctx.realm())
-            .into(),
-        NativeFunction::from_fn_ptr(encode_parts)
-            .to_js_function(ctx.realm())
-            .into(),
-        streams.into(),
-        NativeFunction::from_fn_ptr(upload_bytes)
-            .to_js_function(ctx.realm())
-            .into(),
-    ];
-    let xhr = factory
-        .as_callable()
-        .ok_or_else(illegal)?
-        .call(&JsValue::undefined(), &args, ctx)?;
+    let capture = lazy::capture(ctx, include_str!("fetch/capture.js"))?;
+    let original = capture.as_callable().ok_or_else(illegal)?.call(
+        &JsValue::undefined(),
+        &[streams.into()],
+        ctx,
+    )?;
     let global = ctx.global_object();
-    super::lazy::Lazy::of(ctx)?.defer_with(
+    let nav = global
+        .get(js_string!("navigator"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let lazy = lazy::Lazy::of(ctx)?;
+    let ensure = lazy.defer_with(
+        ctx,
+        &API,
+        &[
+            (&nav, "sendBeacon", METHOD),
+            (&global, "Headers", HIDDEN),
+            (&global, "FormData", HIDDEN),
+            (&global, "FormDataEvent", HIDDEN),
+            (&global, "Request", HIDDEN),
+            (&global, "Response", HIDDEN),
+            (&global, "fetch", HIDDEN),
+        ],
+        Some(original),
+    )?;
+    // A native submit can be the first consumer, even when the page has
+    // removed all public Fetch properties. Keep the driver permanent.
+    let submit = lazy::capture(
+        ctx,
+        "(function(ensure){return (form,button)=>ensure().submit(form,button)})",
+    )?
+    .as_callable()
+    .ok_or_else(illegal)?
+    .call(&JsValue::undefined(), &[ensure.clone().into()], ctx)?;
+    ctx.register_global_property(js_string!("__lodeSubmitData"), submit, Attribute::empty())?;
+    lazy.defer_with(
         ctx,
         &XHR,
-        &[(&global, "XMLHttpRequest", super::lazy::HIDDEN)],
-        Some(xhr),
+        &[(&global, "XMLHttpRequest", HIDDEN)],
+        Some(ensure.into()),
     )?;
     event_source::install(ctx)?;
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());

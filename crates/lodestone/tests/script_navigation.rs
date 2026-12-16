@@ -877,3 +877,28 @@ fn document_metadata_uses_final_request_referrer_and_never_relaxes_domain() {
         );
     });
 }
+
+#[test]
+fn first_submission_fires_formdata_after_the_page_removes_fetch_globals() {
+    big_stack(|| {
+        let (mut v, mock) = page(FORM);
+        respond(&mock, "https://a.test/override", "ok");
+        run(&mut v, BIND);
+        run(
+            &mut v,
+            r#"
+            for(const k of ["FormData","FormDataEvent","Request","Response","Headers","fetch"])delete globalThis[k];
+            f.onformdata=e=>{
+                console.log(e.type,e.bubbles,e.formData.get("b"),typeof FormData);
+                e.formData.set("x","changed");
+            };
+            f.requestSubmit(go);
+        "#,
+        );
+        assert_eq!(messages(&mut v), ["formdata true 1 undefined"]);
+        pump(&mut v);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].body.as_deref(), Some(&b"x=changed&b=1"[..]));
+    });
+}

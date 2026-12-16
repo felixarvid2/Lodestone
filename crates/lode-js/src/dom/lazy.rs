@@ -84,6 +84,7 @@ static BINDINGS: &[&Binding] = &[
     &super::timeline::BINDING,
     &super::custom::BINDING,
     &super::fetch::TASKS,
+    &super::fetch::API,
     &super::fetch::XHR,
     &super::fetch::EVENT_SOURCE,
     &super::media::MEDIA,

@@ -1,14 +1,13 @@
 // Trusted bootstrap. Keep the network constructors private and route every
 // request and every request-header edit through the host's normalizer.
-(function (RawRequest, start) {
+(function (P, expose, C, beacon, blobBytes, encodeParts, uploadBytes) {
     "use strict";
-    const bind = fn => Function.call.bind(fn);
-    const get = bind(WeakMap.prototype.get), set = bind(WeakMap.prototype.set);
-    const str = String, lower = bind(String.prototype.toLowerCase), trim = bind(String.prototype.trim);
-    const sort = bind(Array.prototype.sort);
+    const RawRequest=C.RawRequest, start=C.start, streams=C.streams;
+    const get=P.weakMapGet, set=P.weakMapSet, WeakMap=P.WeakMap;
+    const str=P.String, lower=P.lower, trim=P.trim, sort=P.sort;
     // Internal lists (header and form entries) have no prototype and are only read and written
     // by index here, so that no page method, species constructor or index accessor sees them.
-    const bare = Object.setPrototypeOf, tuple = (a, b) => {
+    const bare = P.setPrototypeOf, tuple = (a, b) => {
         const out = bare([], null);
         out[0] = a;
         out[1] = b;
@@ -21,14 +20,13 @@
     };
     const add = (a, v) => { a[a.length] = v; };
     const removeAt = (a, i) => { for (let j = i; j < a.length - 1; ++j) a[j] = a[j + 1]; a.length--; };
-    const keys = Object.keys, create = Object.create, define = Object.defineProperty;
-    const apply = Reflect.apply, iterator = Symbol.iterator, tag = Symbol.toStringTag;
-    const Type = TypeError, Range = RangeError, finite = Number.isFinite;
-    const stringify = JSON.stringify, parse = JSON.parse, exec = bind(RegExp.prototype.exec);
+    const keys=P.keys, create=P.create, define=P.defineProperty;
+    const apply=P.reflectApply, iterator=P.iterator, tag=C.tag;
+    const Type=P.TypeError, Range=P.RangeError, finite=P.isFinite;
+    const stringify=P.stringify, parse=P.parse, exec=P.regexpExec;
     const token = (re, value) => exec(re, value) !== null;
-    const encode = TextEncoder.prototype.encode.bind(new TextEncoder());
-    const Decoder = TextDecoder, decode = bind(Decoder.prototype.decode), Bytes = Uint8Array;
-    const BlobCtor = Blob, Params = URLSearchParams, params = bind(Params.prototype.toString);
+    const encode=C.encode, Decoder=C.Decoder, decode=C.decode, Bytes=P.Uint8Array;
+    const Params=C.Params, params=C.params;
     // The streams are installed lazily: `streams` (web.rs) installs them on first use and returns
     // the binding's own classes, whatever the page did to the globals.
     let streamParts=null;
@@ -36,13 +34,12 @@
     const locked=s=>streamApi().locked(s);
     // Await uses the promise's constructor. Only fresh, private promises
     // created here or returned by the original native methods pass through owned.
-    const PromiseCtor=Promise;
+    const PromiseCtor=C.Promise;
     function owned(p){
         define(p,"constructor",{__proto__:null,value:PromiseCtor,configurable:true});
         return p;
     }
-    const blobType=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"type").get);
-    const checkAbort = bind(AbortSignal.prototype.throwIfAborted);
+    const blobType=C.blobType, checkAbort=C.checkAbort;
     const headerData = new WeakMap(), formData = new WeakMap(), requests = new WeakMap(), responses = new WeakMap();
     const required = (store, obj) => {
         const s = get(store, obj);
@@ -147,8 +144,11 @@
                 }
             }
         };
-        for (const key of keys(methods))
+        const names=keys(methods);
+        for(let i=0;i<names.length;i++){
+            const key=names[i];
             define(proto,key,{__proto__:null,value:methods[key],configurable:true,writable:true});
+        }
         define(proto,iterator,{__proto__:null,value:methods.entries,configurable:true,writable:true});
         define(proto,tag,{__proto__:null,value:name,configurable:true});
     }
@@ -186,9 +186,7 @@
     }
     iterable(Headers.prototype,headerData,"Headers");
 
-    const customEntries=globalThis.__lodeFormEntries,FileCtor=File;
-    const fileName=bind(Object.getOwnPropertyDescriptor(FileCtor.prototype,"name").get);
-    const blobSize=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"size").get);
+    const customEntries=C.customEntries, fileName=C.fileName, blobSize=C.blobSize;
     function field(v,filename,mustBeBlob){
         if(blobBytes(v,"isBlob")){
             const name=filename===undefined?undefined:bounded(str(filename),1048576);
@@ -217,15 +215,20 @@
         if(pair&&!placed)add(pair);
         data.list = list;
     }
-    const dispatchForm=bind(EventTarget.prototype.dispatchEvent);
-    const constructing=new WeakSet(),activeForm=bind(WeakSet.prototype.has),beginForm=bind(WeakSet.prototype.add),endForm=bind(WeakSet.prototype.delete);
-    const FormCtor=HTMLFormElement,Exception=DOMException;
-    class FormDataEvent extends Event {
+    const dispatchForm=P.dispatchEvent;
+    const constructing=new C.WeakSet(), activeForm=C.activeForm, beginForm=C.beginForm, endForm=C.endForm;
+    const FormCtor=C.Form, HTMLButtonElement=C.Button, HTMLInputElement=C.Input, Exception=P.DOMException;
+    function setEventData(event,data){
+        bare(event,FormDataEvent.prototype);
+        define(event,"formData",{__proto__:null,value:data,enumerable:true});
+        return event;
+    }
+    class FormDataEvent extends P.Event {
         constructor(type,init){
             super(type,init);
-            if(!get(formData,init?.formData))throw new Type("Expected formData");
-            bare(this,FormDataEvent.prototype);
-            define(this,"formData",{__proto__:null,value:init.formData,enumerable:true});
+            const data=init?.formData;
+            if(!get(formData,data))throw new Type("Expected formData");
+            setEventData(this,data);
         }
     }
     function populate(fd,form,submitter){
@@ -278,7 +281,9 @@
             try{
                 populate(this,form,submitter);
                 data.initial=data.list;
-                dispatchForm(form,new FormDataEvent("formdata",{__proto__:null,bubbles:true,formData:this}));
+                // The public constructor may have a different superclass by now.
+                const event=new P.Event("formdata",{__proto__:null,bubbles:true});
+                dispatchForm(form,setEventData(event,this));
             }finally{endForm(constructing,form)}
         }
         append(k,v,filename=undefined) {
@@ -345,10 +350,7 @@
         h.raw=raw;
         return headers;
     }
-    const AB=ArrayBuffer,isView=AB.isView;
-    const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
-    const bufferOf=getter(Object.getPrototypeOf(Bytes.prototype),"buffer");
-    const bufferLength=getter(AB.prototype,"byteLength");
+    const AB=C.ArrayBuffer, isView=C.isView, bufferOf=P.typedBuffer, bufferLength=P.byteLength;
     function copyBuffer(buffer){
         const copy=new Bytes(bufferLength(buffer));
         setBytes(copy,new Bytes(buffer));
@@ -363,9 +365,7 @@
         if(isView(item)||item instanceof AB)return uploadBytes(item);
         return extract(item,h);
     }
-    const viewKind=getter(Object.getPrototypeOf(Bytes.prototype),tag);
-    const setBytes=bind(Bytes.prototype.set);
-    const byteCount=bind(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Bytes.prototype),"byteLength").get);
+    const viewKind=C.viewKind, setBytes=P.typedSet, byteCount=P.typedLength;
     let uploads=0;
     async function bufferStream(s){
         const api=streamApi(),signal=s.raw.signal;
@@ -580,8 +580,11 @@
                 return snapshot(data);
             }
         };
-        for (const key of keys(methods))
+        const names=keys(methods);
+        for(let i=0;i<names.length;i++){
+            const key=names[i];
             define(proto,key,{__proto__:null,value:methods[key],writable:true,configurable:true});
+        }
         define(proto,tag,{__proto__:null,value:name,configurable:true});
     }
     bodyMethods(Request.prototype,requests,"Request");
@@ -618,7 +621,7 @@
         // Response.prototype.then. Public fetch still resolves with the Response.
         return arguments[2]===xhrToken?{__proto__:null,response}:response;
     }
-    define(navigator,"sendBeacon",{__proto__:null,configurable:true,writable:true,value:function sendBeacon(url,data=null){
+    expose(C.navigator,"sendBeacon",{__proto__:null,configurable:true,writable:true,value:function sendBeacon(url,data=null){
         if(!arguments.length)throw new Type("Missing beacon URL");
         try{
             const r=new Request(url,{__proto__:null,method:"POST",mode:"cors",credentials:"include",body:data,keepalive:true});
@@ -628,7 +631,7 @@
             throw e;
         }
     }});
-    define(globalThis,"__lodeSubmitData",{__proto__:null,value:(form,button)=>{
+    function submit(form,button){
         const data=get(formData,new FormData(form,button));
         if(data.initial===data.list)return null;
         const out=bare([],null);
@@ -637,15 +640,30 @@
             out[i]=bare([item[0],typeof v==="string"?v:fileName(v)],null);
         }
         return stringify(out);
-    }});
-    const api={Headers,FormData,FormDataEvent,Request,Response,fetch};
-    for (const name of keys(api))
-        define(globalThis,name,{__proto__:null,value:api[name],configurable:true,writable:true});
-    return {__proto__:null,
+    }
+    const api={Headers,FormData,FormDataEvent,Request,Response,fetch}, names=keys(api);
+    for(let i=0;i<names.length;i++){
+        const name=names[i];
+        expose(P.global,name,{__proto__:null,value:api[name],configurable:true,writable:true});
+    }
+    // XHR only receives original request and response operations. Install
+    // them from the new local classes before exposing them to the page.
+    const readXHR={__proto__:null,
         send:(req,init)=>owned(fetch(req,init,xhrToken)),
         read(response){
             const bytes=consume(required(responses,response));
             return {__proto__:null,text:decodeText(bytes),loaded:bufferLength(bytes)};
         }
     };
-})(Request,fetch);
+    const accessor=(ctor,k)=>P.uncurry(P.getOwnPropertyDescriptor(ctor.prototype,k).get);
+    const xhr=P.freeze({__proto__:null,
+        readXHR,Request,Controller:C.Controller,progress:C.progress,
+        timer:C.timer,clear:C.clear,now:C.now,min:C.min,
+        append:P.uncurry(Headers.prototype.append),header:P.uncurry(Headers.prototype.get),
+        each:P.uncurry(Headers.prototype.forEach),cancel:C.cancel,signal:C.signal,
+        requestHeaders:accessor(Request,"headers"),requestMethod:accessor(Request,"method"),
+        responseHeaders:accessor(Response,"headers"),responseStatus:accessor(Response,"status"),
+        responseStatusText:accessor(Response,"statusText"),responseUrl:accessor(Response,"url")
+    });
+    return {__proto__:null,xhr,submit};
+})
