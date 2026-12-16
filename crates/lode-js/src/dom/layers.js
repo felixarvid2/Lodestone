@@ -1,4 +1,4 @@
-(function(layer){
+(function(layer,invoker){
     "use strict";
     const H=HTMLElement.prototype,D=HTMLDialogElement.prototype,F=HTMLFormElement.prototype;
     const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String;
@@ -7,6 +7,10 @@
     const contains=bind(Node.prototype.contains), closest=bind(Element.prototype.closest);
     const send=bind(EventTarget.prototype.dispatchEvent), focus=bind(H.focus), E=Event, ME=MouseEvent;
     const get=bind(WeakMap.prototype.get),save=bind(WeakMap.prototype.set);
+    const lower=bind(String.prototype.toLowerCase),ends=bind(String.prototype.endsWith),starts=bind(String.prototype.startsWith);
+    const local=bind(Object.getOwnPropertyDescriptor(Element.prototype,"localName").get);
+    const root=bind(Node.prototype.getRootNode),Invalid=TypeError;
+    const onPage=el=>root(el)===page,open=el=>attr(el,"open")!==null;
     const Exception=DOMException, returns=new WeakMap(), previous=new WeakMap(), sources=new WeakMap();
     const busy=new WeakMap(), page=document;
     function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true})}
@@ -45,8 +49,9 @@
                 oldState:batch[i+1]?"open":"closed",newState:batch[i+2]?"open":"closed"}));
     }});
     const mode=el=>{
-        const v=attr(el,"popover")?.toLowerCase();
-        if(v===undefined)return null;
+        const raw=attr(el,"popover");
+        if(raw===null)return null;
+        const v=lower(raw);
         return v==="manual"||v==="hint"?v:"auto";
     };
     function fire(el,type,open,source=null){
@@ -67,11 +72,11 @@
     function pop(el,open,source=null){
         const kind=mode(el);
         if(!kind)invalid("NotSupportedError");
-        if(!el.isConnected||el.ownerDocument!==page||layer(el)===1||layer(el)===5)invalid();
+        if(!onPage(el)||layer(el)===1||layer(el)===5)invalid();
         if(get(busy,el)||open===(layer(el)>1))return layer(el)>1;
         save(busy,el,true);
         try{
-            if(!fire(el,"beforetoggle",open,source)||!el.isConnected||!mode(el))return layer(el)>1;
+            if(!fire(el,"beforetoggle",open,source)||!onPage(el)||!mode(el))return layer(el)>1;
             if(kind!=="manual"){
                 if(open)dismiss(el,source,kind==="hint");
                 else {
@@ -93,42 +98,42 @@
         const force=typeof arg==="object"?arg?.force:arg;
         return pop(this,force===undefined?!layer(this):!!force,arg?.source);
     });
-    function openDialog(el,modal){
+    function openDialog(el,modal,source=null){
         if(get(busy,el))return;
         save(busy,el,true);
-        try{show(el,modal)}finally{save(busy,el,false)}
+        try{show(el,modal,source)}finally{save(busy,el,false)}
     }
-    function show(el,modal){
-        if(el.open){
+    function show(el,modal,source){
+        if(open(el)){
             if(modal!==(layer(el)===1))invalid();
             return;
         }
-        if(layer(el)||(modal&&(!el.isConnected||el.ownerDocument!==page)))invalid();
-        if(!fire(el,"beforetoggle",true)||el.open)return;
+        if(layer(el)||(modal&&(!onPage(el))))invalid();
+        if(!fire(el,"beforetoggle",true,source)||open(el)||(modal&&!onPage(el)))return;
         save(previous,el,page.activeElement);
         if(modal)layer(el,1);
         set(el,"open","");
         focus(find(el,"[autofocus]")||find(el,"button:not(:disabled),input:not(:disabled),select,textarea,[tabindex]")||el);
-        fire(el,"toggle",true);
+        fire(el,"toggle",true,source);
     }
-    function close(el,value,request){
-        if(!el.open||get(busy,el))return;
+    function close(el,value,request,source=null){
+        if(!open(el)||get(busy,el))return;
         save(busy,el,true);
-        try{finish(el,value,request)}finally{save(busy,el,false)}
+        try{finish(el,value,request,source)}finally{save(busy,el,false)}
     }
-    function finish(el,value,request){
+    function finish(el,value,request,source){
         if(request&&!send(el,new E("cancel",{__proto__:null,cancelable:true})))return;
-        if(!el.open)return;
-        fire(el,"beforetoggle",false);
-        if(value!==undefined)el.returnValue=value;
+        if(!open(el))return;
+        fire(el,"beforetoggle",false,source);
+        if(value!==undefined)save(returns,el,str(value));
         remove(el,"open");
         const old=get(previous,el);
-        if(old?.isConnected)focus(old);
-        fire(el,"toggle",false);
+        if(old&&onPage(old))focus(old);
+        fire(el,"toggle",false,source);
         send(el,new E("close"));
     }
     function closedBy(el){
-        const v=attr(el,"closedby")?.toLowerCase();
+        const v=lower(attr(el,"closedby")??"");
         if(v==="any"||v==="none"||v==="closerequest")return v;
         return layer(el)===1?"closerequest":"none";
     }
@@ -141,7 +146,7 @@
     method(D,"requestClose",function(v){close(this,v,true)});
     function submit(form,button){
         const method=(button&&attr(button,"formmethod"))??attr(form,"method");
-        if(method?.toLowerCase()!=="dialog")return false;
+        if(lower(method??"")!=="dialog")return false;
         const el=closest(form,"dialog");
         if(!el)return false;
         close(el,button?attr(button,"value")??"":undefined,false);
@@ -150,64 +155,53 @@
     const rawSubmit=bind(F.submit);
     method(F,"submit",function(){if(!submit(this,null))rawSubmit(this)});
     const rect=bind(Element.prototype.getBoundingClientRect);
-    const assigned=new WeakMap();
-    function popTarget(el){
-        if(attr(el,"popovertarget")===null)return null;
-        return get(assigned,el)??page.getElementById(attr(el,"popovertarget"));
-    }
+    const popTarget=el=>invoker(el,true);
     for(const proto of [HTMLButtonElement.prototype,HTMLInputElement.prototype]){
-        prop(proto,"popoverTargetElement",function(){return popTarget(this)},function(v){
-            if(v==null){save(assigned,this,null);remove(this,"popovertarget");return}
-            if(!(v instanceof Element))throw new TypeError("Expected Element");
-            save(assigned,this,v);set(this,"popovertarget","");
-        });
+        prop(proto,"popoverTargetElement",function(){return popTarget(this)},function(v){invoker(this,true,v)});
         prop(proto,"popoverTargetAction",function(){
-            const v=attr(this,"popovertargetaction")?.toLowerCase();
+            const v=lower(attr(this,"popovertargetaction")??"");
             return v==="show"||v==="hide"?v:"toggle";
         },function(v){set(this,"popovertargetaction",v)});
     }
-    const buttonProto=HTMLButtonElement.prototype,targets=new WeakMap(),lower=bind(String.prototype.toLowerCase),starts=bind(String.prototype.startsWith);
+    const buttonProto=HTMLButtonElement.prototype;
     const commands={__proto__:null,"show-modal":1,close:1,"request-close":1,"show-popover":1,"hide-popover":1,"toggle-popover":1};
     function command(button){
         const raw=attr(button,"command")??"";
         if(starts(raw,"--"))return raw;
         const k=lower(raw);return commands[k]?k:"";
     }
-    function targetOf(button){
-        const id=attr(button,"commandfor");
-        return id===null?null:id?button.ownerDocument.getElementById(id):get(targets,button)??null;
-    }
     prop(buttonProto,"command",function(){return command(this)},function(v){set(this,"command",v)});
-    prop(buttonProto,"commandForElement",function(){return targetOf(this)},function(v){
-        if(v!=null&&v.nodeType!==1)throw new TypeError("Expected Element");
-        save(targets,this,v);
-        if(v==null)remove(this,"commandfor");else set(this,"commandfor","");
-    });
+    prop(buttonProto,"commandForElement",function(){return invoker(this,false)},function(v){invoker(this,false,v)});
     function CommandEvent(type,init){
-        if(!new.target)throw new TypeError("Expected new");
+        if(!new.target)throw new Invalid("Expected new");
         const e=construct(E,[type,init],new.target);
         setProto(e,new.target.prototype);
         def(e,"command",{__proto__:null,value:str(init?.command??"")});
-        def(e,"source",{__proto__:null,value:init?.source??null});
+        const source=init?.source??null;
+        if(source!==null)local(source);
+        def(e,"source",{__proto__:null,value:source});
         return e;
     }
     setProto(CommandEvent.prototype,E.prototype);
     def(globalThis,"CommandEvent",{__proto__:null,value:CommandEvent,writable:true,configurable:true});
     function invoke(button){
-        const el=targetOf(button),k=command(button);
-        if(!k||!el||!el.isConnected||button.disabled||el.ownerDocument!==button.ownerDocument)return;
-        if(!starts(k,"--")&&(k.endsWith("popover")?!mode(el):el.localName!=="dialog"))return;
+        const el=invoker(button,false),k=command(button);
+        if(!k||!el||!onPage(el)||layer(button,9))return;
+        const custom=starts(k,"--"),popover=ends(k,"popover");
+        if(!custom&&(popover?!mode(el):local(el)!=="dialog"))return;
         if(!send(el,new CommandEvent("command",{__proto__:null,cancelable:true,command:k,source:button})))return;
-        if(k==="show-modal"){if(!el.open)openDialog(el,true)}
-        else if(k==="close"||k==="request-close")close(el,button.value,k==="request-close");
-        else if(!starts(k,"--"))pop(el,k==="show-popover"||k==="toggle-popover"&&!layer(el),button);
+        // The handler can remove the target or its popover attribute.
+        if(custom||!onPage(el))return;
+        if(k==="show-modal"){if(!open(el))openDialog(el,true,button)}
+        else if(k==="close"||k==="request-close")close(el,attr(button,"value")??"",k==="request-close",button);
+        else if(mode(el))pop(el,k==="show-popover"||k==="toggle-popover"&&!layer(el),button);
     }
     function activate(target,event){
         const invoker=closest(target,"button[commandfor]");
         if(invoker){invoke(invoker);return true}
         const button=closest(target,"button[popovertarget],input[popovertarget]");
         const el=button&&popTarget(button);
-        if(!el||!mode(el)||button.disabled){
+        if(!el||!mode(el)||layer(button,9)){
             dismiss(target);
             const list=layer();
             for(let i=list.length-1;i>=0;i--){
@@ -222,12 +216,12 @@
             }
             return false;
         }
-        const action=attr(button,"popovertargetaction")?.toLowerCase();
+        const action=lower(attr(button,"popovertargetaction")??"");
         pop(el,action==="show"||action!=="hide"&&!layer(el),button);
         return true;
     }
     method(H,"click",function(){
-        if(this.disabled||layer(this,4)||!send(this,new ME("click",{__proto__:null,bubbles:true,cancelable:true})))return;
+        if(layer(this,9)||layer(this,4)||!send(this,new ME("click",{__proto__:null,bubbles:true,cancelable:true})))return;
         if(activate(this))return;
         if(this.form&&this.type==="submit")this.form.requestSubmit(this);
         else if(this.form&&this.type==="reset")this.form.reset();

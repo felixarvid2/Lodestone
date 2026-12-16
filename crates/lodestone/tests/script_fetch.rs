@@ -2121,3 +2121,28 @@ fn media_selection_and_webvtt_do_not_request_playback_or_remote_tracks() {
         assert_eq!(m.calls()[0].url.as_str(), PAGE);
     });
 }
+
+#[test]
+fn sanitizer_cleans_before_resources_or_handlers_can_be_discovered() {
+    big_stack(|| {
+        let (mut v, m) = setup("<main></main>");
+        let out = run(
+            &mut v,
+            r#"
+            const node=document.querySelector("main"),s=new Sanitizer({
+              elements:["script","iframe",{name:"img",attributes:["onerror","alt"]},"a"],
+              attributes:["onclick","href"]});
+            const html="<script src='/script'></script><iframe src='/frame'></iframe>"+
+              "<img src='/image' alt='ok' onerror='console.log(1)'><a href='javascript:void(0)' onclick='console.log(2)'>text</a>";
+            const inert=Document.parseHTML(html,{sanitizer:s});
+            node.setHTML(html,{sanitizer:s});node.lastChild.click();
+            console.log(node.innerHTML===inert.body.innerHTML,node.firstChild.alt,node.textContent,
+                node.querySelectorAll("script,iframe,[src],[onclick],[onerror],[href]").length);
+        "#,
+        );
+        assert_eq!(out, ["true ok text 0"]);
+        v.pump(Instant::now());
+        assert_eq!(m.calls().len(), 1);
+        assert_eq!(m.calls()[0].url.as_str(), PAGE);
+    });
+}

@@ -75,6 +75,58 @@ fn write_name(out: &mut String, name: &str) {
 }
 
 impl InlineStyle {
+    /// Split the spelling of an already accepted CSS value for Typed OM.
+    /// Commas inside strings, escaped identifiers, comments and nested functions
+    /// remain part of their component. Transform lists use adjacent functions.
+    /// Return None before collecting more than the caller's item limit.
+    pub fn value_parts(source: &str, transforms: bool, limit: usize) -> Option<Vec<String>> {
+        let mut ends = Vec::new();
+        let (tokens, chars) = tokenizer::tokenize_with_ends(source, |end| ends.push(end));
+        let mut parts = Vec::new();
+        let mut add = |start: usize, end: usize| {
+            if parts.len() >= limit {
+                return None;
+            }
+            let spelling = chars.get(start..end)?.iter().collect::<String>();
+            parts.push(
+                spelling
+                    .trim_matches(|c: char| c.is_ascii_whitespace())
+                    .to_owned(),
+            );
+            Some(())
+        };
+        let mut start = 0;
+        let mut i = 0;
+        while i < tokens.len() {
+            if parser::opens_block(&tokens[i]) {
+                let (end, closed) = parser::skip_block(&tokens, i);
+                if transforms {
+                    if !closed || !matches!(tokens[i], Token::Function(_)) {
+                        return Some(vec![]);
+                    }
+                    add(start, ends[end - 1])?;
+                    start = ends[end - 1];
+                }
+                i = end;
+                continue;
+            }
+            if transforms {
+                if tokens[i] != Token::Whitespace {
+                    return Some(vec![]);
+                }
+                start = ends[i];
+            } else if tokens[i] == Token::Comma {
+                add(start, ends[i] - 1)?;
+                start = ends[i];
+            }
+            i += 1;
+        }
+        if !transforms {
+            add(start, chars.len())?;
+        }
+        Some(parts)
+    }
+
     /// Ignore invalid declarations and keep the last declaration of a name
     /// at the winning priority. None signals the per-block limit.
     pub fn parse(source: &str) -> Option<Self> {
@@ -202,6 +254,31 @@ impl InlineStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_lists_keep_nested_and_escaped_commas() {
+        let source = r#""San, Serif",A\,B,linear-gradient(rgb(1,2,3),red), x/*,*/"#;
+        assert_eq!(
+            InlineStyle::value_parts(source, false, 4).unwrap(),
+            [
+                r#""San, Serif""#,
+                r"A\,B",
+                "linear-gradient(rgb(1,2,3),red)",
+                "x/*,*/"
+            ]
+        );
+        assert!(InlineStyle::value_parts(source, false, 3).is_none());
+        let transforms = "translate(2px, 3px) rotate(calc(2deg + 1deg))scale(2)";
+        assert_eq!(
+            InlineStyle::value_parts(transforms, true, 3).unwrap(),
+            [
+                "translate(2px, 3px)",
+                "rotate(calc(2deg + 1deg))",
+                "scale(2)"
+            ]
+        );
+        assert!(InlineStyle::value_parts(transforms, true, 2).is_none());
+    }
+
     #[test]
     fn inline_declarations_keep_escapes_and_priority() {
         let mut s=InlineStyle::parse(r#"color: red !important; color: blue; --Case: "a;b"; bad:x; width:bogus; padding: 2px 3px"#).unwrap();

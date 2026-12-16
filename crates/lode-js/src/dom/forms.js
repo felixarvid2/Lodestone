@@ -98,39 +98,53 @@
         return includes(types,t) ? t : "text";
     },function (v) { set(this,"type",v); });
 
-    const min=Math.min,max=Math.max,cut=bind(String.prototype.slice),string=String,Err=DOMException;
-    const pending=new WeakSet(),directions=new WeakMap(),queue=Promise.prototype.then.bind(Promise.resolve());
-    function change(el,i,j,dir,old=selection(el)){
-        selection(el,i,j,dir==="backward");
-        const now=selection(el);
-        const direction=dir==="forward"||dir==="backward"?dir:"none";
-        store(directions,el,{__proto__:null,a:now[0],b:now[1],direction});
-        if(old&&old[0]===now[0]&&old[1]===now[1]&&old[2]===direction||busy(pending,el))return;
-        enter(pending,el);
-        queue(()=>{
-            leave(pending,el);
-            dispatch(el,new E("select",{__proto__:null,bubbles:true}));
-            dispatch(el,new E("selectionchange",{__proto__:null,bubbles:true}));
-        });
+    const min=Math.min,max=Math.max,cut=bind(String.prototype.slice),code=bind(String.prototype.charCodeAt);
+    const Err=DOMException, Type=TypeError, string=String;
+    const pending=new WeakSet(), queue=globalThis.queueMicrotask??(async f=>{await 0;f()});
+    function domString(v){
+        if(typeof v==="symbol")throw new Type("Expected a string");
+        return string(v);
     }
-    function direction(el){
-        const s=selection(el),last=read(directions,el);
-        return s&&last&&s[0]===last.a&&s[1]===last.b?last.direction:s?.[2]??null;
+    function boundary(v,x){
+        x=min(v.length,x);
+        // Native values are valid Unicode. Match the editor at a split pair.
+        const c=code(v,x);
+        return c>=0xdc00&&c<=0xdfff?x-1:x;
     }
     for (const p of [input,area]) {
+        const multiline=p===area;
+        const value=Object.getOwnPropertyDescriptor(p,"value");
+        const getValue=bind(value.get),setValue=bind(value.set);
+        const snapshot=el=>selection(el,multiline);
+        function current(el){
+            const s=snapshot(el);
+            if(!s)throw new Err("Unsupported control","InvalidStateError");
+            return s;
+        }
+        function change(el,old,i,j,dir){
+            const now=selection(el,multiline,i,j,dir==="backward"?-1:dir==="forward"?1:0);
+            if(old[0]===now[0]&&old[1]===now[1]&&old[2]===now[2]||busy(pending,el))return;
+            enter(pending,el);
+            queue(()=>{
+                leave(pending,el);
+                dispatch(el,new E("select",{__proto__:null,bubbles:true}));
+                dispatch(el,new E("selectionchange",{__proto__:null,bubbles:true}));
+            });
+        }
         reflected(p,"placeholder");
         method(p,"setRangeText",function(text,start,end,mode="preserve"){
-            const s=selection(this);
-            if(!s)throw new Err("Unsupported control","InvalidStateError");
-            if(arguments.length===0||arguments.length===2)throw new TypeError("Expected text or text and a range");
-            const v=this.value;
-            text=string(text);
-            if(arguments.length===1){start=s[0];end=s[1]}
+            if(arguments.length===0||arguments.length===2)throw new Type("Expected text or text and a range");
+            // Argument conversion can edit the value, selection and input type.
+            text=domString(text);
             start>>>=0;end>>>=0;
+            mode=domString(mode);
+            if(mode!=="select"&&mode!=="start"&&mode!=="end"&&mode!=="preserve")throw new Type("Invalid mode");
+            const s=current(this);
+            if(arguments.length===1){start=s[0];end=s[1]}
             if(start>end)throw new Err("Inverted range","IndexSizeError");
-            if(mode!=="select"&&mode!=="start"&&mode!=="end"&&mode!=="preserve")throw new TypeError("Invalid mode");
-            start=min(start,v.length);end=min(end,v.length);
-            this.value=cut(v,0,start)+text+cut(v,end);
+            const v=getValue(this);
+            start=boundary(v,start);end=boundary(v,end);
+            setValue(this,cut(v,0,start)+text+cut(v,end));
             const next=start+text.length,delta=next-end;
             let a=start,b=next;
             if(mode==="start")b=a;
@@ -139,19 +153,25 @@
                 a=s[0]>end?s[0]+delta:min(s[0],start);
                 b=s[1]>end?s[1]+delta:s[1]>start?next:s[1];
             }
-            change(this,a,b,"none",s);
+            change(this,s,a,b,"none");
         });
         reflected(p,"readOnly",true);
-        method(p,"select",function () { if (selection(this)) change(this,0,0xffffffff,"none"); });
-        method(p,"setSelectionRange",function (start,end,direction) {
-            change(this,start,end,direction);
+        method(p,"select",function () {
+            const s=snapshot(this);
+            if(s)change(this,s,0,0xffffffff,"none");
         });
-        prop(p,"selectionStart",function () { return selection(this)?.[0] ?? null; },
-            function (value) { const i = value >>> 0; change(this,i,max(i,this.selectionEnd),direction(this)); });
-        prop(p,"selectionEnd",function () { return selection(this)?.[1] ?? null; },
-            function (value) { change(this,this.selectionStart,value,direction(this)); });
-        prop(p,"selectionDirection",function () { return direction(this); },
-            function (value) { change(this,this.selectionStart,this.selectionEnd,value); });
+        method(p,"setSelectionRange",function(start,end,direction){
+            if(arguments.length<2)throw new Type("Expected start and end");
+            start>>>=0;end>>>=0;
+            const dir=domString(direction);
+            change(this,current(this),start,end,dir);
+        });
+        prop(p,"selectionStart",function () { return snapshot(this)?.[0] ?? null; },
+            function (v) { const i=v>>>0,s=current(this);change(this,s,i,max(i,s[1]),s[2]); });
+        prop(p,"selectionEnd",function () { return snapshot(this)?.[1] ?? null; },
+            function (v) { const j=v>>>0,s=current(this);change(this,s,s[0],j,s[2]); });
+        prop(p,"selectionDirection",function () { return snapshot(this)?.[2] ?? null; },
+            function (v) { const dir=domString(v),s=current(this);change(this,s,s[0],s[1],dir); });
     }
     const output=HTMLOutputElement.prototype, forget=bind(WeakMap.prototype.delete);
     const defaults=new WeakMap();

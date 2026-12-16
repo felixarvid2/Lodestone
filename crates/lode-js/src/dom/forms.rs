@@ -431,19 +431,20 @@ fn focus(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
 // The editor stores character boundaries, whereas the DOM API counts UTF-16
 // code units. A boundary inside a surrogate pair snaps to the preceding scalar.
 fn selection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
-    let write = args.len() > 1;
-    let range = if write {
-        let a = args[1].to_u32(ctx)? as usize;
-        let b = args.get(2).ok_or_else(illegal)?.to_u32(ctx)? as usize;
-        Some((a.min(b), b, args.get(3).is_some_and(JsValue::to_boolean)))
-    } else {
-        None
-    };
+    use forms::SelectionDirection;
+    let area = args.get(1).is_some_and(JsValue::to_boolean);
+    let (id, s) = control(
+        args.first().ok_or_else(illegal)?,
+        if area { "textarea" } else { "input" },
+    )?;
     let mut d = s.doc_mut()?;
-    let valid = d.is_element(id, "textarea")
-        || matches!(
-            d.element(id).and_then(forms::input_type),
+    // Temporal and image inputs currently use text storage in the editor,
+    // but their HTML interfaces have no selection.
+    if !area {
+        let el = d.element(id).ok_or_else(illegal)?;
+        let kind = el.attr("type").unwrap_or("").to_ascii_lowercase();
+        if !matches!(
+            forms::input_type(el),
             Some(
                 InputType::Text
                     | InputType::Password
@@ -451,51 +452,53 @@ fn selection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
                     | InputType::Tel
                     | InputType::Url
             )
-        );
-    if !valid {
-        if write {
-            return Err(s.exc(
-                "InvalidStateError",
-                "This control does not support a selection",
-            ));
+        ) || kind == "image"
+            || lode_dom::numeric::temporal(&kind)
+        {
+            if args.len() > 2 {
+                return Err(s.exc(
+                    "InvalidStateError",
+                    "This control does not support a selection",
+                ));
+            }
+            return Ok(JsValue::null());
         }
-        return Ok(JsValue::null());
     }
     let value = forms::current_text(&d, id);
-    if let Some((start, end, backward)) = range {
-        let index = |offset| {
+    // The binding converts all arguments before this borrow.
+    if let [_, _, start, end, dir, ..] = args {
+        let index = |offset: &JsValue| -> JsResult<usize> {
+            let offset = offset.as_number().ok_or_else(illegal)? as usize;
             let mut units = 0;
-            value
+            Ok(value
                 .chars()
                 .take_while(|c| {
                     units += c.len_utf16();
                     units <= offset
                 })
-                .count()
+                .count())
         };
-        let (a, b) = (index(start), index(end));
-        if backward {
-            d.set_text_selection(id, b, a)
-        } else {
-            d.set_text_selection(id, a, b)
-        }
-        return Ok(JsValue::undefined());
+        let direction = match dir.as_number().ok_or_else(illegal)? as i32 {
+            -1 => SelectionDirection::Backward,
+            1 => SelectionDirection::Forward,
+            _ => SelectionDirection::None,
+        };
+        d.set_directed_selection(id, index(start)?, index(end)?, direction);
     }
     let units = |i| value.chars().take(i).map(char::len_utf16).sum::<usize>();
     let a = units(d.control_anchor(id));
     let b = units(d.control_caret(id));
+    let direction = match d.control_direction(id) {
+        SelectionDirection::Backward => "backward",
+        SelectionDirection::Forward => "forward",
+        SelectionDirection::None => "none",
+    };
     drop(d);
     Ok(boa_engine::object::builtins::JsArray::from_iter(
         [
             JsValue::from(a.min(b)),
             JsValue::from(a.max(b)),
-            string(if a > b {
-                "backward"
-            } else if a == b {
-                "none"
-            } else {
-                "forward"
-            }),
+            string(direction),
         ],
         ctx,
     )

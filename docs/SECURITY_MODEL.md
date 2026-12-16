@@ -1664,6 +1664,8 @@ grant `allow-modals`. Suppressed calls use the same headless return values.
 The DOM holds at most 32 top-layer entries. Layer changes use the normal
 dirty path. Detached subtrees lose layer membership. Focus, pointer hits and
 document hit queries exclude content outside the topmost modal and newer layers.
+Each invoker stores at most two weak node IDs, one per target attribute. The target
+must still share its root. Name lookup uses the existing 1,000,000-node scan bound.
 
 ### Buffered streams
 
@@ -1770,8 +1772,9 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
 - ARIA references accept 256 targets or IDs per property. Detached ID lookup walks at most
   8192 elements per ID. Internals defaults allow 4096 UTF-16 units per string.
 - Typed OM allows 32 numeric operands or conversion units, 128 math nodes per expression,
-  keywords of 4096 units, up to 256 list entries per operation and 65536 units of joined
-  input before inline declaration parsing. Normal inline style limits and CSP still apply.
+  keywords of 4096 units, up to 256 list entries per operation and 65536 UTF-16 units of
+  input, joined list text (including separators) or serialized math per value. Normal inline
+  style limits and CSP still apply.
 
 ### Cookie Store, keepalive and IndexedDB
 
@@ -1991,7 +1994,8 @@ The encoding stream holds at most one trailing high surrogate.
 
 Locale handling uses the fixed navigator language en-US and UTC. No system or network
 locale lookup runs. Locale lists take up to 64 names of 128 UTF-16 units. Formatting a list
-accepts 1,024 entries and 65,536 units. Segmentation accepts 65,536 units and 16,384 parts.
+accepts 1,024 entries and 65,536 units including separators. Collation accepts up to 65,536
+units per operand. Segmentation accepts 65,536 units and 16,384 parts.
 XPath bounds each expression to 4,096 units, 512 tokens and 32 nesting levels, each set to
 4,096 nodes and traversal and pair comparison to 65,536 visits or pairs. Concatenation,
 substring, string-length, normalize-space and translation work are bounded to 1,048,576 units
@@ -2033,7 +2037,8 @@ omitted. A document retains 64 recent reports and 32 observers, each
 with 32 type filters and 64 pending reports. No report transmission runs. Trusted Types
 factories take 64 policies of up to 256 name units and 1,048,576 units per value. Brands grant
 no privileges. HTML sanitization uses the parser's 16 KiB input bound and up to 256 configuration
-names of 128 units each within a 16,384-unit configuration. The isolated tree is cleaned before
+names, including per-element attribute lists. Each name or namespace takes up to 128 UTF-16
+units within a 16,384-unit serialized configuration. The isolated tree is cleaned before
 import. No configuration enables foreign content, active markup, event attributes or script URLs.
 
 ### Accessibility, peripherals, speech and stream uploads

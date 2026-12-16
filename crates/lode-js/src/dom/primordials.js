@@ -37,6 +37,7 @@
         hours:uncurry(Date.prototype.getUTCHours),minutes:uncurry(Date.prototype.getUTCMinutes),seconds:uncurry(Date.prototype.getUTCSeconds),
         fixed:uncurry(Number.prototype.toFixed),abs:Math.abs, floor:Math.floor,
         stringSlice:uncurry(String.prototype.slice),toLower:uncurry(String.prototype.toLowerCase),
+        toUpper:uncurry(String.prototype.toUpperCase),weekday:uncurry(Date.prototype.getUTCDay),
         indexString:uncurry(String.prototype.indexOf), lastIndexString:uncurry(String.prototype.lastIndexOf),
         String,
         TypeError,

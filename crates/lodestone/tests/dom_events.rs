@@ -3032,3 +3032,93 @@ fn speech_notifications_do_not_use_swapped_parents_or_re_read_utterance_text() {
         assert_eq!(messages(&settle(&mut v)), ["start true", "end 2 false 0"]);
     });
 }
+
+#[test]
+fn native_edits_and_script_notifications_share_control_direction() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<textarea id=t>abc</textarea><script>
+        var t=document.getElementById("t");
+        t.focus();
+        t.onselect=()=>console.log("select");
+        t.onselectionchange=()=>console.log(t.selectionDirection);
+        t.setSelectionRange(2,2,"backward");
+        t.setSelectionRange(3,3,"backward");
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["select", "backward"]);
+        v.evaluate_script("t.setSelectionRange(3,3,'backward')");
+        assert!(messages(&settle(&mut v)).is_empty());
+        v.evaluate_script("t.value='abc';t.setSelectionRange(1,2,'backward')");
+        assert_eq!(messages(&settle(&mut v)), ["select", "backward"]);
+        v.send_input(InputEvent::Text { text: "x".into() });
+        let edited = settle(&mut v);
+        assert!(errors(&edited).is_empty(), "{edited:?}");
+        assert_eq!(messages(&edited), ["none"]);
+        v.evaluate_script(
+            "console.log([t.value,t.selectionStart,t.selectionEnd,t.selectionDirection].join(','))",
+        );
+        assert_eq!(messages(&settle(&mut v)), ["axc,2,2,none"]);
+    })
+}
+
+#[test]
+fn invoker_targets_and_disabled_state_ignore_replaced_page_properties() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<button commandfor=t command=--go>Go</button><p id=t>here</p>
+        <fieldset disabled><button commandfor=t command=--disabled>No</button></fieldset>
+        <script>
+        const opener=document.querySelector("button"),target=document.getElementById("t");
+        const trap=()=>{throw Error("page hook")};
+        target.oncommand=e=>console.log(e.command,e.source===opener);
+        for(const [object,key] of [[opener,"ownerDocument"],[opener,"disabled"],[target,"isConnected"],
+             [target,"localName"],[document,"getElementById"]])Object.defineProperty(object,key,{get:trap});
+        document.querySelector("fieldset button").click();
+        </script>"#,
+        );
+        assert!(errors(&ev).is_empty() && messages(&ev).is_empty(), "{ev:?}");
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["--go true"]);
+        v.evaluate_script("opener.commandForElement=target;opener.setAttribute('commandfor','');opener.click();console.log(opener.commandForElement===null)");
+        assert_eq!(messages(&settle(&mut v)), ["true"]);
+    });
+}
+
+#[test]
+fn invoker_dialog_source_and_state_survive_move_before() {
+    big_stack(|| {
+        let (mut v, _) = load(true, "<main></main>");
+        assert!(v.evaluate_script(r###"
+ const d=document,m=d.querySelector("main");
+ function ok(value,message){if(!value)throw Error(message)}
+
+ m.innerHTML='<section></section><aside></aside><button command="SHOW-MODAL" commandfor="dlg">Open</button>'+
+    '<dialog id=dlg><details open><summary>More</summary><input value="hello"></details>'+
+    '<button command="request-close" commandfor="dlg" value="done">OK</button></dialog>';
+ const opener=m.querySelector("button"),dlg=m.querySelector("dialog"),closer=dlg.querySelector("button");
+ const field=dlg.querySelector("input"),details=dlg.querySelector("details");
+ const events=[];
+ dlg.ontoggle=e=>events.push(e.newState+":"+(e.source===opener?"open":e.source===closer?"close":"other"));
+ opener.click();
+ ok(dlg.open&&dlg.matches(":modal"),"show");
+ field.focus();field.setSelectionRange(1,4,"backward");
+ m.firstChild.moveBefore(dlg,null);
+ ok(dlg.open&&dlg.matches(":modal")&&details.open&&d.activeElement===field,"state");
+ ok(field.selectionStart===1&&field.selectionEnd===4&&field.selectionDirection==="backward","selection");
+ dlg.oncancel=e=>e.preventDefault();closer.click();ok(dlg.open,"cancel");
+ dlg.oncancel=null;closer.click();
+ ok(!dlg.open&&dlg.returnValue==="done"&&events.join()==="open:open,closed:close",events.join());
+
+ console.log("preserved");
+        "###));
+        let events = settle(&mut v);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["preserved"]);
+    })
+}

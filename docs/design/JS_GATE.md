@@ -731,7 +731,9 @@ documents and XML parsing through this API remain unsupported.
 form owner. `form.reset()` dispatches a cancelable event and restores the default state.
 Selectedness is separate from the `selected` attribute. The selection API converts UTF-16
 indices to the character offsets used by the editor. An offset inside a surrogate pair
-snaps to the preceding character boundary. `focus()` and `blur()` update document focus.
+snaps to the preceding character boundary, including for range replacement. Direction lives
+with the editor anchor and clears on a new value or reset. Repeating a selection does not
+queue another notification. `focus()` and `blur()` update document focus.
 The View emits bubbling `input` events for edits. Text controls commit on blur or
 single-line Enter, while toggles, selects and sliders commit each change. Assigning a
 value in script is silent.
@@ -1111,8 +1113,10 @@ keeps qualified names and uses the existing HTML serializer for HTML. XML creati
 a namespace and a qualified name. Doctype import is unsupported. ARIA strings reflect
 nullable attributes. Reference lists use the same tree and internals provide separate defaults.
 
-CSS numeric factories, absolute conversions, math values and keyword values back the typed
-style maps. The writable map uses the inline declaration path. The computed map reads the
+Typed OM installs on first use of a unit factory, typed value or style map. Numeric
+conversions read the current magnitudes. Sums group units and products can cancel dimensions.
+A compound result that cannot be expressed in one unit fails conversion. CSS token boundaries
+keep strings, nested functions and escapes intact in value and transform lists. The writable map uses the inline declaration path. The computed map reads the
 same live serialization as getComputedStyle. Complex property values retain CSS text.
 
 ### Cookie Store, beacon and IndexedDB
@@ -1312,8 +1316,12 @@ through captured bindings.
 ### Documents, language, media and controls
 
 The lazy Intl subset uses embedded English formatting, deterministic comparisons and Unicode
-segmentation. Locale negotiation resolves to en-US. Full ICU tailoring, calendars and time
-zones are outside this subset. XPath supports HTML case folding, predicates, axes, scalar
+segmentation. It canonicalizes a subset of language tags and supports English with en-US as
+the fallback and UTC as the only time zone. Date and number formatting, numeric collation
+and English plural rules run on captured intrinsics. Formatters retain their own bound
+functions. Full ICU tailoring, other calendars and time zones are outside this subset.
+
+XPath supports HTML case folding, predicates, axes, scalar
 expressions, namespace resolvers and all ten result kinds. There are no variables or namespace
 axis. Iterators observe document revisions independently of the observer queue. XPath
 uses the original DOM getters and attribute slots for traversal, name tests and string values.
@@ -1321,7 +1329,10 @@ Attribute nodes precede the owner's children and use the owner's revision for in
 
 Created documents have no browsing context. Opening a document resets listeners and children
 without navigating. Controls coalesce selection notifications. Command buttons dispatch a
-cancelable event from both pointer and keyboard activation. Fragment navigation and
+cancelable event from both pointer and keyboard activation. Explicit command and popover
+references apply only in the same tree. Rewriting or removing the corresponding attribute
+clears the reference, even for a same-value write. State-preserving moves retain open
+layers, focus and selection. Fragment navigation and
 host-approved searches across adjacent text nodes reveal hidden ancestors. Media reports unsupported playback and can list inline WebVTT cues from
 a text node or a percent-encoded text/vtt data URL. The media element skips an invalid source
 URL when selecting from children. Track and cue lists stay live across child, source and text
@@ -1352,6 +1363,9 @@ without invoking a constructor that page code can replace. Introspection uses th
 handler table and distinct attribute and element namespaces. Enforcement of the two policy
 directives is still a core task in part 17. Sanitizer removes foreign trees,
 active and raw-text containers, templates and custom elements even if explicitly requested.
+Configurations are copied once. An element can add attributes to an allowlist or remove
+attributes for that element only. Explicit removals and the baseline always win. Only HTML
+element names and attributes without a namespace can match.
 
 ### Host integrations and upload streams
 

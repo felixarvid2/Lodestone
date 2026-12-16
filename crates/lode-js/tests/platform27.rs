@@ -386,3 +386,316 @@ fn vtt_limits_hold_for_inline_and_programmatic_tracks() {
 "###,
     );
 }
+
+#[test]
+fn intl_locale_lists_and_formatter_slots_are_bounded() {
+    check(
+        r###"
+ let calls=0;
+ const locales={0:'en-US',get length(){return ++calls===1?1:65},get 1(){throw Error("past declared length")}};
+ ok(Intl.getCanonicalLocales(locales).join()==="en-US"&&calls===1,"length snapshot");
+ ok(Intl.getCanonicalLocales(["EN-us","zh-hant-tw","en-US"]).join()==="en-US,zh-Hant-TW","canonical");
+ ok(Intl.DateTimeFormat.supportedLocalesOf(["ja","en-us",,"en"]).join()==="en-US,en","supported");
+ throws("RangeError",()=>Intl.getCanonicalLocales({length:65}));
+ throws("RangeError",()=>Intl.getCanonicalLocales(["en-UK-US"]));
+ throws("RangeError",()=>Intl.getCanonicalLocales("en-x"));
+ throws("TypeError",()=>Intl.getCanonicalLocales([3]));
+ const n=Intl.NumberFormat("en",{style:"currency",currency:"usd"});
+ ok(n instanceof Intl.NumberFormat&&n.format===n.format,"stable format");
+ const bound=n.format;
+ ok(bound(12345)==="$12,345.00"&&n.resolvedOptions().currency==="USD","currency");
+ ok(Intl.NumberFormat('en',{style:'currency',currency:'JPY'}).format(20)==="¥20","currency precision");
+ ok(Intl.NumberFormat().format(-0)==="-0","negative zero");
+ ok(Intl.NumberFormat().format(1e21)==="1,000,000,000,000,000,000,000","large");
+ ok(Intl.NumberFormat('en',{style:'percent',maximumFractionDigits:1}).format(.125)==="12.5%","percent");
+ const lf=new Intl.ListFormat();
+ throws("TypeError",()=>Intl.PluralRules.prototype.select.call(n,1));
+ throws("TypeError",()=>Intl.Segmenter.prototype.segment.call(lf,"x"));
+ throws("RangeError",()=>Intl.NumberFormat("en",{style:"not-a-style"}));
+ throws("RangeError",()=>new Intl.ListFormat("en",{type:"bad"}));
+ ok(lf.format(["x".repeat(65530),"y"]).length===65536,"cap");
+ throws("RangeError",()=>lf.format(["x".repeat(65531),"y"]));
+ throws("RangeError",()=>lf.format(Array(1025).fill("a")));
+ const cmp=Intl.Collator("en",{numeric:true});
+ ok(cmp.compare===cmp.compare&&cmp.compare("page9","page12")<0,"compare");
+ ok(cmp.compare("0009","9")===0&&cmp.compare("n100000000000000000002","n100000000000000000001")>0,"digit runs");
+ throws("RangeError",()=>cmp.compare("x".repeat(65537),"x"));
+ const seg=new Intl.Segmenter().segment("e\u0301😀x");
+ ok(seg.containing().index===0&&seg.containing(3).index===2&&seg.containing(5)===undefined,"segment index");
+"###,
+    );
+}
+
+#[test]
+fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
+    check(
+        r###"
+ const f=Intl.DateTimeFormat("en-US",{dateStyle:"full",timeZone:"UTC"});
+ ok(f.format===f.format&&f.format(0)==="Thursday, January 1, 1970","weekday");
+ ok(new Intl.DateTimeFormat("en",{timeStyle:"short",hour12:false}).format(0)==="00:00","time");
+ ok(new Intl.DateTimeFormat("en",{dateStyle:"short"}).format(0)==="1/1/70","short");
+ throws("TypeError",()=>Intl.DateTimeFormat("en",{dateStyle:"short",year:"numeric"}));
+ throws("RangeError",()=>Intl.DateTimeFormat("en",{timeZone:"Europe/Stockholm"}));
+ throws("RangeError",()=>f.format(NaN));
+ const bad=()=>{throw Error("replaced")};
+ for(const C of [Intl.Collator,Intl.NumberFormat,Intl.DateTimeFormat]){
+    Object.defineProperty(C.prototype,C===Intl.Collator?"compare":"format",{get:bad});
+    Object.setPrototypeOf(C,bad);
+ }
+ String.prototype.toUpperCase=Date.prototype.getUTCDay=Number.prototype.toFixed=bad;
+ ok((1234.5).toLocaleString()==="1,234.5","number helper");
+ ok(new Date(0).toLocaleDateString("en",{weekday:"short"})==="Thu","date helper");
+ ok(new Date(0).toLocaleTimeString()==="12:00:00 AM","time helper");
+ ok(new Date(0).toLocaleString()==="1/1/1970, 12:00:00 AM","date and time");
+ ok(new Date(NaN).toLocaleString()==="Invalid Date","invalid date");
+ ok("p2".localeCompare("p12","en",{numeric:true})<0,"independent compare");
+"###,
+    );
+}
+
+#[test]
+fn intl_first_use_keeps_the_original_builtins() {
+    check(
+        r###"
+ const bad=()=>{throw Error("unexpected hook")};
+ Date.prototype.getUTCDay=Number.prototype.toFixed=String.prototype.toUpperCase=bad;
+ String.prototype.toLowerCase=WeakMap.prototype.get=WeakMap.prototype.set=bad;
+ Object.defineProperty(Array.prototype,"0",{set:bad,configurable:true});
+ Array.prototype[Symbol.iterator]=bad;
+ const s=new Date(0).toLocaleDateString("EN-us",{weekday:"long"});
+ ok(s==="Thursday","first use");
+ ok(new Intl.NumberFormat("en",{style:"currency",currency:"eur"}).format(9)==="€9.00","captured currency");
+ ok(Intl.Collator("en",{sensitivity:"base"}).compare("ABC","abc")===0,"case");
+ ok(Intl.Collator("en",{caseFirst:"upper"}).compare("ABC","abc")<0,"case first");
+"###,
+    );
+}
+
+#[test]
+fn text_control_direction_and_selection_notifications_follow_the_editor() {
+    check(
+        r###"
+ for (const tag of ["input","textarea"]){
+   const t=d.createElement(tag);m.append(t);t.value="a😀bc";
+   let log="";
+   t.onselect=()=>log+="s";t.onselectionchange=()=>log+="c";
+   t.setSelectionRange(1,3);
+   await Promise.resolve();
+   ok(log==="sc"&&t.selectionDirection==="none","undirected");
+   t.setSelectionRange(1,3);
+   t.selectionDirection="none";
+   await Promise.resolve();
+   ok(log==="sc","no repeat "+log);
+   t.selectionDirection={toString(){return "backward"}};
+   t.selectionStart=2;
+   await Promise.resolve();
+   ok(log==="scsc"&&t.selectionDirection==="backward"&&t.selectionStart===1,"backwards "+log);
+   t.setRangeText("X",2,3,"select");
+   ok(t.value==="aXbc"&&t.selectionStart===1&&t.selectionEnd===2,"scalar replacement");
+   t.selectionEnd=0;ok(t.selectionStart===0,"collapse");
+   t.selectionStart=99;ok(t.selectionEnd===4&&t.selectionStart===4,"clamp");
+   t.selectionDirection="backward";
+   t.value="1234";ok(t.selectionDirection==="none","new value drops old direction");
+   t.setRangeText({toString(){t.value="abcd";t.setSelectionRange(1,3);return "_"}});
+   ok(t.value==="a_d","conversion before snapshot");
+   throws("IndexSizeError",()=>t.setRangeText("bad",8,7));
+   throws("TypeError",()=>t.setSelectionRange(2));
+   throws("TypeError",()=>t.setRangeText("bad",0,2,"wrong"));
+ }
+"###,
+    );
+}
+
+#[test]
+fn text_control_selection_uses_the_original_interface() {
+    check(
+        r###"
+ const t=d.createElement("input");
+ for (const type of ["email","number","date","time","week","datetime-local","month","image","range","checkbox","file"]){
+   t.type=type;
+   ok(t.selectionStart===null&&t.selectionEnd===null&&t.selectionDirection===null,type);
+   throws("InvalidStateError",()=>t.selectionEnd=0);
+   throws("InvalidStateError",()=>t.setSelectionRange(0,0));
+   throws("InvalidStateError",()=>t.setRangeText("bad"));
+ }
+ t.type="text";t.value="abc";t.setSelectionRange(0,1);
+ throws("InvalidStateError",()=>t.setRangeText({toString(){t.type="number";return "bad"}}));
+ t.type="text";t.value="abc";t.setSelectionRange(0,1);
+ const input=HTMLInputElement.prototype,prop=k=>Object.getOwnPropertyDescriptor(input,k);
+ const read=prop("value").get;
+ throws("TypeError",()=>input.setSelectionRange.call(d.createElement("textarea"),0,2));
+ const trap=()=>{throw Error("page property")};
+ Object.defineProperty(t,"value",{get:trap,set:trap});
+ Object.defineProperty(t,"selectionEnd",{get:trap});
+ t.selectionStart=1;t.selectionDirection="forward";
+ t.setRangeText("_",1,2,"end");
+ ok(read.call(t)==="a_c"&&t.selectionStart===2,"native value");
+"###,
+    );
+}
+
+#[test]
+fn typed_lists_keep_top_level_components_and_check_the_receiver() {
+    check(
+        r###"
+ const v=CSSStyleValue.parseAll("font-family",'"Smith, Doe", serif');
+ ok(v.length===2&&String(v[0])==='"Smith, Doe"'&&v[1].value==="serif","quoted");
+ ok(String(CSSStyleValue.parse("font-family",'"Smith, Doe", serif'))==='"Smith, Doe"',"first");
+ const gradients=CSSStyleValue.parseAll("background-image","linear-gradient(red, blue), url(a.png)");
+ ok(gradients.length===2&&gradients[0] instanceof CSSImageValue&&gradients[1] instanceof CSSImageValue,"images");
+ const map=a.attributeStyleMap;
+ map.set("font-family",'"One, Two"');map.append("font-family","serif");
+ ok(map.getAll("font-family").length===2,"map");
+ const log=[];map.forEach((values,key,self)=>log.push(key,values.length,self===map));
+ ok(log.join()==="font-family,2,true","forEach");
+ map.set("--raw","a,b,c");ok(map.getAll("--raw").length===1,"unparsed");
+ const ro=a.computedStyleMap();
+ throws("TypeError",()=>StylePropertyMap.prototype.set.call(ro,"color","red"));
+ throws("TypeError",()=>StylePropertyMap.prototype.clear.call(ro));
+ throws("TypeError",()=>map.get.call({},"width"));
+ throws("QuotaExceededError",()=>map.set("--raw","x".repeat(65534),"y"));
+ throws("QuotaExceededError",()=>CSSStyleValue.parse("font-family","a,".repeat(256)+"b"));
+ throws("QuotaExceededError",()=>CSSStyleValue.parse("--raw","a".repeat(65537)));
+ ok(String(map.get("--raw"))==="a,b,c","atomic");
+ map.set("font-family","a,".repeat(255)+"b");
+ throws("QuotaExceededError",()=>map.append("font-family","extra"));
+ ok(map.getAll("font-family").length===256,"append preserves prior value");
+"###,
+    );
+}
+
+#[test]
+fn typed_math_uses_live_magnitudes_and_private_unit_groups() {
+    check(
+        r###"
+ const p=CSS.px(2),value=p.add(CSS.in(1)).sub(CSS.px(2));
+ ok(value.to("px").value===96,"initial");
+ p.value=8;
+ ok(value.to("px").value===102,"live");
+ ok(CSS.in(2).div(CSS.px(16)).to("number").value===12,"cancelled");
+ ok(CSS.px(1).mul(CSS.ms(200)).div(CSS.s(1)).to("px").value===.2,"compound");
+ const nested=value.add(CSS.percent(30)).sub(CSS.percent(5));
+ const a=nested.toSum("percent","px").values;
+ ok(a.length===2&&a[0].value===25&&a[1].value===102,"mixed sum");
+ throws("TypeError",()=>nested.to("px"));
+ throws("TypeError",()=>nested.toSum("in"));
+ throws("TypeError",()=>CSS.em(3).div(CSS.px(2)).to("number"));
+ throws("TypeError",()=>CSS.px(3).div(0).to("px"));
+ throws("QuotaExceededError",()=>p.add(...Array(32).fill(p)));
+ throws("QuotaExceededError",()=>p.toSum(...Array(33).fill("px")));
+ const long=CSS.px(1);
+ Object.defineProperty(long,"toString",{value:()=>"x".repeat(65536)});
+ throws("QuotaExceededError",()=>String(long.add(p)));
+"###,
+    );
+}
+
+#[test]
+fn sanitizer_scopes_rule_dictionaries_and_always_runs_the_baseline() {
+    check(
+        r###"
+ const href={name:"href",namespace:null};
+ const aRule={name:"a",attributes:[href,"data-url","onclick","style"]};
+ const config={elements:[aRule,{name:"p",removeAttributes:["title"]},"script","iframe",
+    {name:"i",namespace:"http://www.w3.org/2000/svg"}],attributes:["title",{name:"id",namespace:"urn:other"}],
+    replaceWithChildrenElements:[{name:"aside"}]};
+ const s=new Sanitizer(config);
+ href.name="id";aRule.attributes.length=0;
+ const snapshot=s.get();snapshot.elements[0].attributes.length=0;
+ const html="<aside><a id=q title=t data-url=u href=/safe onclick=ignored style='color:red'>OK</a>"+
+    "<p title=x data-url=no>x</p><a href='java&#x0a;script:ignored'>bad</a><i>foreign</i>"+
+    "<script>ignored</script><iframe src=/other></iframe></aside>";
+ for(const node of [m,Document.parseHTML(html,{sanitizer:s}).body]){
+    if(node===m)m.setHTML(html,{sanitizer:s});
+    ok(node.textContent==="OKxbad","contents");
+    const link=node.firstElementChild;
+    ok(link.title==="t"&&link.getAttribute("href")==="/safe"&&link.dataset.url==="u","allowed");
+    ok(!node.querySelector("script,iframe,[id],[onclick],[style],p[title],p[data-url]"),"removed");
+    ok(!node.lastElementChild.hasAttribute("href"),"script URL");
+ }
+ const removed=new Sanitizer({removeAttributes:["href"],elements:[{name:"a",attributes:["href"]}]});
+ m.setHTML("<a href=/x>x</a>",{sanitizer:removed});
+ ok(!m.firstChild.hasAttribute("href"),"global removal");
+ throws("TypeError",()=>Sanitizer.prototype.get.call({}));
+ throws("TypeError",()=>Element.prototype.setHTML.call(null,"x"));
+ throws("TypeError",()=>new Sanitizer({elements:[{name:"b",attributes:[],removeAttributes:[]}]}));
+"###,
+    );
+}
+
+#[test]
+fn sanitizer_counts_nested_configuration_before_mutating_a_target() {
+    check(
+        r###"
+ const original=m.innerHTML;
+ const config=n=>({elements:[{name:"a",attributes:Array(n).fill("title")}]});
+ ok(new Sanitizer(config(255)).get().elements[0].attributes.length===255,"exact");
+ throws("QuotaExceededError",()=>m.setHTML("<a>discarded</a>",{sanitizer:config(256)}));
+ throws("QuotaExceededError",()=>new Sanitizer({elements:[{name:"p",namespace:"x".repeat(129)}]}));
+ throws("QuotaExceededError",()=>new Sanitizer({elements:[{name:"p",attributes:["x".repeat(129)]}]}));
+ throws("QuotaExceededError",()=>new Sanitizer({elements:[{name:"p",attributes:Array(200).fill("x".repeat(100))}]}));
+ ok(m.innerHTML===original,"unchanged");
+ let calls=0;
+ const dict={get name(){calls++;return "A"},get attributes(){calls++;return ["title"]}};
+ const s=new Sanitizer({elements:[dict]});
+ const trap=()=>{throw Error("unexpected hook")};
+ Object.prototype.toJSON=Array.prototype.toJSON=JSON.parse=JSON.stringify=WeakMap.prototype.get=trap;
+ m.setHTML("<a title=t id=bad>x</a>",{sanitizer:s});
+ ok(calls===2&&s.get().elements[0].name==="a"&&m.firstChild.title==="t"&&!m.firstChild.id,"copy");
+"###,
+    );
+}
+
+#[test]
+fn invoker_targets_are_weak_scoped_references_with_attribute_fallback() {
+    check(
+        r###"
+ const t=d.createElement("button"),fragment=d.createDocumentFragment();
+ const other=d.createElement("p");other.id="a";fragment.append(t,other);
+ t.setAttribute("commandfor","a");
+ ok(t.commandForElement===other,"fragment");
+ t.commandForElement=a;
+ ok(t.commandForElement===null,"different root");
+ m.append(t);
+ ok(t.commandForElement===a&&t.getAttribute("commandfor")==="","moved");
+ t.setAttribute("commandfor","");
+ ok(t.commandForElement===null,"same-value clears reference");
+ t.commandForElement=a;t.setAttribute("commandfor","b");
+ ok(t.commandForElement===b,"changed attribute");
+ t.commandForElement=a;t.removeAttribute("commandfor");t.setAttribute("commandfor","");
+ ok(t.commandForElement===null,"cleared after removal");
+ t.popoverTargetElement=a;t.commandForElement=b;
+ ok(t.popoverTargetElement===a&&t.commandForElement===b,"independent");
+ t.setAttribute("popovertarget","b");ok(t.popoverTargetElement===b,"replaced popover");
+ t.popoverTargetElement=other;ok(t.popoverTargetElement===null,"scoped popover");
+ m.append(other);ok(t.popoverTargetElement===other,"reconnected");
+ t.commandForElement=null;ok(!t.hasAttribute("commandfor"),"removed");
+ throws("TypeError",()=>t.commandForElement={nodeType:1});
+ throws("TypeError",()=>t.popoverTargetElement=d.createTextNode("x"));
+ throws("TypeError",()=>new CommandEvent("command",{source:{nodeType:1}}));
+ const inert=d.implementation.createHTMLDocument("");
+ t.commandForElement=inert.body;ok(t.commandForElement===null,"inert");
+"###,
+    );
+}
+
+#[test]
+fn invoker_moves_do_not_trigger_removal_or_insertion_callbacks() {
+    check(
+        r###"
+ const parent=d.createElement("aside"),opener=d.createElement("button");
+ m.append(parent,opener);
+ let connected=0,disconnected=0;
+ class Item extends HTMLElement{
+    connectedCallback(){connected++} disconnectedCallback(){disconnected++}
+ }
+ customElements.define("x-move-keeping",Item);
+ const item=d.createElement("x-move-keeping");m.append(item);
+ await Promise.resolve();
+ parent.moveBefore(item,null);await Promise.resolve();
+ ok(connected===1&&disconnected===0,"reactions "+connected+","+disconnected);
+ throws("HierarchyRequestError",()=>parent.moveBefore(d.createElement("div"),null));
+ throws("NotFoundError",()=>parent.moveBefore(item,opener));
+"###,
+    );
+}

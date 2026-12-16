@@ -34,10 +34,6 @@ fn handler_attribute(
         .ok_or_else(illegal)?;
     Ok(super::event_handlers::is_handler_attribute(&name.to_std_string_escaped()).into())
 }
-pub(super) static TYPED_EXTRAS: Binding = Binding {
-    source: include_str!("typed_extras.js"),
-    hooks: &[],
-};
 pub(super) static PERIPHERALS: Binding = Binding {
     source: include_str!("peripherals.js"),
     hooks: &[super::peripherals::host, super::lazy::later],
@@ -108,19 +104,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
         ],
     )?;
 
-    lazy.defer(
-        ctx,
-        &TYPED_EXTRAS,
-        &[
-            (&g, "CSSUnparsedValue", HIDDEN),
-            (&g, "CSSImageValue", HIDDEN),
-            (&g, "CSSTransformValue", HIDDEN),
-            (&g, "CSSMatrixComponent", HIDDEN),
-            (&g, "CSSTranslate", HIDDEN),
-            (&g, "CSSScale", HIDDEN),
-            (&g, "CSSRotate", HIDDEN),
-        ],
-    )?;
+    super::inline_style::install_typed(ctx, lazy, p)?;
     let nav = g
         .get(boa_engine::js_string!("Navigator"), ctx)?
         .as_object()
