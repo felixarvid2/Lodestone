@@ -64,6 +64,40 @@ pub(super) fn define(
     })
 }
 
+// Permanent data properties are present even before the first use of media.
+fn constants(b: &mut Builder<'_>, names: &[&'static str]) {
+    for (n, &name) in names.iter().enumerate() {
+        b.static_property(JsString::from(name), n as u32, Attribute::empty());
+        b.property(JsString::from(name), n as u32, Attribute::empty());
+    }
+}
+
+fn track_constants(b: &mut Builder<'_>) {
+    constants(b, &["NONE", "LOADING", "LOADED", "ERROR"]);
+}
+
+fn media_constants(b: &mut Builder<'_>) {
+    constants(
+        b,
+        &[
+            "NETWORK_EMPTY",
+            "NETWORK_IDLE",
+            "NETWORK_LOADING",
+            "NETWORK_NO_SOURCE",
+        ],
+    );
+    constants(
+        b,
+        &[
+            "HAVE_NOTHING",
+            "HAVE_METADATA",
+            "HAVE_CURRENT_DATA",
+            "HAVE_FUTURE_DATA",
+            "HAVE_ENOUGH_DATA",
+        ],
+    );
+}
+
 /// Builds every interface and returns the prototypes the wrappers use.
 pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let dom_exception = super::web::exception_proto(ctx)?;
@@ -130,12 +164,22 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         ("meter", "HTMLMeterElement"),
         ("?", "HTMLUnknownElement"),
     ] {
-        let interface = define(ctx, name, Some(&html_element), |_| {})?;
+        let members: fn(&mut Builder<'_>) = if tags == "track" {
+            track_constants
+        } else {
+            |_| {}
+        };
+        let interface = define(ctx, name, Some(&html_element), members)?;
         for tag in tags.split_whitespace() {
             extra_html.insert(tag, interface.proto.clone());
         }
     }
-    let media = define(ctx, "HTMLMediaElement", Some(&html_element), |_| {})?;
+    let media = define(
+        ctx,
+        "HTMLMediaElement",
+        Some(&html_element),
+        media_constants,
+    )?;
     for (tag, name) in [("audio", "HTMLAudioElement"), ("video", "HTMLVideoElement")] {
         extra_html.insert(tag, define(ctx, name, Some(&media), |_| {})?.proto);
     }

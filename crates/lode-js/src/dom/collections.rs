@@ -1,24 +1,24 @@
-//! `HTMLCollection` (live) and `NodeList` (static).
+//! Live HTMLCollection views and live or static NodeList views.
 //!
-//! Both are the same native object, [`Collection`], behind a `Proxy` whose `get` and `has` traps
-//! give it indexed access (`list[0]`, `2 in list`); everything else is the interface prototype.
+//! Each collection has one native target behind a Proxy. Its traps provide
+//! indexed reads, membership and reflection for the current matches.
 //! Boa has no exotic-object hook a crate that forbids `unsafe` can use, so the proxy is the
 //! mechanism. Consequences: methods run with `this` set to the proxy, and [`this_collection`]
 //! finds the real object in a per-context weak map from proxy to target (never by a property
 //! read, which a page `Proxy` passed as `this` would see); a page accessor on the prototype gets
 //! the proxy as receiver, as for a platform object; `Object.getPrototypeOf(list)` is the interface
-//! prototype as usual; `Object.keys`,
-//! `Object.getOwnPropertyDescriptor(list, 0)` and `for ... in` do not see the indices (no
-//! `ownKeys` trap). Iteration (`values`, `Symbol.iterator`) walks a snapshot of the nodes taken
-//! when the iterator is created.
+//! prototype as usual. NodeList iterators read each position on demand. HTMLCollection
+//! iteration takes a snapshot when the iterator is created.
 //!
-//! A live collection recomputes its result on every access (there is no change counter to cache
-//! against, since the host also mutates the document), so `length` costs a walk of the subtree and
-//! `item(i)` a walk to the i-th match. A loop over a large live collection is therefore
-//! quadratic; copy it into an array first. Both kinds pin what they need (the root of a live one,
-//! every node of a static one), see the module documentation of [`crate::dom`].
+//! Live queries on tree structure and attributes can resume a forward index
+//! walk in the same revision. Other lists can depend on live form state and
+//! always recompute. See [`cursor`] for the invalidation rules.
+
+mod cursor;
+mod indexed;
 
 pub(super) mod radio;
+pub(super) mod snapshot;
 
 use std::rc::Rc;
 
@@ -35,15 +35,20 @@ use super::{Builder, Shared, getter, illegal, method, type_error, wrap};
 
 /// Per context, made before any page script: the collection behind each proxy, and the original
 /// `Reflect.get` (a page may replace the global one later).
-#[derive(Clone)]
 struct Unwrap {
+    handler: std::cell::OnceCell<JsObject>,
     targets: JsWeakMap,
     reflect_get: JsObject,
 }
 
+struct Iterators {
+    keys: JsObject,
+    entries: JsObject,
+}
+
 /// Captures what [`this_collection`] and the `get` trap need; call before any page script.
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    if ctx.get_data::<Unwrap>().is_some() {
+    if ctx.get_data::<Rc<Unwrap>>().is_some() {
         return Ok(());
     }
     let reflect_get = ctx
@@ -54,60 +59,42 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         .as_object()
         .ok_or_else(illegal)?
         .clone();
+    // Capture before the page can replace the Array prototype methods.
+    let array = ctx.intrinsics().constructors().array().prototype();
+    let keys = array
+        .get(js_string!("keys"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?;
+    let entries = array
+        .get(js_string!("entries"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?;
+    ctx.insert_data(Iterators { keys, entries });
     let targets = JsWeakMap::new(ctx);
-    ctx.insert_data(Unwrap {
+    indexed::install(ctx)?;
+    ctx.insert_data(Rc::new(Unwrap {
+        handler: std::cell::OnceCell::new(),
         targets,
         reflect_get,
-    });
+    }));
     Ok(())
 }
 
-fn unwrap_data(ctx: &Context) -> JsResult<Unwrap> {
-    ctx.get_data::<Unwrap>().cloned().ok_or_else(illegal)
+fn unwrap_data(ctx: &Context) -> JsResult<Rc<Unwrap>> {
+    ctx.get_data::<Rc<Unwrap>>().cloned().ok_or_else(illegal)
 }
 
 /// What a collection contains.
 pub(super) enum Source {
-    /// Elements below `root` named `name` (`getElementsByTagName`): HTML elements compare with
-    /// `lower`, others with `exact`; `*` matches all.
-    Tag {
-        root: NodeId,
-        lower: String,
-        exact: String,
-    },
-    /// Elements below `root` that have every class of `classes` (`getElementsByClassName`).
-    Class {
-        root: NodeId,
-        classes: Vec<String>,
-    },
-    Children {
-        root: NodeId,
-        elements: bool,
-    },
-    Named {
-        root: NodeId,
-        name: String,
-    },
-    Links {
-        root: NodeId,
-    },
-    Controls {
-        root: NodeId,
-    },
-    Options {
-        root: NodeId,
-    },
-    Labels {
-        root: NodeId,
-    },
-    Html {
-        root: NodeId,
-        kind: HtmlList,
-    },
-    /// A fixed list (`querySelectorAll`).
-    Static {
-        ids: Vec<NodeId>,
-    },
+    Tag { lower: String, exact: String },
+    Class { classes: Vec<String> },
+    Children { elements: bool },
+    Named { name: String },
+    Links,
+    Controls,
+    Options,
+    Labels,
+    Html { kind: HtmlList },
 }
 
 pub(super) enum HtmlList {
@@ -164,27 +151,12 @@ impl HtmlList {
 }
 
 impl Source {
-    fn root(&self) -> Option<NodeId> {
-        match self {
-            Source::Tag { root, .. }
-            | Source::Class { root, .. }
-            | Source::Children { root, .. }
-            | Source::Named { root, .. }
-            | Source::Html { root, .. }
-            | Source::Controls { root }
-            | Source::Options { root }
-            | Source::Labels { root }
-            | Source::Links { root } => Some(*root),
-            Source::Static { .. } => None,
-        }
-    }
-
     fn matches(&self, doc: &Document, el: NodeId) -> bool {
         let Some(e) = doc.element(el) else {
             return false;
         };
         match self {
-            Source::Tag { lower, exact, .. } => {
+            Source::Tag { lower, exact } => {
                 lower == "*"
                     || if e.namespace == Namespace::Html {
                         e.name.eq_ignore_ascii_case(lower)
@@ -192,105 +164,130 @@ impl Source {
                         e.name == *exact
                     }
             }
-            Source::Class { classes, .. } => classes.iter().all(|c| e.has_class(c)),
-            Source::Named { name, .. } => {
+            Source::Class { classes } => classes.iter().all(|c| e.has_class(c)),
+            Source::Named { name } => {
                 e.namespace == Namespace::Html && e.attr("name") == Some(name.as_str())
             }
-            Source::Links { .. } => {
+            Source::Links => {
                 e.namespace == Namespace::Html
                     && matches!(e.name.as_str(), "a" | "area")
                     && e.attr("href").is_some()
             }
             Source::Children { .. }
             | Source::Html { .. }
-            | Source::Controls { .. }
-            | Source::Options { .. }
-            | Source::Labels { .. }
-            | Source::Static { .. } => true,
+            | Source::Controls
+            | Source::Options
+            | Source::Labels => true,
         }
     }
 
-    /// The matching nodes in document order.
-    fn iter<'a>(&'a self, doc: &'a Document) -> Box<dyn Iterator<Item = NodeId> + 'a> {
+    // Form state, internals and option selectedness can change without
+    // advancing the tree revision. Opt in only the simple tree walks.
+    fn tree_only(&self) -> bool {
+        matches!(
+            self,
+            Source::Tag { .. }
+                | Source::Class { .. }
+                | Source::Named { .. }
+                | Source::Links
+                | Source::Children { .. }
+        )
+    }
+
+    /// The matching nodes in document order, optionally resuming after
+    /// a match from this same tree walk.
+    fn iter<'a>(
+        &'a self,
+        doc: &'a Document,
+        root: NodeId,
+        after: Option<NodeId>,
+    ) -> Box<dyn Iterator<Item = NodeId> + 'a> {
+        debug_assert!(after.is_none() || self.tree_only());
         match self {
-            Source::Html { root, kind } => Box::new(kind.ids(doc, *root).into_iter()),
-            Source::Static { ids } => Box::new(ids.iter().copied()),
-            Source::Controls { root } => {
-                Box::new(lode_dom::forms::form_controls(doc, *root).into_iter())
+            Source::Html { kind } => Box::new(kind.ids(doc, root).into_iter()),
+            Source::Controls => Box::new(lode_dom::forms::form_controls(doc, root).into_iter()),
+            Source::Options => Box::new(lode_dom::forms::options(doc, root).into_iter()),
+            Source::Labels => Box::new(super::forms::labels(doc, root).into_iter()),
+            Source::Children { elements } => {
+                let first = match after {
+                    None => doc.node(root).first_child(),
+                    Some(n) => doc.node(n).next_sibling(),
+                };
+                Box::new(
+                    std::iter::successors(first, move |&n| doc.node(n).next_sibling()).filter(
+                        move |&n| {
+                            !matches!(doc.data(n), NodeData::TemplateContents)
+                                && (!elements || doc.element(n).is_some())
+                        },
+                    ),
+                )
             }
-            Source::Options { root } => Box::new(lode_dom::forms::options(doc, *root).into_iter()),
-            Source::Labels { root } => Box::new(super::forms::labels(doc, *root).into_iter()),
-            Source::Children { root, elements } => {
-                Box::new(doc.children(*root).filter(move |&n| {
-                    !matches!(doc.data(n), NodeData::TemplateContents)
-                        && (!elements || doc.element(n).is_some())
-                }))
-            }
-            Source::Tag { root, .. }
-            | Source::Class { root, .. }
-            | Source::Named { root, .. }
-            | Source::Links { root } => {
-                Box::new(ElementsBelow::new(doc, *root).filter(move |&n| self.matches(doc, n)))
-            }
-        }
-    }
-}
-
-/// The native data of a collection object.
-#[derive(Trace, JsData)]
-pub(super) struct Collection {
-    #[unsafe_ignore_trace]
-    shared: Rc<Shared>,
-    #[unsafe_ignore_trace]
-    src: Source,
-}
-
-impl Finalize for Collection {
-    fn finalize(&self) {
-        match &self.src {
-            Source::Static { ids } => self.shared.release_later(ids),
-            s => {
-                if let Some(r) = s.root() {
-                    self.shared.release_later(&[r]);
+            Source::Tag { .. } | Source::Class { .. } | Source::Named { .. } | Source::Links => {
+                let mut walk = ElementsBelow::new(doc, root);
+                if let Some(prev) = after {
+                    walk.next = walk.after(prev);
                 }
+                Box::new(walk.filter(move |&n| self.matches(doc, n)))
             }
         }
     }
+}
+
+/// A live list keeps its root wrapper, which already owns a document pin.
+/// Adoption updates this exact wrapper, including for a nested root. A
+/// snapshot pins just its matches without creating all of their wrappers.
+#[derive(Trace, Finalize, JsData)]
+enum Collection {
+    Live {
+        root: JsValue,
+        #[unsafe_ignore_trace]
+        src: Source,
+        #[unsafe_ignore_trace]
+        cursor: cursor::Cursor,
+    },
+    Static(#[unsafe_ignore_trace] snapshot::Snapshot),
 }
 
 impl Collection {
-    fn named(&self, name: &str) -> JsResult<Option<NodeId>> {
-        if name.is_empty() {
+    // Resolve the root after any argument conversions. Return the document
+    // with the result so wrapping a node always uses the same arena.
+    fn read<R>(
+        &self,
+        f: impl FnOnce(&Document, Box<dyn Iterator<Item = NodeId> + '_>) -> R,
+    ) -> JsResult<(Rc<Shared>, R)> {
+        match self {
+            Self::Live { root, src, .. } => {
+                let (id, shared) = super::this_wrapper(root)?;
+                let result = super::read(&shared, id, |d| f(d, src.iter(d, id, None)))?;
+                Ok((shared, result))
+            }
+            Self::Static(_) => Err(illegal()),
+        }
+    }
+
+    fn named(&self, name: &str) -> JsResult<Option<(Rc<Shared>, NodeId)>> {
+        if name.is_empty() || matches!(self, Self::Static(_)) {
             return Ok(None);
         }
-        self.read(|doc| {
-            self.src.iter(doc).find(|&id| {
+        let (shared, found) = self.read(|doc, mut nodes| {
+            nodes.find(|&id| {
                 doc.element(id).is_some_and(|e| {
                     e.id() == Some(name)
                         || e.namespace == Namespace::Html && e.attr("name") == Some(name)
                 })
             })
-        })
-    }
-    /// Runs `f` on the document; a freed root is a stale error.
-    fn read<R>(&self, f: impl FnOnce(&Document) -> R) -> JsResult<R> {
-        let doc = self.shared.doc()?;
-        if self.src.root().is_some_and(|r| doc.get(r).is_none()) {
-            return Err(self.shared.stale());
-        }
-        Ok(f(&doc))
+        })?;
+        Ok(found.map(|n| (shared, n)))
     }
 
     fn len(&self) -> JsResult<usize> {
-        self.read(|d| self.src.iter(d).count())
-    }
-
-    fn item(&self, i: usize) -> JsResult<Option<NodeId>> {
-        self.read(|d| self.src.iter(d).nth(i))
-    }
-
-    fn ids(&self) -> JsResult<Vec<NodeId>> {
-        self.read(|d| self.src.iter(d).collect())
+        match self {
+            Self::Static(list) => Ok(list.members()?.len()),
+            Self::Live { root, src, cursor } => {
+                let (id, shared) = super::this_wrapper(root)?;
+                super::read(&shared, id, |d| cursor.len(&shared, d, id, src))
+            }
+        }
     }
 }
 
@@ -391,11 +388,18 @@ fn with_collection<R>(
 
 /// The wrapper of the `i`-th node, or `None` when there is none.
 fn item_value(target: &JsObject, i: usize) -> JsResult<Option<JsValue>> {
-    let (shared, id) = {
+    let found = {
         let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
-        (c.shared.clone(), c.item(i)?)
+        match &*c {
+            Collection::Static(list) => list.members()?.get(i).map(|p| p.resolve()).transpose()?,
+            Collection::Live { root, src, cursor } => {
+                let (id, shared) = super::this_wrapper(root)?;
+                let node = super::read(&shared, id, |d| cursor.item(&shared, d, id, src, i))?;
+                node.map(|id| (shared, id))
+            }
+        }
     };
-    id.map(|id| wrap(&shared, id)).transpose()
+    found.map(|(shared, id)| wrap(&shared, id)).transpose()
 }
 
 // Form and options collections expose non-shadowing ID/name properties.
@@ -405,17 +409,19 @@ fn named_control(target: &JsObject, key: &PropertyKey) -> JsResult<Option<(Rc<Sh
     };
     let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
     if !matches!(
-        c.src,
-        Source::Controls { .. }
-            | Source::Options { .. }
-            | Source::Tag { .. }
-            | Source::Links { .. }
-            | Source::Html { .. }
+        &*c,
+        Collection::Live {
+            src: Source::Controls
+                | Source::Options
+                | Source::Tag { .. }
+                | Source::Links
+                | Source::Html { .. },
+            ..
+        }
     ) {
         return Ok(None);
     }
-    Ok(c.named(&name.to_std_string_escaped())?
-        .map(|node| (c.shared.clone(), node)))
+    c.named(&name.to_std_string_escaped())
 }
 
 fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -437,8 +443,8 @@ fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     // The receiver is the proxy, the platform object, not the target: a page accessor on the
     // prototype chain must not get the collection behind it.
     let receiver = args.get(2).cloned().unwrap_or_default();
-    let reflect_get = unwrap_data(ctx)?.reflect_get;
-    reflect_get.call(
+    let data = unwrap_data(ctx)?;
+    data.reflect_get.call(
         &JsValue::undefined(),
         &[target.clone().into(), raw, receiver],
         ctx,
@@ -464,67 +470,52 @@ fn trap_has(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     ))
 }
 
-/// Pins `pins`, creates the collection object `src` with prototype `proto` and wraps it in the
-/// indexing proxy.
+/// Create a root-bound collection with the right public prototype.
 pub(super) fn live_list(
     ctx: &mut Context,
     shared: &Rc<Shared>,
+    root: NodeId,
     src: Source,
     html: bool,
 ) -> JsResult<JsValue> {
-    let root = src.root().ok_or_else(illegal)?;
     let proto = if html {
         &shared.protos.html_collection
     } else {
         &shared.protos.node_list
     };
-    make(ctx, shared, proto, &[root], src)
+    make(
+        ctx,
+        proto,
+        Collection::Live {
+            root: wrap(shared, root)?,
+            src,
+            cursor: cursor::Cursor::default(),
+        },
+    )
 }
 
-fn make(
-    ctx: &mut Context,
-    shared: &Rc<Shared>,
-    proto: &JsObject,
-    pins: &[NodeId],
-    src: Source,
-) -> JsResult<JsValue> {
-    {
-        let mut doc = shared.doc_mut()?;
-        for &id in pins {
-            if doc.get(id).is_none() {
-                return Err(shared.stale());
-            }
-        }
-        for &id in pins {
-            doc.pin(id);
-        }
-    }
-    // From here the target's finalizer owns the pins.
-    let target = JsObject::from_proto_and_data(
-        proto.clone(),
-        Collection {
-            shared: shared.clone(),
-            src,
-        },
-    );
-    // Not `JsProxy::builder`: its handler inherits from `Object.prototype`, where page code could
-    // put the traps left out here (`ownKeys`, `getOwnPropertyDescriptor`, ...) and get the target.
-    let handler = JsObject::with_null_proto();
-    let get = FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(trap_get))
-        .length(3)
-        .build();
-    handler.create_data_property_or_throw(js_string!("get"), get, ctx)?;
-    let has = FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(trap_has))
-        .length(2)
-        .build();
-    handler.create_data_property_or_throw(js_string!("has"), has, ctx)?;
+fn make(ctx: &mut Context, proto: &JsObject, data: Collection) -> JsResult<JsValue> {
+    let target = JsObject::from_proto_and_data(proto.clone(), data);
+    // A single private handler per realm. No trap uses its receiver.
+    // Build it on demand, with no inherited properties.
+    let registry = unwrap_data(ctx)?;
+    let handler = if let Some(handler) = registry.handler.get() {
+        handler.clone()
+    } else {
+        let handler = indexed::handler(ctx)?;
+        registry
+            .handler
+            .set(handler.clone())
+            .map_err(|_| illegal())?;
+        handler
+    };
     let proxy = ctx
         .intrinsics()
         .constructors()
         .proxy()
         .constructor()
         .construct(&[target.clone().into(), handler.into()], None, ctx)?;
-    unwrap_data(ctx)?.targets.set(&proxy, target.into(), ctx)?;
+    registry.targets.set(&proxy, target.into(), ctx)?;
     Ok(proxy.into())
 }
 
@@ -536,12 +527,10 @@ pub(super) fn new_by_tag_name(
     name: &str,
 ) -> JsResult<JsValue> {
     let src = Source::Tag {
-        root,
         lower: name.to_ascii_lowercase(),
         exact: name.to_owned(),
     };
-    let proto = shared.protos.html_collection.clone();
-    make(ctx, shared, &proto, &[root], src)
+    live_list(ctx, shared, root, src, true)
 }
 
 /// A live `HTMLCollection` of the elements below `root` that have all the classes in `names`
@@ -559,18 +548,14 @@ pub(super) fn new_by_class_name(
         .collect();
     classes.sort_unstable();
     classes.dedup();
-    let proto = shared.protos.html_collection.clone();
     if classes.is_empty() {
-        // Nothing can match: an empty static source needs no pin.
-        return make(ctx, shared, &proto, &[], Source::Static { ids: Vec::new() });
+        return make(
+            ctx,
+            &shared.protos.html_collection,
+            Collection::Static(snapshot::Snapshot::new(shared, Vec::new())?),
+        );
     }
-    make(
-        ctx,
-        shared,
-        &proto,
-        &[root],
-        Source::Class { root, classes },
-    )
+    live_list(ctx, shared, root, Source::Class { classes }, true)
 }
 
 /// A static `NodeList` of `ids`, which it pins.
@@ -579,9 +564,8 @@ pub(super) fn new_static_list(
     shared: &Rc<Shared>,
     ids: Vec<NodeId>,
 ) -> JsResult<JsValue> {
-    let proto = shared.protos.node_list.clone();
-    let pins = ids.clone();
-    make(ctx, shared, &proto, &pins, Source::Static { ids })
+    let snapshot = snapshot::Snapshot::new(shared, ids)?;
+    make(ctx, &shared.protos.node_list, Collection::Static(snapshot))
 }
 
 fn length(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -599,32 +583,78 @@ fn item(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     Ok(item_value(&t, index as usize)?.unwrap_or_else(JsValue::null))
 }
 
-/// The nodes as an array of wrappers (the snapshot iterators and `forEach` walk).
-fn snapshot(this: &JsValue, ctx: &mut Context) -> JsResult<(Rc<Shared>, Vec<NodeId>)> {
-    with_collection(this, ctx, |c| Ok((c.shared.clone(), c.ids()?)))
+/// Snapshot for HTMLCollection iteration, including state-dependent lists.
+fn snapshot(this: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsValue>> {
+    with_collection(this, ctx, |c| match c {
+        Collection::Static(list) => list
+            .members()?
+            .iter()
+            .map(|member| {
+                let (shared, id) = member.resolve()?;
+                wrap(&shared, id)
+            })
+            .collect(),
+        Collection::Live { .. } => {
+            let (shared, ids) = c.read(|_, nodes| nodes.collect::<Vec<_>>())?;
+            ids.into_iter().map(|id| wrap(&shared, id)).collect()
+        }
+    })
 }
 
-fn values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (shared, ids) = snapshot(this, ctx)?;
-    let items = ids
-        .into_iter()
-        .map(|id| wrap(&shared, id))
-        .collect::<JsResult<Vec<_>>>()?;
+fn html_values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let items = snapshot(this, ctx)?;
     let array = JsArray::from_iter(items, ctx);
     let values = ctx.intrinsics().objects().array_prototype_values();
     values.call(&array.into(), &[], ctx)
 }
 
+// Pass the public list to the original Array iterators. They read length
+// and the next index on each step. No private target escapes, even if a
+// page changes the list prototype after creating the iterator.
+fn keys(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_collection(this, ctx)?;
+    let f = ctx
+        .get_data::<Iterators>()
+        .ok_or_else(illegal)?
+        .keys
+        .clone();
+    f.call(this, &[], ctx)
+}
+
+fn entries(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_collection(this, ctx)?;
+    let f = ctx
+        .get_data::<Iterators>()
+        .ok_or_else(illegal)?
+        .entries
+        .clone();
+    f.call(this, &[], ctx)
+}
+
+fn values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_collection(this, ctx)?;
+    let f = ctx.intrinsics().objects().array_prototype_values();
+    f.call(this, &[], ctx)
+}
+
 fn for_each(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let target = this_collection(this, ctx)?;
     let Some(callback) = args.first().and_then(JsValue::as_callable) else {
         return Err(type_error(
             "Failed to execute 'forEach' on 'NodeList': parameter 1 is not of type 'Function'.",
         ));
     };
     let this_arg = args.get(1).cloned().unwrap_or_default();
-    let (shared, ids) = snapshot(this, ctx)?;
-    for (i, id) in ids.into_iter().enumerate() {
-        let node = wrap(&shared, id)?;
+    // Fix the initial length, but resolve each surviving position after
+    // earlier callbacks. Never borrow the list or document across script.
+    let len = target
+        .downcast_ref::<Collection>()
+        .ok_or_else(illegal)?
+        .len()?;
+    for i in 0..len {
+        let Some(node) = item_value(&target, i)? else {
+            break;
+        };
         callback.call(
             &this_arg,
             &[node, JsValue::from(i as f64), this.clone()],
@@ -647,27 +677,33 @@ pub(super) fn html_collection_members(b: &mut Builder<'_>) {
         if name.is_empty() {
             return Ok(JsValue::null());
         }
-        with_collection(this, ctx, |c| {
-            let found = c.named(&name)?;
-            super::wrap_opt(&c.shared, found)
-        })
+        let found = with_collection(this, ctx, |c| c.named(&name))?;
+        match found {
+            Some((s, n)) => wrap(&s, n),
+            None => Ok(JsValue::null()),
+        }
     });
     b.method(
-        boa_engine::NativeFunction::from_fn_ptr(values),
+        NativeFunction::from_fn_ptr(html_values),
         iterator_binding(),
         0,
     );
 }
 
-/// `NodeList.prototype`: `length`, `item`, `forEach`, `values` and iteration.
+/// `NodeList.prototype`: indexed access, `forEach` and value iterators.
 pub(super) fn node_list_members(b: &mut Builder<'_>) {
     getter(b, "length", length);
     method(b, "item", 1, item);
     method(b, "forEach", 1, for_each);
-    method(b, "values", 0, values);
-    b.method(
-        boa_engine::NativeFunction::from_fn_ptr(values),
-        iterator_binding(),
-        0,
-    );
+    method(b, "keys", 0, keys);
+    method(b, "entries", 0, entries);
+    let values =
+        FunctionObjectBuilder::new(b.context().realm(), NativeFunction::from_fn_ptr(values))
+            .name(js_string!("values"))
+            .length(0)
+            .build();
+    let attr =
+        boa_engine::property::Attribute::WRITABLE | boa_engine::property::Attribute::CONFIGURABLE;
+    b.property(js_string!("values"), values.clone(), attr);
+    b.property(JsSymbol::iterator(), values, attr);
 }

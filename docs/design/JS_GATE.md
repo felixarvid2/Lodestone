@@ -177,6 +177,31 @@ keeps all objects local to the realm. The first-use and eager comparison
 tests are in `crates/lode-js/tests/lazy_bindings.rs`. See
 [Lazy bindings](#lazy-bindings) for the surfaces and limitations.
 
+### Native tree operations and lazy form collections (2026-12-16)
+
+The follow-up profile attributed roughly 11.1 million instructions on a
+single page to loading `walk.js` and 16.9 million to `elements.js`. The
+table repeats the release fixture above on uninstrumented builds. The
+first row is the baseline immediately before this series.
+
+| Revision | One page | Page with 16 `srcdoc` frames |
+|---|---:|---:|
+| `4bccda7b` | 235,114,988 | 4,555,931,295 |
+| `ff2df7e9` | 224,733,108 | 4,371,473,333 |
+| `6d0d571f` | 212,772,223 | 4,170,898,251 |
+
+Native node comparisons, character edits and transfer operations replace
+`walk.js`. Traversal, XPath, ARIA and ranges share their captured operations
+within the realm. The form helpers retain small interceptors for a first
+`form.nameOfControl` or `select[0]` access. They create collection classes,
+proxies and caches on demand, even if a public property was replaced.
+The media and track constants are permanent native data properties.
+
+The full series saved 9.5% of the single-page instructions and 8.5% on the
+frame fixture. A script that uses a form collection pays for its installation
+on the first access. The two-context test in `lazy_bindings.rs` checks that
+an indexed lookup in one realm leaves the other realm's binding dormant.
+
 ### DOM micro-benchmark
 
 Fixture: a Rust arena of N = 10 000 nodes (parent, first child, next sibling, attributes) and one
@@ -368,8 +393,8 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
   `setAttribute`, `removeAttribute`; `documentElement`, `getElementById`, `createElement`,
   `createTextNode`, `createComment`; `getElementsByTagName` and `getElementsByClassName` (live
   `HTMLCollection`: `length`, `item`, indexed access, iteration), `querySelector` and
-  `querySelectorAll` (static `NodeList`: `length`, `item`, indexed access, `forEach`, `values`,
-  iteration) on `Document` and `Element`, matched by the cascade's own selector matcher
+  `querySelectorAll` (static `NodeList`: `length`, `item`, indexed access, `forEach`, `keys`,
+  `values`, `entries`, iteration) on `Document` and `Element`, matched by the cascade's own selector matcher
   (`lode_css::SelectorList`; a bad selector is a `SyntaxError` `DOMException`; no stylesheet or layout
   is needed, interaction states come from the document); `appendChild`, `insertBefore`, `removeChild`,
   `replaceChild`, `remove` with the DOM Standard's pre-insertion validity (`HierarchyRequestError`,
@@ -1004,7 +1029,13 @@ levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scri
 ### DOM traversal, mutation and document lifecycle
 
 The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a read-only
-`NamedNodeMap`. `children` and `childNodes` are live collections. Parent, child and
+`NamedNodeMap`. `children` and `childNodes` are live collections. NodeList iterators
+read each position when advanced, so a change to `childNodes` affects the next step
+while query results keep their fixed membership. `forEach` uses the initial length
+and visits the positions that still exist. `Object.keys`, `for...in` and property
+descriptors reflect the current indices of NodeList, HTMLCollection, form controls and
+option lists. Only the option collection permits indexed writes. An index is a
+virtual property, so the collections reject `preventExtensions`. Parent, child and
 sibling navigation, `contains`, `matches` and `closest` work on detached trees too.
 Selector matching shares the cascade matcher and its work budgets. `:scope` stays
 bound to the starting element throughout `closest`.
@@ -1037,7 +1068,11 @@ subtree observation, attribute filters and optional old values. `CharacterData.d
 and `textContent` both participate. The document records ancestry and adjacent siblings
 when a change happens. This queue drains separately from style invalidation. An observer
 can consume its records synchronously with `takeRecords()` or drop them with `disconnect()`.
-Otherwise the first pending records queue a microtask. Host edits reach the next script
+Otherwise the first pending records queue a microtask. Within a realm, `adoptNode`
+queues the source removal before transferring the nodes. An observer follows its target
+into the new document. Subtree observers on the old parent keep tracking a removed root
+until delivery. The 1024 removed-root limit per registration spans all documents.
+Host edits reach the next script
 checkpoint or `View::pump`. Excess records are dropped at the limits in `SECURITY_MODEL.md`.
 
 `matchMedia` uses the same media conditions as CSS, including resolution and the CSS
@@ -1570,7 +1605,7 @@ Synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows communicate by message passing), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, writable `Attr` objects,
-named property access on general HTML collections outside forms and options, `Object.keys` on collections,
+named property access on general HTML collections outside forms and options,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 

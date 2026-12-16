@@ -76,7 +76,8 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["DOMTokenList","DOMStringMap","Image","Audio","MediaError","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+    const lazy = ["HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
+        "DOMTokenList","DOMStringMap","Image","Audio","MediaError","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
@@ -178,6 +179,7 @@ fn touch(c: &mut Page) {
         "typeof Image",
         "typeof Audio",
         "typeof document.createElement('table').rows",
+        "typeof document.createElement('select').options",
         "typeof XMLSerializer",
         "typeof document.createElement('input').type",
         "typeof ValidityState",
@@ -410,6 +412,11 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
         "const v=document.createElement('video');v.volume=.5;v.load();v.error.message+v.volume",
         "const t=document.createElement('track');t.kind='captions';t.kind+new Audio().paused",
         "delete window.Image;document.createElement('img').decoding+typeof window.Image",
+        "const f=document.createElement('form');f.innerHTML='<input name=x>';String(f.x===f.elements[0])",
+        "const s=document.createElement('select');s.innerHTML='<option>x</option>';s[0].text+String(s.options instanceof HTMLOptionsCollection)",
+        "const s=document.createElement('select'),o=document.createElement('option');s[1]=o;String(s.item(1)===o)",
+        "delete HTMLSelectElement.prototype.options;const s=document.createElement('select');s.length=1;String(s[0]===s.item(0))+typeof s.options",
+        "delete window.Option;const e=document.createElement('progress');e.value=3;String(e.position)+typeof Option",
         "const t=document.createElement('table');t.insertRow().insertCell();String(t.rows.length)+t.rows[0].cells.length",
         "const x=document.createElement('td');x.colSpan=5;String(x.colSpan)+x.cellIndex",
         "delete HTMLTableElement.prototype.rows;const t=document.createElement('table');t.createTHead();typeof t.rows+typeof t.tHead",
@@ -623,6 +630,7 @@ fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
             "Object.freeze(Element.prototype);document.body.classList='x';document.body.classList[0]",
             "Object.freeze(HTMLImageElement.prototype);String(new Image(12).width)",
             "Object.freeze(HTMLMediaElement.prototype);const media=new Audio();media.volume=.4;String(media.volume)",
+            "Object.freeze(HTMLSelectElement.prototype);const s=document.createElement('select');s[0]=new Option('x');s.options[0].text",
             "Object.freeze(HTMLTableElement.prototype);const t=document.createElement('table');t.insertRow();String(t.rows.length)",
             "Object.freeze(Document.prototype);document.implementation.createHTMLDocument('x').title",
             "Object.freeze(HTMLInputElement.prototype);const field=document.createElement('input');field.type='text';field.placeholder='example';field.placeholder+field.type",
@@ -736,6 +744,7 @@ fn installing_never_calls_page_code() {
             "typeof document.createElement('img').naturalWidth",
             "typeof document.createElement('td').rowSpan",
             "typeof document.createElement('table').rows",
+            "typeof document.createElement('select').options",
             "typeof document.implementation",
             "typeof document.body.namespaceURI",
             "typeof document.body.inputMode",
@@ -1386,5 +1395,34 @@ fn the_picker_and_secure_device_apis_install_independently() {
             c.eval("typeof Object.getOwnPropertyDescriptor(globalThis,'FileList').get"),
             Ok(Value::String("function".into()))
         );
+    });
+}
+
+#[test]
+fn named_control_access_activates_only_the_local_collection_binding() {
+    on_big_stack(|| {
+        let mut a = context(false, Limits::default());
+        let mut b = context(false, Limits::default());
+        let pending = "typeof Object.getOwnPropertyDescriptor(globalThis,'Option').get";
+        assert_eq!(text(&mut a, pending), "function");
+        assert_eq!(
+            text(
+                &mut a,
+                "const s=document.createElement('select');s.length=1;String(s.selectedIndex)"
+            ),
+            "0"
+        );
+        assert_eq!(text(&mut a, pending), "function");
+        assert_eq!(text(&mut a, "String(s[0]===s.firstChild)"), "true");
+        assert_eq!(text(&mut a, pending), "undefined");
+        assert_eq!(text(&mut b, pending), "function");
+        assert_eq!(
+            text(
+                &mut b,
+                "const f=document.createElement('form');f.innerHTML='<input name=x>';String(f.x===f.firstChild)"
+            ),
+            "true"
+        );
+        assert_eq!(text(&mut b, pending), "undefined");
     });
 }

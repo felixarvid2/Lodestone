@@ -130,11 +130,18 @@ pin; the finalizer queues the unpin and `JsContext::sweep_wrappers` releases it 
 `dom.rs` and JS_GATE.md). So `a.parentNode === a.parentNode`, and a node that only script can reach
 stays alive across `Document::collect`.
 
-Anything else that holds `NodeId`s beyond one call (a collection, a future `Range` or
-`MutationObserver` record) must **pin them itself and release them in its own finalizer** the way
-`collections::Collection` does: `doc.pin(id)` at creation, `shared.release_later(&ids)` in
-`Finalize::finalize` (which must not touch the document). Otherwise the id can go stale or, worse,
-the slot can be reused by another node.
+A live collection holds a traced reference to the wrapper of its root. The wrapper owns
+the pin. Resolve the wrapper after argument conversion and use the same arena for the
+lookup and for wrapping the result. `adoptNode` can change both the document and the
+node ID of the root, including when an ancestor moves.
+
+Code that retains bare node IDs across calls must pin them at creation and queue the
+unpins for the next sweep. Static lists share a pin per distinct match. Their fixed
+membership can span multiple documents after adoption, even if a nested match has
+never had a wrapper. The per-document index holds only weak references. A transfer
+moves the pin to the new ID, and dropping the last member reference queues the
+unpin with `release_later`. Neither operation runs script. A finalizer must never
+borrow the document.
 
 ## Errors
 
@@ -170,13 +177,24 @@ partial answer.
 ## Collections
 
 `HTMLCollection` (live) and `NodeList` (static) are `collections::Collection` objects behind a
-`Proxy` that provides `list[i]` and `i in list`. Create one with `new_by_tag_name`,
+`Proxy` that provides `list[i]`, `i in list` and enumerable own indices. A private
+handler shared within the realm is allocated on first use. Virtual slots must never
+collide with real expandos. Reject indexed definitions and writes on a read-only
+list, deletion of a present index and attempts to make the proxy non-extensible.
+The specialized form proxies follow the same rules except for option writes, which
+go through the select edit hook. Create a list with `new_by_tag_name`,
 `new_by_class_name` or `new_static_list`; to add another live query add a `Source` variant and its
 `matches` arm. The proxy's handler has no prototype (built with the intrinsic `Proxy` constructor,
 not `JsProxy::builder`, whose handler inherits from `Object.prototype`; see "JavaScript shims").
-A live collection recomputes on every access (no change counter exists to cache
-against), so keep per-item work small. `this` of a collection method may be the proxy: use
-`this_collection`.
+Live children, tag, class, name and link queries store one forward position
+and the length when known. A loop reading increasing indices and `length`
+takes at most two walks of an unchanged tree. Going backwards restarts the
+walk. The root wrapper pins its component. Check its current document,
+node ID and `Document::tree_revision()` on every read, including a cache
+hit. The revision changes on host edits even if the mutation log is off.
+Never use this cursor for a query that can change on form state alone,
+such as selected options. `this` of a collection method may be the proxy:
+use `this_collection`.
 
 ## JavaScript shims
 
@@ -266,5 +284,5 @@ default `Limits`; do not raise them to make a test pass.
 `DocumentFragment` and `template.content`, `Attr`/`attributes`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`,
 `id`/`className`/`classList`, `style`, `HTMLCollection.namedItem`, named access,
-`Object.keys` on collections, `CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,
+`CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,
 `document.title`. Each is a normal addition following this page.

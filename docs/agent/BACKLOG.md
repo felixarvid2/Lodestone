@@ -2611,24 +2611,25 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   workers (each with its own origin and CSP check), and `Blob` request bodies for `fetch` and XHR.
   From the review of the frame work: the comment on `FrameSheets.base` goes stale when a
   frame's `<base>` changes, and image fetches can start again after `View::stop`.
-- [ ] (claude session) Make starting a script context cheaper. Each context parses the
+- [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`
   profile), which took 16 scripted frames from 10 s to 1.2 s, but the cost per context is
   still there. Measure the release cost, then share the parsed bindings between contexts or
   install rarely used ones on first use, without letting one context reach another's objects.
   Each realm now installs more bindings on first use. The release
-  `script_startup` fixture went from 523M to 235M instructions for one
-  context and from 9.58B to 4.56B for a page with 16 srcdoc frames
-  (`585eab9a` to `6dc9fe73`). The measurements and first-use tradeoffs
+  `script_startup` fixture went from 523M to 213M instructions for one
+  context and from 9.58B to 4.17B for a page with 16 srcdoc frames
+  (`585eab9a` to `6d0d571f`). The measurements and first-use tradeoffs
   are in `docs/design/JS_GATE.md`.
   Geometry, fonts, idle callbacks, the custom registry, fetch wrappers,
   navigation, editing, controls, media and token reflection now install
   lazily. Host delivery uses private drivers and original operations.
-  Profile the remaining eager work, including the shared tree
-  operations in `walk.js` and the select and form collection setup in
-  `elements.js`. Objects must stay local to the realm. Sharing parsed
-  bindings would require changes in Boa 0.22 and remains deferred.
+  The follow-up profile identified tree and collection setup. Native
+  tree operations now replace `walk.js`. Form and select collections
+  install on first use, including a named read or an indexed write.
+  Each realm retains its own original operations and class objects.
+  Sharing parsed bindings would require changes in Boa 0.22 and remains deferred.
 - [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
   option tables, and the native collections' proxy built with a prototype-less handler (see
   "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
@@ -2637,7 +2638,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   any page script in the audited shims, prototype-less state records, collections unwrapped
   through a host weak map with the proxy as receiver, and CSSOM and Typed OM objects made without
   running a superclass the page can swap (`lode-js/tests/call_time_builtins.rs`).
-- [ ] (claude session) Shim hardening, third part: audit the remaining shims for internal objects
+- [x] (claude session) Shim hardening, third part: audit the remaining shims for internal objects
   handed to page-replaceable built-ins or a swapped superclass. Done (claude session, part 3a):
   fetch, `Headers`, `FormData`, `Request`/`Response`, XHR, abort, reader, transfer, blob, clone,
   cookies, idle, user timing, the timeline's entry buffers, highlights (ranges), custom elements,
@@ -2685,8 +2686,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Highlight set and registry iterators. Registration checks its receiver,
   and Highlight constructs the original EventTarget. URL components, ARIA,
   control validation and table edits also use their original operations.
-  Check the remaining public collection reads and page-replaceable
-  methods in the select, option and form collection helpers in `elements.js`.
+  Form lookups, radio state, option edits and progress calculations
+  use native data or captured operations. Tests in `platform25.rs` and
+  `lazy_bindings.rs` cover replaced methods, constructors, accessors,
+  frozen prototypes and a named lookup before any collection access.
+- [ ] (claude session) Reconcile the 10,000-option creation request limit
+  with the 512-node control scan used for reading a select. Check repeated
+  length changes, indexed writes, optgroups, selectedness and submission
+  on large lists. Keep the form and layout work bounded across all callers.
 
 ## Engine work, part 18 (Claude sessions)
 

@@ -116,6 +116,63 @@ const PROBES: &[&str] = &[
         select.remove(k);
         return f.elements[0]===select&&choices.length===k&&option.parentNode===null;
     "#,
+    r#"
+        const doc=new DOMParser().parseFromString("<main></main>","text/html");
+        const root=document.createElement("section");
+        root.innerHTML="<p><b></b></p><p><b></b></p>";
+        const all=root.querySelectorAll("p,b"), k=(n+m)&1;
+        const chosen=root.children[k], live=root.getElementsByTagName("b");
+        doc.adoptNode(chosen);
+        if(live.length!==1||all.length!==4||all[2*k]!==chosen
+            ||all[2*k+1]!==chosen.firstChild)return false;
+        document.adoptNode(chosen);
+        root.prepend(chosen);
+        return live.length===2&&live[0]===all[2*k+1]&&all.item(2*k)===chosen;
+    "#,
+    r#"
+        const doc=new DOMParser().parseFromString("<main></main>","text/html");
+        const f=document.createElement("form");
+        f.innerHTML="<select name=x><option>A</option></select>";
+        const controls=f.elements, list=controls.x.options;
+        doc.adoptNode(f);
+        const first=list[0];
+        first.textContent=String(n);
+        document.adoptNode(f);
+        list.add(new Option(String(m)));
+        return controls.namedItem("x")===f.firstChild&&list[0]===first
+            &&list.length===2&&list[0].textContent===String(n)&&list[1].text===String(m);
+    "#,
+    r#"
+        const doc=new DOMParser().parseFromString("<main></main>","text/html");
+        const root=document.createElement("div"),child=document.createElement("i");
+        root.appendChild(child);
+        child.id=String(n);
+        const mo=new MutationObserver(()=>{});
+        mo.observe(root,{childList:true,subtree:true,attributes:true});
+        mo.observe(child,{attributeOldValue:true});
+        doc.adoptNode(child);
+        child.id="id"+m;
+        const rs=mo.takeRecords();
+        mo.disconnect();
+        return rs.length===2&&rs[0].target===root&&rs[0].removedNodes[0]===child
+            &&rs[1].target===child&&rs[1].oldValue===String(n);
+    "#,
+    r#"
+        const doc=new DOMParser().parseFromString("<main></main>","text/html");
+        const root=document.createElement("div");
+        root.innerHTML="<b>one</b><i>two</i>";
+        const elem=root.children[(n+m)&1], t=elem.firstChild, old=t.data;
+        const mo=new MutationObserver(()=>{});
+        mo.observe(root,{subtree:true,characterDataOldValue:true});
+        doc.adoptNode(elem);
+        t.appendData(String(n));
+        document.adoptNode(t);
+        t.data=String(m);
+        const rs=mo.takeRecords();
+        mo.disconnect();
+        return rs.length===2&&rs[0].target===t&&rs[1].target===t
+            &&rs[0].oldValue===old&&rs[1].oldValue===old+n;
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {

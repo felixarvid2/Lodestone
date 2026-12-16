@@ -222,7 +222,16 @@ pub(super) fn transfer(
     }
     if adopt {
         from.detach(id);
-        for ((old, _, _), &new) in nodes.into_iter().zip(&ids) {
+        // Capture the source removal while it still refers to the original
+        // wrapper. Drain destination copy operations before moving any
+        // registrations. Harvest only queues records, never runs callbacks.
+        drop(from);
+        drop(to);
+        let queued = crate::dom::observer::harvest(ctx);
+        let mut to = dest.doc_mut()?;
+        let moved = nodes.iter().map(|n| n.0).zip(ids.iter().copied());
+        for (old, new) in moved.clone() {
+            source.snapshots.transfer(old, &dest, &mut to, new);
             let Some(weak) = source.map.borrow_mut().remove(&old) else {
                 continue;
             };
@@ -237,8 +246,12 @@ pub(super) fn transfer(
                 dest.map.borrow_mut().insert(new, weak);
             }
         }
+        drop(to);
+        crate::dom::observer::adopted(ctx, &source, &dest, moved)?;
+        queued?;
+    } else {
+        drop(to);
+        drop(from);
     }
-    drop(to);
-    drop(from);
     wrap(&dest, ids[0])
 }

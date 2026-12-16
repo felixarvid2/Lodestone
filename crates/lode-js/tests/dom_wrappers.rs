@@ -686,3 +686,268 @@ fn rejected_text_edits_keep_the_old_value_ranges_and_observation_queue() {
         );
     }
 }
+
+#[test]
+fn live_collections_retain_the_current_root_only() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        r#"
+        var live, descendants;
+        (function() {
+            const parent=document.getElementById("a");
+            live=parent.children;
+            descendants=parent.getElementsByTagName("*");
+            const dest=new DOMParser().parseFromString("<main/>","text/html");
+            dest.adoptNode(parent);
+        })();
+    "#,
+    )
+    .unwrap();
+    c.collect_garbage();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.take_mutations();
+        assert!(!d.is_pinned(f.a));
+        assert!(d.collect() >= 4);
+        assert!(d.get(f.a).is_none());
+    }
+    assert_eq!(
+        c.eval(
+            r#"
+        (function(){
+            const child=live[0], parent=child.parentElement;
+            if(child!==descendants.item(0)||parent.children!==live)return false;
+            if(parent.ownerDocument===document)return false;
+            document.body.appendChild(document.adoptNode(parent));
+            return parent.children===live && live[0]===child && child.ownerDocument===document;
+        })()
+    "#
+        ),
+        Ok(Value::Bool(true))
+    );
+    c.collect_garbage();
+    let id = f.doc.borrow().node(f.body).last_child().unwrap();
+    assert!(f.doc.borrow().is_pinned(id));
+    c.eval("document.getElementById('a').remove(); live=descendants=null; true")
+        .unwrap();
+    c.collect_garbage();
+    let mut d = f.doc.borrow_mut();
+    d.take_mutations();
+    assert!(!d.is_pinned(id));
+    assert!(d.collect() >= 4);
+    assert!(d.get(id).is_none());
+}
+
+#[test]
+fn shared_static_members_survive_nested_moves_and_release_their_pins() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        r#"
+        var one=document.querySelectorAll("b"), two=document.querySelectorAll("p,b");
+        (function() {
+            const parent=document.getElementById("a");
+            const dest=new DOMParser().parseFromString("<main/>","text/html");
+            dest.adoptNode(parent);
+        })()
+    "#,
+    )
+    .unwrap();
+    // The nested b had no wrapper during adoption. The original component
+    // must be collectible even while the two result sets are reachable.
+    c.collect_garbage();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.take_mutations();
+        assert!(!d.is_pinned(f.a));
+        assert!(!d.is_pinned(f.b));
+        assert!(d.collect() >= 4);
+    }
+    assert_eq!(c.eval(r#"
+        (function(){
+            const b=one.item(0), parent=two[0];
+            if(b!==two[1] || b.parentElement!==parent || parent.ownerDocument===document)return false;
+            document.body.appendChild(document.adoptNode(parent));
+            return b===one[0] && b.ownerDocument===document && two[1]===b;
+        })()
+    "#),Ok(Value::Bool(true)));
+    c.eval("two=null; document.getElementById('a').remove(); true")
+        .unwrap();
+    c.collect_garbage();
+    let id = {
+        let mut d = f.doc.borrow_mut();
+        d.take_mutations();
+        d.collect();
+        (0..d.len())
+            .filter_map(|i| d.id_at(i))
+            .find(|&n| d.is_element(n, "b"))
+            .unwrap()
+    };
+    assert!(f.doc.borrow().is_pinned(id));
+    assert_eq!(c.eval("one[0].textContent"), s("bold"));
+    c.eval("one=null; true").unwrap();
+    c.collect_garbage();
+    let mut d = f.doc.borrow_mut();
+    assert!(!d.is_pinned(id));
+    d.collect();
+    assert!(d.get(id).is_none());
+}
+
+#[test]
+fn overlapping_snapshots_pin_matches_without_building_node_wrappers() {
+    let f = fixture();
+    let ids = {
+        let mut d = f.doc.borrow_mut();
+        (0..2048)
+            .map(|_| {
+                let n = d.create_element("span", vec![]);
+                d.append_child(f.a, n).unwrap();
+                n
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut c = ctx_with(&f);
+    let initial = c.tracked_wrappers();
+    assert_eq!(c.eval("var a1=document.querySelectorAll('span'),a2=document.querySelectorAll('p span');a1.length+a2.length"),Ok(Value::Number(4096.)));
+    assert_eq!(c.tracked_wrappers(), initial);
+    c.eval("document.getElementById('a').remove();a1=null;true")
+        .unwrap();
+    c.collect_garbage();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.take_mutations();
+        d.collect();
+        assert!(ids.iter().all(|&id| d.is_pinned(id)));
+    }
+    assert_eq!(c.eval("a2[2047].tagName"), s("SPAN"));
+    c.eval("a2=null;true").unwrap();
+    c.collect_garbage();
+    let mut d = f.doc.borrow_mut();
+    d.collect();
+    assert!(ids.iter().all(|&id| d.get(id).is_none()));
+}
+
+#[test]
+fn failed_observation_cannot_register_a_hidden_target() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var root=document.body, a=root.firstChild, missed=0, mo=new MutationObserver(r=>missed+=r.length)").unwrap();
+    {
+        let _read = f.doc.borrow();
+        assert!(c.eval("mo.observe(a,{attributes:true})").is_err());
+    }
+    c.eval(
+        "var other=new MutationObserver(()=>{});other.observe(root,{childList:true});a.title='one'",
+    )
+    .unwrap();
+    assert_eq!(c.eval("missed"), Ok(Value::Number(0.0)));
+    c.eval("mo.observe(a,{attributes:true});a.title='two'")
+        .unwrap();
+    assert_eq!(c.eval("missed"), Ok(Value::Number(1.0)));
+}
+
+#[test]
+fn observer_logging_stops_on_a_source_with_no_remaining_targets() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var root=document.body,a=root.firstChild,seen=0,mo=new MutationObserver(r=>seen+=r.length);mo.observe(a,{attributes:true})").unwrap();
+    c.eval(
+        "var inert=new DOMParser().parseFromString('<main></main>','text/html');inert.adoptNode(a)",
+    )
+    .unwrap();
+    {
+        let mut d = f.doc.borrow_mut();
+        let n = d.create_text("unobserved");
+        d.append_child(f.body, n).unwrap();
+        assert!(!d.has_observations());
+    }
+    c.eval("document.adoptNode(a);root.appendChild(a)").unwrap();
+    {
+        let mut d = f.doc.borrow_mut();
+        let moved = d.node(f.body).last_child().unwrap();
+        assert_ne!(moved, f.a);
+        d.set_attribute(moved, "title", "new");
+        assert!(d.has_observations());
+    }
+    c.eval("0").unwrap();
+    assert_eq!(c.eval("seen"), Ok(Value::Number(1.0)));
+}
+
+#[test]
+fn live_indices_follow_host_edits_even_without_a_mutation_log() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var p=document.getElementById('a'), kids=p.children, all=p.childNodes, tags=p.getElementsByTagName('*'), classes=document.getElementsByClassName('x')").unwrap();
+    assert_eq!(
+        c.eval("kids.length===1 && kids[0]===tags[0] && all[1]===kids[0] && classes.length===1 && classes[0]===p"),
+        Ok(Value::Bool(true))
+    );
+    {
+        let mut d = f.doc.borrow_mut();
+        let other = d.create_element("i", vec![Attribute::new("class", "x")]);
+        d.insert_before(f.a, other, Some(f.text)).unwrap();
+        d.remove_attribute(f.a, "class");
+        assert!(!d.has_pending_mutations());
+    }
+    assert_eq!(
+        c.eval("kids.length===2 && tags[0]===kids[0] && kids[0]===all[0] && kids[1]===all[2] && classes.length===1 && classes[0]===kids[0]"),
+        Ok(Value::Bool(true))
+    );
+    {
+        let mut d = f.doc.borrow_mut();
+        d.enable_mutation_log();
+        d.detach(f.b);
+        d.take_mutations();
+    }
+    assert_eq!(
+        c.eval("kids.length===1 && tags.item(1)===null && all.length===2 && !(2 in all)"),
+        Ok(Value::Bool(true))
+    );
+}
+
+#[test]
+fn cached_lengths_and_indices_honor_exclusive_host_access() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var list=document.body.children; list.length; list[0]")
+        .unwrap();
+    let _hold = f.doc.borrow_mut();
+    for expr in ["list.length", "list.item(0)", "list[0]", "0 in list"] {
+        assert!(c.eval(expr).is_err(), "{expr}");
+    }
+}
+
+#[test]
+fn node_list_iterators_only_wrap_the_nodes_they_return() {
+    let f = fixture();
+    let first = {
+        let mut d = f.doc.borrow_mut();
+        let mut first = None;
+        for _ in 0..2048 {
+            let n = d.create_element("span", vec![]);
+            first.get_or_insert(n);
+            d.append_child(f.a, n).unwrap();
+        }
+        first.unwrap()
+    };
+    let mut c = ctx_with(&f);
+    let initial = c.tracked_wrappers();
+    assert_eq!(
+        c.eval("var result=document.querySelectorAll('span'), entries=result.entries(), values=result.values();Array.from(result.keys()).length"),
+        Ok(Value::Number(2048.0))
+    );
+    assert_eq!(c.tracked_wrappers(), initial);
+    c.eval("result=null;true").unwrap();
+    c.collect_garbage();
+    assert!(f.doc.borrow().is_pinned(first));
+    assert_eq!(
+        c.eval("var pair=entries.next().value;pair[0]===0 && pair[1]===values.next().value"),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(c.tracked_wrappers(), initial + 1);
+    c.eval("entries=values=pair=null;true").unwrap();
+    c.collect_garbage();
+    assert_eq!(c.tracked_wrappers(), initial);
+    assert!(!f.doc.borrow().is_pinned(first));
+}
