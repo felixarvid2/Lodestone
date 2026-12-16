@@ -533,3 +533,59 @@ fn text_control_selection_uses_the_original_interface() {
 "###,
     );
 }
+
+#[test]
+fn typed_lists_keep_top_level_components_and_check_the_receiver() {
+    check(
+        r###"
+ const v=CSSStyleValue.parseAll("font-family",'"Smith, Doe", serif');
+ ok(v.length===2&&String(v[0])==='"Smith, Doe"'&&v[1].value==="serif","quoted");
+ ok(String(CSSStyleValue.parse("font-family",'"Smith, Doe", serif'))==='"Smith, Doe"',"first");
+ const gradients=CSSStyleValue.parseAll("background-image","linear-gradient(red, blue), url(a.png)");
+ ok(gradients.length===2&&gradients[0] instanceof CSSImageValue&&gradients[1] instanceof CSSImageValue,"images");
+ const map=a.attributeStyleMap;
+ map.set("font-family",'"One, Two"');map.append("font-family","serif");
+ ok(map.getAll("font-family").length===2,"map");
+ const log=[];map.forEach((values,key,self)=>log.push(key,values.length,self===map));
+ ok(log.join()==="font-family,2,true","forEach");
+ map.set("--raw","a,b,c");ok(map.getAll("--raw").length===1,"unparsed");
+ const ro=a.computedStyleMap();
+ throws("TypeError",()=>StylePropertyMap.prototype.set.call(ro,"color","red"));
+ throws("TypeError",()=>StylePropertyMap.prototype.clear.call(ro));
+ throws("TypeError",()=>map.get.call({},"width"));
+ throws("QuotaExceededError",()=>map.set("--raw","x".repeat(65534),"y"));
+ throws("QuotaExceededError",()=>CSSStyleValue.parse("font-family","a,".repeat(256)+"b"));
+ throws("QuotaExceededError",()=>CSSStyleValue.parse("--raw","a".repeat(65537)));
+ ok(String(map.get("--raw"))==="a,b,c","atomic");
+ map.set("font-family","a,".repeat(255)+"b");
+ throws("QuotaExceededError",()=>map.append("font-family","extra"));
+ ok(map.getAll("font-family").length===256,"append preserves prior value");
+"###,
+    );
+}
+
+#[test]
+fn typed_math_uses_live_magnitudes_and_private_unit_groups() {
+    check(
+        r###"
+ const p=CSS.px(2),value=p.add(CSS.in(1)).sub(CSS.px(2));
+ ok(value.to("px").value===96,"initial");
+ p.value=8;
+ ok(value.to("px").value===102,"live");
+ ok(CSS.in(2).div(CSS.px(16)).to("number").value===12,"cancelled");
+ ok(CSS.px(1).mul(CSS.ms(200)).div(CSS.s(1)).to("px").value===.2,"compound");
+ const nested=value.add(CSS.percent(30)).sub(CSS.percent(5));
+ const a=nested.toSum("percent","px").values;
+ ok(a.length===2&&a[0].value===25&&a[1].value===102,"mixed sum");
+ throws("TypeError",()=>nested.to("px"));
+ throws("TypeError",()=>nested.toSum("in"));
+ throws("TypeError",()=>CSS.em(3).div(CSS.px(2)).to("number"));
+ throws("TypeError",()=>CSS.px(3).div(0).to("px"));
+ throws("QuotaExceededError",()=>p.add(...Array(32).fill(p)));
+ throws("QuotaExceededError",()=>p.toSum(...Array(33).fill("px")));
+ const long=CSS.px(1);
+ Object.defineProperty(long,"toString",{value:()=>"x".repeat(65536)});
+ throws("QuotaExceededError",()=>String(long.add(p)));
+"###,
+    );
+}

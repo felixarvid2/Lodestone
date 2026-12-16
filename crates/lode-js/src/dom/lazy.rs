@@ -79,7 +79,7 @@ static BINDINGS: &[&Binding] = &[
     &super::media::MEDIA,
     &super::extras::TRACKS,
     &super::extras::PERIPHERALS,
-    &super::extras::TYPED_EXTRAS,
+    &super::inline_style::TYPED,
     &super::extras::TRUSTED,
     &super::extras::POLICY,
     &super::extras::SANITIZER,

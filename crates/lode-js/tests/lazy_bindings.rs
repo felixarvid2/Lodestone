@@ -76,7 +76,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
+    const lazy = ["CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSRule", "CSSRuleList",
@@ -364,6 +364,11 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 #[test]
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
+        "String(CSS.px(2).value)",
+        "CSS.px=3; typeof CSSStyleValue+CSS.px",
+        "delete CSS.in; typeof CSSMathSum + typeof CSS.in",
+        "typeof document.body.attributeStyleMap",
+        "typeof document.body.computedStyleMap()",
         "typeof ImageData + typeof CanvasGradient",
         "String(new ImageData(2, 1).data.length)",
         "String(document.querySelector('canvas').width)",
@@ -610,6 +615,10 @@ fn installing_never_calls_page_code() {
             "typeof ReportingObserver",
             "typeof TrustedHTML",
             "typeof CSSTransformValue",
+            "typeof CSS.px",
+            "typeof CSSMathSum",
+            "typeof canvas.attributeStyleMap",
+            "typeof canvas.computedStyleMap()",
             "typeof Gamepad",
             "typeof SpeechSynthesis",
             "typeof navigator.getGamepads",
@@ -758,5 +767,21 @@ fn gamepad_exposure_requires_a_secure_context_even_after_voice_delivery() {
             assert_eq!(text(&mut c, probe), "true,true,true,true,true,function");
             assert_eq!(text(&mut c, "String(navigator.getGamepads().length)"), "0");
         }
+    });
+}
+
+#[test]
+fn typed_factories_keep_their_names_order_and_units() {
+    on_big_stack(|| {
+        let mut eager = context(true, Limits::default());
+        let mut lazy = context(false, Limits::default());
+        let names = "Object.keys(CSS).filter(k=>k!=='highlights').join(',')";
+        let before = text(&mut eager, names);
+        assert_eq!(text(&mut lazy, names), before);
+        let use_units =
+            r#"Object.keys(CSS).filter(k=>k!=='highlights').map(k=>CSS[k](1).unit).join(',')"#;
+        assert_eq!(text(&mut eager, use_units), before);
+        assert_eq!(text(&mut lazy, use_units), before);
+        assert_eq!(text(&mut lazy, names), before);
     });
 }

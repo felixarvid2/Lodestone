@@ -50,7 +50,15 @@
     // Made by matrix.js, which runs before this.
     record.DOMMatrix = DOMMatrix;
     record.css=CSS;
-    record.styleValue=CSSStyleValue;
+    record.arrayKeys = base.uncurry(Array.prototype.keys);
+    record.arrayEntries = base.uncurry(Array.prototype.entries);
+    record.matrixFrom = base.bind(DOMMatrix.fromMatrix, DOMMatrix);
+    record.matrixMultiply = base.uncurry(DOMMatrix.prototype.multiply);
+    record.computedStyle = getComputedStyle;
+    const declaration = CSSStyleDeclaration.prototype;
+    record.computedGet = base.uncurry(declaration.getPropertyValue);
+    record.computedItem = base.uncurry(declaration.item);
+    record.computedSize = base.uncurry(base.getOwnPropertyDescriptor(declaration, "length").get);
     record.styleOf = base.uncurry(base.getOwnPropertyDescriptor(Element.prototype, "style").get);
     return base.freeze(record);
 })

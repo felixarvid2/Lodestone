@@ -81,6 +81,84 @@ fn operation(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     Ok(result)
 }
 
+fn value_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let source = args
+        .first()
+        .and_then(JsValue::as_string)
+        .filter(|s| s.len() <= 65536)
+        .ok_or_else(illegal)?;
+    let transforms = args.get(1).is_some_and(JsValue::to_boolean);
+    let Some(parts) = InlineStyle::value_parts(&source.to_std_string_lossy(), transforms, 256)
+    else {
+        return Ok(JsValue::null());
+    };
+    Ok(JsArray::from_iter(parts.into_iter().map(|s| JsString::from(s).into()), ctx).into())
+}
+
+pub(super) static TYPED: super::lazy::Binding = super::lazy::Binding {
+    source: concat!(
+        "(function(P,share,valid,parts){\n",
+        include_str!("typed.js"),
+        "(P,share,valid,parts,",
+        include_str!("typed_numeric.js"),
+        ",",
+        include_str!("typed_extras.js"),
+        ")})",
+    ),
+    hooks: &[valid, value_parts],
+};
+
+pub(super) fn install_typed(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    p: &super::Protos,
+) -> JsResult<()> {
+    use super::lazy::{ENUMERABLE, HIDDEN, METHOD};
+    let g = ctx.global_object();
+    let css = g
+        .get(boa_engine::js_string!("CSS"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let classes = [
+        "CSSStyleValue",
+        "CSSKeywordValue",
+        "CSSNumericValue",
+        "CSSUnitValue",
+        "CSSMathValue",
+        "CSSMathSum",
+        "CSSMathProduct",
+        "CSSMathNegate",
+        "CSSMathInvert",
+        "CSSMathMin",
+        "CSSMathMax",
+        "CSSMathClamp",
+        "CSSUnparsedValue",
+        "CSSImageValue",
+        "CSSTransformValue",
+        "CSSMatrixComponent",
+        "CSSTranslate",
+        "CSSScale",
+        "CSSRotate",
+        "StylePropertyMap",
+        "StylePropertyMapReadOnly",
+    ];
+    let units = [
+        "px", "in", "cm", "mm", "Q", "pt", "pc", "deg", "grad", "turn", "rad", "s", "ms", "Hz",
+        "kHz", "dppx", "dpi", "dpcm", "number", "percent", "em", "rem", "ex", "rex", "ch", "rch",
+        "cap", "rcap", "ic", "ric", "lh", "rlh", "fr", "vw", "vh", "vi", "vb", "vmin", "vmax",
+        "svw", "svh", "svi", "svb", "svmin", "svmax", "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax",
+        "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
+    ];
+    let mut surface: Vec<_> = classes.into_iter().map(|name| (&g, name, HIDDEN)).collect();
+    surface.extend(units.into_iter().map(|name| (&css, name, ENUMERABLE)));
+    surface.extend([
+        (&p.element, "attributeStyleMap", HIDDEN),
+        (&p.element, "computedStyleMap", METHOD),
+    ]);
+    lazy.defer(ctx, &TYPED, &surface)?;
+    Ok(())
+}
+
 fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let arg = |i: usize| {
         args.get(i)
@@ -107,6 +185,5 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         .as_callable()
         .ok_or_else(illegal)?
         .call(&JsValue::undefined(), &[api.into()], ctx)?;
-    super::platform::factory(ctx, include_str!("typed.js"), &[valid])?;
     Ok(())
 }

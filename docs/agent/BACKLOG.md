@@ -2652,7 +2652,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   when their public constructors have a different parent. Media selection and live WebVTT
   lists use original getters, private lists and captured event targets. Locale helpers use
   captured formatting algorithms and private, type-checked formatter state. Text selection
-  reads the native value and the editor's direction through captured accessors.
+  reads the native value and the editor's direction through captured accessors. Typed OM
+  installs lazily and uses captured accessors, private unit tables and indexed operands.
   Left: the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
 

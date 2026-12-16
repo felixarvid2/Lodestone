@@ -1489,3 +1489,40 @@ fn media_selection_and_text_tracks_use_original_getters_and_event_targets() {
         );
     });
 }
+
+#[test]
+fn typed_computation_and_maps_keep_internal_values_off_mutable_builtins() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            let calls=0;
+            const p=document.getElementById("p");
+            function trap(){calls++;throw Error("unexpected hook")}
+            Array.prototype.map=Array.prototype.reduce=Array.prototype.push=Array.prototype.unshift=trap;
+            Array.prototype[Symbol.iterator]=WeakMap.prototype.get=WeakMap.prototype.set=trap;
+            String.prototype.trim=String.prototype.toLowerCase=RegExp.prototype.exec=trap;
+            Object.defineProperty(p,"style",{get:trap});
+            Object.defineProperty(Array.prototype,"0",{set:trap,configurable:true});
+            globalThis.getComputedStyle=CSSStyleDeclaration.prototype.getPropertyValue=trap;
+            const unit=CSS.px(5);
+            Object.setPrototypeOf(CSSMathSum,trap);
+            Object.setPrototypeOf(CSSUnitValue,trap);
+            Object.setPrototypeOf(CSSUnparsedValue,trap);
+            Object.setPrototypeOf(CSSTransformValue,trap);
+            const total=unit.add(CSS.in(1)).sub(CSS.px(1)).toSum("px");
+            const map=p.attributeStyleMap;
+            map.set("--raw","a,b");map.set("font-family","serif");map.append("font-family","monospace");
+            const t=CSSStyleValue.parse("transform","translate(5px, 1px) scale(2)");
+            const computed=p.computedStyleMap();
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[total.values[0].value,String(map.get("--raw")),map.getAll("font-family").length,
+             t.length,computed===p.computedStyleMap(),calls].join("|")"#
+            ),
+            "100|a,b|2|2|true|0"
+        );
+    });
+}

@@ -1762,8 +1762,9 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
 - ARIA references accept 256 targets or IDs per property. Detached ID lookup walks at most
   8192 elements per ID. Internals defaults allow 4096 UTF-16 units per string.
 - Typed OM allows 32 numeric operands or conversion units, 128 math nodes per expression,
-  keywords of 4096 units, up to 256 list entries per operation and 65536 units of joined
-  input before inline declaration parsing. Normal inline style limits and CSP still apply.
+  keywords of 4096 units, up to 256 list entries per operation and 65536 UTF-16 units of
+  input, joined list text (including separators) or serialized math per value. Normal inline
+  style limits and CSP still apply.
 
 ### Cookie Store, keepalive and IndexedDB
 

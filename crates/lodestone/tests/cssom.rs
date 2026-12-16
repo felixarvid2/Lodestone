@@ -860,3 +860,24 @@ fn observer_batches_keep_private_state_out_of_page_methods_and_setters() {
         assert!(sample(&mut v).is_empty());
     });
 }
+
+#[test]
+fn typed_maps_capture_the_original_style_and_layout_accessors() {
+    big_stack(|| {
+        let (mut v, _) = load("<p id=a style='width:10px'>Value</p>");
+        let m = one(
+            &mut v,
+            r#"
+            const el=document.getElementById("a"),fail=()=>{throw Error("replaced")};
+            window.getComputedStyle=CSSStyleDeclaration.prototype.getPropertyValue=fail;
+            Object.defineProperty(el,"style",{get:fail});
+            const inline=el.attributeStyleMap,read=el.computedStyleMap();
+            const before=read.get("width");
+            inline.set("width",CSS.in(1).add(CSS.px(4)).to("px"));
+            console.log([String(before),read.has("width"),String(read.get("width")),
+                String(inline.get("width")),read===el.computedStyleMap()].join("|"));
+        "#,
+        );
+        assert_eq!(m, "10px|true|100px|100px|true");
+    });
+}
