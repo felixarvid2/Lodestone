@@ -21,7 +21,7 @@
     const add = (a, v) => { a[a.length] = v; };
     const removeAt = (a, i) => { for (let j = i; j < a.length - 1; ++j) a[j] = a[j + 1]; a.length--; };
     const keys=P.keys, create=P.create, define=P.defineProperty;
-    const apply=P.reflectApply, iterator=P.iterator, tag=C.tag;
+    const apply=P.reflectApply, iterator=P.iterator, tag=P.toStringTag;
     const Type=P.TypeError, Range=P.RangeError, finite=P.isFinite;
     const stringify=P.stringify, parse=P.parse, exec=P.regexpExec;
     const token = (re, value) => exec(re, value) !== null;
@@ -54,7 +54,7 @@
         if(typeof value==="symbol")throw new Type("Cannot convert symbol to string");
         return str(value);
     }
-    const scalar=value=>C.wellFormed(domString(value));
+    const scalar=value=>P.wellFormed(domString(value));
     function headerName(name) {
         const k = domString(name);
         if (k.length > 65536 || !token(/^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/, k))

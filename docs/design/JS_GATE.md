@@ -1671,7 +1671,10 @@ positions for blocked markup, so those fields remain empty or zero. Style change
 are reported from the final connected DOM at a rendering update. Listeners receive
 the document event and observers receive the corresponding local report.
 Trusted Types provides the factory and realm-local brands. The factory builds each value
-without invoking a constructor that page code can replace. Introspection uses the document's
+without invoking a constructor that page code can replace. Omitted policy options
+supply no callbacks, even when Object.prototype has callback names. Script URL
+outputs replace isolated UTF-16 surrogates with U+FFFD. HTML and script
+values keep their original UTF-16 units. Introspection uses the document's
 handler table and distinct attribute and element namespaces. Enforcement of the two policy
 directives is still a core task in part 17. Sanitizer removes foreign trees,
 active and raw-text containers, templates and custom elements even if explicitly requested.

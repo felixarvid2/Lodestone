@@ -64,6 +64,8 @@
         arrayFrom: Array.from,
         arrayPush: uncurry(Array.prototype.push),
         arrayValues: uncurry(Array.prototype.values),
+        wellFormed: uncurry(String.prototype.toWellFormed),
+        toStringTag: Symbol.toStringTag,
         iterator: Symbol.iterator,
         asyncIterator: Symbol.asyncIterator,
     };

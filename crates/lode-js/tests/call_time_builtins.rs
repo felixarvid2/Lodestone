@@ -1679,3 +1679,70 @@ fn navigation_delivery_keeps_private_jobs_off_page_promise_hooks() {
         assert_eq!(text(c, "log+hits"), "hs0");
     });
 }
+
+#[test]
+fn trusted_type_omitted_options_supply_no_inherited_policy_functions() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            const t=trustedTypes;
+            const rejects=fn=>{try{fn();return false}catch(e){return e.name==="TypeError"}};
+            let reads=0;
+            Object.defineProperty(Object.prototype,"createHTML",{
+                configurable:true,get(){reads++;return text=>"inherited "+text}
+            });
+            const none=t.createPolicy("no options");
+            const explicit=t.createPolicy("explicit",undefined);
+            const supplied=t.createPolicy("supplied",Object.create({createHTML:v=>"given "+v}));
+            delete Object.prototype.createHTML;
+            true
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[reads,rejects(()=>none.createHTML("a")),rejects(()=>explicit.createHTML("b")),
+            String(supplied.createHTML("c"))].join("|")"#
+            ),
+            "0|true|true|given c"
+        );
+    });
+}
+
+#[test]
+fn trusted_type_interface_tags_and_url_output_use_captured_intrinsics() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            const toString=Function.call.bind(Object.prototype.toString);
+            const trap=()=>{throw Error("replaced intrinsic")};
+            String.prototype.toWellFormed=trap;
+            globalThis.Symbol=trap;
+            const tt=trustedTypes;
+            const p=tt.createPolicy("test",{
+                createHTML:s=>s, createScript:s=>s, createScriptURL:s=>s
+            });
+            const url=p.createScriptURL("a\ud800b");
+            const html=p.createHTML("a\ud800b");
+            const script=p.createScript("s");
+            true
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            text(
+                c,
+                r#"[toString(tt),toString(p),toString(html),toString(script),toString(url),
+             String(url)==="a\ufffdb",url.toJSON()==="a\ufffdb",
+             String(html)==="a\ud800b",tt.isScriptURL(url),
+             !tt.isScriptURL(Object.create(Object.getPrototypeOf(url)))].join("|")"#
+            ),
+            "[object TrustedTypePolicyFactory]|[object TrustedTypePolicy]|[object TrustedHTML]|[object TrustedScript]|[object TrustedScriptURL]|true|true|true|true|true"
+        );
+    });
+}

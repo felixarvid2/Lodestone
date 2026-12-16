@@ -35,7 +35,7 @@
     }
     def(FileList.prototype,"length",{__proto__:null,configurable:true,enumerable:true,
         get(){return filesOf(this).length}});
-    def(FileList.prototype,C.tag,{__proto__:null,value:"FileList",configurable:true});
+    def(FileList.prototype,P.toStringTag,{__proto__:null,value:"FileList",configurable:true});
     expose(P.global,"FileList",{__proto__:null,value:FileList,configurable:true,writable:true});
     const list=el=>{
         if(!isFile(el)){set(empty,el,null);return null}
