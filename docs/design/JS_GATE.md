@@ -399,6 +399,9 @@ lists the shared properties in definition order. Examples include
   script has read `visualViewport`. Resizing a window without observers needs no geometry
   binding. Forms, ranges and navigation bind method stand-ins without calling them.
 - `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+- `markup/xml.js` installs the document factories, XMLSerializer and namespace
+  accessors on first use. DOMImplementation captures the original parser,
+  document and node operations. Namespace lookups read the DOM directly.
 - `forms.js` installs the control reflectors, selection, numeric stepping,
   focus, output and reset on first use. Reset walks a private bounded
   snapshot of the form's controls. The original URL and text operations

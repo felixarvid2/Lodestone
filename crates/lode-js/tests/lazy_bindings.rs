@@ -76,7 +76,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+    const lazy = ["DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
@@ -174,6 +174,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 /// binding so compiling an unrelated binding cannot consume its budget.
 fn touch(c: &mut Page) {
     for src in [
+        "typeof XMLSerializer",
         "typeof document.createElement('input').type",
         "typeof ValidityState",
         "typeof document.body.ariaLabel",
@@ -396,6 +397,11 @@ fn a_site_that_installed_a_binding_keeps_working_in_later_scripts() {
 fn every_lazy_property_installs_and_forwards_on_get_and_set() {
     let cases = [
         "typeof PromiseRejectionEvent",
+        "document.implementation.createHTMLDocument('x').title",
+        "Document.parseHTMLUnsafe('<p>a').contentType",
+        "typeof XMLSerializer+typeof DOMImplementation+document.inputEncoding",
+        "document.createElementNS('urn:a','p:x').prefix+document.body.namespaceURI",
+        "delete window.XMLSerializer;typeof document.implementation+typeof window.XMLSerializer",
         "const x=document.createElement('input'); x.type='number';x.valueAsNumber=3;x.stepUp();String(x.valueAsNumber)",
         "const x=document.createElement('textarea');x.setRangeText('hi');x.value+String(x.selectionEnd)",
         "const o=document.createElement('output');o.value='two';o.value+o.defaultValue",
@@ -598,6 +604,7 @@ fn placeholders_the_page_froze_or_sealed_still_serve_the_binding() {
     on_big_stack(|| {
         let cases = [
             "Object.freeze(Element.prototype); String(document.body.hasPointerCapture(77))",
+            "Object.freeze(Document.prototype);document.implementation.createHTMLDocument('x').title",
             "Object.freeze(HTMLInputElement.prototype);const field=document.createElement('input');field.type='text';field.placeholder='example';field.placeholder+field.type",
             "Object.freeze(HTMLInputElement.prototype);const input=document.createElement('input');input.minLength=2;String(input.validity.valid)+input.minLength",
             "Object.freeze(Element.prototype); document.body.ariaLabel='v'; document.body.ariaLabel",
@@ -696,6 +703,9 @@ const HOSTILE: &str = r#"
 fn installing_never_calls_page_code() {
     on_big_stack(|| {
         for trigger in [
+            "typeof XMLSerializer",
+            "typeof document.implementation",
+            "typeof document.body.namespaceURI",
             "typeof document.body.inputMode",
             "typeof document.createElement('input').labels",
             "typeof document.createElement('input').type",

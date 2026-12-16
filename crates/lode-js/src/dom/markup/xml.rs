@@ -105,15 +105,25 @@ fn resolve(doc: &Document, id: NodeId, prefix: &str) -> Option<String> {
     if prefix == "xmlns" {
         return Some("http://www.w3.org/2000/xmlns/".into());
     }
-    let key = if prefix.is_empty() {
-        "xmlns".into()
-    } else {
-        format!("xmlns:{prefix}")
-    };
+    // Namespace declarations use case-sensitive prefix names. Do not go
+    // through the HTML attribute lookup, which folds ASCII case.
     let mut n = Some(id);
     while let Some(node) = n {
-        if let Some(v) = doc.element(node).and_then(|e| e.attr(&key)) {
-            return (!v.is_empty()).then(|| v.into());
+        if let Some(e) = doc.element(node) {
+            if prefix.is_empty() {
+                match e.namespace {
+                    Namespace::Html => return Some("http://www.w3.org/1999/xhtml".into()),
+                    Namespace::Svg => return Some("http://www.w3.org/2000/svg".into()),
+                    Namespace::MathMl => return Some("http://www.w3.org/1998/Math/MathML".into()),
+                    Namespace::Xml => {}
+                }
+            }
+            if let Some(decl) = e.attrs.iter().find(|a| match &a.prefix {
+                None => prefix.is_empty() && a.name == "xmlns",
+                Some(p) => p == "xmlns" && a.name == prefix,
+            }) {
+                return (!decl.value.is_empty()).then(|| decl.value.clone());
+            }
         }
         n = doc.node(node).parent();
     }
@@ -141,6 +151,14 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         return super::parser::create_document(ctx, Document::new(), Some("application/xml"));
     }
     let item = a.get(1).ok_or_else(illegal)?;
+    if action == "document" {
+        this_document(item)?;
+        return Ok(JsValue::undefined());
+    }
+    if action == "element" {
+        this_element(item)?;
+        return Ok(JsValue::undefined());
+    }
     if action == "doctype" {
         let (_, s) = this_document(item)?;
         let name = text(2);
@@ -258,11 +276,39 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         return Ok(JsString::from(v).into());
     }
     if action == "mime" {
+        this_document(item)?;
         return Ok(JsString::from(shared.xml.get().unwrap_or("text/html")).into());
     }
     this_element(item)?;
     let e = doc.element(id).ok_or_else(illegal)?;
     let prefix = e.name.split_once(':').map(|p| p.0).unwrap_or("");
+    if action == "prefix" {
+        return Ok(dom::string_or_null(
+            (e.namespace == Namespace::Xml && !prefix.is_empty()).then(|| prefix.to_owned()),
+        ));
+    }
+    if action == "attribute" {
+        let ns = text(2);
+        let local = text(3);
+        // Default element namespaces do not qualify unprefixed attributes.
+        // Match a local name before doing any ancestor walks.
+        let attr = e.attrs.iter().find(|a| {
+            if a.name != local {
+                return false;
+            }
+            match a.prefix.as_deref() {
+                None if a.name == "xmlns" && e.namespace != Namespace::Html => {
+                    ns == "http://www.w3.org/2000/xmlns/"
+                }
+                None => ns.is_empty(),
+                Some("xlink") if e.namespace != Namespace::Xml => {
+                    ns == "http://www.w3.org/1999/xlink"
+                }
+                Some(p) => !ns.is_empty() && resolve(&doc, id, p).as_deref() == Some(ns.as_str()),
+            }
+        });
+        return Ok(dom::string_or_null(attr.map(|a| a.value.clone())));
+    }
     let ns = if action == "lookup" {
         resolve(&doc, id, &text(2))
     } else {
@@ -275,7 +321,51 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     };
     Ok(dom::string_or_null(ns))
 }
-pub(in crate::dom) fn install(ctx: &mut Context) -> JsResult<()> {
-    dom::platform::factory(ctx, include_str!("xml.js"), &[op])?;
+pub(in crate::dom) static BINDING: dom::lazy::Binding = dom::lazy::Binding {
+    source: include_str!("xml.js"),
+    hooks: &[op],
+};
+
+pub(in crate::dom) fn install(
+    ctx: &mut Context,
+    lazy: &dom::lazy::Lazy,
+    p: &dom::Protos,
+) -> JsResult<()> {
+    use dom::lazy::{self, ENUMERABLE, HIDDEN, METHOD, PERMANENT, READ_ONLY};
+    let global = ctx.global_object();
+    let constructor = global
+        .get(boa_engine::js_string!("Document"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let doc = &p.document;
+    let element = &p.element;
+    let ops = lazy::capture(ctx, include_str!("xml_capture.js"))?;
+    lazy.defer_with(
+        ctx,
+        &BINDING,
+        &[
+            (&constructor, "parseHTMLUnsafe", METHOD),
+            (&global, "XMLSerializer", HIDDEN),
+            (doc, "charset", ENUMERABLE | READ_ONLY),
+            (doc, "inputEncoding", ENUMERABLE | READ_ONLY),
+            (doc, "documentURI", ENUMERABLE | READ_ONLY),
+            (doc, "dir", ENUMERABLE),
+            (&p.doctype, "name", READ_ONLY),
+            (&p.doctype, "publicId", READ_ONLY),
+            (&p.doctype, "systemId", READ_ONLY),
+            (doc, "doctype", READ_ONLY),
+            (doc, "open", METHOD),
+            (doc, "close", METHOD),
+            (&global, "DOMImplementation", HIDDEN),
+            (doc, "implementation", PERMANENT),
+            (doc, "contentType", PERMANENT),
+            (doc, "createElementNS", METHOD),
+            (element, "namespaceURI", PERMANENT),
+            (element, "prefix", PERMANENT),
+            (element, "lookupNamespaceURI", METHOD),
+            (element, "getAttributeNS", METHOD),
+        ],
+        Some(ops),
+    )?;
     Ok(())
 }
