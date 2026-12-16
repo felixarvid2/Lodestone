@@ -1035,7 +1035,13 @@ while query results keep their fixed membership. `forEach` uses the initial leng
 and visits the positions that still exist. `Object.keys`, `for...in` and property
 descriptors reflect the current indices of NodeList, HTMLCollection, form controls and
 option lists. Only the option collection permits indexed writes. An index is a
-virtual property, so the collections reject `preventExtensions`. Parent, child and
+virtual property, so the collections reject `preventExtensions`.
+HTMLCollection also exposes the first match for a nonempty ID or HTML
+`name` in collection order. Indices and existing properties take precedence.
+Use `namedItem` for names such as `length` or `item`. Visible names appear as
+read-only, non-enumerable own properties after the indices. Enumerating
+all keys is subject to the 16 MiB name budget in SECURITY_MODEL.md. Named lookups do not
+apply to NodeList or RadioNodeList. Parent, child and
 sibling navigation, `contains`, `matches` and `closest` work on detached trees too.
 Selector matching shares the cascade matcher and its work budgets. `:scope` stays
 bound to the starting element throughout `closest`.
@@ -1605,7 +1611,6 @@ Synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows communicate by message passing), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, writable `Attr` objects,
-named property access on general HTML collections outside forms and options,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 

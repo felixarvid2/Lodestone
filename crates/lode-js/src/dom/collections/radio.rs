@@ -14,9 +14,7 @@ pub(in crate::dom) fn value(_: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         if !matches!(
             &*c,
             Collection::Live {
-                src: Source::Html {
-                    kind: HtmlList::Radios(_)
-                },
+                src: Source::Controls { group: Some(_) },
                 ..
             }
         ) {

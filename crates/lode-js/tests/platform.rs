@@ -1617,3 +1617,222 @@ fn specialized_lists_keep_public_receivers_and_ignore_inherited_descriptors() {
     "###,
     );
 }
+
+#[test]
+fn collection_names_are_live_and_do_not_shadow_members() {
+    check(
+        r###"
+
+    a.className=b.className="x";
+    a.setAttribute("name","second");b.id="second";
+    const byClass=m.getElementsByClassName("x"), all=m.children;
+    for(const l of [all,byClass]){
+        ok(l.a===a && l.second===a && l.namedItem("second")===a,"tree order");
+        ok("a" in l && "second" in l && !("none" in l),"membership");
+    }
+    a.setAttribute("name","item");a.id="length";
+    for(const l of [all,byClass]){
+        ok(l.second===b && l.length===2 && typeof l.item==="function","prototype wins");
+        ok(l.namedItem("length")===a && l.namedItem("item")===a && !("a" in l),"namedItem");
+    }
+    b.className="removed";
+    ok(all.second===b && byClass.second===undefined,"refilter");
+    b.id="0";
+    ok(all[0]===a && all.namedItem("0")===b,"index priority");
+    b.id="__proto__";ok(all.__proto__===HTMLCollection.prototype && all.namedItem("__proto__")===b,"proto");
+    b.id="constructor";ok(all.constructor===HTMLCollection && all.namedItem("constructor")===b,"constructor");
+    "###,
+    );
+}
+
+#[test]
+fn html_named_access_skips_empty_and_foreign_names_and_all_node_lists() {
+    check(
+        r###"
+
+    m.innerHTML='<svg name="shape" id="drawing"></svg><i name=""></i><form><input type=radio name=g id=r><input type=radio name=g></form>';
+    const all=m.children,f=m.lastChild, radios=f.elements.g;
+    ok(all.drawing===m.firstChild && !("shape" in all) && all.namedItem("shape")===null,"foreign name");
+    ok(all[""]===undefined && all.namedItem("")===null,"empty");
+    for(const l of [m.childNodes,radios,d.getElementsByName("g"),m.querySelectorAll("input")]){
+        ok(l.r===undefined && !("r" in l) && !("g" in l) && l.drawing===undefined,"NodeList");
+    }
+    ok(radios.length===2 && f.elements.r===radios[0],"controls");
+    "###,
+    );
+}
+
+#[test]
+fn dom_collection_methods_validate_the_interface_before_arguments() {
+    check(
+        r###"
+
+    const html=m.children, nodes=m.childNodes, fixed=m.querySelectorAll("p");
+    const H=HTMLCollection.prototype, L=NodeList.prototype;
+    let conversions=0;
+    const convert={toString(){conversions++;return "a"},valueOf(){conversions++;return 0}};
+    for(const other of [nodes,fixed]){
+        throws("TypeError",()=>H.item.call(other,convert));
+        throws("TypeError",()=>H.namedItem.call(other,convert));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(H,"length").get.call(other));
+    }
+    throws("TypeError",()=>L.item.call(html,convert));
+    throws("TypeError",()=>H.item.call({},convert));
+    throws("TypeError",()=>H.namedItem.call({},""));
+    ok(conversions===0,"receiver first");
+    const empty=m.getElementsByClassName("");
+    ok(empty.length===0 && empty.item(0)===null && empty.namedItem("a")===null,"empty html collection");
+    Object.setPrototypeOf(html,L);
+    ok(H.item.call(html,0)===a,"brand independent of prototype");
+    throws("TypeError",()=>L.item.call(html,0));
+    "###,
+    );
+}
+
+#[test]
+fn html_collection_names_are_non_enumerable_own_properties() {
+    check(
+        r###"
+
+    a.setAttribute("name","also");b.setAttribute("name","also");
+    const list=m.children, sym=Symbol("s");
+    list.extra=8;list[sym]=3;
+    const keys=Reflect.ownKeys(list);
+    ok(keys.slice(0,-1).join()==="0,1,a,also,b,extra" && keys.at(-1)===sym,"order");
+    ok(Object.keys(list).join()==="0,1,extra","non-enumerable");
+    const desc=Object.getOwnPropertyDescriptor(list,"also");
+    ok(desc && desc.value===a && !desc.enumerable && !desc.writable && desc.configurable,"named descriptor");
+    ok(!Reflect.set(list,"also",10) && !Reflect.deleteProperty(list,"a"),"immutable");
+    ok(!Reflect.defineProperty(list,"b",{value:0}) && list.b===b,"define");
+    a.remove();ok(Object.getOwnPropertyDescriptor(list,"also").value===b && !Object.hasOwn(list,"a"),"first removed");
+    b.id="extra";ok(list.extra===8 && list.namedItem("extra")===b,"expando wins");
+    delete list.extra;ok(list.extra===b && !Object.keys(list).includes("extra"),"visible again");
+    "###,
+    );
+}
+
+#[test]
+fn html_collection_named_keys_follow_filter_edits_and_prototype_shadowing() {
+    check(
+        r###"
+
+    const l=m.getElementsByTagName("*"), proto=HTMLCollection.prototype;
+    a.setAttribute("name","item");b.id="length";
+    ok(Object.getOwnPropertyNames(l).join()==="0,1,a","initial");
+    a.id="constructor";b.id="02";b.setAttribute("name","__proto__");
+    ok(Object.getOwnPropertyNames(l).join()==="0,1,02","ignore builtins");
+    Object.defineProperty(proto,"02",{configurable:true,get(){return this}});
+    ok(!Object.hasOwn(l,"02") && l["02"]===l && l.namedItem("02")===b,"shadowed");
+    delete proto["02"];ok(Object.hasOwn(l,"02") && l["02"]===b,"unshadowed");
+    const d2=new DOMParser().parseFromString("<main></main>","text/html");
+    d2.adoptNode(m);a.id="new";b.id="0";
+    ok(!Object.hasOwn(l,"02") && l.new===a && l.namedItem("0")===b,"adopted");
+    ok(Object.getOwnPropertyNames(l).join()==="0,1,new" && l[0]===a,"numeric name");
+    "###,
+    );
+}
+
+#[test]
+fn named_descriptors_on_specialized_lists_return_public_controls() {
+    check(
+        r###"
+
+    m.innerHTML='<form><select name=pet><option id=dog>dog</option></select><input name=g id=r type=radio><input name=g type=radio></form>';
+    const f=m.firstChild, c=f.elements, s=c.pet, options=s.options;
+    const desc=Object.getOwnPropertyDescriptor(c,"g");
+    ok(desc && desc.value instanceof RadioNodeList && desc.value.length===2 && !desc.enumerable,"group");
+    ok(Object.getOwnPropertyNames(c).join()==="0,1,2,pet,r,g" && Object.keys(c).join()==="0,1,2","names");
+    ok(Object.getOwnPropertyDescriptor(options,"dog").value===s[0],"option");
+    ok(!Reflect.set(c,"g",7) && !Reflect.deleteProperty(options,"dog"),"writes");
+    c[2].remove();ok(Object.getOwnPropertyDescriptor(c,"g").value===c[1],"single control");
+    ok(!Object.getOwnPropertyNames(desc.value).includes("r"),"radio only indices");
+    "###,
+    );
+}
+
+#[test]
+fn enumeration_stays_consistent_during_public_prototype_lookups() {
+    check(
+        r###"
+
+    const l=m.children, old=Object.getPrototypeOf(l);
+    let once=true;
+    Object.setPrototypeOf(l,new Proxy(old,{has(t,k){
+        if(k==="b" && once){
+            once=false;
+            a.id="new";
+            Object.defineProperty(l,"a",{value:5,enumerable:true,configurable:true});
+        }
+        return Reflect.has(t,k);
+    }}));
+    const own=Reflect.ownKeys(l);
+    ok(!once && own.join()==="0,1,b,a" && l.a===5,"unique");
+    ok(l.new===a && Object.hasOwn(l,"new") && !Object.keys(l).includes("new"),"invalidation");
+    Object.setPrototypeOf(l,old);
+    ok(Object.getOwnPropertyNames(l).join()==="0,1,new,b,a","tree order");
+    "###,
+    );
+}
+
+#[test]
+fn named_option_descriptors_follow_selection_and_attribute_changes() {
+    check(
+        r###"
+
+    m.innerHTML='<select><option id=first selected>First</option><option id=last>Last</option></select>';
+    const sel=m.firstChild, active=sel.selectedOptions, all=sel.options;
+    ok(Object.getOwnPropertyNames(active).join()==="0,first","before");
+    sel.selectedIndex=1;
+    ok(!Object.hasOwn(active,"first") && Object.hasOwn(active,"last") && active.last===all[1],"selection");
+    ok(Object.getOwnPropertyNames(all).join()==="0,1,first,last","options");
+    all[1].id="updated";ok(!("last" in all) && Object.hasOwn(all,"updated") && all.updated===active[0],"rename");
+    ok(Object.getOwnPropertyNames(active).join()==="0,updated","after");
+    "###,
+    );
+}
+
+#[test]
+fn form_membership_is_in_document_order_and_invalidated_by_attribute_edits() {
+    check(
+        r###"
+
+    m.innerHTML='<input name=z form=f><form id=f><input id=x name=x><input name=g><input name=g></form><form id=h></form>';
+    const f=m.children[1], other=m.lastChild, all=f.elements, outside=m.firstChild, one=all[1], group=all.g;
+    ok(all.length===4 && all.x===one && all.z===outside && group.length===2,"initial");
+    ok(Object.getOwnPropertyDescriptor(all,"x").value===one,"duplicate id and name");
+    outside.setAttribute("form","h");
+    ok(other.elements[0]===outside && all.length===3 && all[0]===one && all.z===undefined,"owner");
+    one.id="renamed";one.name="g";
+    ok(all.x===undefined && all.renamed===one && group[0]===one && group.length===3,"rename");
+    f.append(one);
+    ok(group[2]===one && all.g[2]===one && group.length===3,"reorder");
+    f.remove();
+    ok(all.renamed===one && group[2]===one,"detached");
+    const doc=new DOMParser().parseFromString("<main></main>","text/html");
+    doc.adoptNode(f);one.remove();
+    ok(group.length===2 && !all.renamed && all[0]===group[0],"adoption");
+    "###,
+    );
+}
+
+#[test]
+fn cached_membership_does_not_cache_radio_state_or_omit_new_custom_controls() {
+    check(
+        r###"
+
+    m.innerHTML='<form><input type=radio name=g value=a checked><x-tool name=z></x-tool><input type=radio name=g value=b></form>';
+    const f=m.firstChild,l=f.elements, r=l.g, node=f.children[1];
+    ok(l.length===2 && r.value==="a" && !l.z,"before association");
+    class Tool extends HTMLElement {
+        static formAssociated=true;
+        constructor(){super();this.internals=this.attachInternals();}
+    }
+    customElements.define("x-tool",Tool);
+    ok(l.length===3 && l.z===node && l[1]===node,"after association");
+    r[1].checked=true;
+    ok(r.value==="b" && l.g[1]===r[1],"user state");
+    f.reset();
+    ok(r.value==="a","reset");
+    "###,
+    );
+}

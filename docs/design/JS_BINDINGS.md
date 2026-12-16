@@ -181,6 +181,25 @@ partial answer.
 handler shared within the realm is allocated on first use. Virtual slots must never
 collide with real expandos. Reject indexed definitions and writes on a read-only
 list, deletion of a present index and attempts to make the proxy non-extensible.
+The private interface tag determines whether the list supports named lookup and
+whether `length`, `item` and `namedItem` accept the receiver. Check it before
+converting arguments. Never infer it from the public prototype, the current
+contents or whether the list uses the static representation.
+A named property is visible only if the name does not shadow an index, an
+expando or an inherited member. The own-key list uses collection order, ID
+before HTML name, and keeps only the first occurrence. Collect candidates
+before checking visibility because a prototype lookup can run page code.
+Descriptor reads for an enumeration can reuse one first-match table per
+realm. A form association or selection change can leave the tree revision
+unchanged, so these lists recheck the current state.
+The per-document form index relies on both `tree_revision` and
+`form_association_revision`. It reuses the control IDs returned by the
+core for the last form and stores no control values. A custom element
+upgrade can introduce a new associated control without a tree edit.
+Form lookup drops the optional name index above 1 MiB of distinct names
+and scans the same controls. A radio value read always checks the
+current state, even on a name hit.
+
 The specialized form proxies follow the same rules except for option writes, which
 go through the select edit hook. Create a list with `new_by_tag_name`,
 `new_by_class_name` or `new_static_list`; to add another live query add a `Source` variant and its
@@ -283,6 +302,6 @@ default `Limits`; do not raise them to make a test pass.
 
 `DocumentFragment` and `template.content`, `Attr`/`attributes`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`,
-`id`/`className`/`classList`, `style`, `HTMLCollection.namedItem`, named access,
+`id`/`className`/`classList`, `style`,
 `CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,
 `document.title`. Each is a normal addition following this page.

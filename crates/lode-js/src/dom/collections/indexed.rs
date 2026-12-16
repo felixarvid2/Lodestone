@@ -1,7 +1,7 @@
 //! Indexed own properties on the native DOM collection proxy. Real own
 //! properties are ordinary expandos. Index slots are always virtual, even
 //! when the underlying list grows. The target must stay extensible.
-use super::{Collection, illegal, item_value, trap_get, trap_has};
+use super::{Collection, illegal, item_value, names, trap_get, trap_has};
 use crate::dom::Native;
 use boa_engine::{
     Context, JsObject, JsResult, JsValue, NativeFunction, js_string,
@@ -55,11 +55,16 @@ fn target(args: &[JsValue]) -> JsResult<JsObject> {
         .ok_or_else(illegal)
 }
 
-fn index(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<usize>> {
-    match args.get(1).ok_or_else(illegal)?.to_property_key(ctx)? {
-        PropertyKey::Index(i) => Ok(Some(i.get() as usize)),
-        _ => Ok(None),
-    }
+fn property(args: &[JsValue], ctx: &mut Context) -> JsResult<PropertyKey> {
+    args.get(1).ok_or_else(illegal)?.to_property_key(ctx)
+}
+
+fn reserved(args: &[JsValue], ctx: &mut Context) -> JsResult<bool> {
+    let key = property(args, ctx)?;
+    Ok(
+        matches!(key, PropertyKey::Index(_))
+            || names::visible(&target(args)?, &key, ctx)?.is_some(),
+    )
 }
 
 fn keys(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -68,9 +73,22 @@ fn keys(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .downcast_ref::<Collection>()
         .ok_or_else(illegal)?
         .len()?;
+    let mut visible = Vec::new();
+    for key in names::candidates(&obj, ctx)? {
+        if !obj.has_property(key.clone(), ctx)? {
+            visible.push(key);
+        }
+    }
+    // A prototype trap can have installed a new expando since that name
+    // was examined. Include real properties exactly once in their own order.
     let ordinary = obj.own_property_keys(ctx)?;
+    if !ordinary.is_empty() && !visible.is_empty() {
+        let own: std::collections::HashSet<_> = ordinary.iter().collect();
+        visible.retain(|k| !own.contains(k));
+    }
     let keys = (0..len)
         .map(PropertyKey::from)
+        .chain(visible)
         .chain(ordinary)
         .map(JsValue::from);
     let result = JsArray::from_iter(keys, ctx);
@@ -79,14 +97,23 @@ fn keys(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 }
 
 fn describe(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    if let Some(i) = index(args, ctx)? {
-        let Some(node) = item_value(&target(args)?, i)? else {
+    let obj = target(args)?;
+    let key = property(args, ctx)?;
+    let entry = if let PropertyKey::Index(i) = key {
+        let Some(node) = item_value(&obj, i.get() as usize)? else {
             return Ok(JsValue::undefined());
         };
+        Some((node, true))
+    } else if let Some((shared, id)) = names::visible(&obj, &key, ctx)? {
+        Some((crate::dom::wrap(&shared, id)?, false))
+    } else {
+        None
+    };
+    if let Some((node, enumerable)) = entry {
         let desc = JsObject::with_null_proto();
         desc.create_data_property_or_throw(js_string!("value"), node, ctx)?;
         desc.create_data_property_or_throw(js_string!("writable"), false, ctx)?;
-        desc.create_data_property_or_throw(js_string!("enumerable"), true, ctx)?;
+        desc.create_data_property_or_throw(js_string!("enumerable"), enumerable, ctx)?;
         desc.create_data_property_or_throw(js_string!("configurable"), true, ctx)?;
         return Ok(desc.into());
     }
@@ -105,7 +132,7 @@ fn describe(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 }
 
 fn define(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    if index(args, ctx)?.is_some() {
+    if reserved(args, ctx)? {
         return Ok(false.into());
     }
     // Boa created this descriptor specifically for the trap. Sanitize
@@ -124,13 +151,17 @@ fn define(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
 }
 
 fn delete(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    if let Some(i) = index(args, ctx)? {
-        let obj = target(args)?;
+    let obj = target(args)?;
+    let key = property(args, ctx)?;
+    if let PropertyKey::Index(i) = key {
         let len = obj
             .downcast_ref::<Collection>()
             .ok_or_else(illegal)?
             .len()?;
-        return Ok((i >= len).into());
+        return Ok(((i.get() as usize) >= len).into());
+    }
+    if names::visible(&obj, &key, ctx)?.is_some() {
+        return Ok(false.into());
     }
     let f = ctx
         .get_data::<Reflect>()
@@ -141,7 +172,7 @@ fn delete(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
 }
 
 fn set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    if index(args, ctx)?.is_some() {
+    if reserved(args, ctx)? {
         return Ok(false.into());
     }
     let f = ctx.get_data::<Reflect>().ok_or_else(illegal)?.set.clone();

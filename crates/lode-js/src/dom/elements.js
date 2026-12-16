@@ -87,11 +87,13 @@
 
     function specialized(l,el,options){
         const target=P.create(options?HTMLOptionsCollection.prototype:HTMLFormControlsCollection.prototype);
+        const named=k=>options?C.named(l,k):controls(el,k);
+        const visible=(t,k)=>typeof k==="string"&&!C.has(t,k)&&C.has(l,k);
         const p=new P.Proxy(target,{__proto__:null,
             get(t,k,r){
                 if(C.numeric(k))return l[k];
                 if(typeof k==="symbol"||C.has(t,k))return P.reflectGet(t,k,r);
-                return (options?C.named(l,k):controls(el,k))??undefined;
+                return named(k)??undefined;
             },
             has(t,k){
                 if(C.numeric(k))return C.has(l,k);
@@ -99,18 +101,33 @@
             },
             set(t,k,v,r){
                 if(C.numeric(k))return options&&setIndex(el,k>>>0,v);
-                return P.reflectSet(t,k,v,r);
+                return !visible(t,k)&&P.reflectSet(t,k,v,r);
             },
             ownKeys(t){
                 // Only real expandos live on t. Do not fetch a wrapper
                 // for every option just to count its indices.
-                const out=proto([],null),len=C.lengthOf(l),extra=P.reflectOwnKeys(t);
-                for(let i=0;i<len;++i)out[i]=str(i);
-                for(let i=0;i<extra.length;++i)out[len+i]=extra[i];
+                const out=proto([],null),all=P.reflectOwnKeys(l);
+                const skip=P.create(null);
+                for(let i=0;i<all.length;++i){
+                    const k=all[i];
+                    if(C.numeric(k)||!C.has(t,k))out[out.length]=k;
+                }
+                const extra=P.reflectOwnKeys(t);
+                // A prototype lookup can install an expando while keys
+                // are being gathered. Return every key exactly once.
+                for(let i=0;i<extra.length;++i)skip[extra[i]]=true;
+                let at=0;
+                for(let i=0;i<out.length;++i)if(!skip[out[i]])out[at++]=out[i];
+                out.length=at;
+                for(let i=0;i<extra.length;++i)out[out.length]=extra[i];
                 return out;
             },
             getOwnPropertyDescriptor(t,k){
                 if(!C.numeric(k)){
+                    if(visible(t,k)){
+                        const value=named(k);
+                        if(value!==null)return {__proto__:null,value,enumerable:false,writable:false,configurable:true};
+                    }
                     const desc=P.getOwnPropertyDescriptor(t,k);
                     return desc&&proto(desc,null);
                 }
@@ -119,14 +136,14 @@
             },
             defineProperty(t,k,desc){
                 proto(desc,null);
-                if(!C.numeric(k))return P.reflectDefineProperty(t,k,desc);
+                if(!C.numeric(k))return !visible(t,k)&&P.reflectDefineProperty(t,k,desc);
                 // Reject incompatible descriptors before changing the DOM.
                 if(!options||!P.hasOwn(desc,"value")||desc.configurable===false||
                     desc.enumerable===false||desc.writable===false)return false;
                 return setIndex(el,k>>>0,desc.value);
             },
             deleteProperty(t,k){
-                return C.numeric(k)?!C.has(l,k):P.reflectDeleteProperty(t,k);
+                return C.numeric(k)?!C.has(l,k):!visible(t,k)&&P.reflectDeleteProperty(t,k);
             },
             preventExtensions(){return false}
         });
