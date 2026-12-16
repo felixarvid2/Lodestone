@@ -2654,6 +2654,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   captured formatting algorithms and private, type-checked formatter state. Text selection
   reads the native value and the editor's direction through captured accessors. Typed OM
   installs lazily and uses captured accessors, private unit tables and indexed operands.
+  Sanitizer uses captured JSON and WeakMap operations and copies nested attribute rules.
   Left: the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
 

@@ -4,13 +4,22 @@ use crate::dom::{events, illegal, this_element, type_error};
 use boa_engine::{Context, JsResult, JsValue};
 use serde_json::Value;
 
-fn listed(config: &Value, key: &str, name: &str) -> bool {
-    config[key]
-        .as_array()
-        .is_some_and(|a| a.iter().any(|v| v == name))
+// The baseline admits only HTML elements and non-namespaced attributes.
+// A dictionary naming a foreign node must never match an HTML namesake.
+fn element_rule<'a>(config: &'a Value, key: &str, name: &str) -> Option<&'a Value> {
+    config[key].as_array()?.iter().find(|v| {
+        *v == name || (v["name"] == name && v["namespace"] == "http://www.w3.org/1999/xhtml")
+    })
 }
 
-fn allowed_attr(c: &Value, k: &str, v: &str) -> bool {
+fn listed_attr(config: &Value, key: &str, name: &str) -> bool {
+    config[key].as_array().is_some_and(|list| {
+        list.iter()
+            .any(|v| v == name || (v["name"] == name && v["namespace"].is_null()))
+    })
+}
+
+fn allowed_attr(c: &Value, local: &Value, k: &str, v: &str) -> bool {
     if k.starts_with("on")
         || k.contains(':')
         || matches!(
@@ -26,16 +35,17 @@ fn allowed_attr(c: &Value, k: &str, v: &str) -> bool {
                 | "shadowrootmode"
                 | "autofocus"
         )
-        || listed(c, "removeAttributes", k)
+        || listed_attr(c, "removeAttributes", k)
+        || listed_attr(local, "removeAttributes", k)
     {
         return false;
     }
-    if k.starts_with("data-") && c["dataAttributes"] != true && !listed(c, "attributes", k) {
-        return false;
-    }
-    if !c["attributes"].is_null()
-        && !listed(c, "attributes", k)
-        && !(k.starts_with("data-") && c["dataAttributes"] == true)
+    let data = k.starts_with("data-");
+    let restricted = !c["attributes"].is_null() || !local["attributes"].is_null();
+    if (restricted || data)
+        && !(data && c["dataAttributes"] == true)
+        && !listed_attr(c, "attributes", k)
+        && !listed_attr(local, "attributes", k)
     {
         return false;
     }
@@ -113,7 +123,7 @@ pub(super) fn clean(shared: &Shared, d: &mut Document, root: NodeId, c: &Value) 
                     d.detach(n);
                     continue;
                 }
-                if !structural && listed(c, "replaceWithChildrenElements", k) {
+                if !structural && element_rule(c, "replaceWithChildrenElements", k).is_some() {
                     if let Some(parent) = d.node(n).parent() {
                         while let Some(child) = d.node(n).first_child() {
                             d.insert_before(parent, child, Some(n))
@@ -123,17 +133,19 @@ pub(super) fn clean(shared: &Shared, d: &mut Document, root: NodeId, c: &Value) 
                     d.detach(n);
                     continue;
                 }
+                let local = element_rule(c, "elements", k);
                 if !structural
-                    && (listed(c, "removeElements", k)
-                        || (!c["elements"].is_null() && !listed(c, "elements", k)))
+                    && (element_rule(c, "removeElements", k).is_some()
+                        || (!c["elements"].is_null() && local.is_none()))
                 {
                     d.detach(n);
                     continue;
                 }
+                let rule = local.unwrap_or(&Value::Null);
                 let remove: Vec<_> = el
                     .attrs
                     .iter()
-                    .filter(|a| !allowed_attr(c, &a.name, &a.value))
+                    .filter(|a| !allowed_attr(c, rule, &a.name, &a.value))
                     .map(|a| a.name.clone())
                     .collect();
                 for a in remove {

@@ -2027,7 +2027,8 @@ omitted. A document retains 64 recent reports and 32 observers, each
 with 32 type filters and 64 pending reports. No report transmission runs. Trusted Types
 factories take 64 policies of up to 256 name units and 1,048,576 units per value. Brands grant
 no privileges. HTML sanitization uses the parser's 16 KiB input bound and up to 256 configuration
-names of 128 units each within a 16,384-unit configuration. The isolated tree is cleaned before
+names, including per-element attribute lists. Each name or namespace takes up to 128 UTF-16
+units within a 16,384-unit serialized configuration. The isolated tree is cleaned before
 import. No configuration enables foreign content, active markup, event attributes or script URLs.
 
 ### Accessibility, peripherals, speech and stream uploads
