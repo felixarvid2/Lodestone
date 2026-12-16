@@ -1386,3 +1386,47 @@ fn mutation_observation_spans_multiple_transient_documents() {
     "###,
     );
 }
+
+#[test]
+fn live_indices_handle_jumps_backtracking_and_mixed_subtrees() {
+    check(
+        r###"
+
+    m.innerHTML='<a href=x name=x class=x>first</a>text<section><a class=x name=x href=y>second</a><a href=z name=x class=x>third</a></section><!--skip--><a name=x class=x href=w>last</a>';
+    function verify(list, label){
+        const all=[...list];ok(list.length===all.length,label+" length");
+        const indices=[1,2,3,9,0,2,1,1,7,3,4,0,3,42];
+        for(let i of indices){
+            ok(list[i]===all[i] && list.item(i)===(all[i]||null),label+" "+i);
+            ok((i in list)===(i<all.length),label+" has "+i);
+        }
+    }
+    const lists=[m.childNodes,m.children,m.getElementsByClassName("x"),m.getElementsByTagName("*"),
+                 m.getElementsByTagName("a"),d.getElementsByName("x"),d.links];
+    for(let i=0;i<lists.length;i++)verify(lists[i],"before "+i);
+    m.firstElementChild.className="";m.lastElementChild.removeAttribute("href");
+    m.querySelector("section").firstElementChild.removeAttribute("name");m.firstChild.remove();
+    for(let i=0;i<lists.length;i++)verify(lists[i],"after "+i);
+    m.replaceChildren();
+    for(let list of lists)verify(list,"empty");
+    m.innerHTML="<a class=x href=y name=x></a>";
+    for(let list of lists)verify(list,"repopulate");
+    "###,
+    );
+}
+
+#[test]
+fn live_indices_resolve_the_root_again_after_argument_conversion() {
+    check(
+        r###"
+
+    const els=m.children, tags=m.getElementsByTagName("p"),nodes=m.childNodes;
+    const doc=new DOMParser().parseFromString("<main></main>","text/html");
+    for(let list of [els,tags,nodes])ok(list.length===2 && list[0]===a,"populate cursor");
+    const i={valueOf(){doc.adoptNode(m);m.prepend(b);return 1;}};
+    ok(tags.item(i)===a && els[1]===a && nodes.item(1)===a,"adopt in argument");
+    d.adoptNode(m);b.remove();
+    for(let list of [els,tags,nodes])ok(list[0]===a && !(1 in list) && list.length===1,"return");
+    "###,
+    );
+}

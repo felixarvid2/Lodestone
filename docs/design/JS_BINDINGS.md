@@ -181,9 +181,15 @@ partial answer.
 `new_by_class_name` or `new_static_list`; to add another live query add a `Source` variant and its
 `matches` arm. The proxy's handler has no prototype (built with the intrinsic `Proxy` constructor,
 not `JsProxy::builder`, whose handler inherits from `Object.prototype`; see "JavaScript shims").
-A live collection recomputes on every access (no change counter exists to cache
-against), so keep per-item work small. `this` of a collection method may be the proxy: use
-`this_collection`.
+Live children, tag, class, name and link queries store one forward position
+and the length when known. A loop reading increasing indices and `length`
+takes at most two walks of an unchanged tree. Going backwards restarts the
+walk. The root wrapper pins its component. Check its current document,
+node ID and `Document::tree_revision()` on every read, including a cache
+hit. The revision changes on host edits even if the mutation log is off.
+Never use this cursor for a query that can change on form state alone,
+such as selected options. `this` of a collection method may be the proxy:
+use `this_collection`.
 
 ## JavaScript shims
 
