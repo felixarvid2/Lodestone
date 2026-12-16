@@ -626,3 +626,61 @@ fn aria_weak_targets_are_not_pinned_by_a_live_source() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn validation_reflections_use_original_attributes_and_convert_lengths_once() {
+    check(
+        r###"
+        m.innerHTML='<form><input><textarea></textarea><button>Send</button></form>';
+        const f=m.firstChild,i=f.firstChild,button=f.lastChild,t=i.nextSibling;
+        function trap(){throw Error("unexpected attribute hook")}
+        Element.prototype.toggleAttribute=Element.prototype.setAttribute=trap;
+        let reads=0;
+        i.minLength={valueOf(){reads++;return reads===1?3:12}};
+        ok(i.minLength===3&&reads===1,"read once");
+        i.min=1;i.max=6;i.step=2;i.pattern="foo";t.maxLength=8;
+        f.noValidate=true;button.formNoValidate=true;i.formNoValidate=true;
+        ok(f.hasAttribute("novalidate")&&button.formNoValidate&&i.formNoValidate,"boolean");
+        ok(i.min==="1"&&i.max==="6"&&i.step==="2"&&i.pattern==="foo"&&t.maxLength===8,"strings");
+        throws("IndexSizeError",()=>{t.maxLength=-1});
+        ok(t.maxLength===8,"unchanged");
+        m.innerHTML='<textarea minlength="" maxlength="1e3"></textarea>';
+        ok(m.firstChild.minLength===-1 && m.firstChild.maxLength===-1,"invalid lengths");
+    "###,
+    );
+}
+
+#[test]
+fn validation_members_reject_an_unrelated_receiver_before_dispatch() {
+    check(
+        r###"
+        const proto=HTMLInputElement.prototype,btn=d.createElement("button");
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(proto,"validity").get.call(btn));
+        throws("TypeError",()=>proto.setCustomValidity.call(a,"x"));
+        throws("TypeError",()=>proto.checkValidity.call(a));
+        throws("TypeError",()=>HTMLFormElement.prototype.reportValidity.call(btn));
+        ok(btn.validity.valid,"unchanged");
+    "###,
+    );
+}
+
+#[test]
+fn validation_uses_one_private_snapshot_even_if_the_collection_is_changed() {
+    check(
+        r###"
+        m.innerHTML='<form><input required><input required></form>';
+        const f=m.firstChild,first=f.firstChild,last=f.lastChild;
+        let hits="",calls=0;
+        Object.defineProperty(HTMLCollection.prototype,"length",{configurable:true,get(){calls++;return 0}});
+        first.addEventListener("invalid",()=>{
+            hits+="1";
+            ok(!f.checkValidity(),"recursive check");
+            const extra=d.createElement("input");extra.required=true;f.append(extra);
+            extra.addEventListener("invalid",()=>{hits+="3"});
+        },{once:true});
+        last.addEventListener("invalid",()=>{hits+="2"});
+        ok(!f.checkValidity()&&hits==="12"&&!calls,"original controls");
+        ok(!f.checkValidity()&&hits==="1223"&&!calls,"new snapshot");
+    "###,
+    );
+}

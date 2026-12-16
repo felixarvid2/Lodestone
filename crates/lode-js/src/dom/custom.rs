@@ -124,7 +124,116 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     hooks: &[watch, name, take],
 };
 
-pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<()> {
+pub(super) static VALIDATION: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("constraints.js"),
+    hooks: &[
+        validity,
+        super::forms::owner,
+        validation_controls,
+        super::navigation::form::check_submitter,
+    ],
+};
+
+// Match a borrowed Web IDL member against the actual HTML element, independently
+// of the wrapper's prototype. The order is the one passed to constraints.js.
+const CONTROL_TAGS: [&str; 8] = [
+    "input", "textarea", "select", "button", "fieldset", "output", "object", "form",
+];
+
+// Use the same bounded order as form.elements, without consulting the
+// page's live collection (its length is replaceable). Release the document
+// borrow before wrapping any nodes, and never expose the array.
+fn validation_controls(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (form, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let ids = {
+        let doc = s.doc()?;
+        lode_dom::forms::form_controls(&doc, form)
+    };
+    let items = ids
+        .into_iter()
+        .map(|id| wrap(&s, id))
+        .collect::<JsResult<Vec<_>>>()?;
+    let list = JsArray::from_iter(items, ctx);
+    list.set_prototype(None);
+    Ok(list.into())
+}
+
+fn constraints(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    p: &super::Protos,
+    controls: &JsObject,
+) -> JsResult<()> {
+    use super::lazy::{self, ENUMERABLE, HIDDEN, METHOD, READ_ONLY};
+    let targets = [
+        &p.input,
+        &p.textarea,
+        &p.select,
+        &p.button,
+        &p.fieldset,
+        &p.output,
+        &p.object,
+        &p.form,
+    ];
+    let prototypes = JsArray::from_iter(targets.iter().map(|t| (*t).clone().into()), ctx);
+    let global = ctx.global_object();
+    let mut surface = vec![
+        (&p.form, "requestSubmit", METHOD),
+        (&p.form, "noValidate", ENUMERABLE),
+    ];
+    for key in ["min", "max", "step", "pattern"] {
+        surface.push((&p.input, key, ENUMERABLE));
+    }
+    for target in [&p.input, &p.textarea] {
+        surface.push((target, "maxLength", ENUMERABLE));
+        surface.push((target, "minLength", ENUMERABLE));
+    }
+    for target in [&p.input, &p.button] {
+        surface.push((target, "formNoValidate", ENUMERABLE));
+    }
+    for target in [&p.fieldset, &p.output, &p.object] {
+        surface.push((target, "form", ENUMERABLE | READ_ONLY));
+        surface.push((target, "name", ENUMERABLE));
+    }
+    surface.push((&p.fieldset, "disabled", ENUMERABLE));
+    for target in targets {
+        for key in ["validity", "willValidate", "validationMessage"] {
+            surface.push((target, key, ENUMERABLE | READ_ONLY));
+        }
+        for key in ["setCustomValidity", "checkValidity", "reportValidity"] {
+            surface.push((target, key, METHOD));
+        }
+    }
+    surface.push((&global, "ValidityState", HIDDEN));
+    let capture = lazy::capture(
+        ctx,
+        r#"(function(targets,flags){
+        const bind=fn=>Function.call.bind(fn);
+        return Object.freeze({__proto__:null,targets:Object.freeze(targets),flags,
+            focus:bind(HTMLElement.prototype.focus),request:bind(HTMLFormElement.prototype.requestSubmit),
+            toggle:bind(Element.prototype.toggleAttribute)
+        });
+    })"#,
+    )?;
+    let args = [prototypes.into(), controls.get(js_string!("flags"), ctx)?];
+    let ops = capture
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &args, ctx)?;
+    let ensure = lazy.defer_with(ctx, &VALIDATION, &surface, Some(ops))?;
+    controls
+        .get(js_string!("connectValidation"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
+    Ok(())
+}
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &super::lazy::Lazy,
+    p: &super::Protos,
+) -> JsResult<()> {
     use super::lazy::{HIDDEN, READ_ONLY};
     ctx.insert_data(Documents::default());
     let source = format!(
@@ -140,7 +249,6 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
             validity,
             super::forms::owner,
             super::forms::collection,
-            super::navigation::form::check_submitter,
         ],
     )?;
     let controls = core
@@ -149,6 +257,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
         .get(js_string!("controls"), ctx)?
         .as_object()
         .ok_or_else(illegal)?;
+    constraints(ctx, lazy, p, &controls)?;
     ctx.insert_data(Controls(controls));
     let global = ctx.global_object();
     lazy.defer_with(
@@ -166,6 +275,18 @@ pub(super) fn install(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<(
 fn validity(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
     let op = args.get(1).and_then(JsValue::as_number).unwrap_or_default() as u32;
+    if op == 10 {
+        let index = args
+            .get(2)
+            .and_then(JsValue::as_number)
+            .ok_or_else(illegal)? as usize;
+        let name = CONTROL_TAGS.get(index).ok_or_else(illegal)?;
+        let doc = s.doc()?;
+        if !doc.is_html_element(id) || !doc.is_element(id, name) {
+            return Err(illegal());
+        }
+        return Ok(args[0].clone());
+    }
     let text = || {
         let text = args
             .get(2)
@@ -176,6 +297,18 @@ fn validity(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
         }
         Ok(text.to_std_string_lossy())
     };
+    if op == 11 {
+        // Match the decimal attributes used by Document::validity_flags.
+        let key = text()?;
+        let doc = s.doc()?;
+        let value = doc
+            .element(id)
+            .and_then(|el| el.attr(&key))
+            .and_then(|s| s.parse::<u32>().ok())
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(-1);
+        return Ok(value.into());
+    }
     let mut doc = s.doc_mut()?;
     let ok = match op {
         0 => return Ok(doc.validity_flags(id).into()),

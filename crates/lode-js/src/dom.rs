@@ -815,7 +815,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     web::install_context(ctx)?;
     fetch::install_signals(ctx)?;
     sheets::install(ctx, &lazy, &protos)?;
-    custom::install(ctx, &lazy)?;
+    custom::install(ctx, &lazy, &protos)?;
     aria::install(ctx, &lazy, &protos.element, &custom::form_controls(ctx)?)?;
     markup::xml::install(ctx)?;
     dialogs::install(ctx)?;
