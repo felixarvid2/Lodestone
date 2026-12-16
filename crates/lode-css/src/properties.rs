@@ -1611,13 +1611,13 @@ fn border_style_one(toks: &[Token]) -> Option<BorderStyle> {
     }
 }
 
-/// `outline-style`: `auto` acts as `solid`; `hidden` is not allowed.
+/// `outline-style`: `auto` is the UA focus ring; `hidden` is not allowed.
 fn outline_style_one(toks: &[Token]) -> Option<BorderStyle> {
     let [tok] = toks else {
         return None;
     };
     match kw(tok)?.as_str() {
-        "auto" => Some(BorderStyle::Solid),
+        "auto" => Some(BorderStyle::Auto),
         "hidden" => None,
         _ => border_style_one(toks),
     }
@@ -3558,8 +3558,8 @@ fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
 /// `@supports` evaluates these as unsupported, so pages that feature-test for grid, flex or
 /// out-of-flow positioning take their fallback path. Whoever implements one of these values
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
-/// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, overlay scrollbars), `visibility: collapse`
-/// (same as `hidden` outside tables) and `outline-style: auto`.
+/// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, overlay scrollbars) and
+/// `visibility: collapse` (same as `hidden` outside tables).
 const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[];
 
 /// Longest generated text of one `::before` / `::after` in bytes; longer `content` strings are

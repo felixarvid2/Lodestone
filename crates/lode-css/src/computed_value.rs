@@ -255,6 +255,7 @@ fn border_style(b: BorderStyle) -> &'static str {
         BorderStyle::Ridge => "ridge",
         BorderStyle::Inset => "inset",
         BorderStyle::Outset => "outset",
+        BorderStyle::Auto => "auto",
     }
 }
 

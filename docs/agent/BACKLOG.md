@@ -2361,8 +2361,11 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   else has focus, including inside a focused `<dialog>` later) and `accesskey` (Alt+key, or
   Alt+Shift+key, focuses or activates the element; documented which modifiers). `lodestone` keyboard
   tests.
-- [ ] `outline-style: auto` (a focus-ring style: two pixels in the UA focus colour, following
+- [x] `outline-style: auto` (a focus-ring style: two pixels in the UA focus colour, following
   `border-radius`) and `:focus-visible` using it in the UA sheet for keyboard focus. Pixel tests.
+  Done: `BorderStyle::Auto` parses and serializes as `auto`; paint draws it as a 2 px solid
+  ring in `FOCUS_RING_COLOR` (`#1A73E8`) whatever `outline-width` and `outline-color` say,
+  also on inline fragments and rounded corners; the UA `:focus-visible` rule uses `auto`.
 - [x] BMP images in `lode-image`: uncompressed 1/4/8/24/32-bit and RLE4/RLE8, bottom-up and top-down,
   with the same size and memory caps as the other formats; content sniffing for `BM`. Unit tests
   with BMPs built in the test (including truncated and oversized headers) and a fuzz target or

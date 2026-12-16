@@ -1491,7 +1491,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inset` and `outset` are parsed but painted solid (no shading), also on rounded corners; at
   most 10 000 dashes or dots per side (per border when rounded), beyond that it is solid; a
   double border under 3px is solid.
-- `outline` (`outline-width`, `outline-style` incl. `auto` as solid, `outline-color` defaulting to
+- `outline` (`outline-width`, `outline-style` incl. `auto`, `outline-color` defaulting to
   `currentcolor`, `outline-offset` incl. negative, and the shorthand): **Implemented**. The ring is
   painted outside the border box, inflated by the offset, and never affects layout. Paint order:
   after the box's own background, border, content and descendants (and outside its `overflow`
@@ -1501,7 +1501,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `dotted` and `double` run along it (the rounded border painter). An inline (non-atomic) element
   gets one ring per line fragment, painted after the content of its line, with the element's
   `border-radius` resolved against the fragment (inline backgrounds and borders stay unrounded);
-  at most `MAX_INLINE_OUTLINES` (4096) such rings per display list. **Deviations:** `hidden` and
+  at most `MAX_INLINE_OUTLINES` (4096) such rings per display list. `outline-style: auto` (CSS
+  UI 4 §4.5) is the UA focus ring: two pixels (`lode_css::FOCUS_RING_WIDTH`) in the UA focus
+  colour (`lode_css::FOCUS_RING_COLOR`, `#1A73E8`), following `border-radius` like a solid ring,
+  whatever `outline-width` and `outline-color` compute to (a deviation: browsers use the
+  author's width and colour); `getComputedStyle` serializes the style as `auto`. The UA sheet
+  gives `:focus-visible` `outline: 2px auto #1A73E8; outline-offset: 1px`, so an author rule
+  that only replaces the style keeps the width and colour. **Deviations:** `hidden` and
   `invert` are invalid; it follows the same style painting rules as borders (so `groove` etc.
   are solid) and is not clipped by ancestors beyond their own `overflow` clips; a ring is not
   merged across the fragments of a block inside an inline.
@@ -2115,8 +2121,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   elements with an integer `tabindex` (negative: pointer-focusable only); Tab / Shift+Tab visit positive
   `tabindex` first, then 0 and links in tree order, wrapping, skipping `display: none`, non-visible
   `visibility` and box-less elements, and scroll the element into view. A press focuses the nearest
-  focusable element or clears focus. `:focus-visible` (keyboard only) gets a UA ring (`outline: 2px solid
-  #1A73E8`). Enter on a focused link activates it like a click (Ctrl/Meta+Enter: new view). No
+  focusable element or clears focus. `:focus-visible` (keyboard only) gets a UA ring (`outline:
+  2px auto #1A73E8; outline-offset: 1px`, painted as a two-pixel focus ring in the UA focus
+  colour following `border-radius`). Enter on a focused link activates it like a click
+  (Ctrl/Meta+Enter: new view). No
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
   `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
   `rel=noopener`, OS drags, touch, context menus. Event dispatch to scripts: see the scripting entries (J3).

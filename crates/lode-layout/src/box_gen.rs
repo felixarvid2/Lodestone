@@ -3328,9 +3328,7 @@ fn empty_inline_box(o: &OpenItem) -> bool {
     let vertical = |v: &LengthPercentage| crate::block::resolve_lp(v, 0.0) != 0.0;
     !s.background_color.is_transparent()
         || lode_css::paints_background_image(s)
-        || (s.outline_style != lode_css::BorderStyle::None
-            && s.outline_width > 0.0
-            && !s.outline_color.is_transparent())
+        || s.used_outline().is_some()
         || start != 0.0
         || end != 0.0
         || vertical(&s.padding.top)

@@ -617,7 +617,7 @@ note = "Root (or, when the root has no background, body) colour fills the whole 
 [[category.feature]]
 name = "`outline` (width, style, color, offset)"
 status = "supported"
-note = "Follows border-radius (curve grown by the offset, clamped at 0 when negative; solid, dashed, dotted and double along it); inline elements get one ring per line fragment (at most 4096 per display list)"
+note = "Follows border-radius (curve grown by the offset, clamped at 0 when negative; solid, dashed, dotted and double along it); inline elements get one ring per line fragment (at most 4096 per display list); `outline-style: auto` is a focus ring: two pixels in the UA focus colour (#1A73E8), following border-radius, whatever `outline-width` and `outline-color` say; the UA `:focus-visible` rule uses it"
 
 [[category.feature]]
 name = "`box-shadow` (outer, inset, blur, spread, several layers)"

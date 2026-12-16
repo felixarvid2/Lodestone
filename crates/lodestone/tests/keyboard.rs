@@ -319,7 +319,7 @@ fn the_user_agent_ring_shows_only_for_keyboard_focus() {
     let html = "<!DOCTYPE html><style>body{margin:0;background:#fff}\
         a{display:block;width:100px;height:50px;margin:10px}</style><a href=/x>x</a>";
     let mut v = view(html);
-    // 2px solid #1A73E8, offset 1px: the ring covers x 7..9 left of the border box at 10.
+    // 2px auto #1A73E8, offset 1px: the ring covers x 7..9 left of the border box at 10.
     assert_eq!(pixel(&mut v, 8, 35), [255, 255, 255]);
     key(&mut v, Key::Tab);
     assert_eq!(pixel(&mut v, 8, 35), [0x1A, 0x73, 0xE8]);

@@ -3237,15 +3237,72 @@ fn outline_shorthand_and_longhands() {
         one("outline-width: 2em; outline-style: solid; font-size: 10px").outline_width,
         20.0
     );
-    // `auto` acts as solid.
-    assert_eq!(one("outline: auto").outline_style, BorderStyle::Solid);
-    assert_eq!(one("outline-style: auto").outline_style, BorderStyle::Solid);
+    // `auto` is the focus ring style, kept distinct from `solid`; `border-style: auto` is
+    // invalid.
+    assert_eq!(one("outline: auto").outline_style, BorderStyle::Auto);
+    assert_eq!(one("outline-style: auto").outline_style, BorderStyle::Auto);
+    assert_eq!(
+        one("border-style: auto").border_style,
+        Edges::all(BorderStyle::None)
+    );
     // The shorthand resets everything it covers (but not outline-offset).
     let s = one("outline-offset: 4px; outline-color: red; outline-style: solid; outline: 1px");
     assert_eq!(s.outline_style, BorderStyle::None);
     assert_eq!(s.outline_width, 1.0);
     assert_eq!(s.outline_offset, 4.0);
     assert_eq!(s.outline_color, s.color);
+}
+
+#[test]
+fn auto_outline_is_a_focus_ring() {
+    // `outline-style: auto` computes to `auto`, serializes as `auto`, and paints as the
+    // two-pixel UA focus ring whatever its computed width and colour are.
+    let s = one("color: #0a0; outline: 6px auto #f00");
+    assert_eq!(s.outline_style, BorderStyle::Auto);
+    assert_eq!(s.outline_width, 6.0);
+    assert_eq!(s.outline_color, Color::rgb(255, 0, 0));
+    assert_eq!(
+        computed_property_value(&s, "outline-style", None).as_deref(),
+        Some("auto")
+    );
+    assert_eq!(
+        computed_property_value(&s, "outline-width", None).as_deref(),
+        Some("6px")
+    );
+    assert_eq!(
+        computed_property_value(&s, "outline-color", None).as_deref(),
+        Some("rgb(255, 0, 0)")
+    );
+    assert_eq!(
+        s.used_outline(),
+        Some((
+            lode_css::FOCUS_RING_WIDTH,
+            BorderStyle::Solid,
+            lode_css::FOCUS_RING_COLOR
+        ))
+    );
+    assert_eq!(lode_css::FOCUS_RING_WIDTH, 2.0);
+    assert_eq!(lode_css::FOCUS_RING_COLOR, Color::rgb(0x1A, 0x73, 0xE8));
+    // Zero width or a transparent colour does not hide it; a solid outline still does.
+    let zero = one("outline: 0 auto transparent");
+    assert_eq!(
+        zero.used_outline(),
+        Some((
+            lode_css::FOCUS_RING_WIDTH,
+            BorderStyle::Solid,
+            lode_css::FOCUS_RING_COLOR
+        ))
+    );
+    assert_eq!(one("outline: 2px solid transparent").used_outline(), None);
+    assert_eq!(one("outline: 0 solid red").used_outline(), None);
+    assert_eq!(one("outline: none").used_outline(), None);
+    // `auto` cannot be inherited as a border style; `inherit` copies it to a child.
+    let (mut d, _, _, body) = skeleton("");
+    let a = el(&mut d, body, "div", &[("style", "outline-style: auto")]);
+    let c = el(&mut d, a, "p", &[("style", "outline-style: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(a).unwrap().outline_style, BorderStyle::Auto);
+    assert_eq!(st.get(c).unwrap().outline_style, BorderStyle::Auto);
 }
 
 #[test]

@@ -483,6 +483,39 @@ fn outline_item_is_inflated_and_paints_after_children() {
 }
 
 #[test]
+fn auto_outline_is_a_two_pixel_focus_ring() {
+    let rect = r(20.0, 20.0, 40.0, 30.0);
+    let l = build_display_list(&tree(outline_box(
+        outlined(6.0, 0.0, BorderStyle::Auto),
+        rect,
+    )));
+    let DisplayItem::Border {
+        rect: outer,
+        widths: w,
+        styles,
+        colors,
+    } = &l.items[0]
+    else {
+        panic!("auto outline: {:?}", l.items);
+    };
+    // 2 px wide (not the 6 px `outline-width`), grown by the offset, in the UA focus colour
+    // (not the red `outline-color`), painted solid so it follows the rounded corner.
+    assert_eq!(*outer, r(18.0, 18.0, 44.0, 34.0));
+    assert_eq!(*w, widths(2.0));
+    assert_eq!(*styles, Edges::all(BorderStyle::Solid));
+    assert_eq!(*colors, Edges::all(lode_css::FOCUS_RING_COLOR));
+    // Zero width and a transparent colour do not hide the focus ring.
+    let c = build_display_list(&tree(outline_box(
+        ComputedStyle {
+            outline_color: Color::TRANSPARENT,
+            ..outlined(0.0, 0.0, BorderStyle::Auto)
+        },
+        rect,
+    )));
+    assert_eq!(c.items.len(), 1, "{:?}", c.items);
+}
+
+#[test]
 fn no_outline_item_when_none_zero_transparent_or_collapsed() {
     let b = r(20.0, 20.0, 40.0, 30.0);
     let count = |s: ComputedStyle| build_display_list(&tree(outline_box(s, b))).items.len();

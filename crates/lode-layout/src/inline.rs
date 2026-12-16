@@ -2903,17 +2903,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
 
 /// The outline an inline element paints around each fragment, if it has a visible one.
 fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
-    let w = s.outline_width;
-    (s.outline_style != lode_css::BorderStyle::None
-        && w.is_finite()
-        && w > 0.0
-        && s.outline_offset.is_finite()
-        && !s.outline_color.is_transparent())
-    .then_some(crate::InlineOutline {
-        width: w,
+    let (width, style, color) = s.used_outline()?;
+    Some(crate::InlineOutline {
+        width,
         offset: s.outline_offset,
-        style: s.outline_style,
-        color: s.outline_color,
+        style,
+        color,
         radius: s.border_radius.clone(),
     })
 }
