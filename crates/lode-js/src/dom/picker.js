@@ -50,7 +50,7 @@
     function pick(el){
         const result=ask("picker",el);
         if(result===null){fire(el,"cancel",true);return}
-        if(isFile(el)){ask("selected",el,new FileList(token,result));set(empty,el,null)}
+        if(isFile(el)){ask("selected",el,new FileList(token,result),true);set(empty,el,null)}
         else writeValue(el,result);
         fire(el,"input",true);fire(el,"change",true);
     }

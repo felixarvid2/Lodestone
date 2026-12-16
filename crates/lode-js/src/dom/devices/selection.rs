@@ -77,6 +77,11 @@ pub(super) fn access(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     if !doc.files_selected(id) {
         return Err(illegal());
     }
+    // Only a completed host pick counts as interaction. Assigning .files
+    // from another control never supplies this private flag.
+    if args.get(3).and_then(JsValue::as_boolean) == Some(true) {
+        doc.mark_interaction(id, true);
+    }
     map.insert(
         key,
         Selection {

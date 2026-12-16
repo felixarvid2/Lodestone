@@ -81,14 +81,32 @@ impl FormState {
 
 impl Document {
     /// Only the presence of files participates in validity. The page owns
-    /// the actual bytes and names. Reset and type changes drop this flag.
+    /// the actual bytes and names. Reset and leaving the file state drop this flag.
     pub fn files_selected(&self, n: NodeId) -> bool {
         self.form.files.contains(&n)
     }
     pub fn set_files_selected(&mut self, n: NodeId, selected: bool) {
-        if selected && self.element(n).and_then(input_type) == Some(InputType::File) {
-            self.form.files.insert(n);
+        let changed = if selected && self.element(n).and_then(input_type) == Some(InputType::File) {
+            self.form.files.insert(n)
         } else {
+            self.form.files.remove(&n)
+        };
+        if changed {
+            // Required inputs, their forms and fieldsets can change validity.
+            // There is no content attribute change to report to observers.
+            self.record(Mutation::State { node: n });
+        }
+    }
+
+    /// The attribute change already invalidates style. The HTML file keyword
+    /// is ASCII case insensitive, so changing only its spelling keeps the files.
+    pub(crate) fn file_type_changed(&mut self, n: NodeId) {
+        if self.files_selected(n)
+            && !self
+                .element(n)
+                .and_then(|e| e.attr("type"))
+                .is_some_and(|ty| ty.eq_ignore_ascii_case("file"))
+        {
             self.form.files.remove(&n);
         }
     }

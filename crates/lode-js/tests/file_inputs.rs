@@ -181,3 +181,58 @@ fn assigning_one_list_is_bounded_and_reset_frees_a_place() {
         );
     });
 }
+
+#[test]
+fn case_changes_preserve_selection_but_removing_type_drops_it() {
+    page(|c, _| {
+        check(
+            c,
+            r#"const input=document.querySelector("input"), saved=input.files;
+            input.setAttribute("type","FiLe");
+            input.files===saved && input.validity.valid && input.value.endsWith("chosen.png")"#,
+        );
+        check(
+            c,
+            r#"input.removeAttribute("type");input.type="file";
+            input.files!==saved && input.files.length===0 && input.validity.valueMissing"#,
+        );
+    });
+}
+
+#[test]
+fn selectedness_only_logs_transitions_as_state_changes() {
+    page(|c, doc| {
+        doc.borrow_mut().enable_mutation_log();
+        doc.borrow_mut().take_mutations();
+        check(
+            c,
+            r#"const [a,b] = document.querySelectorAll("input");
+            b.files=a.files; b.files=a.files; b.value=""; b.value="";
+            !b.files.length"#,
+        );
+        let batch = doc.borrow_mut().take_mutations();
+        assert!(!batch.overflowed);
+        assert!(
+            matches!(batch.records.as_slice(),
+            [lode_dom::Mutation::State{node:a},lode_dom::Mutation::State{node:b}] if a==b),
+            "{batch:?}"
+        );
+    });
+}
+
+#[test]
+fn picking_is_user_interaction_but_file_list_assignment_is_not() {
+    page(|c, _| {
+        check(
+            c,
+            r#"const [a,b]=document.querySelectorAll("input");
+            b.files=a.files;
+            a.matches(":user-valid") && b.matches(":valid") && !b.matches(":user-valid")"#,
+        );
+        check(c, r#"a.value="";a.matches(":user-invalid")"#);
+        check(
+            c,
+            r#"a.form.reset();!a.matches(":user-invalid") && a.matches(":invalid")"#,
+        );
+    });
+}
