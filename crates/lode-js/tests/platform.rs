@@ -739,3 +739,69 @@ fn form_control_members_brand_before_converting_arguments() {
     "###,
     );
 }
+
+#[test]
+fn xml_methods_keep_namespace_and_document_operations_after_page_replacements() {
+    check(
+        r###"
+        function trap(){throw Error("unexpected lookup")}
+        const title=Object.getOwnPropertyDescriptor(Document.prototype,"title").get;
+        const tag=Object.getOwnPropertyDescriptor(Node.prototype,"nodeName").get;
+        const parser=new DOMParser();
+        const doc=parser.parseFromString('<p:r xmlns:p="urn:p" p:l="ok" plain="v"/>',"text/xml");
+        const el=doc.documentElement;
+        Node.prototype.appendChild=Document.prototype.adoptNode=DOMParser.prototype.parseFromString=trap;
+        Element.prototype.getAttribute=Element.prototype.getAttributeNames=trap;
+        Object.defineProperty(Document.prototype,"title",{set:trap});
+        Object.defineProperty(Node.prototype,"nodeName",{get:trap});
+        globalThis.DOMParser=globalThis.TypeError=globalThis.String=trap;
+        const impl=d.implementation;
+        ok(impl===d.implementation&&impl.hasFeature(),"identity");
+        ok(el.prefix==="p"&&el.namespaceURI==="urn:p","prefix");
+        ok(el.getAttributeNS("urn:p","l")==="ok"&&el.getAttributeNS(null,"plain")==="v","namespace");
+        const x=impl.createHTMLDocument("Hello");
+        ok(title.call(x)==="Hello","title");
+        const dt=impl.createDocumentType("root"),y=impl.createDocument(null,"root",dt);
+        ok(y.doctype===dt&&tag.call(y.documentElement)==="root","tree");
+        ok(Document.parseHTMLUnsafe("<p>hi").querySelector("p").textContent==="hi","parse");
+    "###,
+    );
+}
+
+#[test]
+fn xml_brands_and_namespace_conversion_precede_lookups() {
+    check(
+        r###"
+        const doc=new DOMParser().parseFromString('<r xmlns:p="urn:p" p:a="v"/>',"application/xml");
+        const r=doc.documentElement,impl=d.implementation;
+        let ns=0,local=0;
+        ok(r.getAttributeNS({toString(){ns++;return "urn:p"}},{toString(){local++;return "a"}})==="v","converted");
+        ok(ns===1&&local===1,"once");
+        throws("TypeError",()=>impl.createDocument.call({},"","root"));
+        throws("TypeError",()=>impl.createHTMLDocument.call({},"Title"));
+        throws("TypeError",()=>impl.hasFeature.call({}));
+        throws("TypeError",()=>XMLSerializer.prototype.serializeToString.call({},r));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(Document.prototype,"contentType").get.call(r));
+        throws("TypeError",()=>Object.getOwnPropertyDescriptor(Document.prototype,"implementation").get.call(r));
+        throws("TypeError",()=>Element.prototype.getAttributeNS.call(d,null,"x"));
+    "###,
+    );
+}
+
+#[test]
+fn xml_namespace_scopes_are_case_sensitive_and_default_namespaces_skip_attributes() {
+    check(
+        r###"
+        const doc=new DOMParser().parseFromString('<p:r xmlns:p="urn:p" xmlns="urn:d"><child xmlns:P="urn:P" P:A="up" p:b="low" xml:lang="sv" a="simple"/></p:r>',"text/xml");
+        const child=doc.documentElement.firstChild;
+        ok(child.lookupNamespaceURI("p")==="urn:p"&&child.lookupNamespaceURI("P")==="urn:P","prefix case");
+        ok(child.namespaceURI==="urn:d"&&child.prefix===null,"default");
+        ok(child.getAttributeNS("urn:P","A")==="up"&&child.getAttributeNS("urn:p","b")==="low","qualified");
+        ok(child.getAttributeNS("urn:p","A")===null&&child.getAttributeNS("urn:P","a")===null,"exact case");
+        ok(child.getAttributeNS(null,"a")==="simple"&&child.getAttributeNS("urn:d","a")===null,"unqualified");
+        ok(child.getAttributeNS("http://www.w3.org/XML/1998/namespace","lang")==="sv","xml prefix");
+        ok(doc.documentElement.getAttributeNS("http://www.w3.org/2000/xmlns/","xmlns")==="urn:d","declaration");
+        ok(d.body.lookupNamespaceURI(null)==="http://www.w3.org/1999/xhtml","HTML default");
+    "###,
+    );
+}

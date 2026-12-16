@@ -86,6 +86,7 @@ static BINDINGS: &[&Binding] = &[
     &super::custom::VALIDATION,
     &super::custom::BINDING,
     &super::aria::BINDING,
+    &super::markup::xml::BINDING,
     &super::layers::BINDING,
     &super::navigation::BINDING,
     &super::reporting::BINDING,
