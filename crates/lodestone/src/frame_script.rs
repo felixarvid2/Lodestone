@@ -399,6 +399,10 @@ impl FrameScript {
         let lease = Lease::new(self.host.layout_slot(), &self.sheets);
         if !self.started {
             self.started = true;
+            // What the parser made of each script, before the first of them runs.
+            for &id in &self.parsed {
+                self.host.note_parsed(doc, id);
+            }
             for id in std::mem::take(&mut self.parsed) {
                 if self.host.disabled {
                     break;

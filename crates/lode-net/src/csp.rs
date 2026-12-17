@@ -43,6 +43,12 @@ pub const MAX_SOURCES: usize = 64;
 /// Longest single token (source expression, nonce); a directive containing a longer one is
 /// `'none'`.
 pub const MAX_TOKEN_BYTES: usize = 1024;
+/// Policy names (and keywords) in one `trusted-types` directive; a directive with more allows
+/// no policy (`'none'`).
+pub const MAX_TRUSTED_TYPES_NAMES: usize = 64;
+/// Longest policy name in a `trusted-types` directive; a directive with a longer token allows no
+/// policy (`'none'`).
+pub const MAX_TRUSTED_TYPES_NAME_BYTES: usize = 256;
 
 /// One source expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -409,6 +415,102 @@ fn host_source_matches(h: &HostSource, url: &Url, document: &Url, redirected: bo
     }
 }
 
+/// The value of a `trusted-types` directive (Trusted Types §4.2.2): the policy names that may be
+/// created. The default value (no tokens, or over a cap) allows none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PolicyNames {
+    names: Vec<String>,
+    wildcard: bool,
+    allow_duplicates: bool,
+    /// Some token other than `'none'` was present (`'none'` only counts alone).
+    other: bool,
+}
+
+impl PolicyNames {
+    fn parse(tokens: &[&str]) -> PolicyNames {
+        let mut out = PolicyNames::default();
+        if tokens.len() > MAX_TRUSTED_TYPES_NAMES
+            || tokens
+                .iter()
+                .any(|t| t.len() > MAX_TRUSTED_TYPES_NAME_BYTES)
+        {
+            return out;
+        }
+        for &token in tokens {
+            if token.eq_ignore_ascii_case("'none'") {
+                continue;
+            }
+            out.other = true;
+            if token == "*" {
+                out.wildcard = true;
+            } else if token.eq_ignore_ascii_case("'allow-duplicates'") {
+                out.allow_duplicates = true;
+            } else if token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-#=_/@.%".contains(&b))
+            {
+                out.names.push(token.to_owned());
+            }
+            // Anything else is not a tt-expression and allows nothing.
+        }
+        out
+    }
+
+    /// "Should Trusted Type policy creation be blocked by Content Security Policy?" steps 2.4-2.6
+    /// for one directive.
+    fn violated(&self, name: &str, created: bool) -> bool {
+        !self.other
+            || (created && !self.allow_duplicates)
+            || (!self.wildcard && !self.names.iter().any(|n| n == name))
+    }
+}
+
+/// The Trusted Types directives of one policy, kept apart from the load checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrustedTypesRule {
+    observation: Observation,
+    names: Option<PolicyNames>,
+    require_script: bool,
+}
+
+impl TrustedTypesRule {
+    fn block_all() -> TrustedTypesRule {
+        TrustedTypesRule {
+            observation: Observation::default(),
+            names: Some(PolicyNames::default()),
+            require_script: true,
+        }
+    }
+
+    /// The rule of `policy` (parsed from `text`), if it has a Trusted Types directive.
+    fn of(policy: &Policy, text: &str) -> Option<TrustedTypesRule> {
+        if policy.trusted_types.is_none() && policy.require_trusted_types != Some(true) {
+            return None;
+        }
+        let mut observation = Observation::default();
+        observation.0.original_policy = text.trim_matches(|c: char| c.is_ascii_whitespace()).into();
+        observation.0.report_sample = policy
+            .script_src
+            .as_ref()
+            .or_else(|| policy.list(&[Directive::Default]))
+            .is_some_and(|l| l.observation.0.report_sample);
+        Some(TrustedTypesRule {
+            observation,
+            names: policy.trusted_types.clone(),
+            require_script: policy.require_trusted_types == Some(true),
+        })
+    }
+}
+
+/// One policy whose Trusted Types directive was violated: what to report, and whether it refuses.
+#[derive(Clone, Debug)]
+pub struct TrustedTypesViolation {
+    /// The violated policy (its `report_sample` is that of its script source list).
+    pub refusal: Refusal,
+    /// A `Content-Security-Policy-Report-Only` policy: reported, never refuses.
+    pub report_only: bool,
+}
+
 /// Which source list a request is checked against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Directive {
@@ -447,6 +549,10 @@ struct Policy {
     script_src: Option<SourceList>,
     script_src_elem: Option<SourceList>,
     script_src_attr: Option<SourceList>,
+    /// `trusted-types` (the first one counts).
+    trusted_types: Option<PolicyNames>,
+    /// `require-trusted-types-for` lists `'script'` (the first directive counts).
+    require_trusted_types: Option<bool>,
 }
 
 impl Policy {
@@ -462,6 +568,9 @@ impl Policy {
             script_src: None,
             script_src_elem: None,
             script_src_attr: None,
+            // Fail closed: plain strings are refused at the sinks and no policy can be made.
+            trusted_types: Some(PolicyNames::default()),
+            require_trusted_types: Some(true),
         }
     }
 
@@ -506,6 +615,28 @@ impl Policy {
                     if slot.is_none() {
                         let tokens: Vec<&str> = tokens.collect();
                         *slot = Some(SourceList::parse(&tokens, &original));
+                    }
+                    continue;
+                }
+                "trusted-types" => {
+                    if policy.trusted_types.is_none() {
+                        let tokens: Vec<&str> = tokens.collect();
+                        policy.trusted_types = Some(PolicyNames::parse(&tokens));
+                    }
+                    continue;
+                }
+                "require-trusted-types-for" => {
+                    if policy.require_trusted_types.is_none() {
+                        // ABNF string literals are case-insensitive; other sink groups are
+                        // unknown and require nothing.
+                        // Over a cap: fail closed (required).
+                        let tokens: Vec<&str> = tokens.collect();
+                        policy.require_trusted_types = Some(
+                            tokens.len() > MAX_SOURCES
+                                || tokens.iter().any(|t| {
+                                    t.len() > MAX_TOKEN_BYTES || t.eq_ignore_ascii_case("'script'")
+                                }),
+                        );
                     }
                     continue;
                 }
@@ -614,6 +745,12 @@ pub struct Csp {
     scripts: Vec<SourceList>,
     eval_blocked: bool,
     handlers_blocked: bool,
+    /// The Trusted Types directives of each enforced policy that has one. Never more than
+    /// [`MAX_POLICIES`] + 1 entries (the last a fail-closed rule).
+    trusted_types: Vec<TrustedTypesRule>,
+    /// The same for report-only policies: reported, never consulted for a refusal. Past
+    /// [`MAX_POLICIES`] the rest are dropped.
+    trusted_types_report: Vec<TrustedTypesRule>,
 }
 
 impl Csp {
@@ -643,6 +780,7 @@ impl Csp {
             self.push_script(Some(SourceList::none()));
             self.eval_blocked = true;
             self.handlers_blocked = true;
+            self.push_trusted_types(Some(TrustedTypesRule::block_all()));
             self.push(Policy::block_all());
             return;
         }
@@ -651,6 +789,7 @@ impl Csp {
                 continue;
             }
             let mut policy = Policy::parse(text);
+            self.push_trusted_types(TrustedTypesRule::of(&policy, text));
             self.push_ancestors(policy.frame_ancestors.take());
             let script = policy
                 .script_src
@@ -702,9 +841,99 @@ impl Csp {
     fn push(&mut self, policy: Policy) {
         match self.policies.len() {
             n if n < MAX_POLICIES => self.policies.push(policy),
-            MAX_POLICIES => self.policies.push(Policy::block_all()),
+            MAX_POLICIES => {
+                self.push_trusted_types(Some(TrustedTypesRule::block_all()));
+                self.policies.push(Policy::block_all())
+            }
             _ => {}
         }
+    }
+
+    /// Keeps a policy's Trusted Types rule; past [`MAX_POLICIES`] one fail-closed rule (strings
+    /// refused, no policy may be created) stands for all the rest.
+    fn push_trusted_types(&mut self, rule: Option<TrustedTypesRule>) {
+        let Some(rule) = rule else { return };
+        match self.trusted_types.len() {
+            n if n < MAX_POLICIES => self.trusted_types.push(rule),
+            MAX_POLICIES => self.trusted_types.push(TrustedTypesRule::block_all()),
+            _ => {}
+        }
+    }
+
+    /// Adds the policies of `Content-Security-Policy-Report-Only` header values. Only their
+    /// Trusted Types directives are kept, and they never refuse anything: a violation of one is
+    /// reported (in the page, never over the network) with the `report` disposition. Every other
+    /// directive of a report-only policy is ignored, as before. Over a cap a value or policy is
+    /// dropped (a report-only policy cannot fail closed).
+    pub fn add_report_only_headers<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
+        for value in values {
+            if value.len() > MAX_HEADER_BYTES {
+                continue;
+            }
+            for text in value.split(',') {
+                if text.trim().is_empty() || self.trusted_types_report.len() >= MAX_POLICIES {
+                    continue;
+                }
+                let policy = Policy::parse(text);
+                if policy == Policy::block_all() {
+                    // Over the directive cap: nothing to report reliably.
+                    continue;
+                }
+                if let Some(rule) = TrustedTypesRule::of(&policy, text) {
+                    self.trusted_types_report.push(rule);
+                }
+            }
+        }
+    }
+
+    /// Whether some policy (enforced or report-only) has a Trusted Types directive.
+    pub fn has_trusted_types(&self) -> bool {
+        !self.trusted_types.is_empty() || !self.trusted_types_report.is_empty()
+    }
+
+    /// "Does sink type require trusted types?" for `'script'` and enforced policies only: plain
+    /// strings are refused at the HTML, script and script URL sinks unless the default policy
+    /// converts them.
+    pub fn requires_trusted_types(&self) -> bool {
+        self.trusted_types.iter().any(|r| r.require_script)
+    }
+
+    /// One entry per policy (enforced first, then report-only) whose
+    /// `require-trusted-types-for 'script'` a plain string at a sink violates. Some entry that is
+    /// not `report_only` means the string is refused. Empty: no policy requires Trusted Types.
+    pub fn trusted_types_sink_violations(&self) -> Vec<TrustedTypesViolation> {
+        self.tt_rules()
+            .filter(|(r, _)| r.require_script)
+            .map(|(r, report_only)| TrustedTypesViolation {
+                refusal: r.observation.0.clone(),
+                report_only,
+            })
+            .collect()
+    }
+
+    /// "Should Trusted Type policy creation be blocked by Content Security Policy?": one entry
+    /// per policy whose `trusted-types` directive forbids creating a policy called `name`
+    /// (`created`: a policy of that name was already created in this global). Some entry that is
+    /// not `report_only` means creation is refused. Every policy with the directive must allow.
+    pub fn trusted_types_policy_violations(
+        &self,
+        name: &str,
+        created: bool,
+    ) -> Vec<TrustedTypesViolation> {
+        self.tt_rules()
+            .filter(|(r, _)| r.names.as_ref().is_some_and(|n| n.violated(name, created)))
+            .map(|(r, report_only)| TrustedTypesViolation {
+                refusal: r.observation.0.clone(),
+                report_only,
+            })
+            .collect()
+    }
+
+    fn tt_rules(&self) -> impl Iterator<Item = (&TrustedTypesRule, bool)> {
+        self.trusted_types
+            .iter()
+            .map(|r| (r, false))
+            .chain(self.trusted_types_report.iter().map(|r| (r, true)))
     }
 
     /// Adds the policies of `other` (a meta policy after the header ones), within the cap. Its
@@ -714,6 +943,14 @@ impl Csp {
         self.handlers_blocked |= other.handlers_blocked;
         for l in other.scripts {
             self.push_script(Some(l));
+        }
+        for r in other.trusted_types {
+            self.push_trusted_types(Some(r));
+        }
+        for r in other.trusted_types_report {
+            if self.trusted_types_report.len() < MAX_POLICIES {
+                self.trusted_types_report.push(r);
+            }
         }
         for p in other.policies {
             self.push(p);
@@ -734,6 +971,11 @@ impl Csp {
         for list in &earlier.scripts {
             if !self.scripts.contains(list) {
                 self.push_script(Some(list.clone()));
+            }
+        }
+        for rule in &earlier.trusted_types {
+            if !self.trusted_types.contains(rule) {
+                self.push_trusted_types(Some(rule.clone()));
             }
         }
     }
@@ -1541,4 +1783,151 @@ fn reporting_obeys_first_directive_and_overflow_without_echoing_oversized_polici
     let r = huge.refused_inline_script_with(None, |_| false).unwrap();
     assert!(r.original_policy.is_empty() && !r.report_sample);
     assert!(!huge.allows_eval() && !huge.allows_inline_handler());
+}
+
+#[test]
+fn trusted_types_directives_parse_from_headers_and_meta() {
+    let none = Csp::parse_headers(["img-src *"]);
+    assert!(!none.requires_trusted_types() && !none.has_trusted_types());
+    assert!(none.trusted_types_policy_violations("x", false).is_empty());
+    // A policy with only Trusted Types directives is kept for them (and empty for loads).
+    let header = Csp::parse_headers(["require-trusted-types-for 'script'; trusted-types a b-c"]);
+    assert!(header.requires_trusted_types() && header.is_empty());
+    assert!(
+        header
+            .trusted_types_policy_violations("a", false)
+            .is_empty()
+    );
+    assert!(
+        header
+            .trusted_types_policy_violations("b-c", false)
+            .is_empty()
+    );
+    assert_eq!(header.trusted_types_policy_violations("c", false).len(), 1);
+    assert_eq!(header.trusted_types_sink_violations().len(), 1);
+    let meta = Csp::parse_meta("REQUIRE-TRUSTED-TYPES-FOR 'SCRIPT'");
+    assert!(meta.requires_trusted_types());
+    assert!(
+        meta.trusted_types_policy_violations("anything", true)
+            .is_empty()
+    );
+    // Other sink groups require nothing; the first directive counts.
+    let other = Csp::parse_headers([
+        "require-trusted-types-for 'style'; require-trusted-types-for 'script'",
+    ]);
+    assert!(!other.requires_trusted_types());
+    // Meta after header: both apply.
+    let mut both = Csp::parse_headers(["trusted-types a"]);
+    assert!(!both.requires_trusted_types());
+    both.extend(Csp::parse_meta(
+        "require-trusted-types-for 'script'; trusted-types b",
+    ));
+    assert!(both.requires_trusted_types());
+    // Every policy must allow the name.
+    assert_eq!(both.trusted_types_policy_violations("a", false).len(), 1);
+    assert_eq!(both.trusted_types_policy_violations("b", false).len(), 1);
+    let mut kept = Csp::parse_headers(Vec::<&str>::new());
+    kept.retain_constraints(&both);
+    assert!(kept.requires_trusted_types());
+    assert_eq!(kept.trusted_types_policy_violations("b", false).len(), 1);
+}
+
+#[test]
+fn trusted_types_names_keywords_and_duplicates() {
+    let v = |policy: &str, name: &str, created: bool| {
+        !Csp::parse_headers([policy])
+            .trusted_types_policy_violations(name, created)
+            .is_empty()
+    };
+    // An empty value and 'none' alone allow nothing; 'none' with a name is ignored.
+    assert!(v("trusted-types", "a", false));
+    assert!(v("trusted-types 'none'", "a", false));
+    assert!(v("trusted-types 'NONE'", "default", false));
+    assert!(!v("trusted-types 'none' a", "a", false));
+    assert!(v("trusted-types 'none' a", "b", false));
+    // Wildcard, case-sensitive names, the name grammar.
+    assert!(!v("trusted-types *", "any thing", false));
+    assert!(v("trusted-types Abc", "abc", false));
+    assert!(!v("trusted-types a#=_/@.%-1", "a#=_/@.%-1", false));
+    assert!(v("trusted-types a'b", "a'b", false));
+    assert!(v("trusted-types 'a'", "'a'", false));
+    // Duplicates need 'allow-duplicates', the wildcard does not grant them.
+    assert!(v("trusted-types a", "a", true));
+    assert!(v("trusted-types *", "a", true));
+    assert!(!v("trusted-types a 'allow-duplicates'", "a", true));
+    assert!(!v("trusted-types * 'Allow-Duplicates'", "default", true));
+    // 'allow-duplicates' alone allows no name.
+    assert!(v("trusted-types 'allow-duplicates'", "a", false));
+    // The first directive counts.
+    assert!(!v("trusted-types a; trusted-types b", "a", false));
+    assert!(v("trusted-types a; trusted-types b", "b", false));
+}
+
+#[test]
+fn trusted_types_caps_fail_closed() {
+    // Too many names or a name too long: no policy may be created.
+    let many: String = (0..=MAX_TRUSTED_TYPES_NAMES)
+        .map(|i| format!(" n{i}"))
+        .collect();
+    let c = Csp::parse_headers([&*format!("trusted-types{many}")]);
+    assert_eq!(c.trusted_types_policy_violations("n0", false).len(), 1);
+    let at: String = (0..MAX_TRUSTED_TYPES_NAMES)
+        .map(|i| format!(" n{i}"))
+        .collect();
+    let c = Csp::parse_headers([&*format!("trusted-types{at}")]);
+    assert!(c.trusted_types_policy_violations("n0", false).is_empty());
+    let long = "a".repeat(MAX_TRUSTED_TYPES_NAME_BYTES + 1);
+    let c = Csp::parse_headers([&*format!("trusted-types a {long}")]);
+    assert_eq!(c.trusted_types_policy_violations("a", false).len(), 1);
+    // A require directive over a cap requires.
+    let c = Csp::parse_headers([&*format!(
+        "require-trusted-types-for {}",
+        "x".repeat(MAX_TOKEN_BYTES + 1)
+    )]);
+    assert!(c.requires_trusted_types());
+    // Oversized values and too many policies or directives: required, nothing may be created.
+    let huge = Csp::parse_headers([&*format!("img-src {}", "a".repeat(MAX_HEADER_BYTES))]);
+    assert!(huge.requires_trusted_types());
+    assert_eq!(huge.trusted_types_policy_violations("x", false).len(), 1);
+    let policies = vec!["trusted-types *"; MAX_POLICIES + 3].join(",");
+    let c = Csp::parse_headers([&*policies]);
+    assert!(c.requires_trusted_types());
+    assert!(!c.trusted_types_policy_violations("x", false).is_empty());
+    let dirs: String = (0..=MAX_DIRECTIVES).map(|i| format!("x-{i} a;")).collect();
+    let c = Csp::parse_headers([&*format!("trusted-types *; {dirs}")]);
+    assert!(c.requires_trusted_types());
+    assert!(!c.trusted_types_policy_violations("x", false).is_empty());
+    // Sixteen ordinary policies without Trusted Types require nothing.
+    let sixteen = vec!["img-src *"; MAX_POLICIES].join(",");
+    assert!(!Csp::parse_headers([&*sixteen]).requires_trusted_types());
+}
+
+#[test]
+fn trusted_types_report_only_never_refuses() {
+    let mut c = Csp::parse_headers(["img-src *"]);
+    c.add_report_only_headers([
+        "require-trusted-types-for 'script'; trusted-types a; script-src 'report-sample'",
+    ]);
+    assert!(!c.requires_trusted_types());
+    let sinks = c.trusted_types_sink_violations();
+    assert_eq!(sinks.len(), 1);
+    assert!(sinks[0].report_only && sinks[0].refusal.report_sample);
+    let create = c.trusted_types_policy_violations("b", false);
+    assert!(create.len() == 1 && create[0].report_only);
+    // Report-only overflow is dropped, never enforced.
+    let mut c = Csp::default();
+    c.add_report_only_headers([&*vec!["trusted-types 'none'"; MAX_POLICIES + 4].join(",")]);
+    c.add_report_only_headers([&*format!("trusted-types {}", "a".repeat(MAX_HEADER_BYTES))]);
+    assert!(!c.requires_trusted_types());
+    let v = c.trusted_types_policy_violations("a", false);
+    assert!(v.len() == MAX_POLICIES && v.iter().all(|v| v.report_only));
+    // Enforced and report-only together: enforced first.
+    let mut c = Csp::parse_headers(["require-trusted-types-for 'script'"]);
+    c.add_report_only_headers(["require-trusted-types-for 'script'"]);
+    let v = c.trusted_types_sink_violations();
+    assert!(v.len() == 2 && !v[0].report_only && v[1].report_only);
+    assert_eq!(
+        &*v[0].refusal.original_policy,
+        "require-trusted-types-for 'script'"
+    );
 }

@@ -37,13 +37,35 @@ fn parse(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         return Err(type_error("parseFromString requires two arguments"));
     };
     let page = events::shared_of(ctx)?;
-    let input = super::markup(&page, input, false, ctx)?;
+    let input = super::markup(&page, input, false, Some("DOMParser parseFromString"), ctx)?;
     let mime = mime.to_string(ctx)?.to_std_string_escaped();
     if mime != "text/html" {
         return super::xml::parse(ctx, &input, &mime);
     }
+    html_document(ctx, &input)
+}
 
-    let doc = lode_html::parse(&input);
+/// `parseDoc(input, unsafe)`: the private HTML document parser of `markup/xml.js`. With
+/// `unsafe` it is `Document.parseHTMLUnsafe` (a Trusted Types HTML sink); without, the engine's
+/// own markup (`createHTMLDocument`), which no page policy sees.
+pub(in crate::dom) fn parse_document(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let input = args.first().cloned().unwrap_or_default();
+    let sink = args
+        .get(1)
+        .is_some_and(JsValue::to_boolean)
+        .then_some("Document parseHTMLUnsafe");
+    let page = events::shared_of(ctx)?;
+    let input = super::markup(&page, &input, false, sink, ctx)?;
+    html_document(ctx, &input)
+}
+
+fn html_document(ctx: &mut Context, input: &str) -> JsResult<JsValue> {
+    let page = events::shared_of(ctx)?;
+    let doc = lode_html::parse(input);
     let root = doc.root();
     super::validate(&page, &doc, root, MAX_TREE_DEPTH, MAX_DOC_NODES - 1)?;
     inert(ctx, doc)

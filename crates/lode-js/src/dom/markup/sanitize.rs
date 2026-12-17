@@ -162,7 +162,7 @@ pub(in crate::dom) fn apply(_: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         return Err(illegal());
     };
     let page = events::shared_of(ctx)?;
-    let input = super::markup(&page, value, false, ctx)?;
+    let input = super::markup(&page, value, false, None, ctx)?;
     let config = config
         .as_string()
         .filter(|s| s.len() <= 16384)

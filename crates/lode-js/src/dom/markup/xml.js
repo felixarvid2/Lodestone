@@ -1,6 +1,6 @@
 // The parser and tree operations belong to this realm. Hidden documents,
 // implementation slots and doctype transfers never pass through page hooks.
-(function(P,share,C,op){
+(function(P,share,C,op,parseDoc){
     "use strict";
     const str=P.String,Invalid=P.TypeError,read=P.weakMapGet,save=P.weakMapSet;
     const doc=P.DocumentPrototype,E=P.ElementPrototype;
@@ -11,7 +11,7 @@
     }
     method(P.Document,"parseHTMLUnsafe",function(input){
         if(!arguments.length)throw new Invalid("Expected markup");
-        return C.parse(input,"text/html");
+        return parseDoc(input,true);
     });
     const serializers=new P.WeakMap();
     class XMLSerializer{
@@ -51,7 +51,7 @@
         createHTMLDocument(title){
             owner(this);
             const value=title===undefined?undefined:string(title);
-            const d=C.parse("<!doctype html><html><head></head><body></body></html>","text/html");
+            const d=parseDoc("<!doctype html><html><head></head><body></body></html>",false);
             if(value!==undefined)C.title(d,value);
             return d;
         }

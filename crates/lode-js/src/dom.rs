@@ -134,6 +134,11 @@ mod sheets;
 pub mod storage;
 mod traversal;
 mod tree;
+pub(crate) mod trusted;
+pub use trusted::{
+    MAX_CREATED_POLICIES, MAX_TRUSTED_SCRIPT_BYTES, MAX_TRUSTED_SCRIPTS, TrustedTypesPolicy,
+    TrustedTypesReport,
+};
 pub(crate) mod web;
 pub mod windows;
 
