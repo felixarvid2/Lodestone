@@ -1091,7 +1091,8 @@ ignored by the cascade). Classic scripts, handler attributes and dynamic compila
 `script-src-elem`, `script-src-attr` and `script-src` with `default-src` fallback. See “Scripting in
 `lodestone`” below. The check runs before the embedder's `ResourcePolicy` and
 before every request, for `data:` and `file:` loads too, and on every redirect hop (the final URL
-is the last hop); a blocked load makes no request. Not enforced: `-Report-Only` headers and any
+is the last hop); a blocked load makes no request. Not enforced: `-Report-Only` headers (only
+their Trusted Types directives are read, and they only report in the page) and network
 reporting, style hash sources (they never match and their presence still disables `'unsafe-inline'` for
 `<style>`, so the failure is closed), `nonce` on `<link>`, `upgrade-insecure-requests`
 (recognised, not applied). A `<meta>` policy applies to the whole document.
@@ -1109,6 +1110,55 @@ by a truncated, weaker one):
 
 `lode-fuzz csp` checks that any input parses and matches without a panic and that `'none'` as the
 first directive never allows.
+
+#### Trusted Types (`lode-net::csp`, `lode_js::dom::trusted`, `lodestone::csp`)
+
+The core parses `trusted-types` (policy names per the spec grammar, `*`, `'none'`,
+`'allow-duplicates'`; an empty value or `'none'` alone allows no policy, `'none'` beside a name is
+ignored, a token outside the grammar allows nothing) and `require-trusted-types-for` (only
+`'script'`, ASCII case-insensitive) from header and `<meta>` policies, the first of each per
+policy. The rules live beside the load checks (`Csp::trusted_types`), so a policy that has only
+these directives still counts, and they survive `extend` and `retain_constraints` (removing a
+`<meta>` does not lift them). `Content-Security-Policy-Report-Only` headers are now read for these
+two directives only: their violations are reported in the page with the `report` disposition and
+they never refuse (nothing is sent; `report-uri` stays unsent). Decisions: `requires_trusted_types`,
+`trusted_types_sink_violations`, `trusted_types_policy_violations(name, created)`; every policy
+with a directive must allow.
+
+Enforcement only adds refusals. Without a requirement every sink converts its argument as before.
+With an enforced `require-trusted-types-for 'script'`, a plain string is a `TypeError` at
+`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `setHTMLUnsafe`, `DOMParser.parseFromString`,
+`Document.parseHTMLUnsafe`, `HTMLScriptElement.text`, `textContent` of an HTML `<script>`, and
+`HTMLScriptElement.src`, unless the default policy converts it (its exceptions propagate; null or
+undefined is a refusal). String timer handlers are checked as script sinks and then refused as
+before (they are never compiled). `eval` and `Function` are checked after `'unsafe-eval'`, so a
+`TrustedScript` never lifts that refusal, and a trusted script URL is still loaded only if
+`script-src` allows it (the loader's check is unchanged). A script-inserted `<script>` runs only
+if its `src` or text is a trusted value made in this context (by a policy or a default-policy
+conversion at a sink), whatever path set it (`setAttribute`, appended text nodes); the default
+policy is not called there (fail closed). Trusted values are brand-checked through a frozen record
+the lazy binding hands to Rust at install; page code cannot forge or reach it.
+
+Deviations: Boa's compilation hook sees strings, not the arguments (no HostGetCodeForEval), so
+`eval(trustedScript)` returns the object unevaluated, and compilation (and a script-inserted
+script) is trusted when its source equals trusted data made in this context: a string equal to
+code a policy already approved passes. `document.write`, `innerText` and `iframe.srcdoc` are not
+bound, so they are not sinks; event handler attributes set by `setAttribute` are not checked
+(handler compilation follows `script-src-attr` as before). `Function` without parameters reaches
+the default policy as `eval` with its body. Reports carry a sample (sink name and 40 characters,
+or 40 characters of a policy name) only if the policy's script source list has
+`'report-sample'`.
+
+Caps: 64 names (or keywords) per `trusted-types` directive and 256 bytes per name (over either,
+no policy may be created); a `require-trusted-types-for` value over 64 tokens or with a token over
+1 KiB requires. A value or policy over the general caps (16 KiB, 16 policies, 32 directives) is a
+block-all policy, which now also requires Trusted Types and allows no policy name. Report-only
+rules: 16 per document, more are dropped. A context remembers 64 created policy names (past that
+every name counts as a duplicate), and the newest 64 `TrustedScript` and 64 `TrustedScriptURL`
+values of at most 1 MiB (UTF-16 units) each type in all; a forgotten value only makes a later
+check fail. Violations share the in-page queue of 64 reports. `lode-fuzz csp` checks that a
+leading `require-trusted-types-for 'script'` or `trusted-types 'none'` holds whatever follows and
+that report-only policies never require or refuse.
 
 ### Nested documents: `<iframe>` (`lodestone::frames`, `lode-net`)
 

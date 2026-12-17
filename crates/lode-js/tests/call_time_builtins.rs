@@ -1855,3 +1855,84 @@ fn reader_type_hints_are_bounded_and_decoder_input_includes_the_first_text_chara
         assert_eq!(text(c, "log.join('|')"), "€|�|2|65279|65");
     });
 }
+
+/// Requires Trusted Types for `'script'` and allows the policy names `default` and `q`.
+struct RequireTrustedTypes;
+
+impl lode_js::dom::TrustedTypesPolicy for RequireTrustedTypes {
+    fn sink_violations(&self) -> Vec<lode_js::dom::TrustedTypesReport> {
+        vec![lode_js::dom::TrustedTypesReport::default()]
+    }
+    fn creation_violations(&self, name: &str, _: bool) -> Vec<lode_js::dom::TrustedTypesReport> {
+        if name == "default" || name == "q" {
+            vec![]
+        } else {
+            vec![lode_js::dom::TrustedTypesReport::default()]
+        }
+    }
+}
+
+/// The native sink checks reach the brands and the default policy through the binding's frozen
+/// record: under enforcement, with the built-ins replaced before the first use, no internal
+/// object reaches a page function and the results are those of an unpatched context.
+#[test]
+fn trusted_type_sink_checks_and_the_default_policy_use_captured_intrinsics() {
+    const RUN: &str = r#"(() => {
+        let out = "";
+        const keep = v => { mine[mine.length] = v; mine.length++; return v; };
+        const run = (name, f) => {
+            let r;
+            try { r = f(); } catch (e) { r = "threw " + e.name; }
+            out += name + ": " + r + "\n";
+        };
+        keep(trustedTypes);
+        const p = keep(trustedTypes.createPolicy("default", { createHTML: (s, t, k) => s + "|" + t + "|" + k,
+            createScript: s => s, createScriptURL: s => s.length > 3 ? s : null }));
+        const q = keep(trustedTypes.createPolicy("q", { createHTML: s => s, createScript: s => s }));
+        run("other name", () => trustedTypes.createPolicy("r", {}));
+        const d = keep(document.createElement("div")), s = keep(document.createElement("script"));
+        run("html string", () => { d.innerHTML = "a"; return d.innerHTML; });
+        run("html trusted", () => { d.innerHTML = keep(q.createHTML("<b>b</b>")); return d.innerHTML; });
+        run("adjacent", () => { d.insertAdjacentHTML("beforeend", "c"); return d.innerHTML; });
+        run("parser", () => keep(new DOMParser().parseFromString("<i>e</i>", "text/html")).body.innerHTML);
+        run("script text", () => { s.text = keep(q.createScript("var f")); return s.text; });
+        run("script text string", () => { s.textContent = "var g"; return s.text; });
+        run("script url refused", () => { s.src = "a"; return s.src; });
+        run("script url", () => { s.src = "https://x.test/h.js"; return s.src; });
+        run("eval", () => eval("1 + 1"));
+        run("function", () => Function(keep(q.createScript("return 3")))());
+        return out;
+    })()"#;
+    on_big_stack(|| {
+        let (mut clean, _) = context();
+        clean
+            .js_mut()
+            .set_trusted_types(Some(Rc::new(RequireTrustedTypes)));
+        clean
+            .js_mut()
+            .eval("globalThis.mine = { __proto__: null, length: 0 }")
+            .unwrap();
+        let want = text(clean.js_mut(), RUN);
+        assert_eq!(
+            want,
+            "other name: threw TypeError\nhtml string: a|TrustedHTML|Element innerHTML\n\
+             html trusted: <b>b</b>\nadjacent: <b>b</b>c|TrustedHTML|Element insertAdjacentHTML\n\
+             parser: <i>e</i>|TrustedHTML|DOMParser parseFromString\nscript text: var f\n\
+             script text string: var g\nscript url refused: threw TypeError\n\
+             script url: https://x.test/h.js\neval: 2\nfunction: 3\n"
+        );
+        let (mut page, _) = context();
+        page.js_mut()
+            .set_trusted_types(Some(Rc::new(RequireTrustedTypes)));
+        page.js_mut()
+            .eval("globalThis.mine = { __proto__: null, length: 0 }")
+            .unwrap();
+        assert_eq!(text(page.js_mut(), PATCH), "ok");
+        page.js_mut().eval("__rec.start()").unwrap();
+        let got = text(page.js_mut(), RUN);
+        page.js_mut().eval("__rec.stop()").unwrap();
+        let leaks = text(page.js_mut(), &format!("__rec.leaks({PUBLIC})"));
+        assert_eq!(leaks, "", "internal objects reached page functions");
+        assert_eq!(got, want);
+    });
+}
