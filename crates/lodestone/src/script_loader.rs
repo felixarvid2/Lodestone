@@ -40,6 +40,8 @@ pub(crate) enum Outcome {
         source: String,
         muted: bool,
         url: Url,
+        /// The Resource Timing of the fetch.
+        timing: Box<lode_net::timing::ResourceTiming>,
     },
     Blocked(Url),
     Failed,
@@ -156,6 +158,7 @@ impl Request {
             source: String::from_utf8_lossy(bytes).into_owned(),
             muted,
             url: result.url.clone(),
+            timing: Box::new(result.timing().clone()),
         }
     }
 }

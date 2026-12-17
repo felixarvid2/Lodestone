@@ -1772,6 +1772,20 @@ buffer defaults to 250 and setResourceTimingBufferSize is clamped at 1024. Nativ
 have at most 512 entries with names up to 4096 bytes. Times retain the coarse clock resolution.
 No unfiltered response headers reach the timeline.
 
+Resource Timing detail is decided in `lode-net`, never in script. The redirect driver runs the
+Fetch TAO check on every response, redirect responses included. One failure is final, so a
+later hop that sends `Timing-Allow-Origin: *` cannot restore access. After a redirect back
+from another origin the request origin is serialized as `null`. A request without an
+initiator matches only `*`. The only reader is `ResourceTiming::report`, which applies the
+filter before any value leaves the network layer. After a failed check an entry keeps its
+start and end times. All other phases and the transfer, encoded and decoded sizes are 0. This
+is stricter than Fetch for a CORS response, which hides only the times there. An opaque
+response reports status 0 and no body sizes even with timing allowed. A cache hit has
+transferSize 0, so no network transfer is implied. transferSize otherwise adds Resource
+Timing's fixed 300 bytes instead of the real header length. A page with an opaque origin
+(`load_html`, error pages) still sends its base URL's origin as the initiator of image, sheet
+and font requests, so its entries are redacted entirely, whatever the check said.
+
 A view has 128 channel endpoints, up to 16 ports in a transfer and 1024 bytes per broadcast
 name. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
 clone budget, for at most 16 MiB of charged payload in that queue. A pump delivers up to 64

@@ -3,15 +3,133 @@ use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
+    time::Instant,
 };
+
+/// One resource fetch for the Performance Timeline, already filtered by the host's timing allow
+/// check over every redirect hop. Times are real [`Instant`]s, placed on the page clock through
+/// its origin (see [`crate::JsContext::set_timeline_origin`]).
+#[derive(Clone, Debug)]
+pub struct ResourceTiming {
+    /// The request URL (`name`).
+    pub name: String,
+    /// `initiatorType`: `img`, `link`, `css` or `script`. Script Fetch sets its own
+    /// (`fetch`, `xmlhttprequest` or `beacon`).
+    pub initiator: &'static str,
+    /// `startTime`: the fetch started.
+    pub start: Instant,
+    /// `responseEnd`.
+    pub end: Instant,
+    /// The detailed phases; `None` after a failed timing allow check.
+    pub phases: Option<ResourcePhases>,
+    /// `responseStatus` (0 for an opaque response).
+    pub status: u16,
+    pub transfer_size: u64,
+    pub encoded_body_size: u64,
+    pub decoded_body_size: u64,
+}
+
+/// The phase times of a [`ResourceTiming`] that passed the timing allow check.
+#[derive(Clone, Copy, Debug)]
+pub struct ResourcePhases {
+    /// `redirectStart` and `redirectEnd` when a redirect was followed.
+    pub redirect: Option<(Instant, Instant)>,
+    /// `fetchStart`, also the value of the connection phases the host cannot measure.
+    pub fetch_start: Instant,
+    pub request_start: Instant,
+    pub response_start: Instant,
+    /// `secureConnectionStart` is set (to the connect start) for an `https` response.
+    pub secure: bool,
+}
+
+/// Detailed fields in row order: redirectStart, redirectEnd, fetchStart, domainLookupStart,
+/// domainLookupEnd, connectStart, connectEnd, secureConnectionStart, requestStart,
+/// responseStart.
+type Detail = [f64; 10];
 
 struct Entry {
     name: String,
     kind: &'static str,
-    size: usize,
     status: u16,
     start: f64,
     end: f64,
+    /// transferSize, encodedBodySize, decodedBodySize.
+    sizes: [f64; 3],
+    detail: Option<Detail>,
+}
+
+impl Entry {
+    fn plain(name: String, kind: &'static str, end: f64) -> Entry {
+        Entry {
+            name,
+            kind,
+            status: 0,
+            start: 0.,
+            end,
+            sizes: [0.; 3],
+            detail: None,
+        }
+    }
+}
+
+/// Places `r` on the page clock through `anchor`, a clock value and the instant it stands for
+/// (never before `floor` or 0). Phases are kept in order and within `[startTime, responseEnd]`.
+fn entry_of(r: ResourceTiming, anchor: (f64, Instant), floor: Option<f64>) -> Entry {
+    let at = |t: Instant| {
+        let ms = |d: std::time::Duration| d.as_micros() as f64 / 1000.;
+        let v = if t >= anchor.1 {
+            anchor.0 + ms(t - anchor.1)
+        } else {
+            anchor.0 - ms(anchor.1 - t)
+        };
+        coarse(v.max(0.))
+    };
+    let start = floor.unwrap_or_else(|| at(r.start));
+    let end = at(r.end).max(start);
+    let mut last = start;
+    let mut step = |t: Instant| {
+        last = at(t).clamp(last, end);
+        last
+    };
+    let detail = r.phases.map(|p| {
+        let (redirect_start, redirect_end) = match p.redirect {
+            Some((_, b)) => (start, step(b)),
+            None => (0., 0.),
+        };
+        let fetch = step(p.fetch_start);
+        let request = step(p.request_start);
+        let response = step(p.response_start);
+        [
+            redirect_start,
+            redirect_end,
+            fetch,
+            fetch,
+            fetch,
+            fetch,
+            fetch,
+            if p.secure { fetch } else { 0. },
+            request,
+            response,
+        ]
+    });
+    Entry {
+        name: r.name,
+        kind: r.initiator,
+        status: r.status,
+        start,
+        end,
+        sizes: [
+            r.transfer_size as f64,
+            r.encoded_body_size as f64,
+            r.decoded_body_size as f64,
+        ],
+        detail,
+    }
+}
+
+/// The 100 microsecond resolution of `performance.now()`.
+fn coarse(ms: f64) -> f64 {
+    (ms * 10.).floor() / 10.
 }
 #[derive(Default)]
 struct Timeline {
@@ -19,7 +137,19 @@ struct Timeline {
     url: OnceCell<String>,
     active: Cell<bool>,
     entries: RefCell<Vec<Entry>>,
-    fetches: RefCell<HashMap<u64, (String, f64)>>,
+    fetches: RefCell<HashMap<u64, (String, f64, &'static str)>>,
+    /// The instant of clock zero, once the host started the clock.
+    origin: Cell<Option<Instant>>,
+}
+
+impl Timeline {
+    /// The clock origin, or else the current clock value at the current instant.
+    fn anchor(&self, ctx: &Context) -> (f64, Instant) {
+        match self.origin.get() {
+            Some(origin) => (0., origin),
+            None => (crate::event_loop::clock_ms(ctx), Instant::now()),
+        }
+    }
 }
 impl Timeline {
     fn push(&self, e: Entry) {
@@ -36,52 +166,78 @@ impl Timeline {
         }
     }
 }
-pub(super) fn start(ctx: &Context, id: u64, url: &url::Url) {
+pub(super) fn start(ctx: &Context, id: u64, url: &url::Url, initiator: &'static str) {
     if let Some(t) = ctx.get_data::<Timeline>()
         && url.as_str().len() <= 4096
         && t.fetches.borrow().len() < 256
     {
-        t.fetches
-            .borrow_mut()
-            .insert(id, (url.as_str().into(), crate::event_loop::clock_ms(ctx)));
+        t.fetches.borrow_mut().insert(
+            id,
+            (
+                url.as_str().into(),
+                crate::event_loop::clock_ms(ctx),
+                initiator,
+            ),
+        );
     }
 }
-pub(super) fn fetched(ctx: &Context, c: &super::fetch::Completion) {
+pub(super) fn fetched(ctx: &Context, c: &mut super::fetch::Completion) {
     let Some(t) = ctx.get_data::<Timeline>() else {
         return;
     };
-    let Some((name, start)) = t.fetches.borrow_mut().remove(&c.id) else {
+    let Some((name, start, initiator)) = t.fetches.borrow_mut().remove(&c.id) else {
         return;
     };
-    let Ok(r) = &c.result else { return };
-    // The core returns basic only when every hop is same-origin.
-    let (size, status) = if r.kind == "basic" {
-        (r.body.len(), r.status)
-    } else {
-        (0, 0)
+    // The host's record carries the verified timing allow result. Without one (a `blob:`
+    // response, a failure) only the start and end are known.
+    let now = crate::event_loop::clock_ms(ctx);
+    let anchor = t.anchor(ctx);
+    let entry = match (c.timing.take(), &c.result) {
+        (Some(r), Ok(_)) => entry_of(
+            ResourceTiming {
+                name,
+                initiator,
+                ..r
+            },
+            anchor,
+            Some(start),
+        ),
+        (_, Ok(_)) => Entry {
+            start,
+            ..Entry::plain(name, initiator, now)
+        },
+        (_, Err(_)) => return,
     };
-    t.push(Entry {
-        name,
-        kind: "fetch",
-        size,
-        status,
-        start,
-        end: crate::event_loop::clock_ms(ctx),
-    });
+    t.push(entry);
 }
 impl crate::JsContext {
     pub fn record_timing(&mut self, name: &str, kind: &'static str) {
         if let Some(t) = self.ctx.get_data::<Timeline>()
             && name.len() <= 4096
         {
-            t.push(Entry {
-                name: name.into(),
+            t.push(Entry::plain(
+                name.into(),
                 kind,
-                size: 0,
-                status: 0,
-                start: 0.,
-                end: crate::event_loop::clock_ms(&self.ctx),
-            });
+                crate::event_loop::clock_ms(&self.ctx),
+            ));
+        }
+    }
+
+    /// Adds a resource fetch to the timeline (see [`ResourceTiming`]).
+    pub fn record_resource(&mut self, timing: ResourceTiming) {
+        if let Some(t) = self.ctx.get_data::<Timeline>()
+            && timing.name.len() <= 4096
+        {
+            let anchor = t.anchor(&self.ctx);
+            t.push(entry_of(timing, anchor, None));
+        }
+    }
+
+    /// The instant the page clock (`performance.now()`) counts from, so that resource times
+    /// measured by the network layer land on that clock.
+    pub fn set_timeline_origin(&mut self, origin: Instant) {
+        if let Some(t) = self.ctx.get_data::<Timeline>() {
+            t.origin.set(Some(origin));
         }
     }
     pub fn flush_timeline(&mut self) -> Option<Result<crate::Value, crate::JsError>> {
@@ -104,14 +260,21 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .unwrap_or_default();
     let mut list = Vec::new();
     for e in entries {
+        let detail = match e.detail {
+            Some(d) => JsArray::from_iter(d.map(JsValue::from), ctx).into(),
+            None => JsValue::null(),
+        };
         let row = JsArray::from_iter(
             [
                 JsString::from(e.name).into(),
                 JsString::from(e.kind).into(),
-                (e.size as f64).into(),
+                e.sizes[0].into(),
                 e.status.into(),
                 e.start.into(),
                 e.end.into(),
+                e.sizes[1].into(),
+                e.sizes[2].into(),
+                detail,
             ],
             ctx,
         );

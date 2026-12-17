@@ -597,6 +597,14 @@ fn shared_response(
     FetchResponse::new(status, headers, Box::new(SharedBody { data, pos: 0 }))
 }
 
+/// A stored response the server confirmed with a `304` (Resource Timing cache mode).
+fn validated(resp: FetchResponse) -> FetchResponse {
+    resp.with_transfer(crate::Transfer {
+        cache: crate::CacheState::Validated,
+        ..Default::default()
+    })
+}
+
 /// A cached body read without copying it.
 struct SharedBody {
     data: Arc<Vec<u8>>,
@@ -793,6 +801,8 @@ impl<F: Fetcher> CachingFetcher<F> {
             status,
             headers,
             body,
+            transfer,
+            ..
         } = resp;
         match buffer_body(body, max, cancel)? {
             Buffered::Complete(bytes) => {
@@ -802,11 +812,11 @@ impl<F: Fetcher> CachingFetcher<F> {
                     entry.body = Arc::clone(&body);
                     self.cache.insert(key, entry, false);
                 }
-                Ok(shared_response(status, headers, body))
+                Ok(shared_response(status, headers, body).with_transfer(transfer))
             }
             Buffered::Unstored(replay) => {
                 self.cache.remove_matching(key, req);
-                Ok(FetchResponse::new(status, headers, Box::new(replay)))
+                Ok(FetchResponse::new(status, headers, Box::new(replay)).with_transfer(transfer))
             }
         }
     }
@@ -878,12 +888,12 @@ impl<F: Fetcher> CachingFetcher<F> {
             Some(updated) => {
                 let out = updated.to_response(now);
                 self.cache.insert(key, updated, true);
-                Ok(out)
+                Ok(validated(out))
             }
             None => {
                 // The refreshed headers made it unstorable (`no-store`): serve it once.
                 self.cache.remove_matching(key, req);
-                Ok(shared_response(entry.status, merged, entry.body))
+                Ok(validated(shared_response(entry.status, merged, entry.body)))
             }
         }
     }
@@ -931,7 +941,10 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
             let now = self.cache.now();
             if !validate_always && entry.is_fresh(now, req_cc.max_age) {
                 self.cache.count(|s| s.hits += 1);
-                return Ok(entry.to_response(now));
+                return Ok(entry.to_response(now).with_transfer(crate::Transfer {
+                    cache: crate::CacheState::Local,
+                    ..Default::default()
+                }));
             }
             if entry.validatable() {
                 return self.revalidate(&key, req, entry, cancel);

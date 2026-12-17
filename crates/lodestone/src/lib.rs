@@ -1999,18 +1999,27 @@ impl View {
     /// Runs the current page's due timers and animation frame (see the `script_loop` module),
     /// queues the events they reported, and returns when the loop wants a pump again.
     fn script_tick(&mut self, now: Instant) -> Option<Instant> {
+        // Hand the network loaders' Resource Timing records to the script host: the tick records
+        // them once the page clock has started, before it flushes the timeline to observers.
         if let Some(p) = self.page.as_mut()
-            && let Some(el) = p.script.as_mut().and_then(|h| h.el.as_mut())
+            && let Some(host) = p.script.as_mut()
+            && host.el.is_some()
         {
-            for (kind, list) in [
-                ("img", &mut p.images.timings),
-                ("link", &mut p.sheet_cache.timings),
-                ("css", &mut p.fonts.timings),
+            let opaque = p.origin.is_opaque();
+            for list in [
+                &mut p.images.timings,
+                &mut p.sheet_cache.timings,
+                &mut p.fonts.timings,
             ] {
-                for url in list.drain(..) {
-                    if matches!(url.scheme(), "http" | "https") {
-                        el.js_mut().record_timing(url.as_str(), kind)
+                for record in list.drain(..) {
+                    if host.pending_timings.len() >= 1024 {
+                        break;
                     }
+                    host.pending_timings.push(if opaque {
+                        crate::net::opaque_page_record(record)
+                    } else {
+                        record
+                    });
                 }
             }
         }

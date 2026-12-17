@@ -147,7 +147,8 @@ impl ImageResult {
 }
 
 enum ImageOutcome {
-    Decoded(DecodedImage, bool),
+    /// The image, whether it is CORS-same-origin, and the Resource Timing of the fetch.
+    Decoded(DecodedImage, bool, Box<lode_net::timing::ResourceTiming>),
     Failed,
     /// The resource policy blocked the request or a redirect hop.
     Blocked,
@@ -227,8 +228,9 @@ pub(crate) struct PageImages {
     /// URLs queued or running (not yet in `resources`).
     loading: HashSet<Key>,
     queue: VecDeque<QueuedFetch>,
+    /// Resource Timing records of decoded images, until the page's timeline takes them.
+    pub(crate) timings: Vec<lode_js::dom::ResourceTiming>,
     /// URLs the resource policy blocked since the last [`PageImages::take_blocked`].
-    pub(crate) timings: Vec<Url>,
     blocked: Vec<Url>,
     /// Whether the page was started with a seeded image (an image document).
     pub(crate) seeded: bool,
@@ -730,9 +732,10 @@ impl PageImages {
         let url = result.url;
         let mut image = None;
         match result.outcome {
-            ImageOutcome::Decoded(decoded, clean) => {
+            ImageOutcome::Decoded(decoded, clean, timing) => {
                 if self.timings.len() < 256 {
-                    self.timings.push(url.clone())
+                    self.timings
+                        .push(crate::net::timing_record(&url, "img", &timing))
                 }
                 // The workers ran in parallel, so the budgets are checked again here.
                 if self.encoded_total <= limits::MAX_SUBRESOURCE_TOTAL_BYTES
@@ -1134,7 +1137,8 @@ fn fetch_image(
                     .iter()
                     .chain([&response.url])
                     .all(|u| origin.same_origin(&Origin::of(u)));
-            (encoded, ImageOutcome::Decoded(image, clean))
+            let timing = Box::new(response.timing().clone());
+            (encoded, ImageOutcome::Decoded(image, clean, timing))
         }
         Err(_) => (encoded, ImageOutcome::Failed),
     }
