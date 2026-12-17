@@ -413,16 +413,50 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 
 ### What Boa could not do
 
-- Boa 0.22 can retain an argument after an uncaught throw crosses a script
-  function frame. In a fresh context attach a document with `<p id=p>`.
-  Run `var el=document.getElementById('p')`, then
-  `(function(node){throw Error()})(el)`, then `el=null` as three separate
-  calls to `JsContext::eval`. After `collect_garbage()` the document still
-  reports the paragraph pinned, including after four collections. Catching
-  the call inside the second script, throwing at top level without that call,
-  and calling a function that returns normally all release the pin on the first
-  collection. Investigate `vm::handle_throw` when unwinding to an exit frame.
-  Wrapping every script in a try block would change top-level declarations.
+- Boa 0.22 retained an argument after an uncaught throw crossed a script
+  function frame (worked around, see below). Repro: attach a document, run
+  `var el=document.getElementById('p')`, then `(function(node){throw Error()})(el)`,
+  then `el=null` as three calls to `JsContext::eval`; the paragraph stayed
+  pinned after any number of collections. Cause, in `vm/mod.rs`: `handle_throw`
+  pops the callee frame, finds no handler in the next frame, and when that frame
+  is the host's entry frame (`EXIT_EARLY`: a script, a module, a function the
+  host called) returns the error **without** `truncate_to_frame`. The caller
+  (`Script::evaluate*`, `JsObject::call`) then only `pop_frame`s, so the callee's
+  `this`, function, arguments and registers stay on the value stack, and every
+  later frame starts above them. The non-catchable path of `handle_error` (limit
+  errors) truncates only to the last callee it pops, so the entry frame's own
+  registers (where the script held the argument) stay. Measured: with a 2 000-value stack limit
+  the 118th uncaught `(function(a,b,c,d){throw 1})(1,2,3,4)` failed with a
+  stack-size error, and so would every later call. A frame that **returns**
+  truncates to its own frame pointer, which is why catching inside the script,
+  or the same throw under `try { (0,eval)(...) } catch {}`, released the pin.
+  Workaround (`crates/lode-js/src/base_frame.rs`): the host never enters Boa
+  directly. It calls a private JS function whose body calls a native that runs
+  the real work (the script under its deadline, reactions, the microtask
+  checkpoint, a module) and always returns normally, handing the result over on
+  the Rust side; the base frame then returns and truncates. Global declarations
+  are unchanged (the script is still a classic script), the recursion limit is
+  raised by the two frames the base adds (a test compares the reachable depth with
+  bare Boa), and when a deadline abandons frames the native returns a
+  non-catchable error so the abandoned bytecode never resumes. Boa describes an
+  `Error` by its outermost frame, now the base frame, so error text is cleaned:
+  the base frame's lines go and the description gets the outermost remaining
+  frame's position, as before (unhandled rejection text keeps its position too).
+  An `Error` shown as a completion value (no backtrace) loses the position.
+  Page-visible cost: `Error.prototype.stack` is Boa's own getter and lists every
+  captured frame, so it now ends with two lines for the base frame
+  (`at lodestone:base-frame (native)` and `at <main> (lodestone:base-frame:1:43)`),
+  like the host trampolines that listener and timer stacks already showed. With
+  the base frame bypassed, the four `dom_wrappers.rs` release tests, the stack
+  test and the depth test fail; the declaration and exception tests pass either way. Tests: `dom_wrappers.rs` (`..._released...`) and
+  `lib.rs` (`the_base_frame_costs_no_recursion_depth`,
+  `uncaught_throws_across_a_frame_do_not_exhaust_the_stack`,
+  `declarations_before_an_uncaught_throw_stay_global`,
+  `caught_exceptions_keep_their_value_and_position`). Not covered: the few host
+  methods that call a JS function directly instead of evaluating a trampoline
+  script (for example some navigation and interaction callbacks) still enter Boa
+  without the base frame; an uncaught throw through a nested frame there leaks
+  as before. Route them through `BaseFrame::run` when they are touched.
 
 - No public weak reference to a `JsObject` (`WeakRef` internals are `pub(crate)`); worked around with
   the traced cell above, using `boa_gc::WeakGc` directly. `WeakRef` itself was not used because it

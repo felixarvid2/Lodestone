@@ -1302,3 +1302,90 @@ fn transferred_iterator_leaves_no_source_pins_and_releases_its_token_on_gc() {
         Ok(Value::Bool(true))
     );
 }
+
+// Boa 0.22 left a callee's frame on its VM stack when an uncaught exception unwound from it
+// into the frame the host entered through; `lode-js` now runs every entry on a base frame that
+// truncates the stack when it returns (see `base_frame.rs` and JS_GATE).
+#[test]
+fn a_wrapper_passed_to_a_function_that_throws_uncaught_is_released() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var el = document.getElementById('a');").unwrap();
+    assert!(matches!(
+        c.eval("(function (node) { throw Error('x'); })(el)"),
+        Err(JsError::Thrown(m)) if m.starts_with("Error: x")
+    ));
+    c.eval("el = null;").unwrap();
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}
+
+#[test]
+fn a_wrapper_is_released_after_an_uncaught_throw_in_a_promise_reaction() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        "var el = document.getElementById('a');\
+         Promise.resolve(el).then(function (n) { (function (node) { throw Error('r'); })(n); });",
+    )
+    .unwrap();
+    c.eval("el = null;").unwrap();
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}
+
+#[test]
+fn a_wrapper_is_released_after_a_limit_stops_a_function() {
+    let f = fixture();
+    let mut c = JsContext::new(Limits {
+        loop_iteration_limit: 1000,
+        ..Limits::default()
+    });
+    c.attach_document(f.doc.clone()).unwrap();
+    c.eval("var el = document.getElementById('a');").unwrap();
+    assert!(matches!(
+        c.eval("(function (node) { while (true) {} })(el)"),
+        Err(JsError::LimitExceeded(lode_js::LimitKind::LoopIteration))
+    ));
+    assert!(!c.is_poisoned());
+    c.eval("el = null;").unwrap();
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}
+
+#[test]
+fn a_wrapper_is_released_after_an_uncaught_listener_helper_throw() {
+    let f = fixture();
+    let mut l = EventLoop::new(Limits::default(), LoopLimits::default());
+    l.js_mut().attach_document(f.doc.clone()).unwrap();
+    l.js_mut()
+        .eval(
+            "addEventListener('x', function () {\
+               (function (node) { throw Error('l'); })(document.getElementById('a')); });\
+             setTimeout(function () { var p = document.getElementById('a');\
+               (function (node) { throw Error('t'); })(p); }, 0);",
+        )
+        .unwrap();
+    l.js_mut()
+        .dispatch_event(
+            lode_js::dom::HostTarget::Window,
+            &lode_js::dom::HostEvent::new("x", false, false),
+        )
+        .unwrap();
+    let reports = l.run_until_idle();
+    assert!(
+        reports
+            .iter()
+            .any(|r| format!("{r:?}").contains("Error: t")),
+        "{reports:?}"
+    );
+    assert!(
+        l.js_mut()
+            .take_event_reports()
+            .errors
+            .iter()
+            .any(|m| m.starts_with("Error: l"))
+    );
+    l.js_mut().collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}

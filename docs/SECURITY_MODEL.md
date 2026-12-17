@@ -2267,6 +2267,14 @@ receives bytes only after the read completes and the abort state is checked agai
   aborts), so scripts must also run on a thread with a large explicit stack (64 MiB or more).
 - Runtime: 1 000 000 loop iterations per call frame, recursion depth 256, 10 240 VM stack values
   (Boa `RuntimeLimits`; the first two are not catchable by script).
+- VM stack hygiene: Boa 0.22 left a callee's frame on its value stack whenever an uncaught
+  exception (or a limit error) unwound from a function into the frame the host entered through,
+  so about 120 uncaught errors at the default limit made every later call fail with a stack-size
+  error, and the arguments (node wrappers among them) stayed reachable for the life of the
+  context. Every entry (scripts, custom element and details reactions, the microtask checkpoint,
+  modules) now runs on a private base frame that truncates the stack when it returns
+  (`crates/lode-js/src/base_frame.rs`); the recursion limit is raised by the two frames it adds, so
+  scripts keep the configured depth.
 - Wall clock: 1 s deadline, cooperative (Boa's budgeted async evaluation, checked every 256 cycles);
   the context is poisoned afterwards and must be dropped.
 - **Not bounded** (open risks for phase 7): a single long native call (huge `sort`, `fill`,
