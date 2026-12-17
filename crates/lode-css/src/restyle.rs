@@ -29,7 +29,10 @@
 //! (a child can read any property of its parent through `inherit`, so the check is on all of
 //! them, not only the inherited ones); the walk stops at the first element whose influence is
 //! unchanged. Ancestors of a recomputed element are recomputed too, to rebuild the matching
-//! state (Bloom filter, custom properties, `rem`); they come out unchanged.
+//! state (Bloom filter, custom properties, `rem`); they come out unchanged. When the sheets have
+//! `@starting-style` rules, an element shown from `display: none` is recomputed with its subtree
+//! (stopping at `display: none` elements inside it), so that its descendants get the starting
+//! styles their transitions start from (see `transition.rs`).
 //!
 //! # What falls back to a full restyle (`None`)
 //!
@@ -455,12 +458,20 @@ pub fn restyle_animated(
             next: Option<NodeId>,
             all: bool,
             influence: bool,
+            /// Below an element shown from `display: none` (and no `display: none` since).
+            shown: bool,
         }
         let mut stack = vec![Frame {
             next: doc.node(doc.root()).first_child(),
             all: false,
             influence: false,
+            shown: false,
         }];
+        // The subtree of an element shown from `display: none` is recomputed when starting
+        // styles exist: its elements had no before-change style, so they transition from their
+        // starting styles (CSS Transitions 2 §3.3), which the cascade computes as it visits them.
+        // A `display: none` subtree inside it stays as it is.
+        let starting = pass.has_starting();
         let mut changed: Vec<(NodeId, crate::PseudoSet, Option<crate::SharedStyle>)> = Vec::new();
         // Template contents met on the way, walked after the tree that holds them (as the full
         // cascade does): visiting them in place would empty the ancestor path that the elements
@@ -481,7 +492,7 @@ pub fn restyle_animated(
                 continue;
             };
             top.next = doc.node(c).next_sibling();
-            let (all, influence) = (top.all, top.influence);
+            let (all, influence, shown) = (top.all, top.influence, top.shown);
             if doc.element(c).is_none() {
                 // Elements below a node that is not an element (template contents) are styled
                 // as roots, without a parent style: only what is dirty or on the way to it.
@@ -490,12 +501,13 @@ pub fn restyle_animated(
                         next: doc.node(c).first_child(),
                         all,
                         influence: false,
+                        shown: false,
                     });
                 }
                 continue;
             }
             let scope = scopes.get(&c).copied();
-            if !(all || influence || scope.is_some() || on_path.contains(&c)) {
+            if !(all || influence || shown || scope.is_some() || on_path.contains(&c)) {
                 continue;
             }
             // A `style` attribute that starts using container query units needs the layout of
@@ -514,6 +526,7 @@ pub fn restyle_animated(
                 next: doc.node(c).first_child(),
                 all: all || scope == Some(Scope::Subtree),
                 influence: v.influence,
+                shown: (shown || (v.shown && starting)) && !v.hidden,
             });
             if pass.rem_changed || pass.capped() {
                 return None;

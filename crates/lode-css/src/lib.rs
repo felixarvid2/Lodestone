@@ -3633,6 +3633,15 @@ impl StyledDocument {
     ) {
         self.pseudo_before_change.insert((el, which), style);
     }
+    /// Keeps the style `el` had before it was shown from `display: none` (see
+    /// `Transitions::after_style`), unless a before-change style is already kept.
+    pub(crate) fn note_shown(&mut self, el: NodeId, style: SharedStyle) {
+        self.before_change.entry(el).or_insert(style);
+    }
+    /// Whether before-change styles wait for `Transitions::after_style`.
+    pub(crate) fn has_before_change(&self) -> bool {
+        !self.before_change.is_empty()
+    }
     /// Sets (or, with `None`, forgets) the starting style of `el` (see
     /// [`StyledDocument::starting`]).
     pub(crate) fn set_starting(&mut self, el: NodeId, style: Option<SharedStyle>) {

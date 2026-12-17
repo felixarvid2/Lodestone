@@ -469,3 +469,150 @@ fn a_navigation_to_a_page_with_starting_styles_reports_the_new_url_first() {
     v.debug_check_incremental_layout().unwrap();
     red_to_blue(&mut v, Instant::now());
 }
+
+/// Shows `#p` (`display: none` through its class) and returns the pump time.
+fn show(v: &mut View, id: &str) -> Instant {
+    let t0 = Instant::now();
+    assert_eq!(v.pump(t0).next_wakeup, None, "hidden: nothing runs");
+    let id = id.to_owned();
+    v.mutate(move |d| {
+        let p = d.element_by_id(&id).unwrap();
+        d.set_attribute(p, "class", "");
+    });
+    t0
+}
+
+/// Asserts the pixels at (10, y) for each `y` after pumps at 0, 500 and 1000 ms from `t0`: red,
+/// purple, blue, and no frame wanted at the end.
+fn fades_at(v: &mut View, t0: Instant, ys: &[u32]) {
+    for (t, want) in [(0, RED), (500, PURPLE), (1000, BLUE)] {
+        let status = v.pump(t0 + ms(t));
+        let frame = v.render();
+        for &y in ys {
+            assert!(
+                near(px(&frame, 10, y), want),
+                "at {t} ms, y {y}: {:?}",
+                px(&frame, 10, y)
+            );
+        }
+        assert_eq!(status.next_wakeup.is_none(), t == 1000, "at {t} ms");
+    }
+}
+
+#[test]
+fn the_descendants_of_an_element_shown_from_display_none_fade_in() {
+    // CSS Transitions 2 §3.3: they had no style while their ancestor was `display: none`, so
+    // they have no before-change style. A child (restyled because its parent changed) and a
+    // grandchild behind a wrapper that does not change.
+    let mut v = load(
+        &format!(
+            "{FADE}<style>.h{{display:none}}</style><div id=p class=h><div class=f></div>\
+             <div><div class=f></div></div></div>"
+        ),
+        false,
+    );
+    let t0 = show(&mut v, "p");
+    fades_at(&mut v, t0, &[10, 60]);
+}
+
+#[test]
+fn a_display_none_subtree_inside_a_shown_element_stays_put() {
+    let mut v = load(
+        &format!(
+            "{FADE}<style>.h{{display:none}}</style><div id=p class=h><div class=f></div>\
+             <div id=q class=h><div class=f></div></div></div>"
+        ),
+        false,
+    );
+    let t0 = show(&mut v, "p");
+    // Only the first box fades in; the one under `#q` does not start (nothing runs at the end).
+    fades_at(&mut v, t0, &[10]);
+    assert!(near(px(&v.render(), 10, 60), WHITE));
+    // Shown in its turn, it fades in.
+    let t1 = t0 + ms(2000);
+    v.mutate(|d| {
+        let q = d.element_by_id("q").unwrap();
+        d.set_attribute(q, "class", "");
+    });
+    fades_at(&mut v, t1, &[60]);
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+}
+
+#[test]
+fn a_before_box_of_a_descendant_fades_in_when_its_ancestor_is_shown() {
+    let mut v = load(
+        "<style>body{margin:0}.h{display:none}\
+         .b::before{content:'';display:block;height:50px;background:rgb(0,0,255);\
+         transition:background-color 1s linear}\
+         @starting-style{.b::before{background:rgb(255,0,0)}}</style>\
+         <div id=p class=h><div><div class=b></div></div></div>",
+        false,
+    );
+    let t0 = show(&mut v, "p");
+    fades_at(&mut v, t0, &[10]);
+}
+
+#[test]
+fn descendants_of_an_element_hiding_with_allow_discrete_do_not_restart_when_shown_again() {
+    // While `#p` hides with a `display` transition it is still rendered: shown again half way,
+    // its descendants had a style all along and do not start from their starting styles.
+    let mut v = load(
+        &format!(
+            "{FADE}<style>#p{{transition:display 1s allow-discrete}}.h{{display:none}}</style>\
+             <div id=p><div><div class=f></div></div></div>"
+        ),
+        false,
+    );
+    let t0 = Instant::now();
+    // The first style fades the box in.
+    fades_at(&mut v, t0, &[10]);
+    v.mutate(|d| {
+        let p = d.element_by_id("p").unwrap();
+        d.set_attribute(p, "class", "h");
+    });
+    v.pump(t0 + ms(2000));
+    v.pump(t0 + ms(2500));
+    assert!(near(px(&v.render(), 10, 10), BLUE), "still rendered");
+    v.mutate(|d| {
+        let p = d.element_by_id("p").unwrap();
+        d.set_attribute(p, "class", "");
+    });
+    v.pump(t0 + ms(2500));
+    assert!(
+        near(px(&v.render(), 10, 10), BLUE),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t0 + ms(2600));
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+}
+
+#[test]
+fn a_frame_documents_descendants_fade_in_when_their_ancestor_is_shown() {
+    big_stack(|| {
+        let mut v = load(
+            "<body style='margin:0'><iframe id=f style='width:100px;height:120px;border:0;\
+             display:block' srcdoc=\"<style>body{margin:0}.h{display:none}.f{height:50px;\
+             background:rgb(0,0,255);transition:background-color 1s linear}\
+             @starting-style{.f{background:rgb(255,0,0)}}</style>\
+             <div id=p class=h><div><div class=f></div></div></div>\
+             <script>setTimeout(function () {\
+               document.getElementById('p').className = '';\
+             }, 600);</script>\"></iframe>",
+            true,
+        );
+        let t0 = Instant::now();
+        v.pump(t0);
+        assert!(near(px(&v.render(), 10, 10), WHITE));
+        let mut seen_red = false;
+        for t in [600, 616, 632, 700] {
+            v.pump(t0 + ms(t));
+            seen_red |= near(px(&v.render(), 10, 10), RED);
+        }
+        assert!(seen_red, "{:?}", px(&v.render(), 10, 10));
+        for t in [1000, 1700, 1800, 1900] {
+            v.pump(t0 + ms(t));
+        }
+        assert!(near(px(&v.render(), 10, 10), BLUE));
+    });
+}

@@ -3669,6 +3669,10 @@ pub(crate) struct Visit {
     /// Whether anything its children inherit or read from it differs from before: its computed
     /// style, the extra inherited data, or its custom properties.
     pub influence: bool,
+    /// Its style before was `display: none` and its style now is not.
+    pub shown: bool,
+    /// Its style now is `display: none`.
+    pub hidden: bool,
 }
 
 /// What a later incremental restyle needs to know about the walk that built a
@@ -3872,6 +3876,11 @@ impl<'a, 'o> Pass<'a, 'o> {
     }
 
     /// Whether a budget or cap that makes results depend on the walk order was hit.
+    /// Whether any `@starting-style` rule applies to this pass.
+    pub(crate) fn has_starting(&self) -> bool {
+        self.index.has_starting
+    }
+
     pub(crate) fn capped(&self) -> bool {
         self.capped
             || self.budget.exhausted()
@@ -4710,6 +4719,18 @@ impl<'a, 'o> Pass<'a, 'o> {
             Some(prev) if **prev == *style => (true, Some(prev.clone())),
             _ => (false, out.replace(el, style)),
         };
+        // Shown from `display: none` (an incremental restyle; the stored style is the one
+        // rendered, with the animated values): its style before is kept for
+        // `Transitions::after_style`, which then knows that neither it nor its descendants had
+        // a before-change style (CSS Transitions 2 §3.3).
+        let hidden = computed.display == crate::Display::None;
+        let shown = !hidden
+            && old
+                .as_ref()
+                .is_some_and(|o| o.display == crate::Display::None);
+        if shown && let Some(o) = &old {
+            out.note_shown(el, o.clone());
+        }
         // A kept earlier allocation is only equal to the result, not a copy of it: children
         // compare their parent by id, so it gets an id of its own and is not offered.
         let result_id = if same {
@@ -4758,6 +4779,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             old,
             old_pseudos,
             influence,
+            shown,
+            hidden,
         })
     }
 }
