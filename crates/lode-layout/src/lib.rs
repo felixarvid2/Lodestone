@@ -93,6 +93,7 @@ mod table_grid;
 mod text_system;
 mod text_transform;
 mod timing;
+mod vertical;
 mod whitespace;
 
 #[cfg(test)]
@@ -646,6 +647,8 @@ pub(crate) fn layout_images<T: TextSystem>(
         let engine = BlockLayout {
             doc,
             text,
+            viewport,
+            no_vertical: std::cell::Cell::new(false),
             cache,
             abs_count: std::cell::Cell::new(0),
             inline_box_budget: std::cell::Cell::new(inline::MAX_INLINE_BOX_FRAGMENTS),

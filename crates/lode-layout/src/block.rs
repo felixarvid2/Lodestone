@@ -634,7 +634,7 @@ pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
 /// table cells) or its `display` (flex and table containers). `transform` and `filter` make a
 /// stacking context and a containing block but not a BFC, so margins still collapse through
 /// them. `contain` does not exist yet.
-fn establishes_bfc(style: &ComputedStyle) -> bool {
+pub(crate) fn establishes_bfc(style: &ComputedStyle) -> bool {
     let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
     matches!(style.display, Display::FlowRoot | Display::FlowRootListItem)
         || style.float != Float::None
@@ -965,6 +965,12 @@ pub(crate) struct BlockResult<'b> {
 pub(crate) struct BlockLayout<'a, T> {
     pub doc: &'a Document,
     pub text: &'a T,
+    /// The viewport size (the initial containing block), for the fallback available inline
+    /// size of an orthogonal vertical box (CSS Writing Modes 4 §7.3).
+    pub viewport: crate::Size,
+    /// Set while laying out the subtree of a vertical box that is outside step 1 of vertical
+    /// block flow (an unsupported box kind or flow): its descendants stay horizontal too.
+    pub no_vertical: Cell<bool>,
     /// Shaped text kept between layouts of the document (see [`crate::LayoutCache`]).
     pub cache: Option<&'a crate::LayoutCache>,
     /// Flex item re-layouts still allowed in this layout pass (see
@@ -1188,7 +1194,7 @@ pub(crate) fn horizontal_edges(style: &ComputedStyle, cbw: f32) -> f32 {
 
 /// CSS 2.1 §10.3.3 for a tentative `width` (`None` is `auto`): the used content
 /// width and the resolved left/right margins.
-fn solve_width(
+pub(crate) fn solve_width(
     cbw: f32,
     edges: f32,
     width: Option<f32>,
@@ -1462,6 +1468,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// [`Self::layout_block`] for a box whose block-start / block-end margin would be adjoining
     /// to its parent's (see [`Adjoin`]; the stretch-fit size treats those margins as zero).
     pub fn layout_block_adjoining<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        flow: Flow,
+        adjoin: Adjoin,
+    ) -> Box<BlockResult<'b>> {
+        if b.style.writing_mode.is_vertical() && !self.no_vertical.get() {
+            if matches!(flow, Flow::Root | Flow::Normal) && crate::vertical::eligible(b) {
+                return crate::vertical::layout_outer(self, b, cb, y, incoming, flow);
+            }
+            // An unsupported vertical box (or flow): it and its whole subtree lay out
+            // horizontally (step 1), so nested vertical boxes inside it do not switch either.
+            self.no_vertical.set(true);
+            let result = self.layout_block_inner(b, cb, y, incoming, flow, adjoin);
+            self.no_vertical.set(false);
+            return result;
+        }
+        self.layout_block_inner(b, cb, y, incoming, flow, adjoin)
+    }
+
+    fn layout_block_inner<'b>(
         &self,
         b: &'b BoxNode,
         cb: ContainingBlock,

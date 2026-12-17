@@ -106,6 +106,15 @@ contexts, now run), then 1877 (two hand-written `annotation-xml` context cases w
 an `encoding` attribute). This is a non-regression check, not a claim of conformance. No other WPT
 tests are run yet.
 
+### Vertical block flow
+
+`crates/lode-layout/src/tests/vertical_blocks.rs` lays out `writing-mode: vertical-rl` and
+`vertical-lr` block containers in `lode-layout` with hand-set styles: children stacked right to
+left or left to right, auto and fixed sizes, nested vertical blocks, mapped margins, borders,
+padding, `box-sizing`, percentages, auto margins, margin collapsing along the block axis,
+relative offsets, a vertical block in a horizontal parent, deeply nested blocks and the horizontal
+fallback for inline content.
+
 ### JavaScript through the public input API
 
 Run `cargo test -p lodestone --test dom_events todo_page` for the first M4 task list.

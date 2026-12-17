@@ -133,16 +133,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   so these settings have no visible effect.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
-- CSS Writing Modes 4 `writing-mode` and `text-orientation` (`lode-css`): **Partial**. Both are parsed,
-  inherited and serialized (SVG 1.1 aliases mapped, `sideways-*` invalid). Layout and painting are
-  still horizontal in every mode and logical properties still resolve as `horizontal-tb`; vertical
-  block and inline flow are planned in the backlog (part 28).
+- CSS Writing Modes 4 `writing-mode` and `text-orientation` (`lode-css`, `lode-layout`):
+  **Partial**. Both are parsed, inherited and serialized (SVG 1.1 aliases mapped, `sideways-*`
+  invalid). Vertical block flow, step 1 (`vertical.rs`): a `vertical-rl` or `vertical-lr` block
+  container whose whole subtree is block boxes with block-level children only stacks its children
+  along the horizontal block axis (right to left or left to right); physical `width`/`height`,
+  margins, borders and padding map through the writing mode (block-axis margins collapse,
+  auto/fixed sizes, percentages, `box-sizing` and relative offsets map too), and the boxes are
+  reported in physical coordinates. Other box kinds (inline content, floats, tables, flex, grid,
+  replaced boxes, list markers, multicol, out-of-flow boxes, intrinsic size keywords,
+  `aspect-ratio` and `direction: rtl`) stay horizontal. Vertical inline flow (step 2), orthogonal
+  flow sizing (step 3), logical properties per writing mode and painting of vertical text are
+  planned in the backlog (part 28).
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
-  `{,min-,max-}{inline,block}-size` and the `inset` shorthand. Writing mode is always
-  `horizontal-tb`: block-start/-end are top/bottom, `inline-size` is `width`, `overflow-inline`
-  and `overflow-block` are `overflow-x` and `overflow-y`, and those names are rewritten when
+  `{,min-,max-}{inline,block}-size` and the `inset` shorthand. Logical properties resolve as
+  if the writing mode were always `horizontal-tb` (also in a vertical block layout):
+  block-start/-end are top/bottom, `inline-size` is `width`, `overflow-inline` and
+  `overflow-block` are `overflow-x` and `overflow-y`, and those names are rewritten when
   parsing. The inline axis depends on `direction` (inline-start is left under `ltr`, right under
   `rtl`): the parser keeps both physical readings (`DeclKind::Logical`) and the cascade picks one
   per element in cascade order, so a later physical declaration beats an earlier logical one and
@@ -156,7 +165,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   direction is used, because their direction is resolved from the text after the cascade; a
   `direction` set with `var()` counts as inherited; a two-value logical shorthand with `var()` is
   split before substitution, so a `var()` holding two values is invalid at computed-value time.
-  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, vertical writing modes.
+  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, logical properties in
+  vertical writing modes.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
@@ -461,8 +471,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `min-height`, `max-height` and `aspect-ratio` win), and the shrink-to-fit width of a float and an
   inline-block (the intrinsic width other layout modes ask for follows, `none` is 0). Limits: `auto` is parsed and
   serialized, but no last remembered size is kept, so the length is always used; flex and grid
-  items, table cells and out-of-flow boxes take only the width; vertical writing modes do not
-  exist (inline size is the width). Skipped `content-visibility: auto` boxes keep their normal
+  items, table cells and out-of-flow boxes take only the width; a box with size containment in a
+  vertical block layout falls back to horizontal layout (inline size is the width). Skipped
+  `content-visibility: auto` boxes keep their normal
   layout (they are only left out of painting), so the property does not apply to them.
 - `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
   (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
@@ -1047,7 +1058,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   container whose inline content holds it, so an out-of-flow box inside a block child of a
   positioned inline does not see that inline as its containing block; fragmentation by multicol
   does not split an inline containing block; with `text-wrap: balance` the positions follow the
-  balanced lines; vertical writing modes are not supported; `fixed` is laid out against the initial containing block
+  balanced lines; vertical block layout does not apply to out-of-flow boxes (they lay out
+  horizontally); `fixed` is laid out against the initial containing block
   (the viewport at the canvas origin) and stays in the viewport when the page scrolls (see below); an `inline-block` is treated as
   a containing block for its out-of-flow descendants (so are block-level boxes and `position:
   relative` inline elements, see above); the box is appended to its containing block's

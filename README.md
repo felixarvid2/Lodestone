@@ -211,6 +211,12 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   sink it `sink` lines from the top of the block's first line, with the following lines wrapping
   beside it like a left float in the same inline formatting context (left-to-right text without
   bidi; the letter does not grow a short block; the used font size is capped at `MAX_FONT_SIZE`).
+  Vertical block flow (`writing-mode: vertical-rl | vertical-lr`, step 1) lays out a block
+  container with block-level children only: children stack right to left or left to right along
+  the horizontal block axis, physical `width`/`height`, margins, borders and padding map through
+  the writing mode (block-axis margins collapse) and boxes are reported in physical coordinates;
+  inline content, floats, tables, flex, grid, replaced boxes, list markers, multicol,
+  out-of-flow boxes and `direction: rtl` stay horizontal.
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented; `fixed` stays in the viewport, but in an `<iframe>` document it scrolls with the frame), no
   replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame navigate it by `target`, the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
@@ -229,7 +235,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
   `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature) and
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
-  `from-font` are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included); not supported: vertical writing modes.
+  `from-font` are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included); vertical block flow works for block containers with block-level children only; not supported: vertical text, vertical inline flow and orthogonal flow sizing.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid; `outline-style: auto` draws a two-pixel focus ring in the UA focus colour

@@ -3692,13 +3692,19 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   themselves, `writing-mode` and `text-orientation` parsed, inherited and serialized
   (`crates/lode-css/tests/writing_mode.rs`), layout still horizontal. The rest is the three tasks
   below, in order.
-- [ ] Vertical block flow, step 1: for `writing-mode: vertical-rl | vertical-lr` on a block container
+- [x] Vertical block flow, step 1: for `writing-mode: vertical-rl | vertical-lr` on a block container
   with block-level children only (no floats, tables, flex, grid or out-of-flow boxes), lay the
   children out as horizontal-axis stacking: the container's block size is its width, children are
   placed right to left (`vertical-rl`) or left to right (`vertical-lr`), a child's inline size is
   its height, `width`/`height` and the margins, borders and padding map through the writing mode,
   and the used box is reported in physical coordinates. Layout tests for both modes, auto and
   fixed sizes and nested vertical blocks; document the unsupported box kinds.
+  Done: `crates/lode-layout/src/vertical.rs` maps qualifying vertical subtrees to horizontal
+  logical axes, lays them out (block-axis margin collapsing, auto/fixed sizes, percentages,
+  `box-sizing`, relative offsets) and maps the boxes back to physical coordinates
+  (`crates/lode-layout/src/tests/vertical_blocks.rs`); unsupported box kinds (inline content,
+  floats, tables, flex, grid, replaced boxes, list markers, multicol, out-of-flow, intrinsic
+  keywords, `aspect-ratio`, `direction: rtl`) stay horizontal.
 - [ ] Vertical inline flow, step 2: line boxes in a vertical block container are vertical columns
   stacked along the block axis; text is drawn rotated 90 degrees clockwise (`sideways`, and `mixed`
   for scripts without an upright orientation) or upright per character (`upright` and `mixed` for
