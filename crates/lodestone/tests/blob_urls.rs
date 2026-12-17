@@ -1,7 +1,8 @@
 //! `blob:` URLs: `URL.createObjectURL` / `revokeObjectURL` on the per-document core store
 //! (`lode_net::blob`), and the loaders that accept them (Fetch, XHR, `<img>`, CSS images,
-//! classic and module scripts, stylesheets).
-//! Foreign, opaque, revoked and CSP-refused URLs fail; navigation to `blob:` is refused.
+//! classic and module scripts, stylesheets, fonts and `FontFace` objects; frames are in
+//! `blob_frames.rs`). Foreign, opaque, revoked and CSP-refused URLs fail; navigation of the
+//! view to `blob:` is refused.
 
 use std::{
     sync::Arc,
@@ -360,16 +361,16 @@ fn insert(make: &str) -> (Vec<String>, [u8; 4]) {
 }
 
 #[test]
-fn scripts_and_stylesheets_load_own_blob_urls_and_frames_refuse_them() {
+fn scripts_stylesheets_and_frames_load_own_blob_urls() {
     big_stack(|| {
         // The control: the same insertions with same-origin http(s) URLs load.
         let (lines, color) = insert("(text,type,name)=>name");
         assert_eq!(lines, ["frame ran", "script ran"]);
         assert_eq!(color, BLUE);
-        // With `blob:` URLs of the document's own store, the script runs and the sheet
-        // applies; the frame does not load.
+        // With `blob:` URLs of the document's own store, the script runs, the sheet applies
+        // and the frame loads (see `blob_frames.rs` for the frame rules).
         let (lines, color) = insert("(text,type)=>URL.createObjectURL(new Blob([text],{type}))");
-        assert_eq!(lines, ["script ran"]);
+        assert_eq!(lines, ["frame ran", "script ran"]);
         assert_eq!(color, BLUE);
     })
 }

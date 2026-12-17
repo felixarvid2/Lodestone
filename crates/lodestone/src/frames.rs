@@ -18,11 +18,18 @@
 //! - `file:` URLs (only from a `file:` page, and only when [`crate::EngineConfig`] allows files).
 //! - `http(s)` through the view's fetcher (redirects followed, the embedder's [`ResourcePolicy`]
 //!   asked for every hop with [`lode_net::Destination::Frame`]).
+//! - `blob:` URLs of the owner document's own store (see `load_blob`): only through the
+//!   iframe's own `src` (links and forms never follow `blob:`, and a navigation of the frame
+//!   never resolves one), resolved when the frame is synchronised, in the store of the
+//!   document that holds the iframe and for its origin. The document takes the creator's
+//!   origin (unless the sandbox makes it opaque), CSP, Referrer Policy and policy URL, as
+//!   `srcdoc` does; its reported URL and base fallback are the `blob:` URL.
 //!
-//! Every `src` goes through `lode_net::policy::check_request` (destination `Frame`: schemes, bad
-//! ports, `file:` gating, mixed content), then the page's CSP `frame-src` (fallback `child-src`,
-//! then `default-src`, evaluated by the page's wrapped resource policy together with the
-//! embedder's policy). A blocked, failed (no fetcher, network error, a non-2xx status, a type
+//! Every `src` other than `blob:` goes through `lode_net::policy::check_request` (destination
+//! `Frame`: schemes, bad ports, `file:` gating, mixed content); every `src` then through the
+//! page's CSP `frame-src` (fallback `child-src`, then `default-src`, evaluated by the page's
+//! wrapped resource policy together with the embedder's policy; `blob:` matches only an
+//! explicit `blob:` scheme source). A blocked, failed (no fetcher, network error, a non-2xx status, a type
 //! that is not HTML or plain text, too large) or forbidden (`X-Frame-Options: DENY`, or
 //! `SAMEORIGIN` from another origin) load leaves the frame empty: nothing is painted
 //! inside its border (the page shows through, unlike `about:blank`, whose document has a white
@@ -414,6 +421,9 @@ pub(crate) struct Owner<'a> {
     pub path: &'a [NodeId],
     /// The owner's window, when it has one (see the `windows` module).
     pub window: Option<lode_js::dom::windows::WindowId>,
+    /// The owner document's own `blob:` URL store (`None` without scripting): the only store
+    /// an `<iframe src=blob:>` of the owner resolves in, for [`Owner::origin`].
+    pub blobs: Option<&'a lode_net::blob::SharedBlobStore>,
 }
 
 /// What one synchronisation shares between all frames of a page.
@@ -600,6 +610,10 @@ pub(crate) struct FrameDoc {
     /// The document's place in the view's window tree (see the `windows` module); `None` when
     /// the page runs no scripts.
     window: Option<crate::windows::WindowHandle>,
+    /// The document's own `blob:` URL store (that of its script Fetch host, kept here so that
+    /// a synchronisation while its script runs still has it): its own `<iframe src=blob:>`
+    /// resolve there. `None` without scripting.
+    blobs: Option<lode_net::blob::SharedBlobStore>,
     base: Url,
     csp: Arc<Csp>,
     policy: Option<Arc<dyn ResourcePolicy>>,
@@ -1305,7 +1319,7 @@ impl FrameSet {
                 if !waiting {
                     let referrer = slot.nav.as_ref().map(|n| n.referrer.as_ref());
                     let form = slot.nav.as_ref().and_then(|n| n.form.as_ref());
-                    let step = load(el, &desired, referrer, form, owner, &path, cx);
+                    let step = load(el, &desired, (referrer, form), owner, &path, cx);
                     if !matches!(step, Step::Wait)
                         && let Some(form) = slot.nav.as_mut().and_then(|n| n.form.as_mut())
                     {
@@ -2211,13 +2225,13 @@ impl EventBudget {
 }
 
 /// Starts loading the document of the iframe `el` for `source`. `referrer` is `Some` for a
-/// frame a link click navigated (the link's referrer, `None` inside for `rel=noreferrer`);
-/// `path` identifies the iframe for a worker's answer.
+/// frame a link click (or a form submission) navigated (the link's referrer, `None` inside for
+/// `rel=noreferrer`); `None` for the iframe's own `src`. `path` identifies the iframe for a
+/// worker's answer.
 fn load(
     el: &lode_dom::ElementData,
     source: &Source,
-    referrer: Option<Option<&NavReferrer>>,
-    form: Option<&FrameForm>,
+    (referrer, form): (Option<Option<&NavReferrer>>, Option<&FrameForm>),
     owner: &Owner<'_>,
     path: &[NodeId],
     cx: &SyncCx<'_>,
@@ -2275,6 +2289,10 @@ fn load_url(
         return blocked;
     }
     let failed = Step::Done(Outcome::Failed);
+    if url.scheme() == "blob" {
+        // Refused by the URL policy for every destination: only the owner's own store.
+        return Step::Done(load_blob(url, referrer.is_none() && form.is_none(), owner, cx));
+    }
     let url = match policy::check_request(
         url,
         Destination::Frame,
@@ -2365,6 +2383,51 @@ fn load_url(
         _ => return failed,
     };
     Step::Done(chain_checked(loaded, owner.chain))
+}
+
+/// The document of an `<iframe src=blob:>`, resolved now on this thread (no fetch, no worker,
+/// no fetch budget). Only the iframe's own `src` (`from_attrs`: set by the owner's markup or
+/// script, the only document that can reach the iframe element) may name a `blob:` URL: a
+/// navigation of the frame by a link or a form never resolves one (links and forms do not
+/// follow `blob:` anyway). The URL must pass the owner's CSP (`frame-src`, then `child-src`,
+/// then `default-src`; `blob:` matches only an explicit `blob:` scheme source, never `*` or
+/// `'self'`) and the embedder's policy (a refusal is a block), then resolve in the owner
+/// document's own store for the owner's origin (a revoked, foreign or forged URL, or an owner
+/// without a store or with an opaque origin, fails like a network error), within the document
+/// byte cap, as HTML, plain text or XHTML (the blob's type decides as a `Content-Type` would;
+/// an untyped blob is sniffed). The document inherits the owner's origin, policies and URL
+/// for policy checks (see [`FrameDoc::build`]).
+fn load_blob(url: &Url, from_attrs: bool, owner: &Owner<'_>, cx: &SyncCx<'_>) -> Outcome {
+    if !from_attrs {
+        return Outcome::Failed;
+    }
+    if owner.chain.contains(url) {
+        return Outcome::Blocked;
+    }
+    if !policy_allows(owner.policy, owner.origin_url, url, false) {
+        return Outcome::Blocked;
+    }
+    let Some(entry) = owner
+        .blobs
+        .and_then(|store| store.lock().ok()?.resolve(url, owner.origin))
+    else {
+        return Outcome::Failed;
+    };
+    if entry.bytes.len() as u64 > cx.env.max_document_bytes {
+        return Outcome::Failed;
+    }
+    let content_type = (!entry.content_type.is_empty()).then_some(entry.content_type.as_str());
+    let kind = sniff_document(content_type, false, &entry.bytes);
+    let Some((html, xml)) = document_text(&kind, &entry.bytes) else {
+        return Outcome::Failed;
+    };
+    Outcome::Doc(Box::new(Loaded {
+        url: url.clone(),
+        html,
+        xml,
+        csp: Csp::default(),
+        referrer_policy: owner.referrer_policy,
+    }))
 }
 
 /// A frame that the redirects led back to an ancestor stays empty too.
@@ -3160,7 +3223,14 @@ impl FrameDoc {
     ) -> FrameDoc {
         let env = cx.env;
         let inherits = !matches!(source, Source::Url(_));
-        let origin_url = if inherits {
+        // A `blob:` document (only ever resolved in the owner's own store, see `load_blob`)
+        // takes its creator's origin, CSP, Referrer Policy and policy URL, as `srcdoc` does:
+        // never an origin parsed from the URL string, and no CSP of its own to escape the
+        // creator's. Its URL (reported, and its base fallback, so relative URLs do not
+        // resolve) is the `blob:` URL.
+        let blob = matches!(source, Source::Url(u) if u.scheme() == "blob");
+        let inherits_policy = inherits || blob;
+        let origin_url = if inherits_policy {
             owner.origin_url.clone()
         } else {
             loaded.url.clone()
@@ -3172,7 +3242,7 @@ impl FrameDoc {
         };
         let origin = if sandbox.active && !sandbox.same_origin {
             lode_net::Origin::opaque()
-        } else if inherits {
+        } else if inherits_policy {
             owner.origin.clone()
         } else {
             lode_net::Origin::of(&loaded.url)
@@ -3198,8 +3268,8 @@ impl FrameDoc {
             None => crate::net::parse_source(&loaded.html, loaded.xml, &loaded.url).document,
         };
         details::ensure_exclusivity(&mut document);
-        // `about:blank` and `about:srcdoc` documents keep the policies of their parent.
-        let header_csp = if inherits {
+        // `about:blank`, `about:srcdoc` and `blob:` documents keep the policies of their parent.
+        let header_csp = if inherits_policy {
             owner.csp.clone()
         } else {
             loaded.csp
@@ -3236,11 +3306,11 @@ impl FrameDoc {
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });
-        // `blob:` sheets resolve in the frame document's own store, like its images.
-        sheet_state.borrow_mut().cache.blobs = script
+        let blobs = script
             .as_ref()
-            .and_then(crate::frame_script::FrameScript::blob_store)
-            .map(|store| (store, origin.clone()));
+            .and_then(crate::frame_script::FrameScript::blob_store);
+        // `blob:` sheets resolve in the frame document's own store, like its images.
+        sheet_state.borrow_mut().cache.blobs = blobs.clone().map(|store| (store, origin.clone()));
         let csp = Arc::new(csp::document_csp(&document, header_csp));
         csp::apply_to_document(&csp, &mut document);
         let policy = csp::wrap(&csp, env.policy.clone());
@@ -3330,6 +3400,7 @@ impl FrameDoc {
             sandbox,
             script,
             window,
+            blobs,
             base,
             csp,
             policy,
@@ -3518,6 +3589,7 @@ impl FrameDoc {
             depth: self.depth,
             path: &self.path,
             window: self.window.as_ref().map(crate::windows::WindowHandle::id),
+            blobs: self.blobs.as_ref(),
         };
         self.stale |= frames.sync(&self.layout, &self.document, &owner, cx);
         self.laid_out |= frames.take_laid_out();

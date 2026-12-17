@@ -1,0 +1,491 @@
+//! `<iframe src=blob:>`: the owner document's own `blob:` URLs as frame documents. The frame
+//! takes the creator's origin, CSP and policy URL; `frame-src` (with its fallbacks) must list
+//! `blob:` explicitly; foreign, forged, revoked and navigated-to URLs leave the frame empty;
+//! `sandbox` still forces an opaque origin.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use lode_net::{Destination, MockFetcher};
+use lodestone::{
+    AllowAll, Engine, EngineConfig, InputEvent, LoadMode, Modifiers, PointerButton, ResourceDecision, ResourcePolicy, ResourceRequest,
+    Url, View, ViewConfig, ViewEvent, ViewServices,
+};
+
+const PAGE: &str = "https://a.test/page";
+const HTML: (&str, &str) = ("Content-Type", "text/html");
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn view_with(
+    mock: Arc<MockFetcher>,
+    config: EngineConfig,
+    policy: Option<Arc<dyn ResourcePolicy>>,
+) -> View {
+    let e = Engine::new(EngineConfig {
+        scripting: true,
+        ..config
+    });
+    let mut v = e.create_view_with(
+        ViewConfig {
+            width: 400,
+            height: 200,
+            scale_factor: 1.0,
+        },
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock),
+            policy,
+        },
+    );
+    v.set_load_mode(LoadMode::Deferred);
+    v.load_url(PAGE);
+    v
+}
+
+fn view(mock: Arc<MockFetcher>) -> View {
+    view_with(mock, EngineConfig::default(), None)
+}
+
+fn page(html: &str) -> Arc<MockFetcher> {
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(PAGE, 200, &[HTML], html.as_bytes());
+    mock
+}
+
+/// What the view reported: console lines and the URLs of blocked frames.
+#[derive(Default)]
+struct Seen {
+    lines: Vec<String>,
+    blocked: Vec<Url>,
+}
+
+impl Seen {
+    fn take(&mut self, events: Vec<ViewEvent>) {
+        for e in events {
+            match e {
+                ViewEvent::Console { message, .. } => self.lines.push(message),
+                ViewEvent::ScriptError { message } => panic!("script failed: {message}"),
+                ViewEvent::ResourceBlocked {
+                    url,
+                    destination: Destination::Frame,
+                    ..
+                } => self.blocked.push(url),
+                _ => {}
+            }
+        }
+    }
+
+    fn sorted(mut self) -> Vec<String> {
+        self.lines.sort_unstable();
+        self.lines
+    }
+}
+
+/// Pumps until `lines` console lines arrived (or a few seconds passed), then a little longer.
+fn wait(v: &mut View, lines: usize) -> Seen {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut seen = Seen::default();
+    seen.take(v.drain_events());
+    while seen.lines.len() < lines && Instant::now() < deadline {
+        v.pump(Instant::now());
+        seen.take(v.drain_events());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for _ in 0..20 {
+        v.pump(Instant::now());
+        seen.take(v.drain_events());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    seen
+}
+
+fn pixel(v: &mut View, x: usize, y: usize) -> [u8; 4] {
+    let f = v.render();
+    let i = (y * f.width as usize + x) * 4;
+    f.rgba[i..i + 4].try_into().unwrap()
+}
+
+/// Page markup: no margins, 50 x 50 borderless frames in a row (left to right in insertion
+/// order), a `frame(html, attrs)` helper that appends one showing a `blob:` document of
+/// `html` (type `text/html`) and returns it, and `BLUE_DOC`, a document that paints blue.
+const SETUP: &str = r#"<style>body{margin:0}iframe{border:0;width:50px;height:50px;float:left}</style>
+<body><script>
+const BLUE_DOC="<style>html,body{margin:0;background:blue}</style>";
+const doc=(html,type="text/html")=>URL.createObjectURL(new Blob([html],{type}));
+const frame=(src,attrs={})=>{
+    const f=document.createElement("iframe");
+    for(const k in attrs)f.setAttribute(k,attrs[k]);
+    f.setAttribute("src",src);
+    document.body.append(f);
+    return f;
+};
+</script>"#;
+
+fn with_csp(csp: &str, body: &str) -> String {
+    let meta = if csp.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<meta http-equiv="Content-Security-Policy" content="{csp}">"#)
+    };
+    format!("{meta}{SETUP}<script>{body}</script>")
+}
+
+/// The pixels at the centres of the first `n` frames.
+fn frames(v: &mut View, n: usize) -> Vec<[u8; 4]> {
+    (0..n).map(|i| pixel(v, i * 50 + 25, 25)).collect()
+}
+
+#[test]
+fn a_blob_frame_takes_the_creators_origin() {
+    big_stack(|| {
+        let html = with_csp(
+            "",
+            r#"const inner=`${BLUE_DOC}<script>
+                const own=URL.createObjectURL(new Blob(["x"]));
+                console.log("frame store", own.slice(0,20));
+                onmessage=e=>console.log("frame got", e.data, e.origin);
+                parent.postMessage("hello","*");
+            <\/script>`;
+            onmessage=e=>console.log("page got", e.data, e.origin);
+            const f=frame(doc(inner));
+            // Delivered only to a window of exactly this origin.
+            f.onload=()=>f.contentWindow.postMessage("for https://a.test","https://a.test");"#,
+        );
+        let mut v = view(page(&html));
+        assert_eq!(
+            wait(&mut v, 3).sorted(),
+            [
+                "frame got for https://a.test https://a.test",
+                "frame store blob:https://a.test/",
+                "page got hello https://a.test",
+            ]
+        );
+        assert_eq!(frames(&mut v, 1), [BLUE]);
+    })
+}
+
+#[test]
+fn a_blob_frame_runs_under_the_creators_csp() {
+    big_stack(|| {
+        // The creator allows only scripts with its nonce: the blob document's inline script
+        // without it does not run, the one with it does.
+        let html = with_csp(
+            "script-src 'nonce-n'; frame-src blob:",
+            r#"frame(doc(`${BLUE_DOC}<script type=module>console.log("inline ran")<\/script>
+                <script nonce=n>console.log("nonce ran")<\/script>`));"#,
+        )
+        .replace("<script>", "<script nonce=n>");
+        let mut v = view(page(&html));
+        assert_eq!(wait(&mut v, 1).sorted(), ["nonce ran"]);
+        assert_eq!(frames(&mut v, 1), [BLUE]);
+    })
+}
+
+/// Frames a blue `blob:` document under `csp` (with inline scripts and styles allowed: the
+/// document inherits the policy, so its `<style>` needs them too); returns the
+/// frame's pixel and the blocked frame URLs.
+fn framed_under(csp: &str) -> ([u8; 4], usize) {
+    let html = with_csp(
+        &format!("script-src 'unsafe-inline'; style-src 'unsafe-inline'; {csp}"),
+        r#"frame(doc(BLUE_DOC));"#,
+    );
+    let mut v = view(page(&html));
+    let seen = wait(&mut v, 0);
+    assert!(seen.blocked.iter().all(|u| u.scheme() == "blob"));
+    (pixel(&mut v, 25, 25), seen.blocked.len())
+}
+
+#[test]
+fn frame_src_must_list_blob_explicitly() {
+    big_stack(|| {
+        for csp in [
+            "",
+            "frame-src blob:",
+            "child-src blob:",
+            "default-src blob:",
+            "default-src 'none'; frame-src blob:",
+            "frame-src 'self' blob:; child-src 'none'",
+        ] {
+            assert_eq!(framed_under(csp), (BLUE, 0), "{csp:?} allows it");
+        }
+        for csp in [
+            "frame-src 'self' *",
+            "child-src 'self' * https://a.test",
+            "default-src 'self' *",
+            "frame-src data: https:; child-src blob:",
+            "child-src blob:; frame-src 'none'",
+        ] {
+            assert_eq!(framed_under(csp), (WHITE, 1), "{csp:?} refuses it");
+        }
+    })
+}
+
+struct NoBlobFrames;
+
+impl ResourcePolicy for NoBlobFrames {
+    fn resource_request(&self, r: &ResourceRequest) -> ResourceDecision {
+        if r.destination == Destination::Frame && r.url.scheme() == "blob" {
+            ResourceDecision::Block
+        } else {
+            ResourceDecision::Allow
+        }
+    }
+}
+
+#[test]
+fn the_embedders_policy_and_the_document_cap_apply() {
+    big_stack(|| {
+        let html = with_csp("", r#"frame(doc(BLUE_DOC));"#);
+        let mut v = view_with(
+            page(&html),
+            EngineConfig::default(),
+            Some(Arc::new(NoBlobFrames)),
+        );
+        let seen = wait(&mut v, 0);
+        assert_eq!(seen.blocked.len(), 1);
+        assert_eq!(pixel(&mut v, 25, 25), WHITE, "the embedder vetoes blob: frames");
+        // A blob over the document byte cap fails like a network error (no block event).
+        let html = with_csp(
+            "",
+            r#"frame(doc(BLUE_DOC+"<!--"+"x".repeat(4000)+"-->"));frame(doc(BLUE_DOC));"#,
+        );
+        let mut v = view_with(
+            page(&html),
+            EngineConfig {
+                max_document_bytes: 2000,
+                ..Default::default()
+            },
+            None,
+        );
+        let seen = wait(&mut v, 0);
+        assert!(seen.blocked.is_empty());
+        assert_eq!(frames(&mut v, 2), [WHITE, BLUE], "over the cap, under it");
+    })
+}
+
+#[test]
+fn the_blob_type_decides_how_the_document_is_read() {
+    big_stack(|| {
+        // HTML, untyped HTML (sniffed), an image type, a script type, plain text (a `<pre>`
+        // document: its markup is text, so it paints white, not blue).
+        let html = with_csp(
+            "",
+            r#"for(const type of ["text/html","","image/png","text/javascript","text/plain"])
+                frame(doc(BLUE_DOC+"<p>x",type)).onload=()=>console.log("loaded "+type);"#,
+        );
+        let mut v = view(page(&html));
+        assert_eq!(
+            wait(&mut v, 3).sorted(),
+            ["loaded ", "loaded text/html", "loaded text/plain"]
+        );
+        assert_eq!(frames(&mut v, 5), [BLUE, BLUE, WHITE, WHITE, WHITE]);
+    })
+}
+
+#[test]
+fn only_the_owners_own_store_resolves() {
+    big_stack(|| {
+        // A same-origin child at /child frames its own URL (blue) and the one its parent
+        // sent (empty); the page frames the child's URL (empty), a forged URL of its own
+        // origin (empty) and its own URL (blue).
+        let mock = page(&with_csp(
+            "",
+            r#"const mine=doc(BLUE_DOC);
+            const child=frame("/child");
+            child.onload=()=>child.contentWindow.postMessage(mine,"*");
+            onmessage=e=>{
+                frame(e.data);
+                frame("blob:https://a.test/00000000-0000-4000-8000-000000000000");
+                frame(mine);
+                console.log("page framed");
+            };"#,
+        ));
+        mock.respond(
+            "https://a.test/child",
+            200,
+            &[HTML],
+            with_csp(
+                "",
+                r#"onmessage=e=>{
+                    frame(e.data);
+                    frame(doc(BLUE_DOC));
+                    parent.postMessage(doc(BLUE_DOC),"*");
+                    console.log("child framed", e.data.startsWith("blob:https://a.test/"));
+                };"#,
+            )
+            .replace("width:50px;height:50px", "width:25px;height:50px")
+            .as_bytes(),
+        );
+        let mut v = view(mock);
+        assert_eq!(
+            wait(&mut v, 2).sorted(),
+            ["child framed true", "page framed"]
+        );
+        // The child (50 px) holds its two 25 px frames.
+        assert_eq!(pixel(&mut v, 12, 25), WHITE, "the parent's URL in the child");
+        assert_eq!(pixel(&mut v, 37, 25), BLUE, "the child's own URL");
+        assert_eq!(
+            frames(&mut v, 4)[1..],
+            [WHITE, WHITE, BLUE],
+            "the child's URL, a forged one, the page's own"
+        );
+    })
+}
+
+#[test]
+fn a_blob_url_resolves_when_the_frame_loads_and_a_loaded_frame_keeps_its_document() {
+    big_stack(|| {
+        let html = with_csp(
+            "",
+            r#"const before=doc(BLUE_DOC);URL.revokeObjectURL(before);
+            frame(before);
+            // Revoked in the same task, before the frames were synchronised: nothing loads.
+            const same=doc(BLUE_DOC);frame(same);URL.revokeObjectURL(same);
+            const kept=doc(BLUE_DOC);
+            const f=frame(kept);
+            f.onload=()=>{
+                URL.revokeObjectURL(kept);
+                // The loaded frame keeps its document, also when its `src` is set again to
+                // the same value; a new frame of the revoked URL stays empty.
+                f.setAttribute("src",kept);
+                frame(kept);
+                console.log("revoked");
+            };"#,
+        );
+        let mut v = view(page(&html));
+        assert_eq!(wait(&mut v, 1).lines, ["revoked"]);
+        assert_eq!(frames(&mut v, 4), [WHITE, WHITE, BLUE, WHITE]);
+    })
+}
+
+#[test]
+fn sandbox_flags_still_apply_to_blob_frames() {
+    big_stack(|| {
+        // Each frame logs its tag, whether it could make a `blob:` URL and the origin of its
+        // message to the page.
+        let html = with_csp(
+            "",
+            r#"const probe=tag=>doc(`${BLUE_DOC}<script>
+                let made;try{made=URL.createObjectURL(new Blob(["x"])).slice(0,20)}catch(e){made=e.name}
+                console.log("${tag}", made);parent.postMessage("${tag}","*");
+            <\/script>`);
+            onmessage=e=>console.log("from", e.data, e.origin);
+            frame(probe("scripts"),{sandbox:"allow-scripts"});
+            frame(probe("same-origin"),{sandbox:"allow-scripts allow-same-origin"});
+            frame(probe("none"),{sandbox:""});"#,
+        );
+        let mut v = view(page(&html));
+        assert_eq!(
+            wait(&mut v, 4).sorted(),
+            [
+                "from same-origin https://a.test",
+                "from scripts null",
+                "same-origin blob:https://a.test/",
+                "scripts SecurityError",
+            ]
+        );
+        // All three render; the one without `allow-scripts` ran nothing.
+        assert_eq!(frames(&mut v, 3), [BLUE, BLUE, BLUE]);
+    })
+}
+
+#[test]
+fn a_sandboxed_document_cannot_frame_blob_urls() {
+    big_stack(|| {
+        // A sandboxed (opaque) srcdoc frame gets the page's URL and frames it: its own store
+        // can hold nothing and the page's is not its own, so the frame stays empty, while the
+        // page frames the same URL.
+        let html = with_csp(
+            "",
+            r#"const mine=doc(BLUE_DOC);
+            const s=document.createElement("iframe");
+            s.setAttribute("sandbox","allow-scripts");
+            s.setAttribute("srcdoc",`<style>body{margin:0}iframe{border:0;width:50px;height:50px}</style>
+                <body><script>onmessage=e=>{const f=document.createElement("iframe");
+                f.setAttribute("src",e.data);document.body.append(f);console.log("sandbox framed")}<\/script>`);
+            document.body.append(s);
+            s.onload=()=>s.contentWindow.postMessage(mine,"*");
+            frame(mine);"#,
+        );
+        let mut v = view(page(&html));
+        assert_eq!(wait(&mut v, 1).lines, ["sandbox framed"]);
+        assert_eq!(frames(&mut v, 2), [WHITE, BLUE]);
+    })
+}
+
+#[test]
+fn links_never_navigate_a_frame_to_a_blob_url() {
+    big_stack(|| {
+        // A link of the page that targets its blob frame, with the page's own live URL, does
+        // nothing (links do not follow `blob:`); the frame keeps its first document.
+        let html = with_csp(
+            "",
+            r#"const red=doc("<style>html,body{margin:0;background:red}</style>");
+            const f=frame(doc(BLUE_DOC),{name:"t"});
+            const a=document.createElement("a");
+            a.setAttribute("href",red);a.setAttribute("target","t");
+            a.setAttribute("style","display:block;clear:both;height:50px");a.textContent="go";
+            document.body.append(a);
+            f.onload=()=>console.log("loaded");"#,
+        );
+        let mut v = view(page(&html));
+        assert_eq!(wait(&mut v, 1).lines, ["loaded"]);
+        let (x, y, button) = (10.0, 70.0, PointerButton::Primary);
+        let modifiers = Modifiers::default();
+        v.send_input(InputEvent::PointerDown {
+            x,
+            y,
+            button,
+            modifiers,
+        });
+        v.send_input(InputEvent::PointerUp {
+            x,
+            y,
+            button,
+            modifiers,
+        });
+        wait(&mut v, 0);
+        assert_eq!(pixel(&mut v, 25, 25), BLUE);
+        assert_eq!(v.url().map(Url::as_str), Some(PAGE));
+    })
+}
+
+/// Frames a `blob:` document that shows a `blob:` image of its own store under the creator's
+/// `img_src`; returns the image's pixel.
+fn own_image_in_blob_frame(img_src: &str) -> [u8; 4] {
+    let html = with_csp(
+        &format!("script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src {img_src}"),
+        r#"frame(doc(`<style>body{margin:0}img{display:block;width:50px;height:50px}</style><body><script>
+            const svg='<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="blue"/></svg>';
+            const i=document.createElement("img");
+            i.setAttribute("src",URL.createObjectURL(new Blob([svg],{type:"image/svg+xml"})));
+            document.body.append(i);console.log("shown");
+        <\/script>`));"#,
+    );
+    let mut v = view(page(&html));
+    assert_eq!(wait(&mut v, 1).lines, ["shown"]);
+    pixel(&mut v, 25, 25)
+}
+
+#[test]
+fn the_blob_url_never_stands_for_the_document_in_policy_checks() {
+    big_stack(|| {
+        // The frame's policy URL is its creator's, so `*` (which matches the document's own
+        // scheme) and `'self'` do not admit `blob:` inside it either.
+        assert_eq!(own_image_in_blob_frame("*"), WHITE);
+        assert_eq!(own_image_in_blob_frame("'self'"), WHITE);
+        assert_eq!(own_image_in_blob_frame("blob:"), BLUE, "the control");
+    })
+}
