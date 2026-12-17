@@ -77,3 +77,64 @@ pub(super) fn populate(
     decorate.call(&JsValue::undefined(), &args, ctx)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{EnsureTouch, TouchPoint};
+    use crate::dom::{HostEvent, HostTarget};
+    use crate::{JsContext, JsError, Limits};
+    use boa_engine::{Script, Source};
+    use lode_dom::{Attribute, Document};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    // The host makes a trusted event's object outside any script, and for touch events that
+    // calls the touch binding with the targets' wrappers. Make it throw from a nested frame: the
+    // wrapper must not stay on Boa's stack (see `base_frame.rs`), so making the event has to run
+    // on the base frame like the listeners do.
+    #[test]
+    fn a_wrapper_given_to_the_event_object_is_released_after_an_uncaught_throw() {
+        let mut d = Document::new();
+        let root = d.root();
+        let html = d.create_element("html", vec![]);
+        d.append_child(root, html).unwrap();
+        let p = d.create_element("p", vec![Attribute::new("id", "p")]);
+        d.append_child(html, p).unwrap();
+        let doc = Rc::new(RefCell::new(d));
+        let mut c = JsContext::new(Limits::default());
+        c.attach_document(doc.clone()).unwrap();
+        c.eval("document.getElementById('p').addEventListener('touchstart', function () {});")
+            .unwrap();
+        let fake = Script::parse(
+            Source::from_bytes(
+                "(function () { return function (e, rows) {\
+                   (function (r) { throw new Error('decorate'); })(rows); }; })",
+            ),
+            None,
+            &mut c.ctx,
+        )
+        .unwrap()
+        .evaluate(&mut c.ctx)
+        .unwrap();
+        c.ctx
+            .insert_data(EnsureTouch(fake.as_object().unwrap().clone()));
+        let point = TouchPoint {
+            id: 1,
+            target: p,
+            x: 1.,
+            y: 1.,
+            scroll_y: 0.,
+            force: 1.,
+        };
+        let mut event = HostEvent::new("touchstart", true, true);
+        event.contacts = Some((vec![point.clone()], point));
+        let r = c.dispatch_event(HostTarget::Node(p), &event);
+        assert!(
+            matches!(&r, Err(JsError::Thrown(m)) if m.starts_with("Error: decorate")),
+            "{r:?}"
+        );
+        c.collect_garbage();
+        assert!(!doc.borrow().is_pinned(p));
+        assert_eq!(c.eval("1 + 1"), Ok(crate::Value::Number(2.0)));
+    }
+}

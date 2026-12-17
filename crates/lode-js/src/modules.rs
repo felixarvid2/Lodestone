@@ -743,6 +743,9 @@ mod eval_tests {
             matches!(&e, JsError::Thrown(m) if m.contains("boom")),
             "{e:?}"
         );
+        // Reported once, as the module's error: not also an unhandled rejection.
+        assert!(el.js_mut().take_unhandled_rejections().is_empty());
+        assert!(el.take_unhandled_rejections().is_empty());
     }
 
     #[test]

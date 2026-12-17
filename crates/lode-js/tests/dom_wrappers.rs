@@ -1389,3 +1389,69 @@ fn a_wrapper_is_released_after_an_uncaught_listener_helper_throw() {
     l.js_mut().collect_garbage();
     assert!(!f.doc.borrow().is_pinned(f.a));
 }
+
+// Interaction input runs its listeners through the `__lodeInput()` trampoline, a script on the
+// base frame, so a limit error that escapes a listener and the input driver releases the frames
+// it left behind like any script's. A regression test for that path.
+#[test]
+fn a_wrapper_is_released_after_a_limit_stops_an_input_listener() {
+    let f = fixture();
+    let mut c = JsContext::new(Limits {
+        loop_iteration_limit: 100_000,
+        ..Limits::default()
+    });
+    c.attach_document(f.doc.clone()).unwrap();
+    c.eval(
+        "var el = document.getElementById('a'); el.contentEditable = 'true';\
+         el.addEventListener('beforeinput', function (e) {\
+           (function (node) { while (true) {} })(e.target); });\
+         el = null;",
+    )
+    .unwrap();
+    let r = c.input_action(lode_js::dom::interaction::Action {
+        kind: "insertText",
+        target: Some(f.a),
+        text: "x".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        r,
+        Err(JsError::LimitExceeded(lode_js::LimitKind::LoopIteration))
+    );
+    assert!(!c.is_poisoned());
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}
+
+// A species getter on `Promise.prototype.constructor` that throws from a nested frame while a
+// module is evaluated must not leave that frame on Boa's stack. The module's reactions look the
+// species up on the base frame (their error is the one reported); after the module rejects, the
+// host marks its evaluation promise handled without any lookup (it used `catch` before, which
+// ran the getter outside any script, even on a poisoned context).
+#[test]
+fn a_wrapper_is_released_after_a_species_getter_throws_for_a_rejected_module() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        "var el = document.getElementById('a'), armed = false, looked = 0;\
+         Object.defineProperty(Promise.prototype, 'constructor', { configurable: true,\
+           get() { if (armed) { looked++;\
+             (function (node) { throw Error('species'); })(el); } return Promise; } });",
+    )
+    .unwrap();
+    c.add_module_source(
+        "https://a.test/m.js",
+        "globalThis.armed = true; throw new Error('m');",
+    );
+    let r = c.eval_module("https://a.test/m.js", "https://a.test/m.js");
+    assert!(
+        matches!(&r, Err(JsError::Thrown(m)) if m.starts_with("Error: species")),
+        "{r:?}"
+    );
+    // Once, by the module's own reactions; the host marking the promise handled runs no
+    // script (it looked the species up again before).
+    assert_eq!(c.eval("armed = false; looked"), Ok(Value::Number(1.0)));
+    c.eval("el = null;").unwrap();
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}

@@ -1371,15 +1371,34 @@ pub(super) fn any_listener(shared: &Rc<Shared>, path: &[Recv], ty: &str) -> bool
     })
 }
 
+/// A trusted event that has to run script: its receiver, until [`create_host`] makes the event.
+pub(crate) struct Listened(Recv);
+
 /// Prepares a trusted event: returns whether script has to run at all (some target on the path
 /// has a listener for it). If so the target and the event object are queued for
-/// [`HOST_ENTRY`].
+/// [`HOST_ENTRY`]. For natives, which already run on the base frame; the host uses
+/// [`listened_host`] and [`create_host`].
 pub(super) fn prepare_host(
     shared: &Rc<Shared>,
     ctx: &mut Context,
     target: HostTarget,
     event: &event_types::HostEvent,
 ) -> JsResult<bool> {
+    let Some(listened) = listened_host(shared, ctx, target, event)? else {
+        return Ok(false);
+    };
+    create_host(shared, ctx, listened, event)?;
+    Ok(true)
+}
+
+/// Whether a trusted event has to run script (some target on the path has a listener for it).
+/// Runs no script; [`create_host`] makes the event object.
+pub(super) fn listened_host(
+    shared: &Rc<Shared>,
+    ctx: &mut Context,
+    target: HostTarget,
+    event: &event_types::HostEvent,
+) -> JsResult<Option<Listened>> {
     let recv = match target {
         HostTarget::Node(id) => {
             read(shared, id, |_| ())?;
@@ -1389,14 +1408,14 @@ pub(super) fn prepare_host(
             // An unobserved viewport cannot have handlers. A resize or a
             // scroll alone must not initialize geometry in an unused realm.
             let Some(viewport) = ctx.get_data::<super::geometry::Visual>() else {
-                return Ok(false);
+                return Ok(None);
             };
             Recv::Obj(viewport.0.clone())
         }
         HostTarget::Window => {
             if let Some((id, _)) = event.message.as_ref().and_then(|m| m.data.route()) {
                 let Some(o) = super::channels::target(ctx, id) else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 Recv::Obj(o)
             } else {
@@ -1409,8 +1428,20 @@ pub(super) fn prepare_host(
         && !(event.type_ == "submit" && any_listener(shared, &path, "formdata"))
         && !super::layers::needs_default(shared, &recv, &event.type_)?
     {
-        return Ok(false);
+        return Ok(None);
     }
+    Ok(Some(Listened(recv)))
+}
+
+/// Makes the event object of a prepared trusted event and queues it with its target for
+/// [`HOST_ENTRY`]. This can call into script (a lazy binding, the touch lists, the data of a
+/// message), so the host runs it on the base frame.
+pub(super) fn create_host(
+    shared: &Rc<Shared>,
+    ctx: &mut Context,
+    Listened(recv): Listened,
+    event: &event_types::HostEvent,
+) -> JsResult<()> {
     let target_obj = recv_object(shared, &recv)?
         .as_object()
         .ok_or_else(illegal)?;
@@ -1424,5 +1455,5 @@ pub(super) fn prepare_host(
         Err(e) => return Err(e),
     };
     *shared.events.pending_host.borrow_mut() = Some((target_obj, event_obj));
-    Ok(true)
+    Ok(())
 }

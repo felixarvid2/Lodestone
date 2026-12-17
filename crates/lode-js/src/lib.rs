@@ -249,6 +249,7 @@ impl JsContext {
         micro: Option<Rc<event_loop::Microtasks>>,
         modules: Rc<modules::WebModuleLoader>,
     ) -> Self {
+        base_frame::filter_stack(&mut ctx).expect("the stack getter installs on a fresh context");
         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
         origin::install(&mut ctx);
         let base = base_frame::BaseFrame::install(&mut ctx).expect("the base frame installs");
@@ -343,16 +344,23 @@ impl JsContext {
             .map_err(convert_error)?;
         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
         let promise = self
-            .base
-            .run(&mut self.ctx, move |ctx| module.load_link_evaluate(ctx))
+            .on_base(move |ctx| module.load_link_evaluate(ctx))
             .map_err(convert_error)?;
         let drained = self.drain_jobs(deadline);
         let result = match promise.state() {
             PromiseState::Rejected(reason) => {
-                let handled =
-                    boa_engine::NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined()))
-                        .to_js_function(self.ctx.realm());
-                let _ = promise.catch(handled, &mut self.ctx);
+                // The error is reported here, so the evaluation promise is not also an unhandled
+                // rejection. It is taken off the tracker directly: adding a handler with `catch`
+                // would look up the promise's species, running a page getter (on
+                // `Promise.prototype.constructor`) without a deadline, even on a context the
+                // checkpoint just poisoned. Page script never sees this promise, so nothing can
+                // add a handler to it later.
+                if let Some(tracker) = &self.rejections
+                    && let Ok(p) = boa_engine::JsObject::from(promise.clone())
+                        .downcast::<boa_engine::builtins::promise::Promise>()
+                {
+                    tracker.handle(&p);
+                }
                 Err(convert_error(BoaError::from_opaque(reason)))
             }
             _ => Ok(()),
@@ -455,7 +463,12 @@ impl JsContext {
         let Some(shared) = self.dom.clone().filter(|_| !self.poisoned) else {
             return Ok(dom::fetch::FormFiles::default());
         };
-        dom::fetch::form_files::for_submission(&mut self.ctx, &shared, form, submitter)
+        // The Blob reader is a JS function, so the files are read on the base frame. A limit that
+        // stops the base frame before the reader counts as the reader refusing a file.
+        self.on_base(move |ctx| {
+            dom::fetch::form_files::for_submission(ctx, &shared, form, submitter)
+        })
+        .unwrap_or(Err(dom::fetch::FormFilesError::TooLarge))
     }
 
     /// Dispatches a trusted event at `target` (the host's input: `click`, `keydown`, `load`, ...)
@@ -485,8 +498,19 @@ impl JsContext {
         if self.poisoned {
             return Err(JsError::Poisoned);
         }
-        let listen =
-            dom::host::prepare(&shared, &mut self.ctx, target, event).map_err(convert_error)?;
+        // Making the event object can call into script, so it runs on the base frame.
+        let listen = match dom::host::prepare(&shared, &mut self.ctx, target, event)
+            .map_err(convert_error)?
+        {
+            Some(listened) => {
+                let event = event.clone();
+                self.on_base(move |ctx| dom::host::create(&shared, ctx, listened, &event))
+                    .and_then(|r| r)
+                    .map_err(convert_error)?;
+                true
+            }
+            None => false,
+        };
         let picker = if let dom::HostTarget::Node(n) = target
             && event.type_ == "click"
             && event.kind == dom::HostEventKind::Mouse
@@ -645,8 +669,7 @@ impl JsContext {
         let budget = self.limits.budget.max(1);
         let value = {
             let harvested = self
-                .base
-                .run(&mut self.ctx, dom::observer::harvest)
+                .on_base(dom::observer::harvest)
                 .and_then(|r| r)
                 .map_err(convert_error);
             self.mark_checkpoint_error(&harvested);
@@ -660,7 +683,7 @@ impl JsContext {
                 self.mark_checkpoint_error(&delivered);
                 delivered?;
             }
-            let run = self.base.run(&mut self.ctx, move |ctx| {
+            let run = self.on_base(move |ctx| {
                 drive(script.evaluate_async_with_budget(ctx, budget), deadline)
             });
             match run {
@@ -697,6 +720,15 @@ impl JsContext {
         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
         self.drain_jobs(deadline)?;
         Ok(Value::Undefined)
+    }
+
+    /// Runs `job` on the base frame (see [`base_frame`]): every host entry into the engine goes
+    /// through here. A job that abandoned frames poisons the context.
+    pub(crate) fn on_base<R: 'static>(
+        &mut self,
+        job: impl FnOnce(&mut Context) -> R + 'static,
+    ) -> boa_engine::JsResult<R> {
+        self.base.run(&mut self.ctx, &mut self.poisoned, job)
     }
 
     fn mark_checkpoint_error(&mut self, r: &Result<(), JsError>) {
@@ -760,7 +792,7 @@ impl JsContext {
         let r = (|| {
             let delivery = Script::parse(Source::from_bytes(source), None, &mut self.ctx)
                 .map_err(convert_error)?;
-            let run = self.base.run(&mut self.ctx, move |ctx| {
+            let run = self.on_base(move |ctx| {
                 drive(delivery.evaluate_async_with_budget(ctx, budget), deadline)
             });
             match run {
@@ -782,20 +814,18 @@ impl JsContext {
         if dom::layers::pending(&self.ctx) {
             self.deliver_reactions("__lodeDetails()", self.limits.budget.max(1), deadline)?;
         }
-        self.base
-            .run(&mut self.ctx, dom::observer::checkpoint)
+        self.on_base(dom::observer::checkpoint)
             .and_then(|r| r)
             .map_err(convert_error)?;
         let run_jobs = |ctx: &mut Context| ctx.run_jobs();
         let Some(micro) = self.micro.clone() else {
             return self
-                .base
-                .run(&mut self.ctx, run_jobs)
+                .on_base(run_jobs)
                 .and_then(|r| r)
                 .map_err(convert_error);
         };
         micro.begin(deadline);
-        let r = self.base.run(&mut self.ctx, run_jobs).and_then(|r| r);
+        let r = self.on_base(run_jobs).and_then(|r| r);
         let job = micro.take_error();
         if r.is_err() && self.checkpoint_job.is_none() {
             self.checkpoint_job = job;
@@ -1135,6 +1165,74 @@ mod tests {
             c.eval("(function () { return 7; })()"),
             Ok(Value::Number(7.0))
         );
+    }
+
+    #[test]
+    fn a_base_frame_job_that_abandons_frames_poisons_the_context() {
+        let mut c = quick();
+        let script =
+            Script::parse(Source::from_bytes("while (true) {}"), None, &mut c.ctx).unwrap();
+        // The caller ignores the job's result (`None`: the deadline passed). The base frame
+        // still poisons the context, because frames of the dropped evaluation are left.
+        let expired = Instant::now();
+        let r = c.on_base(move |ctx| {
+            drive(script.evaluate_async_with_budget(ctx, 1), Some(expired)).is_none()
+        });
+        assert!(matches!(r, Ok(true)), "{r:?}");
+        assert!(c.is_poisoned());
+        assert_eq!(c.eval("1"), Err(JsError::Poisoned));
+        // A job that finishes leaves the flag alone.
+        let mut c = quick();
+        assert!(matches!(c.on_base(|_| 1), Ok(1)));
+        assert!(!c.is_poisoned());
+    }
+
+    #[test]
+    fn error_stacks_do_not_show_the_base_frame() {
+        let mut c = quick();
+        let stack = c.eval(
+            "function f() { return new Error('x').stack; }\n\
+             var caught; try { null.x; } catch (e) { caught = e.stack; }\n\
+             f()",
+        );
+        let Ok(Value::String(stack)) = stack else {
+            panic!("{stack:?}")
+        };
+        assert!(stack.starts_with("    at f ("), "{stack}");
+        assert!(stack.contains("    at <main> ("), "{stack}");
+        assert!(!stack.contains(base_frame::PATH), "{stack}");
+        let Ok(Value::String(caught)) = c.eval("caught") else {
+            panic!()
+        };
+        assert!(caught.contains("    at <main> ("), "{caught}");
+        assert!(!caught.contains(base_frame::PATH), "{caught}");
+        // Reactions run on the base frame too.
+        c.eval("Promise.resolve().then(function g() { caught = new TypeError('t').stack; })")
+            .unwrap();
+        let Ok(Value::String(reaction)) = c.eval("caught") else {
+            panic!()
+        };
+        assert!(reaction.starts_with("    at g ("), "{reaction}");
+        assert!(!reaction.contains(base_frame::PATH), "{reaction}");
+        // The accessor looks as before: same name, length, attributes and setter behaviour.
+        assert_eq!(
+            c.eval(
+                "var d = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');\
+                 [d.get.name, d.get.length, d.set.name, d.enumerable, d.configurable,\
+                  typeof d.get.prototype, d.get.call({}), d.get.call(1)].join()"
+            ),
+            Ok(Value::String(
+                "get stack,0,set stack,false,true,undefined,,".into()
+            ))
+        );
+        assert_eq!(
+            c.eval("var e = new Error('s'); e.stack = 'mine'; e.stack"),
+            Ok(Value::String("mine".into()))
+        );
+        assert!(matches!(
+            c.eval("new d.get()"),
+            Err(JsError::Thrown(m)) if m.starts_with("TypeError")
+        ));
     }
 
     #[test]
