@@ -169,7 +169,7 @@ macro_rules! reflect {
                         ctx,
                         &value,
                         trusted::Kind::ScriptUrl,
-                        "HTMLScriptElement src",
+                        trusted::SCRIPT_SRC,
                     )?;
                     let value = match checked {
                         Some(s) => s.to_std_string_lossy(),

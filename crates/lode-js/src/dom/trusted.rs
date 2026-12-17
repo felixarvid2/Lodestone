@@ -69,6 +69,11 @@ pub trait TrustedTypesPolicy {
     fn creation_violations(&self, name: &str, created: bool) -> Vec<TrustedTypesReport>;
 }
 
+/// The sink name of `HTMLScriptElement.text` and `textContent` of a script.
+pub(crate) const SCRIPT_TEXT: &str = "HTMLScriptElement text";
+/// The sink name of `HTMLScriptElement.src`.
+pub(crate) const SCRIPT_SRC: &str = "HTMLScriptElement src";
+
 /// The trusted type a sink expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -88,6 +93,10 @@ struct Inner {
     scripts: Values,
     /// `TrustedScriptURL` data, for script-inserted scripts.
     urls: Values,
+    /// Default-policy conversions at the script text and script URL sinks: they count for a
+    /// script element's source only, never for compilation or another sink.
+    converted_text: Values,
+    converted_urls: Values,
 }
 
 /// The newest trusted values of one type, bounded by [`MAX_TRUSTED_SCRIPTS`] and
@@ -281,9 +290,15 @@ pub(crate) fn compliant(
     }
     let input = value.to_string(ctx)?;
     if let Some(converted) = default_policy(ctx, kind, &input, sink)? {
-        // The conversion is a trusted value: a script-inserted script whose text or URL came
-        // from it may run.
-        remember(ctx, kind, &converted);
+        // A conversion at a script element sink lets that element's source run; one at any
+        // other sink (a string timer, HTML) is trusted for that sink alone.
+        let s = state(ctx);
+        let mut inner = s.0.borrow_mut();
+        match sink {
+            SCRIPT_TEXT => inner.converted_text.add(converted.clone()),
+            SCRIPT_SRC => inner.converted_urls.add(converted.clone()),
+            _ => {}
+        }
         return Ok(Some(converted));
     }
     if report(
@@ -444,13 +459,13 @@ impl crate::JsContext {
             match src {
                 Some(url) => {
                     let url = JsString::from(url);
-                    let ok = inner.urls.contains(&url);
-                    ("HTMLScriptElement src", url, ok)
+                    let ok = inner.urls.contains(&url) || inner.converted_urls.contains(&url);
+                    (SCRIPT_SRC, url, ok)
                 }
                 None => {
                     let text = JsString::from(text);
-                    let ok = inner.scripts.contains(&text);
-                    ("HTMLScriptElement text", text, ok)
+                    let ok = inner.scripts.contains(&text) || inner.converted_text.contains(&text);
+                    (SCRIPT_TEXT, text, ok)
                 }
             }
         };

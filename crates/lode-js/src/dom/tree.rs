@@ -499,7 +499,7 @@ pub(super) fn set_text_content(
             ctx,
             &value,
             super::trusted::Kind::Script,
-            "HTMLScriptElement text",
+            super::trusted::SCRIPT_TEXT,
         )?
     } else {
         None

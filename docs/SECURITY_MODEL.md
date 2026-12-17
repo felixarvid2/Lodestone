@@ -1136,9 +1136,16 @@ undefined is a refusal). String timer handlers are checked as script sinks and t
 before (they are never compiled). `eval` and `Function` are checked after `'unsafe-eval'`, so a
 `TrustedScript` never lifts that refusal, and a trusted script URL is still loaded only if
 `script-src` allows it (the loader's check is unchanged). A script-inserted `<script>` runs only
-if its `src` or text is a trusted value made in this context (by a policy or a default-policy
-conversion at a sink), whatever path set it (`setAttribute`, appended text nodes); the default
-policy is not called there (fail closed). Trusted values are brand-checked through a frozen record
+if its `src` or text is a trusted value made in this context (by a policy, or a default-policy
+conversion at the `HTMLScriptElement` `src` or text sink; a conversion at another sink, such as a
+string timer, is trusted for that sink alone and never for compilation), whatever path set it
+(`setAttribute`, appended text nodes); the default policy is not called there (fail closed). The
+same holds for a parser-inserted `<script>` that another script changed between the parser
+finishing it and its preparation (an async script in that window, or an earlier script of a frame,
+whose document is parsed whole first): the host keeps the text and `src` the parser made (the
+script text slot, `ScriptHost::parsed_sources`) and refuses a changed one that is not trusted.
+The policy is refreshed (including `<meta>` policies parsed since) before every script runs,
+async and module scripts included. Trusted values are brand-checked through a frozen record
 the lazy binding hands to Rust at install; page code cannot forge or reach it.
 
 Deviations: Boa's compilation hook sees strings, not the arguments (no HostGetCodeForEval), so

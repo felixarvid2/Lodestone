@@ -26,7 +26,19 @@ fn big_stack(body: impl FnOnce() + Send + 'static) {
 
 /// Loads `html` with the given response headers and returns the console lines and the mock.
 fn run(html: &str, headers: &[(&str, &str)]) -> (Vec<String>, Arc<MockFetcher>) {
+    run_with(html, headers, &[])
+}
+
+/// `run`, with more same-origin scripts (URL and source).
+fn run_with(
+    html: &str,
+    headers: &[(&str, &str)],
+    scripts: &[(&str, &str)],
+) -> (Vec<String>, Arc<MockFetcher>) {
     let mock = Arc::new(MockFetcher::new());
+    for (url, source) in scripts {
+        mock.respond(url, 200, &[JS], source.as_bytes());
+    }
     let mut all = vec![("Content-Type", "text/html")];
     all.extend_from_slice(headers);
     mock.respond(PAGE, 200, &all, html.as_bytes())
@@ -332,5 +344,88 @@ fn report_only_policies_report_and_refuse_nothing() {
                 .iter()
                 .all(|c| c.url.host_str() == Some("a.test"))
         );
+    });
+}
+
+#[test]
+fn a_parser_inserted_script_rewritten_before_it_runs_needs_a_trusted_source() {
+    big_stack(|| {
+        // A frame's document is parsed whole before its first script runs, so that script can
+        // change the later ones: under Trusted Types only to a trusted source.
+        let frame = |meta: &str| {
+            format!(
+                r#"<head>{meta}</head><body><script>
+                const p = trustedTypes.createPolicy('p', {{createScript: s => s}});
+                const all = document.querySelectorAll('script');
+                all[1].firstChild.data = 'console.log("rewritten")';
+                all[2].text = p.createScript('console.log("trusted rewrite")');
+                </script><script>console.log("original")</script><script>console.log("second")</script>
+                <script>console.log("frame done")</script>"#
+            )
+        };
+        let page = |meta: &str| {
+            let text = frame(meta).replace('&', "&amp;").replace('"', "&quot;");
+            format!(r#"<body><iframe srcdoc="{text}"></iframe>"#)
+        };
+        let meta = r#"<meta http-equiv=Content-Security-Policy content="require-trusted-types-for 'script'">"#;
+        let (lines, _) = run(&page(meta), &[]);
+        assert_eq!(lines, ["trusted rewrite", "frame done"]);
+        // Without the requirement the rewritten text is the script's text, as in a browser.
+        let (lines, _) = run(&page(""), &[]);
+        assert_eq!(lines, ["rewritten", "trusted rewrite", "frame done"]);
+    });
+}
+
+#[test]
+fn an_async_script_runs_under_a_meta_policy_parsed_before_it_ran() {
+    big_stack(|| {
+        const ASYNC: &str = "https://a.test/dir/async.js";
+        let source = "if (!document.querySelector('meta')) console.log('early'); else try {
+            document.createElement('div').innerHTML = 'x'; console.log('allowed');
+            } catch (e) { console.log(e.name) }";
+        // The busy script gives the async one time to load; it then runs when the parser
+        // reaches the last script, after the `<meta>`.
+        let html = format!(
+            r#"<head><script async src="{ASYNC}"></script><script>
+            const t = Date.now(); while (Date.now() - t < 200) {{}}</script>
+            <meta http-equiv=Content-Security-Policy content="require-trusted-types-for 'script'">
+            </head><body><script>console.log('last')</script>"#
+        );
+        let mut decided = 0;
+        for _ in 0..5 {
+            let (lines, _) = run_with(&html, &[], &[(ASYNC, source)]);
+            assert!(!lines.iter().any(|l| l == "allowed"), "{lines:?}");
+            if lines.iter().any(|l| l == "TypeError") {
+                decided += 1;
+            }
+        }
+        assert!(decided > 0, "the async script always ran before the <meta>");
+    });
+}
+
+#[test]
+fn a_default_policy_conversion_for_a_timer_is_not_trusted_elsewhere() {
+    big_stack(|| {
+        let html = r#"<body><script>
+            function err(f) { try { f(); return 'none'; } catch (e) { return e.name; } }
+            trustedTypes.createPolicy('default',
+                {createScript: (s, type, sink) => sink.startsWith('Window') ? s : null});
+            const code = 'console.log("timer text ran")';
+            try { setTimeout(code, 100000) } catch (e) { console.log('timer', e.name) }
+            console.log('eval', err(() => eval(code)), err(() => Function(code)));
+            const s = document.createElement('script');
+            s.append(code);
+            document.body.append(s);
+            </script>"#;
+        let (lines, _) = run(
+            html,
+            &[(
+                "Content-Security-Policy",
+                "script-src 'unsafe-inline' 'unsafe-eval'; require-trusted-types-for 'script'",
+            )],
+        );
+        // The policy approved the string for the timer (which then refuses string handlers),
+        // not for eval, Function or a script element.
+        assert_eq!(lines, ["timer TypeError", "eval EvalError EvalError"]);
     });
 }

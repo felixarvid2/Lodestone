@@ -218,6 +218,10 @@ pub(crate) struct ScriptHost {
     pub(crate) reported_scroll: crate::cssom::ScrollState,
     /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
     header_csp: Csp,
+    /// The text and `src` of each parser-inserted `<script>` as the parser finished it (the
+    /// spec's script text slot), until it is prepared: a script that changed since needs a
+    /// trusted source under Trusted Types (`ScriptHost::trusted_parsed`).
+    parsed_sources: std::collections::HashMap<NodeId, ScriptSource>,
     pub(crate) observed_csp: Csp,
     scripts: usize,
     bytes: usize,
@@ -282,6 +286,25 @@ pub(crate) fn is_javascript_type(s: &str) -> bool {
         "text/x-javascript",
     ];
     ESSENCES.iter().any(|e| s.eq_ignore_ascii_case(e))
+}
+
+/// The text (when there is no `src`) and `src` of a `<script>`.
+type ScriptSource = (String, Option<String>);
+
+fn script_source(doc: &Document, id: NodeId) -> ScriptSource {
+    let src = doc
+        .element(id)
+        .and_then(|el| el.attr("src"))
+        .map(str::to_owned);
+    let mut text = String::new();
+    if src.is_none() {
+        for c in doc.children(id) {
+            if let NodeData::Text(t) = doc.data(c) {
+                text.push_str(t);
+            }
+        }
+    }
+    (text, src)
 }
 
 /// "Prepare the script element", the part that decides the kind: the type string from `type` and
@@ -375,6 +398,7 @@ impl ScriptHost {
             layout: Rc::new(RefCell::new(None)),
             observed_csp: Csp::default(),
             header_csp,
+            parsed_sources: Default::default(),
             scripts: 0,
             bytes: 0,
             spent: Duration::ZERO,
@@ -417,12 +441,19 @@ impl ScriptHost {
 
     /// The parser finished a script element or inserted a module preload link.
     pub(crate) fn script_ended(&mut self, doc: &mut Document, script: NodeId) {
+        // Before any other script can run (an async one, below): what the parser made.
+        self.note_parsed(doc, script);
         self.run_async(doc, Duration::from_millis(4));
         self.prepare(doc, script, None);
         self.schedule_inserted(doc);
     }
 
     fn prepare(&mut self, doc: &mut Document, script: NodeId, inserted: Option<bool>) {
+        // The parser prepares a script once: its snapshot goes whatever happens next.
+        let parsed = match inserted {
+            None => self.parsed_sources.remove(&script),
+            Some(_) => None,
+        };
         if self.disabled || !doc.contains(script) || doc.in_template_contents(script) {
             return;
         }
@@ -451,18 +482,12 @@ impl ScriptHost {
         if kind == Kind::Skip {
             return;
         }
-        let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
-        policy.retain_constraints(&self.observed_csp);
-        self.observed_csp = policy.clone();
+        let policy = self.refresh_policy(doc);
         if let Some(fetch) = &self.fetch {
             fetch.set_policy(policy.clone(), None);
         }
-        self.inline_ok = policy.allows_inline_handler();
-        if let Some(el) = self.el.as_mut() {
-            el.js_mut().set_eval_allowed(policy.allows_eval());
-            crate::csp::compilation_reports(el.js_mut(), &policy);
-            crate::csp::trusted_types(el.js_mut(), &policy);
-            el.js_mut().set_inline_handlers_allowed(self.inline_ok);
+        if !self.trusted_parsed(doc, script, parsed) {
+            return;
         }
         let source = match kind {
             Kind::Inline(source) => source,
@@ -750,6 +775,50 @@ impl ScriptHost {
         }
     }
 
+    /// The page's policy as far as the document goes now (never weaker than what was observed),
+    /// pushed to the context: eval, compilation reports, Trusted Types and inline handlers.
+    fn refresh_policy(&mut self, doc: &Document) -> Csp {
+        let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
+        policy.retain_constraints(&self.observed_csp);
+        self.observed_csp = policy.clone();
+        self.inline_ok = policy.allows_inline_handler();
+        if let Some(el) = self.el.as_mut() {
+            el.js_mut().set_eval_allowed(policy.allows_eval());
+            crate::csp::compilation_reports(el.js_mut(), &policy);
+            crate::csp::trusted_types(el.js_mut(), &policy);
+            el.js_mut().set_inline_handlers_allowed(self.inline_ok);
+        }
+        policy
+    }
+
+    /// Records what the parser made of the `<script>` `id` (once: a frame records its scripts
+    /// before any of them runs, and `script_ended` again).
+    pub(crate) fn note_parsed(&mut self, doc: &Document, id: NodeId) {
+        if doc.is_element(id, "script") {
+            self.parsed_sources
+                .entry(id)
+                .or_insert_with(|| script_source(doc, id));
+        }
+    }
+
+    /// Trusted Types for a parser-inserted `<script>` about to be prepared: if another script
+    /// changed its text or `src` since the parser finished it, the new source must be trusted
+    /// (`lode_js::JsContext::inserted_script_allowed`), as for a script-inserted one.
+    fn trusted_parsed(&mut self, doc: &Document, id: NodeId, seen: Option<ScriptSource>) -> bool {
+        let Some(seen) = seen else {
+            return true;
+        };
+        let now = script_source(doc, id);
+        if now == seen {
+            return true;
+        }
+        let Some(el) = self.el.as_mut() else {
+            return true;
+        };
+        el.js_mut()
+            .inserted_script_allowed(&now.0, now.1.as_deref())
+    }
+
     /// Trusted Types for a script-inserted `<script>` (`lode_js::JsContext::inserted_script_allowed`):
     /// under an enforced `require-trusted-types-for 'script'` its URL or text must be a trusted
     /// value the page made, whatever path put it there. Data blocks and module preload links
@@ -758,18 +827,7 @@ impl ScriptHost {
         if !doc.is_element(id, "script") || classify(doc, id) == Kind::Skip {
             return true;
         }
-        let Some(el) = doc.element(id) else {
-            return true;
-        };
-        let src = el.attr("src").map(str::to_owned);
-        let mut text = String::new();
-        if src.is_none() {
-            for c in doc.children(id) {
-                if let NodeData::Text(t) = doc.data(c) {
-                    text.push_str(t);
-                }
-            }
-        }
+        let (text, src) = script_source(doc, id);
         let Some(js) = self.el.as_mut() else {
             return true;
         };
@@ -884,8 +942,15 @@ impl ScriptHost {
         let mut ran = false;
         while !self.disabled && start.elapsed() < budget {
             if let Some(done) = self.loader.as_mut().and_then(Loader::next) {
+                // A `<meta>` policy parsed since the last script applies to this one too.
+                if !ran {
+                    self.refresh_policy(doc);
+                }
                 self.completed(doc, done);
             } else if let Some(done) = self.modules.as_mut().and_then(Modules::next) {
+                if !ran {
+                    self.refresh_policy(doc);
+                }
                 self.module_settled(doc, done);
             } else {
                 break;
