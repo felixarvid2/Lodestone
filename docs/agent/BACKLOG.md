@@ -2723,8 +2723,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `dom_wrappers.rs` and `lib.rs`; details in JS_GATE.md.
 
 - [x] (claude session) Finish the base frame: route the remaining host calls into JS
-  (a trusted event's object, a multipart submission's files, the `catch` that marks a
-  rejected module's promise handled, which runs a page species getter; every other host method
+  (a trusted event's object, a multipart submission's files; a rejected module's promise
+  is now marked handled on the tracker instead of with `catch`, which ran a page species
+  getter; every other host method
   already enters through a trampoline script), drop the base frame from
   `Error.prototype.stack`, and poison the context inside `BaseFrame::run` when a job
   abandons frames. Audit and tests in JS_GATE.md.

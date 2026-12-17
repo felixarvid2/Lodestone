@@ -341,13 +341,18 @@ impl JsContext {
         let drained = self.drain_jobs(deadline);
         let result = match promise.state() {
             PromiseState::Rejected(reason) => {
-                let handled =
-                    boa_engine::NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined()))
-                        .to_js_function(self.ctx.realm());
-                // `catch` looks up the promise's species, which a page getter can intercept: it
-                // runs script, so it runs on the base frame.
-                let marked = promise.clone();
-                let _ = self.on_base(move |ctx| marked.catch(handled, ctx));
+                // The error is reported here, so the evaluation promise is not also an unhandled
+                // rejection. It is taken off the tracker directly: adding a handler with `catch`
+                // would look up the promise's species, running a page getter (on
+                // `Promise.prototype.constructor`) without a deadline, even on a context the
+                // checkpoint just poisoned. Page script never sees this promise, so nothing can
+                // add a handler to it later.
+                if let Some(tracker) = &self.rejections
+                    && let Ok(p) = boa_engine::JsObject::from(promise.clone())
+                        .downcast::<boa_engine::builtins::promise::Promise>()
+                {
+                    tracker.handle(&p);
+                }
                 Err(convert_error(BoaError::from_opaque(reason)))
             }
             _ => Ok(()),

@@ -1423,10 +1423,11 @@ fn a_wrapper_is_released_after_a_limit_stops_an_input_listener() {
     assert!(!f.doc.borrow().is_pinned(f.a));
 }
 
-// After a module rejects, the host marks its evaluation promise handled with `catch`, which looks
-// up `Promise.prototype.constructor` (a species lookup) outside any script. A page getter there
-// that throws from a nested frame must not leave that frame on Boa's stack. (The module's own
-// reactions look it up too, on the base frame, so their error is the one reported.)
+// A species getter on `Promise.prototype.constructor` that throws from a nested frame while a
+// module is evaluated must not leave that frame on Boa's stack. The module's reactions look the
+// species up on the base frame (their error is the one reported); after the module rejects, the
+// host marks its evaluation promise handled without any lookup (it used `catch` before, which
+// ran the getter outside any script, even on a poisoned context).
 #[test]
 fn a_wrapper_is_released_after_a_species_getter_throws_for_a_rejected_module() {
     let f = fixture();
@@ -1447,7 +1448,9 @@ fn a_wrapper_is_released_after_a_species_getter_throws_for_a_rejected_module() {
         matches!(&r, Err(JsError::Thrown(m)) if m.starts_with("Error: species")),
         "{r:?}"
     );
-    assert_eq!(c.eval("armed = false; looked > 1"), Ok(Value::Bool(true)));
+    // Once, by the module's own reactions; the host marking the promise handled runs no
+    // script (it looked the species up again before).
+    assert_eq!(c.eval("armed = false; looked"), Ok(Value::Number(1.0)));
     c.eval("el = null;").unwrap();
     c.collect_garbage();
     assert!(!f.doc.borrow().is_pinned(f.a));

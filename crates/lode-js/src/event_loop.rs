@@ -381,16 +381,8 @@ impl HostHooks for Rejections {
                 }
             }
             OperationType::Handle => {
-                tracked.retain(|p| p != promise);
-                self.visible.borrow_mut().retain(|p| p != promise);
-                let mut reported = self.reported.borrow_mut();
-                if let Some(i) = reported.iter().position(|p| p == promise) {
-                    let p = reported.remove(i);
-                    let mut handled = self.handled.borrow_mut();
-                    if handled.len() < MAX_TRACKED_REJECTIONS {
-                        handled.push(p)
-                    }
-                }
+                drop(tracked);
+                self.handle(promise);
             }
         }
     }
@@ -411,6 +403,24 @@ impl Rejections {
         reported.drain(..drop_count);
         reported.extend(new.iter().cloned());
         (new, self.handled.take())
+    }
+
+    /// A handler was added to `promise`: it is no longer an unhandled rejection (and one that
+    /// was reported becomes a `rejectionhandled`). The host calls this itself for a promise it
+    /// handles, which runs no script, unlike adding a handler with `then`.
+    pub(crate) fn handle(&self, promise: &JsObject<Promise>) {
+        if let Some(tracked) = &self.tracked {
+            tracked.borrow_mut().retain(|p| p != promise);
+        }
+        self.visible.borrow_mut().retain(|p| p != promise);
+        let mut reported = self.reported.borrow_mut();
+        if let Some(i) = reported.iter().position(|p| p == promise) {
+            let p = reported.remove(i);
+            let mut handled = self.handled.borrow_mut();
+            if handled.len() < MAX_TRACKED_REJECTIONS {
+                handled.push(p)
+            }
+        }
     }
 
     /// The promises still unhandled, taken (the list is empty afterwards).

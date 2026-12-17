@@ -457,12 +457,16 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
   trampolines of listeners and timers (`__lodeRunTimer()` and the like).
   Host entries that are not scripts: making a trusted event's object
   (`dom::host::create`; touch lists with node wrappers, message data, popstate
-  state, lazy bindings), reading the files of a multipart submission through
-  the Blob reader (`JsContext::form_files`) and marking a rejected module's
-  evaluation promise handled (`JsPromise::catch` looks up the species, so a page
-  getter on `Promise.prototype.constructor` runs there) call JS directly, so they
-  run on the base frame too; the listener check before the event object stays
-  outside it and runs no script, so an event nobody listens to costs no call.
+  state, lazy bindings) and reading the files of a multipart submission through
+  the Blob reader (`JsContext::form_files`) call JS directly, so they run on the
+  base frame too. A rejected module's evaluation promise used to be marked
+  handled with `JsPromise::catch`, whose species lookup ran a page getter on
+  `Promise.prototype.constructor` outside any script, without a deadline and
+  even after the checkpoint poisoned the context; the host now takes it off the
+  rejection tracker directly (`Rejections::handle`) and runs no script (page
+  script never sees that promise, so no handler can come later). The listener
+  check before an event object stays off the base frame and runs no script, so
+  an event nobody listens to costs no call.
   Every other host method enters through a trampoline script (`self.eval`):
   input actions (`__lodeInput()`, which also runs the navigation `signal` and the
   interaction `take` hooks), timers and animation frames, idle, image, font,
@@ -477,7 +481,7 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
   white-box tests (`touch.rs`, `web/blob.rs`, which make the callee throw from a
   nested frame; no page-reachable throw was found on those two paths) fail, and
   so does `..._species_getter_throws_for_a_rejected_module` without its
-  routing; the declaration and exception tests pass either way, and
+  change (the getter then runs twice instead of once); the declaration and exception tests pass either way, and
   `..._limit_stops_an_input_listener` guards the input trampoline path. Tests:
   `dom_wrappers.rs` (`..._released...`), `lib.rs`
   (`the_base_frame_costs_no_recursion_depth`,
