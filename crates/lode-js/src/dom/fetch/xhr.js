@@ -284,7 +284,7 @@
             set(fn){branded(this);handler(this,type,fn)}
         });
     }
+    share(P.global,"XMLHttpRequest",{__proto__:null,value:XMLHttpRequest,configurable:true,writable:true});
     share(P.global,"XMLHttpRequestEventTarget",{__proto__:null,value:XMLHttpRequestEventTarget,configurable:true,writable:true});
     share(P.global,"XMLHttpRequestUpload",{__proto__:null,value:XMLHttpRequestUpload,configurable:true,writable:true});
-    share(P.global,"XMLHttpRequest",{__proto__:null,value:XMLHttpRequest,configurable:true,writable:true});
 })
