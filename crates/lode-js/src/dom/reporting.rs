@@ -159,7 +159,11 @@ pub(crate) fn eval_denied(ctx: &Context, body: &boa_engine::JsString) {
             let _ = url.set_password(None);
             row.source = url.to_string();
         }
-        if let Some(pos) = ctx.stack_trace().find_map(|f| f.position().position) {
+        // Skip the host's base frame (line 1 of its own source), so a report never names it.
+        if let Some(pos) = ctx.stack_trace().find_map(|f| {
+            let loc = f.position();
+            (!crate::base_frame::is_base(&loc.path)).then_some(loc.position)?
+        }) {
             row.line = pos.line_number();
             row.column = pos.column_number();
         }

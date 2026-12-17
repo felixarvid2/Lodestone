@@ -2717,10 +2717,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 
 ## Engine work, part 18 (Claude sessions)
 
-- [ ] (claude session) Release node wrappers retained after an uncaught exception
+- [x] (claude session) Release node wrappers retained after an uncaught exception
   crosses a JavaScript call frame in Boa 0.22. See the pin test in `JS_GATE.md`.
   Verify stack cleanup in the engine before taking a fix. Preserve global
   declarations, error reporting, execution limits and ordinary exception delivery.
+  Done: Boa's `handle_throw` skips the stack truncation when it reaches the host's
+  entry frame, so each such throw leaked the callee's frame (and about 120 of them
+  exhausted the default stack limit). Every entry now runs on a private base frame
+  that truncates on return (`lode-js/src/base_frame.rs`); recursion depth, global
+  declarations, error positions and deadlines are unchanged. Tests in
+  `dom_wrappers.rs` and `lib.rs`; details in JS_GATE.md.
 
 - [x] (claude session) Contain engine panics: Boa 0.22's inline caches can index out of bounds
   (`vm/opcode/get/property.rs`) after page code turns a global or prototype accessor into a data
