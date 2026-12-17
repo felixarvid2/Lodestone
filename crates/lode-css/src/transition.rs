@@ -1918,14 +1918,15 @@ impl Transitions {
                 (false, false)
             };
             // The element, then its generated boxes with a transition style or a record.
-            let boxes = TRANSITION_PSEUDOS.into_iter().filter(|&w| {
-                self.records.contains_key(&(el, Some(w)))
+            let mut targets = [Some((el, None)), None, None, None];
+            for (slot, w) in targets[1..].iter_mut().zip(TRANSITION_PSEUDOS) {
+                if self.records.contains_key(&(el, Some(w)))
                     || pseudo_style(styles, el, w).is_some_and(|s| s.transition.is_some())
-            });
-            let targets: Vec<Target> = std::iter::once((el, None))
-                .chain(boxes.map(|w| (el, Some(w))))
-                .collect();
-            for key in targets {
+                {
+                    *slot = Some((el, Some(w)));
+                }
+            }
+            for key in targets.into_iter().flatten() {
                 self.decide(
                     key,
                     (doc, styles, &previous),
