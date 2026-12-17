@@ -104,6 +104,8 @@ struct Net {
     top_level: Option<Url>,
     tx: Sender<(String, Outcome)>,
     rx: Receiver<(String, Outcome)>,
+    /// The document's `blob:` URL store (that of its script Fetch host).
+    blobs: Option<lode_net::blob::SharedBlobStore>,
 }
 
 struct Graph {
@@ -163,12 +165,18 @@ fn resolve(map: &ImportMap, specifier: &str, base: &str) -> Result<String, Strin
     let base = Url::parse(base).map_err(|_| format!("invalid base URL for {specifier:?}"))?;
     let mut url = map.resolve(specifier, &base)?;
     url.set_fragment(None);
-    if !valid_url(&url) {
+    if !valid_url(&url) && !is_blob(&url) {
         return Err(format!(
             "cannot import {url}: only http and https modules load"
         ));
     }
     Ok(url.into())
+}
+
+/// A `blob:` URL of bounded length: it resolves in the document's own store at fetch (see
+/// `script_loader::Request::blob`), never on the network.
+fn is_blob(url: &Url) -> bool {
+    url.scheme() == "blob" && url.as_str().len() <= lode_js::dom::navigation::MAX_URL_BYTES
 }
 
 impl Modules {
@@ -188,6 +196,7 @@ impl Modules {
                     top_level: net.top_level.clone(),
                     tx,
                     rx,
+                    blobs: None,
                 }
             });
         Modules {
@@ -242,6 +251,13 @@ impl Modules {
                 referrer::document_policy(doc, self.referrer),
             ),
         })
+    }
+
+    /// Lets `blob:` modules resolve in the document's own store.
+    pub(crate) fn set_blobs(&mut self, blobs: lode_net::blob::SharedBlobStore) {
+        if let Some(net) = self.net.as_mut() {
+            net.blobs = Some(blobs);
+        }
     }
 
     /// The resolver the engine uses: the same import map and rules as the fetcher.
@@ -335,7 +351,7 @@ impl Modules {
     ) -> Result<(), ()> {
         let mut url = url;
         url.set_fragment(None);
-        if !valid_url(&url) {
+        if !valid_url(&url) && !is_blob(&url) {
             return Err(());
         }
         self.map_frozen = true;
@@ -502,6 +518,22 @@ impl Modules {
             mode: RequestMode::Cors,
             module: true,
         };
+        if requested.scheme() == "blob" {
+            // Resolved now in the document's own store, then settled like a fetch.
+            let outcome = request.blob(&requested, net.blobs.as_ref());
+            self.in_flight += 1;
+            self.entries.insert(
+                key.clone(),
+                Entry::Fetching {
+                    token: CancelToken::new(),
+                    deadline: Instant::now() + TIMEOUT,
+                    options,
+                    url: requested,
+                },
+            );
+            self.received((key, outcome));
+            return;
+        }
         let token = CancelToken::new();
         let cancel = token.clone();
         let tx = net.tx.clone();
@@ -556,7 +588,9 @@ impl Modules {
                 self.bytes += source.len();
                 // A module graph fetch is a `script` fetch; a `modulepreload` link is a
                 // `link` fetch. Both are named by the requested URL.
-                if self.timings.len() < 256 {
+                if let Some(timing) = timing
+                    && self.timings.len() < 256
+                {
                     let kind = if key.starts_with("preload:") {
                         "link"
                     } else {

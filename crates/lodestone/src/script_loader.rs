@@ -13,6 +13,7 @@ use std::{
 };
 
 use lode_dom::{Document, NodeId};
+use lode_net::blob::SharedBlobStore;
 use lode_net::{
     CancelToken, CredentialsMode, Csp, Destination, FetchRequest, Fetcher, Initiator, Origin,
     ReferrerPolicy, RequestMode, Url,
@@ -40,8 +41,8 @@ pub(crate) enum Outcome {
         source: String,
         muted: bool,
         url: Url,
-        /// The Resource Timing of the fetch.
-        timing: Box<lode_net::timing::ResourceTiming>,
+        /// The Resource Timing of the fetch (none for a `blob:` URL, which is not fetched).
+        timing: Option<Box<lode_net::timing::ResourceTiming>>,
     },
     Blocked(Url),
     Failed,
@@ -66,39 +67,42 @@ pub(crate) struct Request {
 
 impl Request {
     fn allowed(&self, url: &Url, redirected: bool) -> bool {
-        valid_url(url)
-            && self.reports.observe(
-                Destination::Script,
+        valid_url(url) && self.permitted(url, redirected)
+    }
+
+    /// The page's CSP (`script-src`, with nonce and hashes) and the embedder's policy.
+    fn permitted(&self, url: &Url, redirected: bool) -> bool {
+        self.reports.observe(
+            Destination::Script,
+            url,
+            &self.document,
+            redirected,
+            self.csp.allows_script_url(
                 url,
                 &self.document,
                 redirected,
-                self.csp.allows_script_url(
+                self.nonce.as_deref(),
+                &self.hashes,
+            ),
+            || {
+                self.csp.refused_script_url(
                     url,
                     &self.document,
                     redirected,
                     self.nonce.as_deref(),
                     &self.hashes,
-                ),
-                || {
-                    self.csp.refused_script_url(
-                        url,
-                        &self.document,
-                        redirected,
-                        self.nonce.as_deref(),
-                        &self.hashes,
-                    )
-                },
-            )
-            && self.policy.as_ref().is_none_or(|policy| {
-                policy.resource_request(&ResourceRequest {
-                    destination: Destination::Script,
-                    url: url.clone(),
-                    document_url: self.document.clone(),
-                    initiator: self.origin.clone(),
-                    redirected,
-                    mode: self.mode,
-                }) == ResourceDecision::Allow
-            })
+                )
+            },
+        ) && self.policy.as_ref().is_none_or(|policy| {
+            policy.resource_request(&ResourceRequest {
+                destination: Destination::Script,
+                url: url.clone(),
+                document_url: self.document.clone(),
+                initiator: self.origin.clone(),
+                redirected,
+                mode: self.mode,
+            }) == ResourceDecision::Allow
+        })
     }
 
     pub(crate) fn fetch(self, req: FetchRequest, token: &CancelToken) -> Outcome {
@@ -158,7 +162,51 @@ impl Request {
             source: String::from_utf8_lossy(bytes).into_owned(),
             muted,
             url: result.url.clone(),
-            timing: Box::new(result.timing().clone()),
+            timing: Some(Box::new(result.timing().clone())),
+        }
+    }
+
+    /// A `blob:` script, resolved now in the document's own store `blobs` for the document's
+    /// origin: a URL of another document or origin, or one revoked, fails like a network
+    /// error. CSP (`blob:` only by an explicit scheme source: `'self'` and `*` do not match
+    /// it), the embedder's policy, the source cap, the type rule of the network path (a
+    /// classic script may have no type, a module needs a JavaScript type) and SRI apply. The
+    /// script is same-origin with the document (never muted).
+    pub(crate) fn blob(&self, url: &Url, blobs: Option<&SharedBlobStore>) -> Outcome {
+        let mut url = url.clone();
+        url.set_fragment(None);
+        if url.as_str().len() > lode_js::dom::navigation::MAX_URL_BYTES
+            || self.origin.is_opaque()
+            || !self.origin.same_origin(&Origin::of(&self.document))
+        {
+            return Outcome::Failed;
+        }
+        if !self.permitted(&url, false) {
+            return Outcome::Blocked(url);
+        }
+        let Some(entry) = blobs
+            .and_then(|store| store.lock().ok()?.resolve(&url, &self.origin))
+            .filter(|e| e.bytes.len() <= lode_js::Limits::default().max_source_bytes)
+        else {
+            return Outcome::Failed;
+        };
+        let typed = if entry.content_type.is_empty() {
+            !self.module
+        } else {
+            mime_essence(&entry.content_type).is_some_and(|s| is_javascript_type(&s))
+        };
+        if !typed || !script_integrity::matches(&self.hashes, &entry.bytes) {
+            return Outcome::Failed;
+        }
+        let bytes = entry
+            .bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(&entry.bytes);
+        Outcome::Loaded {
+            source: String::from_utf8_lossy(bytes).into_owned(),
+            muted: false,
+            url,
+            timing: None,
         }
     }
 }
@@ -188,6 +236,8 @@ pub(crate) struct Loader {
     ready: VecDeque<NodeId>,
     started: usize,
     wait_left: Duration,
+    /// The document's `blob:` URL store (that of its script Fetch host).
+    blobs: Option<SharedBlobStore>,
 }
 
 impl Loader {
@@ -213,7 +263,13 @@ impl Loader {
             ready: VecDeque::new(),
             started: 0,
             wait_left: TIMEOUT,
+            blobs: None,
         })
+    }
+
+    /// Lets `blob:` scripts resolve in the document's own store.
+    pub(crate) fn set_blobs(&mut self, blobs: SharedBlobStore) {
+        self.blobs = Some(blobs);
     }
 
     pub(crate) fn start(
@@ -264,19 +320,25 @@ impl Loader {
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
         let ordered = inserted == Some(false) && el.attr("async").is_none();
         let defer = el.attr("defer").is_some();
-        let tx = self.tx.clone();
-        let hub = self.hub.clone();
         let token = CancelToken::new();
-        let cancel = token.clone();
-        self.pool
-            .submit(Box::new(move || {
-                let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
-                    .unwrap_or(Outcome::Failed);
-                if !cancel.is_cancelled() && tx.send((id, outcome)).is_ok() && asynchronous {
-                    hub.wake();
-                }
-            }))
-            .map_err(|_| ())?;
+        // A `blob:` script resolves now, on this thread (the store is the document's); it
+        // then waits, runs and orders like a fetched one.
+        let blob =
+            (req.url.scheme() == "blob").then(|| request.blob(&req.url, self.blobs.as_ref()));
+        if blob.is_none() {
+            let tx = self.tx.clone();
+            let hub = self.hub.clone();
+            let cancel = token.clone();
+            self.pool
+                .submit(Box::new(move || {
+                    let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
+                        .unwrap_or(Outcome::Failed);
+                    if !cancel.is_cancelled() && tx.send((id, outcome)).is_ok() && asynchronous {
+                        hub.wake();
+                    }
+                }))
+                .map_err(|_| ())?;
+        }
         self.started += 1;
         doc.pin(id);
         self.waiting.insert(
@@ -290,6 +352,12 @@ impl Loader {
         );
         if ordered {
             self.ordered.push_back(id);
+        }
+        if let Some(outcome) = blob {
+            self.received((id, outcome));
+            if asynchronous {
+                self.hub.wake();
+            }
         }
         if !asynchronous {
             if !defer {

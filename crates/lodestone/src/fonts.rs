@@ -174,6 +174,9 @@ pub(crate) struct FontNet {
     /// The top-level document of the requests when it is not the loader's own (a frame's
     /// document loads for the page that holds it); `None`: the loader's document.
     pub(crate) top_url: Option<Url>,
+    /// The document's `blob:` URL store and its real origin, the requester of every lookup
+    /// (see `lode_net::blob`); `None`: `blob:` fonts fail.
+    pub(crate) blobs: Option<(lode_net::blob::SharedBlobStore, Origin)>,
 }
 
 /// A worker's answer for one `src` entry of one rule.
@@ -608,15 +611,20 @@ impl PageFonts {
         }
     }
 
-    /// A `data:` or `file:` font, read and parsed now.
+    /// A `data:`, `file:` or `blob:` font, read and parsed now. `blob:` (refused by the URL
+    /// policy for every destination) resolves only in the document's own store, for its
+    /// origin, while live, after CSP `font-src` (`blob:` only by an explicit scheme source)
+    /// and the embedder's policy.
     fn load_local(&mut self, url: &Url) -> Option<WebFont> {
-        match policy::check_request(
-            url,
-            Destination::Font,
-            Initiator::Document(&self.document_url),
-        ) {
-            Verdict::Allow => {}
-            _ => return None,
+        if url.scheme() != "blob" {
+            match policy::check_request(
+                url,
+                Destination::Font,
+                Initiator::Document(&self.document_url),
+            ) {
+                Verdict::Allow => {}
+                _ => return None,
+            }
         }
         if let Some(policy) = self.net.as_ref().and_then(|n| n.policy.as_ref())
             && !policy_allows(policy.as_ref(), &self.document_url, url, false)
@@ -625,6 +633,14 @@ impl PageFonts {
             return None;
         }
         let bytes = match url.scheme() {
+            "blob" => {
+                let (store, origin) = self.net.as_ref()?.blobs.as_ref()?;
+                let entry = store.lock().ok()?.resolve(url, origin)?;
+                if entry.bytes.len() as u64 > limits::MAX_FONT_BYTES {
+                    return None;
+                }
+                entry.bytes.to_vec()
+            }
             "data" => {
                 lode_net::data_url::decode_data_url(url, limits::MAX_FONT_BYTES)
                     .ok()?

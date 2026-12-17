@@ -216,6 +216,12 @@ pub(crate) struct SheetCache {
     /// fetched sheet is clean. Pruned to the links of the last collection (a removed link loses
     /// its text) and capped by [`MAX_SHEETS_PER_PAGE`] and [`MAX_LINK_OVERRIDE_TOTAL_BYTES`].
     overrides: HashMap<NodeId, (Key, Arc<str>)>,
+    /// The document's `blob:` URL store and its real origin, the requester of every lookup
+    /// (see `lode_net::blob`); `None`: `blob:` sheets fail.
+    pub(crate) blobs: Option<(lode_net::blob::SharedBlobStore, lode_net::Origin)>,
+    /// The `blob:` sheets each `<link>` used at the last collection: a link keeps the sheet of
+    /// a URL revoked since, any other new use of a revoked URL fails.
+    blob_uses: HashMap<NodeId, HashSet<Key>>,
 }
 
 impl std::fmt::Debug for SheetCache {
@@ -250,7 +256,15 @@ impl SheetCache {
             queue: VecDeque::new(),
             in_flight: 0,
             overrides: HashMap::new(),
+            blobs: None,
+            blob_uses: HashMap::new(),
         }
+    }
+
+    /// The live entry of a `blob:` URL in the document's own store, for the document's origin.
+    fn blob_entry(&self, url: &Url) -> Option<lode_net::blob::BlobEntry> {
+        let (store, origin) = self.blobs.as_ref()?;
+        store.lock().ok()?.resolve(url, origin)
     }
 
     /// Distinct URLs queued or running.
@@ -418,6 +432,8 @@ pub(crate) fn author_sheets(
         pending_uses: 0,
         link_text: None,
         visited: HashSet::new(),
+        holder: None,
+        blob_seen: HashMap::new(),
     };
     let base = services.base_url;
     // The loader is used by both callbacks, one after the other, never at the same time.
@@ -437,6 +453,7 @@ pub(crate) fn author_sheets(
         .cache
         .overrides
         .retain(|node, _| visited.contains(node));
+    loader.cache.blob_uses = std::mem::take(&mut loader.blob_seen);
     loader.stats.bytes = loader.cache.bytes;
     loader.stats.pending = loader.cache.pending.len();
     PageSheets {
@@ -477,6 +494,10 @@ struct Loader<'a, 'b> {
     link_text: Option<Arc<str>>,
     /// The `<link>` elements this collection looked at.
     visited: HashSet<NodeId>,
+    /// The `<link>` whose sheets (and imports) are being loaded.
+    holder: Option<NodeId>,
+    /// The `blob:` sheets each link used in this collection (see `SheetCache::blob_uses`).
+    blob_seen: HashMap<NodeId, HashSet<Key>>,
 }
 
 /// Whether the `rel` value has the `stylesheet` token and not `alternate`.
@@ -664,6 +685,7 @@ impl Loader<'_, '_> {
             policy: crate::referrer::element_policy(el, self.services.referrer_policy),
         };
         let mut out = Vec::new();
+        self.holder = Some(node);
         self.load_sheet(
             &url,
             &gates,
@@ -672,6 +694,7 @@ impl Loader<'_, '_> {
             cors,
             &mut out,
         );
+        self.holder = None;
         self.link_text = None;
         out
     }
@@ -762,6 +785,22 @@ impl Loader<'_, '_> {
 
     fn fetch(&mut self, url: &Url, cors: CrossOrigin, referrer: &NavReferrer) -> Fetched {
         let key = (url.clone(), cors);
+        if url.scheme() == "blob" {
+            // A new use needs the URL live now; a link that used it at the last collection
+            // keeps its sheet after a revocation.
+            let held = self.holder.is_some_and(|n| {
+                self.cache
+                    .blob_uses
+                    .get(&n)
+                    .is_some_and(|keys| keys.contains(&key))
+            });
+            if !held && self.cache.blob_entry(url).is_none() {
+                return Fetched::Failed;
+            }
+            if let Some(n) = self.holder {
+                self.blob_seen.entry(n).or_default().insert(key.clone());
+            }
+        }
         if let Some(known) = self.cache.results.get(&key) {
             return known.clone();
         }
@@ -784,6 +823,9 @@ impl Loader<'_, '_> {
 
     fn fetch_uncached(&mut self, url: &Url, cors: CrossOrigin, referrer: &NavReferrer) -> Fetched {
         let doc = self.services.document_url;
+        if url.scheme() == "blob" {
+            return self.fetch_blob(url, cors);
+        }
         let fetch_url =
             match policy::check_request(url, Destination::Style, Initiator::Document(doc)) {
                 Verdict::Allow => url.clone(),
@@ -850,6 +892,35 @@ impl Loader<'_, '_> {
                 .push(crate::net::timing_record(url, "link", &timing));
         }
         loaded(&bytes, final_url, clean)
+    }
+}
+
+impl Loader<'_, '_> {
+    /// A `blob:` sheet (refused by the URL policy for every destination): only from the
+    /// document's own store, for its origin, while live; under the page's CSP (`style-src`,
+    /// `blob:` only by an explicit scheme source) and the embedder's policy, the sheet size
+    /// cap and the type rule of the network path (`text/css` or no type). The sheet is
+    /// same-origin with the document (clean).
+    fn fetch_blob(&mut self, url: &Url, cors: CrossOrigin) -> Fetched {
+        let doc = self.services.document_url;
+        if url.as_str().len() > lode_js::dom::navigation::MAX_URL_BYTES {
+            return Fetched::Failed;
+        }
+        if !policy_allows(self.services.policy.map(|p| &**p), doc, url, false, cors) {
+            return Fetched::Blocked;
+        }
+        let Some(entry) = self.cache.blob_entry(url) else {
+            return Fetched::Failed;
+        };
+        let content_type = (!entry.content_type.is_empty()).then_some(entry.content_type.as_str());
+        if entry.bytes.len() as u64 > limits::MAX_STYLESHEET_BYTES
+            || !lode_net::sniff::stylesheet_allowed(content_type, false)
+            || self.cache.bytes.saturating_add(entry.bytes.len() as u64)
+                > limits::MAX_SUBRESOURCE_TOTAL_BYTES
+        {
+            return Fetched::Failed;
+        }
+        loaded(&entry.bytes, url.clone(), true)
     }
 }
 

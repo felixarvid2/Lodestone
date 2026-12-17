@@ -807,8 +807,9 @@ documents is not consulted, by design).
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
-  `blob:`, other `about:`) is blocked. The image loader alone resolves `blob:` URLs, in the
-  document's own store, without `check_request` (see `blob:` URLs below).
+  `blob:`, other `about:`) is blocked. The image, script and font loaders and the sheet
+  cache alone resolve `blob:` URLs, in the document's own store, without `check_request`
+  (see `blob:` URLs below).
 - Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
   count, so `http://host:25/` is blocked).
 - Non-canonical URLs: a URL whose serialization parses to a different URL (the `url` crate is
@@ -1747,13 +1748,14 @@ Blob data stays in memory. There is no filesystem access or binary request
 upload path. The idle queue has 128 slots. Remaining frame
 time is rounded down to whole milliseconds.
 
-### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`)
+### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`, `lodestone::script_loader`, `lodestone::stylesheets`)
 
 `URL.createObjectURL` copies a blob's bytes into the `blob:` URL store of the calling
 document. Rules:
 
 - One store per document, owned by the document's script Fetch host and shared with its
-  image loader; it is dropped with the document (navigation, frame removal, view
+  image loader, its classic and module script loaders, its sheet cache and its font loader;
+  it is dropped with the document (navigation, frame removal, view
   teardown). Same-origin frames have separate stores and cannot resolve each other's URLs.
   A frame document's image loader uses the frame's own store (that of the frame's script
   Fetch host) with the frame's real origin, never the page's: the page's URLs fail in a
@@ -1791,9 +1793,39 @@ document. Rules:
   Every other image keeps the earlier rules (`data:` clean, `http(s)` clean only when
   CORS-same-origin, everything else tainted). Frame documents have no canvas image host, so
   drawing an `<img>` there throws `InvalidStateError` (fail closed).
-- Refused as unsupported: `<script src>`, module imports, stylesheets and `@import`,
-  `@font-face`, frames and navigation of any window to a `blob:` URL (`check_request`
-  refuses the scheme for those destinations; the navigation rule is "refused entirely").
+- Classic and module scripts (`<script src>`, `<script type=module src>`, static and dynamic
+  imports): resolved on the main thread, when the script is prepared (a module when its
+  fetch would start), in the document's own store with its origin; a URL of another document
+  or origin, or a revoked one, fails like a network error (`error` event). Before the lookup
+  the page's CSP (`script-src`/`script-src-elem` with the element's nonce and hashes; `blob:`
+  only through an explicit `blob:` scheme source, never `'self'` or `*`) and the embedder's
+  policy (`Destination::Script`) must allow the URL. The source cap of the network path
+  applies, and its type rules: a classic script may have no type, a module needs a
+  JavaScript type, any other type fails. `integrity` (SRI) is checked against the blob's
+  bytes. The script is same-origin with the document (not muted: errors are reported in
+  full); a module's `import.meta.url` and base are the `blob:` URL. The redirect hook still
+  refuses `blob:` (the network path's `valid_url` is unchanged), `modulepreload` hints stay
+  `http(s)` only, and a frame resolves only in its own store.
+- Stylesheets (`<link rel=stylesheet>` and `@import`): the sheet cache resolves `blob:` URLs
+  in the document's own store with its origin, after the page's CSP (`style-src`/
+  `style-src-elem`, `blob:` only by an explicit scheme source) and the embedder's policy
+  (`Destination::Style`); `text/css` or no type, at most the 2 MiB sheet cap and within the
+  page's subresource byte budget. The sheet is clean (same-origin): its `cssRules` are
+  readable. A new use needs the URL live: the cache keeps the sheets each `<link>` used at
+  the last collection, so the link that loaded a sheet keeps it after a revocation, while
+  another link, or the same link after it named another URL, gets nothing. A frame's sheets
+  resolve in the frame's own store (a frame collects its sheets at its build and again only
+  after a CSSOM mutation, so a link its scripts insert applies only then); the parent's URLs
+  fail there.
+- `@font-face`: the font loader resolves a `blob:` source in the document's own store with
+  its origin (a frame's in the frame's store), when the rule's source is tried, after the
+  page's CSP (`font-src`, `blob:` only by an explicit scheme source) and the embedder's
+  policy (`Destination::Font`), within the per-font and per-page font byte caps; a revoked
+  URL fails like a network error. A `FontFace` object with a `blob:` source string is not
+  supported.
+- Refused as unsupported: frames and workers with a `blob:` URL, and navigation of any
+  window to one (`check_request` refuses the scheme for those
+  destinations; the navigation rule is "refused entirely").
 
 ### Custom element registry
 
@@ -2484,8 +2516,8 @@ these facts:
 - **Module scripts.** The engine's module loader never fetches and never reads the
   filesystem; it only returns sources the host fetched. The host fetches a module graph with
   CORS, the strict JavaScript MIME check, the page's CSP and resource policy on every request
-  and redirect, and the root's nonce. Only HTTP(S) URLs resolve (no `data:`, `blob:` or
-  `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
+  and redirect, and the root's nonce. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
+  store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
   page's script byte budget, a 10 s timeout per fetch and a shared 10 s wait for deferred
   graphs. Import maps: 256 KiB and 4096 entries. Import jobs are ready when polled and count
   against the page's microtask limits. Module preload hints share the page's
