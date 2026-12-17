@@ -109,6 +109,8 @@
         try {
             const req=new Request(s.request,{__proto__:null,body,credentials:s.credentials?"include":"same-origin",
                 signal:signal(active.controller)});
+            // Converting the body ran page code, which may have aborted or reopened the request.
+            if (s.active!==active) return;
             const length=readXHR.length(req);
             // A request without a body has completed its upload.
             if (length===null) active.uploaded=true;

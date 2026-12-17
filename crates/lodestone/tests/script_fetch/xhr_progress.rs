@@ -523,3 +523,22 @@ fn upload_target_interfaces_are_branded_and_not_constructible() {
         );
     });
 }
+
+#[test]
+fn an_abort_while_the_body_is_converted_fires_no_upload_loadstart() {
+    big_stack(|| {
+        let transport = Arc::new(Blocked::default());
+        let mut v = page(transport.clone());
+        // Converting the body runs page code, which aborts the request before it starts.
+        assert!(v.evaluate_script(
+            "var x; request('POST','/blocked',{toString(){x.abort();return 'abc'}},true,r=>{x=r});"
+        ));
+        v.pump(Instant::now());
+        messages(&mut v);
+        let lines = run(&mut v, "console.log(log.join(' '))");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let after_abort = lines[0].split("xhr:abort").nth(1).unwrap_or("");
+        assert!(!after_abort.contains("up:loadstart"), "{lines:?}");
+        assert!(!transport.entered.load(Ordering::SeqCst), "{lines:?}");
+    });
+}
