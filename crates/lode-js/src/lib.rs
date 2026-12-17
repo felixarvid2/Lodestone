@@ -428,7 +428,8 @@ impl JsContext {
     /// `submitter`, read for the host's native `multipart/form-data` navigation (see
     /// [`dom::fetch::FormFiles`]). Nothing is read, and the answer is empty, when the submission is
     /// not a multipart `POST`, without a document or once the context is poisoned (the
-    /// selections are then out of reach, and file controls submit as empty). Runs no page code.
+    /// selections are then out of reach; the host refuses a submission whose controls still
+    /// have one). Runs no page code.
     pub fn form_files(
         &mut self,
         form: lode_dom::NodeId,

@@ -436,7 +436,9 @@ fn replaced_public_file_apis_change_nothing_and_run_nothing() {
             list[Symbol.iterator]=trap;
             Array.prototype[Symbol.iterator]=trap;
             Object.defineProperty(input,"files",{get:trap});
-            Object.defineProperty(Array.prototype,"files",{get:trap});"#
+            for(const k of ["files","length",0,1,2,3,4])
+                for(const o of [Array.prototype,Object.prototype])
+                    Object.defineProperty(o,k,{get:trap,set:trap,configurable:true});"#
         ));
         settle(&mut v);
         // A real click: the native path.
@@ -546,5 +548,28 @@ fn files_of_several_controls_share_one_budget() {
             vec![SubmissionBlocked::TooLarge { limit: 1 << 20 }]
         );
         assert!(posts(&mock).is_empty());
+    });
+}
+
+#[test]
+fn a_selection_out_of_reach_refuses_the_submission() {
+    big_stack(|| {
+        let (mut v, mock) = page(true, UPLOAD, vec![picked("one.txt", "text/plain", b"hi")]);
+        click_row(&mut v, 0);
+        settle(&mut v);
+        // A runaway script ends scripting for the page; the selection stays in the document's
+        // state but its bytes are gone with the realm.
+        assert!(v.evaluate_script("for(;;){}"));
+        settle(&mut v);
+        assert!(!v.evaluate_script("0"), "scripting must have ended");
+        click_row(&mut v, 1);
+        let events = settle(&mut v);
+        assert_eq!(
+            blocked(&events),
+            vec![SubmissionBlocked::FilesUnavailable],
+            "{events:?}"
+        );
+        assert!(posts(&mock).is_empty());
+        assert!(!SubmissionBlocked::FilesUnavailable.to_string().is_empty());
     });
 }

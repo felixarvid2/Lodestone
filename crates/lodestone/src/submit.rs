@@ -46,7 +46,8 @@
 //!   Selections exist only in the page's script realm (the host picker or a drop put them
 //!   there); `View::submit_form` and script submissions read them through
 //!   `lode_js::dom::fetch::FormFiles`, which uses private state only and never the filesystem.
-//!   Without scripting every file control is empty. A `formdata` listener's `File` values are
+//!   Without scripting every file control is empty; a selection that can no longer be read
+//!   (scripting ended for the page) refuses the submission. A `formdata` listener's `File` values are
 //!   sent as file parts. The body is encoded by `lode_js::dom::fetch::encode_form_data`, the
 //!   script Fetch encoder: `"`, CR and LF in names and file names become `%22`, `%0D`, `%0A`
 //!   (after names' newlines become CRLF), the boundary is random, and at most 1,024 parts and
@@ -108,6 +109,9 @@ pub enum SubmissionBlocked {
     /// More controls than are submitted (for `multipart/form-data`: more than
     /// [`MAX_FORM_PARTS`](lode_js::dom::fetch::MAX_FORM_PARTS) parts, one per file).
     TooManyEntries,
+    /// A file control of a `multipart/form-data` submission has a selection whose files can no
+    /// longer be read (scripting ended for the page). Refused rather than sent without them.
+    FilesUnavailable,
 }
 
 impl std::fmt::Display for SubmissionBlocked {
@@ -131,6 +135,9 @@ impl std::fmt::Display for SubmissionBlocked {
             }
             SubmissionBlocked::TooManyEntries => {
                 fm.write_str("the form has too many controls to submit")
+            }
+            SubmissionBlocked::FilesUnavailable => {
+                fm.write_str("the files selected in the form are no longer available")
             }
         }
     }
@@ -390,6 +397,10 @@ fn multipart(
                             .map(|i| selections.swap_remove(i).1)
                             .unwrap_or_default();
                         if selected.is_empty() {
+                            // A selection the realm no longer gives out is not "no file".
+                            if doc.files_selected(control) {
+                                return Err(SubmissionBlocked::FilesUnavailable);
+                            }
                             push(&mut parts, empty(name))?;
                             continue;
                         }

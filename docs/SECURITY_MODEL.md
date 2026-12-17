@@ -1388,7 +1388,9 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   access). Reading is bounded before it happens: at most 1,024 files and 1 MiB of file bytes,
   names and types per submission, stopping at the first file over the budget (each Blob read is
   itself capped at 1 MiB); over the budget the submission is refused. A file control without a
-  selection (always, without scripting) sends one empty part with `filename=""`. A `formdata`
+  selection (always, without scripting) sends one empty part with `filename=""`; a control whose
+  selection can no longer be read (scripting ended for the page) refuses the submission
+  (`FilesUnavailable`) instead of sending it without the files. A `formdata`
   listener's edits carry their `File` values the same way. The body is dropped from history like
   any other `POST` body.
 - A `POST` carries an `Origin` header (`null` for `load_html` documents); callers cannot set `Origin`

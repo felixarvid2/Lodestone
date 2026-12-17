@@ -92,8 +92,13 @@ pub(in crate::dom) fn read_file(
     let Some(record) = record.as_object() else {
         return Ok(None);
     };
+    // `["File", bytes, type, name, last]` or `["Blob", bytes, type]`: read only indexes the
+    // record owns, so no accessor on `Array.prototype` is ever reached.
     let field =
         |i: u32, ctx: &mut Context| record.get(i, ctx).map_err(|_| FormFilesError::TooLarge);
+    let is_file = field(0, ctx)?
+        .as_string()
+        .is_some_and(|k| k.to_std_string_lossy() == "File");
     let bytes = field(1, ctx)?;
     let bytes = web::byte_source(&bytes, ctx).map_err(|_| FormFilesError::TooLarge)?;
     let string = |v: JsValue| {
@@ -103,9 +108,10 @@ pub(in crate::dom) fn read_file(
     };
     let content_type = string(field(2, ctx)?);
     // A Blob (not a File) has no name; FormData calls it "blob".
-    let name = match field(3, ctx)? {
-        v if v.is_string() => string(v),
-        _ => "blob".to_owned(),
+    let name = if is_file {
+        string(field(3, ctx)?)
+    } else {
+        "blob".to_owned()
     };
     let file = SelectedFile {
         name,
