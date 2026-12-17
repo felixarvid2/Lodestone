@@ -1705,5 +1705,14 @@ fn transition_events() {
         };
         assert_eq!(c.dispatch_event(HostTarget::Node(f.btn), &te), Ok(true));
         is(&mut c, "log.join()", "true,opacity,0.25,\"\",false,true");
+        // A generated box's transition is dispatched at its element, with `pseudoElement`.
+        c.eval("log.length = 0").unwrap();
+        let te = HostEvent {
+            transition: Some(("color".into(), 1.0)),
+            pseudo_element: "::before".into(),
+            ..host_event("transitionend", true, false)
+        };
+        assert_eq!(c.dispatch_event(HostTarget::Node(f.btn), &te), Ok(true));
+        is(&mut c, "log.join()", "true,color,1,\"::before\",false,true");
     });
 }
