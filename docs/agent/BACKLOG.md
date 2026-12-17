@@ -2678,6 +2678,10 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   events), `@starting-style` (the showing direction of `display`; see the separate item, still
   open) and `content-visibility` with `allow-discrete`. Elements inside a `display: none`
   subtree still keep their stored style as a before-change style when the subtree is shown.
+  Performance: an animating frame document is restyled and laid out in full on every tick (a
+  frame only has full restyles), with no cap on that work per pump beyond the frame count; an
+  incremental restyle for frames, or a per-pump cap, would bound it. (Frame transition events
+  already go out under a per-pump budget.)
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.

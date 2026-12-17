@@ -476,6 +476,9 @@ struct Slot {
     nav: Option<Nav>,
     /// The `src`/`srcdoc` of the iframe as the last synchronisation saw them.
     attr_seen: Option<Source>,
+    /// A hash of the iframe's raw `src` and `srcdoc` at the last synchronisation (see
+    /// [`attrs_hash`]): a frame whose iframe changed them is not ticked before it syncs.
+    attrs_hash: u64,
     /// A load that has not settled yet (queued, or running on the worker pool). The document
     /// shown until it settles stays.
     pending: Option<Pending>,
@@ -491,6 +494,7 @@ impl Slot {
             inset,
             nav: None,
             attr_seen: None,
+            attrs_hash: 0,
             pending: None,
             arrived: None,
         }
@@ -1233,6 +1237,7 @@ impl FrameSet {
                 slot.nav = None;
             }
             slot.attr_seen = Some(attr.clone());
+            slot.attrs_hash = attrs_hash(el);
             let (desired, serial) = match &slot.nav {
                 Some(n) => (Source::Url(n.url.clone()), n.serial),
                 None => (attr, 0),
@@ -1419,9 +1424,16 @@ impl FrameSet {
     /// out again at the next synchronisation, and the queued transition events are dispatched
     /// in the frame's context (what its scripts report goes to `out`). Returns whether a
     /// frame must be styled again. Does nothing when no frame animates.
+    ///
+    /// The events go out under `budget` (shared by all frames of the pump, see
+    /// [`EventBudget`]); the rest stay queued for the next pump. A frame whose `<iframe>` left
+    /// `owner` or changed its `src` / `srcdoc` since the last synchronisation is not ticked:
+    /// the next synchronisation drops or replaces its document.
     pub(crate) fn tick_transitions(
         &mut self,
         now: Instant,
+        owner: &Document,
+        budget: &mut EventBudget,
         out: &mut Vec<(Url, crate::script::ScriptEvent)>,
     ) -> bool {
         if !self.animating {
@@ -1429,19 +1441,40 @@ impl FrameSet {
         }
         let mut changed = false;
         let mut animating = false;
-        for slot in self.slots.values_mut() {
+        // In iframe order, so that a budget that runs out is fair across pumps.
+        let mut order: Vec<NodeId> = self.slots.keys().copied().collect();
+        order.sort_by_key(|n| (n.index(), n.generation()));
+        for node in order {
+            let Some(slot) = self.slots.get_mut(&node) else {
+                continue;
+            };
+            let current = owner
+                .element(node)
+                .filter(|_| connected(owner, node))
+                .map(attrs_hash);
             let Some(d) = slot.doc.as_deref_mut() else {
                 continue;
             };
+            if current != Some(slot.attrs_hash) {
+                // Leaving: still wants a frame, for the synchronisation that drops it.
+                animating |= d.animating();
+                continue;
+            }
             if d.transitions.running() > 0 || d.transitions.has_events() {
                 if !d.transitions.tick(now).is_empty() {
                     d.restyle = true;
                     changed = true;
                 }
-                for e in d.transitions.take_events() {
+                let mut events = d.transitions.take_events().into_iter();
+                while let Some(e) = events.next() {
                     let Some(script) = d.script.as_mut() else {
                         break;
                     };
+                    if !budget.take() {
+                        d.transitions
+                            .requeue_events(std::iter::once(e).chain(events).collect());
+                        break;
+                    }
                     let mut event = lode_js::dom::HostEvent::new(e.kind.event_type(), true, false);
                     event.transition = Some((e.property.to_string(), f64::from(e.elapsed)));
                     if let crate::frame_script::Delivery::Done {
@@ -1460,7 +1493,7 @@ impl FrameSet {
                     }
                 }
             }
-            changed |= d.frames.tick_transitions(now, out);
+            changed |= d.frames.tick_transitions(now, &d.document, budget, out);
             animating |= d.animating();
         }
         self.animating = animating;
@@ -2049,6 +2082,61 @@ fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Sourc
         Some(url) => Source::Url(without_fragment(&url)),
         // An unparsable URL fails to load: an empty frame.
         None => Source::Blank,
+    }
+}
+
+/// A hash of the raw `src` and `srcdoc` attributes of the iframe `el` (see `Slot::attrs_hash`).
+fn attrs_hash(el: &lode_dom::ElementData) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    el.attr("src").hash(&mut h);
+    el.attr("srcdoc").hash(&mut h);
+    h.finish()
+}
+
+/// Whether `node` is in `doc`'s tree.
+fn connected(doc: &Document, node: NodeId) -> bool {
+    let root = doc.root();
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        if n == root {
+            return true;
+        }
+        cur = doc.get(n).and_then(|x| x.parent());
+    }
+    false
+}
+
+/// What the frames' transition events may still take in one pump (see
+/// [`FrameSet::tick_transitions`]): at most [`MAX_FRAME_TRANSITION_EVENTS`] events, and none
+/// after the deadline once one went out, so a frame (of any origin) cannot stall the page's
+/// pump with its listeners.
+pub(crate) struct EventBudget {
+    deadline: Instant,
+    left: usize,
+    sent: bool,
+}
+
+/// Most transition events dispatched to the frames' scripts in one pump.
+pub(crate) const MAX_FRAME_TRANSITION_EVENTS: usize = 256;
+
+impl EventBudget {
+    pub(crate) fn new() -> Self {
+        EventBudget {
+            deadline: Instant::now() + crate::frame_script::FRAME_PUMP_BUDGET,
+            left: MAX_FRAME_TRANSITION_EVENTS,
+            sent: false,
+        }
+    }
+
+    /// Takes one event's share; `false` when the budget is spent.
+    fn take(&mut self) -> bool {
+        if self.left == 0 || (self.sent && Instant::now() >= self.deadline) {
+            return false;
+        }
+        self.left -= 1;
+        self.sent = true;
+        true
     }
 }
 

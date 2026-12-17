@@ -1662,6 +1662,15 @@ impl Transitions {
         std::mem::take(&mut self.events)
     }
 
+    /// Puts back events taken with [`Transitions::take_events`] that were not dispatched (a
+    /// budget ran out): they come first at the next take, in their order.
+    pub fn requeue_events(&mut self, rest: Vec<TransitionEvent>) {
+        if !rest.is_empty() {
+            self.events.splice(0..0, rest);
+            self.events.truncate(MAX_QUEUED_EVENTS);
+        }
+    }
+
     /// How many elements the last [`Transitions::after_style`] examined (for tests: an edit on
     /// a page with many transition styles examines only what was restyled).
     pub fn last_scanned(&self) -> usize {
@@ -1811,12 +1820,14 @@ impl Transitions {
             // An element whose after-change `display` is `none` takes no part in transitions,
             // unless it is hiding with a `display` transition (`allow-discrete`): it was shown at
             // the last style change, or its `display` transition still runs.
+            let shown_before =
+                !back && previous.get(el).is_some_and(|s| s.display != Display::None);
             let hidden = |s: &&ComputedStyle| {
                 let display = match styles.anim_base(el, Prop::Display) {
                     Some(AnimValue::Display(d)) => *d,
                     _ => s.display,
                 };
-                display == Display::None && !self.hiding(el, s)
+                display == Display::None && !self.hiding(el, s, shown_before)
             };
             let Some(style) = style.filter(|s| !hidden(s)) else {
                 if self.records.contains_key(&el) {
@@ -1970,20 +1981,24 @@ impl Transitions {
     /// Whether `el`, whose after-change `display` is `none`, keeps its transitions while a
     /// `display` transition with `allow-discrete` hides it (CSS Transitions 2 §3.1): it has one
     /// running, or it was shown at the last style change and its style transitions `display`.
-    fn hiding(&self, el: NodeId, style: &ComputedStyle) -> bool {
-        let Some(rec) = self.records.get(&el) else {
-            return false;
-        };
-        rec.running.iter().any(|r| r.prop == Prop::Display)
-            || (style
-                .transition
-                .as_deref()
-                .and_then(|t| t.params(Prop::Display))
-                .is_some_and(|p| p.allow_discrete)
-                && rec
-                    .after
-                    .iter()
-                    .any(|(p, v)| *p == Prop::Display && *v != AnimValue::Display(Display::None)))
+    /// `shown_before`: the element's before-change style (when it has no record, or the record
+    /// does not track `display`) was rendered.
+    fn hiding(&self, el: NodeId, style: &ComputedStyle, shown_before: bool) -> bool {
+        let rec = self.records.get(&el);
+        if rec.is_some_and(|r| r.running.iter().any(|t| t.prop == Prop::Display)) {
+            return true;
+        }
+        let allowed = style
+            .transition
+            .as_deref()
+            .and_then(|t| t.params(Prop::Display))
+            .is_some_and(|p| p.allow_discrete);
+        let recorded = rec.and_then(|r| r.after.iter().find(|(p, _)| *p == Prop::Display));
+        allowed
+            && match recorded {
+                Some((_, v)) => *v != AnimValue::Display(Display::None),
+                None => shown_before,
+            }
     }
 
     /// Drops the records of `gone` and cancels their running transitions.

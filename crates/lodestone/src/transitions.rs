@@ -31,7 +31,11 @@
 //! their events in the frame's script context, and the frame's next restyle (always a full one)
 //! decides its transitions with the replaced styles as the before-change styles, at the pump's
 //! `now`. The transitions go away with the document (a navigation of the frame, its removal).
-//! A pump with no animating frame does not walk the frames (`FrameSet::animating`).
+//! A pump with no animating frame does not walk the frames (`FrameSet::animating`). The frames'
+//! events go out under one budget per pump (`frames::EventBudget`: at most 256, and none past
+//! 16 ms once one went out); the rest wait for the next pump. A frame whose `<iframe>` left the
+//! tree or changed its `src` / `srcdoc` is not ticked (its listeners do not run) before the
+//! synchronisation that drops or replaces its document.
 //!
 //! `getComputedStyle` reads the styles of the last rendering update, so it returns the animated
 //! value. `Element.getAnimations()` and the Web Animations API are not implemented.
@@ -128,7 +132,11 @@ impl View {
         // The frame documents' transitions (each document runs its own).
         if page.subframes.animating() {
             let mut reported = Vec::new();
-            if page.subframes.tick_transitions(now, &mut reported) {
+            let mut budget = crate::frames::EventBudget::new();
+            if page
+                .subframes
+                .tick_transitions(now, &page.document, &mut budget, &mut reported)
+            {
                 page.frames_stale = true;
             }
             self.frame_events(reported);
