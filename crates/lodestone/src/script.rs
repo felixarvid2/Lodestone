@@ -192,6 +192,9 @@ pub(crate) struct ScriptHost {
     pub(crate) loader: Option<Loader>,
     /// Module graphs and the import map; absent only in unit tests without a page.
     pub(crate) modules: Option<Modules>,
+    /// Resource Timing records of the page's image, sheet and font loaders, recorded by the
+    /// next tick once the page clock has started (see `script_loop`).
+    pub(crate) pending_timings: Vec<lode_js::dom::ResourceTiming>,
     /// Deferred scripts in document order: classic `defer` scripts (`false`) and parser-inserted
     /// module scripts without `async` (`true`). They run when the parse is over.
     deferred: VecDeque<(NodeId, bool)>,
@@ -359,6 +362,7 @@ impl ScriptHost {
             ),
             loader: None,
             modules: None,
+            pending_timings: Vec::new(),
             deferred: VecDeque::new(),
             navigation: None,
             storage: None,
@@ -704,13 +708,19 @@ impl ScriptHost {
 
     fn completed(&mut self, doc: &mut Document, (id, outcome): Completion) {
         let event = match outcome {
-            Outcome::Loaded { source, muted, url } => {
+            Outcome::Loaded {
+                source,
+                muted,
+                url,
+                timing,
+            } => {
                 if let Some(base) = self.url()
                     && let Some(src) = doc.element(id).and_then(|e| e.attr("src"))
                     && let Ok(request) = crate::base_url::document_base(doc, &base).join(src)
                     && let Some(el) = self.event_loop()
                 {
-                    el.js_mut().record_timing(request.as_str(), "script");
+                    let record = crate::net::timing_record(&request, "script", &timing);
+                    el.js_mut().record_resource(record);
                 }
                 self.execute(doc, id, &source, muted, Some(url.as_str()));
                 "load"
@@ -1273,6 +1283,27 @@ impl ScriptHost {
                 true
             }
         }
+    }
+
+    /// The selected files of `form`'s file controls for a native `multipart/form-data`
+    /// submission (see `lode_js::JsContext::form_files`): read under a lease, like a dispatch,
+    /// and never running page code. Empty once scripting has ended for the page.
+    pub(crate) fn form_files(
+        &mut self,
+        doc: &mut Document,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> Result<lode_js::dom::fetch::FormFiles, lode_js::dom::fetch::FormFilesError> {
+        let cell = self.cell.clone();
+        let Some(el) = self
+            .el
+            .as_mut()
+            .filter(|el| !self.disabled && !el.is_poisoned())
+        else {
+            return Ok(Default::default());
+        };
+        let _lease = Lease::new(&cell, doc);
+        el.js_mut().form_files(form, submitter)
     }
 
     pub(crate) fn set_ready(&mut self, doc: &mut Document, ready: lode_js::dom::ReadyState) {

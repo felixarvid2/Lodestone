@@ -249,20 +249,21 @@ impl Fetcher for HttpFetcher {
             jar.store_response(&url, &set);
         }
         let encodings = content_encodings(&headers)?;
-        let raw = CancelReader {
+        // Resource Timing's encoded body size: the bytes before content decoding.
+        let (transfer, raw) = crate::Transfer::counting(CancelReader {
             inner: response.into_body().into_reader(),
             cancel: cancel.clone(),
-        };
+        });
         let body: Box<dyn Read + Send> = if encodings.is_empty() {
-            Box::new(raw)
+            raw
         } else {
             headers.retain(|(n, _)| {
                 !n.eq_ignore_ascii_case("content-encoding")
                     && !n.eq_ignore_ascii_case("content-length")
             });
-            decode_body(Box::new(raw), &encodings)
+            decode_body(raw, &encodings)
         };
-        Ok(FetchResponse::new(status, headers, body))
+        Ok(FetchResponse::new(status, headers, body).with_transfer(transfer))
     }
 }
 

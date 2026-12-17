@@ -56,6 +56,9 @@ pub enum Request {
         form: NodeId,
         submitter: Option<NodeId>,
         entries: Option<Vec<(String, String)>>,
+        /// The selected files, read only for a `multipart/form-data` `POST` (see
+        /// [`FormFiles`](super::fetch::FormFiles)); the host refuses the submission on an error.
+        files: Result<super::fetch::FormFiles, super::fetch::FormFilesError>,
     },
 }
 
@@ -112,10 +115,16 @@ impl Navigation {
         self.position = position;
         self.revision += 1;
     }
-    fn charge(&mut self, s: &Shared) -> JsResult<()> {
+    /// Refuses once the page has made [`MAX_ACTIONS`] navigation requests, without charging one:
+    /// work done for a request (reading a form's files) waits until it can be made.
+    fn check_quota(&self, s: &Shared) -> JsResult<()> {
         if self.actions >= MAX_ACTIONS {
             return Err(s.exc("QuotaExceededError", "too many navigation requests"));
         }
+        Ok(())
+    }
+    fn charge(&mut self, s: &Shared) -> JsResult<()> {
+        self.check_quota(s)?;
         self.actions += 1;
         Ok(())
     }

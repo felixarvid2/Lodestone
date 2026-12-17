@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io::Read;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use url::Url;
@@ -240,6 +240,70 @@ pub struct FetchResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Box<dyn Read + Send>,
+    /// How the response arrived, for Resource Timing ([`Transfer::default`] from
+    /// [`FetchResponse::new`]: from the network, no content decoding by the transport).
+    pub transfer: Transfer,
+}
+
+/// Where a response came from (Fetch "cache state").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CacheState {
+    /// Received from the network.
+    #[default]
+    Network,
+    /// Served from a stored response without contacting the server (Fetch `local`).
+    Local,
+    /// A stored response after a `304` from the server (Fetch `validated`).
+    Validated,
+}
+
+/// What a transport reports about the bytes of a response, for Resource Timing.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Transfer {
+    /// Body bytes as received, before content decoding, counted while the body is read. A
+    /// transport that removes content codings sets it; `None` means the body read is the body
+    /// received, so the encoded size equals the decoded size.
+    pub encoded: Option<Arc<AtomicU64>>,
+    /// Whether a cache served the response.
+    pub cache: CacheState,
+}
+
+impl Transfer {
+    /// A counter for [`Transfer::encoded`] and a reader that adds what it reads to it.
+    pub fn counting<R: Read + Send + 'static>(inner: R) -> (Transfer, Box<dyn Read + Send>) {
+        let count = Arc::new(AtomicU64::new(0));
+        let reader = CountingReader {
+            inner,
+            count: Arc::clone(&count),
+        };
+        (
+            Transfer {
+                encoded: Some(count),
+                cache: CacheState::Network,
+            },
+            Box::new(reader),
+        )
+    }
+
+    /// The encoded bytes counted so far, if the transport counts them.
+    pub fn encoded_bytes(&self) -> Option<u64> {
+        self.encoded.as_ref().map(|c| c.load(Ordering::Acquire))
+    }
+}
+
+struct CountingReader<R> {
+    inner: R,
+    count: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.count.fetch_add(n as u64, Ordering::AcqRel);
+        Ok(n)
+    }
 }
 
 impl FetchResponse {
@@ -248,7 +312,14 @@ impl FetchResponse {
             status,
             headers,
             body,
+            transfer: Transfer::default(),
         }
+    }
+
+    /// The same response with `transfer` (see [`FetchResponse::transfer`]).
+    pub fn with_transfer(mut self, transfer: Transfer) -> Self {
+        self.transfer = transfer;
+        self
     }
 
     /// The first header called `name` (ASCII case-insensitive).

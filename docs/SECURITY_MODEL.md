@@ -883,7 +883,9 @@ documents is not consulted, by design).
   `CookieJar` (see the next item). Timeouts: connect 30 s, read 30 s, total 120 s.
 - HTTP memory cache (`lode_net::CachingFetcher`, opt-in; `lode-shell --allow-network` turns it
   on, `--no-cache` off): a private, in-memory RFC 9111 cache around any `Fetcher`, keyed by the
-  URL without fragment, `Vary`-aware, never written to disk, per wrapper (shared between views
+  request's top-level site and the URL without fragment (partitioned like browsers' caches, so
+  a page cannot probe from load times or Resource Timing whether another site loaded a resource;
+  requests without a top-level URL share one partition), `Vary`-aware, never written to disk, per wrapper (shared between views
   only if the embedder shares the `Arc<HttpCache>`). **Caps:** 8 MiB per stored body (a bigger
   response streams through unstored; only the prefix read so far plus one 16 KiB chunk is held
   while deciding), 64 MiB for all entries together (bodies, headers, keys, 128 bytes overhead
@@ -1371,7 +1373,28 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   the redirect driver and `HttpFetcher`); a `GET` query is held to the same limit. The entry list is
   built with a running byte count and gives up at 1 MiB of names and values (before encoding, so the
   encoded form is never built for a huge list) and at 10 000 controls (`MAX_FORM_CONTROLS`).
-  `multipart/form-data` is refused rather than sent in another encoding.
+- `multipart/form-data` (a `POST` whose `enctype`, or the submitter's `formenctype`, says so) is
+  built natively in `lodestone::submit` after the same scheme, `method`, entry-list (disabled,
+  form-less and `datalist` controls excluded) and size checks, and before CSP `form-action`, the
+  delegate and transport, exactly like the other encodings. It is encoded only by
+  `lode_js::dom::fetch::encode_form_data` (the script Fetch encoder): at most **1,024 parts**
+  (`MAX_FORM_PARTS`, one per text entry and one per file; more is `TooManyEntries`) and at most
+  **1 MiB for the encoded body**, framing included (`TooLarge`), both checked before the body is
+  allocated; names and file names escape `"`, CR and LF as `%22`, `%0D`, `%0A`; a part type that
+  is not printable ASCII becomes `application/octet-stream`; the boundary carries 128 random bits
+  and a part containing the delimiter is refused. The two 1 MiB caps are one constant (a compile
+  time assertion ties them). File controls contribute only bytes from the private selection store
+  of the page's script realm (`lode_js::dom::fetch::FormFiles`): the host picker's or a drop's
+  bytes, read through the private Blob reader, never through `files`, `File.name`, `FileList`
+  or any other public API, and never from a path or `value` the page supplies (no filesystem
+  access). Reading is bounded before it happens: at most 1,024 files and 1 MiB of file bytes,
+  names and types per submission, stopping at the first file over the budget (each Blob read is
+  itself capped at 1 MiB); over the budget the submission is refused. A file control without a
+  selection (always, without scripting) sends one empty part with `filename=""`; a control whose
+  selection can no longer be read (scripting ended for the page) refuses the submission
+  (`FilesUnavailable`) instead of sending it without the files. A `formdata`
+  listener's edits carry their `File` values the same way. The body is dropped from history like
+  any other `POST` body.
 - A `POST` carries an `Origin` header (`null` for `load_html` documents); callers cannot set `Origin`
   or `Content-Type` through request headers.
 - The POST body is never stored in history, so reload and back / forward cannot
@@ -1772,6 +1795,25 @@ buffer defaults to 250 and setResourceTimingBufferSize is clamped at 1024. Nativ
 have at most 512 entries with names up to 4096 bytes. Times retain the coarse clock resolution.
 No unfiltered response headers reach the timeline.
 
+Resource Timing detail is decided in `lode-net`, never in script. The redirect driver runs the
+Fetch TAO check on every response, redirect responses included. One failure is final, so a
+later hop that sends `Timing-Allow-Origin: *` cannot restore access. After a redirect back
+from another origin the request origin is serialized as `null`. A request without an
+initiator matches only `*`. The only reader is `ResourceTiming::report`, which applies the
+filter before any value leaves the network layer. After a failed check an entry keeps its
+start and end times. All other phases and the transfer, encoded and decoded sizes are 0. This
+is stricter than Fetch for a CORS response, which hides only the times there. An opaque
+response reports status 0 and no body sizes even with timing allowed. A cache hit has
+transferSize 0, so no network transfer is implied; the HTTP cache is partitioned by top-level
+site, so a hit only reveals a load made under the same top-level site. TAO values are split as
+Fetch's "get, decode, and split" (a comma inside a quoted string does not split). transferSize otherwise adds Resource
+Timing's fixed 300 bytes instead of the real header length. A page with an opaque origin
+(`load_html`, error pages) still sends its base URL's origin as the initiator of image, sheet
+and font requests, so its entries are redacted entirely, whatever the check said. That
+redaction is at the top-level view's call site: frame loaders do not report entries yet, and
+whoever wires them up must pass the frame document's real origin (opaque for a sandboxed frame
+without `allow-same-origin`) instead of relying on the check alone.
+
 A view has 128 channel endpoints, up to 16 ports in a transfer and 1024 bytes per broadcast
 name. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
 clone budget, for at most 16 MiB of charged payload in that queue. A pump delivers up to 64
@@ -1976,7 +2018,8 @@ Replacing a selection or clearing it is still possible. The selection store
 uses weak document identities and generational node ids, never filesystem
 paths. The native multipart encoder enforces 1,024 parts and
 1 MiB including framing before the Fetch host checks a request. Native
-multipart form navigation still returns SubmissionBlocked::Multipart.
+multipart form navigation uses the same encoder and caps, and reads the
+selected bytes only from this store (see form controls part 3).
 
 ### Session navigation and departure
 
@@ -2365,7 +2408,7 @@ these facts:
   script Fetch host refuses every request body over 1 MiB (`MAX_REQUEST_BODY_BYTES`) in
   `normalize` and again in `start`, before transport, whatever binding built it.
   Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
-  from their native byte ranges. Multipart navigation still has its own restrictions.
+  from their native byte ranges. Native multipart form navigation uses the same encoder.
   `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
   It cannot make synchronous requests. Responses are capped at 2 MiB after decompression. Script header
   processing is limited to 128 pairs and 64 KiB. Workers return owned data to the realm.

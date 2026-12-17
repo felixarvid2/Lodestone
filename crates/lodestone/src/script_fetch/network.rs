@@ -8,6 +8,7 @@ use lode_net::{
     BlockReason, CancelToken, CredentialsMode, Csp, Destination, FetchError, FetchRequest,
     FetchResponse, Fetcher, Initiator, Method, Origin, ReferrerPolicy, RequestMode, Url, cors,
     redirect::{FetchLimits, FinalResponse, HopDecision, PolicyContext, fetch_with_redirects},
+    timing::ResourceTiming,
 };
 
 use super::{MAX_RESPONSE_BYTES, headers, method};
@@ -104,14 +105,17 @@ impl Client {
         source: &Url,
         csp: &Csp,
         cancel: &CancelToken,
-    ) -> Result<Response, Failure> {
-        let (mut response, body) = self
+    ) -> Result<(Response, lode_js::dom::ResourceTiming), Failure> {
+        let name = req.url.clone();
+        let (mut response, body, mut timing) = self
             .open(req, source, csp, cancel)
             .map_err(|_| Failure::Network)?;
         if let Some(mut body) = body {
             response.body = body.read_body().map_err(|_| Failure::Network)?;
+            timing = body.timing().clone();
         }
-        Ok(response)
+        // Filtered by the TAO result of every hop, including an opaque response's.
+        Ok((response, crate::net::timing_record(&name, "fetch", &timing)))
     }
 
     /// The one HTTP entry for both delivery modes. No body leaves this
@@ -123,7 +127,7 @@ impl Client {
         source: &Url,
         csp: &Csp,
         cancel: &CancelToken,
-    ) -> Result<(Response, Option<FinalResponse>), FetchError> {
+    ) -> Result<(Response, Option<FinalResponse>, ResourceTiming), FetchError> {
         let mode = req.mode;
         let include = req.credentials == CredentialsMode::Include;
         let head = req.method == Method::Head;
@@ -150,6 +154,7 @@ impl Client {
             },
             &limits,
         )?;
+        let timing = result.timing().clone();
         let cross = result
             .chain
             .iter()
@@ -167,6 +172,7 @@ impl Client {
                     body: vec![],
                 },
                 None,
+                timing,
             ));
         }
         let status = result.response.status;
@@ -185,7 +191,7 @@ impl Client {
             url: result.url.to_string(),
         };
         let has_body = !head && !matches!(status, 204 | 205 | 304);
-        Ok((response, has_body.then_some(result)))
+        Ok((response, has_body.then_some(result), timing))
     }
 }
 

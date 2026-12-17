@@ -1344,9 +1344,11 @@ fn timeline_filters_cross_origin_sizes_and_delivers_buffered_entries() {
           fetch('/own').then(()=>fetch('https://b.test/api'));
         "#));
         let logs = wait(&mut v, 3);
+        // Both pass the timing allow check (same origin, and `Timing-Allow-Origin: *` on a CORS
+        // response): sizes are exposed, transferSize adds Resource Timing's 300 header bytes.
         for k in [
-            "https://a.test/own 3 200 true",
-            "https://b.test/api 0 0 true",
+            "https://a.test/own 303 200 true",
+            "https://b.test/api 307 200 true",
             "full",
         ] {
             assert!(logs.iter().any(|s| s == k), "{logs:?}");
@@ -2509,7 +2511,9 @@ fn rescheduled_resource_timings_keep_cross_origin_fields_redacted() {
               buffered.length,buffered[0]===entry);
         "#,
         );
-        assert_eq!(result, ["1 https://b.test/api 0 0 0 0 0 1 true"]);
+        // No Timing-Allow-Origin: sizes and phases stay 0. A CORS response's status is already
+        // readable by the page, and Fetch reports it (only an opaque response reports 0).
+        assert_eq!(result, ["1 https://b.test/api 0 200 0 0 0 1 true"]);
     });
 }
 

@@ -40,6 +40,7 @@ use crate::request::{
     CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
 };
 use crate::sniff;
+use crate::timing::{ResourceTiming, TaoState};
 use crate::{cors, limits};
 
 /// Who the request is for, from the engine's point of view.
@@ -124,6 +125,7 @@ pub struct FinalResponse {
     /// The URLs requested before `url`, in order (the first is the original request URL, after
     /// a possible upgrade). Empty without redirects.
     pub chain: Vec<Url>,
+    timing: ResourceTiming,
     max_body_bytes: u64,
     deadline: Instant,
     cancel: CancelToken,
@@ -185,10 +187,24 @@ impl FinalResponse {
         )
     }
 
-    /// Reads the body under the limits of the fetch (size, remaining time, cancel token).
+    /// Reads the body under the limits of the fetch (size, remaining time, cancel token), and
+    /// records its end and sizes in [`FinalResponse::timing`].
     pub fn read_body(&mut self) -> Result<Vec<u8>, FetchError> {
-        self.response
-            .read_limited(self.max_body_bytes, self.deadline, &self.cancel)
+        let body = self
+            .response
+            .read_limited(self.max_body_bytes, self.deadline, &self.cancel)?;
+        self.timing.finish(
+            body.len() as u64,
+            self.response.transfer.encoded_bytes(),
+            Instant::now(),
+        );
+        Ok(body)
+    }
+
+    /// The Resource Timing data of this fetch, with the TAO result of every hop (see
+    /// [`crate::timing`]). The end and sizes are known after [`FinalResponse::read_body`].
+    pub fn timing(&self) -> &ResourceTiming {
+        &self.timing
     }
 }
 
@@ -220,7 +236,8 @@ pub fn fetch_with_redirects(
     hooks: &mut HopHook<'_>,
     limits: &FetchLimits,
 ) -> Result<FinalResponse, FetchError> {
-    let deadline = Instant::now() + limits.timeout;
+    let start = Instant::now();
+    let deadline = start + limits.timeout;
     let destination = request.destination;
     let mut referrer_source = policy_ctx
         .referrer_source
@@ -234,6 +251,9 @@ pub fn fetch_with_redirects(
     req.tainted_origin = false;
     req.cors_tainting = false;
     cors::prepare(&mut req).map_err(FetchError::Cors)?;
+    let mut tao = TaoState::new(req.initiator.clone(), req.mode);
+    tao.visit(&req.url);
+    let mut post_redirect_start = start;
     if let Some(src) = policy_ctx.referrer_source {
         req.referrer = referrer_for_policy(src, &req.url, policy);
     }
@@ -256,12 +276,32 @@ pub fn fetch_with_redirects(
         if Instant::now() >= deadline {
             return Err(FetchError::TimedOut);
         }
+        let request_start = Instant::now();
         let response = fetcher.fetch(&req, &limits.cancel)?;
+        let response_start = Instant::now();
         if req.cors_tainting {
             cors::check_response(&req, &response.headers).map_err(FetchError::Cors)?;
         }
+        // Every response, redirects included: one failure hides the timings for good.
+        tao.check(&response.headers);
         if !is_redirect_status(response.status) {
+            let timing = ResourceTiming {
+                start,
+                redirected: !chain.is_empty(),
+                post_redirect_start,
+                request_start,
+                response_start,
+                end: None,
+                allowed: tao.passed(),
+                tainting: tao.tainting(),
+                status: response.status,
+                secure: req.url.scheme() == "https",
+                cache: response.transfer.cache,
+                encoded: 0,
+                decoded: 0,
+            };
             return Ok(FinalResponse {
+                timing,
                 response,
                 url: req.url,
                 referrer: req.referrer,
@@ -336,7 +376,9 @@ pub fn fetch_with_redirects(
             .as_ref()
             .and_then(|src| referrer_for_policy(src, &next, policy));
         req.referrer_policy = policy;
+        tao.visit(&next);
         chain.push(std::mem::replace(&mut req.url, next));
         cors::prepare(&mut req).map_err(FetchError::Cors)?;
+        post_redirect_start = Instant::now();
     }
 }

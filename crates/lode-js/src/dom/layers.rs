@@ -73,7 +73,7 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             return Ok(events::any_listener(&s, &path, "formdata").into());
         }
         if action == 6. {
-            return super::navigation::form::edited(args);
+            return super::navigation::form::edited(args, ctx);
         }
         if action == 4. {
             return Ok(s.doc()?.inert(id).into());

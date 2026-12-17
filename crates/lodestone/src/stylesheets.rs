@@ -170,8 +170,9 @@ pub(crate) struct SheetResult {
 }
 
 enum SheetOutcome {
-    /// The body, the final URL and the origin-clean flag (see [`LoadedSheet::clean`]).
-    Bytes(Vec<u8>, Url, bool),
+    /// The body, the final URL, the origin-clean flag (see [`LoadedSheet::clean`]) and the
+    /// Resource Timing of the fetch.
+    Bytes(Vec<u8>, Url, bool, Box<lode_net::timing::ResourceTiming>),
     Failed,
     /// The resource policy blocked the request or a redirect hop.
     Blocked,
@@ -195,8 +196,9 @@ fn next_generation() -> u64 {
 pub(crate) struct SheetCache {
     results: HashMap<Key, Fetched>,
     bytes: u64,
+    /// Resource Timing records of fetched sheets, until the page's timeline takes them.
+    pub(crate) timings: Vec<lode_js::dom::ResourceTiming>,
     /// URLs the resource policy blocked and that [`author_sheets`] has not reported yet.
-    pub(crate) timings: Vec<Url>,
     blocked: Vec<Url>,
     /// The document URL: the initiator of worker requests.
     document_url: Url,
@@ -280,11 +282,15 @@ impl SheetCache {
         self.in_flight = self.in_flight.saturating_sub(1);
         let fetched = match result.outcome {
             // The workers ran in parallel, so the page budget is checked here.
-            SheetOutcome::Bytes(bytes, final_url, clean)
+            SheetOutcome::Bytes(bytes, final_url, clean, timing)
                 if self.bytes.saturating_add(bytes.len() as u64)
                     <= limits::MAX_SUBRESOURCE_TOTAL_BYTES =>
             {
                 self.bytes += bytes.len() as u64;
+                if self.timings.len() < 256 {
+                    self.timings
+                        .push(crate::net::timing_record(&result.url, "link", &timing));
+                }
                 loaded(&bytes, final_url, clean)
             }
             SheetOutcome::Bytes(..) | SheetOutcome::Failed => Fetched::Failed,
@@ -293,9 +299,6 @@ impl SheetCache {
                 Fetched::Blocked
             }
         };
-        if matches!(fetched, Fetched::Text(_)) && self.timings.len() < 256 {
-            self.timings.push(result.url)
-        }
         self.results.insert(key, fetched);
         self.dispatch();
         true
@@ -769,9 +772,6 @@ impl Loader<'_, '_> {
         match &result {
             Fetched::Text(t) => {
                 self.cache.bytes += t.text.len() as u64;
-                if self.cache.timings.len() < 256 {
-                    self.cache.timings.push(url.clone())
-                }
             }
             Fetched::Blocked => self.cache.blocked.push(url.clone()),
             Fetched::Failed => {}
@@ -801,12 +801,12 @@ impl Loader<'_, '_> {
         if !policy_allows(policy, doc, &fetch_url, false, cors) {
             return Fetched::Blocked;
         }
-        let (bytes, final_url, clean) = match fetch_url.scheme() {
+        let (bytes, final_url, clean, timing) = match fetch_url.scheme() {
             // Fetch: a `data:` response is basic (same-origin), so the sheet is clean.
             "data" => {
                 match lode_net::data_url::decode_data_url(&fetch_url, limits::MAX_STYLESHEET_BYTES)
                 {
-                    Ok(d) => (d.body, fetch_url.clone(), true),
+                    Ok(d) => (d.body, fetch_url.clone(), true, None),
                     Err(_) => return Fetched::Failed,
                 }
             }
@@ -814,7 +814,7 @@ impl Loader<'_, '_> {
             // `file:` origins are opaque: the sheet is never clean (fail closed).
             "file" if self.services.allow_file && !cors.is_cors() => {
                 match lode_net::file::read_file(&fetch_url, limits::MAX_STYLESHEET_BYTES) {
-                    Ok(b) => (b, fetch_url.clone(), false),
+                    Ok(b) => (b, fetch_url.clone(), false, None),
                     Err(_) => return Fetched::Failed,
                 }
             }
@@ -831,7 +831,7 @@ impl Loader<'_, '_> {
                     Some(remaining),
                     (CancelToken::new(), referrer, cors),
                 ) {
-                    Ok(b) => b,
+                    Ok((b, final_url, clean, timing)) => (b, final_url, clean, Some(timing)),
                     Err(true) => return Fetched::Blocked,
                     Err(false) => return Fetched::Failed,
                 }
@@ -841,6 +841,13 @@ impl Loader<'_, '_> {
         if self.cache.bytes.saturating_add(bytes.len() as u64) > limits::MAX_SUBRESOURCE_TOTAL_BYTES
         {
             return Fetched::Failed;
+        }
+        if let Some(timing) = timing
+            && self.cache.timings.len() < 256
+        {
+            self.cache
+                .timings
+                .push(crate::net::timing_record(url, "link", &timing));
         }
         loaded(&bytes, final_url, clean)
     }
@@ -902,7 +909,9 @@ fn sheet_job(
                 None,
                 (cancel.clone(), &referrer, cors),
             ) {
-                Ok((bytes, final_url, clean)) => SheetOutcome::Bytes(bytes, final_url, clean),
+                Ok((bytes, final_url, clean, timing)) => {
+                    SheetOutcome::Bytes(bytes, final_url, clean, timing)
+                }
                 Err(true) => SheetOutcome::Blocked,
                 Err(false) => SheetOutcome::Failed,
             }
@@ -924,7 +933,8 @@ fn sheet_job(
 /// Fetches an `http(s)` sheet for the document at `doc.0` in the page at `doc.1` through
 /// `fetcher` (redirects followed, `policy` asked for every hop). `timeout` replaces the default total timeout. `Err(true)` when the resource policy
 /// blocked a redirect hop, `Err(false)` for any other failure (status, type, size, network).
-/// On success: the body, the final URL and the origin-clean flag ([`LoadedSheet::clean`]).
+/// On success: the body, the final URL, the origin-clean flag ([`LoadedSheet::clean`]) and
+/// the Resource Timing of the fetch.
 fn fetch_network_body(
     fetcher: &dyn Fetcher,
     policy: Option<&dyn ResourcePolicy>,
@@ -932,7 +942,7 @@ fn fetch_network_body(
     url: &Url,
     timeout: Option<Duration>,
     (cancel, referrer, cors): (CancelToken, &NavReferrer, CrossOrigin),
-) -> Result<(Vec<u8>, Url, bool), bool> {
+) -> Result<NetworkSheet, bool> {
     if timeout.is_some_and(|t| t.is_zero()) {
         return Err(false);
     }
@@ -983,8 +993,12 @@ fn fetch_network_body(
                 .chain([&response.url])
                 .all(|u| lode_net::Origin::of(u) == doc_origin));
     let body = response.read_body().map_err(|_| false)?;
-    Ok((body, response.url, clean))
+    let timing = Box::new(response.timing().clone());
+    Ok((body, response.url, clean, timing))
 }
+
+/// The body, final URL, origin-clean flag and Resource Timing of a network sheet.
+type NetworkSheet = (Vec<u8>, Url, bool, Box<lode_net::timing::ResourceTiming>);
 
 /// Sheet bytes as text: UTF-8 without a BOM, bad sequences replaced.
 fn decode(bytes: &[u8]) -> Arc<str> {

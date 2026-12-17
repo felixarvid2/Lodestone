@@ -243,7 +243,7 @@
             if(submit(target,e.submitter))return false;
             if(!layer(target,7))return true;
             const entries=P.global.__lodeSubmitData?.(target,e.submitter);
-            if(entries!=null){layer(target,6,e.submitter,entries);return false}
+            if(entries!=null){layer(target,6,e.submitter,entries[0],entries[1]);return false}
             return true;
         }
         if(e.type==="click"&&C.nodeType(target)===1)return !activate(target,e);

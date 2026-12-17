@@ -193,7 +193,8 @@ impl FontResult {
 }
 
 enum FontOutcome {
-    Parsed(WebFont),
+    /// The font and the Resource Timing of its fetch.
+    Parsed(WebFont, Box<lode_net::timing::ResourceTiming>),
     Failed,
     /// The resource policy blocked the request or a redirect hop.
     Blocked,
@@ -258,7 +259,8 @@ pub(crate) struct PageFonts {
     queue: VecDeque<QueuedFetch>,
     in_flight: usize,
     attempts: usize,
-    pub(crate) timings: Vec<Url>,
+    /// Resource Timing records of loaded fonts, until the page's timeline takes them.
+    pub(crate) timings: Vec<lode_js::dom::ResourceTiming>,
     blocked: Vec<Url>,
 }
 
@@ -475,11 +477,14 @@ impl PageFonts {
         let mut failed = true;
         match result.outcome {
             // The workers ran in parallel, so the budget is checked again here.
-            FontOutcome::Parsed(font) if self.stats.bytes <= limits::MAX_FONTS_TOTAL_BYTES => {
+            FontOutcome::Parsed(font, timing)
+                if self.stats.bytes <= limits::MAX_FONTS_TOTAL_BYTES =>
+            {
                 if self.timings.len() < 256
                     && let Some(url) = self.source_url(result.rule, result.source)
                 {
-                    self.timings.push(url)
+                    self.timings
+                        .push(crate::net::timing_record(&url, "css", &timing))
                 }
                 if self.register(result.rule, &font) {
                     changed = true;
@@ -816,7 +821,10 @@ fn fetch_font(
     };
     let encoded = body.len() as u64;
     match WebFont::parse(body) {
-        Ok(font) => (encoded, FontOutcome::Parsed(font)),
+        Ok(font) => (
+            encoded,
+            FontOutcome::Parsed(font, Box::new(response.timing().clone())),
+        ),
         Err(_) => (encoded, FontOutcome::Failed),
     }
 }

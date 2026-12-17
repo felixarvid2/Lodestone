@@ -764,3 +764,60 @@ fn connect_transport_preserves_methods_and_preflight_never_sends_or_stores_cooki
         assert_eq!(jar.len(), 1);
     }
 }
+
+#[test]
+fn resource_timing_counts_the_encoded_and_the_decoded_body() {
+    let text = "hello timing ".repeat(100);
+    let body = gzip(text.as_bytes());
+    let encoded = body.len() as u64;
+    let (port, _rx, server) = serve(1, move |s| {
+        respond(s, "200 OK", &[("Content-Encoding", "gzip".into())], &body);
+    });
+    let url = u(&format!("http://127.0.0.1:{port}/"));
+    let mut fin = fetch_with_redirects(
+        &HttpFetcher::new(),
+        FetchRequest::new(url.clone(), Destination::Image),
+        PolicyContext::new(Initiator::Embedder),
+        &mut |_| HopDecision::Follow,
+        &FetchLimits::new(1 << 20, CancelToken::new()),
+    )
+    .unwrap();
+    assert_eq!(fin.read_body().unwrap(), text.as_bytes());
+    // No request origin: only `*` could allow timing. The check is still on the sizes'
+    // source, so read them with an allowed request below.
+    assert!(!fin.timing().timing_allow_passed());
+    server.join().unwrap();
+
+    let body = gzip(text.as_bytes());
+    let (port, _rx, server) = serve(1, move |s| {
+        respond(
+            s,
+            "200 OK",
+            &[
+                ("Content-Encoding", "gzip".into()),
+                ("Timing-Allow-Origin", "*".into()),
+            ],
+            &body,
+        );
+    });
+    let url = u(&format!("http://127.0.0.1:{port}/"));
+    let mut req = FetchRequest::new(url.clone(), Destination::Image);
+    req.initiator = Some(lode_net::Origin::of(&url));
+    let mut fin = fetch_with_redirects(
+        &HttpFetcher::new(),
+        req,
+        PolicyContext::new(Initiator::Embedder),
+        &mut |_| HopDecision::Follow,
+        &FetchLimits::new(1 << 20, CancelToken::new()),
+    )
+    .unwrap();
+    fin.read_body().unwrap();
+    let r = fin.timing().report(Instant::now());
+    assert_eq!(r.encoded_body_size, encoded);
+    assert_eq!(r.decoded_body_size, text.len() as u64);
+    assert_eq!(r.transfer_size, encoded + 300);
+    let p = r.phases.unwrap();
+    assert!(!p.secure);
+    assert!(p.request_start <= p.response_start && p.response_start <= r.end);
+    server.join().unwrap();
+}

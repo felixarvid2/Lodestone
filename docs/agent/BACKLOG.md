@@ -2417,10 +2417,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   sandbox and navigation checks. Part 26 reflects the attributes in script and retains the
   current-view rule. Cross-context navigation is outside the script task.
 
-- [ ] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
+- [x] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
   The core currently returns SubmissionBlocked::Multipart before building the entry list.
   Keep navigation checks, resubmission policy, byte limits, disabled controls and CSP in the
   core. Part 25 supplies activated file selection and binary multipart FormData for script Fetch.
+  Done: `submit::plan` encodes multipart with the script Fetch encoder (1,024 parts, 1 MiB), file parts read from the realm's private selection store on every path.
 
 - [x] (claude session) Add incremental script-fetch body delivery for EventSource. The current
   completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
@@ -2429,9 +2430,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Done: The redirect driver's final response shares its bounded reader between buffered
   and incremental consumers. The script Fetch worker parses a live response after all checks.
   A bounded queue wakes the view and cancels on close, stop or teardown.
-- [ ] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
+- [x] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
   through all subresource loaders. Keep detailed cross-origin timings and sizes zero until
   every hop is accounted for. Provide the missing phase timestamps and byte counts.
+  Done in this change: `lode_net::timing` runs the TAO check on every hop in the redirect
+  driver, with a sticky failure and a `null` origin after a redirect back. Images, sheets,
+  fonts, classic and module scripts, fetch and XHR hand the filtered record to the timeline.
+  Redirect, fetch, request and response times and body sizes are measured. DNS, connect and
+  TLS equal fetchStart.
 - [ ] (claude session) Define propagation of transient user activation across frame contexts.
   Part 26 limits a gesture to its own context and consumes it once. Host grants still apply.
 - [x] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
@@ -3430,7 +3436,7 @@ remaining part 25 task concerns file inputs.
 
 Part 26 progress is covered by #270, #271, #273, #274, #275 and #276. The three
 unchecked items below have script bindings and tests. The remaining core work is in
-part 17. The remaining part 25 item still requires native multipart POST.
+part 17. Native multipart POST is done (part 17); the part 25 file input item can use it.
 
 - [x] (claimed: claude) Hover events: `mouseover`/`mouseout`/`mouseenter`/`mouseleave` and the
   `pointerover`/`pointerout`/`pointerenter`/`pointerleave` pairs from the view's pointer moves, with

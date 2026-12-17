@@ -95,7 +95,9 @@
             }catch(e){discard(data);throw e}
         }
         if(!s)return null;
-        if(s.size>(mode===true?1048576:65536))throw new Exception("Clone size limit","QuotaExceededError");
+        // A number is the caller's remaining budget (multipart files), never above 1 MiB.
+        const limit=mode===true?1048576:typeof mode==="number"?min(max(mode,0),1048576):65536;
+        if(s.size>limit)throw new Exception("Clone size limit","QuotaExceededError");
         const bytes=bufferOf(read(s.data));
         return f?["File",bytes,s.type,f.name,f.last]:["Blob",bytes,s.type];
     };

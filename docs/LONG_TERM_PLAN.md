@@ -35,7 +35,7 @@ Status on 2026-12-08 (4429 tests pass; details in [ENGINE_ROADMAP.md](ENGINE_ROA
   in the shell with `--allow-network`), redirects, sniffing, history, style sheets and `@import`,
   images (PNG, JPEG, GIF first frame, WebP), web fonts, memory HTTP cache and cookies (opt-in),
   CSP, CORS and `Referrer-Policy` (partial), mixed content blocking; security review M3.12 done.
-  Missing: SVG images, HTTP charsets, `multipart/form-data`.
+  Missing: SVG images, HTTP charsets.
 - Interaction (phase C): done in substance. Hit testing, focus and keyboard, pointer states,
   scroll containers and scrollbars, text selection, form controls with GET and POST, find in
   page, zoom, `<iframe>` with navigation, input, fonts and images. Missing: clipboard and
@@ -77,7 +77,7 @@ fonts.
 
 ### C. Interaction (about 3 weeks)
 
-Status: done in substance (M3.8 to M3.11, forms, iframes); open: clipboard, IME, `multipart`,
+Status: done in substance (M3.8 to M3.11, forms, iframes); open: clipboard, IME,
 `<iframe>` parts 3d, 3e and 3i.
 
 - Input events, hit testing, focus, keyboard navigation.

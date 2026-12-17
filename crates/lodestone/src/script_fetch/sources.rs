@@ -170,7 +170,7 @@ impl ScriptFetch {
         self.pool
             .submit(Box::new(move || {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    let (response, body) = client.open(req, &document, &csp, &pipe.cancel)?;
+                    let (response, body, _) = client.open(req, &document, &csp, &pipe.cancel)?;
                     let mime = response
                         .headers
                         .iter()
