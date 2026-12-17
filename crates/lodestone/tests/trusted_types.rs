@@ -481,6 +481,10 @@ fn event_handler_and_srcdoc_attributes_need_trusted_values() {
             d.click();
             console.log(err(() => i.setAttribute('srcdoc', p.createHTML('<p>y'))), i.getAttribute('srcdoc'));
             console.log(err(() => d.setAttribute('onclick', p.createScript('console.log("trusted handler ran")'))));
+            // Attr nodes are read-only: no write reaches the handler.
+            const a = d.getAttributeNode('onclick'), bad = 'console.log("attr write ran")';
+            a.value = bad; a.nodeValue = bad; a.textContent = bad; d.attributes.getNamedItem('onclick').value = bad;
+            console.log(d.getAttribute('onclick') === a.value, a.value.includes('trusted'));
             d.click();
             </script>"#
         );
@@ -495,6 +499,7 @@ fn event_handler_and_srcdoc_attributes_need_trusted_values() {
                 "TypeError,TypeError,TypeError,TypeError,none,none false false",
                 "none <p>y",
                 "none",
+                "true true",
                 "trusted handler ran"
             ]
         );
@@ -513,6 +518,7 @@ fn event_handler_and_srcdoc_attributes_need_trusted_values() {
                 "upper handler ran",
                 "none <p>y",
                 "none",
+                "true true",
                 "trusted handler ran"
             ]
         );

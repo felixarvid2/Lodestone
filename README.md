@@ -144,13 +144,15 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   through the host picker, 1 MiB at most) through the view's `Fetcher`, with
   `formaction` / `formmethod` / `formenctype`, the `form` attribute, redirects as in Fetch (a POST
   followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
-  the labelled control; reload and back / forward never re-submit. Not supported: constraint
-  validation, `target`
-  other than an `<iframe name>` of the page for a `GET` (else this view; `formtarget` too), IME, undo, spellcheck, a clipboard API (copy is an event, paste is `InputEvent::Text`),
-  `input` / `change` events, bidi-aware caret movement in fields, validation (`:valid` / `:invalid`), list boxes (`multiple`,
-  `size` above 1), the select pop-up, `date` / `time` pickers (those types are drawn as text),
-  a colour picker and a file picker (`color` shows a swatch and `file` a disabled-looking button; clicking
-  does nothing), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and
+  the labelled control; reload and back / forward never re-submit. Constraint validation
+  (`required`, `pattern`, `novalidate` / `formnovalidate`, `:valid` / `:invalid`) blocks a
+  submission. A `GET` whose `formtarget` or `target` names an `<iframe name>` of the page loads in
+  that frame; every other target navigates this view. Not supported: IME, undo, spellcheck, a
+  clipboard API (copy is an event, paste is `InputEvent::Text`), bidi-aware caret movement in
+  fields, list boxes (`multiple`, `size` above 1), the select pop-up, built-in `date` / `time` /
+  colour / file pickers (`date` and `time` are drawn as text, `color` as a swatch and `file` as a
+  disabled-looking button; with scripting, a click on a file input and `showPicker()` ask the
+  host through `WebRequest::Picker`, and without a host nothing happens), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and
   `::backdrop`. `<progress>` and `<meter>` are drawn as bars, `input type=range` as a slider (mouse and
   keys) and `<dialog open>` as a centred box. `accent-color` and `caret-color` (inherited, `auto` or a
   colour) and `appearance: none | auto | <compat keywords>` are parsed and computed but not used by

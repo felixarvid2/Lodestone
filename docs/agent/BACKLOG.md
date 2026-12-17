@@ -2404,7 +2404,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   core. Expose policy creation and sink checks (HTML insertion and parsing, document.write,
   script source and text, string timers and dynamic compilation) to the bindings. Apply the
   default policy through those checks. A trusted value must never override a CSP denial.
-  Done: `lode_net::Csp::{requires_trusted_types, trusted_types_sink_violations, trusted_types_policy_violations, add_report_only_headers}`; bindings call `lode_js::dom::trusted::compliant` (sinks), `trusted::compilation` (eval hook), the `policyName`/`attach`/`madeScript` hooks of `trusted.js` and `JsContext::{set_trusted_types, inserted_script_allowed}`; `document.write` and `innerText` have no binding to check yet, and `setAttribute('srcdoc')` is not checked.
+  Done: `lode_net::Csp::{requires_trusted_types, trusted_types_sink_violations, trusted_types_policy_violations, add_report_only_headers}`; bindings call `lode_js::dom::trusted::compliant` (sinks), `trusted::compilation` (eval hook), the `policyName`/`attach`/`madeScript` hooks of `trusted.js` and `JsContext::{set_trusted_types, inserted_script_allowed}`; `document.write` and `innerText` have no binding to check yet; `setAttribute` of `on*` and `srcdoc` is checked since the item "Apply Trusted Types to attribute sinks".
 - [x] (claude session) Extend the page image loader to track detached Image objects created by
   script. The same sync pass discovers connected and detached images. Keep the candidate selection,
   origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
@@ -2444,6 +2444,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   links (self and descendants; the view only with `allow-top-navigation`; `_blank` refused
   without `allow-popups` and otherwise the current-view rule), and `<base target>` for forms and
   links. Tests through `lodestone`.
+- [ ] (claude session) Restrict named-frame targets of frame links to frames the source may
+  navigate (HTML "choose a navigable" with "familiar with" and "allowed to navigate"): today an
+  unsandboxed frame of any origin can navigate any `<iframe name>` of the page by name
+  (`FrameSet::find_named` searches the whole page). Also pass the sandbox flags with
+  `OpenInNewViewRequested` from an `allow-popups` frame unless it has
+  `allow-popups-to-escape-sandbox`. Tests through `lodestone` (`form_targets.rs`).
 
 - [x] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
   The core currently returns SubmissionBlocked::Multipart before building the entry list.
@@ -3680,8 +3686,8 @@ tasks come first.
   core's CSP hook). Enforcement only adds refusals. Directive parsing lives in the core (part 17
   task if missing). Tests through `lodestone`.
   Done: `lode-js` `dom/trusted.js` and `dom/trusted.rs` on the CSP core's directives (part 17
-  item); every listed sink is checked (`trusted_types.rs`), and script `innerText` or text nodes
-  are caught when the script is prepared. `document.write` has no binding at all, so it has
+  item); every listed sink is checked (`trusted_types.rs`), and script text nodes and
+  `setAttribute('src')` are caught when the script is prepared. `document.write` has no binding at all, so it has
   nothing to check yet. Attribute sinks (`on*` handlers, `srcdoc`): see the part 17 item
   "Apply Trusted Types to attribute sinks".
 - [x] (claimed: claude) The Sanitizer API: `Element.setHTML`, `ShadowRoot`-free `Document.parseHTML`, and
