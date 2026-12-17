@@ -676,3 +676,65 @@ fn a_descendant_without_a_starting_rule_does_not_transition_when_its_ancestor_is
     assert_eq!(v.pump(t0).next_wakeup, None);
     assert!(near(px(&v.render(), 10, 10), BLUE));
 }
+
+/// Hides `#p` with a `display` transition, then shows it again in the same frame, in an update
+/// that `full` makes a full restyle: `#p` was rendered all along, so neither it nor its
+/// descendants are taken for shown from `display: none` (the box inside does not restart from
+/// its starting style). The animated restyle that started the hide noted a `display: none`
+/// before-change style for `#p` that was never rendered.
+fn reversed_hide(full: impl FnOnce(&mut View)) {
+    let mut v = load(
+        &format!(
+            "{FADE}<style>#p{{transition:display 1s allow-discrete}}.h{{display:none}}</style>\
+             <style id=s></style><div id=p><div class=f></div></div>"
+        ),
+        false,
+    );
+    let t0 = Instant::now();
+    fades_at(&mut v, t0, &[10]);
+    let t1 = t0 + ms(2000);
+    v.mutate(|d| {
+        let p = d.element_by_id("p").unwrap();
+        d.set_attribute(p, "class", "h");
+    });
+    v.pump(t1);
+    assert!(
+        near(px(&v.render(), 10, 10), BLUE),
+        "hiding, still rendered"
+    );
+    v.mutate(|d| {
+        let p = d.element_by_id("p").unwrap();
+        d.set_attribute(p, "class", "");
+    });
+    full(&mut v);
+    for t in [0, 100, 600] {
+        v.pump(t1 + ms(t));
+        assert!(
+            near(px(&v.render(), 10, 10), BLUE),
+            "at {t} ms: {:?}",
+            px(&v.render(), 10, 10)
+        );
+    }
+}
+
+#[test]
+fn a_hide_reversed_by_a_sheet_change_reverses() {
+    reversed_hide(|v| {
+        v.mutate(|d| {
+            let style = d.element_by_id("s").unwrap();
+            let text = d.create_text(".unused{color:red}");
+            assert!(d.append_child(style, text));
+        });
+    });
+}
+
+#[test]
+fn a_hide_reversed_with_a_resize_reverses() {
+    reversed_hide(|v| {
+        v.resize(ViewConfig {
+            width: 180,
+            height: 200,
+            scale_factor: 1.0,
+        });
+    });
+}

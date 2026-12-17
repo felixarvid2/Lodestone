@@ -110,7 +110,7 @@ pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use supports::css_supports;
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use lode_dom::{Document, NodeId};
@@ -3452,6 +3452,11 @@ pub struct StyledDocument {
     /// examined (a new document, or the list overflowed).
     restyled: Vec<NodeId>,
     restyled_all: bool,
+    /// Elements an incremental restyle showed from `display: none` (their stored style had
+    /// `display: none`, their after-change style does not), until `Transitions::after_style`
+    /// takes them: neither they nor their descendants have a before-change style. At most
+    /// `MAX_NOTED_RESTYLES`; past that, the descendants of the others use their stored styles.
+    shown: HashSet<NodeId>,
 }
 
 impl PseudoSet {
@@ -3612,6 +3617,7 @@ impl StyledDocument {
             pseudo_starting: HashMap::new(),
             restyled: Vec::new(),
             restyled_all: true,
+            shown: HashSet::new(),
         }
     }
     /// Whether some element was computed with a non-initial `transition-*` style (a document
@@ -3633,14 +3639,16 @@ impl StyledDocument {
     ) {
         self.pseudo_before_change.insert((el, which), style);
     }
-    /// Keeps the style `el` had before it was shown from `display: none` (see
-    /// `Transitions::after_style`), unless a before-change style is already kept.
-    pub(crate) fn note_shown(&mut self, el: NodeId, style: SharedStyle) {
-        self.before_change.entry(el).or_insert(style);
+    /// Notes that an incremental restyle showed `el` from `display: none` (see
+    /// [`StyledDocument::shown`]).
+    pub(crate) fn note_shown(&mut self, el: NodeId) {
+        if self.shown.len() < MAX_NOTED_RESTYLES {
+            self.shown.insert(el);
+        }
     }
-    /// Whether before-change styles wait for `Transitions::after_style`.
-    pub(crate) fn has_before_change(&self) -> bool {
-        !self.before_change.is_empty()
+    /// Whether elements shown from `display: none` wait for `Transitions::after_style`.
+    pub(crate) fn has_shown(&self) -> bool {
+        !self.shown.is_empty()
     }
     /// Sets (or, with `None`, forgets) the starting style of `el` (see
     /// [`StyledDocument::starting`]).
@@ -3702,6 +3710,7 @@ impl StyledDocument {
                 std::mem::take(&mut self.starting),
                 std::mem::take(&mut self.pseudo_starting),
             ),
+            std::mem::take(&mut self.shown),
         )
     }
     /// Keeps the styles of `old`, the document a full restyle replaces with this one, as the
@@ -3710,6 +3719,12 @@ impl StyledDocument {
     /// as after an incremental restyle. Before-change styles `old` still held come first. Does
     /// nothing (and costs nothing) when this document has no transition style.
     pub fn keep_before_change(&mut self, old: &mut StyledDocument) {
+        // Shown elements noted before the full restyle stay noted (the replaced styles say the
+        // same of the others).
+        if !old.shown.is_empty() {
+            let shown = std::mem::take(&mut old.shown);
+            self.shown.extend(shown);
+        }
         if !self.has_transitions {
             return;
         }

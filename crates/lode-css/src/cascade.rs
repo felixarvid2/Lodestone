@@ -3875,12 +3875,12 @@ impl<'a, 'o> Pass<'a, 'o> {
         self.index.has_first_line
     }
 
-    /// Whether a budget or cap that makes results depend on the walk order was hit.
     /// Whether any `@starting-style` rule applies to this pass.
     pub(crate) fn has_starting(&self) -> bool {
         self.index.has_starting
     }
 
+    /// Whether a budget or cap that makes results depend on the walk order was hit.
     pub(crate) fn capped(&self) -> bool {
         self.capped
             || self.budget.exhausted()
@@ -4720,9 +4720,9 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => (false, out.replace(el, style)),
         };
         // Shown from `display: none` (an incremental restyle; the stored style is the one
-        // rendered, with the animated values): its style before is kept for
-        // `Transitions::after_style`, which then knows that neither it nor its descendants had
-        // a before-change style (CSS Transitions 2 §3.3). The after-change `display` decides:
+        // rendered, with the animated values): noted for `Transitions::after_style`, which then
+        // knows that neither it nor its descendants had a before-change style (CSS Transitions
+        // 2 §3.3). The after-change `display` decides:
         // an element hiding with a `display` transition is rendered, but not shown.
         let hidden = computed.display == crate::Display::None;
         let after_display = match out.anim_base(el, Prop::Display) {
@@ -4733,8 +4733,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             && old
                 .as_ref()
                 .is_some_and(|o| o.display == crate::Display::None);
-        if shown && let Some(o) = &old {
-            out.note_shown(el, o.clone());
+        if shown {
+            out.note_shown(el);
         }
         // A kept earlier allocation is only equal to the result, not a copy of it: children
         // compare their parent by id, so it gets an id of its own and is not offered.
