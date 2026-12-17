@@ -223,6 +223,18 @@ pub(crate) fn stack_is_page(ctx: &Context) -> bool {
     })
 }
 
+/// The location in effect when every frame on the stack is the page's ([`stack_is_page`]);
+/// otherwise muted, or unknown when no location is in effect. For callbacks the host's own JS
+/// registers on behalf of whatever script called it.
+pub(crate) fn stack_location(ctx: &Context) -> Option<ScriptLocation> {
+    let current = current(ctx)?;
+    if stack_is_page(ctx) {
+        Some(current)
+    } else {
+        Some(muted())
+    }
+}
+
 /// A muted location (`Script error.` for the page and the host).
 fn muted() -> ScriptLocation {
     ScriptLocation {
