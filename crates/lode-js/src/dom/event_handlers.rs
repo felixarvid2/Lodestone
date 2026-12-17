@@ -10,13 +10,15 @@
 //!   **lazily**, the first time the handler is called or read, as `new Function("event", source)`
 //!   (so `event` is in scope; the `with (element)` / form / document scope chain of the standard
 //!   is not built, a documented deviation) and then becomes [`HandlerValue::Func`].
-//! - A compile error is reported to the host (a listener error) and leaves the handler `null`.
-//! - Each value keeps the [`Origin`] its errors are reported with (see
-//!   [`events::report_listener_exception`]): a function assigned to an `on*` property has the
-//!   script location of the assignment; a content attribute has the document's URL and is muted
-//!   only when it was set, or first seen, while a muted script ran. The origin belongs to the
+//! - A compile error leaves the handler `null` (reported as below).
+//! - Each value keeps an [`Origin`] (see [`events::report_listener_exception`]): a function
+//!   assigned to an `on*` property has the script location of the assignment, and its errors
+//!   follow the origin of the function's code when it can be told (`crate::origin`); a content
+//!   attribute has the document's URL and is muted only when it was set, or first seen, while a
+//!   muted script ran, and its compiled handler keeps that origin. The origin belongs to the
 //!   value, not to the listener slot, so a muted script that replaces the page's handler is
-//!   muted.
+//!   muted. A compile error found by a dispatch is reported at `window` under the attribute's
+//!   origin; one found by the IDL getter goes to the host only.
 //! - The page's policy decides whether inline handlers may be compiled
 //!   ([`crate::JsContext::set_inline_handlers_allowed`]): inline handlers are inline script, the
 //!   same `'unsafe-inline'` rule as `<script>`. A blocked handler is left `null` and reported
@@ -169,7 +171,11 @@ pub(super) fn handler_type(name: &str) -> Option<&'static str> {
 pub(super) enum HandlerValue {
     /// `null`.
     None,
+    /// A function assigned to the IDL attribute, with the location of the assignment. Its
+    /// errors follow the origin of its code ([`call_origin`]).
     Func(JsObject, Origin),
+    /// A compiled content attribute: the host compiled it, so it keeps the attribute's origin.
+    Compiled(JsObject, Origin),
     /// An uncompiled content attribute.
     Raw(String, Origin),
 }
@@ -178,7 +184,27 @@ pub(super) enum HandlerValue {
 pub(super) fn origin(cell: &Gc<GcRefCell<HandlerValue>>) -> Origin {
     match &*cell.borrow() {
         HandlerValue::None => Origin::default(),
-        HandlerValue::Func(_, o) | HandlerValue::Raw(_, o) => o.clone(),
+        HandlerValue::Func(_, o) | HandlerValue::Compiled(_, o) | HandlerValue::Raw(_, o) => {
+            o.clone()
+        }
+    }
+}
+
+/// The origin errors of calling the handler's function `f` are reported with: the attribute's
+/// for a compiled content attribute, else the origin of the function's code (see
+/// `crate::origin`), with the assignment's location for code that cannot be told.
+pub(super) fn call_origin(
+    ctx: &Context,
+    cell: &Gc<GcRefCell<HandlerValue>>,
+    f: &JsObject,
+) -> Origin {
+    let assigned = match &*cell.borrow() {
+        HandlerValue::Func(_, o) => Some(o.0.clone()),
+        _ => None,
+    };
+    match assigned {
+        Some(location) => Origin(crate::origin::resolve(ctx, f, location)),
+        None => origin(cell),
     }
 }
 
@@ -329,42 +355,74 @@ pub(super) fn ensure_for_dispatch(shared: &Rc<Shared>, recv: &Recv, ty: &str) {
 
 /// The function a handler listener calls, compiling a content attribute on first use. `None`
 /// when the handler is `null` or could not be compiled.
+/// Outside a dispatch (the IDL getter) a compile error goes to the host only, muted when the
+/// attribute's origin is not the page's: there is no driver here to dispatch the `ErrorEvent`.
 pub(super) fn resolve(
     shared: &Rc<Shared>,
     ctx: &mut Context,
     cell: &Gc<GcRefCell<HandlerValue>>,
 ) -> JsResult<Option<JsObject>> {
-    let value = cell.borrow().clone();
-    match &value {
-        HandlerValue::None => Ok(None),
-        HandlerValue::Func(f, _) => Ok(Some(f.clone())),
-        HandlerValue::Raw(src, origin) => {
-            let compiled = compile(shared, ctx, src);
-            *cell.borrow_mut() = match &compiled {
-                Some(f) => HandlerValue::Func(f.clone(), origin.clone()),
-                None => HandlerValue::None,
+    match resolve_for_dispatch(shared, ctx, cell)? {
+        Ok(f) => Ok(f),
+        Err((error, origin)) => {
+            let message = if origin.0.as_ref().is_some_and(|l| !l.muted) {
+                match crate::convert_error(boa_engine::JsError::from_opaque(error)) {
+                    crate::JsError::Thrown(m) => m,
+                    other => other.to_string(),
+                }
+            } else {
+                events::MUTED_MESSAGE.to_owned()
             };
-            Ok(compiled)
+            shared.events.report_error(message);
+            Ok(None)
         }
     }
 }
 
-/// `new Function("event", src)` under the page's policy and the context's source limits; reports
-/// a failure to the host.
-fn compile(shared: &Rc<Shared>, ctx: &mut Context, src: &str) -> Option<JsObject> {
+/// The function a handler listener calls, compiling a content attribute on first use. A compile
+/// error is returned with the attribute's origin, for the caller to report at `window` (HTML:
+/// "report an exception" when getting the current value of the event handler); the handler is
+/// `null` afterwards.
+pub(super) fn resolve_for_dispatch(
+    shared: &Rc<Shared>,
+    ctx: &mut Context,
+    cell: &Gc<GcRefCell<HandlerValue>>,
+) -> JsResult<Result<Option<JsObject>, (JsValue, Origin)>> {
+    let value = cell.borrow().clone();
+    match &value {
+        HandlerValue::None => Ok(Ok(None)),
+        HandlerValue::Func(f, _) | HandlerValue::Compiled(f, _) => Ok(Ok(Some(f.clone()))),
+        HandlerValue::Raw(src, origin) => {
+            let compiled = compile(shared, ctx, src);
+            *cell.borrow_mut() = match &compiled {
+                Ok(f) => HandlerValue::Compiled(f.clone(), origin.clone()),
+                Err(_) => HandlerValue::None,
+            };
+            Ok(match compiled {
+                Ok(f) => Ok(Some(f)),
+                Err(None) => Ok(None),
+                Err(Some(error)) => Err((error, origin.clone())),
+            })
+        }
+    }
+}
+
+/// `new Function("event", src)` under the page's policy and the context's source limits. A
+/// blocked handler is `Err(None)` (reported to the host as blocked), one that does not compile
+/// `Err(Some(error))`.
+fn compile(shared: &Rc<Shared>, ctx: &mut Context, src: &str) -> Result<JsObject, Option<JsValue>> {
     if !shared.events.inline_allowed() {
         shared.events.report_blocked();
         super::reporting::handler_denied(ctx, src);
-        return None;
+        return Err(None);
     }
     let lim = shared.events.limits();
     if src.len() > lim.max_source_bytes
         || !crate::check_nesting(src, lim.max_nesting, lim.max_operator_run)
     {
-        shared.events.report_error(
-            "SyntaxError: an event handler attribute is too large or nests too deeply".into(),
-        );
-        return None;
+        let error = boa_engine::JsNativeError::syntax()
+            .with_message("an event handler attribute is too large or nests too deeply");
+        return Err(boa_engine::JsError::from(error).into_opaque(ctx).ok());
     }
     // The intrinsic constructor: page script cannot replace it.
     let function = ctx.intrinsics().constructors().function().constructor();
@@ -377,17 +435,16 @@ fn compile(shared: &Rc<Shared>, ctx: &mut Context, src: &str) -> Option<JsObject
     crate::event_loop::compiling_handler(ctx, true);
     let result = function.construct(&args, None, ctx);
     crate::event_loop::compiling_handler(ctx, false);
-    match result {
-        Ok(f) => Some(f),
-        Err(e) => {
-            let message = match crate::convert_error(e) {
-                crate::JsError::Thrown(m) => m,
-                other => other.to_string(),
-            };
-            shared.events.report_error(message);
+    result.map_err(|e| match e.clone().into_opaque(ctx) {
+        Ok(v) => Some(v),
+        // A limit, not a value: the host learns of it, nothing is dispatched.
+        Err(_) => {
+            shared
+                .events
+                .report_error(crate::convert_error(e).to_string());
             None
         }
-    }
+    })
 }
 
 /// The `Recv` of the receiver of an IDL handler accessor for `ty` (an element, the document, or

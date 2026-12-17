@@ -1,0 +1,414 @@
+//! Which script a function's code came from.
+//!
+//! Errors of a callback (a listener, an event handler, a timer, an animation frame callback, a
+//! promise reaction, a `queueMicrotask` or `MutationObserver` callback) are reported under the
+//! origin of the callback's **code**, not of the script that registered it: a function a muted
+//! script (cross-origin, loaded without CORS) created stays muted when page script registers it,
+//! and a page function stays the page's when a muted script registers it.
+//!
+//! Every classic script and module the host evaluates under a known [`ScriptLocation`] is parsed
+//! with an opaque Boa source path, `lodestone:script:<n>`, that indexes a per-context table of
+//! locations ([`Origins`]). Boa copies a script's path into the code block of every function
+//! compiled from it, so [`code_of`] finds the location of any ordinary function from its code
+//! block alone, without running script. The path is opaque on purpose: Boa prints it in error
+//! text and in the page-visible `stack`, so it must not carry a URL. Host-facing error text puts
+//! Boa's usual `unknown at ` back in its place ([`clean`]).
+//!
+//! Not every callable has such a path:
+//!
+//! - A bound function is followed to its target (at most [`MAX_UNWRAP`] times).
+//! - A native function has no code of its own: it takes the registration's origin, as before.
+//! - Code that `eval` or the `Function` constructors compiled has no path that leads back to
+//!   its creator (Boa gives it `eval at ` or none). Its origin is the registration's, unless a
+//!   caller that was not attributed page script ever compiled a string in this context
+//!   ([`note_compile`]): from then on such code could be a muted script's, so it is muted unless
+//!   the registration is muted already.
+//! - A `Proxy` (Boa keeps its target and handler private, and its traps may be anyone's), the
+//!   host's base frame and any other callable are opaque: the registration's origin, but muted
+//!   once a muted script has run in this context.
+//!
+//! The host's own frame (`lodestone:base-frame`) is never in the table, so it never counts as a
+//! page or muted origin.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use boa_engine::builtins::function::{BoundFunction, OrdinaryFunction};
+use boa_engine::native_function::NativeFunctionObject;
+use boa_engine::vm::SourcePath;
+use boa_engine::{Context, JsObject};
+
+use crate::event_loop::{CurrentLocation, ScriptLocation};
+
+/// The source path prefix of attributed scripts.
+const PREFIX: &str = "lodestone:script:";
+/// Most distinct locations a context attributes; later scripts run without a path (their
+/// functions are then dynamic code, see the module docs).
+const MAX_LOCATIONS: usize = 4096;
+/// Most bound functions followed to their target.
+pub(crate) const MAX_UNWRAP: usize = 64;
+
+/// The table of script locations of a context, and what has run in it.
+#[derive(Default)]
+pub(crate) struct Origins {
+    locations: RefCell<Vec<ScriptLocation>>,
+    index: RefCell<HashMap<ScriptLocation, usize>>,
+    /// A muted script has run in this context.
+    muted_ran: Cell<bool>,
+    /// Code that may not be the page's own compiled a string (`eval`, `Function`).
+    dynamic_tainted: Cell<bool>,
+}
+
+/// What kind of code a callable runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Code {
+    /// Code of an attributed script.
+    Script(ScriptLocation),
+    /// A native function.
+    Native,
+    /// Code from `eval` or a `Function` constructor, or from a script parsed without a path.
+    Dynamic,
+    /// A proxy, the base frame, or anything else whose code cannot be told.
+    Opaque,
+}
+
+impl Origins {
+    /// The source path of a script evaluated under `location`; `None` once the table is full.
+    fn path_for(&self, location: &ScriptLocation) -> Option<PathBuf> {
+        // Every muted script shares one entry, whatever its URL: the index is visible in the
+        // page's `stack`, so a per-URL index would tell the page which URL a cross-origin load
+        // ended at (its final URL after redirects). A muted location's URL is never reported.
+        let canonical;
+        let location = if location.muted {
+            self.muted_ran.set(true);
+            canonical = muted();
+            &canonical
+        } else {
+            location
+        };
+        let mut index = self.index.borrow_mut();
+        let i = match index.get(location) {
+            Some(i) => *i,
+            None => {
+                let mut locations = self.locations.borrow_mut();
+                if locations.len() >= MAX_LOCATIONS {
+                    // The script's functions will look like dynamic code: if it is muted, such
+                    // code can no longer be told apart from a muted script's.
+                    if location.muted {
+                        self.dynamic_tainted.set(true);
+                    }
+                    return None;
+                }
+                locations.push(location.clone());
+                index.insert(location.clone(), locations.len() - 1);
+                locations.len() - 1
+            }
+        };
+        Some(PathBuf::from(format!("{PREFIX}{i}")))
+    }
+
+    fn lookup(&self, path: &SourcePath) -> Code {
+        match path {
+            SourcePath::Path(p) => p
+                .to_str()
+                .and_then(|p| p.strip_prefix(PREFIX))
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|i| self.locations.borrow().get(i).cloned())
+                .map_or(Code::Opaque, Code::Script),
+            SourcePath::None | SourcePath::Eval | SourcePath::Json => Code::Dynamic,
+        }
+    }
+}
+
+/// Installs the table (once per context).
+pub(crate) fn install(ctx: &mut Context) {
+    if ctx.get_data::<Rc<Origins>>().is_none() {
+        ctx.insert_data(Rc::new(Origins::default()));
+    }
+}
+
+fn origins(ctx: &Context) -> Option<Rc<Origins>> {
+    ctx.get_data::<Rc<Origins>>().cloned()
+}
+
+/// The location in effect (the event loop's), if any.
+pub(crate) fn current(ctx: &Context) -> Option<ScriptLocation> {
+    ctx.get_data::<CurrentLocation>()
+        .and_then(|c| c.0.try_borrow().ok().and_then(|l| l.clone()))
+}
+
+/// Replaces the location in effect; returns the previous one.
+pub(crate) fn set_current(
+    ctx: &Context,
+    location: Option<ScriptLocation>,
+) -> Option<ScriptLocation> {
+    ctx.get_data::<CurrentLocation>()
+        .and_then(|c| {
+            c.0.try_borrow_mut()
+                .ok()
+                .map(|mut l| std::mem::replace(&mut *l, location))
+        })
+        .flatten()
+}
+
+/// The source path for a script evaluated now: from the location in effect, `None` without one.
+pub(crate) fn script_path(ctx: &Context) -> Option<PathBuf> {
+    let location = current(ctx)?;
+    origins(ctx)?.path_for(&location)
+}
+
+/// What code `f` runs (see the module docs). Reads internal slots only: no script runs.
+pub(crate) fn code_of(ctx: &Context, f: &JsObject) -> Code {
+    let Some(table) = origins(ctx) else {
+        return Code::Opaque;
+    };
+    let mut f = f.clone();
+    let mut bound = false;
+    for _ in 0..=MAX_UNWRAP {
+        let target = f
+            .downcast_ref::<BoundFunction>()
+            .map(|b| b.target_function().clone());
+        if let Some(target) = target {
+            f = target;
+            bound = true;
+            continue;
+        }
+        if let Some(code) = f
+            .downcast_ref::<OrdinaryFunction>()
+            .map(|o| table.lookup(o.codeblock().path()))
+        {
+            return code;
+        }
+        if f.is::<NativeFunctionObject>() {
+            // A bound native calls what it was bound to (`Function.prototype.call.bind(f)`),
+            // whoever's that is.
+            return if bound { Code::Opaque } else { Code::Native };
+        }
+        return Code::Opaque;
+    }
+    Code::Opaque
+}
+
+/// The code of the innermost running frame, `None` when no script frame runs (the base frame
+/// alone, or nothing).
+pub(crate) fn caller(ctx: &Context) -> Option<Code> {
+    let table = origins(ctx)?;
+    let frame = ctx.stack_trace().next()?;
+    let path = &frame.position().path;
+    if crate::base_frame::is_base(path) {
+        return None;
+    }
+    Some(table.lookup(path))
+}
+
+/// Whether every script frame on the stack is the page's: each frame's code resolves (see
+/// [`resolve_code`], with the location in effect standing in) to an unmuted location. Code that
+/// may be a muted script's (muted script code, `eval` or `Function` code once a muted script may
+/// have made it, opaque code once a muted script ran) or of unknown origin anywhere on the stack
+/// makes this false.
+pub(crate) fn stack_is_page(ctx: &Context) -> bool {
+    let Some(table) = origins(ctx) else {
+        return false;
+    };
+    let current = current(ctx);
+    if !current.as_ref().is_some_and(|l| !l.muted) {
+        return false;
+    }
+    ctx.stack_trace().all(|frame| {
+        let path = &frame.position().path;
+        crate::base_frame::is_base(path)
+            || resolve_code(ctx, table.lookup(path), current.clone()).is_some_and(|l| !l.muted)
+    })
+}
+
+/// A muted location (`Script error.` for the page and the host).
+fn muted() -> ScriptLocation {
+    ScriptLocation {
+        filename: Rc::from(""),
+        muted: true,
+    }
+}
+
+/// The location errors of `code` are reported under, `registered` being the location in effect
+/// when it was registered.
+pub(crate) fn resolve_code(
+    ctx: &Context,
+    code: Code,
+    registered: Option<ScriptLocation>,
+) -> Option<ScriptLocation> {
+    let table = origins(ctx);
+    let suspect = match code {
+        Code::Script(l) => return Some(l),
+        Code::Native => return registered,
+        Code::Dynamic => table.is_none_or(|t| t.dynamic_tainted.get()),
+        Code::Opaque => table.is_none_or(|t| t.muted_ran.get()),
+    };
+    if suspect && !registered.as_ref().is_some_and(|l| l.muted) {
+        return Some(muted());
+    }
+    registered
+}
+
+/// The location errors of calling `f` are reported under (see [`resolve_code`]).
+pub(crate) fn resolve(
+    ctx: &Context,
+    f: &JsObject,
+    registered: Option<ScriptLocation>,
+) -> Option<ScriptLocation> {
+    let code = code_of(ctx, f);
+    resolve_code(ctx, code, registered)
+}
+
+/// The registration location of a callback registered now: the location of the calling frame's
+/// code when it is an attributed script. When it is not (the host's own JS, `eval` or `Function`
+/// code, which may run on behalf of any script), only a muted location in effect is kept, else
+/// the origin is unknown. With no script frame, the location in effect. Used for promise
+/// reactions and `queueMicrotask`, whose native callbacks (the continuation of an `await`) have
+/// no code of their own.
+pub(crate) fn registration(ctx: &Context) -> Option<ScriptLocation> {
+    match caller(ctx) {
+        Some(Code::Script(l)) => Some(l),
+        Some(_) => current(ctx).filter(|l| l.muted),
+        None => current(ctx),
+    }
+}
+
+/// `eval` or a `Function` constructor compiles a string now. Unless the caller is attributed
+/// page script, or dynamic code made while nothing else had compiled strings and while a page
+/// location is in effect, code made from strings can no longer be told apart from a muted
+/// script's. A muted location in effect always counts (a native the muted script registered,
+/// such as `Function` itself, has no frame of its own).
+pub(crate) fn note_compile(ctx: &Context) {
+    let Some(table) = origins(ctx) else { return };
+    let current = current(ctx);
+    let page = !current.as_ref().is_some_and(|l| l.muted)
+        && match caller(ctx) {
+            Some(Code::Script(l)) => !l.muted,
+            Some(Code::Dynamic) => current.is_some() && !table.dynamic_tainted.get(),
+            Some(Code::Native | Code::Opaque) | None => false,
+        };
+    if !page {
+        table.dynamic_tainted.set(true);
+    }
+}
+
+/// Error text for the host: Boa's `unknown at ` in place of the opaque script paths.
+pub(crate) fn clean(text: String) -> String {
+    if !text.contains(PREFIX) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(PREFIX) {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + PREFIX.len()..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            out.push_str(PREFIX);
+        } else {
+            out.push_str("unknown at ");
+        }
+        rest = &tail[digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use boa_engine::{JsObject, Script, Source};
+
+    use super::{Code, clean, code_of, origins, resolve_code, script_path};
+    use crate::event_loop::{CurrentLocation, ScriptLocation};
+    use crate::{JsContext, Limits};
+
+    fn function(c: &mut JsContext, path: Option<&Path>) -> JsObject {
+        let src = Source::from_bytes("(function () { return 1; })");
+        let script = match path {
+            Some(p) => Script::parse(src.with_path(p), None, &mut c.ctx),
+            None => Script::parse(src, None, &mut c.ctx),
+        };
+        script
+            .unwrap()
+            .evaluate(&mut c.ctx)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    fn location(filename: &str, muted: bool) -> ScriptLocation {
+        ScriptLocation {
+            filename: Rc::from(filename),
+            muted,
+        }
+    }
+
+    #[test]
+    fn the_base_frame_is_never_a_page_or_muted_origin() {
+        let mut c = JsContext::new(Limits::default());
+        let cell = Rc::new(RefCell::new(Some(location("https://a.test/", false))));
+        c.ctx.insert_data(CurrentLocation(cell.clone()));
+        let page_path = script_path(&c.ctx).unwrap();
+        let page = function(&mut c, Some(&page_path));
+        assert_eq!(
+            code_of(&c.ctx, &page),
+            Code::Script(location("https://a.test/", false))
+        );
+        let base = function(&mut c, Some(Path::new(crate::base_frame::PATH)));
+        assert_eq!(code_of(&c.ctx, &base), Code::Opaque);
+        // A path that looks like ours but names no entry is opaque too.
+        let forged = function(&mut c, Some(Path::new("lodestone:script:999")));
+        assert_eq!(code_of(&c.ctx, &forged), Code::Opaque);
+        let dynamic = function(&mut c, None);
+        assert_eq!(code_of(&c.ctx, &dynamic), Code::Dynamic);
+        // Opaque code takes the registration until a muted script ran, then it is muted.
+        let page_loc = Some(location("https://a.test/", false));
+        assert_eq!(
+            resolve_code(&c.ctx, Code::Opaque, page_loc.clone()),
+            page_loc
+        );
+        *cell.borrow_mut() = Some(location("https://b.test/x.js", true));
+        let muted_path = script_path(&c.ctx).unwrap();
+        assert_ne!(muted_path, page_path);
+        assert!(origins(&c.ctx).unwrap().muted_ran.get());
+        let resolved = resolve_code(&c.ctx, Code::Opaque, page_loc).unwrap();
+        assert!(resolved.muted && resolved.filename.is_empty());
+        assert_eq!(
+            resolve_code(&c.ctx, Code::Opaque, None).map(|l| l.muted),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_muted_script_past_the_table_cap_taints_dynamic_code() {
+        let mut c = JsContext::new(Limits::default());
+        let cell = Rc::new(RefCell::new(None));
+        c.ctx.insert_data(CurrentLocation(cell.clone()));
+        for i in 0..super::MAX_LOCATIONS {
+            *cell.borrow_mut() = Some(location(&format!("https://a.test/{i}.js"), false));
+            assert!(script_path(&c.ctx).is_some());
+        }
+        let page = Some(location("https://a.test/0.js", false));
+        assert_eq!(resolve_code(&c.ctx, Code::Dynamic, page.clone()), page);
+        *cell.borrow_mut() = Some(location("https://b.test/x.js", true));
+        assert_eq!(script_path(&c.ctx), None);
+        let resolved = resolve_code(&c.ctx, Code::Dynamic, page).unwrap();
+        assert!(resolved.muted);
+    }
+
+    #[test]
+    fn clean_restores_unknown_positions() {
+        assert_eq!(
+            clean("Error: x (lodestone:script:12:1:5)\n    at f (lodestone:script:0:3:4)".into()),
+            "Error: x (unknown at :1:5)\n    at f (unknown at :3:4)"
+        );
+        assert_eq!(clean("lodestone:script:x".into()), "lodestone:script:x");
+    }
+}

@@ -784,22 +784,26 @@ Muted errors expose only "Script error.", an empty filename, zero coordinates an
 Coordinates refer to the script source and default to zero when Boa supplies no position.
 Exceptions thrown by DOM listeners and event handlers are reported the same way, right
 away, and dispatch goes on with the next listener. Their filename and muted flag come
-from the listener's origin: the script location in effect when it was registered with
-`addEventListener` or assigned to an `on*` property (a content attribute has the
-document's URL, muted only if a muted script set it with `setAttribute` or its handler was
-first created while one ran; markup a muted script inserted with `innerHTML` is usually
-materialized later with the page's origin, and the page can read that source anyway). A listener whose origin is unknown
-is muted for the page and reported in full only to the embedder. An `error` listener or
-`onerror` that throws while the `ErrorEvent` is dispatched is reported only to the
-embedder (HTML's error reporting mode), so it cannot recurse. Promise jobs and observer
-callbacks run with an unknown location (a muted task keeps its muted one), as do the
-layout observers delivered after layout and fetch completions: a reaction can belong to
-any script, so listeners registered from one are muted for the page. An exception
-that comes out of the checkpoint (a promise job or an observer callback) is reported
-with an unknown origin as well: `Script error.` for the page, the full message for the
-embedder unless the task is muted. Not yet covered: a
-function created by a muted script but registered by a same-origin one takes the
-registering script's origin.
+from the origin of the function's code (`lode-js` `origin.rs`): scripts and modules evaluated
+under a known location are parsed with an opaque source path that indexes a per-context table,
+so a function a muted script created stays muted when the page registers it, and a page
+function stays the page's when a muted script registers it. Bound functions are followed to
+their target, a `handleEvent` function is settled after the driver looked it up, natives keep
+the registration's location (at `addEventListener` or the `on*` assignment; a content attribute
+has the document's URL, muted only if a muted script set it with `setAttribute` or its handler
+was first created while one ran; markup a muted script inserted with `innerHTML` is usually
+materialized later with the page's origin, and the page can read that source anyway). Code
+from `eval` or `Function` and proxies keep the registration's location until a muted script may
+have made them, then they are muted. A listener whose origin is unknown is muted for the page
+and reported in full only to the embedder. An `error` listener or `onerror` that throws while
+the `ErrorEvent` is dispatched is reported only to the embedder (HTML's error reporting mode),
+so it cannot recurse. Timers, animation frames, promise reactions, `queueMicrotask` and
+`MutationObserver` callbacks follow the same rule; each microtask job runs under the origin of
+its callback's code, and an exception that comes out of the checkpoint is reported under the
+location of the job that threw (the page's own in full, a muted script's as `Script error.`).
+Custom element reactions and layout observers delivered after layout and fetch completions run
+with an unknown location. A content attribute that does not compile is reported at `window`
+under the attribute's origin when a dispatch compiles it.
 
 ### Timers and the frame loop (`View::pump`)
 

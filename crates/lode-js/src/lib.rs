@@ -49,6 +49,7 @@ pub mod console;
 pub mod dom;
 pub mod event_loop;
 pub mod modules;
+mod origin;
 
 pub use console::ConsoleLevel;
 pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
@@ -182,8 +183,12 @@ pub struct JsContext {
     /// preserves identity. It never crosses the realm or the worker boundary.
     last_throw: Option<JsValue>,
     /// The error of the last evaluation came out of the microtask checkpoint (a promise job or
-    /// an observer callback), not from the script itself: its origin is unknown.
+    /// an observer callback), not from the script itself: it is reported under the location of
+    /// its job ([`Self::checkpoint_job`]), else as unknown.
     checkpoint_error: bool,
+    /// The job whose error [`Self::checkpoint_error`] is, when a promise job or observer callback
+    /// threw: its location (that of the code it called) and the thrown value.
+    checkpoint_job: Option<event_loop::JobError>,
     /// The bounded promise-job queue, when the context belongs to an [`EventLoop`].
     micro: Option<Rc<event_loop::Microtasks>>,
     /// Promises rejected without a handler (only under an [`EventLoop`]).
@@ -245,6 +250,7 @@ impl JsContext {
         modules: Rc<modules::WebModuleLoader>,
     ) -> Self {
         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
+        origin::install(&mut ctx);
         let base = base_frame::BaseFrame::install(&mut ctx).expect("the base frame installs");
         let rt = ctx.runtime_limits_mut();
         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
@@ -256,6 +262,7 @@ impl JsContext {
             poisoned: false,
             last_throw: None,
             checkpoint_error: false,
+            checkpoint_job: None,
             micro,
             rejections: None,
             dom: None,
@@ -316,6 +323,7 @@ impl JsContext {
     pub fn eval_module(&mut self, key: &str, meta_url: &str) -> Result<(), JsError> {
         self.last_throw = None;
         self.checkpoint_error = false;
+        self.checkpoint_job = None;
         let result = self.eval_module_inner(key, meta_url);
         self.set_current_script(None);
         if let Some(d) = &self.dom {
@@ -592,6 +600,7 @@ impl JsContext {
     pub fn eval(&mut self, source: &str) -> Result<Value, JsError> {
         self.last_throw = None;
         self.checkpoint_error = false;
+        self.checkpoint_job = None;
         let result = self.eval_inner(source);
         // Also clear it on syntax errors and early limits.
         self.set_current_script(None);
@@ -619,12 +628,18 @@ impl JsContext {
         ) {
             return Err(JsError::TooDeeplyNested);
         }
-        let script = Script::parse(Source::from_bytes(source.as_bytes()), None, &mut self.ctx)
-            .map_err(|e| {
-                let message = e.to_string();
-                self.last_throw = e.into_opaque(&mut self.ctx).ok();
-                JsError::Syntax(message)
-            })?;
+        // The script's code is attributed to the location in effect (see the `origin` module).
+        let path = origin::script_path(&self.ctx);
+        let src = Source::from_bytes(source.as_bytes());
+        let parsed = match &path {
+            Some(p) => Script::parse(src.with_path(p), None, &mut self.ctx),
+            None => Script::parse(src, None, &mut self.ctx),
+        };
+        let script = parsed.map_err(|e| {
+            let message = e.to_string();
+            self.last_throw = e.into_opaque(&mut self.ctx).ok();
+            JsError::Syntax(message)
+        })?;
         let start = Instant::now();
         let deadline = self.limits.deadline.map(|d| start + d);
         let budget = self.limits.budget.max(1);
@@ -691,16 +706,22 @@ impl JsContext {
     }
 
     /// Whether the error of the last evaluation came out of the microtask checkpoint (promise
-    /// jobs, observer callbacks), whose origin is unknown. Cleared by the next evaluation.
+    /// jobs, observer callbacks, custom element reactions). Cleared by the next evaluation.
     pub(crate) fn checkpoint_error(&self) -> bool {
         self.checkpoint_error
     }
 
-    /// The microtask checkpoint. Promise jobs and observer callbacks run with an **unknown**
-    /// script location: a reaction can belong to any script (a cross-origin script loaded
-    /// without CORS can attach one to a promise a page task settles), so the timers and DOM
-    /// listeners they register get no origin, and listener errors are muted for the page (see
-    /// `dom/events.rs`). A muted task keeps its muted location (never less strict than before).
+    /// The job a checkpoint error came from, when it was a promise job or an observer callback
+    /// (see [`event_loop::JobError`]); `None` for other checkpoint errors, whose origin is
+    /// unknown. Taken once.
+    pub(crate) fn take_checkpoint_job(&mut self) -> Option<event_loop::JobError> {
+        self.checkpoint_job.take()
+    }
+
+    /// The microtask checkpoint. Every job starts under an **unknown** script location (a muted
+    /// task keeps its muted one): a job can belong to any script. A promise reaction,
+    /// `queueMicrotask` or `MutationObserver` callback then sets the location of its code (see
+    /// the `origin` module), which what it registers inherits and its error is reported with.
     /// The task's own location is restored afterwards for its error report.
     fn drain_jobs(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
         let cell = self
@@ -775,6 +796,10 @@ impl JsContext {
         };
         micro.begin(deadline);
         let r = self.base.run(&mut self.ctx, run_jobs).and_then(|r| r);
+        let job = micro.take_error();
+        if r.is_err() && self.checkpoint_job.is_none() {
+            self.checkpoint_job = job;
+        }
         if let Some(stop) = micro.take_stop() {
             // Jobs were dropped or abandoned: promise state is no longer consistent.
             self.poisoned = true;
@@ -796,7 +821,7 @@ impl JsContext {
             JsVariant::Float64(r) => Value::Number(r),
             JsVariant::String(s) => Value::String(s.to_std_string_escaped()),
             // `display` renders without running script (no getters, no `toString` overrides).
-            _ => Value::Other(base_frame::clean(v.display().to_string())),
+            _ => Value::Other(origin::clean(base_frame::clean(v.display().to_string()))),
         })
     }
 }
@@ -865,9 +890,9 @@ pub(crate) fn convert_error(e: BoaError) -> JsError {
         });
     }
     if let Some(m) = dom::describe_exception(&e) {
-        return JsError::Thrown(m);
+        return JsError::Thrown(origin::clean(m));
     }
-    JsError::Thrown(base_frame::clean(e.to_string()))
+    JsError::Thrown(origin::clean(base_frame::clean(e.to_string())))
 }
 
 #[cfg(test)]

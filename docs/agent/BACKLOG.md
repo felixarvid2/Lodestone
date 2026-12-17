@@ -2613,13 +2613,21 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   muted for the page (fail closed). Error reporting mode stops recursion, the `ErrorEvent` runs
   under the deadline. `lode-js/tests/listener_errors.rs`, `lodestone/tests/script_sources.rs`,
   `docs/SECURITY_MODEL.md` (Events).
-- [ ] (claude session) Track the origin of each function, not of its registration: a function a
+- [x] (claude session) Track the origin of each function, not of its registration: a function a
   muted script created but page script registered takes the page's origin (equivalent today,
   since the page can call it in `try`/`catch`, but it should follow the code). Check the Boa
   source path of the function's code block, including bound functions, proxies, `handleEvent`
   objects and code from `eval`/`Function`. Then report the page's own microtask errors in full
   again, with a location per job and observer. Report compile errors of `on*` content attributes
   at `window` under the attribute's origin too.
+  Done: `lode-js` `origin.rs` (opaque `lodestone:script:<n>` source paths, a per-context table)
+  for listeners, `handleEvent`, `on*` values, timers, frames, reactions, `queueMicrotask` and
+  observers; checkpoint errors are reported per job; attribute compile errors at `window` in a
+  dispatch. Boa hides proxy internals and the creator of `eval`/`Function` code, so both keep
+  the registration only until a muted script may have made them, then they are muted. Remaining:
+  a compile error the IDL getter causes goes to the embedder only (no driver to dispatch it);
+  reactions registered from `eval`/`Function` code or the host's JS (an `await` in page `eval`
+  code, a shim's `queueMicrotask`) run with an unknown origin, as before.
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
