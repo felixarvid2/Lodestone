@@ -2322,27 +2322,39 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   presentational hint below author rules; browsers use the average character width, `ch` is the
   advance of `0`), a textarea `cols` x `rows` (default 20 x 2, line-height 1.2), checkbox and radio
   13 x 13, a button or `input type=submit | reset | button` its label (`value`, else "Submit" /
-  "Reset"), a select the selected option's label plus the arrow room. Content: the value (a password as
+  "Reset"), a drop-down select the selected option's label plus the arrow room, a list box (`multiple`
+  or `size` above 1) `box-sizing: content-box`, `line-height: 1.2` and `height: <display size * 1.2>em`
+  (its `size`, else 4 with `multiple`, else 1; capped at 1000 rows) from presentational hints.
+  Content: the value (a password as
   U+2022 bullets, `number` only when it parses, line breaks removed), else the `placeholder` styled by
   `::placeholder` (default grey #757575; color, font properties and opacity apply), one line clipped
   to the content box; a textarea shows its text, wrapped; an empty
-  control keeps one line (a no-break space). Checkbox and radio are replaced boxes
+  control keeps one line (a no-break space). A list box has one block box per option instead (up to
+  512 options), each showing its label on its own line (a no-break space when empty), with the option
+  as its node so hit testing reports the option; selected options have the document selection
+  highlight (`#3390FF` at alpha 0.4) behind them, options past the rows are clipped by `overflow:
+  hidden`, an author `display: none` on an `option` or its `optgroup` hides it (their UA
+  `display` is `block`), and there is no arrow. Checkbox and radio are replaced boxes
   (`ReplacedContent::control`) painted with a check or dot from rounded rects and discs, accent blue
-  when checked, grey when disabled; a select draws a four-row arrow (`BoxExtra::Decor`). A select shows
-  the last `selected` option, else the first that is not disabled. Selectors: `:checked`, `:disabled`,
+  when checked, grey when disabled; a drop-down select draws a four-row arrow
+  (`BoxExtra::Decor`). A drop-down select shows
+  the last `selected` option, else the first that is not disabled; a list box has no implicit selection
+  (a single-selection list box starts empty). Selectors: `:checked`, `:disabled`,
   `:enabled` (including a disabled `fieldset` except its first `legend`), `:placeholder-shown`,
   `:default`, `:indeterminate` (radio groups without a checked member, `progress` without `value`),
   `:read-only`, `:read-write` (also `contenteditable`), `:required`, `:optional`, all from the
-  attributes. Hit testing reports the controls like any element. Caps: see "Form controls" in
-  SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
-  drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
+  attributes. Hit testing reports the controls like any element (a list box reports the option under
+  the pointer). Caps: see "Form controls" in SECURITY_MODEL.md. Not done: scrolling inside a list box
+  (options past the rows are clipped), `<option>` author styling, `<optgroup>` labels, the
+  drop-down pop-up, `<label>`, `<fieldset>` / `<legend>`
   borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
   `:valid` / `:invalid` / `:in-range`, `:user-valid`. `field-sizing: fixed | content` (CSS UI 4, not
   inherited) is parsed, computed and serialized: with `content` on `input`, `textarea` or
   `select` the `width` / `height` hints from `size` / `cols` / `rows` give way (not an author
   `width` / `height`), so the control sizes to its value or placeholder within `min-*` / `max-*`
-  (a `textarea`'s auto height to its lines); `select` is always sized to its selected option (no
-  widest-option width under `fixed`), and an empty field without a placeholder is one character
+  (a `textarea`'s auto height to its lines); a drop-down `select` is sized to its selected option
+  (no widest-option width), a list box's `content` drops the rows height so it fits its option lines
+  (its width is the widest option), and an empty field without a placeholder is one character
   wide (the no-break space that holds its line). `accent-color` and `caret-color`
   (inherited; `auto` or a colour, `currentcolor` against the element's own `color`) and
   `appearance: none | auto | <compat-auto>` (the 14 legacy keywords kept as written, all like
@@ -2384,12 +2396,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   arrows, `Home`, `End`, `Space`, `Enter` (textarea) edit a focused text field or textarea:
   Backspace, Delete and the arrows work on extended grapheme clusters; `maxlength` counts chars;
   `readonly` blocks edits; `number` fields take only `0-9+-.eE`; ArrowUp / Down in a select pick
-  the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
-  colour is appended to the display list. API: `View::form_value`, `set_form_value`,
-  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: IME, undo, spellcheck, `input` /
+  the previous / next enabled option. In a list box a primary press on an enabled option selects it
+  (single-selection), toggles it with Ctrl or Meta held (multiple list box, keeping the others), or
+  with Shift held selects every enabled option from the selection anchor (the last clicked or arrowed
+  option) to the pressed one inclusive, replacing the rest; arrows in a multiple list box select only
+  the previous / next enabled option from the anchor. The edit keys do not scroll. A 1 px caret in the
+  text colour is appended to the display list. API: `View::form_value`, `set_form_value`
+  (on a multiple list box it selects only the first matching option), `is_checked`, `set_checked`,
+  `ViewEvent::FormControlChanged`. Not done: IME, undo, spellcheck, `input` /
   `change` events, visual-line caret movement in a wrapped
-  textarea, caret blink, a pop-up for select, multiple selection (caret placement, selection and
-  scrolling of fields: part 4, below).
+  textarea, caret blink, a pop-up for select, list box scrolling and Shift + arrow extension
+  (caret placement, selection and scrolling of fields: part 4, below).
 - Form controls, phase C part 4 (caret from the pointer, selection in fields and field scrolling,
   `crates/lodestone/src/forms.rs`, `FormState` anchor in `lode_dom::forms`): **Done** (partial). A primary
   press in a focused text field or textarea puts the caret at the nearest grapheme cluster boundary of the
@@ -2412,7 +2429,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   a field (implicit submission: the default button, else at most one text field) submits the
   form; disabled buttons do nothing. The entry list follows "constructing the entry list" (tree order,
   form owner by the `form` attribute or the nearest ancestor `<form>`, current state, checked
-  checkboxes and radios with default value `on`, selected options, only the submitter among the buttons,
+  checkboxes and radios with default value `on`, every selected option of a list box, only the
+  submitter among the buttons,
   disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`).
   `formaction` / `formmethod` / `formenctype` override the form. `GET` replaces the query of the
   action (default: the document URL) and keeps its fragment; `POST` sends

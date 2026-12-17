@@ -133,12 +133,15 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   with scripting on, clicks, mouse moves, keys, focus, `submit` and `reset` reach listeners and `on*` attributes and `preventDefault` cancels the default action. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
 - Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
-  `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
+  `<button>` and `<select>` (a closed drop-down, or a list box with `multiple` or `size` above 1)
+  are drawn from their attributes, and `:checked`, `:disabled`,
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
   edited: typing, Backspace / Delete, arrows, Home / End, a caret placed by click, selection inside
   fields (Shift + keys, drag, double click, Ctrl + A / C / X), long values scrolling, `maxlength`, `readonly`, a
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
-  the arrow keys change a select's option (no pop-up). Forms submit: a submit button (click, Enter,
+  the arrow keys change a select's option (no pop-up); a list box is N rows high (4 with
+  `multiple`), each option on its own line with selected options highlighted, and click, Shift + click,
+  Ctrl + click and the arrow keys select, toggle or extend the selection. Forms submit: a submit button (click, Enter,
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
   (`application/x-www-form-urlencoded`, `text/plain` or `multipart/form-data` with the files chosen
   through the host picker, 1 MiB at most) through the view's `Fetcher`, with
@@ -147,8 +150,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   the labelled control; reload and back / forward never re-submit. Not supported: constraint
   validation, `target`
   (always this view), IME, undo, spellcheck, a clipboard API (copy is an event, paste is `InputEvent::Text`),
-  `input` / `change` events, bidi-aware caret movement in fields, validation (`:valid` / `:invalid`), list boxes (`multiple`,
-  `size` above 1), the select pop-up, `date` / `time` pickers (those types are drawn as text),
+  `input` / `change` events, bidi-aware caret movement in fields, validation (`:valid` / `:invalid`),
+  scrolling inside a list box, the select pop-up, `date` / `time` pickers (those types are drawn as text),
   a colour picker and a file picker (`color` shows a swatch and `file` a disabled-looking button; clicking
   does nothing), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and
   `::backdrop`. `<progress>` and `<meter>` are drawn as bars, `input type=range` as a slider (mouse and

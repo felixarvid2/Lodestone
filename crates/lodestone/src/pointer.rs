@@ -385,7 +385,7 @@ impl View {
             if pressed {
                 self.edit_place(x, y, false);
             }
-            self.forms_press(target.as_ref().map(|t| t.element), x, y);
+            self.forms_press(target.as_ref().map(|t| t.element), x, y, modifiers);
             self.details_press(x, y);
             self.pointer.image_press = target.as_ref().map(|t| t.element);
         }

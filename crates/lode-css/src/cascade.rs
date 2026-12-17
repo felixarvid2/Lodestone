@@ -2891,9 +2891,13 @@ fn is_block_container(d: Display) -> bool {
 /// a length), and the size of form controls: a text field's `size` (default 20) is
 /// `width: <size>ch` and a `textarea`'s `cols` (default 20) / `rows` (default 2) are
 /// `width: <cols>ch` and `height: <rows * 1.2>em` (the UA `line-height` of a textarea is 1.2).
-/// Browsers use the font's average character width; `ch` (the advance of `0`) is the engine's
-/// approximation. Values are positive integers (zero and garbage fall back to the default) and
-/// are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`].
+/// A `select` list box (`multiple`, or `size` above 1) is `box-sizing: content-box;
+/// line-height: 1.2; height: <rows * 1.2>em`, where `rows` is its display size
+/// ([`lode_dom::forms::select_display_size`]: `size`, else 4 with `multiple`, else 1): N
+/// rows high, with the 1.2 line height like a `textarea` (browsers use the font's normal
+/// line height). Browsers use the font's average character width; `ch` (the advance of `0`)
+/// is the engine's approximation. Values are positive integers (zero and garbage fall back to
+/// the default) and are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`].
 ///
 /// Table attributes (HTML §15.3.8): `<table cellspacing>` is `border-spacing`, `<table cellpadding>`
 /// is the padding of the `td`/`th` cells whose nearest `table` ancestor it is (read by walking up
@@ -2953,6 +2957,13 @@ fn presentational_hint_css(
             let rows = control_count(data.attr("rows"), 2, MAX_CONTROL_ROWS);
             css.push_str(&format!(
                 "width:{cols}ch;height:{}em;",
+                f64::from(rows) * 1.2
+            ));
+        }
+        "select" if html && lode_dom::forms::select_is_list_box(data) => {
+            let rows = lode_dom::forms::select_display_size(data);
+            css.push_str(&format!(
+                "box-sizing:content-box;line-height:1.2;height:{}em;",
                 f64::from(rows) * 1.2
             ));
         }

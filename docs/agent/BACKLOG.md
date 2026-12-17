@@ -2347,10 +2347,16 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   or placeholder within `min-*` / `max-*` and a `textarea`'s auto height fits its lines. `select`
   is always sized to its selected option (no separate fixed width). Tests:
   `lode-css/tests/form_states.rs`, `lodestone/tests/form_controls.rs`.
-- [ ] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
+- [x] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
   `multiple`), each option on its own line, selected options highlighted, and click, Shift+click,
   Ctrl+click and arrow-key selection through the `lodestone` input API; form submission sends every
   selected option. Layout, pixel and submission tests.
+  Done: `select_is_list_box`/`select_display_size`, `set_control_selected` on multiple selects,
+  `toggle_control_selected`, `set_control_selected_range` and the selection anchor in `FormState`;
+  the `select` list box `height`/`box-sizing`/`line-height` hints in `lode-css`; option block boxes
+  with the `#3390FF`/0.4 highlight in `lode-layout`; list box presses and arrows in
+  `crates/lodestone/src/forms.rs`; tests in `lode-dom`, `lode-layout`, `form_controls`,
+  `form_editing` and `form_submission`.
 - [x] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,
   `min`/`max`/`step`, `minlength`/`maxlength` and `type=email|url` make a control invalid;
   `:valid`/`:invalid` (and `:user-valid`/`:user-invalid` after interaction) match; an implicit or

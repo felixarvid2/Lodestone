@@ -1,6 +1,7 @@
 //! Form controls (HTML §15.5): the content a control paints comes from its attributes, a
-//! checkbox or radio button is a replaced box with a mark, a select is a box with its selected
-//! option's label and an arrow.
+//! checkbox or radio button is a replaced box with a mark, a drop-down select is a box with its
+//! selected option's label and an arrow, and a select list box is a box with one block per
+//! option and no arrow.
 //!
 //! The fake text system makes every character 8px wide and every line 19.2px tall at 16px.
 
@@ -291,11 +292,80 @@ fn select_shows_the_selected_option_or_the_first() {
         b.replaced.and_then(|r| r.control),
         Some(ControlMark::SelectArrow { disabled: false })
     );
-    // A `multiple` list box has no implicit selection and no arrow.
+    // A `multiple` list box has no implicit selection and no arrow: every option is on its
+    // own line, none highlighted.
     let b = layout_control("select", &[("multiple", "")], |_| {}, opts(None));
-    // Empty, but still one line high (a no-break space).
-    assert_eq!(line_texts(&b), ["\u{a0}"]);
+    assert!(b.lines.is_empty());
+    assert_eq!(b.children.len(), 3);
+    assert_eq!(child_lines(&b), ["One", "Two", "Three"]);
+    assert!(
+        b.children
+            .iter()
+            .all(|c| c.style.background_color.is_transparent())
+    );
+    assert!(approx(b.dimensions.content.height, 3.0 * 19.2));
     assert!(b.replaced.is_none());
+    // A `size` above 1 is a list box too; its selected option is highlighted.
+    let b = layout_control("select", &[("size", "2")], |_| {}, opts(Some(1)));
+    assert_eq!(child_lines(&b), ["One", "Two", "Three"]);
+    assert!(b.replaced.is_none());
+    let pick = lode_css::Color {
+        r: 0x33,
+        g: 0x90,
+        b: 0xFF,
+        a: 0x66,
+    };
+    assert!(b.children[0].style.background_color.is_transparent());
+    assert_eq!(b.children[1].style.background_color, pick);
+    assert!(b.children[2].style.background_color.is_transparent());
+    // An empty list box has no lines and no blocks.
+    let b = layout_control("select", &[("multiple", "")], |_| {}, |_, _| {});
+    assert!(b.children.is_empty() && b.lines.is_empty());
+    assert!(b.replaced.is_none());
+}
+
+#[test]
+fn list_box_skips_display_none_options_and_optgroups() {
+    let b = layout_control(
+        "select",
+        &[("multiple", "")],
+        |_| {},
+        |d, n| {
+            let hidden = ComputedStyle {
+                display: Display::None,
+                ..ComputedStyle::default()
+            };
+            let o = control(d, n, "option", &[], ComputedStyle::default());
+            d.text(o, "One");
+            let o2 = control(d, n, "option", &[], hidden.clone());
+            d.text(o2, "Hidden");
+            let g = control(d, n, "optgroup", &[], ComputedStyle::default());
+            let go = control(d, g, "option", &[], ComputedStyle::default());
+            d.text(go, "Group");
+            let hg = control(d, n, "optgroup", &[], hidden);
+            let hgo = control(d, hg, "option", &[], ComputedStyle::default());
+            d.text(hgo, "Gone");
+        },
+    );
+    assert_eq!(child_lines(&b), ["One", "Group"]);
+}
+
+/// The text of the lines of the option block children of `b`.
+fn child_lines(b: &LayoutBox) -> Vec<String> {
+    b.children
+        .iter()
+        .map(|c| {
+            c.lines
+                .iter()
+                .map(|l| {
+                    l.fragments
+                        .iter()
+                        .map(|f| f.text.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<String>()
+        })
+        .collect()
 }
 
 #[test]

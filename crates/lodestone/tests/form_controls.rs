@@ -464,6 +464,81 @@ fn select_shows_the_selected_option() {
 }
 
 #[test]
+fn select_list_boxes_are_rows_high_and_highlight_selected_options() {
+    let blueish = |p: [u8; 4]| p[2] > 200 && i16::from(p[2]) - i16::from(p[0]) > 20;
+    // N rows high: `size=2` is two rows, `size=4` four, and `multiple` defaults to four.
+    let (_v, two) = render(
+        "<select size=2><option>One<option>Two<option>Three</select>",
+        200,
+        100,
+    );
+    let (_v, four) = render(
+        "<select size=4><option>One<option>Two<option>Three<option>Four</select>",
+        200,
+        100,
+    );
+    let (_v, mult) = render("<select multiple><option>One</select>", 200, 100);
+    let (_v, four2) = render("<select size=4><option>One</select>", 200, 100);
+    let (_, y0, _, y1) = bbox(&two);
+    let h2 = y1 - y0;
+    let (_, my0, _, my1) = bbox(&four);
+    let h4 = my1 - my0;
+    assert_eq!(h4 - h2, 32, "two rows of 16px: {h2} then {h4}");
+    assert_eq!(bbox(&mult).3 - bbox(&mult).1, h4);
+    assert_eq!(bbox(&four2).3 - bbox(&four2).1, h4);
+    // Each option is on its own line: dark text in each of the four row bands.
+    let (mx0, my0, mx1, _) = bbox(&four);
+    let ff = &four;
+    for row in 0..4u32 {
+        let a = my0 + 1 + row * 16;
+        let b = a + 16;
+        let dark = (a..b)
+            .flat_map(|y| (mx0 + 4..mx1 - 4).map(move |x| px(ff, x, y)))
+            .filter(|&p| dark(p))
+            .count();
+        assert!(dark > 8, "option row {row} has text: {dark} dark px");
+    }
+    // The selected option has the blue highlight behind it; the others do not.
+    let (_v, picked) = render(
+        "<select multiple size=4><option>One<option selected>Two<option>Three<option>Four</select>",
+        200,
+        100,
+    );
+    let (x0, y0, x1, _) = bbox(&picked);
+    let pf = &picked;
+    let (_, plain) = render(
+        "<select multiple size=4><option>One<option>Two<option>Three<option>Four</select>",
+        200,
+        100,
+    );
+    assert_eq!(count_pixels(&plain, blueish), 0);
+    for row in 0..4u32 {
+        let a = y0 + 1 + row * 16;
+        let b = a + 16;
+        let n = (a..b)
+            .flat_map(|y| (x0 + 1..x1 - 1).map(move |x| px(pf, x, y)))
+            .filter(|&p| blueish(p))
+            .count();
+        if row == 1 {
+            assert!(n > 20, "the selected option is highlighted: {n} px");
+        } else {
+            assert_eq!(n, 0, "row {row} is not highlighted");
+        }
+    }
+    // An empty list box is still N rows high.
+    let (w, h) = size("<select multiple size=2></select>");
+    assert!(w > 0 && (30..=40).contains(&h), "empty list box: {w} x {h}");
+    // The options do not paint outside the box: option four is clipped by `size=2`.
+    let (_v, clipped) = render(
+        "<select size=2><option>One<option>Two<option>Three<option>Four</select>",
+        200,
+        100,
+    );
+    let (_, cy0, _, cy1) = bbox(&clipped);
+    assert!(cy1 - cy0 < h4 - 30, "only two rows are shown: {cy0}..{cy1}");
+}
+
+#[test]
 fn hidden_inputs_and_unknown_content_paint_nothing_and_hit_test_reports_controls() {
     let (_v, f) = render("<input type=hidden value=x><input type=HIDDEN>", 100, 40);
     assert!(f.rgba.chunks(4).all(|p| is_white([p[0], p[1], p[2], p[3]])));

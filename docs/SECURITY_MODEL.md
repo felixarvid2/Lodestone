@@ -1443,8 +1443,10 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
   buttons cost about 5 x 10^7 node visits for `:indeterminate`), measured in the tests with 5000 options
   and 3000 radios.
 - `size` and `cols` are clamped to 1000 and `rows` to 1000 (`MAX_CONTROL_COLS`, `MAX_CONTROL_ROWS` in
-  `lode-css`); zero, negative and non-numeric values use the defaults. A control is one box with one line
-  or a wrapped text: no new layout recursion.
+  `lode-css`); zero, negative and non-numeric values use the defaults. A `select` display size is
+  clamped to 1000 rows (`MAX_SELECT_ROWS` in `lode-dom`). A control is one box with one line
+  or a wrapped text, except a list box: it has at most 512 option boxes (one per option its scan
+  sees) and its height is at most 1000 rows; no new layout recursion.
 - Table attributes as presentational hints: `cellspacing` and `cellpadding` read at most 9 digits and are
   clamped to 10 000 px (`MAX_TABLE_ATTR` in `lode-css`); `width` / `height` on `table`, `td`, `th`, `col` use
   the `<img>` dimension rules. A `td` / `th` looks for its `cellpadding` by walking up to the nearest `table`
@@ -1454,8 +1456,10 @@ Part 2 (editing and toggling): the user's state is a per-document map (`FormStat
 only for a control the user or embedder changed; a text value holds at most `MAX_CONTROL_CHARS`
 (2000) characters (typed text beyond it, `InputEvent::Text` payloads of any size and
 `View::set_form_value` are cut; one `Text` event is cut to 2000 chars before it is processed), so
-the map is bounded by the number of nodes times 2000 characters. Radio group and option lookups use
-the same scan caps as above. Grapheme-aware editing runs over at most 2000 characters per key press.
+the map is bounded by the number of nodes times 2000 characters. Selected options of a `select` are
+at most its scanned options (512) and the list box selection anchor is one node per `select`. Radio
+group and option lookups use the same scan caps as above. Grapheme-aware editing runs over at most
+2000 characters per key press.
 The state is dropped with the document on navigation.
 
 Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::entry_list`,

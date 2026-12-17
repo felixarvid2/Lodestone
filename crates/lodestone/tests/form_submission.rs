@@ -109,6 +109,23 @@ fn click_on(v: &mut View, id: &str) {
     click(v, x, y);
 }
 
+fn click_handle(v: &mut View, h: NodeHandle, modifiers: Modifiers) {
+    let (x, y) = centre(v, h);
+    let button = PointerButton::Primary;
+    v.send_input(InputEvent::PointerDown {
+        x,
+        y,
+        button,
+        modifiers,
+    });
+    v.send_input(InputEvent::PointerUp {
+        x,
+        y,
+        button,
+        modifiers,
+    });
+}
+
 fn type_in(v: &mut View, id: &str, text: &str) {
     click_on(v, id);
     v.send_input(InputEvent::Text { text: text.into() });
@@ -451,6 +468,44 @@ fn a_label_around_a_submit_button_submits() {
     assert_eq!(
         calls(&mock)[0].url.as_str(),
         "https://example.test/s?h=1&b=y"
+    );
+}
+
+#[test]
+fn list_box_submission_sends_every_selected_option() {
+    let (mut v, mock) = setup(
+        "<form action=/list><select id=s name=s multiple>\
+         <option id=o1 value=1>One</option><option id=o2 value=2>Two</option>\
+         <option id=o3 value=3>Three</option><option id=o4 value=4>Four</option>\
+         </select><button id=go>Go</button></form>",
+    );
+    ok_page(&mock, "https://example.test/list?s=1&s=3", "R");
+    let (s, o1, o2, o3) = {
+        let s = node(&mut v, "s");
+        let o1 = node(&mut v, "o1");
+        let o2 = node(&mut v, "o2");
+        let o3 = node(&mut v, "o3");
+        (s, o1, o2, o3)
+    };
+    click_handle(&mut v, o1, Modifiers::default());
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    click_handle(&mut v, o3, shift);
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    click_handle(&mut v, o2, ctrl);
+    assert_eq!(v.form_value(s).as_deref(), Some("1"));
+    click_on(&mut v, "go");
+    let seen = calls(&mock);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].url.as_str(), "https://example.test/list?s=1&s=3");
+    assert_eq!(
+        v.url().unwrap().as_str(),
+        "https://example.test/list?s=1&s=3"
     );
 }
 

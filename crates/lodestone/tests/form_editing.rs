@@ -48,8 +48,12 @@ fn type_text(v: &mut View, t: &str) {
 }
 
 fn click(v: &mut View, x: f32, y: f32) {
+    click_with(v, x, y, Modifiers::default());
+}
+
+fn click_with(v: &mut View, x: f32, y: f32, modifiers: Modifiers) {
+    let button = PointerButton::Primary;
     for down in [true, false] {
-        let (button, modifiers) = (PointerButton::Primary, Modifiers::default());
         v.send_input(if down {
             InputEvent::PointerDown {
                 x,
@@ -66,6 +70,11 @@ fn click(v: &mut View, x: f32, y: f32) {
             }
         });
     }
+}
+
+fn click_handle(v: &mut View, h: NodeHandle, modifiers: Modifiers) {
+    let (x, y) = centre(v, h);
+    click_with(v, x, y, modifiers);
 }
 
 /// The centre of the element in viewport px (found by hit testing a scan of the viewport).
@@ -338,6 +347,98 @@ fn select_arrows_change_the_option_and_do_not_scroll() {
     assert!(v.set_form_value(s, "3"));
     assert!(!v.set_form_value(s, "nope"));
     assert_eq!(v.form_value(s).as_deref(), Some("3"));
+}
+
+#[test]
+fn list_box_clicks_select_toggle_and_extend() {
+    let mut v = view(
+        "<select id=s multiple style='display:block'>\
+         <option id=o1 value=1>One<option id=o2 value=2>Two\
+         <option id=o3 value=3>Three<option id=o4 value=4>Four</select>\
+         <div style='height:1000px'></div>",
+    );
+    let (s, o1, o2, o3, o4) = {
+        let s = node(&mut v, "s");
+        let o1 = node(&mut v, "o1");
+        let o2 = node(&mut v, "o2");
+        let o3 = node(&mut v, "o3");
+        let o4 = node(&mut v, "o4");
+        (s, o1, o2, o3, o4)
+    };
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    assert_eq!(v.form_value(s).as_deref(), Some(""), "no default selection");
+    click_handle(&mut v, o2, Modifiers::default());
+    assert_eq!(v.form_value(s).as_deref(), Some("2"));
+    // Ctrl + click adds and removes options, keeping the others.
+    click_handle(&mut v, o4, ctrl);
+    assert_eq!(v.form_value(s).as_deref(), Some("2"));
+    click_handle(&mut v, o2, ctrl);
+    assert_eq!(v.form_value(s).as_deref(), Some("4"));
+    // A plain click replaces the whole selection.
+    click_handle(&mut v, o1, Modifiers::default());
+    assert_eq!(v.form_value(s).as_deref(), Some("1"));
+    // Shift + click selects the range from the last clicked option, inclusive.
+    click_handle(&mut v, o3, shift);
+    assert_eq!(v.form_value(s).as_deref(), Some("1"));
+    click_handle(&mut v, o1, ctrl);
+    assert_eq!(v.form_value(s).as_deref(), Some("2"));
+    click_handle(&mut v, o2, ctrl);
+    assert_eq!(v.form_value(s).as_deref(), Some("3"));
+    // Toggling the last one off leaves nothing selected.
+    click_handle(&mut v, o3, ctrl);
+    assert_eq!(v.form_value(s).as_deref(), Some(""));
+    // Arrow keys select the previous or next option (only that one) and do not scroll.
+    click_handle(&mut v, o1, Modifiers::default());
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(v.form_value(s).as_deref(), Some("2"));
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(v.form_value(s).as_deref(), Some("3"));
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(v.form_value(s).as_deref(), Some("4"));
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(v.form_value(s).as_deref(), Some("4"));
+    key(&mut v, Key::ArrowUp);
+    assert_eq!(v.form_value(s).as_deref(), Some("3"));
+    assert_eq!(v.scroll_y(), 0.0, "arrow keys were consumed");
+}
+
+#[test]
+fn single_list_box_click_and_arrows_skip_disabled_options() {
+    let mut v = view(
+        "<select id=s size=3 style='display:block'>\
+         <option id=o1 value=1>One<option id=o2 value=2 disabled>Two\
+         <option id=o3 value=3>Three</select><div style='height:1000px'></div>",
+    );
+    let (s, o2, o3) = {
+        let s = node(&mut v, "s");
+        let o2 = node(&mut v, "o2");
+        let o3 = node(&mut v, "o3");
+        (s, o2, o3)
+    };
+    // A list box has no implicit selection.
+    assert_eq!(v.form_value(s).as_deref(), Some(""));
+    click_handle(&mut v, o3, Modifiers::default());
+    assert_eq!(v.form_value(s).as_deref(), Some("3"));
+    key(&mut v, Key::ArrowUp);
+    assert_eq!(v.form_value(s).as_deref(), Some("1"), "skips disabled Two");
+    click_handle(&mut v, o2, Modifiers::default());
+    assert_eq!(
+        v.form_value(s).as_deref(),
+        Some("1"),
+        "disabled ignores clicks"
+    );
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(v.form_value(s).as_deref(), Some("3"));
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(v.form_value(s).as_deref(), Some("3"));
+    assert_eq!(v.scroll_y(), 0.0);
 }
 
 #[test]

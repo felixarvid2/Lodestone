@@ -243,7 +243,8 @@ fn ua_styles_of_controls() {
         style_of("input", &[("type", "HIDDEN")]).display,
         Display::None
     );
-    assert_eq!(style_of("option", &[]).display, Display::None);
+    assert_eq!(style_of("option", &[]).display, Display::Block);
+    assert_eq!(style_of("optgroup", &[]).display, Display::Block);
     // An author width wins over the `size` hint.
     let (mut d, b) = body();
     let n = el(&mut d, b, "input", &[("size", "5")]);

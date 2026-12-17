@@ -7,6 +7,8 @@
 //! [`Document`], written with `Document::set_control_*`): the readers below prefer that state
 //! over the attribute, so an edited control keeps its content attributes (`:default` still
 //! follows `checked` / `selected`) and a navigation, which builds a new document, starts clean.
+//! A multiple list box keeps every selected option; the last clicked or arrowed option is its
+//! selection anchor (for Shift + click ranges), also in `FormState`.
 //! A write is logged in the mutation log as a change of the attribute it shadows (`value`,
 //! `checked`, `selected`), so the usual restyle and relayout apply.
 //!
@@ -43,16 +45,19 @@ struct SelectionAnchor {
 }
 
 /// The edited state of the form controls of one document: values of text fields and
-/// textareas, checkedness of checkboxes and radios, the chosen option of a `select`, and the
-/// caret (a character index into the value) and the selection anchor next to it (the caret is the
-/// selection's focus). Entries exist only for controls the user or the
-/// embedder changed; each value holds at most [`MAX_CONTROL_CHARS`] characters.
+/// textareas, checkedness of checkboxes and radios, the selected options of a `select` (a
+/// multiple list box may have several), and the caret (a character index into the value) and
+/// the selection anchor next to it (the caret is the selection's focus). `select_anchors`
+/// holds the option a Shift + click in a list box extends from (the last clicked or arrowed
+/// option). Entries exist only for controls the user or the embedder changed; each value
+/// holds at most [`MAX_CONTROL_CHARS`] characters.
 #[derive(Clone, Debug, Default)]
 pub struct FormState {
     values: HashMap<NodeId, String>,
     checked: HashMap<NodeId, bool>,
     // An empty vector is an explicit empty selection, distinct from the HTML default.
     selected: HashMap<NodeId, Vec<NodeId>>,
+    select_anchors: HashMap<NodeId, NodeId>,
     detached_options: HashMap<NodeId, bool>,
     files: std::collections::HashSet<NodeId>,
     edited: Option<(NodeId, String)>,
@@ -72,6 +77,8 @@ impl FormState {
             v.retain(|node| !gone.contains(node));
             !gone.contains(k) && (empty || !v.is_empty())
         });
+        self.select_anchors
+            .retain(|k, v| !gone.contains(k) && !gone.contains(v));
         self.detached_options.retain(|k, _| !gone.contains(k));
         self.edited = self.edited.take().filter(|(n, _)| !gone.contains(n));
         self.carets.retain(|k, _| !gone.contains(k));
@@ -244,30 +251,103 @@ impl Document {
         self.form.checked.insert(node, checked);
     }
 
-    /// Selects `option` in its drop-down or single-selection list box `select`. Returns false,
-    /// changing nothing, when `select` is not one, or `option` is not one of its options or is
-    /// disabled.
+    /// Selects `option` in `select` (in a multiple list box it becomes the only selected
+    /// option). Returns false, changing nothing, when `select` is not a `select`, or `option`
+    /// is not one of its options or is disabled.
     pub fn set_control_selected(&mut self, select: NodeId, option: NodeId) -> bool {
         let Some(sd) = self.element(select) else {
             return false;
         };
-        if !html(sd) || sd.name != "select" || has_attr(sd, "multiple") {
+        if !html(sd) || sd.name != "select" {
             return false;
         }
         if !options(self, select).contains(&option) || is_disabled(self, option) {
             return false;
         }
-        let before = selected_options(self, select);
-        self.form.selected.insert(select, vec![option]);
-        if before != [option] {
-            for o in before.into_iter().chain([option]) {
-                self.record(Mutation::Attribute {
-                    node: o,
-                    name: "selected".to_owned(),
-                });
+        self.set_options(select, vec![option]);
+        true
+    }
+
+    /// Toggles `option` in a multiple list box `select` (Ctrl + click), keeping the other
+    /// selected options. Returns false, changing nothing, when `select` is not a multiple
+    /// `select`, or `option` is not one of its options or is disabled.
+    pub fn toggle_control_selected(&mut self, select: NodeId, option: NodeId) -> bool {
+        let Some(sd) = self.element(select) else {
+            return false;
+        };
+        if !html(sd) || sd.name != "select" || !has_attr(sd, "multiple") {
+            return false;
+        }
+        if !options(self, select).contains(&option) || is_disabled(self, option) {
+            return false;
+        }
+        let mut choices = selected_options(self, select);
+        if let Some(i) = choices.iter().position(|&o| o == option) {
+            choices.remove(i);
+        } else {
+            choices.push(option);
+        }
+        self.set_options(select, choices);
+        true
+    }
+
+    /// Selects every enabled option from `anchor` to `target` in tree order in a multiple
+    /// list box `select` (Shift + click), replacing the other selected options. Returns false,
+    /// changing nothing, when `select` is not a multiple `select`, or `anchor` or `target` is
+    /// not one of its options.
+    pub fn set_control_selected_range(
+        &mut self,
+        select: NodeId,
+        anchor: NodeId,
+        target: NodeId,
+    ) -> bool {
+        let Some(sd) = self.element(select) else {
+            return false;
+        };
+        if !html(sd) || sd.name != "select" || !has_attr(sd, "multiple") {
+            return false;
+        }
+        let opts = options(self, select);
+        let (Some(a), Some(b)) = (
+            opts.iter().position(|&o| o == anchor),
+            opts.iter().position(|&o| o == target),
+        ) else {
+            return false;
+        };
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        let choices = opts[lo..=hi]
+            .iter()
+            .copied()
+            .filter(|&o| !is_disabled(self, o))
+            .collect();
+        self.set_options(select, choices);
+        true
+    }
+
+    /// The option a Shift + click in the list box `select` extends from (the last clicked or
+    /// arrowed option), if it still is an option of `select`.
+    pub fn control_select_anchor(&self, select: NodeId) -> Option<NodeId> {
+        self.form
+            .select_anchors
+            .get(&select)
+            .copied()
+            .filter(|&a| self.is_element(a, "option"))
+    }
+
+    /// Sets (`Some`) or clears the list box selection anchor of `select`. Nothing is logged:
+    /// it is interaction state, not an attribute.
+    pub fn set_control_select_anchor(&mut self, select: NodeId, anchor: Option<NodeId>) {
+        if !self.is_element(select, "select") {
+            return;
+        }
+        match anchor.filter(|&a| self.is_element(a, "option")) {
+            Some(a) => {
+                self.form.select_anchors.insert(select, a);
+            }
+            None => {
+                self.form.select_anchors.remove(&select);
             }
         }
-        true
     }
 
     /// Set selectedness without modifying defaultSelected. Unlike a user
@@ -763,9 +843,23 @@ pub fn select_is_list_box(d: &ElementData) -> bool {
             .is_some_and(|n| n > 1)
 }
 
+/// The largest `select` display size (`size`, or the default of 4 for `multiple`): rows.
+pub const MAX_SELECT_ROWS: u32 = 1000;
+
+/// The number of rows a `select` shows (HTML §4.10.7 "display size"): a positive `size`
+/// attribute (clamped to [`MAX_SELECT_ROWS`]), else 4 with `multiple`, else 1.
+pub fn select_display_size(d: &ElementData) -> u32 {
+    d.attr("size")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&n| n > 0)
+        .map(|n| n.min(MAX_SELECT_ROWS))
+        .unwrap_or(if has_attr(d, "multiple") { 4 } else { 1 })
+}
+
 /// The selected options of `select`: for a drop-down the last option with `selected`, or
 /// else the first option that is not disabled (HTML §4.10.7 "selectedness setting algorithm");
-/// for a list box every option with `selected`.
+/// for a list box every selected option (edited state, else `selected` attributes), in tree
+/// order.
 pub fn selected_options(doc: &Document, select: NodeId) -> Vec<NodeId> {
     let Some(sd) = doc.element(select) else {
         return Vec::new();
@@ -1310,7 +1404,9 @@ pub struct ControlText {
 /// - `input type=submit|reset|button`: the `value`, else "Submit" / "Reset" / "".
 /// - `textarea`: its text, else the `placeholder`.
 /// - `select`: the label of the first selected option (empty for a list box without a
-///   selection); a list box shows one line, not `size` rows.
+///   selection), the closed drop-down. A list box lays out every option on its own line
+///   instead (from [`options`] and [`selected_options`]); layout does not use this text for
+///   it.
 pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
     let d = doc.element(node)?;
     if !html(d) {
@@ -1579,6 +1675,7 @@ impl Document {
                 self.form.detached_options.remove(&option);
             }
         }
+        self.form.select_anchors.remove(&node);
         if let Some(chosen) = self.form.selected.remove(&node) {
             let now = selected_options(self, node);
             for o in now.into_iter().chain(chosen) {
@@ -1975,6 +2072,62 @@ mod tests {
         let m1 = el(&mut d, s4, "option", &[("selected", "")]);
         let m2 = el(&mut d, s4, "option", &[("selected", "")]);
         assert_eq!(selected_options(&d, s4), vec![m1, m2]);
+    }
+
+    #[test]
+    fn list_box_display_size_and_selection() {
+        let (mut d, r) = root();
+        let s = el(&mut d, r, "select", &[]);
+        assert_eq!(select_display_size(d.element(s).unwrap()), 1);
+        let m = el(&mut d, r, "select", &[("multiple", "")]);
+        assert_eq!(select_display_size(d.element(m).unwrap()), 4);
+        let n = el(&mut d, r, "select", &[("size", "3")]);
+        assert_eq!(select_display_size(d.element(n).unwrap()), 3);
+        let nm = el(&mut d, r, "select", &[("size", "2"), ("multiple", "")]);
+        assert_eq!(select_display_size(d.element(nm).unwrap()), 2);
+        let bad = el(&mut d, r, "select", &[("size", "0"), ("multiple", "")]);
+        assert_eq!(select_display_size(d.element(bad).unwrap()), 4);
+        let txt = el(&mut d, r, "select", &[("size", "abc")]);
+        assert_eq!(select_display_size(d.element(txt).unwrap()), 1);
+        let huge = el(&mut d, r, "select", &[("size", "99999999")]);
+        assert_eq!(
+            select_display_size(d.element(huge).unwrap()),
+            MAX_SELECT_ROWS
+        );
+        // Selection methods on a multiple list box.
+        let a = el(&mut d, m, "option", &[("selected", "")]);
+        let b = el(&mut d, m, "option", &[]);
+        let c = el(&mut d, m, "option", &[("disabled", "")]);
+        let e = el(&mut d, m, "option", &[("selected", "")]);
+        assert_eq!(selected_options(&d, m), vec![a, e]);
+        assert!(d.set_control_selected(m, b));
+        assert_eq!(selected_options(&d, m), vec![b]);
+        assert!(d.toggle_control_selected(m, e));
+        assert_eq!(selected_options(&d, m), vec![b, e]);
+        assert!(d.toggle_control_selected(m, b));
+        assert_eq!(selected_options(&d, m), vec![e]);
+        assert!(d.toggle_control_selected(m, e));
+        assert!(selected_options(&d, m).is_empty());
+        assert!(!d.toggle_control_selected(m, c), "disabled");
+        assert!(!d.set_control_selected(m, c), "disabled");
+        assert!(d.set_control_selected_range(m, a, c));
+        assert_eq!(selected_options(&d, m), vec![a, b]);
+        assert!(d.set_control_selected_range(m, a, e));
+        assert_eq!(
+            selected_options(&d, m),
+            vec![a, b, e],
+            "the disabled option is skipped"
+        );
+        assert!(d.set_control_selected_range(m, e, a));
+        assert_eq!(selected_options(&d, m), vec![a, b, e]);
+        // The anchor is interaction state and is cleared with the control.
+        let single = el(&mut d, r, "select", &[("size", "2")]);
+        let o = el(&mut d, single, "option", &[]);
+        d.set_control_select_anchor(single, Some(o));
+        assert_eq!(d.control_select_anchor(single), Some(o));
+        assert!(!d.set_control_selected_range(single, o, o), "single");
+        d.reset_control(single);
+        assert_eq!(d.control_select_anchor(single), None);
     }
 
     #[test]

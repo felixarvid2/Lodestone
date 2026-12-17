@@ -71,8 +71,17 @@
 //!   native widget. Scripted inputs use the embedder picker and expose file data
 //!   through FormData; a `multipart/form-data` form submission sends the selected files (see the
 //!   `submit` module).
-//! - **Select**: ArrowUp and ArrowDown on a focused drop-down or single-selection list box select
-//!   the previous or next option that is not disabled. There is no pop-up.
+//! - **Select**: ArrowUp and ArrowDown on a focused drop-down or list box select the previous
+//!   or next option that is not disabled (in a multiple list box the new option is the only
+//!   selected one, starting from the list box's selection anchor). A drop-down has no pop-up.
+//!   A list box shows each option on its own line with the selected options highlighted; a
+//!   primary press on an enabled option of a focused list box selects it (in a single-selection
+//!   list box), toggles it in a multiple list box with Ctrl or Meta held (keeping the other
+//!   selected options), or with Shift held replaces the selection with every enabled option
+//!   from the selection anchor (the last clicked or arrowed option) to the pressed one,
+//!   inclusive. A press on a disabled option changes nothing. There is no scrolling inside a
+//!   list box (options past the shown rows are clipped), no focus ring on an option and no
+//!   Shift + arrow extension.
 //! - The keys above are consumed: they do not scroll the page. Keys that do nothing in the
 //!   focused control (PageUp, PageDown, ...) still scroll.
 //! - **Caret**: a 1 CSS px wide line in the text colour, as high as the line, painted over the
@@ -325,8 +334,9 @@ impl View {
 
     /// Sets the value of a `range` input (sanitized like a value typed by the user) or of a text field or `textarea` (the caret goes to the end; `maxlength` is
     /// not applied, like a script setting `value`; at most [`lode_dom::forms::MAX_CONTROL_CHARS`]
-    /// characters are kept), or selects the first option of a `select` whose value is `value`.
-    /// Returns false, changing nothing, for another node or a `select` without such an option.
+    /// characters are kept), or selects the first option of a `select` whose value is `value`
+    /// (in a multiple list box it becomes the only selected option). Returns false, changing
+    /// nothing, for another node or a `select` without such an option.
     /// Emits no [`ViewEvent::FormControlChanged`].
     pub fn set_form_value(&mut self, node: NodeHandle, value: &str) -> bool {
         let Some(id) = self.handle_id(node) else {
@@ -861,7 +871,24 @@ impl View {
         };
         let doc = &mut page.document;
         let opts = f::options(doc, select);
-        let cur = f::selected_options(doc, select).first().copied();
+        if opts.is_empty() {
+            return;
+        }
+        let multiple = doc
+            .element(select)
+            .is_some_and(|d| d.attr("multiple").is_some());
+        let cur = if multiple {
+            doc.control_select_anchor(select)
+                .filter(|a| opts.contains(a))
+                .or_else(|| {
+                    f::selected_options(doc, select)
+                        .first()
+                        .copied()
+                        .filter(|c| opts.contains(c))
+                })
+        } else {
+            f::selected_options(doc, select).first().copied()
+        };
         let at = cur.and_then(|c| opts.iter().position(|&o| o == c));
         let enabled = |o: &&NodeId| !f::is_disabled(doc, **o);
         let target = match (at, step) {
@@ -870,9 +897,70 @@ impl View {
             (None, s) if s < 0 => opts.iter().rev().find(enabled).copied(),
             (None, _) => opts.iter().find(enabled).copied(),
         };
+        let before = f::selected_options(doc, select);
         if let Some(o) = target
             && doc.set_control_selected(select, o)
         {
+            if multiple {
+                doc.set_control_select_anchor(select, Some(o));
+            }
+            let after = f::selected_options(doc, select);
+            if before != after {
+                self.control_changed(select);
+            }
+        }
+    }
+
+    /// A primary press on an option `option` of a focused `select` list box edits its
+    /// selection (see the module documentation). The press already moved focus to the select.
+    fn list_box_press(&mut self, target: Option<NodeId>, modifiers: Modifiers) {
+        let Some(t) = target else {
+            return;
+        };
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let doc = &page.document;
+        let Some((select, option)) = option_for_press(doc, t) else {
+            return;
+        };
+        let Some(sd) = doc.element(select) else {
+            return;
+        };
+        if !f::select_is_list_box(sd)
+            || doc.focus() != Some(select)
+            || f::is_disabled(doc, select)
+            || f::is_disabled(doc, option)
+        {
+            return;
+        }
+        let multiple = sd.attr("multiple").is_some();
+        let before = f::selected_options(doc, select);
+        let (ok, after) = {
+            let Some(page) = self.page.as_mut() else {
+                return;
+            };
+            let doc = &mut page.document;
+            let (ok, shift) = if multiple && modifiers.shift {
+                let anchor = doc
+                    .control_select_anchor(select)
+                    .filter(|&a| f::options(doc, select).contains(&a));
+                let ok = match anchor {
+                    Some(a) => doc.set_control_selected_range(select, a, option),
+                    None => doc.set_control_selected(select, option),
+                };
+                (ok, true)
+            } else if multiple && (modifiers.ctrl || modifiers.meta) {
+                (doc.toggle_control_selected(select, option), false)
+            } else {
+                (doc.set_control_selected(select, option), false)
+            };
+            if ok && multiple && (!shift || doc.control_select_anchor(select).is_none()) {
+                doc.set_control_select_anchor(select, Some(option));
+            }
+            (ok, f::selected_options(doc, select))
+        };
+        if ok && before != after {
             self.control_changed(select);
         }
     }
@@ -881,9 +969,16 @@ impl View {
     /// `(x, y)`: remembers the control, button or label the click will activate and, in a
     /// focused text control, puts the caret at the pointer (a double click selects the word, a
     /// triple click the line) and starts a drag selection.
-    pub(crate) fn forms_press(&mut self, target: Option<NodeId>, x: f32, y: f32) {
+    pub(crate) fn forms_press(
+        &mut self,
+        target: Option<NodeId>,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    ) {
         self.pointer.control_press = None;
         self.pointer.field_drag = None;
+        self.list_box_press(target, modifiers);
         let (Some(page), Some(t)) = (self.page.as_ref(), target) else {
             return;
         };
@@ -990,13 +1085,38 @@ impl View {
     }
 }
 
+/// The `select` and `option` a primary press on `t` is in: the nearest ancestor-or-self
+/// `option` inside a `select` list box, or `None` (not an option, or a `select` itself is
+/// reached first). At most [`MAX_CLICK_ANCESTORS`] ancestors are walked.
+fn option_for_press(doc: &Document, t: NodeId) -> Option<(NodeId, NodeId)> {
+    let mut cur = Some(t);
+    for _ in 0..MAX_CLICK_ANCESTORS {
+        let n = cur?;
+        let d = doc.element(n)?;
+        if d.namespace == lode_dom::Namespace::Html {
+            if d.name == "option" {
+                let select = f::select_of(doc, n)?;
+                return doc
+                    .element(select)
+                    .is_some_and(f::select_is_list_box)
+                    .then_some((select, n));
+            }
+            if d.name == "select" {
+                return None;
+            }
+        }
+        cur = doc.node(n).parent();
+    }
+    None
+}
+
 /// Ancestors searched by [`click_target`].
 const MAX_CLICK_ANCESTORS: usize = 64;
 
 /// What a primary click at the element `t` activates: the nearest ancestor-or-self that is a
 /// checkbox, radio, button or `<label>`. `None` when the click lands on a link or on a control
-/// that handles clicks by focus alone (text fields, `select`), so those do not trigger a label
-/// around them.
+/// that handles presses itself (text fields, `select` and its list box options), so those do
+/// not trigger a label around them.
 fn click_target(doc: &Document, t: NodeId) -> Option<NodeId> {
     for n in std::iter::once(t).chain(doc.ancestors(t).take(MAX_CLICK_ANCESTORS)) {
         let Some(d) = doc.element(n) else { continue };

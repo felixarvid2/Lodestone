@@ -1146,7 +1146,8 @@ the `wrap` key, the replaced-content key or the image charge makes a test fail. 
 it, so a different count shifts the keys after it) and the refusal of control marks (no test has
 a checkbox, radio button or other marked control in a reused container; the replaced-content
 key holds the mark, so a changed state would miss anyway). Form controls reach layout only
-through their box: a text field, `select` or `textarea` holds generated text (refused), a
+through their box: a text field, drop-down `select` or `textarea` holds generated text (refused),
+a list box holds option boxes (refused: they are not a kept container's plain children), a
 checkbox or radio button is a replaced box with a mark (refused), and a `<button>` with DOM
 text is a plain `inline-block` (accepted: block, inline and intrinsic layout read no attribute
 or form state). `containers_with_breaks_and_atomic_inlines_are_reused_whole`

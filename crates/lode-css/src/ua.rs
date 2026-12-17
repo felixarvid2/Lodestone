@@ -143,7 +143,10 @@ dialog {
   position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto;
   border: solid; padding: 1em; background-color: #fff; color: #000
 }
-option, optgroup { display: none }
+/* The default `display` of `option` and `optgroup` is a block; a closed drop-down lays out only
+   its selected option's label (box generation draws list box options itself), and an author
+   `display: none` on either hides it in a list box too. */
+option, optgroup { display: block }
 input:disabled, textarea:disabled, select:disabled { color: #545454; background-color: #ebebeb; cursor: default }
 button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, input[type=button i]:disabled {
   color: #545454; background-color: #efefef; border-color: #cfcfcf; cursor: default

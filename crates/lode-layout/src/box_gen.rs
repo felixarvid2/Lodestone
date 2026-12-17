@@ -75,6 +75,15 @@ use crate::whitespace::is_collapsible_ws;
 /// Maximum element nesting depth that generates boxes; deeper content is dropped.
 pub const MAX_DEPTH: usize = 256;
 
+/// The background of a selected option of a `select` list box: `#3390FF` at alpha 0.4, the
+/// default document selection highlight.
+const OPTION_HIGHLIGHT: lode_css::Color = lode_css::Color {
+    r: 0x33,
+    g: 0x90,
+    b: 0xFF,
+    a: 0x66,
+};
+
 /// A block-level box before layout.
 #[derive(Debug)]
 pub(crate) struct BoxNode {
@@ -741,13 +750,98 @@ impl Builder<'_> {
         })
     }
 
+    /// Whether the option `o` is hidden by its computed `display: none`, or by a
+    /// `display: none` on the `optgroup` it is in.
+    fn option_hidden(&self, o: NodeId) -> bool {
+        if self
+            .styles
+            .shared(o)
+            .is_none_or(|s| s.display == Display::None)
+        {
+            return true;
+        }
+        let Some(p) = self.doc.node(o).parent() else {
+            return false;
+        };
+        self.doc.element(p).is_some_and(|e| {
+            e.namespace == lode_dom::Namespace::Html
+                && e.name == "optgroup"
+                && self
+                    .styles
+                    .shared(p)
+                    .is_none_or(|s| s.display == Display::None)
+        })
+    }
+
+    /// The content of a `select` list box: one block box per option in tree order, each with
+    /// the option's label ([`lode_dom::forms::option_label`], bounded) as generated text (a
+    /// no-break space when empty, so the option still takes a line) and the option as its node,
+    /// so hit testing reports the option under the pointer. Selected options have the highlight
+    /// background (the same `#3390FF` at alpha 0.4 as the document selection) behind them;
+    /// options the list box cannot show are clipped by its `overflow: hidden` (there is no
+    /// scrolling inside the list box). At most [`lode_dom::forms::MAX_SCAN_NODES`] options
+    /// are read. The option styles derive from the select's inherited text style (author
+    /// styles on `option` are not applied).
+    #[inline(never)]
+    fn list_box_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) {
+        let opts = lode_dom::forms::options(self.doc, el);
+        let selected = lode_dom::forms::selected_options(self.doc, el);
+        let mut base = text_style(style, 1.0);
+        base.display = Display::Block;
+        let plain = SharedStyle::new(base.clone());
+        base.background_color = OPTION_HIGHLIGHT;
+        let picked = SharedStyle::new(base);
+        for o in opts {
+            if self.option_hidden(o) {
+                continue;
+            }
+            let label = lode_dom::forms::option_label(self.doc, o);
+            let text: Arc<str> = if label.is_empty() {
+                Arc::from("\u{A0}")
+            } else {
+                Arc::from(label)
+            };
+            let ts = if selected.contains(&o) {
+                picked.clone()
+            } else {
+                plain.clone()
+            };
+            let item = InlineItem::Text {
+                node: o,
+                style: ts.clone(),
+                generated: Some(text),
+                first_line: None,
+            };
+            out.push(Child::Block(BoxNode {
+                kind: BoxKind::Block,
+                node: Some(o),
+                order: self.order(o),
+                style: ts,
+                content: BoxContent::Inline(vec![item]),
+                extra: None,
+                abs: Vec::new(),
+                first_line: None,
+                inline_relative: None,
+            }));
+        }
+    }
+
     /// The content of a text field, push button, `textarea` or `select` (HTML §15.5): one text
     /// item with what the control shows ([`lode_dom::forms::control_text`], bounded). A
     /// placeholder takes its style from `::placeholder` (color, font properties and opacity);
-    /// without a matching rule it keeps the default grey. Returns false for other elements,
-    /// which lay out their children.
+    /// without a matching rule it keeps the default grey. A `select` list box has one block
+    /// box per option instead (see [`Builder::list_box_children`]). Returns false for other
+    /// elements, which lay out their children.
     #[inline(never)]
     fn control_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
+        if let Some(d) = self.doc.element(el)
+            && d.namespace == lode_dom::Namespace::Html
+            && d.name == "select"
+            && lode_dom::forms::select_is_list_box(d)
+        {
+            self.list_box_children(el, style, out);
+            return true;
+        }
         let Some(ct) = lode_dom::forms::control_text(self.doc, el) else {
             return false;
         };

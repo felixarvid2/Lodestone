@@ -1139,7 +1139,8 @@ pub enum BoxSizing {
 
 /// `field-sizing` (CSS UI 4), not inherited. Applies to `input`, `textarea` and
 /// `select`: with `content` the control's default size follows its value (or placeholder),
-/// clamped by `min-*` / `max-*`; with `fixed` the UA `size` / `cols` / `rows` sizing stands.
+/// clamped by `min-*` / `max-*` (a list box drops its rows height and fits its option lines);
+/// with `fixed` the UA `size` / `cols` / `rows` sizing stands.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum FieldSizing {
     /// The control keeps its default (attribute) size.
