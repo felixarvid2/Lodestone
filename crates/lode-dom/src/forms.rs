@@ -1948,7 +1948,9 @@ pub enum Entry {
 /// - text fields (every `input` type that is not listed below), `hidden` fields (an `input
 ///   type=hidden name=_charset_` submits `UTF-8`) and `textarea`s: the current text;
 /// - checked checkboxes and radios: the `value` attribute, default `on`;
-/// - every selected, not disabled `option` of a `select`: its value ([`option_value`]);
+/// - every selected, not disabled `option` of a `select`: its value ([`option_value`]).
+///   A list box contributes one entry per selected option (only one without `multiple`,
+///   none when a single-selection list box has no selection);
 /// - the `submitter`, if it is a `button` or `input type=submit` (value: its `value` attribute,
 ///   else the empty string; the localized default label is not submitted).
 ///
