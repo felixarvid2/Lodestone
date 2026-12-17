@@ -502,6 +502,157 @@ fn hostile_markup_stays_bounded() {
     assert_eq!(f.height, 200);
 }
 
+/// The y bands (first to last row) of dark text pixels inside the painted box.
+fn text_bands(f: &Frame) -> Vec<(u32, u32)> {
+    let (x0, y0, x1, y1) = bbox(f);
+    let mut bands = Vec::new();
+    let mut start = None;
+    for y in y0 + 2..y1.saturating_sub(2) {
+        let has = (x0 + 2..x1.saturating_sub(2)).any(|x| dark(px(f, x, y)));
+        match (has, start) {
+            (true, None) => start = Some(y),
+            (false, Some(s)) => {
+                bands.push((s, y));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        bands.push((s, y1.saturating_sub(2)));
+    }
+    bands
+}
+
+#[test]
+fn list_boxes_are_rows_high_with_one_option_per_line() {
+    let style = "<style>select{font-size:10px}</style>";
+    // Three rows of 1.2em (12px) plus the 1px border above and below: 38px.
+    let (_, f) = render(
+        &format!("{style}<select size=3><option>A<option>B<option>C</select>"),
+        200,
+        120,
+    );
+    assert_eq!(some_size(&f).1, 38.0);
+    assert_eq!(text_bands(&f).len(), 3, "one line per option");
+    // `multiple` defaults to 4 rows (50px); `size` overrides the default (26px for 2).
+    let (_, f) = render(
+        &format!("{style}<select multiple><option>A</select>"),
+        200,
+        120,
+    );
+    assert_eq!(some_size(&f).1, 50.0);
+    let (_, f) = render(
+        &format!("{style}<select multiple size=2><option>A</select>"),
+        200,
+        120,
+    );
+    assert_eq!(some_size(&f).1, 26.0);
+    // The box is N rows high even with a single option; the rest is clipped, not painted.
+    let (_, f) = render(
+        &format!("{style}<select size=5><option>A</select>"),
+        200,
+        120,
+    );
+    assert_eq!(some_size(&f).1, 62.0);
+    // A drop-down (no `multiple`, size 1) is one line high with only its selected label.
+    let (_, f) = render(
+        &format!("{style}<select><option>A<option>B</select>"),
+        200,
+        120,
+    );
+    assert!(some_size(&f).1 < 38.0);
+    assert_eq!(text_bands(&f).len(), 1);
+    // An empty list box has no text bands but keeps its rows.
+    let (_, f) = render(&format!("{style}<select size=3></select>"), 200, 120);
+    assert_eq!(some_size(&f).1, 38.0);
+    assert!(text_bands(&f).is_empty());
+}
+
+/// Pixels of `f` that are the selection blue over white (`#3390FF` at alpha 0.4).
+fn is_highlight_blue(p: [u8; 4]) -> bool {
+    let (r, g, b) = (u16::from(p[0]), u16::from(p[1]), u16::from(p[2]));
+    b > 200 && b > r + 20 && b > g + 10
+}
+
+fn highlight_rows(f: &Frame) -> Vec<u32> {
+    (0..f.height)
+        .filter(|&y| (0..f.width).any(|x| is_highlight_blue(px(f, x, y))))
+        .collect()
+}
+
+#[test]
+fn list_boxes_highlight_selected_options() {
+    let style = "<style>select{font-size:10px}</style>";
+    // A list box without `multiple` has no implicit selection and no highlight.
+    let (_, none) = render(
+        &format!("{style}<select size=3><option>One<option>Two<option>Three</select>"),
+        200,
+        120,
+    );
+    assert_eq!(count_pixels(&none, is_highlight_blue), 0);
+    // A `selected` option is highlighted over the whole line (12px high, in its row).
+    let (_, first) = render(
+        &format!("{style}<select size=3><option selected>One<option>Two<option>Three</select>"),
+        200,
+        120,
+    );
+    let (_, y0, _, _) = bbox(&first);
+    let rows = highlight_rows(&first);
+    assert!(!rows.is_empty());
+    assert!(rows[0] > y0 && *rows.last().unwrap() <= y0 + 12);
+    assert!(count_pixels(&first, is_highlight_blue) > 50);
+    // Highlighting the second option moves the highlight to its row.
+    let (_, second) = render(
+        &format!("{style}<select size=3><option>One<option selected>Two<option>Three</select>"),
+        200,
+        120,
+    );
+    let rows = highlight_rows(&second);
+    assert!(!rows.is_empty());
+    assert!(rows[0] >= y0 + 13 && *rows.last().unwrap() <= y0 + 24);
+    // A `multiple` list box highlights every selected option.
+    let (_, both) = render(
+        &format!(
+            "{style}<select multiple size=3><option selected>One<option>Two<option selected>Three</select>"
+        ),
+        200,
+        120,
+    );
+    let (_, y0, _, _) = bbox(&both);
+    let rows = highlight_rows(&both);
+    assert!(rows.iter().any(|&y| (y0 + 1..=y0 + 12).contains(&y)));
+    assert!(!rows.iter().any(|&y| (y0 + 13..=y0 + 24).contains(&y)));
+    assert!(rows.iter().any(|&y| (y0 + 25..=y0 + 36).contains(&y)));
+    // A drop-down shows only the selected label, never a row highlight.
+    let (_, drop) = render(
+        &format!("{style}<select><option selected>One<option>Two</select>"),
+        200,
+        120,
+    );
+    assert_eq!(count_pixels(&drop, is_highlight_blue), 0);
+}
+
+#[test]
+fn hostile_list_box_stays_bounded() {
+    let mut body = String::from("<select multiple>");
+    for i in 0..5000 {
+        body.push_str(&format!("<option>Option {i}</option>"));
+    }
+    body.push_str("</select>");
+    let (_v, f) = render(&body, 300, 200);
+    assert_eq!(f.width, 300);
+    assert_eq!(some_size(&f).1, 66.0);
+    // A 300 KB option label is cut at MAX_CONTROL_CHARS; the box is clipped to the view.
+    let huge = "x".repeat(300_000);
+    let (_v, f) = render(
+        &format!("<select multiple size=3><option selected>{huge}</select>"),
+        300,
+        200,
+    );
+    assert_eq!(f.height, 200);
+}
+
 #[test]
 fn selectors_style_controls_from_their_attributes() {
     let (_v, f) = render(

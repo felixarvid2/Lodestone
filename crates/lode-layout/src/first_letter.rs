@@ -100,6 +100,7 @@ fn in_items(
                 style,
                 generated,
                 first_line,
+                ..
             } => (*node, style, generated, first_line),
         };
         let Some(text) = text_of(doc, node, generated) else {
@@ -131,6 +132,7 @@ fn in_items(
                 style: s2,
                 generated: g2,
                 first_line: f2,
+                ..
             }) = items.get(i + 1)
             else {
                 return Outcome::Stop;
@@ -161,6 +163,7 @@ fn in_items(
                 style: style.clone(),
                 generated: Some(text[..start].into()),
                 first_line: line_style.clone(),
+                option_selected: false,
             });
         }
         let boxed = has_inline_box(&fl);
@@ -174,6 +177,7 @@ fn in_items(
                 style: boxed_text_style(&fl, alpha),
                 generated: Some(t.into()),
                 first_line: fl_in_line.as_ref().map(|f| boxed_text_style(f, alpha)),
+                option_selected: false,
             });
         }
         if boxed {
@@ -185,6 +189,7 @@ fn in_items(
                 style: st,
                 generated: Some(t.into()),
                 first_line: fls,
+                option_selected: false,
             });
         }
         items.splice(i..i + consumed, out);

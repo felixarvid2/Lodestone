@@ -514,6 +514,7 @@ fn plain_text<'a>(item: &'a InlineItem, block: &SharedStyle) -> Option<(NodeId, 
             style,
             generated: None,
             first_line: None,
+            ..
         } if simple(style) && simple_origin(style, block) => Some((*node, style)),
         _ => None,
     }

@@ -291,11 +291,99 @@ fn select_shows_the_selected_option_or_the_first() {
         b.replaced.and_then(|r| r.control),
         Some(ControlMark::SelectArrow { disabled: false })
     );
-    // A `multiple` list box has no implicit selection and no arrow.
-    let b = layout_control("select", &[("multiple", "")], |_| {}, opts(None));
-    // Empty, but still one line high (a no-break space).
-    assert_eq!(line_texts(&b), ["\u{a0}"]);
+    // A list box has no implicit selection and no arrow: every option is a line of its own
+    // (white space preserved, as the UA sheet sets `white-space: pre`).
+    let list_style = |s: &mut ComputedStyle| {
+        s.white_space_collapse = lode_css::WhiteSpaceCollapse::Preserve;
+    };
+    let b = layout_control("select", &[("multiple", "")], list_style, opts(None));
+    assert_eq!(line_texts(&b), ["One", "Two", "Three"]);
     assert!(b.replaced.is_none());
+    // With no options a list box is still one line high (a no-break space).
+    let b = layout_control("select", &[("multiple", "")], list_style, |_, _| {});
+    assert_eq!(line_texts(&b), ["\u{a0}"]);
+}
+
+#[test]
+fn list_box_highlights_selected_option_rows() {
+    let list_style = |s: &mut ComputedStyle| {
+        s.white_space_collapse = lode_css::WhiteSpaceCollapse::Preserve;
+    };
+    let opts = |sel: Option<usize>| {
+        move |d: &mut Doc, n: NodeId| {
+            for (i, label) in ["One", "Two", "Three"].into_iter().enumerate() {
+                let attrs: Vec<(&str, &str)> = if sel == Some(i) {
+                    vec![("selected", "")]
+                } else {
+                    vec![]
+                };
+                let o = control(d, n, "option", &attrs, ComputedStyle::default());
+                d.text(o, label);
+            }
+        }
+    };
+    let b = layout_control("select", &[("size", "3")], list_style, opts(Some(1)));
+    assert_eq!(line_texts(&b), ["One", "Two", "Three"]);
+    let selected: Vec<bool> = b
+        .lines
+        .iter()
+        .map(|l| l.fragments[0].option_selected)
+        .collect();
+    assert_eq!(selected, [false, true, false]);
+    // A list box without `multiple` highlights at most one option (the last selected).
+    let two = |d: &mut Doc, n: NodeId| {
+        for label in ["One", "Two"] {
+            let o = control(
+                d,
+                n,
+                "option",
+                &[("selected", "")],
+                ComputedStyle::default(),
+            );
+            d.text(o, label);
+        }
+    };
+    let b = layout_control("select", &[("size", "3")], list_style, two);
+    let selected: Vec<bool> = b
+        .lines
+        .iter()
+        .map(|l| l.fragments[0].option_selected)
+        .collect();
+    assert_eq!(selected, [false, true]);
+    // With `multiple` every selected option is highlighted.
+    let b = layout_control("select", &[("multiple", "")], list_style, two);
+    let selected: Vec<bool> = b
+        .lines
+        .iter()
+        .map(|l| l.fragments[0].option_selected)
+        .collect();
+    assert_eq!(selected, [true, true]);
+    // A drop-down still shows only the last selected option's label, not a row.
+    let b = layout_control("select", &[], |_| {}, two);
+    assert_eq!(line_texts(&b), ["Two"]);
+    assert!(!b.lines[0].fragments[0].option_selected);
+    // `display: none` on an option or its optgroup hides its row.
+    let b = layout_control("select", &[("size", "3")], list_style, |d, n| {
+        for (label, hidden) in [("One", false), ("Two", true), ("Three", false)] {
+            let mut s = ComputedStyle::default();
+            if hidden {
+                s.display = Display::None;
+            }
+            let o = control(d, n, "option", &[], s);
+            d.text(o, label);
+        }
+    });
+    assert_eq!(line_texts(&b), ["One", "Three"]);
+    let b = layout_control("select", &[("size", "3")], list_style, |d, n| {
+        let hidden_group = ComputedStyle {
+            display: Display::None,
+            ..ComputedStyle::default()
+        };
+        let g = control(d, n, "optgroup", &[], hidden_group);
+        let o = control(d, g, "option", &[], ComputedStyle::default());
+        d.text(o, "One");
+    });
+    assert_eq!(line_texts(&b), ["\u{a0}"]);
 }
 
 #[test]

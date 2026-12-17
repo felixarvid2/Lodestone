@@ -2347,10 +2347,27 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   or placeholder within `min-*` / `max-*` and a `textarea`'s auto height fits its lines. `select`
   is always sized to its selected option (no separate fixed width). Tests:
   `lode-css/tests/form_states.rs`, `lodestone/tests/form_controls.rs`.
-- [ ] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
+- [x] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
   `multiple`), each option on its own line, selected options highlighted, and click, Shift+click,
   Ctrl+click and arrow-key selection through the `lodestone` input API; form submission sends every
   selected option. Layout, pixel and submission tests.
+  Split (2026-12-17): two runs stopped at the 80 minute limit, and rendering, input and
+  submission are independent. The sub-tasks are below.
+- [x] `<select multiple>` and `<select size=N>` (N > 1) list-box rendering: N rows high (4 by
+  default with `multiple`), each option on its own line (white space preserved, no wrapping,
+  clipped), selected options highlighted, presentational hints for the row height and padding,
+  and layout, pixel and hint tests.
+  Done: `select_display_size` (capped at `MAX_SELECT_ROWS` 1000) and `list_box_rows` (512
+  options, 64 KiB of labels per list box); `select` hints `line-height: 1.2`,
+  `height: calc(N * 1.2em + 2px)` and `padding: 0 4px` (dropped by `field-sizing: content`);
+  one generated text line per option, forced line breaks between them, `option_selected` on
+  `InlineItem::Text` / `TextFragment` and a `LIST_BOX_HIGHLIGHT` line rect in paint; unit,
+  hint, layout and pixel tests including a hostile list box.
+- [ ] `<select multiple>` and `<select size=N>` (N > 1) list-box input: click, Shift+click,
+  Ctrl+click and arrow-key selection through the `lodestone` input API (one option without
+  `multiple`, several with `multiple`), with input tests.
+- [ ] `<select multiple>` and `<select size=N>` (N > 1) list-box form submission: every selected
+  option is submitted (one without `multiple`), with submission tests.
 - [x] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,
   `min`/`max`/`step`, `minlength`/`maxlength` and `type=email|url` make a control invalid;
   `:valid`/`:invalid` (and `:user-valid`/`:user-invalid` after interaction) match; an implicit or

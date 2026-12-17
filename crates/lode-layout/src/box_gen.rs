@@ -183,6 +183,9 @@ pub(crate) enum InlineItem {
         /// The style the text has on the first line of a block with `::first-line` rules (the
         /// same shape as `style`); `None` when the text is not in a first-line context.
         first_line: Option<SharedStyle>,
+        /// The generated row of a selected option in a list box (painted with the selection
+        /// highlight behind it); `false` for all other text.
+        option_selected: bool,
     },
     /// The start of an inline element with its own box (background, border, padding or margin).
     Open(Box<OpenItem>),
@@ -665,6 +668,7 @@ impl Builder<'_> {
             style: boxed_text_style(style, 1.0),
             generated: Some(alt),
             first_line: None,
+            option_selected: false,
         });
         let (content, abs) = group(vec![text], style, self.doc);
         BoxNode {
@@ -742,12 +746,56 @@ impl Builder<'_> {
     }
 
     /// The content of a text field, push button, `textarea` or `select` (HTML §15.5): one text
-    /// item with what the control shows ([`lode_dom::forms::control_text`], bounded). A
-    /// placeholder takes its style from `::placeholder` (color, font properties and opacity);
-    /// without a matching rule it keeps the default grey. Returns false for other elements,
-    /// which lay out their children.
+    /// item with what the control shows ([`lode_dom::forms::control_text`], bounded). A list
+    /// box `select` (`multiple`, or `size` above 1; HTML §4.10.7) gets one item per option
+    /// (`lode_dom::forms::list_box_rows`), separated by forced line breaks (`white-space: pre`
+    /// in the UA sheet: white space preserved, no wrapping; `overflow: hidden` clips to the
+    /// `size` rows), each marked selected when the option is selected. A placeholder takes
+    /// its style from `::placeholder` (color, font properties and opacity); without a
+    /// matching rule it keeps the default grey. Returns false for other elements, which lay
+    /// out their children.
     #[inline(never)]
     fn control_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
+        if self.doc.element(el).is_some_and(|d| {
+            d.namespace == lode_dom::Namespace::Html
+                && d.name == "select"
+                && lode_dom::forms::select_is_list_box(d)
+        }) {
+            let rows: Vec<_> = lode_dom::forms::list_box_rows(self.doc, el)
+                .into_iter()
+                .filter(|row| self.option_shown(row.option))
+                .collect();
+            let text_style = boxed_text_style(style, 1.0);
+            if rows.is_empty() {
+                out.push(Child::Inline(InlineItem::Text {
+                    node: el,
+                    style: text_style,
+                    generated: Some(Arc::from("\u{A0}")),
+                    first_line: None,
+                    option_selected: false,
+                }));
+                return true;
+            }
+            let last = rows.len() - 1;
+            for (i, row) in rows.into_iter().enumerate() {
+                let mut text = if row.text.is_empty() {
+                    "\u{A0}".to_owned()
+                } else {
+                    row.text
+                };
+                if i < last {
+                    text.push('\n');
+                }
+                out.push(Child::Inline(InlineItem::Text {
+                    node: el,
+                    style: text_style.clone(),
+                    generated: Some(Arc::from(text)),
+                    first_line: None,
+                    option_selected: row.selected,
+                }));
+            }
+            return true;
+        }
         let Some(ct) = lode_dom::forms::control_text(self.doc, el) else {
             return false;
         };
@@ -789,9 +837,32 @@ impl Builder<'_> {
                 style: ts,
                 generated: Some(Arc::from(text)),
                 first_line: None,
+                option_selected: false,
             }));
         }
         true
+    }
+
+    /// Whether an `option` of a list box paints a row: neither it nor its `optgroup` parent is
+    /// `display: none` (an author rule; the presentational hint shows it inside a list box).
+    fn option_shown(&self, option: NodeId) -> bool {
+        if self
+            .styles
+            .shared(option)
+            .is_some_and(|s| s.display == Display::None)
+        {
+            return false;
+        }
+        let group = self.doc.node(option).parent().filter(|&p| {
+            self.doc
+                .element(p)
+                .is_some_and(|e| e.namespace == lode_dom::Namespace::Html && e.name == "optgroup")
+        });
+        group.is_none_or(|g| {
+            self.styles
+                .shared(g)
+                .is_some_and(|s| s.display != Display::None)
+        })
     }
 
     /// A table, row group or row: its children fixed up for `level` (see [`fix_children`]).
@@ -913,6 +984,7 @@ impl Builder<'_> {
                     style: boxed_text_style(text, 1.0),
                     generated: None,
                     first_line: None,
+                    option_selected: false,
                 }),
                 NodeData::Element(e) => {
                     let Some(cs) = self.styles.shared(c) else {
@@ -1212,6 +1284,7 @@ impl Builder<'_> {
             } else {
                 None
             },
+            option_selected: false,
         };
         insert_inside_marker(b, item);
     }
@@ -1587,6 +1660,7 @@ impl Builder<'_> {
             style,
             generated: None,
             first_line,
+            option_selected: false,
         }));
     }
 
@@ -1981,6 +2055,7 @@ impl Builder<'_> {
                         style,
                         generated: None,
                         first_line: None,
+                        ..
                     }) if *node == ch
                         && style.opacity.to_bits() == cur.2.to_bits()
                         && style
@@ -2463,6 +2538,7 @@ impl Builder<'_> {
                     .styles
                     .first_line_pseudo(el, which)
                     .map(|f| boxed_text_style(f, opacity)),
+                option_selected: false,
             })]
         };
         match ps.display {
@@ -3226,6 +3302,7 @@ fn same_generated_item(
             style,
             generated: Some(g),
             first_line: None,
+            ..
         }) if *node == el
             && style.opacity.to_bits() == opacity.to_bits()
             && style.origin().is_some_and(|o| SharedStyle::ptr_eq(o, ps)) =>

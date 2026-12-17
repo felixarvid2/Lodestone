@@ -2614,7 +2614,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
                 _ => {}
             }
-            let Some(InlineItem::Text { node, .. }) = self.items.get(self.real(item)) else {
+            let Some(InlineItem::Text {
+                node,
+                option_selected,
+                ..
+            }) = self.items.get(self.real(item))
+            else {
                 if self.probe {
                     continue;
                 }
@@ -2688,6 +2693,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 selection: None,
                 find: Vec::new(),
                 custom: None,
+                option_selected: *option_selected,
                 vertical,
             };
             if let Some(&(dx, dy)) = rel.last()
