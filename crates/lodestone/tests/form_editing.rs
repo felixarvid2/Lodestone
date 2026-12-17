@@ -48,8 +48,12 @@ fn type_text(v: &mut View, t: &str) {
 }
 
 fn click(v: &mut View, x: f32, y: f32) {
+    click_mod(v, x, y, Modifiers::default());
+}
+
+fn click_mod(v: &mut View, x: f32, y: f32, modifiers: Modifiers) {
     for down in [true, false] {
-        let (button, modifiers) = (PointerButton::Primary, Modifiers::default());
+        let button = PointerButton::Primary;
         v.send_input(if down {
             InputEvent::PointerDown {
                 x,
@@ -64,6 +68,29 @@ fn click(v: &mut View, x: f32, y: f32) {
                 button,
                 modifiers,
             }
+        });
+    }
+}
+
+/// A 10 px select (12 px rows, 1 px border): row `row` centre at y = 7 + 12 * row.
+fn click_row(v: &mut View, row: f32, modifiers: Modifiers) {
+    click_mod(v, 20.0, 7.0 + 12.0 * row, modifiers);
+}
+
+fn mods(ctrl: bool, shift: bool) -> Modifiers {
+    Modifiers {
+        ctrl,
+        shift,
+        ..Modifiers::default()
+    }
+}
+
+fn key_mod(v: &mut View, k: Key, modifiers: Modifiers) {
+    for pressed in [true, false] {
+        v.send_input(InputEvent::Key {
+            key: k,
+            modifiers,
+            pressed,
         });
     }
 }
@@ -338,6 +365,152 @@ fn select_arrows_change_the_option_and_do_not_scroll() {
     assert!(v.set_form_value(s, "3"));
     assert!(!v.set_form_value(s, "nope"));
     assert_eq!(v.form_value(s).as_deref(), Some("3"));
+}
+
+fn list_box_style() -> &'static str {
+    "<style>select{display:block;font-size:10px;margin:0}</style>"
+}
+
+fn option_states(v: &View, options: [NodeHandle; 3]) -> [bool; 3] {
+    options.map(|h| v.is_checked(h).unwrap())
+}
+
+#[test]
+fn list_box_clicks_select_and_extend_rows() {
+    let style = list_box_style();
+    // A single-selection list box has no implicit selection; clicks keep one option.
+    let mut v = view(&format!(
+        "{style}<select id=s size=3><option id=a value=1>One\
+         <option id=d value=2 disabled>Two<option id=c value=3>Three</select>"
+    ));
+    let s = node(&mut v, "s");
+    let a = node(&mut v, "a");
+    let d = node(&mut v, "d");
+    let c = node(&mut v, "c");
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, false]);
+    v.drain_events();
+    // A disabled row does not select.
+    click_row(&mut v, 1.0, Modifiers::default());
+    assert_eq!(v.focused_id().as_deref(), Some("s"));
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, false]);
+    click_row(&mut v, 0.0, Modifiers::default());
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+    assert_eq!(v.form_value(s).as_deref(), Some("1"));
+    assert!(
+        v.drain_events()
+            .iter()
+            .any(|e| matches!(e, ViewEvent::FormControlChanged { node } if *node == s))
+    );
+    click_row(&mut v, 2.0, Modifiers::default());
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, true]);
+    assert_eq!(v.form_value(s).as_deref(), Some("3"));
+    // Ctrl, Meta and Shift clicks keep one selection without `multiple`.
+    click_row(&mut v, 0.0, mods(true, false));
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+    click_row(&mut v, 2.0, mods(false, true));
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, true]);
+    click_row(
+        &mut v,
+        0.0,
+        Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+
+    // A `multiple` list box toggles with Ctrl or Meta and extends with Shift.
+    let mut v = view(&format!(
+        "{style}<select id=s multiple size=3><option id=a value=1>One\
+         <option id=d value=2 disabled>Two<option id=c value=3>Three</select>"
+    ));
+    let s = node(&mut v, "s");
+    let a = node(&mut v, "a");
+    let d = node(&mut v, "d");
+    let c = node(&mut v, "c");
+    v.drain_events();
+    click_row(&mut v, 0.0, Modifiers::default());
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+    click_row(&mut v, 2.0, mods(true, false));
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, true]);
+    click_row(&mut v, 0.0, mods(true, false));
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, true]);
+    // A plain click on the selected row keeps it selected; Ctrl + click toggles it off.
+    click_row(&mut v, 2.0, Modifiers::default());
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, true]);
+    click_row(&mut v, 2.0, mods(true, false));
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, false]);
+    assert_eq!(v.form_value(s).as_deref(), Some(""));
+    // Plain click selects one row; Shift + click extends from it, skipping disabled rows.
+    click_row(&mut v, 0.0, Modifiers::default());
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+    click_row(&mut v, 2.0, mods(false, true));
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, true]);
+    click_row(&mut v, 0.0, mods(false, true));
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+    // Meta + click toggles a row.
+    click_row(
+        &mut v,
+        2.0,
+        Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, true]);
+    // A disabled row changes nothing.
+    click_row(&mut v, 1.0, Modifiers::default());
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, true]);
+}
+
+#[test]
+fn list_box_arrows_select_and_extend_ranges() {
+    let style = list_box_style();
+    // A single-selection list box: arrows move one selection and skip disabled options.
+    let mut v = view(&format!(
+        "{style}<input id=x><select id=s size=3><option id=a value=1>One\
+         <option id=d value=2 disabled>Two<option id=c value=3>Three</select>\
+         <div style='height:1000px'></div>"
+    ));
+    let a = node(&mut v, "a");
+    let d = node(&mut v, "d");
+    let c = node(&mut v, "c");
+    click_on(&mut v, "x");
+    key(&mut v, Key::Tab);
+    assert_eq!(v.focused_id().as_deref(), Some("s"));
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, false]);
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, true]);
+    key(&mut v, Key::ArrowUp);
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+    key_mod(&mut v, Key::ArrowDown, mods(false, true));
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, true]);
+    assert_eq!(v.scroll_y(), 0.0, "arrow keys were consumed");
+
+    // A `multiple` list box: Shift + Arrow extends from the anchor.
+    let mut v = view(&format!(
+        "{style}<input id=x><select id=s multiple size=3><option id=a value=1>One\
+         <option id=d value=2 disabled>Two<option id=c value=3>Three</select>"
+    ));
+    let a = node(&mut v, "a");
+    let d = node(&mut v, "d");
+    let c = node(&mut v, "c");
+    click_on(&mut v, "x");
+    key(&mut v, Key::Tab);
+    assert_eq!(v.focused_id().as_deref(), Some("s"));
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, false]);
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+    key_mod(&mut v, Key::ArrowDown, mods(false, true));
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, true]);
+    key_mod(&mut v, Key::ArrowDown, mods(false, true));
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, true]);
+    key_mod(&mut v, Key::ArrowUp, mods(false, true));
+    assert_eq!(option_states(&v, [a, d, c]), [true, false, false]);
+    key(&mut v, Key::ArrowDown);
+    assert_eq!(option_states(&v, [a, d, c]), [false, false, true]);
 }
 
 #[test]
