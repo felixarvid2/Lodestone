@@ -536,6 +536,13 @@ fn stacks_show_page_urls_and_tell_muted_scripts_nothing() {
             )
         );
         assert_eq!(through, stack_of(&mut l, "bCall(own)"));
+        // The names are no more than the page reads anyway: the source of a muted function it
+        // holds.
+        assert!(
+            stack_of(&mut l, "String(aCall)").starts_with("function call(cb) { return [1].map("),
+            "{}",
+            stack_of(&mut l, "String(aCall)")
+        );
         for s in [&a, &c, &through] {
             assert!(!s.contains("other.js") && !s.contains("lodestone:"), "{s}");
         }

@@ -19,7 +19,7 @@
 //!   URL with their line and column, as in a browser. Nothing rewrites text to get there, so no
 //!   function name or `//# sourceURL=` comment (Boa ignores those) can make a frame show another
 //!   script's URL. An empty URL, one longer than [`MAX_SHOWN_URL`] bytes, one with control
-//!   characters or one in the host's own `lodestone:` namespace gets an opaque
+//!   characters or one with `lodestone:` anywhere in it gets an opaque
 //!   `lodestone:script:<n>` path instead, shown as Boa's `unknown at ` ([`clean`]).
 //! - Every muted script, whatever its URL, has the one path [`MUTED_PATH`] and one table entry:
 //!   a per-URL path or index would tell the page which URL a cross-origin load ended at (its
@@ -160,13 +160,14 @@ impl Origins {
 }
 
 /// Whether a script's URL can be its source path: not empty, not too long, no control
-/// characters (they would break the lines of a `stack`), and not in the host's own `lodestone:`
-/// namespace (the base frame, [`MUTED_PATH`], the opaque paths).
+/// characters (they would break the lines of a `stack`), and nothing of the host's own
+/// `lodestone:` names (the base frame, [`MUTED_PATH`], the opaque paths) anywhere in it, which
+/// [`clean`] and the base frame's filters would take for their own.
 fn shown(url: &str) -> bool {
     !url.is_empty()
         && url.len() <= MAX_SHOWN_URL
         && !url.chars().any(char::is_control)
-        && !url.starts_with("lodestone:")
+        && !url.contains("lodestone:")
 }
 
 /// Installs the table (once per context).
@@ -533,13 +534,15 @@ mod tests {
         let (b, _) = path_of("https://a.test/x.js", true);
         assert_eq!((a.as_str(), b.as_str()), (MUTED_PATH, MUTED_PATH));
         assert_eq!(code, Code::Script(location("", true)));
-        // No URL, one in the host's namespace, a long one or one with a line break: opaque.
+        // No URL, one with the host's names in it, a long one or one with a line break: opaque.
         let long = format!("https://a.test/{}", "x".repeat(MAX_SHOWN_URL));
         for odd in [
             "",
             crate::base_frame::PATH,
             MUTED_PATH,
             "lodestone:script:0",
+            "https://a.test/lodestone:muted:1:2",
+            "https://a.test/x(lodestone:base-frame:1:1)",
             &long,
         ] {
             let (path, code) = path_of(odd, false);

@@ -2858,7 +2858,7 @@ these facts:
     `Function` frames show Boa's `eval at `/`unknown at ` with positions inside the string,
     also for code a muted script compiled, since Boa does not record who compiled it) can make
     a frame show another script's URL. An empty URL, one over 2048 bytes, one with
-    control characters or one starting with `lodestone:` gets an opaque `lodestone:script:<n>`
+    control characters or one containing `lodestone:` gets an opaque `lodestone:script:<n>`
     path instead, shown as `unknown at `. Every muted script has the one path
     `lodestone:muted` and one table entry, whatever its URL, so nothing in a `stack` tells
     which URL a cross-origin load asked for or ended at (redirects included), or whether two
