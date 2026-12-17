@@ -1,4 +1,4 @@
-//! Form `target` and submitter `formtarget` (`lodestone::submit`): a `GET` submission whose
+//! Form `target` and submitter `formtarget` (`lodestone::submit`): a submission whose
 //! target names an iframe of the page loads in that frame through every check of a frame
 //! navigation (`form-action` first, then URL policy and mixed content, `frame-src`); everything
 //! else navigates the view as before. Also the sandbox rules for link navigations of a frame
@@ -218,7 +218,7 @@ fn formtarget_overrides_the_forms_target_both_ways() {
 }
 
 #[test]
-fn keywords_unknown_names_and_post_keep_navigating_the_view() {
+fn keywords_and_unknown_names_keep_navigating_the_view() {
     for target in ["_top", "_parent", "_blank", "nothing", "F", ""] {
         let mock = mock("", &form(&format!("action=/result target='{target}'"), ""));
         let mut v = open(&mock, false);
@@ -231,12 +231,13 @@ fn keywords_unknown_names_and_post_keep_navigating_the_view() {
             "{target}: {ev:?}"
         );
     }
-    // A `POST` cannot load in a frame: it stays a navigation of the view.
+    // A `POST` loads in the named frame too (with its body; see `form_frames.rs`).
     let mock = mock("", &form("action=/result method=post target=f", ""));
     let mut v = open(&mock, false);
     click(&mut v, 160.0, 10.0);
     let ev = events(&mut v);
-    in_view(&mut v, &ev, "https://a.test/result");
+    assert!(!navigated(&ev), "{ev:?}");
+    assert_eq!(url(&v), "https://a.test/page");
     assert_px(&v.render(), 50, 50, BLUE);
 }
 

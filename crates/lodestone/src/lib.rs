@@ -777,6 +777,8 @@ pub enum ViewEvent {
     /// unsupported `enctype`, a `POST` to a scheme other than `http(s)`, a body over the limit,
     /// ...). The page stays as it is. Accepted submissions are visible as the usual
     /// `NavigationStarted` (cause [`NavigationCause::FormSubmit`]) and need no event of their own.
+    /// For a form inside a frame document `form` is the page's `<iframe>` that holds it (the
+    /// outermost one); a submission into a frame starts no navigation of the view.
     FormSubmissionBlocked {
         form: NodeHandle,
         reason: SubmissionBlocked,
@@ -1004,6 +1006,10 @@ struct Page {
     /// (the iframes from the page down): key events go to its `<body>` (see the `dom_events`
     /// module). Cleared when the page's or another document's element gets the focus.
     focused_frame: Option<Vec<lode_dom::NodeId>>,
+    /// The element of a frame's document that the user focused (a pointer press or Tab), with
+    /// the iframes down to it. A key on a frame's form counts as a user activation only while
+    /// this is still the focused element (a frame script's `focus()` is not the user's).
+    user_frame_focus: Option<(Vec<lode_dom::NodeId>, lode_dom::NodeId)>,
     activated: bool,
     held_keys: Vec<Key>,
     composition: Option<lode_dom::NodeId>,
@@ -1373,6 +1379,10 @@ struct HistoryEntry {
     /// history: a committed entry has `None`, so reload and back and forward re-request the
     /// entry's URL with `GET` (see the `submit` module).
     submission: Option<submit::Submission>,
+    /// The frame document whose form submission this is (its `Origin` for the `POST`, its CSP
+    /// `form-action` for the redirects); `None` for the page's own. Dropped on commit like
+    /// `submission`.
+    form_source: Option<Box<frames::FrameForm>>,
     /// The referrer source and policy of a navigation the page caused (link, form, refresh);
     /// dropped when the entry commits (see the `referrer` module).
     referrer: Option<Box<referrer::NavReferrer>>,
@@ -1397,6 +1407,7 @@ impl HistoryEntry {
             url,
             source,
             submission: None,
+            form_source: None,
             referrer: None,
             doc: 0,
             state: None,
@@ -1889,6 +1900,14 @@ impl View {
         }
         page.frames_stale |= run.mutated;
         self.frame_events(run.events);
+        // Form submissions the frames' scripts asked for (never inside a script).
+        let mut forms = Vec::new();
+        if let Some(page) = &self.page {
+            page.subframes.take_form_requests(&mut forms);
+        }
+        for (path, plan) in forms {
+            self.apply_frame_form_plan(&path, plan, false);
+        }
         run.next_wakeup
     }
 
@@ -2926,6 +2945,7 @@ impl View {
                     entry.url = url;
                 }
                 entry.submission = None;
+                entry.form_source = None;
                 entry.referrer = None;
                 entry.doc = doc;
                 let next = self.history_index.map_or(0, |i| i + 1);
@@ -2969,6 +2989,7 @@ impl View {
                     entry.url = url;
                 }
                 entry.submission = None;
+                entry.form_source = None;
                 entry.referrer = None;
                 entry.doc = doc;
                 match self.history_index.filter(|&i| i < self.history.len()) {
@@ -3180,8 +3201,11 @@ impl View {
                 None => FetchRequest::new(url.clone(), Destination::Document),
             };
             if entry.submission.is_some() {
-                // The `Origin` header of the POST.
-                fetch.initiator = self.page.as_ref().map(|p| p.origin.clone());
+                // The `Origin` header of the POST: the submitting document's.
+                fetch.initiator = match &entry.form_source {
+                    Some(form) => Some(form.origin.clone()),
+                    None => self.page.as_ref().map(|p| p.origin.clone()),
+                };
             }
             fetch.top_level_url = Some(url.clone());
             if cause == NavigationCause::Reload {
@@ -3198,11 +3222,14 @@ impl View {
             let options = net::DocumentOptions {
                 referrer: entry.referrer.as_deref().cloned(),
                 force_download: entry.download.is_some(),
-                form_policy: self
-                    .page
-                    .as_ref()
-                    .filter(|_| cause == NavigationCause::FormSubmit)
-                    .map(|p| (p.csp.clone(), p.url.clone())),
+                form_policy: match &entry.form_source {
+                    Some(form) => Some((form.csp.clone(), form.url.clone())),
+                    None => self
+                        .page
+                        .as_ref()
+                        .filter(|_| cause == NavigationCause::FormSubmit)
+                        .map(|p| (p.csp.clone(), p.url.clone())),
+                },
             };
             return match self.load_mode {
                 LoadMode::Immediate => {
@@ -3798,6 +3825,7 @@ impl View {
             policy,
             subframes: frames::FrameSet::default(),
             focused_frame: None,
+            user_frame_focus: None,
             activated: false,
             held_keys: Vec::new(),
             composition: None,

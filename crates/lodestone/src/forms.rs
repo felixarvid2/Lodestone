@@ -997,7 +997,7 @@ const MAX_CLICK_ANCESTORS: usize = 64;
 /// checkbox, radio, button or `<label>`. `None` when the click lands on a link or on a control
 /// that handles clicks by focus alone (text fields, `select`), so those do not trigger a label
 /// around them.
-fn click_target(doc: &Document, t: NodeId) -> Option<NodeId> {
+pub(crate) fn click_target(doc: &Document, t: NodeId) -> Option<NodeId> {
     for n in std::iter::once(t).chain(doc.ancestors(t).take(MAX_CLICK_ANCESTORS)) {
         let Some(d) = doc.element(n) else { continue };
         if d.namespace != lode_dom::Namespace::Html {

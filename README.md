@@ -146,8 +146,11 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
   the labelled control; reload and back / forward never re-submit. Constraint validation
   (`required`, `pattern`, `novalidate` / `formnovalidate`, `:valid` / `:invalid`) blocks a
-  submission. A `GET` whose `formtarget` or `target` names an `<iframe name>` of the page loads in
-  that frame; every other target navigates this view. Not supported: IME, undo, spellcheck, a
+  submission. A submission (`GET` or `POST`, with its body and `Origin`) whose `formtarget`,
+  `target` or `<base target>` names an `<iframe name>` of the page loads in that frame; every other
+  target navigates this view. Forms inside frame documents submit too (buttons, Enter, Space,
+  `requestSubmit()`), under the frame's own `form-action`, `allow-forms` and the frame link rules
+  for their target; `<base target>` also applies to links of the page and of frames. Not supported: IME, undo, spellcheck, a
   clipboard API (copy is an event, paste is `InputEvent::Text`), bidi-aware caret movement in
   fields, list boxes (`multiple`, `size` above 1), the select pop-up, built-in `date` / `time` /
   colour / file pickers (`date` and `time` are drawn as text, `color` as a swatch and `file` as a

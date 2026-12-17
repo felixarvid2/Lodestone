@@ -912,8 +912,12 @@ documents is not consulted, by design).
   the initiator when that is missing; no context at all counts as a top-level navigation).
   Sites are scheme plus full host (no public suffix list), so subdomains of one registrable
   domain count as different sites: this blocks more than a browser, never less. A top-level
-  navigation started from another site (`Request::initiator`) withholds `SameSite=Strict`
-  cookies. Redirect hops are evaluated one by one, so a cross-site hop of a subresource gets
+  navigation started from another site (`Request::initiator`, an opaque one included) withholds
+  `SameSite=Strict` cookies, and with an unsafe method (a form `POST`) also `Lax` ones (and
+  those without `SameSite`): only `SameSite=None` goes. A frame navigation (a frame's form
+  submission included) or any unsafe-method request whose initiator is of another site than
+  its URL, or opaque, is third-party whatever the top-level site, so a cross-site or sandboxed
+  frame's `POST` to the page's site carries no cookies. Redirect hops are evaluated one by one, so a cross-site hop of a subresource gets
   and sets nothing. `SameSite=None` is accepted only with `Secure` and is also blocked as a
   third-party cookie; a missing `SameSite` is `Lax`. A `Secure` cookie is neither set from nor
   sent over `http:`, and an `http:` response cannot overwrite one. **Public suffixes**: no list
@@ -1252,12 +1256,19 @@ allow a token. A named target of any frame link (sandboxed or not) is followed o
 the link's document is familiar with: the frame itself, an ancestor or descendant, or a frame
 whose current document is same-origin with the link's (opaque origins match only themselves); a
 name that finds any other frame does nothing, so a cross-origin frame (an ad) cannot replace
-another frame of the page by name. `allow-forms` needs nothing (a frame cannot submit forms), and the
-CSP `sandbox` directive is not honoured. A frame has no storage and
+another frame of the page by name. A sandboxed frame submits forms only with `allow-forms`
+(inherited like the other tokens; without it a click or key on a submit button validates
+nothing and fires no `submit` event, a script's `requestSubmit()` fires its own event in the
+frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`), and its submissions follow the link rules above
+for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame has no storage and
 no `document.cookie`. Its requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
-for are dropped (`javascript:` URLs throw).
+for are dropped (`javascript:` URLs throw), except form submissions (`form.submit()`,
+`requestSubmit()`), which the view carries out at the next pump under the frame's own rules, as a
+navigation without user activation: the view only from a sandboxed frame with plain
+`allow-top-navigation` or from an unsandboxed frame that is same-origin with the page (a
+cross-origin frame's script cannot navigate the view this way).
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. Caps: 16 frame documents per page run scripts (later ones
 render without); each frame context has the per-document limits of a page (1000 scripts, 4 MiB
@@ -1481,11 +1492,35 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   and `mailto:`, `data:`, `file:` (for POST) and every other scheme are refused with
   `ViewEvent::FormSubmissionBlocked`. A `GET` to `file:` is a normal `file:` navigation and needs
   `allow_file_urls`. A form cannot open another view: the target (the submitter's `formtarget`,
-  else the form's `target`) only routes a `GET` whose target names an `<iframe name>` of the page
-  into that frame, after the CSP `form-action` check, through every check of a frame navigation
-  (URL policy with mixed content blocking, `frame-src`, `X-Frame-Options`, the embedder's
-  policy, the caps); every other submission (`POST`, the keywords, `_blank`, unknown names)
-  navigates the view as before. Forms inside frame documents do not submit.
+  else the form's `target`, else the document's first `<base target>`) only routes a submission
+  whose target names an `<iframe name>` of the page into that frame, after the CSP `form-action`
+  check, through every check of a frame navigation (URL policy with mixed content blocking,
+  `frame-src`, `X-Frame-Options` and `frame-ancestors`, the embedder's policy, the caps); every
+  other submission of the page (the keywords, `_blank`, unknown names) navigates the view as
+  before.
+- A form inside a frame document (submit button click, Enter or Space on it, implicit submission,
+  `requestSubmit()` / `submit()` from the frame's script) submits only if the frame's sandbox has
+  `allow-forms` (every sandbox on the way), is checked against the frame's own CSP `form-action`
+  (never the page's), and reaches what the frame's links may reach (`View::frame_destination`,
+  shared by both): the frame itself and its descendants, an ancestor or a same-origin frame by
+  name (a sandboxed frame only itself and its descendants), the view only with
+  `allow-top-navigation` (or `-by-user-activation` for a click or key; a script's submission has
+  no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin),
+  and `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where
+  it navigates the view under the `_top` rule (no new view). Anything else does nothing. A frame
+  fires no `invalid` events (an invalid form just does not submit), and a `submit` while the
+  frame's scripts have not run yet does nothing (no listener could have seen it). File controls
+  of a frame have no selection; one its realm holds is refused (`FilesUnavailable`).
+- A `POST` into a frame (from the page or a frame) goes through the frame loader with its body
+  and the submitting document's `Origin` (`null` for an opaque, e.g. sandboxed, document), never
+  the embedder's. Its cookies follow the submitter's site (see the cookie rules: a
+  cross-site or opaque submitter gets none). A key on a frame's button or field counts as a user
+  activation only if the user focused that element (pointer press or Tab); after a frame
+  script's `focus()` the script rules apply. The body is taken out when the load starts, so a later load of that frame
+  (cancelled fetch, resynchronisation) is a `GET`; frame navigations have no history. Every
+  redirect hop of a submission into a frame is checked against the submitter's `form-action` as
+  well as `frame-src` and the embedder's policy. A frame's submission that navigates the view
+  sends the frame's `Origin` and is held to the frame's `form-action` on redirects.
 - The body of a `POST` is at most 1 MiB (`lode_net::limits::MAX_REQUEST_BODY_BYTES`, also checked by
   the redirect driver and `HttpFetcher`); a `GET` query is held to the same limit. The entry list is
   built with a running byte count and gives up at 1 MiB of names and values (before encoding, so the

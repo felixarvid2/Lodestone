@@ -63,8 +63,11 @@
 //! (`OpenInNewViewRequested`); another name the first `<iframe name>` of the page in tree order,
 //! frames inside a frame searched before its next sibling, and only frames of this page (an
 //! unknown name is not a new window, as for links of the page). The same applies to a link of
-//! the page itself whose `target` names an iframe, and to a `GET` form submission of the page
-//! whose `formtarget` or `target` names one (see the `submit` module). A sandboxed frame (see
+//! the page itself whose `target` (or `<base target>`) names an iframe, and to a form
+//! submission of the page whose `formtarget`, `target` or `<base target>` names one (a `POST`
+//! with its body and `Origin`; see the `submit` module). A frame's links without a `target` use
+//! its document's `<base target>`, and its forms submit by the same rules as its links (see
+//! `View::frame_destination` and the `submit` module), with `allow-forms` in a sandbox. A sandboxed frame (see
 //! `Sandbox`) may only navigate itself and its descendants, the view only with
 //! `allow-top-navigation` or `allow-top-navigation-by-user-activation`, and a new view only with
 //! `allow-popups` and `allow-popups-to-escape-sandbox` (a new view carries no sandbox flags);
@@ -182,7 +185,7 @@
 //! inserted or changed.
 //!
 //! Not supported (documented, not hidden): `allow`, `loading`,
-//! `<iframe>` content (fallback text) rendering, form keys and form submission inside a frame,
+//! `<iframe>` content (fallback text) rendering, form editing, toggling and reset inside a frame,
 //! frame history (back and forward), `<area>` links, downloads from a frame's link, a
 //! navigation to a URL's fragment after loading (the fragment is dropped), and a frame that is
 //! `display: none` (no box, so no load).
@@ -259,8 +262,9 @@ pub(crate) struct FrameEnv {
 /// descendants (the sandboxed navigation flag), the view only with `allow-top-navigation` or
 /// `allow-top-navigation-by-user-activation` (a click is a user activation), and a new view only
 /// with `allow-popups` and `allow-popups-to-escape-sandbox` (the view the embedder opens carries
-/// no sandbox flags, so it would escape the sandbox). `allow-forms` needs nothing: a frame cannot
-/// submit forms.
+/// no sandbox flags, so it would escape the sandbox). A sandboxed frame submits forms only with
+/// `allow-forms` (HTML "sandboxed forms browsing context flag"); its submissions follow the link
+/// rules for their target (see the `submit` module).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sandbox {
     /// A `sandbox` attribute applies (this frame's or an ancestor's).
@@ -273,10 +277,15 @@ pub(crate) struct Sandbox {
     pub fullscreen_blocked: bool,
     /// A user-activated navigation may reach the view (every sandbox on the way allows it).
     pub top_navigation: bool,
+    /// A navigation without user activation (a script's) may reach the view: plain
+    /// `allow-top-navigation` (every sandbox on the way gives it).
+    pub top_navigation_scripted: bool,
     /// A navigation may open a new view (every sandbox on the way allows it).
     pub popups: bool,
     /// A new view may drop the sandbox (every sandbox on the way allows it).
     pub popups_escape: bool,
+    /// Forms may be submitted (every sandbox on the way allows it).
+    pub forms: bool,
 }
 
 impl Sandbox {
@@ -298,6 +307,7 @@ impl Sandbox {
             has("allow-top-navigation") || has("allow-top-navigation-by-user-activation");
         let popups = has("allow-popups");
         let popups_escape = has("allow-popups-to-escape-sandbox");
+        let scripted = has("allow-top-navigation");
         if self.active {
             Sandbox {
                 fullscreen_blocked,
@@ -306,8 +316,10 @@ impl Sandbox {
                 same_origin: self.same_origin && same_origin,
                 modals: self.modals && has("allow-modals"),
                 top_navigation: self.top_navigation && top_navigation,
+                top_navigation_scripted: self.top_navigation_scripted && scripted,
                 popups: self.popups && popups,
                 popups_escape: self.popups_escape && popups_escape,
+                forms: self.forms && has("allow-forms"),
             }
         } else {
             Sandbox {
@@ -317,10 +329,22 @@ impl Sandbox {
                 same_origin,
                 modals: has("allow-modals"),
                 top_navigation,
+                top_navigation_scripted: scripted,
                 popups,
                 popups_escape,
+                forms: has("allow-forms"),
             }
         }
+    }
+
+    /// Whether a navigation without user activation (by script) may navigate the view.
+    pub(crate) fn allows_scripted_top_navigation(self) -> bool {
+        !self.active || self.top_navigation_scripted
+    }
+
+    /// Whether this document may submit forms.
+    pub(crate) fn allows_forms(self) -> bool {
+        !self.active || self.forms
     }
 
     pub(crate) fn allows_scripts(self) -> bool {
@@ -497,6 +521,22 @@ struct Nav {
     referrer: Option<NavReferrer>,
     /// Distinguishes two navigations to the same URL (the second reloads).
     serial: u64,
+    /// A form submission's request: the submitting document and, for a `POST`, the body
+    /// (taken when the load starts, so a later load of the frame is a `GET`).
+    form: Option<FrameForm>,
+}
+
+/// A form submission that navigates a frame (see the `submit` module): what the request sends
+/// and what the redirect hops are checked against.
+#[derive(Clone, Debug)]
+pub(crate) struct FrameForm {
+    /// The `POST` body; `None` for a `GET` (and once the `POST` was sent).
+    pub body: Option<crate::submit::Submission>,
+    /// The submitting document's origin: the `Origin` header of a `POST` (`null` when opaque).
+    pub origin: lode_net::Origin,
+    /// The submitting document's CSP and URL: `form-action` is checked on every redirect hop.
+    pub csp: Arc<Csp>,
+    pub url: Url,
 }
 
 struct Pending {
@@ -1248,7 +1288,15 @@ impl FrameSet {
                 });
                 if !waiting {
                     let referrer = slot.nav.as_ref().map(|n| n.referrer.as_ref());
-                    match load(el, &desired, referrer, owner, &path, cx) {
+                    let form = slot.nav.as_ref().and_then(|n| n.form.as_ref());
+                    let step = load(el, &desired, referrer, form, owner, &path, cx);
+                    if !matches!(step, Step::Wait)
+                        && let Some(form) = slot.nav.as_mut().and_then(|n| n.form.as_mut())
+                    {
+                        // The body is sent once: never stored for a reload.
+                        form.body = None;
+                    }
+                    match step {
                         Step::Done(o) => {
                             slot.pending = None;
                             outcome = Some(o);
@@ -1324,11 +1372,14 @@ impl FrameSet {
         url: Url,
         referrer: Option<NavReferrer>,
         in_document: bool,
+        form: Option<FrameForm>,
     ) -> FrameNavigation {
         let Some(slot) = self.slot_mut(path) else {
             return FrameNavigation::Missing;
         };
+        // A `POST` is always a load, never a scroll.
         if let Some(frame) = slot.doc.as_mut()
+            && form.as_ref().is_none_or(|f| f.body.is_none())
             && let Some(fragment) = url.fragment()
             && (without_fragment(&frame.url) == without_fragment(&url)
                 || (in_document && frame.url.scheme() == "about"))
@@ -1340,6 +1391,7 @@ impl FrameSet {
             url: without_fragment(&url),
             referrer,
             serial: next_id(),
+            form,
         });
         FrameNavigation::Started
     }
@@ -1366,6 +1418,20 @@ impl FrameSet {
             return true;
         }
         false
+    }
+
+    /// Takes the form submissions the frames' scripts queued (nested frames included): the
+    /// iframes down to the frame, and the plan.
+    pub(crate) fn take_form_requests(&self, out: &mut Vec<(Vec<NodeId>, crate::submit::Plan)>) {
+        for slot in self.slots.values() {
+            let Some(d) = slot.doc.as_deref() else {
+                continue;
+            };
+            if let Some(plan) = d.script.as_ref().and_then(|s| s.take_submit()) {
+                out.push((d.path.clone(), plan));
+            }
+            d.frames.take_form_requests(out);
+        }
     }
 
     /// Loads still waiting or running (frames whose document has not arrived).
@@ -1500,6 +1566,10 @@ impl FrameSet {
         for slot in self.slots.values_mut() {
             if let Some(p) = slot.pending.take() {
                 slot.loaded = Some((p.source.clone(), p.serial));
+                // A submission given up is never sent later.
+                if let Some(form) = slot.nav.as_mut().and_then(|n| n.form.as_mut()) {
+                    form.body = None;
+                }
                 any = true;
             }
             slot.arrived = None;
@@ -1976,6 +2046,7 @@ fn load(
     el: &lode_dom::ElementData,
     source: &Source,
     referrer: Option<Option<&NavReferrer>>,
+    form: Option<&FrameForm>,
     owner: &Owner<'_>,
     path: &[NodeId],
     cx: &SyncCx<'_>,
@@ -1992,7 +2063,7 @@ fn load(
     match source {
         Source::Blank => loaded(blank_url(), String::new()),
         Source::Srcdoc { text, .. } => loaded(srcdoc_url(), text.clone()),
-        Source::Url(url) => load_url(el, url, referrer, owner, path, cx),
+        Source::Url(url) => load_url(el, url, referrer, form, owner, path, cx),
     }
 }
 
@@ -2021,11 +2092,17 @@ fn load_url(
     el: &lode_dom::ElementData,
     url: &Url,
     referrer: Option<Option<&NavReferrer>>,
+    form: Option<&FrameForm>,
     owner: &Owner<'_>,
     path: &[NodeId],
     cx: &SyncCx<'_>,
 ) -> Step {
     let blocked = Step::Done(Outcome::Blocked);
+    // A `POST` goes to `http(s)` only (the `submit` module refuses others; defence in depth).
+    let post = form.and_then(|f| f.body.as_ref());
+    if post.is_some() && !matches!(url.scheme(), "http" | "https") {
+        return blocked;
+    }
     let failed = Step::Done(Outcome::Failed);
     let url = match policy::check_request(
         url,
@@ -2100,6 +2177,7 @@ fn load_url(
                 referrer_policy,
                 max_bytes: limit,
                 origins: owner.origins.to_vec(),
+                form: form.cloned(),
             };
             if let Some(net) = &env.net {
                 return spawn_fetch(net, fetcher, job, path, owner.chain);
@@ -2156,6 +2234,8 @@ struct FetchJob {
     max_bytes: u64,
     /// The embedding documents' origins for `frame-ancestors`, the page first.
     origins: Vec<Url>,
+    /// A form submission: its body (for a `POST`), `Origin` and `form-action` policy.
+    form: Option<FrameForm>,
 }
 
 /// Queues `job` on the worker pool; at most [`MAX_FRAME_FETCHES_IN_FLIGHT`] run at once.
@@ -2218,9 +2298,22 @@ fn run_fetch(
     cancel: &CancelToken,
     timeout: Option<Duration>,
 ) -> Outcome {
-    let mut request = FetchRequest::new(job.url.clone(), Destination::Frame);
+    let post = job.form.as_ref().and_then(|f| f.body.as_ref());
+    let mut request = match post {
+        Some(post) => FetchRequest::post(
+            job.url.clone(),
+            Destination::Frame,
+            post.body.clone(),
+            &post.content_type,
+        ),
+        None => FetchRequest::new(job.url.clone(), Destination::Frame),
+    };
     request.referrer_policy = job.referrer_policy;
-    request.initiator = Some(lode_net::Origin::of(&job.owner_url));
+    request.initiator = Some(match (post, &job.form) {
+        // The `Origin` of a `POST` is the submitting document's, not the embedder's.
+        (Some(_), Some(form)) => form.origin.clone(),
+        _ => lode_net::Origin::of(&job.owner_url),
+    });
     request.top_level_url = job.top_url.clone();
     request.headers.push((
         "Accept".into(),
@@ -2234,6 +2327,13 @@ fn run_fetch(
     ctx.referrer_source = Some(&job.referrer_source);
     let denied = std::cell::Cell::new(false);
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| {
+        // A submission's redirects stay under the submitting document's `form-action`.
+        if let Some(form) = &job.form
+            && !form.csp.allows_form_action(hop.to, &form.url, true)
+        {
+            denied.set(true);
+            return HopDecision::Deny;
+        }
         if policy_allows(job.policy.as_ref(), &job.owner_url, hop.to, true) {
             HopDecision::Follow
         } else {
@@ -2316,6 +2416,49 @@ impl FrameDoc {
         &self.origin
     }
 
+    /// The document (forms are read from it, see the `submit` module).
+    pub(crate) fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// The plan for submitting `form` with `submitter` from this document: its base URL,
+    /// Referrer Policy and URL (the URL policy checks use, `about:srcdoc` stands for the
+    /// owner's).
+    pub(crate) fn plan_submission(
+        &self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+        edited: Option<Vec<(String, String)>>,
+        files: crate::submit::Files,
+    ) -> crate::submit::Plan {
+        crate::submit::plan(
+            &self.document,
+            &self.url,
+            &self.origin_url,
+            &self.base,
+            form,
+            submitter,
+            edited,
+            files,
+            self.referrer_policy,
+        )
+    }
+
+    /// Whether this document's CSP `form-action` allows submitting to `url`.
+    pub(crate) fn allows_form_action(&self, url: &Url) -> bool {
+        self.csp.allows_form_action(url, &self.origin_url, false)
+    }
+
+    /// The submitting side of a form navigation from this document (no body yet).
+    pub(crate) fn form_source(&self) -> FrameForm {
+        FrameForm {
+            body: None,
+            origin: self.origin.clone(),
+            csp: Arc::clone(&self.csp),
+            url: self.origin_url.clone(),
+        }
+    }
+
     pub(crate) fn boundary_generation(&self) -> u64 {
         self.images.generation()
     }
@@ -2331,7 +2474,8 @@ impl FrameDoc {
             node: a,
             target: el
                 .attr("target")
-                .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned()),
+                .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned())
+                .or_else(|| crate::submit::base_target(&self.document)),
             referrer: referrer::navigation_referrer(
                 &self.document,
                 a,
@@ -3485,7 +3629,8 @@ impl FrameDoc {
             node: a,
             target: el
                 .attr("target")
-                .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned()),
+                .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned())
+                .or_else(|| crate::submit::base_target(&self.document)),
             referrer: referrer::navigation_referrer(
                 &self.document,
                 a,
