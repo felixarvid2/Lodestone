@@ -437,3 +437,35 @@ fn content_visibility_with_allow_discrete_keeps_the_contents_until_the_end() {
         assert!(near(px(&v.render(), 10, 10), BLUE));
     }
 }
+
+#[test]
+fn an_element_under_a_hidden_parent_does_not_start_from_its_starting_style() {
+    let mut v = load(
+        &format!("{FADE}<div id=p style='display:none'><div class=f></div></div>"),
+        false,
+    );
+    assert_eq!(
+        v.pump(Instant::now()).next_wakeup,
+        None,
+        "nothing animates unseen"
+    );
+}
+
+#[test]
+fn a_navigation_to_a_page_with_starting_styles_reports_the_new_url_first() {
+    let mut v = load("<p>first page</p>", false);
+    v.load_html(
+        &format!("{FADE}<div class=f></div>"),
+        Url::parse("https://b.test/").unwrap(),
+    );
+    let events = v.drain_events();
+    let first = events
+        .iter()
+        .find(|e| !matches!(e, ViewEvent::NavigationStarted { .. }));
+    assert!(
+        matches!(first, Some(ViewEvent::UrlChanged { url, .. }) if url.as_str() == "https://b.test/"),
+        "{events:?}"
+    );
+    v.debug_check_incremental_layout().unwrap();
+    red_to_blue(&mut v, Instant::now());
+}

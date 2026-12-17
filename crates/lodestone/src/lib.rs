@@ -3477,11 +3477,6 @@ impl View {
         }
         let started = std::mem::take(&mut page.started_at_build);
         self.page = Some(page);
-        // Transitions started by the first styles (`@starting-style`): the page is laid out
-        // with their start values before anything reads it.
-        if started {
-            self.flush_rendering(false);
-        }
         self.pointer.reset();
         self.touches = Default::default();
         self.sel_input.reset();
@@ -3521,6 +3516,11 @@ impl View {
                 html_errors,
                 css_errors,
             });
+        }
+        // Transitions started by the first styles (`@starting-style`): the page is laid out
+        // with their start values before anything reads it.
+        if started {
+            self.flush_rendering(false);
         }
         self.invalidate_frame();
         // A load held back for the previous page's images never finishes.

@@ -1973,10 +1973,10 @@ impl Transitions {
         self.scanned = candidates.len();
         let mut tracked = Vec::new();
         for el in candidates {
-            let (connected, fresh) = if doc.element(el).is_some() {
-                placement(doc, el, &inserted)
+            let (connected, fresh, rendered) = if doc.element(el).is_some() {
+                placement(doc, styles, el, &inserted)
             } else {
-                (false, false)
+                (false, false, false)
             };
             // The element, then its generated boxes with a transition style or a record.
             let mut targets = [Some((el, None)), None, None, None];
@@ -1991,7 +1991,7 @@ impl Transitions {
                 self.decide(
                     key,
                     (doc, styles, &previous),
-                    (connected, fresh, all_inserted),
+                    (connected, fresh, all_inserted, rendered),
                     now,
                     &mut tracked,
                     (&mut gone, &mut changed),
@@ -2018,12 +2018,13 @@ impl Transitions {
 
     /// [`Transitions::after_style`] for one element or generated box `key`. `connected`: the
     /// element is in the tree; `fresh`: it was inserted since the last style change;
-    /// `all_inserted`: the mutation log overflowed.
+    /// `all_inserted`: the mutation log overflowed; `rendered`: no ancestor has
+    /// `display: none`.
     fn decide(
         &mut self,
         key: Target,
         (doc, styles, previous): (&Document, &StyledDocument, &BeforeChange),
-        (connected, fresh, all_inserted): (bool, bool, bool),
+        (connected, fresh, all_inserted, rendered): (bool, bool, bool, bool),
         now: Option<Instant>,
         tracked: &mut Vec<Prop>,
         (gone, changed): (&mut Vec<Target>, &mut Vec<Target>),
@@ -2105,7 +2106,10 @@ impl Transitions {
         // element only taken for inserted because the mutation log overflowed uses it only when
         // it really had no rendered style.
         let overflow_only = back && !fresh;
-        if prev.is_none()
+        // An element in a `display: none` subtree is not rendered: it does not start from a
+        // starting style (it would animate unseen).
+        if rendered
+            && prev.is_none()
             && !self.records.contains_key(&key)
             && (!overflow_only || stored.is_none_or(|s| s.display == Display::None))
         {
@@ -2351,20 +2355,29 @@ impl Transitions {
     }
 }
 
-/// Whether `el` is in the document tree, and whether it or an ancestor is in `inserted` (one
-/// walk up the tree).
-fn placement(doc: &Document, el: NodeId, inserted: &HashSet<NodeId>) -> (bool, bool) {
+/// Whether `el` is in the document tree, whether it or an ancestor is in `inserted`, and
+/// whether no ancestor has `display: none` in `styles` (one walk up the tree).
+fn placement(
+    doc: &Document,
+    styles: &StyledDocument,
+    el: NodeId,
+    inserted: &HashSet<NodeId>,
+) -> (bool, bool, bool) {
     let root = doc.root();
     let mut fresh = false;
+    let mut rendered = true;
     let mut cur = Some(el);
     while let Some(n) = cur {
         fresh = fresh || (!inserted.is_empty() && inserted.contains(&n));
+        if n != el && styles.get(n).is_some_and(|s| s.display == Display::None) {
+            rendered = false;
+        }
         if n == root {
-            return (true, fresh);
+            return (true, fresh, rendered);
         }
         cur = doc.get(n).and_then(|x| x.parent());
     }
-    (false, fresh)
+    (false, fresh, rendered)
 }
 
 fn new_run(
@@ -2955,6 +2968,45 @@ mod tests {
         next.keep_before_change(&mut styles);
         tr.after_style(&doc, &mut next, None);
         assert_eq!(tr.running(), 0);
+    }
+
+    /// After an overflowed mutation log every element counts as inserted, but only one that
+    /// really had no rendered style starts from its starting style.
+    #[test]
+    fn an_overflowed_log_uses_starting_styles_only_for_unrendered_elements() {
+        let sheet = crate::parse_stylesheet(
+            ".a { opacity: 1; transition: opacity 1s } .h { display: none } \
+             @starting-style { .a { opacity: 0 } }",
+            crate::Origin::Author,
+        );
+        let style =
+            |doc: &Document| crate::compute_styles(doc, &[crate::user_agent_stylesheet(), &sheet]);
+        let (mut doc, els) = divs(3);
+        doc.set_attribute(els[2], "class", "a h");
+        let mut tr = Transitions::new();
+        let mut styles = style(&doc);
+        tr.after_style(&doc, &mut styles, None);
+        // The two rendered ones fade in from the first style; the hidden one does not.
+        assert_eq!(tr.running(), 2);
+        let t0 = Instant::now();
+        tr.tick(t0);
+        tr.tick(t0 + std::time::Duration::from_secs(2));
+        assert_eq!(tr.running(), 0);
+        // Shown, in an update whose mutation log overflowed.
+        doc.set_attribute(els[2], "class", "a");
+        tr.note_mutations(&lode_dom::MutationBatch {
+            records: Vec::new(),
+            overflowed: true,
+        });
+        let mut next = style(&doc);
+        next.keep_before_change(&mut styles);
+        tr.after_style(&doc, &mut next, None);
+        assert_eq!(tr.running(), 1);
+        assert!(
+            tr.records
+                .get(&(els[2], None))
+                .is_some_and(|r| r.running.len() == 1)
+        );
     }
 
     /// The transitions of generated boxes count toward the document's cap.
