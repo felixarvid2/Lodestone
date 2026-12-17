@@ -411,8 +411,10 @@ pub(crate) struct Owner<'a> {
     pub referrer_url: &'a Url,
     /// Relative `src` and `srcdoc` URLs resolve against this.
     pub base: &'a Url,
+    /// The owner's CSP in force now (`csp::current`), which `about:blank`, `srcdoc` and `blob:`
+    /// documents inherit.
     pub csp: &'a Csp,
-    /// The embedder's policy behind the owner's CSP.
+    /// The embedder's policy behind the owner's build-time CSP (its `frame-src` check).
     pub policy: Option<&'a Arc<dyn ResourcePolicy>>,
     pub referrer_policy: ReferrerPolicy,
     /// The URLs of the ancestors, the page first and the owner last (fragments removed).
@@ -3620,13 +3622,19 @@ impl FrameDoc {
             self.stale = true;
         }
         let mut frames = std::mem::take(&mut self.frames);
+        // A `<meta>` policy a script added after the build is inherited too.
+        let observed = self
+            .script
+            .as_ref()
+            .map(crate::frame_script::FrameScript::observed_csp);
+        let csp = csp::current(&self.csp, observed, &self.document);
         let owner = Owner {
             origin: &self.origin,
             sandbox: self.sandbox,
             origin_url: &self.origin_url,
             referrer_url: &self.referrer_url,
             base: &self.base,
-            csp: &self.csp,
+            csp: &csp,
             policy: self.policy.as_ref(),
             referrer_policy: self.referrer_policy,
             chain: &self.chain,

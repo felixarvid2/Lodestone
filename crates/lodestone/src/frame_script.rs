@@ -324,6 +324,11 @@ impl FrameScript {
         self.host.fetch.as_ref().map(|f| f.blob_store())
     }
 
+    /// The policy the frame's scripts observed so far (see `ScriptHost::refresh_policy`).
+    pub(crate) fn observed_csp(&self) -> &Csp {
+        &self.host.observed_csp
+    }
+
     /// Whether a CSSOM mutation changed a link sheet since the frame last collected its sheets.
     fn sheets_dirty(&self) -> bool {
         self.sheets.try_borrow().is_ok_and(|s| s.dirty)

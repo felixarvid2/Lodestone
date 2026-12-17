@@ -11,7 +11,7 @@
 //! Deviation: a `<meta>` policy applies to the whole document, not only to what follows it in
 //! tree order (the page is parsed before anything is loaded, so there is no earlier load).
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use lode_dom::{Document, NodeId};
 use lode_net::{Csp, InlineStyle};
@@ -63,6 +63,35 @@ pub(crate) fn csp_so_far(document: &Document, header: &Csp) -> Csp {
         if let Some(content) = meta_policy(document, n) {
             csp.extend(Csp::parse_meta(content));
         }
+    }
+    csp
+}
+
+/// The policy `document` enforces now, which a frame it creates inherits (`about:blank`,
+/// `srcdoc` and `blob:` documents): `built`, its policy when it was built, plus what its scripts
+/// observed since (`observed`, see `ScriptHost::refresh_policy`) and the `<meta>` policies among
+/// the children of its `<head>` now (one a script inserted in the task that creates the frame).
+/// Never weaker than `built`; a policy whose `<meta>` was removed is kept once a script was
+/// checked under it, as the document itself keeps it. `observed` is `None` while the page's
+/// script host is leased out (a frame synchronised by a script's scroll): then only a removed
+/// `<meta>` policy is missed.
+pub(crate) fn current<'a>(
+    built: &'a Csp,
+    observed: Option<&Csp>,
+    document: &Document,
+) -> Cow<'a, Csp> {
+    let mut csp = Cow::Borrowed(built);
+    let metas = document.head().is_some_and(|head| {
+        document
+            .children(head)
+            .any(|n| meta_policy(document, n).is_some())
+    });
+    if metas {
+        csp.to_mut()
+            .retain_constraints(&csp_so_far(document, &Csp::default()));
+    }
+    if let Some(observed) = observed.filter(|o| !o.is_empty()) {
+        csp.to_mut().retain_constraints(observed);
     }
     csp
 }
