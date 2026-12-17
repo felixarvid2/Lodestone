@@ -12,14 +12,16 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-17
 
-- Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope; see the
-  roadmap for what is not included)
+- Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
+  **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
+  application tests with scripting enabled, while test262 and WPT through WebDriver are not yet in
+  CI. Timeline: M5 from February to April 2027 and M6 (Ferrite beta) from April to June 2027,
+  estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-12, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at
-  `0477caa`): 4867 passed, 0 failed, 0 ignored. `cargo fmt --all --check` and
+- Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
   sources` passes in CI.
 - Test counts in the table below are all tests of a crate (unit, integration and doc tests) in
@@ -28,18 +30,19 @@ Last updated: 2026-12-14
 
 | Crate | Purpose | Status |
 |---|---|---|
-| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (64 tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (132 tests, including the html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 866 tests) |
-| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 68 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes (`box-decoration-break: slice | clone`), `position: relative | absolute | fixed | sticky`, flexbox, grid (with subgrid), `grid-lanes` column and row lanes, tables, multi-column | **Implemented** (minimal scope; 989 tests) |
-| `lode-image` | Bounded image decoding (BMP, PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** (11 tests) |
-| `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 238 tests) |
-| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
-| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 423 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 1829 tests) |
-| `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 31 tests) |
-| `lode-fuzz` | Fuzzing entry points, generators and a stable-toolchain fuzz driver | **Implemented** (31 tests) |
+| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (76 tests) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (135 tests, including the html5lib conformance harness) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 1008 tests) |
+| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 74 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes (`box-decoration-break: slice | clone`), `position: relative | absolute | fixed | sticky`, flexbox, grid (with subgrid), `grid-lanes` column and row lanes, tables, multi-column | **Implemented** (minimal scope; 1165 tests) |
+| `lode-svg` | Bounded SVG image rasterization for `<img>`, CSS images and canvas | **Partial** (8 tests; inline SVG roots are snapshotted as images) |
+| `lode-image` | Bounded image decoding (BMP, PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** (16 tests) |
+| `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 250 tests) |
+| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (648 tests; inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 427 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 2393 tests) |
+| `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 35 tests) |
+| `lode-fuzz` | Fuzzing entry points, generators and a stable-toolchain fuzz driver | **Implemented** (45 tests) |
 
 ## Pipeline
 
