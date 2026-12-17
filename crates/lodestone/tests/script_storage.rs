@@ -751,3 +751,103 @@ fn indexeddb_rejects_reentrant_schema_overflow_and_borrowed_mutators() {
         );
     });
 }
+
+#[test]
+fn indexeddb_handler_slots_are_distinct_from_listeners_and_check_their_interface() {
+    big_stack(|| {
+        let e = engine(StorageConfig::default());
+        let mut v = view(&e, pages(&[PAGE]));
+        v.load_url(PAGE);
+        let logs = run(
+            &mut v,
+            r#"
+          const q=indexedDB.open("slots",1), log=[];
+          q.onupgradeneeded=()=>{
+              const db=q.result, t=q.transaction, s=db.createObjectStore("store");
+              const r=s.put("v",1);
+              for(const [proto,name,wrong] of [
+                  [IDBDatabase.prototype,"onversionchange",t],
+                  [IDBTransaction.prototype,"oncomplete",db],
+                  [IDBOpenDBRequest.prototype,"onblocked",r],
+                  [IDBRequest.prototype,"onsuccess",new EventTarget()]]){
+                  const d=Object.getOwnPropertyDescriptor(proto,name);
+                  for(const fn of [d.get,d.set]){
+                      try{fn.call(wrong,()=>{})}catch(e){log.push(e.name)}
+                  }
+              }
+              const both=function(e){log.push(this===r && e.target===r?"request":"bad")};
+              r.onsuccess=()=>log.push("old");
+              r.addEventListener("success",()=>log.push("listener"));
+              r.addEventListener("success",both);
+              r.onsuccess=both;
+              t.oncomplete=()=>log.push("complete");
+          };
+          q.onsuccess=()=>console.log(log.join());
+        "#,
+        );
+        assert_eq!(
+            logs,
+            [format!(
+                "{}request,listener,request,complete",
+                "TypeError,".repeat(8)
+            )]
+        );
+    });
+}
+
+#[test]
+fn indexeddb_constraint_errors_can_be_canceled_without_losing_later_writes() {
+    big_stack(|| {
+        let e = engine(StorageConfig::default());
+        let mut v = view(&e, pages(&[PAGE]));
+        v.load_url(PAGE);
+        let logs = run(
+            &mut v,
+            r#"
+          const q=indexedDB.open("errors");
+          q.onupgradeneeded=()=>{
+              const s=q.result.createObjectStore("store");
+              s.add("kept",1);
+              const dup=s.add("duplicate",1);
+              dup.onerror=e=>{console.log(dup.error.name,e.cancelable);return false};
+              s.add("later",2);
+          };
+          q.onerror=()=>console.log("unexpected abort");
+          q.onsuccess=()=>{
+              const s=q.result.transaction("store").objectStore("store");
+              s.getAll().onsuccess=e=>console.log(e.target.result.join());
+          };
+        "#,
+        );
+        assert_eq!(logs, ["ConstraintError true", "kept,later"]);
+    });
+}
+
+#[test]
+fn indexeddb_false_from_a_normal_listener_does_not_cancel_the_default_abort() {
+    big_stack(|| {
+        let e = engine(StorageConfig::default());
+        let mut v = view(&e, pages(&[PAGE]));
+        v.load_url(PAGE);
+        let logs = run(
+            &mut v,
+            r#"
+          const q=indexedDB.open("rollback");
+          q.onupgradeneeded=()=>{
+              const s=q.result.createObjectStore("store");
+              s.add("first",1);
+              const dup=s.add("duplicate",1);
+              dup.addEventListener("error",()=>false);
+              dup.onerror=()=>false;
+              dup.onerror=null;
+          };
+          q.onsuccess=()=>console.log("unexpected success");
+          q.onerror=()=>{
+              console.log(q.error.name);
+              indexedDB.databases().then(list=>console.log(list.length));
+          };
+        "#,
+        );
+        assert_eq!(logs, ["ConstraintError", "0"]);
+    });
+}

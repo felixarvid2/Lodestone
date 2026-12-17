@@ -4,11 +4,11 @@
 // from the primordials record `P`, define on shared objects only through
 // `share`, use descriptors without prototype and index own elements instead
 // of iterating.
-(function(P,share,store){
+(function(P,share,store,handler){
     "use strict";
     const def=P.defineProperty, str=P.String, clone=P.structuredClone, queue=P.queueMicrotask??(async f=>{await 0;f()}),
         E=P.DOMException, EventCtor=P.Event, Target=P.EventTarget, Type=P.TypeError,
-        state=new P.WeakMap(), handlers=new P.WeakMap(), ranges=new P.WeakMap();
+        state=new P.WeakMap(), ranges=new P.WeakMap();
     const dispatch=P.dispatchEvent, wget=P.weakMapGet, wset=P.weakMapSet, own=P.hasOwn,
         push=P.arrayPush, shift=P.arrayShift, list=()=>P.setPrototypeOf([],null);
     function illegal(){throw new Type("Illegal invocation")}
@@ -197,18 +197,15 @@
         return keys;
     }
     function event(target,name,cancelable=false){return dispatch(target,new EventCtor(name,{__proto__:null,cancelable}))}
-    function handler(proto,type){
-        def(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
-            get(){return wget(handlers,this)?.[type]??null},
-            set(v){
-                let h=wget(handlers,this);if(!h){h={__proto__:null};wset(handlers,this,h)}
-                if(h[type])P.removeEventListener(this,type,h[type]);
-                h[type]=typeof v==="function"?v:null;
-                if(h[type])P.addEventListener(this,type,h[type]);
-            }
-        });
+    function attributes(kind,checkReceiver,types){
+        for(let i=0;i<types.length;i++){
+            const type=types[i];
+            def(kind.prototype,"on"+type,{__proto__:null,enumerable:true,configurable:true,
+                get(){checkReceiver(this);return handler(this,type)},
+                set(v){checkReceiver(this);handler(this,type,v)}
+            });
+        }
     }
-    function attributes(proto,types){for(let i=0;i<types.length;i++)handler(proto,types[i])}
     function versions(e,oldVersion,newVersion){
         def(e,"oldVersion",{__proto__:null,value:oldVersion,enumerable:true});
         def(e,"newVersion",{__proto__:null,value:newVersion,enumerable:true});
@@ -230,8 +227,8 @@
         get error(){const s=reqOf(this);if(s.pending)fail("InvalidStateError");return s.error}
     }
     class IDBOpenDBRequest extends IDBRequest{}
-    attributes(IDBRequest.prototype,["success","error"]);
-    attributes(IDBOpenDBRequest.prototype,["upgradeneeded","blocked"]);
+    attributes(IDBRequest,reqOf,["success","error"]);
+    attributes(IDBOpenDBRequest,o=>get(o,IDBOpenDBRequest),["upgradeneeded","blocked"]);
     function makeRequest(kind,source,tx){
         return make(kind,{__proto__:null,source,tx,pending:true,error:null},new Target());
     }
@@ -329,7 +326,7 @@
         abort(){check(this).aborted=true}
         commit(){check(this).committing=true}
     }
-    attributes(IDBTransaction.prototype,["complete","abort","error"]);
+    attributes(IDBTransaction,txOf,["complete","abort","error"]);
     function schema(source){
         const s=sourceOf(source),a=txOf(s.tx).schema,i=named(a,s.name);
         if(i<0)fail("InvalidStateError");
@@ -595,7 +592,7 @@
             return tx;
         }
     }
-    attributes(IDBDatabase.prototype,["abort","close","error","versionchange"]);
+    attributes(IDBDatabase,dbOf,["abort","close","error","versionchange"]);
     function open(name,version,remove){
         name=nameOf(name);
         store("list");
