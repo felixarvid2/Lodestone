@@ -1244,10 +1244,14 @@ the flags. A link in a sandboxed frame (HTML "allowed by sandboxing to navigate"
 the frame itself or a descendant; `_top`, and `_parent` of a frame of the page, need
 `allow-top-navigation` or `allow-top-navigation-by-user-activation` (a click is a user
 activation); `_parent` of a nested frame and the name of any other frame do nothing; `_blank`
-and Ctrl, Meta or middle clicks ask for a new view only with `allow-popups`. Every sandbox on
-the way must allow a token. `OpenInNewViewRequested` carries no sandbox flags, so a view the
-embedder opens for an `allow-popups` frame is not sandboxed. An unsandboxed frame's link can
-navigate any `<iframe name>` of the page (no "familiar with" check). `allow-forms` needs nothing (a frame cannot submit forms), and the
+and Ctrl, Meta or middle clicks ask for a new view only with both `allow-popups` and
+`allow-popups-to-escape-sandbox`, because `OpenInNewViewRequested` carries no sandbox flags and
+the view the embedder opens would not be sandboxed (fail closed). Every sandbox on the way must
+allow a token. A named target of any frame link (sandboxed or not) is followed only to a frame
+the link's document is familiar with: the frame itself, an ancestor or descendant, or a frame
+whose current document is same-origin with the link's (opaque origins match only themselves); a
+name that finds any other frame does nothing, so a cross-origin frame (an ad) cannot replace
+another frame of the page by name. `allow-forms` needs nothing (a frame cannot submit forms), and the
 CSP `sandbox` directive is not honoured. A frame has no storage and
 no `document.cookie`. Its requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another

@@ -2433,7 +2433,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   (URL policy and mixed content, `frame-src`, `X-Frame-Options`, embedder policy). `POST`,
   keywords, `_blank` and unknown names still navigate the view. Frame links now honour the
   sandbox: only self and descendants, the view with `allow-top-navigation(-by-user-activation)`,
-  a new view with `allow-popups` (`frames::Sandbox`, `View::activate_frame_link`). Tests:
+  a new view with `allow-popups` plus `allow-popups-to-escape-sandbox` (`frames::Sandbox`, `View::activate_frame_link`). Tests:
   `form_targets.rs`.
 - [ ] (claude session) Submit forms inside frame documents and `POST` into frames. Today a
   frame's submit buttons, implicit submission and `requestSubmit` do nothing, and a page `POST`
@@ -2442,14 +2442,18 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `form-action`, the `allow-forms` sandbox flag (inherited like the others in
   `frames::Sandbox`), target resolution from the frame with the same sandbox rules as frame
   links (self and descendants; the view only with `allow-top-navigation`; `_blank` refused
-  without `allow-popups` and otherwise the current-view rule), and `<base target>` for forms and
+  without `allow-popups` and `allow-popups-to-escape-sandbox` and otherwise the current-view rule), and `<base target>` for forms and
   links. Tests through `lodestone`.
-- [ ] (claude session) Restrict named-frame targets of frame links to frames the source may
+- [x] (claude session) Restrict named-frame targets of frame links to frames the source may
   navigate (HTML "choose a navigable" with "familiar with" and "allowed to navigate"): today an
   unsandboxed frame of any origin can navigate any `<iframe name>` of the page by name
   (`FrameSet::find_named` searches the whole page). Also pass the sandbox flags with
   `OpenInNewViewRequested` from an `allow-popups` frame unless it has
   `allow-popups-to-escape-sandbox`. Tests through `lodestone` (`form_targets.rs`).
+  Done: `View::activate_frame_link` follows a name only to the frame itself, an ancestor or
+  descendant, or a same-origin frame (else nothing happens); a sandboxed frame opens a new view
+  only with `allow-popups` and `allow-popups-to-escape-sandbox` (fail closed instead of passing
+  flags). Tests: `form_targets.rs`.
 
 - [x] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
   The core currently returns SubmissionBlocked::Multipart before building the entry list.

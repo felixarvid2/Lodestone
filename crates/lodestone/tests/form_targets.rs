@@ -421,8 +421,14 @@ fn a_sandboxed_frame_navigates_itself_but_not_a_sibling() {
 }
 
 #[test]
-fn a_sandboxed_frame_opens_a_new_view_only_with_allow_popups() {
-    for (tokens, allowed) in [("", false), ("allow-popups", true)] {
+fn a_sandboxed_frame_opens_a_new_view_only_if_the_popup_may_escape_the_sandbox() {
+    // A new view carries no sandbox flags: `allow-popups` alone is not enough.
+    for (tokens, allowed) in [
+        ("", false),
+        ("allow-popups", false),
+        ("allow-popups-to-escape-sandbox", false),
+        ("allow-popups allow-popups-to-escape-sandbox", true),
+    ] {
         let (mut v, _) = sandboxed(Some(tokens), "href=/next target=_blank");
         click(&mut v, 10.0, 10.0);
         let ev = events(&mut v);
@@ -484,4 +490,72 @@ fn a_nested_frame_inherits_the_sandbox_of_its_parent() {
         let ev = events(&mut v);
         assert_eq!(navigated(&ev), allowed, "{tokens}: {ev:?}");
     }
+}
+
+/// A page with a frame `login` (same origin, red) and a frame from `frame_origin` (top) whose
+/// link targets `login`.
+fn named(frame_origin: &str) -> (View, Arc<MockFetcher>) {
+    let mock = Arc::new(MockFetcher::new());
+    let page = doc(&format!(
+        "{}{}",
+        iframe(&format!("src={frame_origin}/ad")),
+        iframe("name=login src=/login")
+    ));
+    for (url, body) in [
+        ("https://a.test/page".to_owned(), page),
+        (
+            format!("{frame_origin}/ad"),
+            linked("red", "href=https://a.test/next target=login"),
+        ),
+        ("https://a.test/login".to_owned(), solid("red")),
+        ("https://a.test/next".to_owned(), solid("blue")),
+    ] {
+        mock.respond(&url, 200, &[("Content-Type", "text/html")], body.as_bytes());
+    }
+    let engine = Engine::new(EngineConfig::default());
+    let mut v = engine.create_view_with(
+        ViewConfig {
+            width: 300,
+            height: 300,
+            scale_factor: 1.0,
+        },
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock.clone()),
+            policy: None,
+        },
+    );
+    v.set_load_mode(LoadMode::Immediate);
+    v.load_url("https://a.test/page");
+    settle(&mut v);
+    let f = v.render();
+    assert_px(&f, 50, 50, RED);
+    assert_px(&f, 50, 150, RED);
+    v.drain_events();
+    (v, mock)
+}
+
+#[test]
+fn a_cross_origin_frame_cannot_navigate_another_frame_by_name() {
+    let (mut v, mock) = named("https://ads.test");
+    click(&mut v, 10.0, 10.0);
+    let ev = events(&mut v);
+    assert!(!navigated(&ev), "{ev:?}");
+    assert!(!requested(&mock, "https://a.test/next"));
+    let f = v.render();
+    assert_px(&f, 50, 50, RED);
+    assert_px(&f, 50, 150, RED);
+    assert_eq!(url(&v), "https://a.test/page");
+}
+
+#[test]
+fn a_same_origin_frame_navigates_another_frame_by_name() {
+    let (mut v, mock) = named("https://a.test");
+    click(&mut v, 10.0, 10.0);
+    let ev = events(&mut v);
+    assert!(!navigated(&ev), "{ev:?}");
+    assert!(requested(&mock, "https://a.test/next"));
+    let f = v.render();
+    assert_px(&f, 50, 50, RED);
+    assert_px(&f, 50, 150, BLUE);
 }

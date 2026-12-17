@@ -557,7 +557,9 @@ impl View {
     /// Navigating the view goes through the same path as a click on the page's own link.
     /// A sandboxed frame (HTML "allowed by sandboxing to navigate") reaches only itself and its
     /// descendants, the view only with `allow-top-navigation(-by-user-activation)` and a new
-    /// view only with `allow-popups`; any other navigation of it does nothing.
+    /// view only with `allow-popups` and `allow-popups-to-escape-sandbox`; any other navigation
+    /// of it does nothing. A name that finds a frame the link's document is not familiar with
+    /// (another origin, not an ancestor or descendant) does nothing.
     pub(crate) fn activate_frame_link(
         &mut self,
         link: FrameLink,
@@ -608,11 +610,27 @@ impl View {
             Some(_) => {
                 let mut found = Vec::new();
                 let named = target.as_deref().unwrap_or("");
-                let hit = self
-                    .page
-                    .as_ref()
-                    .is_some_and(|p| p.subframes.find_named(&p.document, named, &mut found));
-                Some(if hit { found } else { path.clone() })
+                let Some(page) = self.page.as_ref() else {
+                    return;
+                };
+                if !page.subframes.find_named(&page.document, named, &mut found) {
+                    // An unknown name: the frame itself.
+                    Some(path.clone())
+                } else if found.starts_with(&path)
+                    || path.starts_with(&found)
+                    || page
+                        .subframes
+                        .frame_at(&path)
+                        .zip(page.subframes.frame_at(&found))
+                        .is_some_and(|(a, b)| a.origin().same_origin(b.origin()))
+                {
+                    // HTML "familiar with": the frame itself, its ancestors and descendants,
+                    // and frames whose document is same-origin with the link's.
+                    Some(found)
+                } else {
+                    // A frame of another origin elsewhere in the page: nothing happens.
+                    return;
+                }
             }
         };
         let allowed = match &dest {

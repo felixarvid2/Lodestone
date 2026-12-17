@@ -67,7 +67,11 @@
 //! whose `formtarget` or `target` names one (see the `submit` module). A sandboxed frame (see
 //! `Sandbox`) may only navigate itself and its descendants, the view only with
 //! `allow-top-navigation` or `allow-top-navigation-by-user-activation`, and a new view only with
-//! `allow-popups`; a link that asks for anything else does nothing. Navigating a frame sets its
+//! `allow-popups` and `allow-popups-to-escape-sandbox` (a new view carries no sandbox flags);
+//! a link that asks for anything else does nothing. A named target of a frame link is found
+//! only among frames the link's document may navigate (HTML "familiar with"): the frame itself,
+//! its ancestors and descendants, and frames whose document is same-origin with the link's;
+//! a name that finds another frame does nothing. Navigating a frame sets its
 //! source to the link's URL (fragment dropped) until the iframe's own `src`/`srcdoc` changes; the next
 //! synchronisation loads it exactly like a first load (every check above, the caps, the
 //! recursion guard; the referrer is the link's: its document's URL and `referrerpolicy`, none
@@ -254,7 +258,9 @@ pub(crate) struct FrameEnv {
 /// sandboxed frame (see `View::activate_frame_link`) reach only the frame itself and its
 /// descendants (the sandboxed navigation flag), the view only with `allow-top-navigation` or
 /// `allow-top-navigation-by-user-activation` (a click is a user activation), and a new view only
-/// with `allow-popups`. `allow-forms` needs nothing: a frame cannot submit forms.
+/// with `allow-popups` and `allow-popups-to-escape-sandbox` (the view the embedder opens carries
+/// no sandbox flags, so it would escape the sandbox). `allow-forms` needs nothing: a frame cannot
+/// submit forms.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sandbox {
     /// A `sandbox` attribute applies (this frame's or an ancestor's).
@@ -269,6 +275,8 @@ pub(crate) struct Sandbox {
     pub top_navigation: bool,
     /// A navigation may open a new view (every sandbox on the way allows it).
     pub popups: bool,
+    /// A new view may drop the sandbox (every sandbox on the way allows it).
+    pub popups_escape: bool,
 }
 
 impl Sandbox {
@@ -289,6 +297,7 @@ impl Sandbox {
         let top_navigation =
             has("allow-top-navigation") || has("allow-top-navigation-by-user-activation");
         let popups = has("allow-popups");
+        let popups_escape = has("allow-popups-to-escape-sandbox");
         if self.active {
             Sandbox {
                 fullscreen_blocked,
@@ -298,6 +307,7 @@ impl Sandbox {
                 modals: self.modals && has("allow-modals"),
                 top_navigation: self.top_navigation && top_navigation,
                 popups: self.popups && popups,
+                popups_escape: self.popups_escape && popups_escape,
             }
         } else {
             Sandbox {
@@ -308,6 +318,7 @@ impl Sandbox {
                 modals: has("allow-modals"),
                 top_navigation,
                 popups,
+                popups_escape,
             }
         }
     }
@@ -321,9 +332,10 @@ impl Sandbox {
         !self.active || self.top_navigation
     }
 
-    /// Whether this document may open a new view.
+    /// Whether this document may open a new view. A new view is never sandboxed, so a
+    /// sandboxed document also needs `allow-popups-to-escape-sandbox`.
     pub(crate) fn allows_popups(self) -> bool {
-        !self.active || self.popups
+        !self.active || (self.popups && self.popups_escape)
     }
 }
 
@@ -2297,6 +2309,11 @@ impl FrameDoc {
     /// The sandboxing flags the document runs under.
     pub(crate) fn sandbox(&self) -> Sandbox {
         self.sandbox
+    }
+
+    /// The document's origin.
+    pub(crate) fn origin(&self) -> &lode_net::Origin {
+        &self.origin
     }
 
     pub(crate) fn boundary_generation(&self) -> u64 {
