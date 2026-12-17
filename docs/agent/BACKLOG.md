@@ -2688,6 +2688,28 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   pseudo-elements, `@starting-style` and `display` with `allow-discrete`. A test for a
   container query that flips during a transition (the settle path has none). Removed elements
   past the 65 536 noted per update can transition from their old style when they come back.
+  Done (claude session): each frame document runs its own transitions (`FrameDoc::transitions`,
+  ticked by the page's pump through `FrameSet::tick_transitions`, events dispatched in the
+  frame's context, dropped with the document on navigation or removal, no frame walk while none
+  animates); a container-query test through the settle path
+  (`a_container_query_that_flips_during_a_transition_starts_the_childs`); the removal cap is
+  gone: the embedder notes the roots of inserted subtrees (`Transitions::note_mutations`) and
+  `after_style` checks a candidate's ancestors on the walk that already tells whether it is in
+  the tree, so a reinserted element starts fresh whatever the subtree sizes (an overflowed
+  mutation log counts as inserting everything). Frames note their inserted subtrees too.
+  `display` with `allow-discrete` in the hiding direction: an element set to `display: none`
+  stays rendered with its other transitions until its `display` transition ends (the
+  non-`none` value shows for the whole transition), and a `display: none` style is no
+  before-change style.
+  Remaining: transitions on `::before` / `::after` / `::marker` (the overrides, records and
+  events are keyed by element; they need an (element, pseudo) key and `pseudoElement` in the
+  events), `@starting-style` (the showing direction of `display`; see the separate item, still
+  open) and `content-visibility` with `allow-discrete`. Elements inside a `display: none`
+  subtree still keep their stored style as a before-change style when the subtree is shown.
+  Performance: an animating frame document is restyled and laid out in full on every tick (a
+  frame only has full restyles), with no cap on that work per pump beyond the frame count; an
+  incremental restyle for frames, or a per-pump cap, would bound it. (Frame transition events
+  already go out under a per-pump budget.)
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
@@ -3890,6 +3912,12 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   from them (`lodestone/src/transitions.rs`), together with `transition-behavior: allow-discrete`
   for `display` and `content-visibility` as CSS Transitions 2 says. Tests through the transition
   machinery for a fade-in on insertion and on `display` change.
+  Done (claude session, transitions follow-ups): the hiding direction of `display` with
+  `allow-discrete` (an element set to `display: none` stays rendered until its `display`
+  transition ends; tests in `lodestone/tests/transitions.rs` and `incremental_layout.rs`).
+  Remaining: `@starting-style` itself (parsing at top level and nested, and the starting style
+  as the before-change style of an inserted or newly shown element), the showing direction of
+  `display`, and `content-visibility` with `allow-discrete`.
 - [ ] `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size()` in sizing
   properties: transitions between a length and `auto`, `min-content`, `max-content` or
   `fit-content` when allowed, interpolating through `calc-size()`. Tests for the computed value,
