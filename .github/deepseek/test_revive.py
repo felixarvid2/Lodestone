@@ -88,6 +88,11 @@ echo "$*" >>"{self.log}"
         self.assertEqual(len(started), 1)
         _, started = self.revive([run("runcomputer", conclusion="cancelled")] * 3)
         self.assertEqual(len(started), 1)
+        # Cancelled runs between failures do not hide them; timeouts count as failures.
+        mixed = [run("runcomputer", conclusion=c) for c in
+                 ("failure", "cancelled", "timed_out", "skipped", "startup_failure", "success")]
+        _, started = self.revive(mixed)
+        self.assertEqual(started, [])
 
     def test_idle_lane_is_not_started(self):
         self.backlog.write_text(task_for("openscale") + "\n")
@@ -105,6 +110,22 @@ echo "$*" >>"{self.log}"
         self.assertEqual(started, [])
         _, started = self.revive([], lanes="openscale")
         self.assertEqual(started, [])
+
+    def test_a_failing_choice_starts_nothing(self):
+        self.backlog.unlink()
+        self.revive([])  # no backlog: the first lane may refill, others are idle
+        env_choose = self.tmp / "choose.py"
+        env_choose.write_text("import sys; sys.exit(1)\n")
+        self.runs.write_text(json.dumps({"workflow_runs": []}))
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", AGENT_LANE="openscale",
+                   AGENT_LANES="openscale,runcomputer", GH_REPO="o/r", BACKLOG=str(self.backlog),
+                   CHOOSE=str(env_choose))
+        self.log.unlink(missing_ok=True)
+        out = subprocess.run(["bash", str(TOOLS / "revive.sh")], env=env, text=True,
+                             capture_output=True)
+        self.assertEqual(out.returncode, 0)
+        self.assertFalse(self.log.exists())
+        self.assertIn("Could not choose a task", out.stdout)
 
     def test_api_failure_starts_nothing_and_does_not_fail(self):
         (self.tmp / "api-fails").write_text("")

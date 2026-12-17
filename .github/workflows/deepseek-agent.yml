@@ -97,7 +97,8 @@ jobs:
     needs: gate
     if: needs.gate.outputs.paused == 'false'
     runs-on: ubuntu-latest
-    # 150 minutes for openscale's limits; the runcomputer lane's slower free model gets more time.
+    # Room for the runcomputer lane's longer session (100 minutes, one 25-minute repair round and
+    # the checks); openscale's 80 minutes and two rounds fit as before.
     timeout-minutes: 180
     permissions:
       contents: read
@@ -190,7 +191,7 @@ jobs:
           ANTHROPIC_BASE_URL: ${{ steps.provider.outputs.url }}
           # The free runcomputer model answers in about half a minute per turn: a longer first
           # session and one repair round (agent.sh defaults: 80m and two rounds).
-          AGENT_TIME_LIMIT: ${{ env.AGENT_LANE == 'runcomputer' && '110m' || '80m' }}
+          AGENT_TIME_LIMIT: ${{ env.AGENT_LANE == 'runcomputer' && '100m' || '80m' }}
           AGENT_REPAIR_ROUNDS: ${{ env.AGENT_LANE == 'runcomputer' && '1' || '2' }}
           # runcomputer's free model needs no key; Claude Code needs a token, so a placeholder
           # stands in when the optional RUNCOMPUTER_API_KEY secret is not set.

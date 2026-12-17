@@ -14,9 +14,10 @@ set -uo pipefail
 choose="${CHOOSE:-.github/deepseek/choose.py}"
 backlog="${BACKLOG:-docs/agent/BACKLOG.md}"
 
+errors="$(mktemp)"
 if ! runs="$(gh api "repos/$GH_REPO/actions/workflows/deepseek-agent.yml/runs?per_page=50" \
-    --jq '[.workflow_runs[] | {title: .display_title, status, conclusion}]' 2>&1)"; then
-  echo "Could not list runs: $runs"
+    --jq '[.workflow_runs[] | {title: .display_title, status, conclusion}]' 2>"$errors")"; then
+  echo "Could not list runs: $(cat "$errors")"
   exit 0
 fi
 
@@ -33,18 +34,23 @@ for lane in "${lanes[@]}"; do
     echo "Lane $lane has a run queued or in progress."
     continue
   fi
-  if [ "$(jq '.[:3] | length' <<<"$mine")" = 3 ] &&
-      [ "$(jq '[.[:3][] | select(.conclusion == "failure")] | length' <<<"$mine")" = 3 ]; then
+  # The newest three finished runs (the API lists newest first). A cancelled or skipped run, such
+  # as a queued run replaced in the concurrency group, says nothing about the lane.
+  last="$(jq '[.[] | select(.conclusion != "cancelled" and .conclusion != "skipped")] | .[:3]' \
+    <<<"$mine")"
+  if [ "$(jq 'length' <<<"$last")" = 3 ] && [ "$(jq '[.[] | select(.conclusion == "failure" or
+      .conclusion == "timed_out" or .conclusion == "startup_failure")] | length' <<<"$last")" = 3 ]; then
     echo "Lane $lane failed its last three runs: not restarted (see its runs)."
     echo "Lane $lane failed its last three runs and was not restarted." >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     continue
   fi
   mode="$(GITHUB_OUTPUT= python3 -I "$choose" decide --backlog "$backlog" --prs /dev/null --lane "$lane" \
     --lanes "$AGENT_LANES" | sed -n 's/^mode=//p')"
-  if [ "$mode" = idle ]; then
-    echo "Lane $lane has no task of its own."
-    continue
-  fi
+  case "$mode" in
+    deepseek | claude) ;;
+    idle) echo "Lane $lane has no task of its own."; continue ;;
+    *) echo "Could not choose a task for lane $lane: not restarted."; continue ;;
+  esac
   echo "Restarting lane $lane."
   gh workflow run deepseek-agent.yml --ref main -f lane="$lane" || echo "Could not start lane $lane."
 done
