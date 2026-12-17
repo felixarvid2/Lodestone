@@ -2272,9 +2272,12 @@ receives bytes only after the read completes and the abort state is checked agai
   so about 120 uncaught errors at the default limit made every later call fail with a stack-size
   error, and the arguments (node wrappers among them) stayed reachable for the life of the
   context. Every entry (scripts, custom element and details reactions, the microtask checkpoint,
-  modules) now runs on a private base frame that truncates the stack when it returns
+  modules, making a trusted event's object, reading a multipart submission's files) now runs on a
+  private base frame that truncates the stack when it returns
   (`crates/lode-js/src/base_frame.rs`); the recursion limit is raised by the two frames it adds, so
-  scripts keep the configured depth.
+  scripts keep the configured depth. A job that leaves abandoned frames (a deadline) poisons the
+  context inside `BaseFrame::run` itself, and `Error.prototype.stack` does not list the base frame
+  (see JS_GATE.md).
 - Wall clock: 1 s deadline, cooperative (Boa's budgeted async evaluation, checked every 256 cycles);
   the context is poisoned afterwards and must be dropped.
 - **Not bounded** (open risks for phase 7): a single long native call (huge `sort`, `fill`,

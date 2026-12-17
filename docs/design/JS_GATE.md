@@ -438,25 +438,52 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
   are unchanged (the script is still a classic script), the recursion limit is
   raised by the two frames the base adds (a test compares the reachable depth with
   bare Boa), and when a deadline abandons frames the native returns a
-  non-catchable error so the abandoned bytecode never resumes. Boa describes an
+  non-catchable error so the abandoned bytecode never resumes. `BaseFrame::run`
+  takes the context's poison flag and sets it itself in that case, so a caller
+  cannot leave a stale base frame usable; every entry goes through
+  `JsContext::on_base`, which hands it over. Boa describes an
   `Error` by its outermost frame, now the base frame, so error text is cleaned:
   the base frame's lines go and the description gets the outermost remaining
   frame's position, as before (unhandled rejection text keeps its position too).
   An `Error` shown as a completion value (no backtrace) loses the position.
-  Page-visible cost: `Error.prototype.stack` is Boa's own getter and lists every
-  captured frame, so it now ends with two lines for the base frame
-  (`at lodestone:base-frame (native)` and `at <main> (lodestone:base-frame:1:43)`),
-  like the host trampolines that listener and timer stacks already showed. With
-  the base frame bypassed, the four `dom_wrappers.rs` release tests, the stack
-  test and the depth test fail; the declaration and exception tests pass either way. Tests: `dom_wrappers.rs` (`..._released...`) and
-  `lib.rs` (`the_base_frame_costs_no_recursion_depth`,
+  `Error.prototype.stack` is Boa's own getter and lists every captured frame, so
+  it would end with the base frame's two lines (`at lodestone:base-frame (native)`
+  and `at <main> (lodestone:base-frame:1:43)`). The accessor is configurable, so
+  `base_frame::filter_stack` replaces the getter, on the fresh realm before any
+  web global can capture it, with a native of the same name and length that calls
+  Boa's and drops those two lines from the end of the text when they are exactly
+  as Boa writes them (a page function whose name contains the path keeps its
+  line); the setter and the attributes are Boa's. Stacks still show the host
+  trampolines of listeners and timers (`__lodeRunTimer()` and the like).
+  Host entries that are not scripts: making a trusted event's object
+  (`dom::host::create`; touch lists with node wrappers, message data, popstate
+  state, lazy bindings) and reading the files of a multipart submission through
+  the Blob reader (`JsContext::form_files`) call JS functions directly, so they
+  run on the base frame too; the listener check before the event object stays
+  outside it and runs no script, so an event nobody listens to costs no call.
+  Every other host method enters through a trampoline script (`self.eval`):
+  input actions (`__lodeInput()`, which also runs the navigation `signal` and the
+  interaction `take` hooks), timers and animation frames, idle, image, font,
+  layout, media, cookie, timing, policy, rejection and fetch deliveries, and the
+  error event of `report_exception`. Natives that call JS (`history.pushState`'s
+  `signal`, console formatting, the observer and promise callbacks of the
+  checkpoint) only run inside such an entry, whose base frame truncates whatever
+  they leave when it returns. The `attach_*` methods, `install_console` and the
+  event loop's install call internal JS once per context on a fresh realm before
+  any page script; they stay direct. With the base frame bypassed, the four
+  `dom_wrappers.rs` release tests, the stack test, the depth test and the two
+  white-box tests (`touch.rs`, `web/blob.rs`, which make the callee throw from a
+  nested frame) fail; the declaration and exception tests pass either way, and
+  `..._limit_stops_an_input_listener` guards the input trampoline path. Tests:
+  `dom_wrappers.rs` (`..._released...`), `lib.rs`
+  (`the_base_frame_costs_no_recursion_depth`,
   `uncaught_throws_across_a_frame_do_not_exhaust_the_stack`,
+  `a_base_frame_job_that_abandons_frames_poisons_the_context`,
+  `error_stacks_do_not_show_the_base_frame`,
   `declarations_before_an_uncaught_throw_stay_global`,
-  `caught_exceptions_keep_their_value_and_position`). Not covered: the few host
-  methods that call a JS function directly instead of evaluating a trampoline
-  script (for example some navigation and interaction callbacks) still enter Boa
-  without the base frame; an uncaught throw through a nested frame there leaks
-  as before. Route them through `BaseFrame::run` when they are touched.
+  `caught_exceptions_keep_their_value_and_position`), `dom/touch.rs`
+  (`a_wrapper_given_to_the_event_object_is_released_after_an_uncaught_throw`) and
+  `dom/web/blob.rs` (`reading_form_files_releases_the_stack_after_an_uncaught_throw`).
 
 - No public weak reference to a `JsObject` (`WeakRef` internals are `pub(crate)`); worked around with
   the traced cell above, using `boa_gc::WeakGc` directly. `WeakRef` itself was not used because it

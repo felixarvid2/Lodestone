@@ -2722,6 +2722,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   declarations, error positions and deadlines are unchanged. Tests in
   `dom_wrappers.rs` and `lib.rs`; details in JS_GATE.md.
 
+- [x] (claude session) Finish the base frame: route the remaining host calls into JS
+  (a trusted event's object, a multipart submission's files; every other host method
+  already enters through a trampoline script), drop the base frame from
+  `Error.prototype.stack`, and poison the context inside `BaseFrame::run` when a job
+  abandons frames. Audit and tests in JS_GATE.md.
+
 - [x] (claude session) Contain engine panics: Boa 0.22's inline caches can index out of bounds
   (`vm/opcode/get/property.rs`) after page code turns a global or prototype accessor into a data
   property, also on main without any lazy binding, and the panic unwinds through the `View`. Wrap
