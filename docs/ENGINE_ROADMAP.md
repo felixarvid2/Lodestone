@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-17
 
 - **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
@@ -10,11 +10,13 @@ Last updated: 2026-12-14
 - **M4 (scripted basics)** passes both application tests with scripting enabled.
   On 2026-12-14, `cargo test -p lodestone --test dom_events` exercised the vanilla and
   routed task lists through the public input API. The tests verify DOM state and pixels.
-  JavaScript remains opt-in and runs in process.
-- Test results (2026-12-08, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4429 passed, 0
-  failed, 0 ignored. Per crate: lode-css 835, lode-dom 64, lode-fuzz 31, lode-html 111,
-  lode-layout 923, lode-net 236, lode-image 11, lode-paint 407, lode-text 68, lode-js 66,
-  lodestone 1649, lode-shell 28.
+  JavaScript remains opt-in and runs in process. The rest of the M4 exit test in
+  [COMPETITIVE_ENGINE_PLAN.md](COMPETITIVE_ENGINE_PLAN.md) (test262 and WPT through WebDriver
+  in CI) is not done.
+- Conformance: html5lib 1877 pass; WPT CSS reftest subset 871 of 1000 (CI floor 869).
+- Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. Per crate: lode-css 1008, lode-dom 76, lode-fuzz 45, lode-html 135, lode-image 16, lode-js 648, lode-layout 1165, lode-net 250, lode-paint 427, lode-shell 35, lode-svg 8, lode-text 74, lodestone 2393.
+- The pace so far and the timeline it gives (M5 from February to April 2027, M6 from April to
+  June 2027) are in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md#pace-and-timeline).
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -27,7 +29,7 @@ Last updated: 2026-12-14
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
 | 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: HTTP `Content-Type` charsets, `multipart/form-data`, clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
-| 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. HTTP(S) classic script loading supports blocking, async and deferred execution. Remaining work includes modules, more DOM APIs and the sandbox |
+| 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. HTTP(S) classic script loading supports blocking, async and deferred execution; module scripts load with import maps; frames get script contexts of their own. Both M4 application tests pass (2026-12-14). Remaining work: test262 and WPT through WebDriver in CI, workers, WebSocket, shadow DOM, WebAssembly and the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
 ## Milestone 1: minimal pipeline
@@ -2492,27 +2494,29 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ## Next steps
 
-The plan from here to a working engine is [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md). The decisions
-behind it (networking dependencies, JavaScript engine, process model, GPU, Ferrite integration)
-are D10 to D14 in [DECISIONS.md](DECISIONS.md).
+The plan from here to a working engine is [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md), with the
+measured pace and the timeline in its last section. The decisions behind it (networking
+dependencies, JavaScript engine, process model, GPU, Ferrite integration) are D10 to D14 in
+[DECISIONS.md](DECISIONS.md).
 
-Done since milestone M1 (2026-12-08): steps 2, 4, 5 and 6 of the invalidation design (mutation
-log and dirty bits, node ids with generations, parent-relative layout, incremental restyle with
-change kinds), resize timings and the shaping cache, the html5lib conformance floor (1877 pass),
-the WPT CSS reftest subset (864 of 1000 pass), the fuzzers, and phase 6 (loading, input and
-security boundaries, M3.0 to M3.12; see the status table).
+Done since milestone M1 (2026-12-08): steps 2, 4, 5 and 6 of the invalidation design and part of
+step 7, resize timings and the shaping cache, the html5lib conformance floor (1877 pass), the WPT
+CSS reftest subset (871 of 1000 pass), the fuzzers, phase 6 (loading, input and security
+boundaries, M3.0 to M3.12), and phase 7 up to the M4 application tests and the web platform parts
+17 to 27 of the backlog.
 
-Next, in order:
+Next, in order (the milestone each item serves in brackets):
 
-1. Phase 7, JavaScript beyond M4. Continue improving Web API coverage and isolation.
+1. Finish the M4 exit test: run test262 in CI with a recorded baseline, and a WebDriver endpoint
+   so that WPT runs beyond the CSS reftest subset (M4).
 2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
-   extend incremental relayout beyond plain text leaves to nested subtrees and moved boxes.
-3. The remaining phase 6 gaps: HTTP `Content-Type` charsets, `multipart/form-data`,
+   incremental relayout for nested subtrees and moved boxes beyond plain containers and text (M5).
+3. Process split and a Linux sandbox for the renderer (phase F, D12), then the wgpu compositor
+   with off-thread scrolling (phase E, D13) and CSS animations (M5).
+4. A site corpus of 100 pages with a usability measure, and inline SVG (M5).
+5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, native `multipart/form-data`,
    clipboard and download handling in the shell.
-4. Ferrite integration (phase 8, D14) as an opt-in engine for static sites, once approved.
-5. Conformance: raise the WPT CSS pass count (weakest: `css-position`, `css-grid`, `css-sizing`,
-   `selectors`, `css-transforms`) and add other WPT suites (DOM, HTML).
-
+6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
 ### Web platform part 23
 

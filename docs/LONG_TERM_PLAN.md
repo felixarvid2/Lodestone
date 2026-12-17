@@ -1,55 +1,65 @@
 # Long-term plan
 
-Last updated: 2026-12-08
+Last updated: 2026-12-17
 
 This plan runs from where Lodestone is today (a rendering pipeline with a large CSS feature set,
-loading over the network and interaction; most of milestones M2 and M3, no JavaScript yet) to a
-working web engine that can serve as an engine in Ferrite. The decisions it relies on are D10 to
+loading over the network, interaction and opt-in JavaScript that runs TodoMVC-style applications;
+most of milestones M2 and M3, and the M4 application tests) to a working web engine that can serve as an engine in Ferrite. The decisions it relies on are D10 to
 D14 in [DECISIONS.md](DECISIONS.md). Per-feature status stays in
 [ENGINE_ROADMAP.md](ENGINE_ROADMAP.md) and [features.toml](features.toml); the agent queue is
 [agent/BACKLOG.md](agent/BACKLOG.md).
 
-Durations are estimates for the current pace of work (Claude sessions plus the scheduled
-DeepSeek agent). They are not commitments.
+Durations are estimates from the pace measured in [Pace and timeline](#pace-and-timeline)
+(Claude sessions, Codex sessions and the DeepSeek agent working in parallel). They are not
+commitments.
 
 What comes after milestone M6 (the road to an engine that competes with Chromium) is proposed in
 [COMPETITIVE_ENGINE_PLAN.md](COMPETITIVE_ENGINE_PLAN.md).
 
 ## Where we are
 
-Status on 2026-12-08 (4429 tests pass; details in [ENGINE_ROADMAP.md](ENGINE_ROADMAP.md)):
+Status on 2026-12-17 (6280 tests pass, 13 ignored; details in [ENGINE_ROADMAP.md](ENGINE_ROADMAP.md) and
+[features.toml](features.toml)):
 
 - Parsing: HTML tokenizer and tree builder (html5lib: 1877 pass), XHTML, CSS syntax, selectors
   level 4 including `:has()`, nesting and `@scope`, legacy and multi-byte encodings (HTTP
   `Content-Type` charsets are still ignored).
 - Style: cascade with layers, custom properties, `@property`, media and container queries,
-  colour level 4/5 functions, incremental restyle with change kinds.
+  colour level 4/5 functions, incremental restyle with change kinds, CSS transitions.
 - Layout: block, inline (bidi reordering across inline boxes, `box-decoration-break`), floats,
-  flex, grid, tables, multi-column, positioning including `sticky` and `fixed`. Every change but a
-  background colour still relays out the whole document (invalidation step 7 is not done).
+  flex, grid with subgrid, grid lanes, tables, multi-column, positioning including `sticky` and
+  `fixed`, and the first steps of vertical writing modes (block containers only). Incremental
+  relayout (step 7) is partial: unchanged blocks of plain containers and text are reused; every
+  other change still relays out the whole document.
 - Paint: tiny-skia with borders, radii, shadows, gradients, filters, masks, `border-image`, the
-  CSS 2.1 Appendix E paint order (flex and grid items atomic). WPT CSS reftest subset: 804 of 1000.
+  CSS 2.1 Appendix E paint order. SVG images (not inline SVG documents) render through
+  `lode-svg`. WPT CSS reftest subset: 871 of 1000.
 - Text: shaping with harfrust, bundled fonts with per-cluster fallback, opt-in system fonts,
   `@font-face` with WOFF and WOFF2, synthesized bold (serif, mono) and oblique.
 - Networking (phase B): done in substance. `lode-net` policy, the ureq + rustls fetcher (opt-in
   in the shell with `--allow-network`), redirects, sniffing, history, style sheets and `@import`,
-  images (PNG, JPEG, GIF first frame, WebP), web fonts, memory HTTP cache and cookies (opt-in),
-  CSP, CORS and `Referrer-Policy` (partial), mixed content blocking; security review M3.12 done.
-  Missing: SVG images, HTTP charsets, `multipart/form-data`.
+  images (PNG, JPEG, GIF first frame, WebP, SVG), web fonts, memory HTTP cache and cookies
+  (opt-in), CSP, CORS and `Referrer-Policy` (partial), mixed content blocking; security review
+  M3.12 done. Missing: HTTP charsets, native `multipart/form-data` navigation, a disk cache.
 - Interaction (phase C): done in substance. Hit testing, focus and keyboard, pointer states,
   scroll containers and scrollbars, text selection, form controls with GET and POST, find in
-  page, zoom, `<iframe>` with navigation, input, fonts and images. Missing: clipboard and
-  download handling in the shell, IME and undo, frame scrollbars and selection.
-- Missing: JavaScript (the Boa gate passed and `lode-js` has an event loop and DOM wrappers, but
-  nothing is wired into pages), incremental relayout, GPU rendering and animations, process
-  isolation, Ferrite integration.
+  page, zoom, `<iframe>` with navigation, input, fonts and images, editable hosts and clipboard
+  events. Missing: IME, frame scrollbars and selection.
+- JavaScript (phase D): opt-in (Boa, D11, D16). Both M4 application tests pass (vanilla and
+  routed to-do lists, 2026-12-14). Classic and module scripts with CSP, SRI and CORS, script
+  contexts per iframe, the core DOM and events, timers, `fetch` and `XMLHttpRequest`, storage,
+  `MutationObserver`, `ResizeObserver` and `IntersectionObserver`, autonomous custom elements,
+  canvas 2D, an in-memory IndexedDB and many smaller APIs (backlog parts 17 to 27).
+- Missing: test262 and WPT through WebDriver in CI, workers, WebSocket, shadow DOM,
+  WebAssembly, CSS animations, GPU rendering, process isolation, Ferrite integration.
 
 ## Phases
 
 ### A. Engine core (about 6 weeks)
 
 Status: mostly done (invalidation steps 2, 4, 5 and 6, text, the listed layout items); open:
-incremental relayout (step 7), bidi-aware selection and justification across reordered runs.
+incremental relayout (step 7, partial), vertical writing modes beyond block containers,
+bidi-aware selection and justification across reordered runs.
 
 - Invalidation and dirty tracking, stable node ids and a mutation API, as designed in
   [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md). Needed before
@@ -61,7 +71,7 @@ incremental relayout (step 7), bidi-aware selection and justification across reo
 
 ### B. Networking and resources (about 6 weeks, phase 6)
 
-Status: done in substance (M3.0 to M3.7, M3.12); open: SVG images, HTTP charsets, disk cache.
+Status: done in substance (M3.0 to M3.7, M3.12, SVG images); open: HTTP charsets, disk cache.
 
 Following [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) and D10:
 
@@ -77,8 +87,8 @@ fonts.
 
 ### C. Interaction (about 3 weeks)
 
-Status: done in substance (M3.8 to M3.11, forms, iframes); open: clipboard, IME, `multipart`,
-`<iframe>` parts 3d, 3e and 3i.
+Status: done in substance (M3.8 to M3.11, forms, iframes, editing and clipboard events from
+script); open: IME, native `multipart` navigation, frame scrollbars and selection.
 
 - Input events, hit testing, focus, keyboard navigation.
 - `:hover`, `:active`, `:focus-visible` driven by real state.
@@ -88,11 +98,12 @@ Status: done in substance (M3.8 to M3.11, forms, iframes); open: clipboard, IME,
 Milestone **M3, interactive static web**: links, forms, focus and scrolling work. This opens the
 Ferrite integration (D14).
 
-### D. JavaScript (about 2 to 3 months, phase 7)
+### D. JavaScript (estimated at 2 to 3 months, phase 7; the M4 application tests took about a week)
 
-The Boa gate and both M4 application tests pass. Scripting is opt-in. The View drives
-DOM events, timers, animation frames and post-layout observers. The remaining platform
-gaps are tracked in [JS_GATE.md](design/JS_GATE.md).
+Status: the Boa gate and both M4 application tests pass. Scripting is opt-in. The View drives
+DOM events, timers, animation frames and post-layout observers. Open for the M4 exit test:
+test262 and WPT through WebDriver in CI. The remaining platform gaps are tracked in
+[JS_GATE.md](design/JS_GATE.md).
 
 - The Boa evaluation gate (D11): startup, DOM micro-benchmark, memory per wrapper, interrupts.
 - `lode-js`: Web IDL code generation, the event loop (tasks, microtasks, timers), script loading
@@ -103,15 +114,16 @@ gaps are tracked in [JS_GATE.md](design/JS_GATE.md).
 
 Milestone **M4, scripted basics**: TodoMVC-style applications work.
 
-### E. GPU rendering and animation (about 6 weeks)
+### E. GPU rendering and animation (about 3 to 6 weeks at the measured pace)
 
-Status: not started.
+Status: CSS transitions are done (partial, CPU only); CSS animations, Web Animations and the wgpu
+backend are not started.
 
 - wgpu backend (D13): layers, compositing, tiling, scrolling without repaint.
 - CSS transitions and animations, transforms on the compositor, `requestAnimationFrame`.
 - Reftests compare the wgpu and tiny-skia backends.
 
-### F. Security and isolation (about 6 weeks)
+### F. Security and isolation (about 3 to 6 weeks at the measured pace)
 
 Status: CSP, `Referrer-Policy`, mixed content blocking and CORS are done (partial) in the single
 process; process isolation is not started.
@@ -121,12 +133,13 @@ process; process isolation is not started.
 - Fuzzing extended to the network parsers and the IPC layer.
 
 Milestone **M5, modern sites**: common news, documentation and shop sites render and work with
-scripts, in a sandboxed renderer. Estimated 7 to 9 months from today.
+scripts, in a sandboxed renderer. Estimated February to April 2027 (see
+[Pace and timeline](#pace-and-timeline)).
 
 ### G. Conformance (continuous)
 
-Status: html5lib parsing (1877 pass) and a 1000-test WPT CSS reftest subset (804 pass) run in CI
-with pass-count floors; no other WPT suites yet.
+Status: html5lib parsing (1877 pass) and a 1000-test WPT CSS reftest subset (871 pass, floor
+869) run in CI with pass-count floors; no other WPT suites and no test262 yet.
 
 - Run the relevant web-platform-tests directories (CSS, DOM, HTML parsing, fetch) in CI and
   track pass rates per area.
@@ -134,14 +147,14 @@ with pass-count floors; no other WPT suites yet.
 
 ### H. Ferrite integration (from M3)
 
-Status: not started.
+Status: not started; waits for the owner's approval (D14).
 
 - An opt-in experimental engine in Ferrite behind a setting, for static sites first (D14).
 - CEF stays the default and is never removed.
 - JavaScript in Ferrite after phase F.
 
 Milestone **M6, Ferrite beta**: Lodestone is usable as an everyday opt-in engine in Ferrite.
-Estimated 9 to 12 months from today.
+Estimated April to June 2027 (see [Pace and timeline](#pace-and-timeline)).
 
 ## Order and dependencies
 
@@ -149,3 +162,58 @@ A comes first because input, animations and scripts all need incremental updates
 overlap once the network boundary exists. D needs A (mutation API) and B (fetch). E can start in
 parallel with D. F must be done before JavaScript runs for untrusted sites in a shipped browser.
 G runs throughout.
+
+## Pace and timeline
+
+Measured on 2026-12-17 from the history of `main` (the last commit of each day, UTC) and the
+merged pull requests. Claude sessions, Codex sessions and the DeepSeek agent (two lanes since
+2026-12-17) work in parallel. Test functions are `#[test]` items in the source, not a test run.
+
+| Date | Test functions | Rust lines (`crates`, `shell`) | Backlog tasks done | WPT CSS subset | PRs merged that day |
+|---|---|---|---|---|---|
+| 12-05 | 1 321 | 69 000 | 58 | not run | 11 |
+| 12-07 | 4 392 | 223 000 | 193 | 801 | 18 |
+| 12-10 | 4 728 | 243 000 | 205 | 801 | 1 |
+| 12-12 | 4 885 | 251 000 | 228 | 825 | 10 |
+| 12-14 | 5 500 | 301 000 | 298 | 859 | 44 |
+| 12-15 | 5 815 | 334 000 | 394 | 871 | 53 |
+| 12-16 | 6 261 | 356 000 | 405 | 871 | 101 |
+| 12-17 (10:00) | 6 293 | 358 000 | 408 | 871 | 6 |
+
+Slopes over the last seven days (12-10 to 12-17), when the agents and sessions ran at full
+capacity: about 220 test functions, 16 000 lines of Rust and 29 backlog tasks a day, and 30 to
+100 merged pull requests a day since 12-13. The WPT CSS subset gained 70 passes from 12-10 to
+12-15 and has been flat since. Not every pull request closes a backlog task, so the task count
+understates the work of the last two days.
+
+Against the plan of 2026-12-08: phases A to C (estimated at 15 weeks) are done in substance, and
+phase D reached the M4 application tests (estimated at 2 to 3 months) six days after that plan
+was written. Work that splits into independent tasks (CSS properties, layout cases, web APIs)
+runs about ten times faster than that plan assumed.
+
+What the slope does not carry over to:
+
+- The work that remains for M5 is a few large, serial pieces: the renderer process and its
+  sandbox, a GPU compositor, incremental relayout. Each needs a design and a security review in a
+  Claude session, and some of it cannot be checked in CI without hardware (a GPU, the Windows and
+  macOS sandboxes). These estimates assume a speed-up of three to five times, not ten.
+- Lines and tests measure volume, not quality, and the conformance slope has flattened.
+- Some exit tests depend on people and machines outside the agents: the owner's approval for the
+  Ferrite integration (D14), an external security audit (M9), Windows and macOS build machines
+  (M8), and a real-site corpus that does not exist yet (M5).
+- Capacity grew during these twelve days. The estimates assume it stays at the current level.
+
+### Timeline from 2026-12-17
+
+| Milestone | What remains for its exit test (COMPETITIVE_ENGINE_PLAN section 8) | Estimate | Estimate of 2026-12-07/08 |
+|---|---|---|---|
+| M4 Scripted basics | test262 in CI with a baseline; WPT run through WebDriver with a recorded baseline | January 2027 | within M4 to M6 |
+| M5 Modern sites | incremental relayout (step 7); a renderer process with a Linux sandbox; a wgpu compositor with off-thread scrolling; CSS animations; inline SVG; a 100-page site corpus at 80 percent usable | February to April 2027 | July to September 2027 |
+| M6 Ferrite beta | the opt-in engine in Ferrite (D14, needs the owner's approval) | April to June 2027 | September to December 2027 |
+| M7 Application web | workers, service workers, WebSocket, shadow DOM, editing; an async network service with HTTP/2; WPT at 75 percent of all subtests; test262 at 90 percent; a 1000-page corpus at 85 percent | late 2027 to early 2028 | 2 to 3 years |
+| M8 Graphics and media | WebGL, WebGPU, WebAssembly, audio and video, full SVG, HTTP/3; Windows and macOS builds with sandbox | 2028 | 2 to 3 years |
+| M9 Daily driver | WPT 90 percent, test262 95 percent, site isolation, external audit, accessibility, developer tools, WebRTC | 2029 | 3 to 5 years |
+| M10, M11 | a compiled JavaScript tier and the performance band; Android; extensions | 2030 or later | 5 to 8 years |
+
+The forecast is redone each month from the same measurements while the pace stays this high,
+and each quarter after that.

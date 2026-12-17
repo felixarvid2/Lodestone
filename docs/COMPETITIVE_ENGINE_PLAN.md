@@ -1,6 +1,6 @@
 # Plan: from today's engine to an engine that competes with Chromium
 
-Last updated: 2026-12-07
+Last updated: 2026-12-17
 
 Status: **Proposed**. Nothing in this document is a decision. Where it proposes to change a
 recorded decision (D1 to D15), the change takes effect only when a new entry is added to
@@ -100,32 +100,34 @@ measurement infrastructure comes before features in every workstream.
 
 ## 3. Where Lodestone is today
 
-Measured on 2026-12-07 from the repository (see the README and ENGINE_ROADMAP for detail).
+Measured on 2026-12-17 from the repository (see the README and ENGINE_ROADMAP for detail; the
+first version of this table, from 2026-12-07, is in the git history).
 
 | Area | State | Evidence |
 |---|---|---|
 | HTML parsing | Complete for documents and fragments; XHTML through XML parsing; legacy encodings | html5lib tree construction: 1877 passed, 0 failed |
-| DOM | Arena DOM with generation-checked ids, a mutation log, pins; no script-visible API | `lode-dom`, 4 200 lines |
-| CSS parsing and cascade | Broad: selectors level 4 with `:has()`, nesting, `@scope`, layers, custom properties, `@property`, media and container queries, colour 4 and 5 | `lode-css`, 48 000 lines |
-| Layout | Block, inline, floats, positioning, flexbox, grid, tables, multi-column, bidi; gaps in each (see the README limitations) | Vendored WPT CSS reftest subset: 660 of 1000 |
-| Text | harfrust shaping, bundled DejaVu, opt-in system fonts, `@font-face` with WOFF2, UAX #9 and #14; no vertical text, no colour emoji, synthetic italics | `lode-text` |
-| Paint | CPU only (tiny-skia): borders, radii, shadows, gradients, filters, masks, 2D transforms, clip paths | `lode-paint`, 21 000 lines |
-| Incremental updates | Restyle is incremental; layout is always a full relayout | A 5.4 MB page takes about 4 s to resize |
-| Networking | HTTP/1.1 through ureq and rustls, redirects, sniffing, in-memory cache and cookies, CSP for subresources, CORS for images, referrer policy | `lode-net`, 11 000 lines |
-| Interaction | Hit testing, focus, keyboard, selection, find in page, scroll containers, form controls with editing and submission, `<details>`, iframes without scripts | `lodestone`, 55 000 lines |
-| JavaScript | **Partial, off by default.** Boa (D11 gate: pass with caveats); inline classic scripts run while parsing behind `EngineConfig::scripting` (D16) with the core DOM bindings (D17); no external scripts, timers or events yet | [design/JS_GATE.md](design/JS_GATE.md) |
-| Animation | None: no transitions, no `@keyframes`, no frame scheduling | |
-| SVG, MathML, canvas, media | Parsed as foreign content only; nothing is rendered or played | |
+| DOM | Arena DOM with generation-checked ids, a mutation log, pins; script-visible through hand-written Boa bindings (D17) | `lode-dom`, 7 000 lines; `lode-js`, 49 000 lines |
+| CSS parsing and cascade | Broad: selectors level 4 with `:has()`, nesting, `@scope`, layers, custom properties, `@property`, media and container queries, colour 4 and 5, transitions | `lode-css`, 67 000 lines |
+| Layout | Block, inline, floats, positioning, flexbox, grid with subgrid, grid lanes, tables, multi-column, bidi, first steps of vertical writing modes; gaps in each (see the README limitations) | Vendored WPT CSS reftest subset: 871 of 1000 |
+| Text | harfrust shaping, bundled DejaVu, opt-in system fonts, `@font-face` with WOFF2, UAX #9 and #14, vertical text in block containers; no colour emoji, synthetic italics | `lode-text` |
+| Paint | CPU only (tiny-skia): borders, radii, shadows, gradients, filters, masks, 2D transforms, clip paths, SVG images, canvas 2D | `lode-paint`, 23 000 lines; `lode-svg` |
+| Incremental updates | Restyle is incremental; layout reuses unchanged blocks of plain containers and text, everything else is a full relayout | INVALIDATION_AND_NODE_IDS step 7 (partial) |
+| Networking | HTTP/1.1 through ureq and rustls, redirects, sniffing, in-memory cache and cookies, CSP, CORS with preflight, SRI, referrer policy, `fetch` and XHR from script | `lode-net`, 12 000 lines |
+| Interaction | Hit testing, focus, keyboard, selection, find in page, scroll containers, form controls with editing and submission, `<details>`, iframes with their own script contexts, editable hosts | `lodestone`, 101 000 lines |
+| JavaScript | **Partial, off by default.** Boa (D11); classic and module scripts with CSP, SRI and CORS; core DOM and events, timers, fetch and XHR, storage, observers, custom elements, canvas 2D, in-memory IndexedDB; both M4 application tests pass. No workers, WebSocket, shadow DOM or WebAssembly | [design/JS_GATE.md](design/JS_GATE.md) |
+| Animation | CSS transitions (CPU, timed by `View::pump`), `requestAnimationFrame`; no `@keyframes` or Web Animations | |
+| SVG, MathML, canvas, media | SVG as images (bounded, `lode-svg`); canvas 2D; MathML parsed only; no audio or video | |
 | GPU | None | D13 accepted, not started |
 | Process model | Single process, no sandbox | D12 accepted, not started |
 | Accessibility, developer tools, automation, printing | None | |
 | Platforms | Linux in CI; a winit and softbuffer test shell | `lode-shell` |
-| Tests | 4207 passing; fuzzers for the parsers and network code | ENGINE_TESTING |
+| Tests | 6280 passing, 13 ignored; fuzzers for the parsers and network code | ENGINE_TESTING |
 | Performance | 10 000 elements: about 150 ms parse to raster, three quarters of it layout | `lode-shell --bench` |
 
-Summary: the static rendering pipeline is unusually broad for its age, and almost everything that
-makes a browser engine hard is still ahead: scripting and its performance, incremental layout,
-GPU compositing, isolation, media, and the long tail of web APIs.
+Summary: the static rendering pipeline is unusually broad for its age, and scripting now covers
+TodoMVC-style applications. Most of what makes a browser engine hard is still ahead: script
+performance, incremental layout, GPU compositing, isolation, media, and the long tail of web
+APIs.
 
 The inventory of what is missing, grouped the way section 7 handles it:
 
@@ -773,12 +775,18 @@ These are horizons for planning, not commitments, and the later ones carry very 
 
 | Horizon | Milestones | Estimate from today | What dominates the uncertainty |
 |---|---|---|---|
-| 1 | M4 to M6 | 9 to 12 months (the existing estimate in LONG_TERM_PLAN.md) | Wiring script into the engine; incremental layout; the sandbox |
-| 2 | M7, M8 | 2 to 3 years | Breadth of APIs; media; second and third platform |
-| 3 | M9 | 3 to 5 years | The compatibility long tail on real sites; the security audit; WebRTC |
-| 4 | M10, M11 | 5 to 8 years, with sustained capacity | JavaScript performance (section 5.1); keeping up with a moving target |
+| 1 | M4 to M6 | M4 in January 2027, M5 from February to April 2027, M6 from April to June 2027 (was 9 to 12 months on 2026-12-07) | Incremental layout; the process split and sandbox; the GPU compositor; the owner's approval for Ferrite |
+| 2 | M7, M8 | Late 2027 to 2028 (was 2 to 3 years) | Breadth of APIs; media; second and third platform |
+| 3 | M9 | 2029 (was 3 to 5 years) | The compatibility long tail on real sites; the security audit; WebRTC |
+| 4 | M10, M11 | 2030 or later, with sustained capacity (was 5 to 8 years) | JavaScript performance (section 5.1); keeping up with a moving target |
 
-The forecast is redone every quarter from measured slopes (WPT subtests gained per month, corpus
+The estimates of 2026-12-17 come from the slopes measured over the first twelve days (see
+[LONG_TERM_PLAN.md, Pace and timeline](LONG_TERM_PLAN.md#pace-and-timeline)). Breadth work ran
+about ten times faster than the first plan assumed; the serial pieces that dominate horizons 1
+and 3 are assumed to run three to five times faster, not ten.
+
+The forecast is redone every month while the pace stays this high, and every quarter after that,
+from measured slopes (WPT subtests gained per month, corpus
 pages fixed per month, benchmark ratios), not from this table. If a slope is flat for a quarter,
 that workstream's approach is reviewed rather than its date moved.
 
