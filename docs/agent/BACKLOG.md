@@ -3692,13 +3692,25 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   themselves, `writing-mode` and `text-orientation` parsed, inherited and serialized
   (`crates/lode-css/tests/writing_mode.rs`), layout still horizontal. The rest is the three tasks
   below, in order.
-- [ ] Vertical block flow, step 1: for `writing-mode: vertical-rl | vertical-lr` on a block container
+- [x] Vertical block flow, step 1: for `writing-mode: vertical-rl | vertical-lr` on a block container
   with block-level children only (no floats, tables, flex, grid or out-of-flow boxes), lay the
   children out as horizontal-axis stacking: the container's block size is its width, children are
   placed right to left (`vertical-rl`) or left to right (`vertical-lr`), a child's inline size is
   its height, `width`/`height` and the margins, borders and padding map through the writing mode,
   and the used box is reported in physical coordinates. Layout tests for both modes, auto and
   fixed sizes and nested vertical blocks; document the unsupported box kinds.
+  Done: new `lode-layout` `vertical` module maps a supported vertical subtree onto the horizontal
+  block flow (logical inline = physical height, logical block = physical width, margins, borders,
+  padding, sizes and `direction` mapped through the writing mode), lays it out and maps the
+  `LayoutBox` tree back to physical coordinates with the original styles restored; a vertical box
+  in a horizontal parent (orthogonal flow root) is placed by the parent's §10.3.3 rules and
+  establishes an independent formatting context; the block cache bypasses vertical boxes. Tests:
+  `tests::vertical` (both modes, auto and fixed sizes, margin collapsing, nested vertical blocks,
+  orthogonal placement/over-constraint/BFC, `direction: rtl`, fallback). Unsupported (falls back
+  to horizontal layout): inline content (step 2), orthogonal fallback available size (step 3),
+  floats, tables, flex, grid, multicol, out-of-flow boxes, relative/sticky positioning,
+  `size_keywords`, `aspect-ratio`, `line-clamp`, `content-visibility: hidden` and scrolling
+  overflow; logical properties still resolve as `horizontal-tb`.
 - [ ] Vertical inline flow, step 2: line boxes in a vertical block container are vertical columns
   stacked along the block axis; text is drawn rotated 90 degrees clockwise (`sideways`, and `mixed`
   for scripts without an upright orientation) or upright per character (`upright` and `mixed` for

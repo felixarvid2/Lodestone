@@ -133,10 +133,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   so these settings have no visible effect.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
-- CSS Writing Modes 4 `writing-mode` and `text-orientation` (`lode-css`): **Partial**. Both are parsed,
-  inherited and serialized (SVG 1.1 aliases mapped, `sideways-*` invalid). Layout and painting are
-  still horizontal in every mode and logical properties still resolve as `horizontal-tb`; vertical
-  block and inline flow are planned in the backlog (part 28).
+- CSS Writing Modes 4 `writing-mode` and `text-orientation` (`lode-css`, `lode-layout`): **Partial**.
+  Both are parsed, inherited and serialized (SVG 1.1 aliases mapped, `sideways-*` invalid).
+  Vertical block flow (step 1) lays out a `vertical-rl` / `vertical-lr` block container whose
+  subtree is block boxes with block-level children only: arrows map logical inline = physical
+  height and logical block = physical width, `width`/`height`, margins, borders and padding map
+  through the writing mode, children stack right to left or left to right, and the result is in
+  physical coordinates; an orthogonal vertical box in a horizontal parent is placed by the
+  parent's rules and establishes an independent formatting context. Inline content, text painting
+  (step 2) and the orthogonal fallback available size (step 3) are still unimplemented;
+  vertical boxes with inline content, floats, tables, flex, grid, multicol, out-of-flow or relative
+  boxes, intrinsic size keywords, `aspect-ratio` or scrolling overflow fall back to horizontal
+  layout, and logical properties still resolve as `horizontal-tb` (part 28).
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
@@ -746,6 +754,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   over-constrained in-flow block width (§10.3.3) gives way on the end side of the containing
   block's `direction`: the right margin for `ltr`, the left one for `rtl` (block flow only; flex,
   grid, table and inline-block contexts keep the left-to-right resolution).
+- Vertical block flow (`writing-mode: vertical-rl | vertical-lr` on a block container with
+  block-level children only): **Partial**. `lode-layout`'s `vertical` module maps the subtree to
+  the horizontal logical axes (logical inline = physical height, block = physical width), lays it
+  out and maps the used boxes back to physical coordinates; physical `width`/`height`, margins,
+  borders, padding and `direction` map through the writing mode. A vertical box in a horizontal
+  parent is placed by the parent's §10.3.3 rules and establishes an independent formatting
+  context. Not supported (falls back to horizontal layout): inline content (vertical inline flow
+  is step 2), the orthogonal fallback available size (step 3), floats, tables, flex, grid,
+  multicol, out-of-flow or relatively positioned boxes, `size_keywords`, `aspect-ratio`,
+  `line-clamp`, `content-visibility: hidden` and scrolling overflow.
 - Block formatting contexts (CSS 2.1 §8.3.1, CSS Display 3 §2.7): **Implemented** for margin
   collapsing. `display: flow-root`, `overflow` other than `visible`/`clip` on either axis,
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and

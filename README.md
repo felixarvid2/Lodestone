@@ -229,7 +229,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
   `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature) and
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
-  `from-font` are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included); not supported: vertical writing modes.
+  `from-font` are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included). `writing-mode: vertical-rl | vertical-lr` lays out vertical block flow for block containers whose subtree is block boxes only (no inline content, text painting, floats, tables, flex, grid or out-of-flow boxes); logical properties still resolve as `horizontal-tb`.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid; `outline-style: auto` draws a two-pixel focus ring in the UA focus colour

@@ -821,6 +821,49 @@ fn geometry(
     g
 }
 
+/// The physical outer geometry of a vertical block box in a horizontal block formatting
+/// context (CSS 2.1 §10.3.3 in the parent's writing mode): where its content box starts, how
+/// wide it is, and its physical padding, border and margin edges.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct OuterGeometry {
+    pub content_x: f32,
+    pub width: f32,
+    pub padding: (f32, f32),
+    pub border: (f32, f32),
+    pub margin: (f32, f32),
+    pub pt: f32,
+    pub pb: f32,
+    pub bt: f32,
+    pub bb: f32,
+    pub mt: f32,
+    pub mb: f32,
+}
+
+/// [`OuterGeometry`] of `style` against the horizontal containing block `cb`: the parent's
+/// block flow places an orthogonal box by its rules. `flow` is `Flow::Normal` (the box has no
+/// intrinsic size keywords, replaced content or aspect ratio; see [`crate::vertical`]).
+pub(crate) fn outer_horizontal(
+    style: &ComputedStyle,
+    cb: ContainingBlock,
+    flow: Flow,
+    adjoin: Adjoin,
+) -> OuterGeometry {
+    let g = geometry(style, cb, flow, None, adjoin, false);
+    OuterGeometry {
+        content_x: g.h.content_x,
+        width: g.h.width,
+        padding: g.h.padding,
+        border: g.h.border,
+        margin: g.h.margin,
+        pt: g.pt,
+        pb: g.pb,
+        bt: g.bt,
+        bb: g.bb,
+        mt: g.mt,
+        mb: g.mb,
+    }
+}
+
 /// `aspect-ratio` with an auto height (CSS Box Sizing 4 §7, see [`crate::aspect`]): the height
 /// follows from the used width, clamped by `min-height` / `max-height`.
 #[inline(never)]
@@ -965,6 +1008,12 @@ pub(crate) struct BlockResult<'b> {
 pub(crate) struct BlockLayout<'a, T> {
     pub doc: &'a Document,
     pub text: &'a T,
+    /// The size of the viewport of this layout pass (used as the fallback available size of an
+    /// orthogonal flow until step 3 sizes it exactly).
+    pub viewport: crate::Size,
+    /// Depth of the mapped horizontal layout passes of vertical block flow (see
+    /// [`crate::vertical`]); the block cache is bypassed while it is non-zero.
+    pub vertical_depth: Cell<usize>,
     /// Shaped text kept between layouts of the document (see [`crate::LayoutCache`]).
     pub cache: Option<&'a crate::LayoutCache>,
     /// Flex item re-layouts still allowed in this layout pass (see
@@ -1359,6 +1408,7 @@ fn avoids_floats(child: &BoxNode) -> bool {
     child.style.float == Float::None
         && (child.replaced().is_some()
             || establishes_bfc(&child.style)
+            || child.style.writing_mode.is_vertical()
             || child.style.is_grid_layout()
             || matches!(child.style.display, Display::Flex | Display::Table))
 }
@@ -1470,12 +1520,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
+        // A vertical block container in normal flow is laid out in its own writing mode by
+        // mapping logical axes to the horizontal block flow (see [`crate::vertical`]).
+        // Unsupported subtrees fall back to the horizontal flow below.
+        if self.vertical_depth.get() == 0
+            && matches!(flow, Flow::Normal | Flow::Root)
+            && b.style.writing_mode.is_vertical()
+            && let Some(r) = crate::vertical::layout(self, b, cb, y, incoming, flow, adjoin)
+        {
+            return r;
+        }
         let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
             self.flow_content(b, &mut state, y);
             self.finish_and_position(b, state, y)
         };
-        if matches!(flow, Flow::Normal)
+        if self.vertical_depth.get() == 0
+            && matches!(flow, Flow::Normal)
             && let Some(leaf) = crate::block_cache::own_frame(self, b)
         {
             let local = || pass(0.0);
@@ -1495,7 +1556,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             };
         }
-        if matches!(flow, Flow::Normal)
+        if self.vertical_depth.get() == 0
+            && matches!(flow, Flow::Normal)
             && let Some(blocks) = self.cache.and_then(|cache| cache.blocks.as_ref())
             && crate::block_cache::container_root(self, b)
         {

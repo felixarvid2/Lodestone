@@ -519,7 +519,7 @@ demo = "typography"
 [[category.feature]]
 name = "`writing-mode` and `text-orientation`"
 status = "partial"
-note = "Parsed, inherited and serialized (`horizontal-tb`, `vertical-rl`, `vertical-lr`, the SVG 1.1 aliases; `mixed`, `upright`, `sideways`); `sideways-rl`/`sideways-lr` invalid; layout and painting stay horizontal in every mode and logical properties are not yet resolved per writing mode"
+note = "Parsed, inherited and serialized (`horizontal-tb`, `vertical-rl`, `vertical-lr`, the SVG 1.1 aliases; `mixed`, `upright`, `sideways`); `sideways-rl`/`sideways-lr` invalid; vertical block flow lays out a block container whose subtree is block containers with block-level children only (logical inline = physical height, block = physical width, children stack right-to-left/left-to-right, `width`/`height`, margins, borders, padding and `direction` map through the writing mode, physical coordinates reported; an orthogonal box in a horizontal parent is placed by the parent's rules and establishes an independent formatting context); inline content, text painting and the orthogonal fallback available size are not implemented; vertical boxes with inline content, floats, tables, flex, grid, multicol, out-of-flow or relative boxes, size keywords, aspect-ratio, line-clamp or scrolling overflow fall back to horizontal layout; logical properties are not yet resolved per writing mode"
 
 [[category.feature]]
 name = "`hanging-punctuation`"

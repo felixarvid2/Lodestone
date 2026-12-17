@@ -1209,6 +1209,11 @@ fn walk<'b, T: TextSystem>(
         if boxes > MAX_CONTAINER_BOXES || b.node != l.node || b.style != l.style {
             return None;
         }
+        // A vertical writing mode maps its subtree to the horizontal block flow; its layout
+        // depends on the mapped axes (see crate::vertical), so keep it out of the cache.
+        if b.style.writing_mode.is_vertical() {
+            return None;
+        }
         // The tree-order key moves when an earlier node is inserted or removed; nothing in the
         // layout of these boxes reads it (see `layout`).
         l.order = b.order;
