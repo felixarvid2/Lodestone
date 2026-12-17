@@ -1252,15 +1252,18 @@ the link's document is familiar with: the frame itself, an ancestor or descendan
 whose current document is same-origin with the link's (opaque origins match only themselves); a
 name that finds any other frame does nothing, so a cross-origin frame (an ad) cannot replace
 another frame of the page by name. A sandboxed frame submits forms only with `allow-forms`
-(inherited like the other tokens; without it nothing is validated, no `submit` event fires and
-`FormSubmissionBlocked` reports `Sandboxed`), and its submissions follow the link rules above
+(inherited like the other tokens; without it a click or key on a submit button validates
+nothing and fires no `submit` event, a script's `requestSubmit()` fires its own event in the
+frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`), and its submissions follow the link rules above
 for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame has no storage and
 no `document.cookie`. Its requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
 for are dropped (`javascript:` URLs throw), except form submissions (`form.submit()`,
 `requestSubmit()`), which the view carries out at the next pump under the frame's own rules, as a
-navigation without user activation (the view only with plain `allow-top-navigation`).
+navigation without user activation: the view only from a sandboxed frame with plain
+`allow-top-navigation` or from an unsandboxed frame that is same-origin with the page (a
+cross-origin frame's script cannot navigate the view this way).
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. Caps: 16 frame documents per page run scripts (later ones
 render without); each frame context has the per-document limits of a page (1000 scripts, 4 MiB
@@ -1497,7 +1500,8 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   shared by both): the frame itself and its descendants, an ancestor or a same-origin frame by
   name (a sandboxed frame only itself and its descendants), the view only with
   `allow-top-navigation` (or `-by-user-activation` for a click or key; a script's submission has
-  no activation), and `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where
+  no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin),
+  and `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where
   it navigates the view under the `_top` rule (no new view). Anything else does nothing. A frame
   fires no `invalid` events (an invalid form just does not submit), and a `submit` while the
   frame's scripts have not run yet does nothing (no listener could have seen it). File controls

@@ -46,7 +46,8 @@
 //! by the frame link rules (`View::frame_destination`): the frame itself and its descendants,
 //! by name an ancestor or a same-origin frame (a sandboxed frame only itself and its
 //! descendants), the view only with `allow-top-navigation` (or `-by-user-activation` for a click
-//! or key; a script's submission has no activation), and `_blank` only with `allow-popups` and
+//! or key; a script's submission has no activation, so it reaches the view only with plain
+//! `allow-top-navigation`, or from an unsandboxed frame same-origin with the page), and `_blank` only with `allow-popups` and
 //! `allow-popups-to-escape-sandbox`, where it navigates the view under the `_top` rule. Anything
 //! else does nothing. A blocked submission is reported with the page's `<iframe>` (the
 //! outermost one on the way) as `form`. A `POST` sends the frame's `Origin` (`null` when
@@ -800,10 +801,17 @@ impl View {
             return;
         }
         let mut form = frame.form_source();
+        // Without user activation (a script's submission) a sandboxed frame reaches the view
+        // only with plain `allow-top-navigation`, an unsandboxed one only when it is
+        // same-origin with the page (no frame-busting by a cross-origin frame's script).
         let top = if activated {
             sandbox.allows_top_navigation()
-        } else {
+        } else if sandbox.active {
             sandbox.allows_scripted_top_navigation()
+        } else {
+            self.page
+                .as_ref()
+                .is_some_and(|p| frame.origin().same_origin(&p.origin))
         };
         let dest = match self.frame_destination(path, target.as_deref(), false) {
             Some(crate::pointer::FrameDest::Frame(dest)) => Some(dest),

@@ -2448,14 +2448,18 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `requestSubmit()` / `submit()` submit under `allow-forms` (new `Sandbox::forms`, inherited),
   the frame's own `form-action`, static validation and a cancelable `submit` in the frame's
   context. Targets go through `View::frame_destination`, now shared with frame links; a script
-  submission has no user activation (view only with plain `allow-top-navigation`). A `POST`
+  submission has no user activation (the view only with plain `allow-top-navigation`, or from an
+  unsandboxed frame same-origin with the page). A `POST`
   into a frame (page or frame) rides on the frame navigation (`frames::FrameForm`) with the
   submitter's `Origin` and `form-action` on redirects, its body taken when the load starts; a
   frame's submission to the view carries the frame's `Origin` and policy
   (`HistoryEntry::form_source`). `<base target>` for links and forms of the page and frames.
   Tests: `form_frames.rs`, `form_targets.rs`. Remaining: editing, toggling, reset and labels
   inside frame documents; file selections in frame forms; user activation for script
-  submissions in frames (#417's mechanism is not consulted, so they fail closed).
+  submissions in frames (#417's mechanism is not consulted: a click handler's `requestSubmit()`
+  is treated as unactivated, so `allow-top-navigation-by-user-activation` does not reach the
+  view from it); a script submission into an ancestor frame by name or `_parent` from a
+  cross-origin unsandboxed frame is allowed (as for links, HTML "familiar with").
 - [x] (claude session) Restrict named-frame targets of frame links to frames the source may
   navigate (HTML "choose a navigable" with "familiar with" and "allowed to navigate"): today an
   unsandboxed frame of any origin can navigate any `<iframe name>` of the page by name

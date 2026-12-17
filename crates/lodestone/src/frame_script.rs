@@ -30,8 +30,8 @@
 //! for (`location.href = ...`, `history.back()`) is dropped; a `javascript:` URL throws. A form
 //! submission (`form.submit()`, `requestSubmit()`) is planned in the frame and carried out by
 //! the view at the next pump under the frame's `allow-forms`, CSP `form-action` and target
-//! rules, as without user activation (the view only with plain `allow-top-navigation`; see the
-//! `submit` module). A frame has no storage or `document.cookie`, its requests carry the top-level
+//! rules, as without user activation (the view only with plain `allow-top-navigation`, or from
+//! an unsandboxed frame same-origin with the page; see the `submit` module). A frame has no storage or `document.cookie`, its requests carry the top-level
 //! page's URL (third-party cookies are blocked for them). Pointer and key input inside a frame is
 //! dispatched in the frame's own context, never the page's (see the `dom_events` module).
 //!

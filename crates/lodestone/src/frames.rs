@@ -1566,6 +1566,10 @@ impl FrameSet {
         for slot in self.slots.values_mut() {
             if let Some(p) = slot.pending.take() {
                 slot.loaded = Some((p.source.clone(), p.serial));
+                // A submission given up is never sent later.
+                if let Some(form) = slot.nav.as_mut().and_then(|n| n.form.as_mut()) {
+                    form.body = None;
+                }
                 any = true;
             }
             slot.arrived = None;

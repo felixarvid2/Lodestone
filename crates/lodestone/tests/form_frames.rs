@@ -385,6 +385,11 @@ fn a_frame_form_reaches_the_view_only_as_its_links_do() {
         ("allow-forms", "_blank", false),
         ("allow-forms allow-popups", "_blank", false),
         (
+            "allow-forms allow-popups allow-popups-to-escape-sandbox",
+            "_blank",
+            false,
+        ),
+        (
             "allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation",
             "_blank",
             true,
@@ -534,12 +539,16 @@ fn big_stack(body: impl FnOnce() + Send + 'static) {
 
 /// A frame (`frame_attrs`) whose script calls `requestSubmit()` on a form with `form_attrs`.
 fn scripted(frame_attrs: &str, form_attrs: &str) -> (View, Arc<MockFetcher>) {
+    scripted_at("https://a.test/frame", frame_attrs, form_attrs)
+}
+
+fn scripted_at(frame_url: &str, frame_attrs: &str, form_attrs: &str) -> (View, Arc<MockFetcher>) {
     let body = doc(&format!(
         "<body style='background:red'><form {form_attrs}><input type=hidden name=x value=1></form>\
          <script>document.forms[0].requestSubmit()</script>"
     ));
-    let page = iframe(&format!("name=f src=https://a.test/frame {frame_attrs}"));
-    let mock = mock(&page, &[("https://a.test/frame", &[], body)]);
+    let page = iframe(&format!("name=f src={frame_url} {frame_attrs}"));
+    let mock = mock(&page, &[(frame_url, &[], body)]);
     let engine = Engine::new(EngineConfig {
         scripting: true,
         ..Default::default()
@@ -623,4 +632,134 @@ fn a_frame_posts_redirects_stay_under_the_submitters_form_action() {
     // The hop is refused: the frame is left empty (a blocked navigation), nothing reaches b.test.
     assert!(calls_to(&mock, "/result").is_empty());
     assert_eq!(url(&v), "https://a.test/page");
+}
+
+#[test]
+fn a_cross_origin_frames_script_cannot_submit_to_the_view() {
+    big_stack(|| {
+        // No user activation: an unsandboxed frame of another origin cannot navigate the view.
+        let (mut v, mock) = scripted_at("https://b.test/frame", "", "action=/result target=_top");
+        let _ = events(&mut v);
+        assert_eq!(url(&v), "https://a.test/page");
+        assert!(calls_to(&mock, "/result").is_empty());
+        // A same-origin frame can, and either can still submit into itself.
+        let (mut v, _) = scripted_at("https://a.test/frame", "", "action=/result target=_top");
+        let _ = events(&mut v);
+        assert_eq!(url(&v), "https://a.test/result?x=1");
+        let (mut v, mock) = scripted_at("https://b.test/frame", "", "action=/result");
+        let _ = events(&mut v);
+        assert_eq!(url(&v), "https://a.test/page");
+        assert_eq!(calls_to(&mock, "/result").len(), 1);
+    });
+}
+
+#[test]
+fn a_canceled_submit_event_in_a_frame_sends_nothing() {
+    big_stack(|| {
+        for (cancel, want) in [(true, 0), (false, 1)] {
+            let body = form_doc("", "action=/result method=post").replace(
+                "</form>",
+                &format!(
+                    "</form><script>document.forms[0].addEventListener('submit', \
+                     e => {{ if ({cancel}) e.preventDefault(); }})</script>"
+                ),
+            );
+            let page = iframe("name=f src=https://a.test/frame");
+            let mock = mock(&page, &[("https://a.test/frame", &[], body)]);
+            let mut v = open(&mock, true);
+            click(&mut v, 10.0, 10.0);
+            let _ = events(&mut v);
+            let _ = events(&mut v);
+            let posts: Vec<_> = calls_to(&mock, "/result")
+                .into_iter()
+                .filter(|c| c.method == Method::Post)
+                .collect();
+            assert_eq!(posts.len(), want, "cancel {cancel}: {posts:?}");
+        }
+    });
+}
+
+#[test]
+fn a_frames_post_to_the_view_follows_the_frames_form_action_on_redirects() {
+    let (mut v, mock) = framed_with(
+        "",
+        "https://b.test/frame",
+        &[("Content-Security-Policy", "form-action 'self'")],
+        form_doc("", "action=/redirect method=post target=_top"),
+    );
+    mock.respond(
+        "https://b.test/redirect",
+        307,
+        &[("Location", "https://a.test/result")],
+        b"",
+    );
+    click(&mut v, 10.0, 10.0);
+    let _ = events(&mut v);
+    // The page has no policy; the frame's forbids the hop to a.test.
+    assert_eq!(calls_to(&mock, "/redirect").len(), 1);
+    assert!(calls_to(&mock, "/result").is_empty(), "{:?}", mock.calls());
+    assert_ne!(url(&v), "https://a.test/result");
+}
+
+#[test]
+fn a_post_into_a_frame_on_the_worker_pool_is_sent_once() {
+    let page = iframe("name=f src=/frame");
+    let mock = mock(
+        &page,
+        &[(
+            "https://a.test/frame",
+            &[],
+            form_doc("", "action=/result method=post"),
+        )],
+    );
+    let engine = Engine::new(EngineConfig::default());
+    let mut v = engine.create_view_with(
+        ViewConfig {
+            width: 300,
+            height: 300,
+            scale_factor: 1.0,
+        },
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock.clone()),
+            policy: None,
+        },
+    );
+    v.set_load_mode(LoadMode::Deferred);
+    v.load_url("https://a.test/page");
+    for _ in 0..5 {
+        settle(&mut v);
+        let _ = v.render();
+    }
+    assert_px(&v.render(), 50, 50, RED);
+    click(&mut v, 10.0, 10.0);
+    for _ in 0..5 {
+        let _ = events(&mut v);
+    }
+    assert_px(&v.render(), 50, 50, BLUE);
+    let posts: Vec<_> = calls_to(&mock, "/result")
+        .into_iter()
+        .filter(|c| c.method == Method::Post)
+        .collect();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].body.as_deref(), Some(&b"x=1"[..]));
+    assert!(calls_to(&mock, "/result").len() == 1);
+}
+
+#[test]
+fn an_invalid_form_in_a_frame_does_not_submit() {
+    let body = form_doc("", "action=/result").replace(
+        "</form>",
+        "<input name=y required style=display:none></form>",
+    );
+    let (mut v, mock) = framed("", "https://a.test/frame", body.clone());
+    click(&mut v, 10.0, 10.0);
+    let _ = events(&mut v);
+    assert!(calls_to(&mock, "/result").is_empty());
+    // `novalidate` submits it anyway.
+    let body = body.replace("action=/result", "action=/result novalidate");
+    let (mut v, mock) = framed("", "https://a.test/frame", body);
+    click(&mut v, 10.0, 10.0);
+    let _ = events(&mut v);
+    assert_eq!(calls_to(&mock, "/result").len(), 1);
 }
