@@ -715,3 +715,46 @@ pub(crate) fn decode_document(doc: &FetchedDocument) -> Result<(String, Encoding
         }),
     }
 }
+
+/// The Resource Timing record of a fetch for a page's timeline, filtered by the TAO result of
+/// every redirect hop (see `lode_net::timing`). `name` is the URL the page requested.
+pub(crate) fn timing_record(
+    name: &Url,
+    initiator: &'static str,
+    timing: &lode_net::timing::ResourceTiming,
+) -> lode_js::dom::ResourceTiming {
+    let r = timing.report(std::time::Instant::now());
+    lode_js::dom::ResourceTiming {
+        name: name.as_str().to_owned(),
+        initiator,
+        start: r.start,
+        end: r.end,
+        phases: r.phases.map(|p| lode_js::dom::ResourcePhases {
+            redirect: p.redirect,
+            fetch_start: p.fetch_start,
+            request_start: p.request_start,
+            response_start: p.response_start,
+            secure: p.secure,
+        }),
+        status: r.status,
+        transfer_size: r.transfer_size,
+        encoded_body_size: r.encoded_body_size,
+        decoded_body_size: r.decoded_body_size,
+    }
+}
+
+/// `record` for a page whose origin is opaque (HTML given to `View::load_html`, error pages).
+/// Its image, sheet and font requests still name the document URL's origin, so the TAO result
+/// was computed for the wrong origin: keep only the start and end (fail closed).
+pub(crate) fn opaque_page_record(
+    record: lode_js::dom::ResourceTiming,
+) -> lode_js::dom::ResourceTiming {
+    lode_js::dom::ResourceTiming {
+        phases: None,
+        status: 0,
+        transfer_size: 0,
+        encoded_body_size: 0,
+        decoded_body_size: 0,
+        ..record
+    }
+}

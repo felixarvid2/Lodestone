@@ -634,3 +634,161 @@ fn incremental_body_obeys_final_response_limits() {
         );
     }
 }
+
+// ---- Resource Timing: the TAO check over every hop ----
+
+fn page_fetch(f: &dyn lode_net::Fetcher, url: &str, mode: lode_net::RequestMode) -> FinalResponse {
+    let page = u("https://a.test/page");
+    let mut req = FetchRequest::new(u(url), Destination::Image);
+    req.initiator = Some(lode_net::Origin::of(&page));
+    if mode == lode_net::RequestMode::Cors {
+        req = req.with_cors(lode_net::CredentialsMode::SameOrigin);
+    }
+    let mut fin = fetch_with_redirects(
+        f,
+        req,
+        PolicyContext::new(Initiator::Document(&page)),
+        &mut |_: &RedirectHop<'_>| HopDecision::Follow,
+        &limits(),
+    )
+    .unwrap();
+    fin.read_body().unwrap();
+    fin
+}
+
+/// Same origin, then `b.test` (whose redirect has `extra`), then back with TAO `*`.
+fn chain(m: &MockFetcher, middle: &[(&str, &str)]) {
+    let mut hop = vec![("Location", "https://a.test/end")];
+    hop.extend_from_slice(middle);
+    m.respond(
+        "https://a.test/start",
+        302,
+        &[("Location", "https://b.test/mid")],
+        b"",
+    )
+    .respond("https://b.test/mid", 302, &hop, b"")
+    .respond(
+        "https://a.test/end",
+        200,
+        &[
+            ("Timing-Allow-Origin", "*"),
+            ("Access-Control-Allow-Origin", "*"),
+        ],
+        b"12345",
+    );
+}
+
+#[test]
+fn a_middle_hop_without_timing_allow_origin_hides_the_timing_of_the_whole_chain() {
+    for mode in [lode_net::RequestMode::NoCors, lode_net::RequestMode::Cors] {
+        let m = MockFetcher::new();
+        chain(&m, &[("Access-Control-Allow-Origin", "*")]);
+        let fin = page_fetch(&m, "https://a.test/start", mode);
+        assert!(!fin.timing().timing_allow_passed());
+        let r = fin.timing().report(std::time::Instant::now());
+        assert_eq!(r.phases, None);
+        assert_eq!(
+            (r.transfer_size, r.encoded_body_size, r.decoded_body_size),
+            (0, 0, 0)
+        );
+        // Only a CORS response has a readable status.
+        let status = if mode == lode_net::RequestMode::Cors {
+            200
+        } else {
+            0
+        };
+        assert_eq!(r.status, status);
+        assert!(r.end >= r.start);
+    }
+}
+
+#[test]
+fn timing_allowed_on_every_hop_reports_phases_in_order_and_sizes() {
+    let m = MockFetcher::new();
+    chain(
+        &m,
+        &[
+            ("Timing-Allow-Origin", "*"),
+            ("Access-Control-Allow-Origin", "*"),
+        ],
+    );
+    let fin = page_fetch(&m, "https://a.test/start", lode_net::RequestMode::Cors);
+    assert!(fin.timing().timing_allow_passed());
+    let r = fin.timing().report(std::time::Instant::now());
+    let p = r.phases.expect("detailed timing");
+    let (redirect_start, redirect_end) = p.redirect.expect("redirected");
+    assert_eq!(redirect_start, r.start);
+    assert_eq!(redirect_end, p.fetch_start);
+    assert!(p.fetch_start <= p.request_start);
+    assert!(p.request_start <= p.response_start);
+    assert!(p.response_start <= r.end);
+    assert!(p.secure);
+    assert_eq!(
+        (
+            r.transfer_size,
+            r.encoded_body_size,
+            r.decoded_body_size,
+            r.status
+        ),
+        (305, 5, 5, 200)
+    );
+    // In no-cors mode the same chain is opaque: timing, but no sizes or status.
+    let fin = page_fetch(&m, "https://a.test/start", lode_net::RequestMode::NoCors);
+    let r = fin.timing().report(std::time::Instant::now());
+    assert!(r.phases.is_some());
+    assert_eq!(
+        (r.encoded_body_size, r.decoded_body_size, r.status),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn after_a_redirect_back_the_request_origin_matches_only_as_null() {
+    for (last, passes) in [("https://a.test", false), ("null", true), ("*", true)] {
+        let m = MockFetcher::new();
+        m.respond(
+            "https://a.test/start",
+            302,
+            &[("Location", "https://b.test/mid")],
+            b"",
+        )
+        .respond(
+            "https://b.test/mid",
+            302,
+            &[
+                ("Location", "https://a.test/end"),
+                ("Timing-Allow-Origin", "https://a.test"),
+            ],
+            b"",
+        )
+        .respond(
+            "https://a.test/end",
+            200,
+            &[("Timing-Allow-Origin", last)],
+            b"x",
+        );
+        let fin = page_fetch(&m, "https://a.test/start", lode_net::RequestMode::NoCors);
+        assert_eq!(fin.timing().timing_allow_passed(), passes, "{last}");
+    }
+}
+
+#[test]
+fn a_response_served_from_the_cache_has_no_transfer_size() {
+    let m = MockFetcher::new();
+    m.respond(
+        "https://a.test/cached",
+        200,
+        &[("Cache-Control", "max-age=600")],
+        b"abc",
+    );
+    let f = lode_net::CachingFetcher::new(m);
+    let first = page_fetch(&f, "https://a.test/cached", lode_net::RequestMode::NoCors);
+    let r = first.timing().report(std::time::Instant::now());
+    assert_eq!((r.transfer_size, r.encoded_body_size), (303, 3));
+    let again = page_fetch(&f, "https://a.test/cached", lode_net::RequestMode::NoCors);
+    let r = again.timing().report(std::time::Instant::now());
+    assert_eq!(
+        (r.transfer_size, r.encoded_body_size, r.decoded_body_size),
+        (0, 3, 3)
+    );
+}

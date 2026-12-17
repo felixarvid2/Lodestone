@@ -75,6 +75,8 @@ enum Entry {
         token: CancelToken,
         deadline: Instant,
         options: Options,
+        /// The requested URL: the Resource Timing name.
+        url: Url,
     },
     Fetched(Module),
     Failed,
@@ -151,6 +153,8 @@ pub(crate) struct Modules {
     dirty: bool,
     blocked: Vec<Url>,
     wait_left: Duration,
+    /// Resource Timing records of fetched modules, until the page's timeline takes them.
+    pub(crate) timings: Vec<lode_js::dom::ResourceTiming>,
 }
 
 /// Resolves `specifier` from a module or document at `base` with `map`, as the engine and the
@@ -203,6 +207,7 @@ impl Modules {
             ready: VecDeque::new(),
             dirty: false,
             blocked: Vec::new(),
+            timings: Vec::new(),
             wait_left: TIMEOUT,
         }
     }
@@ -478,6 +483,7 @@ impl Modules {
             self.entries.insert(key, Entry::Failed);
             return;
         };
+        let requested = url.clone();
         let mut req = FetchRequest::new(url, Destination::Script);
         req.mode = RequestMode::Cors;
         req.credentials = options.credentials;
@@ -520,6 +526,7 @@ impl Modules {
                 token,
                 deadline: Instant::now() + TIMEOUT,
                 options,
+                url: requested,
             },
         );
     }
@@ -529,16 +536,35 @@ impl Modules {
         if !matches!(self.entries.get(&key), Some(Entry::Fetching { .. })) {
             return;
         }
-        let Some(Entry::Fetching { options, .. }) = self.entries.remove(&key) else {
+        let Some(Entry::Fetching {
+            options,
+            url: requested,
+            ..
+        }) = self.entries.remove(&key)
+        else {
             return;
         };
         self.in_flight -= 1;
         self.dirty = true;
         let entry = match outcome {
             Outcome::Loaded {
-                source, mut url, ..
+                source,
+                mut url,
+                timing,
+                ..
             } if self.bytes.saturating_add(source.len()) <= MAX_SCRIPT_BYTES_PER_PAGE => {
                 self.bytes += source.len();
+                // A module graph fetch is a `script` fetch; a `modulepreload` link is a
+                // `link` fetch. Both are named by the requested URL.
+                if self.timings.len() < 256 {
+                    let kind = if key.starts_with("preload:") {
+                        "link"
+                    } else {
+                        "script"
+                    };
+                    self.timings
+                        .push(crate::net::timing_record(&requested, kind, &timing));
+                }
                 url.set_fragment(None);
                 if key.starts_with("preload:") {
                     Entry::Fetched(Module {

@@ -68,6 +68,9 @@ pub enum Failure {
 pub struct Completion {
     pub id: u64,
     pub result: Result<Response, Failure>,
+    /// The Resource Timing record of a network response, filtered by the host's timing allow
+    /// check over every hop. `None` records only the start and end.
+    pub timing: Option<super::ResourceTiming>,
 }
 
 /// One EventSource task. The host retains the response reader and owns
@@ -478,7 +481,16 @@ fn start(args: &[JsValue], ctx: &mut Context, beacon: bool) -> JsResult<(u64, Op
             if keep {
                 bridge.keepalive.borrow_mut().insert(id, bytes);
             }
-            super::timeline::start(ctx, id, &url);
+            // The internal XHR path passes a fourth argument; page script never reaches
+            // this function with its own arguments.
+            let initiator = if beacon {
+                "beacon"
+            } else if args.get(3).is_some_and(JsValue::to_boolean) {
+                "xmlhttprequest"
+            } else {
+                "fetch"
+            };
+            super::timeline::start(ctx, id, &url, initiator);
             (id, signal)
         })
         .map_err(|_| type_error("network error"))
@@ -508,7 +520,7 @@ fn fetch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
 
 fn deliver(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let bridge = bridge(ctx)?;
-    let Some(Completion { id, result }) = bridge.ready.borrow_mut().take() else {
+    let Some(Completion { id, result, .. }) = bridge.ready.borrow_mut().take() else {
         return Ok(JsValue::undefined());
     };
     let Some((_, fns)) = bridge.pending.borrow_mut().remove(&id) else {
@@ -756,9 +768,9 @@ impl crate::EventLoop {
     /// microtask accounting as a timer. No response bytes enter source code.
     pub fn deliver_fetch(
         &mut self,
-        completion: Completion,
+        mut completion: Completion,
     ) -> Result<crate::TaskReport, crate::QueueError> {
-        super::timeline::fetched(&self.js_mut().ctx, &completion);
+        super::timeline::fetched(&self.js_mut().ctx, &mut completion);
         if let Some(bridge) = self.js_mut().ctx.get_data::<Bridge>() {
             bridge.keepalive.borrow_mut().remove(&completion.id);
             *bridge.ready.borrow_mut() = Some(completion);

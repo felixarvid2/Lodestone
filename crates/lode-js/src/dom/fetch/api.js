@@ -662,7 +662,7 @@
             checkAbort(raw.signal);
             raw=new RawRequest(raw,{__proto__:null,body:payload});
         }
-        const result=await owned(start(raw,undefined,state.keepalive));
+        const result=await owned(start(raw,undefined,state.keepalive,arguments[2]===xhrToken));
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
         const response=makeResponse({__proto__:null,status,statusText:phrases[status] || "",type:result.type,url:result.url,

@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-16"
+updated = "2026-12-17"
 
 [[category]]
 name = "HTML parsing"
@@ -793,7 +793,7 @@ note = "Live validity state, custom validity, invalid events and validation on s
 [[category.feature]]
 name = "Performance timeline and message channels"
 status = "partial"
-note = "Bounded navigation, resource, paint and user timing entries and observers. Cross-origin detail remains zero. Transferable message ports and broadcast between same-origin contexts of one view."
+note = "Bounded navigation, resource, paint and user timing entries and observers. Resource entries of images, stylesheets, fonts, classic and module scripts, fetch and XMLHttpRequest carry redirect, fetch, request and response times and transfer, encoded and decoded sizes after a `Timing-Allow-Origin` check on every redirect hop; a failed hop keeps them zero. DNS, connection and TLS phases equal fetchStart (not measured). In frames only scripts, fetch and XMLHttpRequest report entries, and a frame document adds none to its parent. Transferable message ports and broadcast between same-origin contexts of one view."
 
 [[category.feature]]
 name = "ResizeObserver and IntersectionObserver"

@@ -23,6 +23,8 @@
 //!   [`Fetcher`] ([`HttpCache`], [`CacheMode`]).
 //! - The redirect driver ([`redirect::fetch_with_redirects`], M3.3) and the MIME sniffing
 //!   subset ([`sniff`]).
+//! - Resource Timing ([`timing`]): the `Timing-Allow-Origin` check over every redirect hop and
+//!   the phase times and byte counts the driver measures.
 //! - With the cargo feature `http-client` (not a default feature): `HttpFetcher` (M3.4), a
 //!   [`Fetcher`] on ureq 3 and rustls (ring provider, platform certificate verifier) with
 //!   gzip/deflate/br decoding. Certificate verification cannot be disabled.
@@ -54,6 +56,7 @@ pub mod redirect;
 pub mod referrer;
 mod request;
 pub mod sniff;
+pub mod timing;
 
 pub use cache::{CacheLimits, CacheStats, CachingFetcher, HttpCache};
 pub use cookies::{CookieJar, SameSite, SiteContext};
@@ -66,7 +69,7 @@ pub use origin::{Origin, Site};
 pub use policy::{BlockReason, Initiator, Verdict};
 pub use referrer::ReferrerPolicy;
 pub use request::{
-    CacheMode, CancelToken, CredentialsMode, Destination, FetchError, FetchRequest, FetchResponse,
-    Fetcher, Method, RequestMode,
+    CacheMode, CacheState, CancelToken, CredentialsMode, Destination, FetchError, FetchRequest,
+    FetchResponse, Fetcher, Method, RequestMode, Transfer,
 };
 pub use url::Url;

@@ -131,6 +131,7 @@ impl ScriptFetch {
         Completion {
             id,
             result: result.ok_or(Failure::Network),
+            timing: None,
         }
     }
 
@@ -235,6 +236,7 @@ impl ScriptFetch {
         ready.extend(blobs.into_iter().map(|id| Completion {
             id,
             result: Err(Failure::Aborted),
+            timing: None,
         }));
         for item in ready.iter_mut() {
             item.result = Err(Failure::Aborted);
@@ -244,6 +246,7 @@ impl ScriptFetch {
             ready.push_back(Completion {
                 id,
                 result: Err(Failure::Aborted),
+                timing: None,
             });
         }
         self.sources.borrow_mut().stop();
@@ -400,7 +403,12 @@ impl FetchHost for ScriptFetch {
                     client.fetch(req, &source, &csp, &cancel)
                 }))
                 .unwrap_or(Err(Failure::Network));
-                if !cancel.is_cancelled() && tx.send(Completion { id, result }).is_ok() {
+                let (result, timing) = match result {
+                    Ok((response, timing)) => (Ok(response), Some(timing)),
+                    Err(e) => (Err(e), None),
+                };
+                let completion = Completion { id, result, timing };
+                if !cancel.is_cancelled() && tx.send(completion).is_ok() {
                     hub.wake()
                 }
             }))

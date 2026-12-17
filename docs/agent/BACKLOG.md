@@ -2430,9 +2430,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Done: The redirect driver's final response shares its bounded reader between buffered
   and incremental consumers. The script Fetch worker parses a live response after all checks.
   A bounded queue wakes the view and cancels on close, stop or teardown.
-- [ ] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
+- [x] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
   through all subresource loaders. Keep detailed cross-origin timings and sizes zero until
   every hop is accounted for. Provide the missing phase timestamps and byte counts.
+  Done in this change: `lode_net::timing` runs the TAO check on every hop in the redirect
+  driver, with a sticky failure and a `null` origin after a redirect back. Images, sheets,
+  fonts, classic and module scripts, fetch and XHR hand the filtered record to the timeline.
+  Redirect, fetch, request and response times and body sizes are measured. DNS, connect and
+  TLS equal fetchStart.
 - [ ] (claude session) Define propagation of transient user activation across frame contexts.
   Part 26 limits a gesture to its own context and consumes it once. Host grants still apply.
 - [x] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by

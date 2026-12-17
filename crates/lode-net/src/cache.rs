@@ -37,7 +37,11 @@
 //! Stored 301 and 308 responses are served to the redirect driver like any other.
 //!
 //! # Security
-//! The key is the URL without its fragment. The cache lives in the [`HttpCache`] of one
+//! The key is the top-level site of the request (`FetchRequest::top_level_url`, see
+//! [`Site`](crate::origin::Site)) and the URL without its fragment: the cache is partitioned
+//! like browsers' HTTP caches, so a page cannot learn whether another site's page loaded a
+//! resource (from Resource Timing's `transferSize` or from how fast a load finishes). Requests
+//! without a top-level URL share one partition. The cache lives in the [`HttpCache`] of one
 //! wrapper; it is shared between views only if the embedder shares the `Arc<HttpCache>`. URL
 //! policy, mixed-content upgrade and redirect hop checks run in the engine *before*
 //! `Fetcher::fetch` is called, and MIME sniffing, status checks and body limits run *after* it
@@ -344,11 +348,16 @@ fn entry_size(key: &str, e: &Entry) -> usize {
     e.body.len() + headers + key.len() + ENTRY_OVERHEAD
 }
 
-/// The cache key: the URL without its fragment.
-fn cache_key(url: &Url) -> String {
+/// The cache key: the request's top-level site, then the URL without its fragment.
+fn cache_key(req: &FetchRequest, url: &Url) -> String {
+    let partition = match req.top_level_url.as_ref().map(crate::origin::Site::of) {
+        Some(crate::origin::Site::Tuple { scheme, host }) => format!("{scheme}://{host}"),
+        Some(crate::origin::Site::Opaque(_)) => "null".to_owned(),
+        None => "-".to_owned(),
+    };
     let mut u = url.clone();
     u.set_fragment(None);
-    u.into()
+    format!("{partition} {u}")
 }
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -597,6 +606,14 @@ fn shared_response(
     FetchResponse::new(status, headers, Box::new(SharedBody { data, pos: 0 }))
 }
 
+/// A stored response the server confirmed with a `304` (Resource Timing cache mode).
+fn validated(resp: FetchResponse) -> FetchResponse {
+    resp.with_transfer(crate::Transfer {
+        cache: crate::CacheState::Validated,
+        ..Default::default()
+    })
+}
+
 /// A cached body read without copying it.
 struct SharedBody {
     data: Arc<Vec<u8>>,
@@ -742,14 +759,14 @@ impl<F: Fetcher> CachingFetcher<F> {
     ) -> Result<FetchResponse, FetchError> {
         let resp = self.inner.fetch(req, cancel)?;
         if resp.status < 400 {
-            self.cache.invalidate(&cache_key(&req.url));
+            self.cache.invalidate(&cache_key(req, &req.url));
             for name in ["location", "content-location"] {
                 if let Some(target) = resp
                     .header(name)
                     .and_then(|v| crate::join_url(&req.url, v.trim()))
                     .filter(|t| same_origin(t, &req.url))
                 {
-                    self.cache.invalidate(&cache_key(&target));
+                    self.cache.invalidate(&cache_key(req, &target));
                 }
             }
         }
@@ -793,6 +810,8 @@ impl<F: Fetcher> CachingFetcher<F> {
             status,
             headers,
             body,
+            transfer,
+            ..
         } = resp;
         match buffer_body(body, max, cancel)? {
             Buffered::Complete(bytes) => {
@@ -802,11 +821,11 @@ impl<F: Fetcher> CachingFetcher<F> {
                     entry.body = Arc::clone(&body);
                     self.cache.insert(key, entry, false);
                 }
-                Ok(shared_response(status, headers, body))
+                Ok(shared_response(status, headers, body).with_transfer(transfer))
             }
             Buffered::Unstored(replay) => {
                 self.cache.remove_matching(key, req);
-                Ok(FetchResponse::new(status, headers, Box::new(replay)))
+                Ok(FetchResponse::new(status, headers, Box::new(replay)).with_transfer(transfer))
             }
         }
     }
@@ -878,12 +897,12 @@ impl<F: Fetcher> CachingFetcher<F> {
             Some(updated) => {
                 let out = updated.to_response(now);
                 self.cache.insert(key, updated, true);
-                Ok(out)
+                Ok(validated(out))
             }
             None => {
                 // The refreshed headers made it unstorable (`no-store`): serve it once.
                 self.cache.remove_matching(key, req);
-                Ok(shared_response(entry.status, merged, entry.body))
+                Ok(validated(shared_response(entry.status, merged, entry.body)))
             }
         }
     }
@@ -917,7 +936,7 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
             self.cache.count(|s| s.bypasses += 1);
             return self.inner.fetch(req, cancel);
         }
-        let key = cache_key(&req.url);
+        let key = cache_key(req, &req.url);
         if req.cache_mode == CacheMode::Reload {
             // No lookup and no validators, but the new response replaces the stored one.
             self.cache.count(|s| s.bypasses += 1);
@@ -931,7 +950,10 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
             let now = self.cache.now();
             if !validate_always && entry.is_fresh(now, req_cc.max_age) {
                 self.cache.count(|s| s.hits += 1);
-                return Ok(entry.to_response(now));
+                return Ok(entry.to_response(now).with_transfer(crate::Transfer {
+                    cache: crate::CacheState::Local,
+                    ..Default::default()
+                }));
             }
             if entry.validatable() {
                 return self.revalidate(&key, req, entry, cancel);
