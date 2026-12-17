@@ -1168,7 +1168,9 @@ only set an empty value). `setAttribute('src')` on a script is checked when the 
 prepared, not when it is set. `Function` without parameters reaches
 the default policy as `eval` with its body. Reports carry a sample (sink name and 40 characters,
 or 40 characters of a policy name) only if the policy's script source list has
-`'report-sample'` and the caller is attributed and not muted. `emptyScript` counts as trusted
+`'report-sample'` and the caller is the page's: a page location is in effect and every script
+frame on the stack is the page's (so not when page script calls a muted script's function that
+sets the sink). `emptyScript` counts as trusted
 data once the binding is installed. `createHTMLDocument` parses engine markup through a private
 hook, never through the sink.
 
@@ -2388,7 +2390,12 @@ origin expose only its origin. Other non-HTTP schemes expose the scheme alone. C
 and fragments are removed. Reports share the refusing CSP text (up to the existing
 16 KiB header limit). Policy metadata never participates in constraint deduplication.
 The effective source list must opt in to samples, capped at 40 Unicode scalars per
-report. Muted or unattributed dynamic compilation discloses no source position or sample.
+report. Dynamic compilation discloses its source file, position and sample only when the code
+that compiles is the page's: a page location is in effect and every script frame on the stack
+is the page's (`origin::stack_is_page`). A muted function the page calls directly runs under the
+page's location, so the location alone is not enough; its `eval` or `Function` is reported with
+the directive and the policy only (no file, line 0, column 0, no sample), as is any muted or
+unattributed compilation.
 Later inline-style checks use at most 4096 node and attribute visits per mutation batch,
 coalescing changes to the same node and style kind. Missing or over-limit metadata is
 omitted. A document retains 64 recent reports and 32 observers, each

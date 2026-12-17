@@ -1973,6 +1973,52 @@ fn local_csp_reports_keep_redirect_paths_and_muted_script_text_private() {
 }
 
 #[test]
+fn reports_of_a_muted_function_the_page_calls_directly_carry_no_position_or_sample() {
+    big_stack(|| {
+        for sample in [" 'report-sample'", ""] {
+            let mock = Arc::new(MockFetcher::new());
+            let policy = format!(
+                "script-src 'nonce-abc123' https://b.test{sample}; require-trusted-types-for 'script'"
+            );
+            mock.respond(PAGE,200,&[("Content-Type","text/html"),("Content-Security-Policy",&policy)],
+                br#"<!doctype html><div id=d></div><script nonce=abc123>
+                  document.addEventListener('securitypolicyviolation',e=>{
+                      console.log(e.effectiveDirective,e.blockedURI,e.sample||'-',e.sourceFile||'-',e.lineNumber,e.columnNumber);
+                  });
+                </script><script src='https://b.test/foreign.js'></script><script nonce=abc123>
+                  f();
+                  try{eval('own()')}catch{}
+                </script>"#);
+            // The page calls the cross-origin script's function itself, so the page's location
+            // is in effect while the function's own code compiles strings and sets a sink.
+            mock.respond(
+                "https://b.test/foreign.js",
+                200,
+                &[("Content-Type", "text/javascript")],
+                b"\n\n            window.f=function(){try{eval('secret()')}catch{}\
+                  try{new Function('secret2()')}catch{}\
+                  try{document.getElementById('d').innerHTML='secret3'}catch{}};",
+            );
+            let mut v = view(mock.clone(), None);
+            let mut logs = wait(&mut v, 4);
+            logs.sort();
+            let own = if sample.is_empty() { "-" } else { "own()" };
+            assert_eq!(
+                logs,
+                [
+                    "require-trusted-types-for trusted-types-sink - - 0 0".to_owned(),
+                    "script-src eval - - 0 0".to_owned(),
+                    "script-src eval - - 0 0".to_owned(),
+                    // The page's own eval keeps its file, position and (if asked) sample.
+                    format!("script-src eval {own} https://a.test/dir/page?q=1 3 27"),
+                ],
+                "{sample}"
+            );
+        }
+    });
+}
+
+#[test]
 fn detached_images_retire_a_replaced_fetch_and_resolve_only_the_new_decode() {
     big_stack(|| {
         let fetcher = Arc::new(Blocked::default());
