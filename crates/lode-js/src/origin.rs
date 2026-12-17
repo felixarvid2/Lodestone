@@ -7,22 +7,42 @@
 //! and a page function stays the page's when a muted script registers it.
 //!
 //! Every classic script and module the host evaluates under a known [`ScriptLocation`] is parsed
-//! with an opaque Boa source path, `lodestone:script:<n>`, that indexes a per-context table of
-//! locations ([`Origins`]). Boa copies a script's path into the code block of every function
-//! compiled from it, so [`code_of`] finds the location of any ordinary function from its code
-//! block alone, without running script. The path is opaque on purpose: Boa prints it in error
-//! text and in the page-visible `stack`, so it must not carry a URL. Host-facing error text puts
-//! Boa's usual `unknown at ` back in its place ([`clean`]).
+//! with a Boa source path that keys a per-context table of locations ([`Origins`]). Boa copies a
+//! script's path into the code block of every function compiled from it, so [`code_of`] finds
+//! the location of any ordinary function from its code block alone, without running script.
+//!
+//! Boa prints the path in error text and in the page-visible `stack`, so the path is what script
+//! sees as a frame's file:
+//!
+//! - A script that is not muted has its URL as its path (an inline script the document's URL; a
+//!   module its own URL, also when it is imported, see [`module_path`]): its frames show that
+//!   URL with their line and column, as in a browser. Nothing rewrites text to get there, so no
+//!   function name or `//# sourceURL=` comment (Boa ignores those) can make a frame show another
+//!   script's URL. An empty URL, one longer than [`MAX_SHOWN_URL`] bytes, one with control
+//!   characters or one in the host's own `lodestone:` namespace gets an opaque
+//!   `lodestone:script:<n>` path instead, shown as Boa's `unknown at ` ([`clean`]).
+//! - Every muted script, whatever its URL, has the one path [`MUTED_PATH`] and one table entry:
+//!   a per-URL path or index would tell the page which URL a cross-origin load ended at (its
+//!   final URL after redirects), or whether two loads ended at the same URL. [`clean`] shows
+//!   its frames as `(cross-origin script)`, without line or column: positions in a script the
+//!   page cannot read would tell it about that script's text (the length of personal data in
+//!   it, say). The function name stays, as do the frames of built-ins it calls (`map
+//!   (native)`), as in browsers; `Function.prototype.toString` of any muted function the page
+//!   holds gives its whole source anyway.
+//!
+//! The `stack` getter ([`crate::base_frame::filter_stack`]) and all host-facing error text
+//! apply [`clean`]. Its patterns only ever drop a muted position or an index: a name that
+//! contains them loses that part of its own text, and nothing maps to a URL.
 //!
 //! Not every callable has such a path:
 //!
 //! - A bound function is followed to its target (at most [`MAX_UNWRAP`] times).
 //! - A native function has no code of its own: it takes the registration's origin, as before.
 //! - Code that `eval` or the `Function` constructors compiled has no path that leads back to
-//!   its creator (Boa gives it `eval at ` or none). Its origin is the registration's, unless a
-//!   caller that was not attributed page script ever compiled a string in this context
-//!   ([`note_compile`]): from then on such code could be a muted script's, so it is muted unless
-//!   the registration is muted already.
+//!   its creator (Boa gives it `eval at ` or none, and shows it so in `stack`). Its origin is the
+//!   registration's, unless a caller that was not attributed page script ever compiled a string
+//!   in this context ([`note_compile`]): from then on such code could be a muted script's, so it
+//!   is muted unless the registration is muted already.
 //! - A `Proxy` (Boa keeps its target and handler private, and its traps may be anyone's), the
 //!   host's base frame and any other callable are opaque: the registration's origin, but muted
 //!   once a muted script has run in this context.
@@ -42,8 +62,14 @@ use boa_engine::{Context, JsObject};
 
 use crate::event_loop::{CurrentLocation, ScriptLocation};
 
-/// The source path prefix of attributed scripts.
+/// The source path prefix of attributed scripts whose URL is not shown (see the module docs).
 const PREFIX: &str = "lodestone:script:";
+/// The source path of every muted script.
+pub(crate) const MUTED_PATH: &str = "lodestone:muted";
+/// What error text and `stack` show in place of a muted script's path and position.
+pub(crate) const MUTED_SHOWN: &str = "cross-origin script";
+/// Longest URL used as a source path; a longer one gets an opaque path.
+pub(crate) const MAX_SHOWN_URL: usize = 2048;
 /// Most distinct locations a context attributes; later scripts run without a path (their
 /// functions are then dynamic code, see the module docs).
 const MAX_LOCATIONS: usize = 4096;
@@ -54,7 +80,10 @@ pub(crate) const MAX_UNWRAP: usize = 64;
 #[derive(Default)]
 pub(crate) struct Origins {
     locations: RefCell<Vec<ScriptLocation>>,
-    index: RefCell<HashMap<ScriptLocation, usize>>,
+    /// The source path of each location in the table.
+    index: RefCell<HashMap<ScriptLocation, Rc<str>>>,
+    /// The table entry of each source path.
+    paths: RefCell<HashMap<Rc<str>, usize>>,
     /// A muted script has run in this context.
     muted_ran: Cell<bool>,
     /// Code that may not be the page's own compiled a string (`eval`, `Function`).
@@ -77,9 +106,10 @@ pub(crate) enum Code {
 impl Origins {
     /// The source path of a script evaluated under `location`; `None` once the table is full.
     fn path_for(&self, location: &ScriptLocation) -> Option<PathBuf> {
-        // Every muted script shares one entry, whatever its URL: the index is visible in the
-        // page's `stack`, so a per-URL index would tell the page which URL a cross-origin load
-        // ended at (its final URL after redirects). A muted location's URL is never reported.
+        // Every muted script shares one entry and one path, whatever its URL: the path is
+        // visible in the page's `stack`, so a per-URL one would tell the page which URL a
+        // cross-origin load ended at (its final URL after redirects). A muted location's URL is
+        // never reported.
         let canonical;
         let location = if location.muted {
             self.muted_ran.set(true);
@@ -88,38 +118,55 @@ impl Origins {
         } else {
             location
         };
-        let mut index = self.index.borrow_mut();
-        let i = match index.get(location) {
-            Some(i) => *i,
-            None => {
-                let mut locations = self.locations.borrow_mut();
-                if locations.len() >= MAX_LOCATIONS {
-                    // The script's functions will look like dynamic code: if it is muted, such
-                    // code can no longer be told apart from a muted script's.
-                    if location.muted {
-                        self.dynamic_tainted.set(true);
-                    }
-                    return None;
-                }
-                locations.push(location.clone());
-                index.insert(location.clone(), locations.len() - 1);
-                locations.len() - 1
+        if let Some(path) = self.index.borrow().get(location) {
+            return Some(PathBuf::from(&**path));
+        }
+        let mut locations = self.locations.borrow_mut();
+        if locations.len() >= MAX_LOCATIONS {
+            // The script's functions will look like dynamic code: if it is muted, such code can
+            // no longer be told apart from a muted script's.
+            if location.muted {
+                self.dynamic_tainted.set(true);
             }
+            return None;
+        }
+        let i = locations.len();
+        let path: Rc<str> = if location.muted {
+            Rc::from(MUTED_PATH)
+        } else if shown(&location.filename) {
+            location.filename.clone()
+        } else {
+            Rc::from(format!("{PREFIX}{i}"))
         };
-        Some(PathBuf::from(format!("{PREFIX}{i}")))
+        locations.push(location.clone());
+        self.index
+            .borrow_mut()
+            .insert(location.clone(), path.clone());
+        self.paths.borrow_mut().insert(path.clone(), i);
+        Some(PathBuf::from(&*path))
     }
 
     fn lookup(&self, path: &SourcePath) -> Code {
         match path {
+            // By the exact string: `Path` equality compares components (`a//b` equals `a/b`).
             SourcePath::Path(p) => p
                 .to_str()
-                .and_then(|p| p.strip_prefix(PREFIX))
-                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|p| self.paths.borrow().get(p).copied())
                 .and_then(|i| self.locations.borrow().get(i).cloned())
                 .map_or(Code::Opaque, Code::Script),
             SourcePath::None | SourcePath::Eval | SourcePath::Json => Code::Dynamic,
         }
     }
+}
+
+/// Whether a script's URL can be its source path: not empty, not too long, no control
+/// characters (they would break the lines of a `stack`), and not in the host's own `lodestone:`
+/// namespace (the base frame, [`MUTED_PATH`], the opaque paths).
+fn shown(url: &str) -> bool {
+    !url.is_empty()
+        && url.len() <= MAX_SHOWN_URL
+        && !url.chars().any(char::is_control)
+        && !url.starts_with("lodestone:")
 }
 
 /// Installs the table (once per context).
@@ -156,6 +203,22 @@ pub(crate) fn set_current(
 /// The source path for a script evaluated now: from the location in effect, `None` without one.
 pub(crate) fn script_path(ctx: &Context) -> Option<PathBuf> {
     let location = current(ctx)?;
+    origins(ctx)?.path_for(&location)
+}
+
+/// The source path for a module whose own URL (its `import.meta.url`) is `url`, parsed now:
+/// the muted path while a muted script's location is in effect (as for a classic script), else
+/// the module's URL, not muted. A module's source is fetched with CORS (or is inline in, or a
+/// `blob:` of, the document), so the page may read it: its code is not a muted script's even
+/// when no location is in effect, as while the imports of a graph load in promise jobs.
+pub(crate) fn module_path(ctx: &Context, url: &str) -> Option<PathBuf> {
+    let location = match current(ctx) {
+        Some(l) if l.muted => l,
+        _ => ScriptLocation {
+            filename: Rc::from(url),
+            muted: false,
+        },
+    };
     origins(ctx)?.path_for(&location)
 }
 
@@ -306,26 +369,55 @@ pub(crate) fn note_compile(ctx: &Context) {
     }
 }
 
-/// Error text for the host: Boa's `unknown at ` in place of the opaque script paths.
+/// Error text as page script (`stack`) and the host see it: Boa's `unknown at ` in place of the
+/// opaque `lodestone:script:<n>` paths, and [`MUTED_SHOWN`] in place of the muted path with its
+/// line and column. Paths that are URLs stay as they are.
 pub(crate) fn clean(text: String) -> String {
-    if !text.contains(PREFIX) {
+    if !text.contains(PREFIX) && !text.contains(MUTED_PATH) {
         return text;
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
-    while let Some(at) = rest.find(PREFIX) {
+    loop {
+        let script = rest.find(PREFIX);
+        let muted = rest.find(MUTED_PATH);
+        let (at, is_muted) = match (script, muted) {
+            (Some(s), Some(m)) if m < s => (m, true),
+            (Some(s), _) => (s, false),
+            (None, Some(m)) => (m, true),
+            (None, None) => break,
+        };
         out.push_str(&rest[..at]);
-        let tail = &rest[at + PREFIX.len()..];
-        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 {
-            out.push_str(PREFIX);
+        if is_muted {
+            let tail = &rest[at + MUTED_PATH.len()..];
+            out.push_str(MUTED_SHOWN);
+            rest = &tail[position_len(tail)..];
         } else {
-            out.push_str("unknown at ");
+            let tail = &rest[at + PREFIX.len()..];
+            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+            out.push_str(if digits == 0 { PREFIX } else { "unknown at " });
+            rest = &tail[digits..];
         }
-        rest = &tail[digits..];
     }
     out.push_str(rest);
     out
+}
+
+/// The length of a `:<line>:<column>` suffix at the start of `s` as Boa writes it (numbers, or
+/// `?` when unknown), 0 when there is none.
+fn position_len(s: &str) -> usize {
+    let part = |s: &str| {
+        let s = s.strip_prefix(':')?;
+        let n = if s.starts_with('?') {
+            1
+        } else {
+            s.bytes().take_while(u8::is_ascii_digit).count()
+        };
+        (n > 0).then_some(1 + n)
+    };
+    part(s)
+        .and_then(|a| part(&s[a..]).map(|b| a + b))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -336,7 +428,9 @@ mod tests {
 
     use boa_engine::{JsObject, Script, Source};
 
-    use super::{Code, clean, code_of, origins, resolve_code, script_path};
+    use super::{
+        Code, MAX_SHOWN_URL, MUTED_PATH, PREFIX, clean, code_of, origins, resolve_code, script_path,
+    };
     use crate::event_loop::{CurrentLocation, ScriptLocation};
     use crate::{JsContext, Limits};
 
@@ -416,11 +510,70 @@ mod tests {
     }
 
     #[test]
-    fn clean_restores_unknown_positions() {
+    fn scripts_have_their_url_as_path_unless_muted_or_unsuitable() {
+        let mut c = JsContext::new(Limits::default());
+        let cell = Rc::new(RefCell::new(None));
+        c.ctx.insert_data(CurrentLocation(cell.clone()));
+        let mut path_of = |filename: &str, muted: bool| {
+            *cell.borrow_mut() = Some(location(filename, muted));
+            let path = script_path(&c.ctx).unwrap();
+            let f = function(&mut c, Some(&path));
+            let code = code_of(&c.ctx, &f);
+            (path.to_str().unwrap().to_owned(), code)
+        };
+        let (page, code) = path_of("https://a.test/x.js", false);
+        assert_eq!(page, "https://a.test/x.js");
+        assert_eq!(code, Code::Script(location("https://a.test/x.js", false)));
+        // Compared as strings: `Path` would take `//` for `/`.
+        let (doubled, code) = path_of("https://a.test//x.js", false);
+        assert_eq!(doubled, "https://a.test//x.js");
+        assert_eq!(code, Code::Script(location("https://a.test//x.js", false)));
+        // Every muted script has the one muted path, whatever its URL.
+        let (a, code) = path_of("https://b.test/a.js", true);
+        let (b, _) = path_of("https://a.test/x.js", true);
+        assert_eq!((a.as_str(), b.as_str()), (MUTED_PATH, MUTED_PATH));
+        assert_eq!(code, Code::Script(location("", true)));
+        // No URL, one in the host's namespace, a long one or one with a line break: opaque.
+        let long = format!("https://a.test/{}", "x".repeat(MAX_SHOWN_URL));
+        for odd in [
+            "",
+            crate::base_frame::PATH,
+            MUTED_PATH,
+            "lodestone:script:0",
+            &long,
+        ] {
+            let (path, code) = path_of(odd, false);
+            assert!(path.starts_with(PREFIX), "{odd}: {path}");
+            assert_eq!(code, Code::Script(location(odd, false)), "{odd}");
+        }
+        let (path, _) = path_of("https://a.test/\nx", false);
+        assert!(path.starts_with(PREFIX), "{path}");
+    }
+
+    #[test]
+    fn clean_restores_unknown_positions_and_hides_muted_ones() {
         assert_eq!(
             clean("Error: x (lodestone:script:12:1:5)\n    at f (lodestone:script:0:3:4)".into()),
             "Error: x (unknown at :1:5)\n    at f (unknown at :3:4)"
         );
         assert_eq!(clean("lodestone:script:x".into()), "lodestone:script:x");
+        assert_eq!(
+            clean(
+                "Error: x (lodestone:muted:1:5)\n    at f (lodestone:muted:?:?)\n    \
+                 at g (https://a.test/x.js:3:4)\n    at h (lodestone:muted)"
+                    .into()
+            ),
+            "Error: x (cross-origin script)\n    at f (cross-origin script)\n    \
+             at g (https://a.test/x.js:3:4)\n    at h (cross-origin script)"
+        );
+        // A partial position goes with the path; what follows stays.
+        assert_eq!(
+            clean("lodestone:muted:12:x lodestone:muted::".into()),
+            "cross-origin script:12:x cross-origin script::"
+        );
+        assert_eq!(
+            clean("https://a.test/x.js:1:2".into()),
+            "https://a.test/x.js:1:2"
+        );
     }
 }
