@@ -4025,8 +4025,9 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   Checked: `@starting-style` rules in a `<link>` sheet still loading when the page is built do
   not fade elements in, even when the sheet arrives before the first paint: the page was styled
   at build, so the sheet's arrival is a style change with those styles as before-change styles
-  (tests in `async_stylesheets.rs`). That follows the spec's letter; browsers do not style a
-  page before its render-blocking sheets arrive, so they would fade it in.
+  (tests in `async_stylesheets.rs`). A deviation: browsers do not style a page before its
+  render-blocking sheets arrive, so they would fade it in from its starting style. The same goes
+  for any `transition` in such a sheet: it animates from the styles of the build at first paint.
   Remaining: treating a sheet that arrives before the first paint as part of the first styles
   (no before-change styles, records dropped); a generated box set to `display: none` is not
   kept rendered by `allow-discrete`.
