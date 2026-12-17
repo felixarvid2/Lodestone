@@ -364,7 +364,7 @@ fn reactions_of_a_muted_task_stay_muted_and_page_reactions_report_in_full() {
         assert_eq!(
             log(&mut l),
             "event:Script error.,,0,0,null|\
-             event:Error: own (unknown at :1:61),https://a.test/page,1,79,other"
+             event:Error: own (https://a.test/page:1:61),https://a.test/page,1,79,other"
         );
         let r = l.js_mut().take_event_reports();
         assert_eq!(r.errors.len(), 2, "{r:?}");

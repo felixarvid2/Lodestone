@@ -177,6 +177,7 @@ pub(super) fn install(
             (&global, "CSSContainerRule", super::lazy::HIDDEN),
             (&global, "CSSPageRule", super::lazy::HIDDEN),
             (&global, "CSSPropertyRule", super::lazy::HIDDEN),
+            (&global, "CSSStartingStyleRule", super::lazy::HIDDEN),
             (&css, "registerProperty", super::lazy::METHOD),
             (&global, "CSSRule", super::lazy::HIDDEN),
             (&global, "CSSRuleList", super::lazy::HIDDEN),

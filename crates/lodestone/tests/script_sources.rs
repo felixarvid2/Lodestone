@@ -1064,3 +1064,104 @@ fn performance_handler_replacement_uses_the_assigning_scripts_error_policy() {
         );
     });
 }
+
+#[test]
+fn stacks_show_the_urls_of_page_scripts_and_nothing_of_cross_origin_ones() {
+    big_stack(|| {
+        // An inline script, a same-origin one, one with CORS, and three muted ones: a
+        // cross-origin one, a same-origin URL that redirects cross-origin, and a cross-origin
+        // URL that redirects back to the page's origin. The muted ones run the same text.
+        let mock = setup(
+            &format!(
+                r#"<script>window.inline = function () {{ return new Error().stack; }};</script>
+            <script src=code></script>
+            <script src="{CDN}?cors" crossorigin=anonymous></script>
+            <script src="{CDN}"></script>
+            <script src=jump></script>
+            <script src="https://b.test/back"></script>
+            <script>
+              console.log(inline());
+              console.log(own());
+              console.log(shared());
+              var muted = [cdn, jumped, back].map(function (f) {{ return f(); }});
+              console.log(muted[0]);
+              console.log(muted[0] === muted[1] && muted[1] === muted[2]);
+            </script>"#
+            ),
+            "",
+        );
+        let muted =
+            |name: &str| format!("window.{name} = function () {{ return new Error().stack; }};");
+        mock.respond(SOURCE, 200, &[JS], muted("own").as_bytes());
+        mock.respond(
+            &format!("{CDN}?cors"),
+            200,
+            &[JS, CORS],
+            muted("shared").as_bytes(),
+        );
+        mock.respond(CDN, 200, &[JS], muted("cdn").as_bytes());
+        mock.respond(
+            "https://a.test/dir/jump",
+            302,
+            &[("Location", "https://b.test/elsewhere.js")],
+            b"",
+        );
+        mock.respond(
+            "https://b.test/elsewhere.js",
+            200,
+            &[JS],
+            muted("jumped").as_bytes(),
+        );
+        mock.respond(
+            "https://b.test/back",
+            302,
+            &[("Location", "https://a.test/dir/back.js")],
+            b"",
+        );
+        mock.respond(
+            "https://a.test/dir/back.js",
+            200,
+            &[JS],
+            muted("back").as_bytes(),
+        );
+        let mut v = view(mock, None);
+        let events = settle(&mut v);
+        let got = lines(&events);
+        assert_eq!(got.len(), 5, "{got:?}");
+        // Inline scripts show the document's URL (lines count from the script's start).
+        assert_eq!(
+            got[0],
+            format!("    at <main> ({PAGE}:1:38)\n    at <main> ({PAGE}:2:33)\n")
+        );
+        assert_eq!(
+            got[1],
+            format!("    at <main> ({SOURCE}:1:35)\n    at <main> ({PAGE}:3:30)\n")
+        );
+        assert_eq!(
+            got[2],
+            format!("    at <main> ({CDN}?cors:1:38)\n    at <main> ({PAGE}:4:33)\n")
+        );
+        // The muted frame shows no URL and no position, and is the same for all three.
+        assert_eq!(
+            got[3],
+            format!(
+                "    at <main> (cross-origin script)\n    at <main> ({PAGE}:5:74)\n    \
+                 at map (native)\n    at <main> ({PAGE}:5:50)\n"
+            )
+        );
+        assert_eq!(got[4], "true");
+        // Neither the URLs the page asked for nor where the redirects went.
+        for line in &got {
+            for hidden in [
+                "b.test/cdn:",
+                "b.test/cdn)",
+                "jump",
+                "elsewhere",
+                "back",
+                "lodestone:",
+            ] {
+                assert!(!line.contains(hidden), "{hidden} in {line}");
+            }
+        }
+    });
+}

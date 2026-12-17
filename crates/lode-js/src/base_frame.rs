@@ -25,7 +25,8 @@
 //! name, and [`clean`] takes both out of error text again: the description gets the position of the outermost frame
 //! that remains (the script, as before), and the backtrace loses the base frame's line.
 //! Page script reads the same backtrace through `Error.prototype.stack`; [`filter_stack`] wraps
-//! Boa's getter so that the base frame's two lines are not part of it either.
+//! Boa's getter so that the base frame's two lines are not part of it either, and shows script
+//! paths as [`crate::origin::clean`] does for the host (muted frames without their position).
 //!
 //! If the work abandoned frames (a deadline dropped the evaluation future), the native returns a
 //! non-catchable error instead, so Boa unwinds straight to the host and never resumes the
@@ -40,7 +41,7 @@ use boa_engine::error::RuntimeLimitError;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::PropertyDescriptor;
 use boa_engine::{
-    Context, JsNativeError, JsResult, JsValue, NativeFunction, Script, Source, js_string,
+    Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Script, Source, js_string,
 };
 use boa_gc::{Finalize, Trace};
 
@@ -52,9 +53,10 @@ pub(crate) const DEPTH: usize = 2;
 /// name of the native function it calls.
 pub(crate) const PATH: &str = "lodestone:base-frame";
 
-/// Whether a frame's source path is the base frame's own source.
+/// Whether a frame's source path is the base frame's own source. Compared as a string: script
+/// URLs are source paths too, and `Path` equality would take `lodestone:base-frame/` for it.
 pub(crate) fn is_base(path: &boa_engine::vm::SourcePath) -> bool {
-    matches!(path, boa_engine::vm::SourcePath::Path(p) if p.as_ref() == Path::new(PATH))
+    matches!(path, boa_engine::vm::SourcePath::Path(p) if p.to_str() == Some(PATH))
 }
 
 type Job = Box<dyn FnOnce(&mut Context)>;
@@ -153,10 +155,11 @@ fn run_pending(_: &JsValue, _: &[JsValue], slot: &Slot, ctx: &mut Context) -> Js
     Ok(JsValue::undefined())
 }
 
-/// Replaces the getter of `Error.prototype.stack` with one that calls Boa's own and drops the
-/// base frame's lines from the end of its text. Install it on a fresh realm, before anything can
-/// capture the original. The property keeps its attributes and setter, and the getter its name
-/// and length; nothing else about `stack` changes.
+/// Replaces the getter of `Error.prototype.stack` with one that calls Boa's own, drops the base
+/// frame's lines from the end of its text and shows the script paths in it as
+/// [`crate::origin::clean`] does. Install it on a fresh realm, before anything can capture the
+/// original: Boa's getter is reachable only from this one. The property keeps its attributes
+/// and setter, and the getter its name and length; nothing else about `stack` changes.
 pub(crate) fn filter_stack(ctx: &mut Context) -> JsResult<()> {
     let proto = ctx.intrinsics().constructors().error().prototype();
     let descriptor = Script::parse(
@@ -179,13 +182,14 @@ pub(crate) fn filter_stack(ctx: &mut Context) -> JsResult<()> {
         NativeFunction::from_copy_closure_with_captures(
             |this, _, original: &JsObject, ctx| {
                 let stack = original.call(this, &[], ctx)?;
-                // Cut Boa's own string: the base frame's lines are ASCII, so their length is the
-                // same in code units as in the converted text.
-                let kept = stack.as_string().and_then(|text| {
-                    let cut = base_suffix(&text.to_std_string_escaped());
-                    (cut > 0).then(|| text.get(0..text.len() - cut)).flatten()
-                });
-                Ok(kept.map_or(stack, JsValue::from))
+                // Boa builds the text as a Rust string (names already escaped), so converting it
+                // back loses nothing.
+                let Some(text) = stack.as_string().map(|t| t.to_std_string_escaped()) else {
+                    return Ok(stack);
+                };
+                let kept = text.len() - base_suffix(&text);
+                let shown = crate::origin::clean(text[..kept].to_owned());
+                Ok(JsValue::from(JsString::from(shown.as_str())))
             },
             original,
         ),

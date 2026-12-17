@@ -36,6 +36,21 @@
 //! the `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` events.
 //! Both return the elements whose overrides changed; the embedder restyles them.
 //!
+//! # Starting styles
+//!
+//! `@starting-style` rules (CSS Transitions 2 §3.3; at top level, nested in style rules, and
+//! inside `@media`, `@supports`, `@layer`, ...) are kept in the sheet's rule list in source order
+//! with a flag, and indexed apart from the others, so they never apply to after-change styles.
+//! When the cascade computes an element or a `::before` / `::after` / `::marker` box that has a
+//! transition style and that a starting rule matches, it also computes its starting style: the
+//! cascade again with the starting rules added (they cascade like any other rules, so they do
+//! not necessarily win), inheriting from the parent's after-change style. At most
+//! `cascade::MAX_STARTING_STYLES_PER_PASS` per pass. `after_style` uses it in place of the
+//! before-change style of a target that has none: no record and no rendered previous style
+//! (inserted, moved, shown from `display: none`, or present at the document's first style),
+//! so such a target transitions from it. An element only taken for inserted because the
+//! mutation log overflowed uses it only when it really had no rendered style.
+//!
 //! # What interpolates
 //!
 //! See [`ANIMATABLE`]: colours (sRGB, premultiplied by alpha), `opacity`, lengths, percentages
@@ -51,9 +66,11 @@
 //! listed properties). `display` transitions only with `allow-discrete`: between `none` and
 //! another value the other value shows for the whole transition, so an element set to
 //! `display: none` stays rendered (its other transitions running) until its `display` transition
-//! ends. An element whose style was `display: none` has no before-change style. Not supported:
-//! `content-visibility`, `@starting-style` (so nothing transitions when an element is shown),
-//! `getAnimations()` and the Web Animations API.
+//! ends. `content-visibility` too transitions only with `allow-discrete`: between `hidden` and
+//! another value the other value shows for the whole transition, so contents set to `hidden`
+//! stay rendered until it ends. An element whose style was `display: none` has no
+//! before-change style: when it is shown it transitions from its starting style, if it has one.
+//! Not supported: `getAnimations()` and the Web Animations API.
 //!
 //! # Generated boxes
 //!
@@ -802,7 +819,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 42;
+pub const ANIMATABLE_COUNT: usize = 43;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -847,6 +864,7 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Visibility,
     // Discrete: only with `allow-discrete` (see `Run::value`).
     Prop::Display,
+    Prop::ContentVisibility,
 ];
 // `transform` and `box-shadow` are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
@@ -900,6 +918,7 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::ZIndex => "z-index",
         Prop::Visibility => "visibility",
         Prop::Display => "display",
+        Prop::ContentVisibility => "content-visibility",
         Prop::Transform => "transform",
         Prop::BoxShadow => "box-shadow",
         _ => "",
@@ -918,6 +937,7 @@ pub enum AnimValue {
     Lp(LengthPercentage),
     Visibility(Visibility),
     Display(Display),
+    ContentVisibility(crate::ContentVisibility),
     Transform(Vec<TransformFunction>),
     Shadows(Vec<BoxShadow>),
 }
@@ -1009,6 +1029,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::ZIndex => V::ZIndex(s.z_index),
         Prop::Visibility => V::Visibility(s.visibility),
         Prop::Display => V::Display(s.display),
+        Prop::ContentVisibility => V::ContentVisibility(s.content_visibility),
         Prop::Transform => V::Transform(s.transform.clone()),
         Prop::BoxShadow => V::Shadows(
             s.box_shadow
@@ -1169,6 +1190,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::ZIndex, V::ZIndex(z)) => s.z_index = *z,
         (Prop::Visibility, V::Visibility(v)) => s.visibility = *v,
         (Prop::Display, V::Display(d)) => s.display = *d,
+        (Prop::ContentVisibility, V::ContentVisibility(c)) => s.content_visibility = *c,
         (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
         (Prop::BoxShadow, V::Shadows(b)) => {
             s.box_shadow = b
@@ -1325,6 +1347,36 @@ pub fn interpolate(a: &AnimValue, b: &AnimValue, p: f32) -> Option<AnimValue> {
         (V::Shadows(x), V::Shadows(y)) => V::Shadows(interpolate_shadows(x, y, p)?),
         _ => return None,
     })
+}
+
+/// The value that shows strictly between `a` and `b` when one of them hides the element or its
+/// contents: CSS Display 4 §2.9 (as Web Animations interpolates it), between `display: none`
+/// and another value the other value; CSS Contain 2 §4.1, between `content-visibility: hidden`
+/// and another value "p values between 0 and 1 map to the non-hidden value". `None` for other
+/// pairs.
+fn shown_between(a: &AnimValue, b: &AnimValue) -> Option<AnimValue> {
+    use crate::ContentVisibility as Cv;
+    match (a, b) {
+        (AnimValue::Display(x), AnimValue::Display(y))
+            if (*x == Display::None) != (*y == Display::None) =>
+        {
+            Some(AnimValue::Display(if *x == Display::None {
+                *y
+            } else {
+                *x
+            }))
+        }
+        (AnimValue::ContentVisibility(x), AnimValue::ContentVisibility(y))
+            if (*x == Cv::Hidden) != (*y == Cv::Hidden) =>
+        {
+            Some(AnimValue::ContentVisibility(if *x == Cv::Hidden {
+                *y
+            } else {
+                *x
+            }))
+        }
+        _ => None,
+    }
 }
 
 fn identity_like(f: &TransformFunction) -> TransformFunction {
@@ -1644,17 +1696,13 @@ impl Run {
 
     fn value(&self, now: Option<Instant>) -> AnimValue {
         let p = self.output(now);
-        if let (AnimValue::Display(a), AnimValue::Display(b)) = (&self.from, &self.to)
-            && (*a == Display::None) != (*b == Display::None)
-        {
-            // CSS Display 4 §2.9 (as Web Animations interpolates it): between `none` and
-            // another value, the other value shows for the whole transition.
+        if let Some(shown) = shown_between(&self.from, &self.to) {
             return if p <= 0.0 {
                 self.from.clone()
             } else if p >= 1.0 {
                 self.to.clone()
             } else {
-                AnimValue::Display(if *a == Display::None { *b } else { *a })
+                shown
             };
         }
         if self.discrete {
@@ -1680,6 +1728,8 @@ pub(crate) struct BeforeChange {
     noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
     prior: Vec<Option<(u32, crate::SharedStyle)>>,
     prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    starting: HashMap<NodeId, crate::SharedStyle>,
+    starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
 }
 
 /// Before-change styles of elements, and of generated boxes.
@@ -1697,12 +1747,23 @@ impl BeforeChange {
     pub(crate) fn new(
         (noted, noted_pseudo): NotedStyles,
         (prior, prior_pseudo): PriorStyles,
+        (starting, starting_pseudo): NotedStyles,
     ) -> Self {
         BeforeChange {
             noted,
             noted_pseudo,
             prior,
             prior_pseudo,
+            starting,
+            starting_pseudo,
+        }
+    }
+
+    /// The starting style of `t` (CSS Transitions 2 §3.3), when the cascade computed one.
+    fn starting(&self, t: Target) -> Option<&ComputedStyle> {
+        match t.1 {
+            None => self.starting.get(&t.0).map(|s| &**s),
+            Some(w) => self.starting_pseudo.get(&(t.0, w)).map(|s| &**s),
         }
     }
 
@@ -1912,10 +1973,10 @@ impl Transitions {
         self.scanned = candidates.len();
         let mut tracked = Vec::new();
         for el in candidates {
-            let (connected, fresh) = if doc.element(el).is_some() {
-                placement(doc, el, &inserted)
+            let (connected, fresh, rendered) = if doc.element(el).is_some() {
+                placement(doc, styles, el, &inserted)
             } else {
-                (false, false)
+                (false, false, false)
             };
             // The element, then its generated boxes with a transition style or a record.
             let mut targets = [Some((el, None)), None, None, None];
@@ -1930,7 +1991,7 @@ impl Transitions {
                 self.decide(
                     key,
                     (doc, styles, &previous),
-                    (connected, fresh, all_inserted),
+                    (connected, fresh, all_inserted, rendered),
                     now,
                     &mut tracked,
                     (&mut gone, &mut changed),
@@ -1957,12 +2018,13 @@ impl Transitions {
 
     /// [`Transitions::after_style`] for one element or generated box `key`. `connected`: the
     /// element is in the tree; `fresh`: it was inserted since the last style change;
-    /// `all_inserted`: the mutation log overflowed.
+    /// `all_inserted`: the mutation log overflowed; `rendered`: no ancestor has
+    /// `display: none`.
     fn decide(
         &mut self,
         key: Target,
         (doc, styles, previous): (&Document, &StyledDocument, &BeforeChange),
-        (connected, fresh, all_inserted): (bool, bool, bool),
+        (connected, fresh, all_inserted, rendered): (bool, bool, bool, bool),
         now: Option<Instant>,
         tracked: &mut Vec<Prop>,
         (gone, changed): (&mut Vec<Target>, &mut Vec<Target>),
@@ -2033,9 +2095,26 @@ impl Transitions {
         let hides = base(Prop::Display) == Some(AnimValue::Display(Display::None));
         // A style with `display: none` (as shown, the animated values applied) is not a
         // before-change style: the element was not rendered.
-        let prev = previous
-            .get(key)
-            .filter(|s| !back && s.display != Display::None);
+        let stored = previous.get(key);
+        let mut prev = stored.filter(|s| !back && s.display != Display::None);
+        // CSS Transitions 2 §3.3: "If an element does not have a before-change style for a
+        // given style change event, the starting style is used instead of the before-change
+        // style to compare with the after-change style to start transitions". Without a record
+        // and without a rendered previous style, the element (or box) was not rendered or not in
+        // the tree at the last style change: inserted, shown, or present at the document's first
+        // style (the spec's `h1` example transitions "when it is initially rendered"). An
+        // element only taken for inserted because the mutation log overflowed uses it only when
+        // it really had no rendered style.
+        let overflow_only = back && !fresh;
+        // An element in a `display: none` subtree is not rendered: it does not start from a
+        // starting style (it would animate unseen).
+        if rendered
+            && prev.is_none()
+            && !self.records.contains_key(&key)
+            && (!overflow_only || stored.is_none_or(|s| s.display == Display::None))
+        {
+            prev = previous.starting(key);
+        }
         let rec = self.records.entry(key).or_default();
         let mut new_after = Vec::with_capacity(tracked.len());
         let mut touched = false;
@@ -2276,20 +2355,29 @@ impl Transitions {
     }
 }
 
-/// Whether `el` is in the document tree, and whether it or an ancestor is in `inserted` (one
-/// walk up the tree).
-fn placement(doc: &Document, el: NodeId, inserted: &HashSet<NodeId>) -> (bool, bool) {
+/// Whether `el` is in the document tree, whether it or an ancestor is in `inserted`, and
+/// whether no ancestor has `display: none` in `styles` (one walk up the tree).
+fn placement(
+    doc: &Document,
+    styles: &StyledDocument,
+    el: NodeId,
+    inserted: &HashSet<NodeId>,
+) -> (bool, bool, bool) {
     let root = doc.root();
     let mut fresh = false;
+    let mut rendered = true;
     let mut cur = Some(el);
     while let Some(n) = cur {
         fresh = fresh || (!inserted.is_empty() && inserted.contains(&n));
+        if n != el && styles.get(n).is_some_and(|s| s.display == Display::None) {
+            rendered = false;
+        }
         if n == root {
-            return (true, fresh);
+            return (true, fresh, rendered);
         }
         cur = doc.get(n).and_then(|x| x.parent());
     }
-    (false, fresh)
+    (false, fresh, rendered)
 }
 
 fn new_run(
@@ -2835,6 +2923,114 @@ mod tests {
         tr.forget_dead(&doc);
         assert_eq!(tr.running(), 0);
         assert!(tr.overrides().is_empty());
+    }
+
+    /// Starting styles (`@starting-style`) are computed only for targets with a transition
+    /// style that a starting rule matches, at most `MAX_STARTING_STYLES_PER_PASS` per cascade
+    /// pass, and start transitions only for targets without a before-change style.
+    #[test]
+    fn starting_styles_are_bounded_and_used_without_a_before_change_style() {
+        let sheet = crate::parse_stylesheet(
+            ".a { opacity: 1; transition: opacity 1s } .a::before { content: 'x'; opacity: 1; \
+             transition: opacity 1s } @starting-style { .a, .a::before { opacity: 0 } } \
+             @starting-style { body { opacity: 0 } }",
+            crate::Origin::Author,
+        );
+        let style =
+            |doc: &Document| crate::compute_styles(doc, &[crate::user_agent_stylesheet(), &sheet]);
+        // Two targets per div: 3000 divs want 6000 starting styles; `body` (no transition
+        // style) gets none.
+        let (doc, els) = divs(3000);
+        let mut styles = style(&doc);
+        assert_eq!(
+            styles.starting.len() + styles.pseudo_starting.len(),
+            crate::cascade::MAX_STARTING_STYLES_PER_PASS
+        );
+        let body = doc.node(els[0]).parent().unwrap();
+        assert!(!styles.starting.contains_key(&body));
+        // The after-change style does not see the starting rules.
+        assert_eq!(styles.get(body).unwrap().opacity, 1.0);
+        let mut tr = Transitions::new();
+        tr.after_style(&doc, &mut styles, None);
+        assert_eq!(tr.running(), MAX_RUNNING_PER_DOCUMENT);
+        // The next style change: everything had a before-change style, nothing starts anew.
+        let (doc, _) = divs(2);
+        let mut tr = Transitions::new();
+        let mut styles = style(&doc);
+        tr.after_style(&doc, &mut styles, None);
+        assert_eq!(tr.running(), 4);
+        // Started outside a frame: they start at the first tick.
+        let t0 = Instant::now();
+        tr.tick(t0);
+        tr.tick(t0 + std::time::Duration::from_secs(2));
+        assert_eq!(tr.running(), 0);
+        let mut next = style(&doc);
+        next.keep_before_change(&mut styles);
+        tr.after_style(&doc, &mut next, None);
+        assert_eq!(tr.running(), 0);
+    }
+
+    /// After an overflowed mutation log every element counts as inserted, but only one that
+    /// really had no rendered style starts from its starting style.
+    #[test]
+    fn an_overflowed_log_uses_starting_styles_only_for_unrendered_elements() {
+        let sheet = crate::parse_stylesheet(
+            ".a { opacity: 1; transition: opacity 1s } .h { display: none } \
+             @starting-style { .a { opacity: 0 } }",
+            crate::Origin::Author,
+        );
+        let style =
+            |doc: &Document| crate::compute_styles(doc, &[crate::user_agent_stylesheet(), &sheet]);
+        let (mut doc, els) = divs(3);
+        doc.set_attribute(els[2], "class", "a h");
+        let mut tr = Transitions::new();
+        let mut styles = style(&doc);
+        tr.after_style(&doc, &mut styles, None);
+        // The two rendered ones fade in from the first style; the hidden one does not.
+        assert_eq!(tr.running(), 2);
+        let t0 = Instant::now();
+        tr.tick(t0);
+        tr.tick(t0 + std::time::Duration::from_secs(2));
+        assert_eq!(tr.running(), 0);
+        // Shown, in an update whose mutation log overflowed.
+        doc.set_attribute(els[2], "class", "a");
+        tr.note_mutations(&lode_dom::MutationBatch {
+            records: Vec::new(),
+            overflowed: true,
+        });
+        let mut next = style(&doc);
+        next.keep_before_change(&mut styles);
+        tr.after_style(&doc, &mut next, None);
+        assert_eq!(tr.running(), 1);
+        assert!(
+            tr.records
+                .get(&(els[2], None))
+                .is_some_and(|r| r.running.len() == 1)
+        );
+    }
+
+    /// The root element's starting style is blockified like its after-change style: a
+    /// `display` transition from it never shows an inline or table-internal root.
+    #[test]
+    fn the_roots_starting_style_is_blockified() {
+        let (doc, _) = divs(1);
+        let root = doc.document_element().unwrap();
+        for (start, want) in [
+            ("table-row", Display::Block),
+            ("contents", Display::Block),
+            ("inline", Display::Block),
+            ("inline-flex", Display::Flex),
+        ] {
+            let sheet = crate::parse_stylesheet(
+                &format!(
+                    "html {{ transition: display 1s allow-discrete }} \
+                     @starting-style {{ html {{ display: {start} }} }}"
+                ),
+                crate::Origin::Author,
+            );
+            let styles = crate::compute_styles(&doc, &[crate::user_agent_stylesheet(), &sheet]);
+            assert_eq!(styles.starting.get(&root).unwrap().display, want, "{start}");
+        }
     }
 
     /// The transitions of generated boxes count toward the document's cap.

@@ -441,7 +441,8 @@ pub fn restyle_run(data: &[u8]) -> u64 {
     let mut styled = full(&doc, &transitions);
     let t0 = std::time::Instant::now();
     let mut t = std::time::Duration::ZERO;
-    transitions.after_style(&doc, &mut styled, Some(t0));
+    // The first style change: elements with a starting style transition from it.
+    let first = transitions.after_style(&doc, &mut styled, Some(t0));
     // Restyles `roots` with the current animated values and compares with a full cascade; a
     // restyle that declines is replaced by the full one (whose before-change styles are the
     // replaced ones, as in a view).
@@ -472,6 +473,14 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             *styled = reference;
         }
     };
+    let roots = first.iter().map(|&n| lode_css::DirtyRoot::new(n)).collect();
+    restyle(
+        &doc,
+        &mut styled,
+        &transitions,
+        Some(roots),
+        "after the first style change",
+    );
     const CLASSES: [&str; 4] = ["a", "b", "c", "a b"];
     const STYLES: [&str; 7] = [
         "color:red",
@@ -576,7 +585,8 @@ pub fn restyle_run(data: &[u8]) -> u64 {
 }
 
 /// The transitions of some [`fuzz_restyle`] runs: durations of a few frames, some delays
-/// negative, on the properties the run's `style` values and classes change.
+/// negative, on the properties the run's `style` values and classes change, and
+/// `@starting-style` rules (top level and nested) that new and shown elements transition from.
 const RESTYLE_TRANSITION_CSS: &str = "
 div, p, span, .a { transition: color 30ms linear, width 25ms 5ms, opacity 40ms -10ms, \
 letter-spacing 20ms steps(3), visibility 30ms, margin-left 15ms ease-in }
@@ -585,6 +595,9 @@ div::before, p::after, li::marker { content: 'x'; transition: color 30ms linear,
 letter-spacing 20ms steps(3), opacity 25ms 5ms, width 20ms }
 .a::before, .a::after, .a::marker { color: blue; letter-spacing: 2px; opacity: .5 }
 .b::before, .b::marker { content: none } .c::after { display: none } #a::before { width: 9px }
+@starting-style { div, p { color: red; opacity: .1 } div::before, li::marker { letter-spacing: \
+4px } }
+.a { @starting-style { width: 5px; margin-left: 1px } }
 ";
 
 /// Incremental layout against a layout from scratch: a document of [`generate::relayout_doc`]

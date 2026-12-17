@@ -470,7 +470,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   there and dropped with a diagnostic. An invalid nested selector drops only that nested rule.
   Caps: 16 levels (shared with `@media`), `&` expansion limited to 512 compounds and 8 levels
   of `:is()` per selector and 262144 added compounds per sheet (see `SECURITY_MODEL.md`).
-  Not supported: `@scope` and `@starting-style` inside style rules, the CSSOM
+  `@starting-style` nests too (its declarations apply to the parent selector in starting
+  styles only). Not supported: `@scope` inside style rules, the CSSOM
   (`CSSNestedDeclarations` objects).
 - `contain-intrinsic-size`, `contain-intrinsic-width`, `contain-intrinsic-height` and the logical
   `contain-intrinsic-inline-size` / `-block-size` (CSS Sizing 4 §5.1): **Partial**. Grammar

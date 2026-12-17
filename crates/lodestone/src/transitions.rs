@@ -57,11 +57,14 @@ pub(crate) fn pseudo_name(which: Option<lode_css::PseudoElement>) -> &'static st
 }
 
 /// Compares the page's first styles with nothing: records the after-change styles later style
-/// changes transition from (see `lode_css::Transitions::after_style`).
-pub(crate) fn first_styles(page: &mut Page) {
+/// changes transition from (see `lode_css::Transitions::after_style`), and starts the
+/// transitions of the elements and boxes with a starting style (`@starting-style`: none had a
+/// before-change style, CSS Transitions 2 §3.3). Returns whether any started: their elements
+/// are marked for a restyle, which the caller runs before anything reads the page.
+pub(crate) fn first_styles(page: &mut Page) -> bool {
     if !page.transitions.needs_scan(&page.styles) {
         page.transitions.clear_inserted();
-        return;
+        return false;
     }
     let changed = page
         .transitions
@@ -69,6 +72,7 @@ pub(crate) fn first_styles(page: &mut Page) {
     for &n in &changed {
         page.dirty.restyle_element(&page.document, n);
     }
+    !changed.is_empty()
 }
 
 /// What [`settle`] needs besides the styles: the inputs of a restyle.

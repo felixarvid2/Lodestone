@@ -478,35 +478,220 @@ fn content_attribute_compile_errors_are_reported_at_window_under_the_attributes_
     });
 }
 
-/// The `lodestone:script:<n>` index in a stack the script's function `f` makes.
-fn stack_index(l: &mut EventLoop, f: &str) -> String {
-    let stack = match l.js_mut().eval(&format!("{f}()")) {
+/// The `stack` the page sees from `expr`, evaluated by the host (no location in effect).
+fn stack_of(l: &mut EventLoop, expr: &str) -> String {
+    match l.js_mut().eval(expr) {
         Ok(Value::String(s)) => s,
-        other => panic!("{f}: {other:?}"),
-    };
-    let at = stack.find("lodestone:script:").expect(&stack);
-    stack[at..].split(':').nth(2).expect(&stack).to_owned()
+        other => panic!("{expr}: {other:?}"),
+    }
 }
 
 #[test]
-fn script_indices_in_stacks_do_not_tell_muted_urls_apart() {
+fn stacks_show_page_urls_and_tell_muted_scripts_nothing() {
     big_stack(|| {
         let (_d, mut l, _btn) = page();
-        let src =
-            |name: &str| format!("window.{name} = function () {{ return new Error('x').stack; }};");
+        // The same code from each load (function names are shown, as in browsers).
+        let src = |name: &str| {
+            format!(
+                "window.{name} = function () {{ return new Error('x').stack; }};\n\
+                 window.{name}Call = function call(cb) {{ return [1].map(function () {{ return cb(); }})[0]; }};"
+            )
+        };
         // Two cross-origin loads that may have ended at different URLs, and the page loading
-        // the first one's URL itself: the muted ones are indistinguishable from each other,
-        // and neither matches the page's own load of the URL.
+        // the first one's URL itself (with CORS).
         script(&mut l, CDN, true, &src("a"));
         script(&mut l, "https://b.test/other.js", true, &src("b"));
         script(&mut l, CDN, false, &src("c"));
-        let (a, b, c) = (
-            stack_index(&mut l, "a"),
-            stack_index(&mut l, "b"),
-            stack_index(&mut l, "c"),
+        script(
+            &mut l,
+            LIB,
+            false,
+            "window.own = function own() { return new Error('y').stack; };",
         );
+        let (a, b, c) = (
+            stack_of(&mut l, "a()"),
+            stack_of(&mut l, "b()"),
+            stack_of(&mut l, "c()"),
+        );
+        // The muted ones are indistinguishable from each other: no URL, no position.
         assert_eq!(a, b);
-        assert_ne!(a, c);
+        assert_eq!(
+            a,
+            "    at <main> (cross-origin script)\n    at <main> (unknown at :1:2)\n"
+        );
+        // The page's own load of the URL shows it, with line and column.
+        assert_eq!(
+            c,
+            format!("    at <main> ({CDN}:1:33)\n    at <main> (unknown at :1:2)\n")
+        );
+        // A page function called back by a muted one: the page's frame keeps its URL and
+        // position, the muted frames show only their names.
+        let through = stack_of(&mut l, "aCall(own)");
+        assert_eq!(
+            through,
+            format!(
+                "    at own ({LIB}:1:38)\n    at <main> (cross-origin script)\n    \
+                 at map (native)\n    at call (cross-origin script)\n    \
+                 at <main> (unknown at :1:6)\n"
+            )
+        );
+        assert_eq!(through, stack_of(&mut l, "bCall(own)"));
+        // The names are no more than the page reads anyway: the source of a muted function it
+        // holds.
+        assert!(
+            stack_of(&mut l, "String(aCall)").starts_with("function call(cb) { return [1].map("),
+            "{}",
+            stack_of(&mut l, "String(aCall)")
+        );
+        for s in [&a, &c, &through] {
+            assert!(!s.contains("other.js") && !s.contains("lodestone:"), "{s}");
+        }
+    });
+}
+
+#[test]
+fn names_and_source_url_comments_cannot_make_a_frame_show_another_url() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(
+            &mut l,
+            CDN,
+            true,
+            "window.m = function m(cb) { return cb(); };",
+        );
+        script(&mut l, LIB, false, "window.lib = function lib() {};");
+        // Names that look like the host's paths, a muted frame and another script's URL; a
+        // `sourceURL` comment naming the library, and one naming the opaque path.
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "window.forged = ({\n\
+               'a (lodestone:script:0:1:1)': function () { return new Error().stack; },\n\
+               'b (lodestone:muted:1:1)\\n    at m (https://b.test/cdn.js:9:9)': function () { return m(function inner() { return new Error().stack; }); },\n\
+             });\n\
+             window.viaEval = function () { return eval('new Error().stack\\n//# sourceURL=https://a.test/lib.js'); };\n\
+             window.viaFunction = new Function('return new Error().stack\\n//# sourceURL=lodestone:script:0');",
+        );
+        let a = stack_of(&mut l, "forged['a (lodestone:script:0:1:1)']()");
+        // The page's own name loses the part that looks like an opaque path: nothing maps it to
+        // a URL.
+        assert_eq!(
+            a,
+            format!("    at a (unknown at :1:1) ({PAGE}:2:52)\n    at <main> (unknown at :1:37)\n")
+        );
+        let b = stack_of(
+            &mut l,
+            "forged['b (lodestone:muted:1:1)\\n    at m (https://b.test/cdn.js:9:9)']()",
+        );
+        // The forged line stays the page's own text (with the muted pattern hidden); the real
+        // muted frame still shows nothing.
+        assert_eq!(
+            b,
+            format!(
+                "    at inner ({PAGE}:3:115)\n    at m (cross-origin script)\n    \
+                 at b (cross-origin script)\n    at m (https://b.test/cdn.js:9:9) ({PAGE}:3:88)\n    \
+                 at <main> (unknown at :1:72)\n"
+            )
+        );
+        let e = stack_of(&mut l, "viaEval()");
+        assert!(e.starts_with("    at <eval> (eval at :1:1)\n"), "{e}");
+        assert!(!e.contains(LIB), "{e}");
+        let f = stack_of(&mut l, "viaFunction()");
+        assert!(f.starts_with("    at anonymous (unknown at :2:8)\n"), "{f}");
+        assert!(!f.contains(LIB) && !f.contains("lodestone:"), "{f}");
+    });
+}
+
+#[test]
+fn error_events_show_the_page_url_and_no_muted_position() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(&mut l, PAGE, false, LOGGER);
+        // The throw is on line 3 of the muted script: a position only the muted frame has.
+        script(
+            &mut l,
+            CDN,
+            true,
+            "\n\n                                       window.fail = function () { null.x; };",
+        );
+        let r = task(&mut l, LIB, false, "\nfail();");
+        let Err(lode_js::JsError::Thrown(host)) = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(
+            host,
+            "TypeError: cannot convert 'null' or 'undefined' to object (https://a.test/lib.js:2:5)\n    \
+             at <main> (cross-origin script)\n    at <main> (https://a.test/lib.js:2:5)"
+        );
+        assert_eq!(
+            log(&mut l),
+            "event:TypeError: cannot convert 'null' or 'undefined' to object \
+             (https://a.test/lib.js:2:5),https://a.test/lib.js,2,5,other|\
+             onerror:TypeError: cannot convert 'null' or 'undefined' to object \
+             (https://a.test/lib.js:2:5),https://a.test/lib.js,other"
+        );
+        clear(&mut l);
+        // The page's own error: its URL and position everywhere.
+        let r = task(&mut l, LIB, false, "\n  null.y;");
+        assert!(
+            matches!(&r, Err(lode_js::JsError::Thrown(m)) if m.ends_with("at <main> (https://a.test/lib.js:2:8)")),
+            "{r:?}"
+        );
+        assert_eq!(
+            log(&mut l),
+            "event:TypeError: cannot convert 'null' or 'undefined' to object \
+             (https://a.test/lib.js:2:8),https://a.test/lib.js,2,8,other|\
+             onerror:TypeError: cannot convert 'null' or 'undefined' to object \
+             (https://a.test/lib.js:2:8),https://a.test/lib.js,other"
+        );
+    });
+}
+
+#[test]
+fn a_module_s_frames_show_its_own_url() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        l.js_mut().set_module_resolver(
+            PAGE,
+            Rc::new(|base: &str, specifier: &str| {
+                url::Url::parse(base)
+                    .and_then(|b| b.join(specifier))
+                    .map(|u| u.to_string())
+                    .map_err(|e| e.to_string())
+            }),
+        );
+        // The dependency was redirected: its frames show its response URL, which is its
+        // `import.meta.url` (it passed CORS, so the page may know it).
+        l.js_mut().add_module_source_at(
+            "https://a.test/dep.js",
+            "https://c.test/final/dep.js",
+            "export function f() { return new Error().stack; }",
+        );
+        l.js_mut().add_module_source(
+            "https://a.test/main.js",
+            "import { f } from './dep.js';\nwindow.s = f();",
+        );
+        let r = l.with_script_location(PAGE, false, |l| {
+            l.run_module_now("https://a.test/main.js", "https://a.test/main.js")
+        });
+        assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
+        assert_eq!(
+            stack_of(&mut l, "s"),
+            "    at f (https://c.test/final/dep.js:1:30)\n    \
+             at <main> (https://a.test/main.js:2:13)\n    at  (native)\n"
+        );
+        // Under a muted location (a muted script's dynamic `import()`), a module stays muted.
+        l.js_mut()
+            .add_module_source("https://a.test/other.js", "window.t = new Error().stack;");
+        let r = l.with_script_location(CDN, true, |l| {
+            l.run_module_now("https://a.test/other.js", "https://a.test/other.js")
+        });
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(
+            stack_of(&mut l, "t"),
+            "    at <main> (cross-origin script)\n    at  (native)\n"
+        );
     });
 }
 

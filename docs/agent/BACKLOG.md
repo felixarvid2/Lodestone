@@ -968,8 +968,8 @@ Networking, the JavaScript foundation, Ferrite integration and public API breaks
   like `& { ... }` (CSSNestedDeclarations), nested `@media` / `@supports` / `@container` /
   `@layer {}`; other nested at-rules and invalid nested selectors drop only that rule. Caps: 16
   levels (shared), 512 compounds and 8 `:is()` levels per expanded selector, 262144 compounds
-  added by `&` per sheet. Not done: `@scope` / `@starting-style` inside style rules, `&` for a
-  parent ending in a pseudo-element. Tests: `lode-css/tests/nesting.rs`,
+  added by `&` per sheet. `@starting-style` nests (see its item). Not done: `@scope` inside
+  style rules, `&` for a parent ending in a pseudo-element. Tests: `lode-css/tests/nesting.rs`,
   `crates/lodestone/tests/nesting.rs`.
 - [x] `@scope (<root>) [to (<limit>)]` (CSS Cascading 6): scoped style rules,
   `:scope`, scope proximity in the cascade, bounded matching.
@@ -2672,6 +2672,21 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   a compile error the IDL getter causes goes to the embedder only (no driver to dispatch it);
   reactions registered from `eval`/`Function` code or the host's JS (an `await` in page `eval`
   code, a shim's `queueMicrotask`) run with an unknown origin, as before.
+- [x] (claude session) Show real script URLs in `Error.prototype.stack`, `ErrorEvent.message`
+  and the embedder's error text instead of the opaque `lodestone:script:<n>` paths, without
+  showing anything of a muted script and without a redirect oracle.
+  Done: a script that is not muted is parsed with its URL as its Boa source path (inline: the
+  document's URL; a module: its own `import.meta.url`, also when imported), so nothing rewrites
+  text into a URL and no function name or `//# sourceURL=` can spoof one. Every muted script
+  shares the path `lodestone:muted`, which the `stack` getter and host text show as
+  `(cross-origin script)` without line or column; the function name stays. Empty, overlong or
+  `lodestone:` URLs keep an opaque path (`unknown at `). `lode-js` `origin.rs`,
+  `base_frame.rs`; tests in `function_origins.rs` and `lodestone/tests/script_sources.rs`
+  (redirects both ways), `docs/SECURITY_MODEL.md` (Events). Remaining: inline script lines
+  count from the script's start, not the document's; `on*` content attributes (compiled with
+  the `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code a muted script compiled
+  shows its positions inside the string and its names); muted frames keep function names and
+  the built-ins they call; `//# sourceURL=` is not supported.
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
@@ -2734,8 +2749,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   the element with `pseudoElement` set, under the same budgets; the transition properties apply
   to `::marker`; the per-element cap applies to each box and the document cap counts them;
   generated boxes in the restyle and relayout fuzzers.
-  Remaining: `@starting-style` (the showing direction of `display`; see the separate item,
-  still open) and `content-visibility` with `allow-discrete`. A generated box set to
+  `@starting-style` and `content-visibility` with `allow-discrete`: done under the separate
+  `@starting-style` item. Remaining: a generated box set to
   `display: none` is not kept rendered by a `display` transition with `allow-discrete` (it is
   not generated, so its transitions are cancelled), and the `::first-line` style of a box is not
   animated. Elements inside a `display: none`
@@ -3986,9 +4001,30 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   Done (claude session, transitions follow-ups): the hiding direction of `display` with
   `allow-discrete` (an element set to `display: none` stays rendered until its `display`
   transition ends; tests in `lodestone/tests/transitions.rs` and `incremental_layout.rs`).
-  Remaining: `@starting-style` itself (parsing at top level and nested, and the starting style
-  as the before-change style of an inserted or newly shown element), the showing direction of
-  `display`, and `content-visibility` with `allow-discrete`.
+  Done (claude session, `@starting-style`): parsing at top level, nested in style rules (its
+  declarations apply to the parent selector) and inside `@media` / `@supports` / `@layer`
+  (`Rule::starting`, indexed apart so it never reaches after-change styles; CSSOM
+  `CSSStartingStyleRule`); the cascade computes the starting style of an element or
+  `::before` / `::after` / `::marker` box with a transition style that a starting rule matches
+  (inheriting from the parent's after-change style; at most `MAX_STARTING_STYLES_PER_PASS` =
+  4096 per pass), and `Transitions::after_style` uses it for a target without a before-change
+  style: inserted, moved, shown from `display: none` (the showing direction of `display`), or
+  present at the document's first style (CSS Transitions 2 §3.3; a page whose first styles
+  start transitions is laid out with their start values at load); frame documents too.
+  `content-visibility` with `allow-discrete` (the non-`hidden` value shows for the whole
+  transition). Tests: `lodestone/tests/starting_style.rs` (insertion, `display` change both
+  ways, nested, `@media` / `@layer`, a `::before` box, first load, a frame at load and on
+  insertion, CSSOM, `content-visibility`), the parser and the per-pass cap in `lode-css`;
+  starting styles and `allow-discrete` in the restyle and relayout fuzzers.
+  An element under a `display: none` ancestor does not start from its starting style.
+  Remaining: the descendants of an element shown from `display: none` are not restyled by the
+  change, so they do not transition from their starting styles (they keep their stored style
+  as a before-change style when they are restyled later); a generated box set to
+  `display: none` is not kept rendered by `allow-discrete`. Not checked yet: the first styles
+  are decided when the page is built, so `@starting-style` rules of a `<link>` sheet still
+  loading then probably do not fade elements in at load (the sheet's arrival is a full restyle
+  with the first styles as before-change styles); a test like `async_stylesheets.rs` would
+  tell.
 - [ ] `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size()` in sizing
   properties: transitions between a length and `auto`, `min-content`, `max-content` or
   `fit-content` when allowed, interpolating through `calc-size()`. Tests for the computed value,

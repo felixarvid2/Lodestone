@@ -39,6 +39,9 @@ pub(crate) struct Rule {
     pub layer: Option<usize>,
     /// Innermost enclosing `@scope` (index into the sheet's scope list); `None` is unscoped.
     pub scope: Option<usize>,
+    /// Inside an `@starting-style` block (CSS Transitions 2 §3.3): the rule applies only to
+    /// starting styles, never to the after-change style (see `transition.rs`).
+    pub starting: bool,
 }
 
 /// `@scope` blocks kept per stylesheet; later ones are dropped with one diagnostic.
@@ -419,6 +422,8 @@ struct RuleParser<'a> {
     imports: Vec<ImportRule>,
     /// The `@layer` the list being parsed sits in.
     layer: Option<usize>,
+    /// The list being parsed sits in an `@starting-style` block.
+    starting: bool,
     selector_count: usize,
     /// Compounds added by `&` expansion so far (see [`MAX_NESTING_NODES`]).
     nesting_nodes: usize,
@@ -483,6 +488,9 @@ impl RuleParser<'_> {
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("scope") => {
                     i = self.parse_scope(toks, i, depth, parent);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("starting-style") => {
+                    i = self.parse_starting_style(toks, i, depth, parent);
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("counter-style") => {
                     i = self.parse_counter_style(toks, i, parent);
@@ -630,6 +638,7 @@ impl RuleParser<'_> {
                 media,
                 layer: self.layer,
                 scope: self.scope,
+                starting: self.starting,
             });
             return;
         }
@@ -641,6 +650,7 @@ impl RuleParser<'_> {
             media,
             layer: self.layer,
             scope: self.scope,
+            starting: self.starting,
         });
         self.nest.push(frame);
         self.nested_body(body, depth, media, Some(idx));
@@ -675,12 +685,16 @@ impl RuleParser<'_> {
                 Token::Whitespace | Token::Semicolon => i += 1,
                 Token::AtKeyword(name) => {
                     let n = name.to_ascii_lowercase();
-                    if matches!(n.as_str(), "media" | "container" | "supports" | "layer") {
+                    if matches!(
+                        n.as_str(),
+                        "media" | "container" | "supports" | "layer" | "starting-style"
+                    ) {
                         self.flush_nested(&frame, &mut cur, &mut first, media);
                         i = match n.as_str() {
                             "media" => self.parse_media(toks, i, depth, media),
                             "container" => self.parse_container(toks, i, depth, media),
                             "supports" => self.parse_supports(toks, i, depth, media),
+                            "starting-style" => self.parse_starting_style(toks, i, depth, media),
                             _ => self.parse_layer(toks, i, depth, media),
                         };
                     } else {
@@ -753,6 +767,7 @@ impl RuleParser<'_> {
             media,
             layer: self.layer,
             scope: self.scope,
+            starting: self.starting,
         });
     }
 
@@ -1122,6 +1137,56 @@ impl RuleParser<'_> {
             Ok(false) => {}
             Err(e) => self.diags.push(e),
         }
+        end
+    }
+
+    /// Handles the `@starting-style` at `toks[i]` (CSS Transitions 2 §3.3); returns the index
+    /// after it. The prelude must be empty. The block's style rules (and, inside a style rule,
+    /// its declarations) are kept in source order with [`Rule::starting`] set, so they cascade
+    /// "as any other grouped style rules without introducing any new ordering"; global at-rules
+    /// in it (`@layer`, `@font-face`, ...) behave as outside it.
+    fn parse_starting_style(
+        &mut self,
+        toks: &[Token],
+        i: usize,
+        depth: usize,
+        parent: Option<usize>,
+    ) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && toks[j] != Token::LBrace && toks[j] != Token::Semicolon {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if j >= toks.len() {
+            self.diags.push(
+                "@starting-style rule without a block dropped (unexpected end of input)".into(),
+            );
+            return toks.len();
+        }
+        if toks[j] == Token::Semicolon {
+            self.diags
+                .push("@starting-style rule without a block dropped".into());
+            return j + 1;
+        }
+        let (end, closed) = skip_block(toks, j);
+        if toks[i + 1..j].iter().any(|t| *t != Token::Whitespace) {
+            self.diags
+                .push("@starting-style rule with a prelude dropped".into());
+            return end;
+        }
+        if depth >= MAX_MEDIA_DEPTH {
+            self.diags.push(format!(
+                "@starting-style nested deeper than {MAX_MEDIA_DEPTH} levels dropped"
+            ));
+            return end;
+        }
+        let body = &toks[j + 1..if closed { end - 1 } else { end }];
+        let saved = std::mem::replace(&mut self.starting, true);
+        self.parse_list(body, depth + 1, parent);
+        self.starting = saved;
         end
     }
 
@@ -1498,6 +1563,7 @@ pub(crate) fn parse_rules(
         at_top: true,
         imports: Vec::new(),
         layer: None,
+        starting: false,
         selector_count: 0,
         nesting_nodes: 0,
         nesting_dropped: 0,
@@ -1773,6 +1839,51 @@ mod tests {
         assert_eq!(nested.selectors[0].parts.len(), 2);
         assert_eq!(r.layers.len(), 1);
         assert!(r.rules.iter().any(|x| x.layer == Some(0)));
+    }
+
+    #[test]
+    fn starting_style_rules_are_flagged_in_source_order() {
+        let (r, d) = parse(
+            "@starting-style { .a { opacity: 0 } @media (min-width: 1px) { .b { opacity: 0 } } \
+             @layer l { .c { opacity: 0 } } } .d { opacity: 1 } \
+             @media (min-width: 1px) { @starting-style { .e { opacity: 0 } } } \
+             @layer m { @starting-style { .f { opacity: 0 } } }",
+        );
+        assert!(d.is_empty(), "{d:?}");
+        let flags: Vec<bool> = r.rules.iter().map(|x| x.starting).collect();
+        assert_eq!(flags, [true, true, true, false, true, true]);
+        assert_eq!(r.rules[1].media, Some(0));
+        assert!(r.rules[2].layer.is_some());
+        assert_eq!(r.rules[4].media, Some(1));
+        assert!(r.rules[5].layer.is_some());
+    }
+
+    #[test]
+    fn nested_starting_style_uses_the_parent_selector() {
+        let (r, d) = parse(
+            ".a { opacity: 1; @starting-style { opacity: 0; & > .b { width: 0 } } width: 2px }",
+        );
+        assert!(d.is_empty(), "{d:?}");
+        // The rule, the `&` declarations of the block, its nested `& > .b`, the declarations
+        // after the block.
+        let flags: Vec<bool> = r.rules.iter().map(|x| x.starting).collect();
+        assert_eq!(flags, [false, true, true, false]);
+        let decls: Vec<usize> = r.rules.iter().map(|x| x.declarations.len()).collect();
+        assert_eq!(decls, [1, 1, 1, 1]);
+        assert_eq!(r.rules[2].selectors[0].parts.len(), 2);
+    }
+
+    #[test]
+    fn starting_style_with_a_prelude_or_without_a_block_is_dropped() {
+        let (r, d) = parse("@starting-style x { .a { opacity: 0 } } @starting-style; .b { }");
+        assert_eq!(r.rules.len(), 1);
+        assert!(!r.rules[0].starting);
+        assert_eq!(d.len(), 2, "{d:?}");
+        // Nested deeper than the block depth cap: dropped, without recursion trouble.
+        let deep = "@starting-style { ".repeat(64) + ".a { opacity: 0 }" + &"}".repeat(64);
+        let (r, d) = parse(&deep);
+        assert!(r.rules.is_empty());
+        assert!(!d.is_empty());
     }
 
     #[test]
