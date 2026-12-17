@@ -422,7 +422,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
     let sheet = lode_css::parse_stylesheet(&css, Origin::Author);
     let transition_css = match rng.below(4) {
         0 => RESTYLE_TRANSITION_CSS,
-        1 => "*, *::before, *::after, *::marker { transition: all 30ms 5ms linear }",
+        1 => generate::TRANSITION_ALL_CSS,
         _ => "",
     };
     let transition_sheet = lode_css::parse_stylesheet(transition_css, Origin::Author);
@@ -1040,6 +1040,7 @@ mod tests {
             generate::RELAYOUT_HAS_CSS,
             generate::RELAYOUT_COMBINATOR_CSS,
             generate::RELAYOUT_TRANSITION_CSS,
+            generate::TRANSITION_ALL_CSS,
             RESTYLE_TRANSITION_CSS,
             ".fln::first-line { letter-spacing: 2px }",
         ] {

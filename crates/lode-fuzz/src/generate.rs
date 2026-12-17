@@ -1797,6 +1797,11 @@ visibility 30ms, margin-left 15ms }
 .ws::after { word-spacing: 4px } .big::marker { font-size: 22px } .low::before { content: none }
 ";
 
+/// `transition: all` on every element and generated box: added to some [`relayout_doc`]
+/// documents only (and to some documents of the restyle target).
+pub const TRANSITION_ALL_CSS: &str =
+    "*, *::before, *::after, *::marker { transition: all 30ms 5ms linear }";
+
 /// Rules with `:has()` on tagged anchors, which the incremental restyle handles by restyling the
 /// anchors above a change: added to some [`relayout_doc`] documents only.
 pub const RELAYOUT_HAS_CSS: &str = "
@@ -1916,7 +1921,7 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     // them, and the frames between edits show the animated values.
     match rng.below(10) {
         0..=2 => s.push_str(RELAYOUT_TRANSITION_CSS),
-        3 => s.push_str("*, *::before, *::after, *::marker { transition: all 30ms 5ms linear }"),
+        3 => s.push_str(TRANSITION_ALL_CSS),
         _ => {}
     }
     s.push_str("</style><body");

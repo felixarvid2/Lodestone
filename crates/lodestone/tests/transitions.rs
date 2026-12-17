@@ -1042,3 +1042,37 @@ fn a_before_box_inheriting_an_animated_colour_keeps_pace_with_its_element() {
         assert_eq!(log[1..], ["end", "end::before"]);
     });
 }
+
+#[test]
+fn a_frame_dispatches_the_events_of_a_before_box_with_its_pseudo_element() {
+    big_stack(|| {
+        let mut v = load(
+            "<iframe id=f srcdoc=\"<style>#a::before{content:'x';opacity:0;\
+             transition:opacity 1s linear} #a.x::before{opacity:1}</style>\
+             <div id=a></div><script>\
+             var a = document.getElementById('a');\
+             ['transitionrun','transitionend'].forEach(function (t) {\
+               a.addEventListener(t, function (e) {\
+                 console.log(e.type + ' ' + e.propertyName + ' ' + e.elapsedTime + ' [' + e.pseudoElement + ']');\
+               });\
+             });\
+             setTimeout(function () { a.className = 'x'; }, 0);\
+             </script>\"></iframe>",
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 16, 32, 500, 1100, 1200] {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "transitionrun opacity 0 [::before]",
+                "transitionend opacity 1 [::before]"
+            ]
+        );
+        assert_eq!(v.pump(t0 + ms(1300)).next_wakeup, None);
+    });
+}
