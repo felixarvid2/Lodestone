@@ -1422,3 +1422,33 @@ fn a_wrapper_is_released_after_a_limit_stops_an_input_listener() {
     c.collect_garbage();
     assert!(!f.doc.borrow().is_pinned(f.a));
 }
+
+// After a module rejects, the host marks its evaluation promise handled with `catch`, which looks
+// up `Promise.prototype.constructor` (a species lookup) outside any script. A page getter there
+// that throws from a nested frame must not leave that frame on Boa's stack. (The module's own
+// reactions look it up too, on the base frame, so their error is the one reported.)
+#[test]
+fn a_wrapper_is_released_after_a_species_getter_throws_for_a_rejected_module() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        "var el = document.getElementById('a'), armed = false, looked = 0;\
+         Object.defineProperty(Promise.prototype, 'constructor', { configurable: true,\
+           get() { if (armed) { looked++;\
+             (function (node) { throw Error('species'); })(el); } return Promise; } });",
+    )
+    .unwrap();
+    c.add_module_source(
+        "https://a.test/m.js",
+        "globalThis.armed = true; throw new Error('m');",
+    );
+    let r = c.eval_module("https://a.test/m.js", "https://a.test/m.js");
+    assert!(
+        matches!(&r, Err(JsError::Thrown(m)) if m.starts_with("Error: species")),
+        "{r:?}"
+    );
+    assert_eq!(c.eval("armed = false; looked > 1"), Ok(Value::Bool(true)));
+    c.eval("el = null;").unwrap();
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}

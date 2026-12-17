@@ -457,8 +457,10 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
   trampolines of listeners and timers (`__lodeRunTimer()` and the like).
   Host entries that are not scripts: making a trusted event's object
   (`dom::host::create`; touch lists with node wrappers, message data, popstate
-  state, lazy bindings) and reading the files of a multipart submission through
-  the Blob reader (`JsContext::form_files`) call JS functions directly, so they
+  state, lazy bindings), reading the files of a multipart submission through
+  the Blob reader (`JsContext::form_files`) and marking a rejected module's
+  evaluation promise handled (`JsPromise::catch` looks up the species, so a page
+  getter on `Promise.prototype.constructor` runs there) call JS directly, so they
   run on the base frame too; the listener check before the event object stays
   outside it and runs no script, so an event nobody listens to costs no call.
   Every other host method enters through a trampoline script (`self.eval`):
@@ -473,7 +475,9 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
   any page script; they stay direct. With the base frame bypassed, the four
   `dom_wrappers.rs` release tests, the stack test, the depth test and the two
   white-box tests (`touch.rs`, `web/blob.rs`, which make the callee throw from a
-  nested frame) fail; the declaration and exception tests pass either way, and
+  nested frame; no page-reachable throw was found on those two paths) fail, and
+  so does `..._species_getter_throws_for_a_rejected_module` without its
+  routing; the declaration and exception tests pass either way, and
   `..._limit_stops_an_input_listener` guards the input trampoline path. Tests:
   `dom_wrappers.rs` (`..._released...`), `lib.rs`
   (`the_base_frame_costs_no_recursion_depth`,

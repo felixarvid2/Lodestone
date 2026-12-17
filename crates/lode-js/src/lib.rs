@@ -344,7 +344,10 @@ impl JsContext {
                 let handled =
                     boa_engine::NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined()))
                         .to_js_function(self.ctx.realm());
-                let _ = promise.catch(handled, &mut self.ctx);
+                // `catch` looks up the promise's species, which a page getter can intercept: it
+                // runs script, so it runs on the base frame.
+                let marked = promise.clone();
+                let _ = self.on_base(move |ctx| marked.catch(handled, ctx));
                 Err(convert_error(BoaError::from_opaque(reason)))
             }
             _ => Ok(()),
