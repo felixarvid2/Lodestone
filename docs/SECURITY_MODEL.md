@@ -1133,7 +1133,10 @@ Enforcement only adds refusals. Without a requirement every sink converts its ar
 With an enforced `require-trusted-types-for 'script'`, a plain string is a `TypeError` at
 `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `setHTMLUnsafe`, `DOMParser.parseFromString`,
 `Document.parseHTMLUnsafe`, `HTMLScriptElement.text`, `textContent` of an HTML `<script>`, and
-`HTMLScriptElement.src`, unless the default policy converts it (its exceptions propagate; null or
+`HTMLScriptElement.src`, and at `setAttribute` of an event handler content attribute (`on*`, any
+case, any element: `TrustedScript`, sink `Element on...`) or of an HTML `<iframe>`'s `srcdoc`
+(`TrustedHTML`, sink `HTMLIFrameElement srcdoc`), checked before the attribute changes, unless
+the default policy converts it (its exceptions propagate; null or
 undefined is a refusal). String timer handlers are checked as script sinks and then refused as
 before (they are never compiled). `eval` and `Function` are checked after `'unsafe-eval'`, so a
 `TrustedScript` never lifts that refusal, and a trusted script URL is still loaded only if
@@ -1154,10 +1157,10 @@ Deviations: Boa's compilation hook sees strings, not the arguments (no HostGetCo
 `eval(trustedScript)` returns the object unevaluated, and compilation (and a script-inserted
 script) is trusted when its source equals trusted data made in this context: a string equal to
 code a policy already approved passes. `document.write` and `innerText` are not bound, so they are not
-sinks. Known gap: `iframe` `srcdoc` has no IDL property, but `setAttribute('srcdoc', string)` loads
-a document whose parser-inserted scripts can run, unchecked by Trusted Types (the frame's own CSP
-still applies); event handler attributes set by `setAttribute` are not checked
-(handler compilation follows `script-src-attr` as before). `Function` without parameters reaches
+sinks; `iframe` has no `srcdoc` IDL property and there is no `setAttributeNS`, no writable `Attr`
+and no SVG script execution, so `setAttribute` is the only attribute sink (`toggleAttribute` can
+only set an empty value). `setAttribute('src')` on a script is checked when the script is
+prepared, not when it is set. `Function` without parameters reaches
 the default policy as `eval` with its body. Reports carry a sample (sink name and 40 characters,
 or 40 characters of a policy name) only if the policy's script source list has
 `'report-sample'` and the caller is attributed and not muted. `emptyScript` counts as trusted

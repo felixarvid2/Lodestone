@@ -2413,14 +2413,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [x] (claude session) Expose content-visibility subtree skipping in CSS and layout, including
   the skipped state of auto containers for checkVisibility({contentVisibilityAuto:true}).
   Paint, hit testing and the CSSOM use the same viewport plus one viewport of overscan.
-- [ ] (claude session) Apply Trusted Types to attribute sinks: `setAttribute`, `setAttributeNS`,
+- [x] (claude session) Apply Trusted Types to attribute sinks: `setAttribute`, `setAttributeNS`,
   `Attr.value`, `setAttributeNode` and `NamedNodeMap.setNamedItem` must run "get Trusted
   Types-compliant attribute value" with the types `trustedTypes.getAttributeType` reports (`on*`
   event handler content attributes: `TrustedScript`; iframe `srcdoc`: `TrustedHTML`, also the
   `srcdoc` property; SVG script `href`: `TrustedScriptURL`), through `trusted::compliant` and the
-  default policy, before the attribute changes. Today `setAttribute('onclick', string)` installs a
-  handler that runs under `require-trusted-types-for 'script'`. A future `document.write` binding
-  must check its HTML too. Tests through `lodestone` (`trusted_types.rs`).
+  default policy, before the attribute changes. Tests through `lodestone` (`trusted_types.rs`).
+  Done: `setAttribute` (`lode_js::dom::node::attribute_sink`) checks `on*` handlers and HTML
+  iframe `srcdoc` before the change. `setAttributeNS`, writable `Attr` nodes, the `srcdoc`
+  property and SVG script execution do not exist, so they have nothing to check; a future
+  binding for any of them, or for `document.write`, must use the same check.
 - [x] (claude session) Route form target and submitter formtarget in the native navigation
   planner when host-approved browsing context targets are available. Keep the existing CSP,
   sandbox and navigation checks. Part 26 reflects the attributes in script and retains the
@@ -3680,8 +3682,8 @@ tasks come first.
   Done: `lode-js` `dom/trusted.js` and `dom/trusted.rs` on the CSP core's directives (part 17
   item); every listed sink is checked (`trusted_types.rs`), and script `innerText` or text nodes
   are caught when the script is prepared. `document.write` has no binding at all, so it has
-  nothing to check yet. Attribute sinks (`on*` handlers, `srcdoc`) are the part 17
-  `(claude session)` item "Apply Trusted Types to attribute sinks".
+  nothing to check yet. Attribute sinks (`on*` handlers, `srcdoc`): see the part 17 item
+  "Apply Trusted Types to attribute sinks".
 - [x] (claimed: claude) The Sanitizer API: `Element.setHTML`, `ShadowRoot`-free `Document.parseHTML`, and
   `Sanitizer` with its configuration (`elements`, `removeElements`, `replaceWithChildrenElements`,
   `attributes`, `removeAttributes`, `comments`, `dataAttributes`) on top of a baseline that always

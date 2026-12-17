@@ -241,11 +241,39 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         ));
     }
     let name = arg_string(args, 0, ctx)?;
-    let value = arg_string(args, 1, ctx)?;
+    let (id, shared) = this_element(this)?;
+    let sink = read(&shared, id, |d| attribute_sink(d, id, &name))?;
+    let value = match sink {
+        // "Get Trusted Types-compliant attribute value": before anything changes.
+        Some((kind, sink)) => match super::trusted::compliant(ctx, &args[1], kind, &sink)? {
+            Some(v) => v.to_std_string_escaped(),
+            None => arg_string(args, 1, ctx)?,
+        },
+        None => arg_string(args, 1, ctx)?,
+    };
+    // The default policy and string conversions are page code: resolve the receiver again.
     let (id, shared) = this_element(this)?;
     valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
     set_named_attribute(&shared, id, &name, &value)?;
     Ok(JsValue::undefined())
+}
+
+/// The Trusted Types sink of setting the attribute `name` of `id` (Trusted Types, "get Trusted
+/// Types-compliant attribute value"): an event handler content attribute takes a
+/// `TrustedScript` (sink `Element on...`), an HTML iframe's `srcdoc` a `TrustedHTML` (sink
+/// `HTMLIFrameElement srcdoc`). Script `src` is checked when the script is prepared.
+fn attribute_sink(d: &Document, id: NodeId, name: &str) -> Option<(super::trusted::Kind, String)> {
+    let e = d.element(id)?;
+    let lower = name.to_ascii_lowercase();
+    if super::event_handlers::handler_type(&lower).is_some() {
+        return Some((super::trusted::Kind::Script, format!("Element {lower}")));
+    }
+    (e.namespace == Namespace::Html && e.name == "iframe" && lower == "srcdoc").then(|| {
+        (
+            super::trusted::Kind::Html,
+            "HTMLIFrameElement srcdoc".to_owned(),
+        )
+    })
 }
 
 pub(super) fn set_named_attribute(

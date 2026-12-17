@@ -463,3 +463,89 @@ fn a_default_policy_conversion_for_a_timer_is_not_trusted_elsewhere() {
         assert_eq!(lines, ["timer TypeError", "eval EvalError EvalError"]);
     });
 }
+
+#[test]
+fn event_handler_and_srcdoc_attributes_need_trusted_values() {
+    big_stack(|| {
+        let html = format!(
+            r#"<body><div id=d></div><script>{HELPERS}
+            const d = document.getElementById('d'), i = document.createElement('iframe');
+            console.log([
+                err(() => d.setAttribute('onclick', 'console.log("string handler ran")')),
+                err(() => d.setAttribute('ONCLICK', 'console.log("upper handler ran")')),
+                err(() => i.setAttribute('srcdoc', '<p>x')),
+                err(() => i.setAttribute('SrcDoc', '<p>x')),
+                err(() => d.setAttribute('title', 'plain')),
+                err(() => document.createElement('div').setAttribute('srcdoc', '<p>x')),
+            ].join(), d.hasAttribute('onclick'), i.hasAttribute('srcdoc'));
+            d.click();
+            console.log(err(() => i.setAttribute('srcdoc', p.createHTML('<p>y'))), i.getAttribute('srcdoc'));
+            console.log(err(() => d.setAttribute('onclick', p.createScript('console.log("trusted handler ran")'))));
+            d.click();
+            </script>"#
+        );
+        let headers = [(
+            "Content-Security-Policy",
+            "script-src 'self' 'unsafe-inline'; require-trusted-types-for 'script'",
+        )];
+        let (lines, _) = run(&html, &headers);
+        assert_eq!(
+            lines,
+            [
+                "TypeError,TypeError,TypeError,TypeError,none,none false false",
+                "none <p>y",
+                "none",
+                "trusted handler ran"
+            ]
+        );
+        // Without the requirement strings work as before.
+        let (lines, _) = run(
+            &html,
+            &[(
+                "Content-Security-Policy",
+                "script-src 'self' 'unsafe-inline'",
+            )],
+        );
+        assert_eq!(
+            lines,
+            [
+                "none,none,none,none,none,none true true",
+                "upper handler ran",
+                "none <p>y",
+                "none",
+                "trusted handler ran"
+            ]
+        );
+    });
+}
+
+#[test]
+fn the_default_policy_converts_attribute_values_with_the_sink_name() {
+    big_stack(|| {
+        let html = r#"<body><div id=d></div><script>
+            trustedTypes.createPolicy('default', {
+                createScript: (s, type, sink) => (console.log(type, sink), s.replace('bad', 'good')),
+                createHTML: (s, type, sink) => (console.log(type, sink), null) });
+            const d = document.getElementById('d');
+            d.setAttribute('onclick', 'console.log("bad")');
+            d.click();
+            try { document.createElement('iframe').setAttribute('srcdoc', '<p>') } catch (e) { console.log(e.name) }
+            </script>"#;
+        let (lines, _) = run(
+            html,
+            &[(
+                "Content-Security-Policy",
+                "script-src 'self' 'unsafe-inline'; require-trusted-types-for 'script'",
+            )],
+        );
+        assert_eq!(
+            lines,
+            [
+                "TrustedScript Element onclick",
+                "good",
+                "TrustedHTML HTMLIFrameElement srcdoc",
+                "TypeError"
+            ]
+        );
+    });
+}

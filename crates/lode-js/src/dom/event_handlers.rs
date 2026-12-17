@@ -155,7 +155,7 @@ pub fn is_handler_attribute(name: &str) -> bool {
 }
 
 /// The event type of the handler content attribute `name`.
-fn handler_type(name: &str) -> Option<&'static str> {
+pub(super) fn handler_type(name: &str) -> Option<&'static str> {
     let rest = name.get(..2).filter(|p| p.eq_ignore_ascii_case("on"))?;
     let rest = &name[rest.len()..];
     HANDLER_EVENTS
