@@ -58,6 +58,7 @@
     }
     let count=0,defaultPolicy=null;
     const emptyHTML=make(TrustedHTML,""),emptyScript=make(TrustedScript,"");
+    madeScript(1,"");
     function check(receiver){if(receiver!==factory)fail()}
     function callback(fn){if(fn!==undefined&&typeof fn!=="function")fail();return fn}
     class TrustedTypePolicyFactory{

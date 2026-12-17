@@ -150,6 +150,12 @@ fn every_sink_refuses_a_string_and_accepts_its_trusted_type() {
         is(c, "err(() => { m.innerHTML = null })", "TypeError");
         // A refused assignment changed nothing.
         is(c, "s.src", "https://a.test/x.js");
+        // The engine's own markup is not a sink.
+        is(
+            c,
+            "document.implementation.createHTMLDocument('t').title",
+            "t",
+        );
         // Other elements' text and non-sink attributes are unaffected.
         is(c, "m.textContent = 'plain'; m.textContent", "plain");
         is(c, "s.type = 'module'; s.type", "module");
@@ -175,6 +181,14 @@ fn dynamic_compilation_needs_a_trusted_script_and_still_needs_unsafe_eval() {
             c,
             "err(() => Function('b', p.createScript('return b')))",
             "EvalError",
+        );
+        // Deviation (Boa's hook sees strings only): a plain string equal to the data of a
+        // TrustedScript made in this context compiles, as the trusted value itself would.
+        is(c, "String(Function('a', 'return a * 2')(5))", "10");
+        is(
+            c,
+            "String(Function(trustedTypes.emptyScript)())",
+            "undefined",
         );
         // eval of a TrustedScript returns it unevaluated (Boa has no HostGetCodeForEval).
         is(
@@ -303,9 +317,10 @@ fn violations_are_reported_in_the_page_and_report_only_refuses_nothing() {
         is(
             c,
             "events.join(';')",
-            "require-trusted-types-for,trusted-types-sink,report,Element innerHTML|<b>x</b>;\
-             trusted-types,trusted-types-policy,report,n;\
-             require-trusted-types-for,trusted-types-sink,report,eval|2",
+            // No sample: this script has no attributed location (see the `lodestone` test).
+            "require-trusted-types-for,trusted-types-sink,report,;\
+             trusted-types,trusted-types-policy,report,;\
+             require-trusted-types-for,trusted-types-sink,report,",
         );
     });
     page(enforced(), |c| {

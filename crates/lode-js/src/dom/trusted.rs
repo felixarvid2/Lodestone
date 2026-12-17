@@ -226,6 +226,8 @@ fn report(
     reports: &[TrustedTypesReport],
     sample: impl Fn() -> String,
 ) -> bool {
+    // A muted or unattributed caller discloses no sample, whatever the policy asks.
+    let attributed = super::reporting::attributed(ctx);
     for r in reports {
         super::reporting::push_violation(
             ctx,
@@ -233,7 +235,7 @@ fn report(
                 directive,
                 blocked: blocked.into(),
                 original: r.original.clone(),
-                sample: if r.report_sample {
+                sample: if r.report_sample && attributed {
                     sample()
                 } else {
                     String::new()
@@ -246,11 +248,17 @@ fn report(
     reports.iter().any(|r| !r.report_only)
 }
 
+/// `sink|` and the first 40 characters of `value`, within the report queue's 160 bytes.
 fn sample(sink: &str, value: &JsString) -> String {
-    let text: String = char::decode_utf16(value.iter().take(40))
-        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect();
-    format!("{sink}|{text}")
+    let mut out = format!("{sink}|");
+    for c in char::decode_utf16(value.iter().take(40)) {
+        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+        if out.len() + c.len_utf8() > 160 {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// "Get Trusted Type compliant string" for a sink that expects `kind`. `Ok(None)`: no policy

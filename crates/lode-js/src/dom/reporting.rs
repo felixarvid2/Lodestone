@@ -110,6 +110,13 @@ pub(super) fn handler_denied(ctx: &Context, src: &str) {
     q.rows.borrow_mut().push(row);
 }
 
+/// Whether the running script is attributed and not muted: only then may a report carry a
+/// sample of what it passed (the rule of [`eval_denied`]).
+pub(super) fn attributed(ctx: &Context) -> bool {
+    ctx.get_data::<crate::event_loop::CurrentLocation>()
+        .is_some_and(|loc| loc.0.borrow().as_ref().is_some_and(|l| !l.muted))
+}
+
 /// Queues one violation found inside the context (Trusted Types), within the queue cap.
 pub(super) fn push_violation(ctx: &Context, row: PolicyViolation) {
     let Some(q) = ctx.get_data::<Violations>() else {

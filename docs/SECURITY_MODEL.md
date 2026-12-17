@@ -1147,7 +1147,9 @@ bound, so they are not sinks; event handler attributes set by `setAttribute` are
 (handler compilation follows `script-src-attr` as before). `Function` without parameters reaches
 the default policy as `eval` with its body. Reports carry a sample (sink name and 40 characters,
 or 40 characters of a policy name) only if the policy's script source list has
-`'report-sample'`.
+`'report-sample'` and the caller is attributed and not muted. `emptyScript` counts as trusted
+data once the binding is installed. `createHTMLDocument` parses engine markup through a private
+hook, never through the sink.
 
 Caps: 64 names (or keywords) per `trusted-types` directive and 256 bytes per name (over either,
 no policy may be created); a `require-trusted-types-for` value over 64 tokens or with a token over
