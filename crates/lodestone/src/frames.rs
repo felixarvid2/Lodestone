@@ -2971,6 +2971,11 @@ impl FrameDoc {
         let mut font_net = env.font_net.clone();
         font_net.policy = policy.clone();
         font_net.top_url = top_url;
+        // `blob:` fonts resolve in the frame document's own store, never the page's.
+        font_net.blobs = script
+            .as_ref()
+            .and_then(crate::frame_script::FrameScript::blob_store)
+            .map(|store| (store, origin.clone()));
         let mut fonts = fonts::PageFonts::for_frame(
             cx.fonts,
             &origin_url,

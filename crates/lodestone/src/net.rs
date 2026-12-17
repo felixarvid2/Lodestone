@@ -377,6 +377,7 @@ impl NetState {
             hub: Arc::clone(&self.hub),
             tx: self.font_tx.clone(),
             top_url: None,
+            blobs: None,
         }
     }
 

@@ -3675,6 +3675,11 @@ impl View {
         });
         let mut font_net = self.net.font_net();
         font_net.policy = policy.clone();
+        // `blob:` fonts resolve in the document's own store, like its images.
+        font_net.blobs = script
+            .as_ref()
+            .and_then(|h| h.fetch.as_ref())
+            .map(|f| (f.blob_store(), origin.clone()));
         let mut fonts = fonts::PageFonts::new(
             &self.fonts,
             &url,

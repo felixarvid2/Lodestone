@@ -2667,6 +2667,23 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   workers (each with its own origin and CSP check), and `Blob` request bodies for `fetch` and XHR.
   From the review of the frame work: the comment on `FrameSheets.base` goes stale when a
   frame's `<base>` changes, and image fetches can start again after `View::stop`.
+  Done (claude session): `Blob`/`File` request bodies were already in place (type default,
+  1 MiB cap, a non-safelisted type forces a preflight; `script_fetch.rs`
+  `binary_uploads_*` and `binary_request_limits_*`; a gap test for the untyped default, an XHR
+  preflight and the 1 MiB blob cap, which keeps every blob body under the request cap). Classic and module scripts (and
+  imports), stylesheets (and `@import`) and `@font-face` resolve `blob:` URLs in the
+  document's own store only (frames in theirs), under `script-src`/`style-src`/`font-src`
+  with an explicit `blob:` source, the embedder policy, the caps, the type rules and SRI;
+  the result is same-origin with the document. A link keeps a sheet whose URL is revoked
+  after it loaded; other new uses fail (`tests/blob_urls.rs`). The `FrameSheets.base` comment
+  now says it is the build-time base. Remaining: `blob:` frames (`frame-src`, the frame
+  document taking the blob's origin) and workers; `FontFace` objects with a `blob:` source
+  string. Image fetches after `View::stop`: audited, not reproduced. `cancel_pending` cancels
+  and drains the running jobs, keeps the given-up URLs failed, and drops late results by
+  request id. A new fetch after a stop comes only from a new source: a script insertion
+  (timers keep running by design), a `srcset` choice on resize, or a background first laid
+  out after the stop. Whether a stop should also refuse those is a policy decision still to
+  make; it needs a test with a call count across stop, pump, resize and a frame refresh.
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`

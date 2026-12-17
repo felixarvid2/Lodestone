@@ -457,15 +457,17 @@ fn blob_scripts_run_from_the_own_store_under_csp_types_and_sri() {
 fn frames_cannot_run_blob_scripts_of_their_parent() {
     big_stack(|| {
         let mock = page(
-            r#"<script>
-            window.mine=URL.createObjectURL(new Blob(["console.log('parent script in frame')"],{type:"text/javascript"}));
-            </script>
-            <iframe srcdoc="<script>
+            r#"<body><script>
+            const mine=URL.createObjectURL(new Blob(["console.log('parent script in frame')"],{type:"text/javascript"}));
+            const f=document.createElement("iframe");
+            f.setAttribute("srcdoc",`<script>
                 const run=(tag,src)=>{const s=document.createElement('script');
-                    s.onerror=()=>console.log(tag+' error');s.src=src;document.body.append(s);};
-                run('own',URL.createObjectURL(new Blob([&quot;console.log('frame own')&quot;],{type:'text/javascript'})));
-                console.log(parent.mine.slice(0,22));run('parent',parent.mine);
-            </script>"></iframe>"#,
+                    s.onerror=()=>console.log(tag+' error');s.src=src;document.documentElement.append(s);};
+                run('own',URL.createObjectURL(new Blob(["console.log('frame own')"],{type:'text/javascript'})));
+                console.log('${mine}'.slice(0,20));run('parent','${mine}');
+            <\/script>`);
+            document.body.append(f);
+            </script>"#,
         );
         let mut v = view(mock, true);
         assert_eq!(
@@ -697,6 +699,52 @@ fn own_blob_images_keep_a_canvas_origin_clean() {
         assert_eq!(
             wait(&mut v, 1),
             ["SecurityError SecurityError SecurityError SecurityError"]
+        );
+    })
+}
+
+const FONT: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSerif.ttf");
+
+/// A page that fetches a font, declares it from a `blob:` URL (revoked first when `revoke`)
+/// and uses it; returns the font loader's (loaded, failed) counts.
+fn blob_font(csp: &str, revoke: bool) -> (usize, usize) {
+    let html = format!(
+        r#"<meta http-equiv="Content-Security-Policy" content="{csp}">
+        <body><p style="font-family:W">text</p><script>
+        fetch("/f.ttf").then(r=>r.blob()).then(b=>{{
+            const u=URL.createObjectURL(b);
+            if({revoke})URL.revokeObjectURL(u);
+            const s=document.createElement("style");
+            s.textContent="@font-face{{font-family:W;src:url("+u+")}}";
+            document.head.append(s);
+            console.log("declared");
+        }});
+        </script>"#
+    );
+    let mock = page(&html);
+    mock.respond(
+        "https://a.test/f.ttf",
+        200,
+        &[("Content-Type", "font/ttf")],
+        FONT,
+    );
+    let mut v = view(mock, true);
+    assert_eq!(wait(&mut v, 1), ["declared"]);
+    let stats = v.font_stats();
+    (stats.loaded, stats.failed)
+}
+
+#[test]
+fn blob_fonts_load_from_the_own_store_under_csp() {
+    big_stack(|| {
+        let allow = "script-src 'unsafe-inline'; connect-src 'self'; font-src blob:";
+        assert_eq!(blob_font(allow, false), (1, 0));
+        assert_eq!(blob_font(allow, true), (0, 1), "revoked");
+        let refuse = "script-src 'unsafe-inline'; connect-src 'self'; font-src 'self' *";
+        assert_eq!(
+            blob_font(refuse, false),
+            (0, 1),
+            "'self' and * do not match blob:"
         );
     })
 }
