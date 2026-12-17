@@ -44,7 +44,7 @@
 //! intrinsic widths are the horizontal ones).
 
 use lode_css::{
-    ComputedStyle, ContainerType, ContentVisibility, Direction, Display, Edges, Float,
+    BoxSizing, ComputedStyle, ContainerType, ContentVisibility, Direction, Display, Edges, Float,
     InitialLetter, LengthPercentageAuto, Position, SharedStyle, SizeKeyword, TextEmphasisStyle,
     TextOrientation, TextOverflow, UnicodeBidi, WritingMode,
 };
@@ -52,11 +52,11 @@ use lode_dom::{Document, NodeData};
 use lode_text::ShapedGlyph;
 
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, resolve_margin, resolve_size,
-    solve_width,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Fallback, Flow, content_min_size,
+    content_size, resolve_lp, resolve_margin, resolve_size, solve_width,
 };
-use crate::box_gen::{BoxContent, BoxNode, InlineItem, MAX_DEPTH, OpenItem};
-use crate::text_system::{TextSystem, finite, non_negative};
+use crate::box_gen::{BoxContent, BoxExtra, BoxNode, InlineItem, MAX_DEPTH, OpenItem};
+use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::{BoxKind, EdgeSizes, LayoutBox, LineBox, Point, Rect};
 
 /// Most boxes in the subtree of one vertical box handled by this module (the subtree is copied
@@ -182,9 +182,17 @@ fn eligible(
     ]
     .iter()
     .all(|k| **k == SizeKeyword::None);
+    let ok_mode = s.writing_mode == mode
+        || s.writing_mode == WritingMode::HorizontalTb
+        || mode == WritingMode::HorizontalTb;
+    let next_mode = if mode == WritingMode::HorizontalTb {
+        WritingMode::HorizontalTb
+    } else {
+        s.writing_mode
+    };
     let plain = matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
         && s.display == Display::Block
-        && s.writing_mode == mode
+        && ok_mode
         && s.direction == Direction::Ltr
         && s.position == Position::Static
         && s.float == Float::None
@@ -209,8 +217,10 @@ fn eligible(
     match &b.content {
         BoxContent::Blocks(children) => children
             .iter()
-            .all(|c| eligible(c, mode, doc, budget, depth + 1)),
-        BoxContent::Inline(items) => items.iter().all(|i| eligible_item(i, mode, doc, budget)),
+            .all(|c| eligible(c, next_mode, doc, budget, depth + 1)),
+        BoxContent::Inline(items) => items
+            .iter()
+            .all(|i| eligible_item(i, s.writing_mode, doc, budget)),
     }
 }
 
@@ -219,7 +229,7 @@ fn eligible(
 #[derive(Copy, Clone)]
 struct RootBasis {
     width: f32,
-    height: Option<f32>,
+    height: f32,
 }
 
 /// A size as a pixel length, `auto` when it does not resolve.
@@ -236,7 +246,7 @@ fn transposed_style(
     root: Option<RootBasis>,
 ) -> SharedStyle {
     let mut s = src.clone();
-    s.writing_mode = WritingMode::HorizontalTb;
+    s.writing_mode = src.writing_mode;
     s.padding = to_logical(&src.padding, mode);
     s.border_width = to_logical(&src.border_width, mode);
     s.border_style = to_logical(&src.border_style, mode);
@@ -261,11 +271,11 @@ fn transposed_style(
                 left: m(&src.margin.top),
                 right: m(&src.margin.bottom),
             };
-            s.width = px(&src.height, r.height);
+            s.width = px(&src.height, Some(r.height));
             s.height = px(&src.width, Some(r.width));
-            s.min_width = px(&src.min_height, r.height);
+            s.min_width = px(&src.min_height, Some(r.height));
             s.min_height = px(&src.min_width, Some(r.width));
-            s.max_width = px(&src.max_height, r.height);
+            s.max_width = px(&src.max_height, Some(r.height));
             s.max_height = px(&src.max_width, Some(r.width));
         }
     }
@@ -301,6 +311,31 @@ fn transpose_item(item: &InlineItem, mode: WritingMode) -> Option<InlineItem> {
 
 /// The transposed copy of the subtree of `b` (checked by [`eligible`], so depth is bounded).
 fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<BoxNode> {
+    if b.style.writing_mode != mode {
+        // An orthogonal child (horizontal-tb inside a vertical subtree): the parent's block
+        // flow gets its outer style in the vertical layout space, and its own subtree is
+        // laid out in physical axes when it is reached.
+        if b.style.writing_mode != WritingMode::HorizontalTb {
+            return None;
+        }
+        let mut style = transposed_style(&b.style, mode, root);
+        {
+            let mut s = (*style).clone();
+            s.writing_mode = b.style.writing_mode;
+            style = SharedStyle::new(s);
+        }
+        return Some(BoxNode {
+            kind: b.kind,
+            node: b.node,
+            order: b.order,
+            style,
+            content: BoxContent::Blocks(Vec::new()),
+            extra: Some(Box::new(BoxExtra::Orthogonal(clone_tree(b)))),
+            abs: Vec::new(),
+            inline_relative: None,
+            first_line: None,
+        });
+    }
     let content = match &b.content {
         BoxContent::Blocks(children) => {
             let mut out = Vec::with_capacity(children.len());
@@ -328,6 +363,79 @@ fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<
         inline_relative: None,
         first_line: None,
     })
+}
+
+/// A copy of `b` with its styles unchanged (for an orthogonal child's physical subtree).
+fn clone_tree(b: &BoxNode) -> BoxNode {
+    let content = match &b.content {
+        BoxContent::Blocks(children) => {
+            BoxContent::Blocks(children.iter().map(clone_tree).collect())
+        }
+        BoxContent::Inline(items) => BoxContent::Inline(items.iter().map(clone_item).collect()),
+    };
+    BoxNode {
+        kind: b.kind,
+        node: b.node,
+        order: b.order,
+        style: b.style.clone(),
+        content,
+        extra: None,
+        abs: Vec::new(),
+        inline_relative: None,
+        first_line: None,
+    }
+}
+
+/// One inline item copied with its style unchanged.
+fn clone_item(item: &InlineItem) -> InlineItem {
+    match item {
+        InlineItem::Text {
+            node,
+            style,
+            generated,
+            first_line,
+        } => InlineItem::Text {
+            node: *node,
+            style: style.clone(),
+            generated: generated.clone(),
+            first_line: first_line.clone(),
+        },
+        InlineItem::Open(o) => InlineItem::Open(Box::new(OpenItem {
+            node: o.node,
+            style: o.style.clone(),
+            alpha: o.alpha,
+            first_line: o.first_line.clone(),
+            abs: o.abs,
+        })),
+        InlineItem::Close => InlineItem::Close,
+        InlineItem::LineBreak => InlineItem::LineBreak,
+        InlineItem::Atomic(a) => InlineItem::Atomic(Box::new(crate::box_gen::AtomicItem {
+            node: clone_tree(&a.node),
+            wrap: a.wrap,
+            intrinsic: std::cell::Cell::new(a.intrinsic.get()),
+        })),
+    }
+}
+
+/// A copy of `b` whose root style is `style` and whose descendants are unchanged.
+fn clone_with_style(b: &BoxNode, style: SharedStyle) -> BoxNode {
+    let content = match &b.content {
+        BoxContent::Blocks(children) => {
+            BoxContent::Blocks(children.iter().map(clone_tree).collect())
+        }
+        BoxContent::Inline(items) => BoxContent::Inline(items.iter().map(clone_item).collect()),
+    };
+    BoxNode {
+        kind: b.kind,
+        node: b.node,
+        order: b.order,
+        style,
+        content,
+        extra: None,
+        abs: Vec::new(),
+        inline_relative: None,
+        first_line: None,
+    }
 }
 
 /// Maps the logical layout of a transposed subtree to physical coordinates.
@@ -455,9 +563,80 @@ impl Mapper {
 }
 
 impl<T: TextSystem> BlockLayout<'_, T> {
-    /// Lays out the vertical block container `b` (see the module comment) in normal flow of a
-    /// horizontal parent whose content box is `cb`, after content ending at `y` with `incoming`
-    /// margins. `None` when `b` is not supported here; the caller lays it out horizontally.
+    /// Lays out the orthogonal box `b` whose writing mode differs from the current layout
+    /// space `from` (`None` for physical axes, `Some(mode)` inside a transposed vertical
+    /// subtree). `None` when `b` is not supported here.
+    pub(crate) fn layout_orthogonal<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        from: Option<WritingMode>,
+        to: Option<WritingMode>,
+    ) -> Option<Box<BlockResult<'b>>> {
+        match (from, to) {
+            (None, Some(_)) => self.layout_vertical(b, cb, y, incoming),
+            (Some(mode), None) => self.layout_reverse(b, cb, y, incoming, mode),
+            _ => None,
+        }
+    }
+
+    /// The used content inline size of an orthogonal block container whose inline size is
+    /// `auto` and whose available inline space is indefinite (CSS Writing Modes 4 §7.3.2):
+    /// `min(max-content, max(min-content, constraint))`, clamped by `min-*` / `max-*` of the
+    /// box's inline axis.
+    fn shrink_inline(&self, node: &BoxNode, available: f32) -> f32 {
+        let s = &node.style;
+        let edges = resolve_lp(&s.padding.left, available)
+            + resolve_lp(&s.padding.right, available)
+            + non_negative(s.border_width.left)
+            + non_negative(s.border_width.right);
+        let margins = resolve_margin(&s.margin.left, available).unwrap_or(0.0)
+            + resolve_margin(&s.margin.right, available).unwrap_or(0.0);
+        let constraint = non_negative(available - edges - margins);
+        let intr = self.content_intrinsic(node);
+        let content = non_negative(intr.max.min(intr.min.max(constraint)));
+        let min =
+            content_min_size(&s.min_width, Some(available), edges, s.box_sizing).unwrap_or(0.0);
+        let max =
+            content_size(&s.max_width, Some(available), edges, s.box_sizing).unwrap_or(MAX_COORD);
+        non_negative(content.min(max).max(min))
+    }
+
+    /// Lays out each orthogonal child in the transposed subtree `node` once to learn its
+    /// used block size (its inline size in the vertical layout space) and records it in its
+    /// style's `width`, so that intrinsic sizing sees it (CSS Writing Modes 4 §7.3).
+    fn measure_orthogonal(&self, node: &mut BoxNode, mode: WritingMode, cb: ContainingBlock) {
+        if matches!(node.extra.as_deref(), Some(BoxExtra::Orthogonal(_))) {
+            if let Some(r) = self.layout_reverse(node, cb, 0.0, CollapsedMargin::default(), mode) {
+                let w = r.layout.dimensions.border_box().width;
+                let mut s = (*node.style).clone();
+                s.width = LengthPercentageAuto::Px(w);
+                node.style = SharedStyle::new(s);
+            }
+            return;
+        }
+        if let BoxContent::Blocks(children) = &mut node.content {
+            for c in children {
+                self.measure_orthogonal(c, mode, cb);
+            }
+        }
+    }
+
+    /// Sets the inline size property of `style` to a content-box `content` (respecting
+    /// `box-sizing`, with `edges` the inline padding and border).
+    fn set_inline_size(style: &mut ComputedStyle, content: f32, edges: f32) {
+        let prop = match style.box_sizing {
+            BoxSizing::ContentBox => content,
+            BoxSizing::BorderBox => non_negative(content + edges),
+        };
+        style.width = LengthPercentageAuto::Px(prop);
+    }
+
+    /// Lays out the vertical block container `b` in normal flow of a horizontal parent
+    /// (physical axes) whose content box is `cb`, after content ending at `y` with
+    /// `incoming` margins. `None` when `b` is not supported here.
     pub(crate) fn layout_vertical<'b>(
         &self,
         b: &'b BoxNode,
@@ -466,7 +645,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
     ) -> Option<Box<BlockResult<'b>>> {
         let mode = b.style.writing_mode;
-        if !self.floats.borrow().is_empty() {
+        if !mode.is_vertical() || !self.floats.borrow().is_empty() {
             return None;
         }
         let mut budget = Budget {
@@ -477,21 +656,60 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if !eligible(b, mode, self.doc, &mut budget, 0) {
             return None;
         }
+        // The inline size of the container: the block size of its containing block when
+        // definite, else the fallback available size (CSS Writing Modes 4 §7.3.1).
+        let available = non_negative(cb.height.unwrap_or(cb.fallback.block));
         let basis = RootBasis {
             width: cb.width,
-            height: cb.height,
+            height: available,
         };
-        let transposed = transpose(b, mode, Some(basis))?;
-        // The inline size of the container: the height of its containing block.
-        let available = non_negative(cb.height.unwrap_or(self.icb_height));
+        let mut transposed = transpose(b, mode, Some(basis))?;
+        // `inline-size: auto` in an indefinite available inline space auto-sizes
+        // (CSS Writing Modes 4 §7.3.2); with a definite space it fills it.
+        if cb.height.is_none() && matches!(b.style.height, LengthPercentageAuto::Auto) {
+            // An orthogonal child contributes its used block size to the parent's inline
+            // size (CSS Writing Modes 4 §7.3): lay it out once to measure that size.
+            let pseudo = ContainingBlock {
+                x: 0.0,
+                width: available,
+                height: None,
+                rtl: false,
+                fallback: Fallback {
+                    inline: cb.fallback.block,
+                    block: cb.fallback.inline,
+                },
+                scroll: Fallback {
+                    inline: cb.scroll.block,
+                    block: cb.scroll.inline,
+                },
+            };
+            self.measure_orthogonal(&mut transposed, mode, pseudo);
+            let content = self.shrink_inline(&transposed, available);
+            let edges = resolve_lp(&transposed.style.padding.left, available)
+                + resolve_lp(&transposed.style.padding.right, available)
+                + non_negative(transposed.style.border_width.left)
+                + non_negative(transposed.style.border_width.right);
+            let mut style = (*transposed.style).clone();
+            Self::set_inline_size(&mut style, content, edges);
+            transposed.style = SharedStyle::new(style);
+        }
         let logical_cb = ContainingBlock {
             x: 0.0,
             width: available,
             height: Some(cb.width),
             rtl: false,
+            fallback: Fallback {
+                inline: cb.fallback.block,
+                block: cb.fallback.inline,
+            },
+            scroll: Fallback {
+                inline: cb.scroll.block,
+                block: cb.scroll.inline,
+            },
         };
         let depth = self.vertical_depth.replace(self.vertical_depth.get() + 1);
-        let previous = self.vertical_mode.replace(Some(mode));
+        let previous_mode = self.vertical_mode.replace(Some(mode));
+        let previous_space = self.layout_space.replace(Some(mode));
         let laid_out = self.layout_block(
             &transposed,
             logical_cb,
@@ -499,7 +717,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             CollapsedMargin::default(),
             Flow::Root,
         );
-        self.vertical_mode.set(previous);
+        self.layout_space.set(previous_space);
+        self.vertical_mode.set(previous_mode);
         self.vertical_depth.set(depth);
         let mut layout = laid_out.layout;
 
@@ -541,6 +760,239 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             first_baseline: None,
             abs: Vec::new(),
         }))
+    }
+
+    /// Lays out an orthogonal child `b` of a vertical layout space `s_mode`: a horizontal
+    /// physical box in a vertical parent (the reverse of [`Self::layout_vertical`]). `b`'s
+    /// style is in the vertical layout space and its physical subtree is in `extra`.
+    fn layout_reverse<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        s_mode: WritingMode,
+    ) -> Option<Box<BlockResult<'b>>> {
+        if !matches!(b.style.writing_mode, WritingMode::HorizontalTb) {
+            return None;
+        }
+        let source = match b.extra.as_deref() {
+            Some(BoxExtra::Orthogonal(source)) => source,
+            _ => return None,
+        };
+        let available = non_negative(cb.height.unwrap_or(cb.fallback.block));
+        let top = resolve_margin(&b.style.margin.top, cb.width).unwrap_or(0.0);
+        let bottom = resolve_margin(&b.style.margin.bottom, cb.width).unwrap_or(0.0);
+        let left = resolve_margin(&b.style.margin.left, cb.width);
+        let right = resolve_margin(&b.style.margin.right, cb.width);
+        let mut style = (*source.style).clone();
+        style.writing_mode = WritingMode::HorizontalTb;
+        style.margin.top = LengthPercentageAuto::Px(0.0);
+        style.margin.bottom = LengthPercentageAuto::Px(0.0);
+        let (ml, mr) = if s_mode == WritingMode::VerticalRl {
+            (bottom, top)
+        } else {
+            (top, bottom)
+        };
+        style.margin.left = LengthPercentageAuto::Px(ml);
+        style.margin.right = LengthPercentageAuto::Px(mr);
+        if cb.height.is_none() && matches!(source.style.width, LengthPercentageAuto::Auto) {
+            let content = self.shrink_inline(source, available);
+            let edges = resolve_lp(&source.style.padding.left, available)
+                + resolve_lp(&source.style.padding.right, available)
+                + non_negative(source.style.border_width.left)
+                + non_negative(source.style.border_width.right);
+            Self::set_inline_size(&mut style, content, edges);
+        }
+        let node = clone_with_style(source, SharedStyle::new(style));
+        let m_cb = ContainingBlock {
+            x: 0.0,
+            width: available,
+            height: Some(cb.width),
+            rtl: false,
+            fallback: Fallback {
+                inline: cb.fallback.block,
+                block: cb.fallback.inline,
+            },
+            scroll: Fallback {
+                inline: cb.scroll.block,
+                block: cb.scroll.inline,
+            },
+        };
+        let depth = self.vertical_depth.replace(self.vertical_depth.get() + 1);
+        let previous_mode = self.vertical_mode.replace(None);
+        let previous_space = self.layout_space.replace(None);
+        let laid_out = self.layout_block(&node, m_cb, 0.0, CollapsedMargin::default(), Flow::Root);
+        self.layout_space.set(previous_space);
+        self.vertical_mode.set(previous_mode);
+        self.vertical_depth.set(depth);
+        let mut layout = laid_out.layout;
+        let root = layout.dimensions.border_box();
+        let block_extent = root.height;
+        let (left, right) = if matches!(b.style.width, LengthPercentageAuto::Auto) {
+            (left.unwrap_or(0.0), right.unwrap_or(0.0))
+        } else {
+            let (_, l, r) = solve_width(cb.width, 0.0, Some(block_extent), left, right, cb.rtl);
+            (l, r)
+        };
+        let border_y = finite(y + incoming.join(top).resolve());
+        let origin_x = finite(cb.x + left);
+        let mapper = ReverseMapper {
+            mode: s_mode,
+            root,
+            origin_x,
+            border_y,
+        };
+        if !mapper.map(&mut layout, source) {
+            return None;
+        }
+        layout.dimensions.margin = EdgeSizes {
+            top,
+            right,
+            bottom,
+            left,
+        };
+        Some(Box::new(BlockResult {
+            layout,
+            baseline: None,
+            margin_out: CollapsedMargin::new(bottom),
+            collapsed_through: false,
+            first_baseline: None,
+            abs: Vec::new(),
+        }))
+    }
+}
+
+/// Maps a physical layout (of a horizontal child in a vertical parent) to the vertical
+/// layout space's coordinates.
+struct ReverseMapper {
+    mode: WritingMode,
+    /// The child's physical border box (in its own layout coordinates).
+    root: Rect,
+    /// The vertical layout space inline position of the child's border box.
+    origin_x: f32,
+    /// The vertical layout space block position of the child's border box.
+    border_y: f32,
+}
+
+impl ReverseMapper {
+    fn rect(&self, r: Rect) -> Rect {
+        let dx = r.x - self.root.x;
+        let dy = r.y - self.root.y;
+        let y = if self.mode == WritingMode::VerticalRl {
+            finite(self.border_y + self.root.width - dx - r.width)
+        } else {
+            finite(self.border_y + dx)
+        };
+        Rect {
+            x: finite(self.origin_x + dy),
+            y,
+            width: r.height,
+            height: r.width,
+        }
+    }
+
+    fn edges(&self, e: EdgeSizes) -> EdgeSizes {
+        if self.mode == WritingMode::VerticalRl {
+            EdgeSizes {
+                top: e.right,
+                right: e.bottom,
+                bottom: e.left,
+                left: e.top,
+            }
+        } else {
+            EdgeSizes {
+                top: e.left,
+                right: e.bottom,
+                bottom: e.right,
+                left: e.top,
+            }
+        }
+    }
+
+    fn line(&self, line: &mut LineBox, root: Rect) {
+        let lr = line.rect;
+        let dx = lr.x - root.x;
+        let dy = lr.y - root.y;
+        let y = if self.mode == WritingMode::VerticalRl {
+            finite(self.border_y + root.width - dx - lr.width)
+        } else {
+            finite(self.border_y + dx)
+        };
+        let lx = finite(self.origin_x + dy);
+        line.rect = Rect {
+            x: lx,
+            y,
+            width: lr.height,
+            height: lr.width,
+        };
+        line.vertical = true;
+        line.baseline = finite(y + lr.width);
+        for f in &mut line.fragments {
+            let fx = f.origin.x;
+            let fy = f.origin.y;
+            f.origin = Point {
+                x: finite(self.origin_x + fy - root.y),
+                y: finite(y + lr.width - (fx - lr.x)),
+            };
+        }
+        for ib in &mut line.inline_boxes {
+            ib.rect = self.rect(ib.rect);
+            ib.border = self.edges(ib.border);
+        }
+    }
+
+    fn map(&self, l: &mut LayoutBox, orig: &BoxNode) -> bool {
+        let lb = l.dimensions.border_box();
+        let dx = lb.x - self.root.x;
+        let dy = lb.y - self.root.y;
+        let y = if self.mode == WritingMode::VerticalRl {
+            finite(self.border_y + self.root.width - dx - lb.width)
+        } else {
+            finite(self.border_y + dx)
+        };
+        let border_box = Rect {
+            x: finite(self.origin_x + dy),
+            y,
+            width: lb.height,
+            height: lb.width,
+        };
+        let padding = self.edges(l.dimensions.padding);
+        let border = self.edges(l.dimensions.border);
+        let inset = |a: f32, b: f32| (a + b).max(0.0);
+        l.dimensions.content = Rect {
+            x: finite(border_box.x + border.left + padding.left),
+            y: finite(border_box.y + border.top + padding.top),
+            width: non_negative(
+                border_box.width
+                    - inset(border.left, border.right)
+                    - inset(padding.left, padding.right),
+            ),
+            height: non_negative(
+                border_box.height
+                    - inset(border.top, border.bottom)
+                    - inset(padding.top, padding.bottom),
+            ),
+        };
+        l.dimensions.padding = padding;
+        l.dimensions.border = border;
+        l.dimensions.margin = self.edges(l.dimensions.margin);
+        match &orig.content {
+            BoxContent::Blocks(children) => {
+                l.children.len() == children.len()
+                    && l.children
+                        .iter_mut()
+                        .zip(children)
+                        .all(|(child, node)| self.map(child, node))
+            }
+            BoxContent::Inline(_) => {
+                l.children.is_empty()
+                    && l.lines.iter_mut().all(|line| {
+                        self.line(line, self.root);
+                        true
+                    })
+            }
+        }
     }
 }
 

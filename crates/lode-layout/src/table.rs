@@ -1115,12 +1115,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         out: &mut TableOut<'b>,
         bottom: &mut BottomCaptions<'b>,
     ) -> f32 {
-        let cb = ContainingBlock {
-            x: area.x,
-            width: area.width,
-            height: None,
-            rtl: false,
-        };
+        let cb = ContainingBlock::new(area.x, area.width, None, false);
         let top: Vec<&BoxNode> = g
             .captions
             .iter()
@@ -1203,12 +1198,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// `laid`.
     #[inline(never)]
     fn layout_cell<'b>(&self, cell: &CellRef<'b>, column: (f32, f32), laid: &mut Rows<'b>) {
-        let cb = ContainingBlock {
-            x: column.0,
-            width: column.1,
-            height: None,
-            rtl: false,
-        };
+        let cb = ContainingBlock::new(column.0, column.1, None, false);
         let r = self.layout_block(
             cell.node,
             cb,
@@ -1402,12 +1392,7 @@ fn table_assemble<'b, T: TextSystem>(
     } else {
         non_negative(finite(ctx.col_x[columns] - ctx.grid_x))
     };
-    let cb = ContainingBlock {
-        x: ctx.grid_x,
-        width: grid_w,
-        height: None,
-        rtl: false,
-    };
+    let cb = ContainingBlock::new(ctx.grid_x, grid_w, None, false);
     column_backgrounds(ctx, &tops, &rh, &mut out.children);
     let mut group_abs: Vec<PendingAbs<'_>> = Vec::new();
     for group in &ctx.g.groups {

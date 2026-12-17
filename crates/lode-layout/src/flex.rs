@@ -892,12 +892,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cbw: f32,
         cb_height: Option<f32>,
     ) -> Box<Measured<'b>> {
-        let cb = ContainingBlock {
-            x: 0.0,
-            width: cbw,
-            height: cb_height,
-            rtl: false,
-        };
+        let cb = ContainingBlock::new(0.0, cbw, cb_height, false);
         let r = self.layout_block(
             node,
             cb,
@@ -1028,12 +1023,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         self.flex_arrange(&mut fl, cs, area);
 
-        let child_cb = ContainingBlock {
-            x: area.x,
-            width: cbw,
-            height: area.height,
-            rtl: false,
-        };
+        let child_cb = ContainingBlock::new(area.x, cbw, area.height, false);
         let mut children = Vec::with_capacity(fl.items.len());
         let mut first_baseline = None;
         let mut abs = Vec::new();

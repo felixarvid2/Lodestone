@@ -685,12 +685,7 @@ fn layout_atomic<T: TextSystem>(
     cb_height: Option<f32>,
 ) -> Box<PlacedAtomic> {
     let width = atomic_width(engine, a, cbw, cb_height);
-    let cb = ContainingBlock {
-        x: 0.0,
-        width: cbw,
-        height: cb_height,
-        rtl: false,
-    };
+    let cb = ContainingBlock::new(0.0, cbw, cb_height, false);
     let r = engine.layout_block(
         &a.node,
         cb,
@@ -2515,12 +2510,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // `position: relative` offsets (CSS 2.1 §9.4.3), accumulated over the open elements
         // (innermost last, like `self.open`): what the content on the line is moved by. An
         // atomic inline adds its own. The offsets are applied to boxes at the end of the line.
-        let cb = ContainingBlock {
-            x: 0.0,
-            width: self.width,
-            height: self.cb_height,
-            rtl: false,
-        };
+        let cb = ContainingBlock::new(0.0, self.width, self.cb_height, false);
         let mut rel: Vec<(f32, f32)> = Vec::new();
         for &open in &self.open {
             let own = self.open_style(open).map_or((0.0, 0.0), |s| {

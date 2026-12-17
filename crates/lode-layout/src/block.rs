@@ -119,6 +119,41 @@ pub(crate) struct ContainingBlock {
     pub width: f32,
     pub height: Option<f32>,
     pub rtl: bool,
+    /// The fallback available size along the inline and block axes (CSS Writing Modes 4
+    /// §7.3.1), used for an orthogonal child when the block axis size is indefinite.
+    pub fallback: Fallback,
+    /// The nearest ancestor scrollport's inner size (or the initial containing block's),
+    /// along the inline and block axes, passed down to orthogonal descendants.
+    pub scroll: Fallback,
+}
+
+/// A definite size along the inline and block axes (px).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Fallback {
+    pub inline: f32,
+    pub block: f32,
+}
+
+impl ContainingBlock {
+    /// A containing block with the fallback sizes equal to its own size (used by flex,
+    /// grid, table and inline-block contexts, where orthogonal children are not laid out).
+    pub(crate) fn new(x: f32, width: f32, height: Option<f32>, rtl: bool) -> Self {
+        let block = height.unwrap_or(0.0);
+        ContainingBlock {
+            x,
+            width,
+            height,
+            rtl,
+            fallback: Fallback {
+                inline: width,
+                block,
+            },
+            scroll: Fallback {
+                inline: width,
+                block,
+            },
+        }
+    }
 }
 
 /// Most out-of-flow boxes laid out per document; further ones generate no box. Each box is laid
@@ -555,6 +590,9 @@ struct Geometry {
     ratio_grow: bool,
     separated_top: bool,
     separated_bottom: bool,
+    /// The nearest ancestor scrollport's inner size (or the initial containing block's),
+    /// inherited from the containing block.
+    scroll: Fallback,
     /// The box establishes a block formatting context: it has floats of its own and its
     /// content does not see those of the surrounding context.
     bfc: bool,
@@ -748,6 +786,7 @@ fn geometry(
         ratio_grow: false,
         separated_top: false,
         separated_bottom: false,
+        scroll: cb.scroll,
         bfc: false,
         claims: false,
         takes_fixed: false,
@@ -987,15 +1026,15 @@ pub(crate) struct BlockLayout<'a, T> {
     /// The parent tracks of the subgrid boxes being laid out, innermost last
     /// ([`crate::grid::SubgridContext`]).
     pub subgrid: std::cell::RefCell<Vec<crate::grid::SubgridContext>>,
-    /// The height of the initial containing block: the inline size an auto-height vertical box
-    /// takes when its containing block has no definite height (see [`crate::vertical`]).
-    pub icb_height: f32,
     /// Greater than 0 while the transposed copy of a vertical box is laid out: the block cache
     /// is bypassed (its entries are keyed by boxes of the real tree).
     pub vertical_depth: Cell<u32>,
     /// The writing mode of the vertical block whose transposed subtree is being laid out
     /// (`None` outside one): inline layout turns text into vertical columns per fragment.
     pub vertical_mode: Cell<Option<WritingMode>>,
+    /// The layout space: `None` for physical axes, `Some(mode)` while a transposed vertical
+    /// subtree is being laid out in that mode's axes.
+    pub layout_space: Cell<Option<WritingMode>>,
     /// Inline box fragments this layout pass may still create
     /// ([`crate::inline::MAX_INLINE_BOX_FRAGMENTS`]).
     pub inline_box_budget: Cell<usize>,
@@ -1060,6 +1099,8 @@ pub(crate) fn resolve_size(v: &LengthPercentageAuto, base: Option<f32>) -> Optio
 struct Horizontal {
     content_x: f32,
     width: f32,
+    min_w: f32,
+    max_w: Option<f32>,
     padding: (f32, f32),
     border: (f32, f32),
     margin: (f32, f32),
@@ -1269,6 +1310,8 @@ fn horizontal(
         return Horizontal {
             content_x: finite(cb.x + ml + bl + pl),
             width: non_negative(width),
+            min_w: 0.0,
+            max_w: None,
             padding: (pl, resolve_lp(&style.padding.right, cbw)),
             border: (bl, non_negative(style.border_width.right)),
             margin: (ml, resolve_margin(&style.margin.right, cbw).unwrap_or(0.0)),
@@ -1298,6 +1341,8 @@ fn horizontal(
         return Horizontal {
             content_x: finite(cb.x + bl + pl),
             width: non_negative(width - pl - pr - bl - br),
+            min_w: 0.0,
+            max_w: None,
             padding: (pl, pr),
             border: (bl, br),
             margin: (0.0, 0.0),
@@ -1309,6 +1354,8 @@ fn horizontal(
         return Horizontal {
             content_x: finite(a.x + a.margin_h.0 + bl + pl),
             width: a.width,
+            min_w: 0.0,
+            max_w: None,
             padding: (pl, resolve_lp(&style.padding.right, cbw)),
             border: (bl, non_negative(style.border_width.right)),
             margin: a.margin_h,
@@ -1354,6 +1401,8 @@ fn horizontal(
     Horizontal {
         content_x: finite(cb.x + ml + bl + pl),
         width,
+        min_w: non_negative(sizes.min.unwrap_or(0.0)),
+        max_w: sizes.max,
         padding: (pl, pr),
         border: (bl, br),
         margin: (ml, mr),
@@ -1449,6 +1498,41 @@ struct BlockState<'b> {
     outer: Option<Floats>,
 }
 
+/// The fallback available sizes (CSS Writing Modes 4 §7.3.1) and the nearest ancestor
+/// scrollport sizes passed to the children of `b`. The fallback is the smallest of the
+/// containing block's inner max size (floored by its inner min size), the nearest scrollport
+/// (its inner size if definite, else its max size floored by its min size) or, if the box is a
+/// scroll container, and the initial containing block's size.
+fn child_fallback(b: &BoxNode, g: &Geometry) -> (Fallback, Fallback) {
+    let scrolls = !matches!(b.style.overflow_x, Overflow::Visible | Overflow::Clip)
+        || !matches!(b.style.overflow_y, Overflow::Visible | Overflow::Clip);
+    let inf = MAX_COORD;
+    let own_inline = g.h.max_w.map(|m| m.max(g.h.min_w)).unwrap_or(inf);
+    let own_block = g.max_h.map(|m| m.max(g.min_h)).unwrap_or(inf);
+    let (scroll_inline, scroll_block) = if scrolls {
+        let si =
+            g.h.max_w
+                .map_or(g.h.width, |m| g.h.width.min(m))
+                .max(g.h.min_w);
+        let sb = match g.specified_height {
+            Some(h) => h,
+            None => g.max_h.map(|m| m.max(g.min_h)).unwrap_or(inf),
+        };
+        (si, sb)
+    } else {
+        (inf, inf)
+    };
+    let scroll = Fallback {
+        inline: non_negative(g.scroll.inline.min(scroll_inline)),
+        block: non_negative(g.scroll.block.min(scroll_block)),
+    };
+    let fallback = Fallback {
+        inline: non_negative(own_inline.min(scroll.inline)),
+        block: non_negative(own_block.min(scroll.block)),
+    };
+    (fallback, scroll)
+}
+
 impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays out `b` whose margin box starts after content ending at `y`, with
     /// `incoming` margins (previous siblings' bottom margins, or the parent's
@@ -1479,11 +1563,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
-        if matches!(flow, Flow::Normal)
-            && b.style.writing_mode.is_vertical()
-            && let Some(result) = self.layout_vertical(b, cb, y, incoming)
-        {
-            return result;
+        if matches!(flow, Flow::Normal) {
+            let from = self.layout_space.get();
+            let to = b
+                .style
+                .writing_mode
+                .is_vertical()
+                .then_some(b.style.writing_mode);
+            if to != from
+                && let Some(result) = self.layout_orthogonal(b, cb, y, incoming, from, to)
+            {
+                return result;
+            }
         }
         let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
@@ -1988,11 +2079,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // One box per child: growing the vector would move the (large) boxes again and again.
         st.children
             .reserve(range.end.min(boxes.len()).saturating_sub(range.start));
+        let (fallback, scroll) = child_fallback(b, g);
         let child_cb = ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
             height: g.specified_height,
             rtl: b.style.direction == lode_css::Direction::Rtl,
+            fallback,
+            scroll,
         };
         // A float laid out ahead of its turn, with the index of its box.
         let mut ready: Option<(usize, Box<BlockResult<'b>>)> = None;
@@ -2237,6 +2331,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     width: room + tl + tr,
                     height: cb.height,
                     rtl: cb.rtl,
+                    fallback: cb.fallback,
+                    scroll: cb.scroll,
                 };
                 return (narrowed, finite(y - edge));
             }
@@ -2844,12 +2940,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             margin_v: (mt, mb),
             height,
         });
-        let cbk = ContainingBlock {
-            x: cb.x,
-            width: cbw,
-            height: Some(cbh),
-            rtl: false,
-        };
+        let cbk = ContainingBlock::new(cb.x, cbw, Some(cbh), false);
         (flow, cbk, known_y, vertical)
     }
 

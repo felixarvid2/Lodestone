@@ -2693,12 +2693,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         let rows = self.grid_rows(&mut setup, cs, area);
 
-        let child_cb = ContainingBlock {
-            x: area.x,
-            width: cbw,
-            height: area.height,
-            rtl: false,
-        };
+        let child_cb = ContainingBlock::new(area.x, cbw, area.height, false);
         let mut out = FlexOutput {
             children: Vec::with_capacity(setup.items.len()),
             height: non_negative(rows.height),
@@ -2988,12 +2983,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         }
-        let child_cb = ContainingBlock {
-            x: area.x,
-            width: area.width,
-            height: area.height,
-            rtl: false,
-        };
+        let child_cb = ContainingBlock::new(area.x, area.width, area.height, false);
         let mut out = FlexOutput {
             children: Vec::with_capacity(setup.items.len()),
             height: non_negative(height),
@@ -3291,12 +3281,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The logical lane start of every item, for the subgrid context of its rows
         // (`track-reverse` places it at the other end of the lanes axis).
         let mut bases: Vec<usize> = Vec::with_capacity(items.len());
-        let child_cb = ContainingBlock {
-            x: area.x,
-            width: cbw,
-            height: area.height,
-            rtl: false,
-        };
+        let child_cb = ContainingBlock::new(area.x, cbw, area.height, false);
         let mut out = FlexOutput {
             children: Vec::with_capacity(items.len()),
             height: non_negative(height),

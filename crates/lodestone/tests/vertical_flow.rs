@@ -121,3 +121,19 @@ fn mixed_text_orientation_paints_upright_characters_unrotated() {
         let _ = b;
     }
 }
+
+#[test]
+fn an_orthogonal_box_is_sized_by_the_percentage_of_the_fallback_available_size() {
+    // The body's height is auto, so the vertical box's 50% height resolves against the
+    // fallback available size (the viewport's 240px) and its auto side margins centre it.
+    let f = render(&format!(
+        "<!DOCTYPE html><style>{BASE} div{{writing-mode:vertical-rl;width:48px;height:50%;\
+         background:#000;margin-left:auto;margin-right:auto}}</style><div></div>"
+    ));
+    assert!(dark(&f, 100, 60), "the box paints at the centre");
+    assert!(
+        !dark(&f, 100, 150),
+        "the box is 120 tall, not the full viewport"
+    );
+    assert!(!dark(&f, 50, 60), "outside the 48px box");
+}

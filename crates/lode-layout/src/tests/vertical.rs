@@ -72,7 +72,7 @@ fn vertical_lr_stacks_children_from_the_left() {
 }
 
 #[test]
-fn an_auto_block_size_wraps_the_children_and_an_auto_inline_size_fills_the_viewport_height() {
+fn an_auto_block_size_wraps_the_children_and_an_auto_inline_size_shrinks_to_fit() {
     for (mode, ax, bx) in [
         (WritingMode::VerticalLr, 0.0, 50.0),
         (WritingMode::VerticalRl, 30.0, 0.0),
@@ -81,11 +81,20 @@ fn an_auto_block_size_wraps_the_children_and_an_auto_inline_size_fills_the_viewp
         let (_, body) = d.html_body();
         let c = d.el(body, "div", vertical(mode, |_| {}));
         let a = d.el(c, "div", child(mode, |s| s.width = LPA::Px(50.0)));
-        let b = d.el(c, "div", child(mode, |s| s.width = LPA::Px(30.0)));
+        let b = d.el(
+            c,
+            "div",
+            child(mode, |s| {
+                s.width = LPA::Px(30.0);
+                s.height = LPA::Px(80.0);
+            }),
+        );
         let t = d.layout();
-        assert_rect(&t, c, 0.0, 0.0, 80.0, 600.0);
-        assert_rect(&t, a, ax, 0.0, 50.0, 600.0);
-        assert_rect(&t, b, bx, 0.0, 30.0, 600.0);
+        // The children stack to 80 wide; the auto inline size is the max-content height
+        // (80), below the 600px fallback available size.
+        assert_rect(&t, c, 0.0, 0.0, 80.0, 80.0);
+        assert_rect(&t, a, ax, 0.0, 50.0, 80.0);
+        assert_rect(&t, b, bx, 0.0, 30.0, 80.0);
     }
 }
 
@@ -140,6 +149,7 @@ fn block_axis_margins_of_siblings_collapse() {
         "div",
         child(mode, |s| {
             s.width = LPA::Px(50.0);
+            s.height = LPA::Px(100.0);
             s.margin.left = LPA::Px(10.0);
         }),
     );
@@ -148,14 +158,15 @@ fn block_axis_margins_of_siblings_collapse() {
         "div",
         child(mode, |s| {
             s.width = LPA::Px(30.0);
+            s.height = LPA::Px(100.0);
             s.margin.right = LPA::Px(25.0);
         }),
     );
     let t = d.layout();
     // The margins between the siblings (10 and 25) collapse to 25: 50 + 25 + 30 = 105 wide.
-    assert_rect(&t, c, 0.0, 0.0, 105.0, 600.0);
-    assert_rect(&t, a, 55.0, 0.0, 50.0, 600.0);
-    assert_rect(&t, b, 0.0, 0.0, 30.0, 600.0);
+    assert_rect(&t, c, 0.0, 0.0, 105.0, 100.0);
+    assert_rect(&t, a, 55.0, 0.0, 50.0, 100.0);
+    assert_rect(&t, b, 0.0, 0.0, 30.0, 100.0);
 }
 
 #[test]
@@ -299,7 +310,7 @@ fn the_margins_of_a_vertical_box_do_not_collapse_with_its_children() {
 }
 
 #[test]
-fn a_percentage_height_needs_a_definite_containing_block_height() {
+fn a_percentage_height_resolves_against_the_fallback_available_size() {
     let mode = WritingMode::VerticalLr;
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -312,8 +323,8 @@ fn a_percentage_height_needs_a_definite_containing_block_height() {
         }),
     );
     let t = d.layout();
-    // The body's height is auto: the percentage is `auto`, which fills the viewport height.
-    assert_rect(&t, c, 0.0, 0.0, 50.0, 600.0);
+    // The body's height is auto: 50% of the fallback available size (the viewport height).
+    assert_rect(&t, c, 0.0, 0.0, 50.0, 300.0);
 }
 
 #[test]
@@ -541,4 +552,162 @@ fn too_much_vertical_text_falls_back_to_horizontal_layout() {
     let t = d.layout();
     // The subtree is over the text budget: the container is laid out horizontally.
     assert!(approx(rect(&t, c).width, 800.0));
+}
+
+// ---------------------------------------------------------------- orthogonal flows (step 3)
+
+#[test]
+fn a_horizontal_box_in_a_vertical_parent_fills_a_definite_block_size() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(WritingMode::VerticalRl, |s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(300.0);
+        }),
+    );
+    let h = d.el(c, "div", block());
+    let inner = d.el(h, "div", block());
+    let t = d.layout();
+    // The horizontal child is an orthogonal flow: its auto width fills the parent's
+    // definite block size (200); its auto height wraps its content.
+    assert_rect(&t, c, 0.0, 0.0, 200.0, 300.0);
+    assert_rect(&t, h, 0.0, 0.0, 200.0, 0.0);
+    assert!(approx(rect(&t, inner).width, 200.0));
+}
+
+#[test]
+fn a_horizontal_box_in_a_vertical_parent_uses_the_fallback_available_size() {
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        // The vertical parent's width is auto: its block size is indefinite, so the
+        // horizontal child's auto width uses the fallback available size as the constraint.
+        let c = d.el(body, "div", vertical(mode, |s| s.height = LPA::Px(300.0)));
+        let h = d.el(c, "div", block());
+        let inner = d.el(
+            h,
+            "div",
+            ComputedStyle {
+                width: LPA::Px(60.0),
+                height: LPA::Px(40.0),
+                ..block()
+            },
+        );
+        let t = d.layout();
+        assert_rect(&t, c, 0.0, 0.0, 60.0, 300.0);
+        assert_rect(&t, h, 0.0, 0.0, 60.0, 40.0);
+        assert_rect(&t, inner, 0.0, 0.0, 60.0, 40.0);
+    }
+}
+
+#[test]
+fn a_horizontal_box_in_a_vertical_parent_resolves_percentages_against_the_fallback() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(300.0);
+        }),
+    );
+    let h = d.el(
+        c,
+        "div",
+        ComputedStyle {
+            width: LPA::Percent(50.0),
+            height: LPA::Percent(50.0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_rect(&t, c, 0.0, 0.0, 200.0, 300.0);
+    assert_rect(&t, h, 0.0, 0.0, 100.0, 150.0);
+}
+
+#[test]
+fn the_fallback_uses_the_containing_blocks_inner_max_size() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            max_height: LPA::Px(80.0),
+            ..block()
+        },
+    );
+    let c = d.el(
+        wrap,
+        "div",
+        vertical(WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(50.0);
+            s.height = LPA::Percent(50.0);
+        }),
+    );
+    let t = d.layout();
+    // The wrapping div's height is auto, but its max-height is 80: 50% of 80.
+    assert_rect(&t, c, 0.0, 0.0, 50.0, 40.0);
+}
+
+#[test]
+fn the_fallback_uses_the_nearest_scrollports_inner_size() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let scroller = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            height: LPA::Px(100.0),
+            overflow_y: lode_css::Overflow::Hidden,
+            ..block()
+        },
+    );
+    let parent = d.el(
+        scroller,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            ..block()
+        },
+    );
+    let c = d.el(
+        parent,
+        "div",
+        vertical(WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(50.0);
+            s.height = LPA::Percent(50.0);
+        }),
+    );
+    let t = d.layout();
+    // The nearest scrollport is the scroller's 100px content box: 50% of 100.
+    assert_rect(&t, c, 0.0, 0.0, 50.0, 50.0);
+}
+
+#[test]
+fn nested_orthogonal_boxes_propagate_their_sizes() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", vertical(WritingMode::VerticalLr, |_| {}));
+    let middle = d.el(outer, "div", block());
+    let inner = d.el(
+        middle,
+        "div",
+        vertical(WritingMode::VerticalRl, |s| {
+            s.width = LPA::Px(30.0);
+            s.height = LPA::Px(50.0);
+        }),
+    );
+    let t = d.layout();
+    // The inner box is 30 x 50; the middle horizontal box shrink-to-fits its width to 30
+    // and wraps its height to 50; the outer vertical box wraps both.
+    assert_rect(&t, inner, 0.0, 0.0, 30.0, 50.0);
+    assert_rect(&t, middle, 0.0, 0.0, 30.0, 50.0);
+    assert_rect(&t, outer, 0.0, 0.0, 30.0, 50.0);
 }

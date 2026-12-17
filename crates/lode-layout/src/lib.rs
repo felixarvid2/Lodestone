@@ -660,6 +660,14 @@ pub(crate) fn layout_images<T: TextSystem>(
             width: viewport.width,
             height: Some(viewport.height),
             rtl: false,
+            fallback: block::Fallback {
+                inline: viewport.width,
+                block: viewport.height,
+            },
+            scroll: block::Fallback {
+                inline: viewport.width,
+                block: viewport.height,
+            },
         };
         let engine = BlockLayout {
             doc,
@@ -679,9 +687,9 @@ pub(crate) fn layout_images<T: TextSystem>(
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
             subgrid: Default::default(),
-            icb_height: viewport.height,
             vertical_depth: std::cell::Cell::new(0),
             vertical_mode: std::cell::Cell::new(None),
+            layout_space: std::cell::Cell::new(None),
         };
         // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the
         // initial containing block (the viewport at the canvas origin).
