@@ -7,6 +7,7 @@ mod event_source;
 pub(super) use event_source::BINDING as EVENT_SOURCE;
 mod controls;
 mod form_body;
+pub(crate) mod form_files;
 mod form_read;
 use abort::Signals;
 pub(super) use abort::watch_signal;
@@ -14,6 +15,7 @@ pub use form_body::{
     FormPart, MAX_FORM_PARTS, MAX_REQUEST_BODY_BYTES, encode_form_data,
     encode_form_data_with_boundary,
 };
+pub use form_files::{FormFiles, FormFilesError, SelectedFile};
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 

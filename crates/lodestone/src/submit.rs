@@ -60,7 +60,9 @@
 //! labeled elements; target
 //! browsing contexts; `<input type=image>` coordinates; `dirname`.
 
-use lode_dom::{Document, NodeId, forms as f};
+use lode_dom::forms::{self as f, FormEnctype, FormMethod};
+use lode_dom::{Document, NodeId};
+use lode_js::dom::fetch::{FormFiles, FormFilesError, FormPart, MAX_FORM_PARTS, encode_form_data};
 use lode_net::form;
 use lode_net::limits::MAX_REQUEST_BODY_BYTES;
 
@@ -70,7 +72,8 @@ use crate::{HistoryEntry, NavTarget, NavigationCause, NodeHandle, Source, Url, V
 #[derive(Clone, Debug)]
 pub(crate) struct Submission {
     pub body: Vec<u8>,
-    pub content_type: &'static str,
+    /// With the random `boundary` parameter for `multipart/form-data`.
+    pub content_type: String,
 }
 
 /// Why a form submission was refused (see [`ViewEvent::FormSubmissionBlocked`]).
@@ -85,13 +88,13 @@ pub enum SubmissionBlocked {
     UnsupportedScheme(String),
     /// A `POST` to something other than `http(s)`.
     PostScheme(String),
-    /// `enctype=multipart/form-data` with `POST`.
-    Multipart,
     /// `method=dialog`.
     DialogMethod,
-    /// The encoded form is larger than `limit` bytes.
+    /// The encoded form (for `multipart/form-data`: with its files and framing) is larger than
+    /// `limit` bytes.
     TooLarge { limit: usize },
-    /// More controls than are submitted.
+    /// More controls than are submitted (for `multipart/form-data`: more than
+    /// [`MAX_FORM_PARTS`](lode_js::dom::fetch::MAX_FORM_PARTS) parts, one per file).
     TooManyEntries,
 }
 
@@ -107,9 +110,6 @@ impl std::fmt::Display for SubmissionBlocked {
             }
             SubmissionBlocked::PostScheme(s) => {
                 write!(fm, "a POST to {s}: is not allowed (http and https only)")
-            }
-            SubmissionBlocked::Multipart => {
-                fm.write_str("multipart/form-data submission is not supported")
             }
             SubmissionBlocked::DialogMethod => {
                 fm.write_str("method=dialog submission is not supported")
@@ -190,50 +190,22 @@ pub(crate) fn labeled_control(doc: &Document, label: NodeId) -> Option<NodeId> {
         .find(|&n| n != label && labelable(doc, n))
 }
 
-/// `get`, `post` or `dialog` for a `method` / `formmethod` value (anything else is `get`).
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum SubmitMethod {
-    Get,
-    Post,
-    Dialog,
-}
-
-fn parse_method(v: &str) -> SubmitMethod {
-    let v = v.trim_matches(|c: char| c.is_ascii_whitespace());
-    if v.eq_ignore_ascii_case("post") {
-        SubmitMethod::Post
-    } else if v.eq_ignore_ascii_case("dialog") {
-        SubmitMethod::Dialog
-    } else {
-        SubmitMethod::Get
-    }
-}
-
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum Enctype {
-    Urlencoded,
-    Multipart,
-    TextPlain,
-}
-
-fn parse_enctype(v: &str) -> Enctype {
-    let v = v.trim_matches(|c: char| c.is_ascii_whitespace());
-    if v.eq_ignore_ascii_case("multipart/form-data") {
-        Enctype::Multipart
-    } else if v.eq_ignore_ascii_case("text/plain") {
-        Enctype::TextPlain
-    } else {
-        Enctype::Urlencoded
-    }
-}
-
 /// What a submission does, decided from the document; the view then navigates or reports.
 pub(crate) enum Plan {
     Navigate(HistoryEntry),
     Blocked(SubmissionBlocked),
 }
 
+/// The files of a submission: read from the script realm for a `multipart/form-data` `POST`
+/// (see [`lode_js::dom::fetch::FormFiles`]); empty without scripting, where no control can hold
+/// a selection.
+pub(crate) type Files = Result<FormFiles, FormFilesError>;
+
+// The multipart encoder (shared with script Fetch) and the navigation body cap are one limit.
+const _: () = assert!(lode_js::dom::fetch::MAX_REQUEST_BODY_BYTES == MAX_REQUEST_BODY_BYTES);
+
 /// Builds the plan for submitting `form` with `submitter`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(
     doc: &Document,
     document_url: &Url,
@@ -241,23 +213,20 @@ pub(crate) fn plan(
     form_node: NodeId,
     submitter: Option<NodeId>,
     edited: Option<Vec<(String, String)>>,
+    files: Files,
     policy: lode_net::ReferrerPolicy,
 ) -> Plan {
     let attr = |n: NodeId, name: &str| doc.element(n).and_then(|e| e.attr(name));
     // The submitter's attributes win; only buttons are submitters.
     let over = |name: &str| submitter.and_then(|s| attr(s, name));
-    let method = over("formmethod")
-        .or_else(|| attr(form_node, "method"))
-        .map_or(SubmitMethod::Get, parse_method);
-    let enctype = over("formenctype")
-        .or_else(|| attr(form_node, "enctype"))
-        .map_or(Enctype::Urlencoded, parse_enctype);
+    let method = f::submission_method(doc, form_node, submitter);
+    let enctype = f::submission_enctype(doc, form_node, submitter);
     let action = over("formaction")
         .or_else(|| attr(form_node, "action"))
         .map(|a| a.trim_matches(|c: char| c.is_ascii_whitespace()))
         .unwrap_or("");
 
-    if method == SubmitMethod::Dialog {
+    if method == FormMethod::Dialog {
         return Plan::Blocked(SubmissionBlocked::DialogMethod);
     }
     let mut url = if action.is_empty() {
@@ -277,36 +246,37 @@ pub(crate) fn plan(
     if !navigable {
         return Plan::Blocked(SubmissionBlocked::UnsupportedScheme(scheme));
     }
-    if method == SubmitMethod::Post {
-        if !matches!(scheme.as_str(), "http" | "https") {
-            return Plan::Blocked(SubmissionBlocked::PostScheme(scheme));
-        }
-        if enctype == Enctype::Multipart {
-            return Plan::Blocked(SubmissionBlocked::Multipart);
-        }
+    if method == FormMethod::Post && !matches!(scheme.as_str(), "http" | "https") {
+        return Plan::Blocked(SubmissionBlocked::PostScheme(scheme));
     }
-
-    let entries = match edited.map_or_else(
-        || f::entry_list(doc, form_node, submitter, MAX_REQUEST_BODY_BYTES),
-        |entries| f::edited_entry_list(entries, MAX_REQUEST_BODY_BYTES),
-    ) {
-        Ok(e) => e,
-        Err(f::EntryListError::TooManyEntries) => {
-            return Plan::Blocked(SubmissionBlocked::TooManyEntries);
-        }
-        Err(_) => {
-            return Plan::Blocked(SubmissionBlocked::TooLarge {
-                limit: MAX_REQUEST_BODY_BYTES,
-            });
-        }
-    };
     let too_large = SubmissionBlocked::TooLarge {
         limit: MAX_REQUEST_BODY_BYTES,
     };
+    let list_error = |e: f::EntryListError| match e {
+        f::EntryListError::TooManyEntries => SubmissionBlocked::TooManyEntries,
+        _ => SubmissionBlocked::TooLarge {
+            limit: MAX_REQUEST_BODY_BYTES,
+        },
+    };
+
     let mut entry;
-    match method {
-        SubmitMethod::Post => {
-            let (body, content_type) = if enctype == Enctype::TextPlain {
+    if method == FormMethod::Post && enctype == FormEnctype::Multipart {
+        let body = match multipart(doc, form_node, submitter, edited, files) {
+            Ok(b) => b,
+            Err(reason) => return Plan::Blocked(reason),
+        };
+        entry = HistoryEntry::new(url, Source::Url);
+        entry.submission = Some(body);
+    } else {
+        let entries = match edited.map_or_else(
+            || f::entry_list(doc, form_node, submitter, MAX_REQUEST_BODY_BYTES),
+            |entries| f::edited_entry_list(entries, MAX_REQUEST_BODY_BYTES),
+        ) {
+            Ok(e) => e,
+            Err(e) => return Plan::Blocked(list_error(e)),
+        };
+        if method == FormMethod::Post {
+            let (body, content_type) = if enctype == FormEnctype::TextPlain {
                 (form::text_plain(&entries), form::TEXT_PLAIN)
             } else {
                 (form::urlencoded(&entries), form::URLENCODED)
@@ -317,10 +287,9 @@ pub(crate) fn plan(
             entry = HistoryEntry::new(url, Source::Url);
             entry.submission = Some(Submission {
                 body: body.into_bytes(),
-                content_type,
+                content_type: content_type.to_owned(),
             });
-        }
-        _ => {
+        } else {
             let query = form::urlencoded(&entries);
             if query.len() > MAX_REQUEST_BODY_BYTES {
                 return Plan::Blocked(too_large);
@@ -331,6 +300,108 @@ pub(crate) fn plan(
     }
     entry.referrer = crate::referrer::navigation_referrer(doc, form_node, document_url, policy);
     Plan::Navigate(entry)
+}
+
+/// The `multipart/form-data` body (HTML §4.10.21.8) of the entry list: the native list with the
+/// file controls in place, or the list a `formdata` listener edited. A file control contributes
+/// one part per selected file, or one empty part (`filename=""`, `application/octet-stream`)
+/// without a selection. Encoded by the script Fetch encoder, which escapes `"`, CR and LF in
+/// names and file names, picks a random boundary, and refuses more than
+/// [`MAX_FORM_PARTS`] parts or more than 1 MiB of body (framing included) before it allocates it.
+fn multipart(
+    doc: &Document,
+    form_node: NodeId,
+    submitter: Option<NodeId>,
+    edited: Option<Vec<(String, String)>>,
+    files: Files,
+) -> Result<Submission, SubmissionBlocked> {
+    let too_large = SubmissionBlocked::TooLarge {
+        limit: MAX_REQUEST_BODY_BYTES,
+    };
+    let files = files.map_err(|e| match e {
+        FormFilesError::TooMany => SubmissionBlocked::TooManyEntries,
+        _ => too_large.clone(),
+    })?;
+    let list_error = |e: f::EntryListError| match e {
+        f::EntryListError::TooManyEntries => SubmissionBlocked::TooManyEntries,
+        _ => too_large.clone(),
+    };
+    let empty = |name: String| FormPart::File {
+        name,
+        filename: String::new(),
+        content_type: String::new(),
+        bytes: Vec::new(),
+    };
+    let mut parts = Vec::new();
+    let push = |parts: &mut Vec<FormPart>, part: FormPart| {
+        if parts.len() >= MAX_FORM_PARTS {
+            return Err(SubmissionBlocked::TooManyEntries);
+        }
+        parts.push(part);
+        Ok(())
+    };
+    match edited {
+        Some(entries) => {
+            let entries =
+                f::edited_entry_list(entries, MAX_REQUEST_BODY_BYTES).map_err(list_error)?;
+            let mut by_entry = files.entries.into_iter().peekable();
+            for (i, (name, value)) in entries.into_iter().enumerate() {
+                // `entries` of `FormFiles` are in increasing index order.
+                while by_entry.next_if(|(j, _)| *j < i).is_some() {}
+                let part = match by_entry.next_if(|(j, _)| *j == i) {
+                    Some((_, file)) => FormPart::File {
+                        name,
+                        filename: file.name,
+                        content_type: file.content_type,
+                        bytes: file.bytes,
+                    },
+                    None => FormPart::Text { name, value },
+                };
+                push(&mut parts, part)?;
+            }
+        }
+        None => {
+            let entries =
+                f::entry_list_with_files(doc, form_node, submitter, MAX_REQUEST_BODY_BYTES)
+                    .map_err(list_error)?;
+            let mut selections = files.controls;
+            for entry in entries {
+                match entry {
+                    f::Entry::Text { name, value } => {
+                        push(&mut parts, FormPart::Text { name, value })?
+                    }
+                    f::Entry::File { name, control } => {
+                        // Each control appears once in the entry list; take its files.
+                        let selected = selections
+                            .iter()
+                            .position(|(id, _)| *id == control)
+                            .map(|i| selections.swap_remove(i).1)
+                            .unwrap_or_default();
+                        if selected.is_empty() {
+                            push(&mut parts, empty(name))?;
+                            continue;
+                        }
+                        for file in selected {
+                            push(
+                                &mut parts,
+                                FormPart::File {
+                                    name: name.clone(),
+                                    filename: file.name,
+                                    content_type: file.content_type,
+                                    bytes: file.bytes,
+                                },
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (body, content_type) = encode_form_data(&parts).map_err(|_| too_large.clone())?;
+    if body.len() > MAX_REQUEST_BODY_BYTES {
+        return Err(too_large);
+    }
+    Ok(Submission { body, content_type })
 }
 
 impl View {
@@ -389,8 +460,15 @@ impl View {
         {
             return;
         }
-        let Some(page) = self.page.as_ref() else {
+        let Some(page) = self.page.as_mut() else {
             return;
+        };
+        // Selected files live in the script realm; read them (bounded) only for a multipart POST.
+        let files = match page.script.as_mut() {
+            Some(script) if f::is_multipart_post(&page.document, form_node, submitter) => {
+                script.form_files(&mut page.document, form_node, submitter)
+            }
+            _ => Ok(FormFiles::default()),
         };
         let plan = plan(
             &page.document,
@@ -399,6 +477,7 @@ impl View {
             form_node,
             submitter,
             None,
+            files,
             page.referrer_policy,
         );
         self.apply_form_plan(form_node, plan);

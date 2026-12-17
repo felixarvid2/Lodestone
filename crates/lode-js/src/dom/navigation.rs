@@ -56,6 +56,9 @@ pub enum Request {
         form: NodeId,
         submitter: Option<NodeId>,
         entries: Option<Vec<(String, String)>>,
+        /// The selected files, read only for a `multipart/form-data` `POST` (see
+        /// [`FormFiles`](super::fetch::FormFiles)); the host refuses the submission on an error.
+        files: Result<super::fetch::FormFiles, super::fetch::FormFilesError>,
     },
 }
 

@@ -8,7 +8,7 @@ use boa_engine::{
 use lode_dom::{NodeId, forms};
 use std::rc::Rc;
 
-use super::super::{HostEvent, HostTarget, arg_node_opt, this_element};
+use super::super::{HostEvent, HostTarget, arg_node_opt, fetch::form_files, this_element};
 use super::{Builder, Request, Shared, events, illegal, method, nav, type_error};
 
 fn form(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
@@ -36,12 +36,24 @@ fn submitter(s: &Rc<Shared>, id: NodeId, v: Option<&JsValue>) -> JsResult<Option
     Ok(Some(node))
 }
 
-fn schedule(shared: &Shared, id: NodeId, button: Option<NodeId>) -> JsResult<JsValue> {
-    schedule_entries(shared, id, button, None)
+fn schedule(
+    shared: &Rc<Shared>,
+    ctx: &mut Context,
+    id: NodeId,
+    button: Option<NodeId>,
+) -> JsResult<JsValue> {
+    if !can_submit(shared, id)? {
+        return Ok(JsValue::undefined());
+    }
+    // Snapshot the selected files with the rest of the entry list, now.
+    let files = form_files::for_submission(ctx, shared, id, button);
+    schedule_entries(shared, id, button, None, files)
 }
 
 // Use the same queued navigation and security decisions after a formdata listener edits the list.
-pub(in crate::dom) fn edited(args: &[JsValue]) -> JsResult<JsValue> {
+// `args[4]` holds the `File` of each edited entry whose value is one (else null), in the
+// binding's private array; their bytes are read only for a `multipart/form-data` `POST`.
+pub(in crate::dom) fn edited(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = form(&args[0])?;
     let button = submitter(&s, id, args.get(2))?;
     let data = args
@@ -56,13 +68,48 @@ pub(in crate::dom) fn edited(args: &[JsValue]) -> JsResult<JsValue> {
     if entries.len() > 1024 {
         return Err(s.exc("QuotaExceededError", "Form data limit"));
     }
-    schedule_entries(&s, id, button, Some(entries))
+    if !can_submit(&s, id)? {
+        return Ok(JsValue::undefined());
+    }
+    let multipart = forms::is_multipart_post(&*s.doc()?, id, button);
+    let files = if multipart {
+        edited_files(ctx, args.get(4), entries.len())
+    } else {
+        Ok(form_files::FormFiles::default())
+    };
+    schedule_entries(&s, id, button, Some(entries), files)
 }
+
+fn edited_files(
+    ctx: &mut Context,
+    files: Option<&JsValue>,
+    len: usize,
+) -> Result<form_files::FormFiles, form_files::FormFilesError> {
+    let mut out = form_files::FormFiles::default();
+    let Some(files) = files.and_then(JsValue::as_object) else {
+        return Ok(out);
+    };
+    let mut budget = form_files::Budget::default();
+    for i in 0..len {
+        let Ok(value) = files.get(i as u32, ctx) else {
+            continue;
+        };
+        if value.is_null_or_undefined() {
+            continue;
+        }
+        if let Some(file) = form_files::read_file(ctx, &value, &mut budget)? {
+            out.entries.push((i, file));
+        }
+    }
+    Ok(out)
+}
+
 fn schedule_entries(
     shared: &Shared,
     id: NodeId,
     button: Option<NodeId>,
     entries: Option<Vec<(String, String)>>,
+    files: Result<form_files::FormFiles, form_files::FormFilesError>,
 ) -> JsResult<JsValue> {
     if !can_submit(shared, id)? {
         return Ok(JsValue::undefined());
@@ -73,14 +120,15 @@ fn schedule_entries(
             form: id,
             submitter: button,
             entries,
+            files,
         },
     )
 }
 
 pub(in crate::dom) fn form_members(b: &mut Builder<'_>) {
-    method(b, "submit", 0, |this, _, _| {
+    method(b, "submit", 0, |this, _, ctx| {
         let (id, s) = form(this)?;
-        schedule(&s, id, None)
+        schedule(&s, ctx, id, None)
     });
 }
 
@@ -113,19 +161,19 @@ fn begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     let mut event = HostEvent::new("submit", true, true);
     event.submitter = button;
     if !events::prepare_host(&s, ctx, HostTarget::Node(id), &event)? {
-        schedule(&s, id, button)?;
+        schedule(&s, ctx, id, button)?;
         return Ok(false.into());
     }
     Ok(true.into())
 }
 
-fn finish(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn finish(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = form(&args[0])?;
     if !can_submit(&s, id)? {
         return Ok(JsValue::undefined());
     }
     let button = arg_node_opt(&s, args.get(1), "submitter")?;
-    schedule(&s, id, button)
+    schedule(&s, ctx, id, button)
 }
 
 pub(in crate::dom) fn install_request_submit(ctx: &mut Context, proto: &JsObject) -> JsResult<()> {

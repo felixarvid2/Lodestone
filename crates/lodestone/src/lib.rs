@@ -3166,7 +3166,7 @@ impl View {
                     url.clone(),
                     Destination::Document,
                     post.body.clone(),
-                    post.content_type,
+                    &post.content_type,
                 ),
                 None => FetchRequest::new(url.clone(), Destination::Document),
             };

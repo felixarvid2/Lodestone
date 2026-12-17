@@ -601,8 +601,8 @@ fn refused_submissions_leave_the_page_alone() {
             SubmissionBlocked::UnsupportedScheme("ftp".into()),
         ),
         (
-            "<form action=/s method=post enctype='multipart/form-data'>",
-            SubmissionBlocked::Multipart,
+            "<form action='file:///tmp/x' method=post enctype='multipart/form-data'>",
+            SubmissionBlocked::PostScheme("file".into()),
         ),
         (
             "<form action=/s method=dialog>",
