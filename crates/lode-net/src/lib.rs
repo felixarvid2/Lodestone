@@ -57,7 +57,7 @@ pub mod sniff;
 
 pub use cache::{CacheLimits, CacheStats, CachingFetcher, HttpCache};
 pub use cookies::{CookieJar, SameSite, SiteContext};
-pub use csp::{Csp, InlineStyle};
+pub use csp::{Csp, InlineStyle, TrustedTypesViolation};
 #[cfg(feature = "http-client")]
 pub use http::HttpFetcher;
 pub use join::join_url;
