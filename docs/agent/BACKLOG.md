@@ -2805,13 +2805,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   frames inherit the policy in force when they are created (`csp::current`: the build-time
   policy, the head's `<meta>` policies now and what the owner's scripts were checked under),
   not the owner's build-time snapshot (`blob_frames.rs` `*late_meta*`).
-- [ ] (claude session) Scripts a frame inserts from a timer, an event listener or another task
-  after its parse never run: `FrameScript::run` ticks the host but nothing calls
-  `ScriptHost::schedule_inserted` afterwards (the page does, in `cssom.rs`), so the queued
-  elements wait for an async load that may never come. Prepare them after each frame tick as
-  the page does, with the same CSP, Trusted Types and `blob:` checks, and test that a frame's
-  `setTimeout` can insert a classic, a module and a `blob:` script, and that one without its
-  policy's nonce stays blocked.
+- [x] (claude session) Scripts a frame inserts from a timer, an event listener or another task
+  after its parse never run. Done: `FrameScript::run` and `deliver` call
+  `ScriptHost::schedule_inserted` after the frame's tick, `load` and delivered events, as the
+  page does; tests in `iframe_scripts.rs` (classic, inline, module, `blob:`, nonce, inherited
+  `srcdoc` policy, sandbox, page globals).
 - [ ] (claude session) A `<meta>` CSP a script inserts after the build applies to that document's
   scripts, `fetch()` and the frames it creates (`csp::current`), but not to its own
   subresources or `frame-src` checks: `Page::policy` and a frame's `policy` wrap the
