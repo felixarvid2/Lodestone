@@ -18,7 +18,10 @@
 //! auto` the width is the content's and `auto` margins are 0). Its margins never collapse with
 //! its children's and it is never collapsed through. Its inline size when `height` is `auto` is
 //! the containing block's height when that is definite, the initial containing block's otherwise
-//! (§7.3.1 simplified); percentages of its `height` need a definite containing block height.
+//! (the fallback available size of §7.3.1, simplified: the nearest scrollport is the viewport
+//! and the ancestors' `max-height` is not consulted); `auto` and percentages of its `height`,
+//! `min-height` and `max-height` resolve against that size. A horizontal box inside a vertical
+//! one (the reverse orthogonal flow) is not supported: the subtree is laid out horizontally.
 //!
 //! Inline content: line boxes are vertical columns stacked along the block axis; the horizontal
 //! inline algorithm runs on transposed styles, breaking lines along the physical height and
@@ -477,13 +480,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if !eligible(b, mode, self.doc, &mut budget, 0) {
             return None;
         }
+        // The available inline size (CSS Writing Modes 4 §7.3.1): the containing block's height
+        // when definite, else the fallback available size, the initial containing block's height.
+        // `auto` and percentages of the box's inline size (its `height`, min and max) resolve
+        // against it.
+        let available = non_negative(cb.height.unwrap_or(self.icb_height));
         let basis = RootBasis {
             width: cb.width,
-            height: cb.height,
+            height: Some(available),
         };
         let transposed = transpose(b, mode, Some(basis))?;
-        // The inline size of the container: the height of its containing block.
-        let available = non_negative(cb.height.unwrap_or(self.icb_height));
         let logical_cb = ContainingBlock {
             x: 0.0,
             width: available,

@@ -40,7 +40,7 @@ Status on 2026-12-17 (6280 tests pass, 13 ignored; details in [ENGINE_ROADMAP.md
   in the shell with `--allow-network`), redirects, sniffing, history, style sheets and `@import`,
   images (PNG, JPEG, GIF first frame, WebP, SVG), web fonts, memory HTTP cache and cookies
   (opt-in), CSP, CORS and `Referrer-Policy` (partial), mixed content blocking; security review
-  M3.12 done. Missing: HTTP charsets, native `multipart/form-data` navigation, a disk cache.
+  M3.12 done. Missing: HTTP charsets, a disk cache.
 - Interaction (phase C): done in substance. Hit testing, focus and keyboard, pointer states,
   scroll containers and scrollbars, text selection, form controls with GET and POST, find in
   page, zoom, `<iframe>` with navigation, input, fonts and images, editable hosts and clipboard
@@ -88,7 +88,7 @@ fonts.
 ### C. Interaction (about 3 weeks)
 
 Status: done in substance (M3.8 to M3.11, forms, iframes, editing and clipboard events from
-script); open: IME, native `multipart` navigation, frame scrollbars and selection.
+script); open: IME, frame scrollbars and selection.
 
 - Input events, hit testing, focus, keyboard navigation.
 - `:hover`, `:active`, `:focus-visible` driven by real state.

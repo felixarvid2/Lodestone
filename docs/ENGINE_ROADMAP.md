@@ -28,7 +28,7 @@ Last updated: 2026-12-17
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: HTTP `Content-Type` charsets, `multipart/form-data`, clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
+| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: HTTP `Content-Type` charsets, clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. HTTP(S) classic script loading supports blocking, async and deferred execution; module scripts load with import maps; frames get script contexts of their own. Both M4 application tests pass (2026-12-14). Remaining work: test262 and WPT through WebDriver in CI, workers, WebSocket, shadow DOM, WebAssembly and the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
@@ -153,8 +153,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-overflow: ellipsis`, `line-clamp`, `::first-line`, `initial-letter`, bidi in vertical
   content, relative inline positioning, and more than 10 000 boxes, 20 000 inline items or
   100 000 text bytes in one subtree. Selection and find highlights stay horizontal. Logical
-  properties still resolve as `horizontal-tb`; orthogonal flow sizing (step 3) is next
-  (backlog part 28).
+  properties still resolve as `horizontal-tb`. A vertical box in a horizontal parent is sized
+  with the fallback available size (CSS Writing Modes 4 §7.3.1: the containing block's height,
+  or the viewport's when that is indefinite; `auto` and percentages of its `height`, `min-height`
+  and `max-height` resolve against it; ancestors' `max-height` is not consulted); a horizontal
+  box inside a vertical one is not supported yet (backlog part 28).
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
@@ -2068,7 +2071,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   supported request and response types are described in `docs/design/JS_GATE.md`.
   EventSource uses these checks for live HTTP(S) streams and retries. The view
   delivers events incrementally and cancels sources on stop or page replacement.
-  Not done: `Timing-Allow-Origin`, `crossorigin` on `<link rel=icon>`, `<video>` / `<audio>` / `<script>`
+  `Timing-Allow-Origin` (`lode_net::timing`): the redirect driver runs the TAO check on every hop and one failure
+  hides the detailed Resource Timing of the whole chain; every subresource loader carries that result into the
+  page's timeline (see `docs/design/JS_GATE.md`).
+  Not done: `crossorigin` on `<link rel=icon>`, `<video>` / `<audio>` / `<script>`
   (not supported), `Cross-Origin-Resource-Policy` and the `Cross-Origin-*-Policy` headers, Private Network
   Access, a `crossorigin` change after load for stylesheets of an already collected page beyond the normal re-collection.
 - Referrer Policy: **Implemented, partial**. `lode_net::ReferrerPolicy` (the eight policies and an empty
@@ -2410,17 +2416,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`).
   `formaction` / `formmethod` / `formenctype` override the form. `GET` replaces the query of the
   action (default: the document URL) and keeps its fragment; `POST` sends
-  `application/x-www-form-urlencoded` (or `text/plain`) with `Content-Type` and `Origin`.
+  `application/x-www-form-urlencoded` (or `text/plain`, or `multipart/form-data` with file parts
+  from the script realm's picker selection and the script Fetch encoder's caps) with
+  `Content-Type` and `Origin`.
   `lode_net::Request` has `Method::Post`, `body` and `content_type`; `HttpFetcher` and `MockFetcher`
   implement POST; the redirect driver turns a POST into a GET after 301, 302 and 303 (body dropped)
   and keeps it after 307 and 308. Only `http(s)` is POSTed to; `javascript:`, `mailto:`, `data:` and
-  other schemes, `method=dialog` and `multipart/form-data` POSTs are refused with
+  other schemes and `method=dialog` are refused with
   `ViewEvent::FormSubmissionBlocked` (the page stays); `target` is ignored. The body is capped at 1 MiB
   (a larger form is refused). The history entry never keeps the body, so reload and back / forward
   re-request the final URL with GET and never re-submit. `<input type=reset>` / `<button type=reset>`
   clear the user state of the form's controls. A click on a `<label>` (`for` or the first labelable
   descendant) toggles a checkbox or radio, focuses a field or clicks a button. Not done:
-  `<input type=file>` (left out of the entry list) and `type=image`, `multipart/form-data`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
+  `type=image`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
   form-element pointer (nearest ancestor `<form>` is the owner), radio groups across the `form`
   attribute.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Partial** (phase 7, D16). The D11 evaluation gate
@@ -2514,8 +2522,8 @@ Next, in order (the milestone each item serves in brackets):
 3. Process split and a Linux sandbox for the renderer (phase F, D12), then the wgpu compositor
    with off-thread scrolling (phase E, D13) and CSS animations (M5).
 4. A site corpus of 100 pages with a usability measure, and inline SVG (M5).
-5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, native `multipart/form-data`,
-   clipboard and download handling in the shell.
+5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in
+   the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
 ### Web platform part 23

@@ -1381,9 +1381,32 @@ cumulative primary resource buffer overflows for observers of resources,
 including entries later recovered from the secondary buffer, and zero for
 other types. The count excludes native and per-observer queue limits.
 takeRecords() and clearResourceTimings() do not reset it.
-Only a basic Fetch response exposes body length and status. Other origins stay redacted even
-when a response has Timing-Allow-Origin until the loaders carry a verified result through
-every hop.
+Resource entries come from images, stylesheets, fonts, classic and module scripts,
+`modulepreload` links (`link`), fetch and XMLHttpRequest (`xmlhttprequest`). Each loader hands the timeline the record of its redirect
+driver run (`lode_net::timing`). The driver runs the Fetch TAO check on every response,
+redirects included, and one failure is sticky. After same-origin, cross-origin and back the
+request origin serializes as `null`, so only `*` or `null` passes on the last hop. A failed
+check keeps startTime, fetchStart (equal to startTime) and responseEnd. Every other phase and
+every size is 0. An opaque (`no-cors` cross-origin) response reports status 0 and no body
+sizes even when timing is allowed, as in Fetch. A CORS response reports its status.
+Phases are measured with `Instant` around the transport call. redirectStart is startTime and
+redirectEnd and fetchStart are the moment the last redirect was followed. requestStart is
+just before the final request, and responseStart is when the final status and headers
+arrived. The `Fetcher` interface does not report DNS, connection or TLS phases. They lie
+between requestStart and responseStart, and domainLookup* and connect* equal fetchStart
+(Fetch's value for a reused connection). secureConnectionStart is fetchStart over https,
+else 0. firstInterimResponseStart is 0 and finalResponseHeadersStart is responseStart.
+decodedBodySize is the bytes read. encodedBodySize counts the bytes before content decoding
+when the transport decodes, as `HttpFetcher` does, else the bytes read. transferSize follows
+Resource Timing: 0 for a cache hit, 300 after a 304, else encodedBodySize plus 300.
+Instants are placed on the page clock through its origin, the first pump after the commit.
+A load that finished before that, such as a parser-blocking script, has all times clamped to
+0. In a frame, classic and module scripts, fetch and XMLHttpRequest add entries to the
+frame's own timeline. Its images, sheets and fonts add none, and a frame document adds no
+entry to its parent. The loaders hand records to the script host, which records them right
+after the clock is set in a pump. The flush in the same pump reaches observers. A page with
+an opaque origin (`load_html`, error pages) still names its base URL's origin in image, sheet
+and font requests. Its entries keep only start and end times.
 
 MessageChannel pairs start paused. Setting onmessage starts a port, while addEventListener
 needs start(). Window and port messages accept arrays of transferred ports and clone the rest

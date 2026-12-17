@@ -140,11 +140,12 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
   the arrow keys change a select's option (no pop-up). Forms submit: a submit button (click, Enter,
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
-  (`application/x-www-form-urlencoded` or `text/plain`, 1 MiB at most) through the view's `Fetcher`, with
+  (`application/x-www-form-urlencoded`, `text/plain` or `multipart/form-data` with the files chosen
+  through the host picker, 1 MiB at most) through the view's `Fetcher`, with
   `formaction` / `formmethod` / `formenctype`, the `form` attribute, redirects as in Fetch (a POST
   followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
-  the labelled control; reload and back / forward never re-submit. Not supported: `multipart/form-data`
-  and `<input type=file>`, constraint validation, `target`
+  the labelled control; reload and back / forward never re-submit. Not supported: constraint
+  validation, `target`
   (always this view), IME, undo, spellcheck, a clipboard API (copy is an event, paste is `InputEvent::Text`),
   `input` / `change` events, bidi-aware caret movement in fields, validation (`:valid` / `:invalid`), list boxes (`multiple`,
   `size` above 1), the select pop-up, `date` / `time` pickers (those types are drawn as text),

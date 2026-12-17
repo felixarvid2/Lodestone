@@ -2417,10 +2417,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   sandbox and navigation checks. Part 26 reflects the attributes in script and retains the
   current-view rule. Cross-context navigation is outside the script task.
 
-- [ ] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
+- [x] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
   The core currently returns SubmissionBlocked::Multipart before building the entry list.
   Keep navigation checks, resubmission policy, byte limits, disabled controls and CSP in the
   core. Part 25 supplies activated file selection and binary multipart FormData for script Fetch.
+  Done: `submit::plan` encodes multipart with the script Fetch encoder (1,024 parts, 1 MiB), file parts read from the realm's private selection store on every path.
 
 - [x] (claude session) Add incremental script-fetch body delivery for EventSource. The current
   completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
@@ -2429,9 +2430,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Done: The redirect driver's final response shares its bounded reader between buffered
   and incremental consumers. The script Fetch worker parses a live response after all checks.
   A bounded queue wakes the view and cancels on close, stop or teardown.
-- [ ] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
+- [x] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
   through all subresource loaders. Keep detailed cross-origin timings and sizes zero until
   every hop is accounted for. Provide the missing phase timestamps and byte counts.
+  Done in this change: `lode_net::timing` runs the TAO check on every hop in the redirect
+  driver, with a sticky failure and a `null` origin after a redirect back. Images, sheets,
+  fonts, classic and module scripts, fetch and XHR hand the filtered record to the timeline.
+  Redirect, fetch, request and response times and body sizes are measured. DNS, connect and
+  TLS equal fetchStart.
 - [ ] (claude session) Define propagation of transient user activation across frame contexts.
   Part 26 limits a gesture to its own context and consumes it once. Host grants still apply.
 - [x] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
@@ -3430,7 +3436,7 @@ remaining part 25 task concerns file inputs.
 
 Part 26 progress is covered by #270, #271, #273, #274, #275 and #276. The three
 unchecked items below have script bindings and tests. The remaining core work is in
-part 17. The remaining part 25 item still requires native multipart POST.
+part 17. Native multipart POST is done (part 17); the part 25 file input item can use it.
 
 - [x] (claimed: claude) Hover events: `mouseover`/`mouseout`/`mouseenter`/`mouseleave` and the
   `pointerover`/`pointerout`/`pointerenter`/`pointerleave` pairs from the view's pointer moves, with
@@ -3719,9 +3725,21 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   relative inline positioning, inline-block, selection/find highlights (horizontal only), and
   `text-orientation: mixed` uses U/Tu ranges of the property; logical properties still resolve as
   horizontal-tb. Limits: 10 000 boxes, 20 000 inline items and 100 000 text bytes per subtree.
-- [ ] Orthogonal flows, step 3: a vertical box in a horizontal parent (and the reverse) is sized
+- [x] Orthogonal flows, step 3: a vertical box in a horizontal parent (and the reverse) is sized
   with CSS Writing Modes 4 §7.3's fallback available size, with percentages and `auto` resolved
   against it. Pixel test for an orthogonal box, update `docs/features.toml` and the roadmap.
+  Split (three earlier runs timed out): this task now covers a vertical box in a horizontal parent;
+  the reverse is the next task. Done: `auto` and percentages of a vertical box's `height`,
+  `min-height` and `max-height` resolve against the containing block's height, or the viewport
+  height as the fallback available size when that is indefinite (before, percentages became
+  `auto`); layout tests in `tests/vertical.rs`, pixel test in `lodestone/tests/vertical_flow.rs`.
+  Deviation: the ancestors' `max-height` is not consulted for the fallback.
+- [ ] Orthogonal flows, step 4: a horizontal box inside a vertical block container (the reverse
+  orthogonal flow, `vertical::eligible` rejects it today): lay the horizontal child out as its own
+  formatting context with the vertical parent's block size (its width) as the fallback available
+  size for `auto` and percentage `width`, and place it in the transposed flow by its physical size
+  and margins. Layout tests for both modes, nested orthogonal boxes and a pixel test; update
+  `docs/features.toml` and the roadmap.
 - [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as

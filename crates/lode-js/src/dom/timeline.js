@@ -204,13 +204,21 @@
         }
         return entry;
     }
-    function record(name,initiatorType,startTime,end,size,status){
+    // `d` holds the phases of a record that passed the host's timing allow check on every hop,
+    // in the order of `phaseNames`; without it they stay 0 and fetchStart is startTime.
+    const phaseNames=bare(["redirectStart","redirectEnd","fetchStart","domainLookupStart","domainLookupEnd",
+        "connectStart","connectEnd","secureConnectionStart","requestStart","responseStart"],null);
+    function record(name,initiatorType,startTime,end,status,transferSize,encodedBodySize,decodedBodySize,d){
         const nav=initiatorType==="navigation", responseEnd=max(startTime,end);
-        const detail=status?responseEnd:0;
         const obj={__proto__:null,name,entryType:nav?"navigation":"resource",initiatorType,startTime,responseEnd,duration:responseEnd-startTime,
             fetchStart:startTime,workerStart:0,domainLookupStart:0,domainLookupEnd:0,connectStart:0,connectEnd:0,
-            secureConnectionStart:0,requestStart:status?startTime:0,responseStart:detail,redirectStart:0,redirectEnd:0,
-            nextHopProtocol:"",transferSize:size,encodedBodySize:size,decodedBodySize:size,responseStatus:status,serverTiming:freeze([])};
+            secureConnectionStart:0,requestStart:0,responseStart:0,firstInterimResponseStart:0,finalResponseHeadersStart:0,
+            redirectStart:0,redirectEnd:0,
+            nextHopProtocol:"",transferSize,encodedBodySize,decodedBodySize,responseStatus:status,serverTiming:freeze([])};
+        if(d){
+            for(let i=0;i<phaseNames.length;i++)obj[phaseNames[i]]=d[i];
+            obj.finalResponseHeadersStart=obj.responseStart;
+        }
         if(nav){
             const entry=fill(fill(create(PerformanceNavigationTiming.prototype),obj),
                 {__proto__:null,type:"navigate",redirectCount:0,unloadEventStart:0,unloadEventEnd:0});
@@ -269,10 +277,10 @@
         if(overflow.length<512)add(overflow,e);
     }
     function drain(){
-        if(!navigation)navigation=record(initialURL(),"navigation",0,0,0,0);
+        if(!navigation)navigation=record(initialURL(),"navigation",0,0,0,0,0,0,null);
         const batch=takeNative();
         for(let i=0;i<batch.length;i++){
-            const item=batch[i],name=item[0],kind=item[1],size=item[2],status=item[3],start=item[4],end=item[5];
+            const item=batch[i],name=item[0],kind=item[1],status=item[3],start=item[4],end=item[5];
             if(kind==="paint"){
                 let seen=false;
                 for(let j=0;j<paint.length;j++)if(paint[j].name===name)seen=true;
@@ -285,7 +293,7 @@
                     emit(navigation);
                 }
             }else{
-                const e=record(name,kind,min(end,start),end,size,status);
+                const e=record(name,kind,min(end,start),end,status,item[2],item[6],item[7],item[8]);
                 emit(e);
                 keepResource(e);
             }

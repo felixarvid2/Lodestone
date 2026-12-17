@@ -10,8 +10,9 @@
 //! - [`text_plain`]: the `text/plain` encoding, `name=value` and CRLF per pair, no escaping
 //!   (meant for people, not for parsers).
 //!
-//! `multipart/form-data` is not implemented: no function here, and the engine refuses to submit
-//! a `POST` with that `enctype`.
+//! `multipart/form-data` bodies are built by `lode_js::dom::fetch::encode_form_data`, the one
+//! encoder that script Fetch and form navigation share (it needs binary file parts and a random
+//! boundary); see `lodestone::submit`.
 
 /// The media type of [`urlencoded`] bodies.
 pub const URLENCODED: &str = "application/x-www-form-urlencoded";

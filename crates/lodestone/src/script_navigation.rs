@@ -93,6 +93,7 @@ impl ScriptNavigation {
                         form,
                         submitter,
                         entries,
+                        files,
                     } => Action::Submit {
                         form,
                         // Snapshot successful controls and submitter overrides now.
@@ -103,6 +104,7 @@ impl ScriptNavigation {
                             form,
                             submitter,
                             entries,
+                            files,
                             policy(),
                         ),
                     },

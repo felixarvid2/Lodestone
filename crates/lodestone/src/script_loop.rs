@@ -126,10 +126,22 @@ impl ScriptHost {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
             el.set_time_origin(unix_ms);
+            el.js_mut().set_timeline_origin(now);
             now
         });
         let micros = now.saturating_duration_since(origin).as_micros();
         el.set_time_micros(u64::try_from(micros).unwrap_or(u64::MAX));
+        // Network times land on the clock that has just started; the flush below delivers them
+        // to observers in this pump.
+        let modules = self.modules.as_mut().map(|m| &mut m.timings);
+        for list in [Some(&mut self.pending_timings), modules]
+            .into_iter()
+            .flatten()
+        {
+            for record in list.drain(..) {
+                el.js_mut().record_resource(record);
+            }
+        }
         if let Some(fetch) = &self.fetch {
             fetch.retry_sources(doc, now);
         }

@@ -95,6 +95,7 @@ pub mod permissions;
 mod tables;
 mod timeline;
 pub use document::ReadyState;
+pub use timeline::{ResourcePhases, ResourceTiming};
 mod channels;
 mod event_handlers;
 mod event_types;
