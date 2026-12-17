@@ -1,5 +1,6 @@
 //! `blob:` URLs: `URL.createObjectURL` / `revokeObjectURL` on the per-document core store
-//! (`lode_net::blob`), and the loaders that accept them (Fetch, XHR, `<img>`, CSS images).
+//! (`lode_net::blob`), and the loaders that accept them (Fetch, XHR, `<img>`, CSS images,
+//! classic and module scripts, stylesheets).
 //! Foreign, opaque, revoked and CSP-refused URLs fail; navigation to `blob:` is refused.
 
 use std::{
@@ -359,16 +360,174 @@ fn insert(make: &str) -> (Vec<String>, [u8; 4]) {
 }
 
 #[test]
-fn scripts_stylesheets_and_frames_refuse_blob_urls() {
+fn scripts_and_stylesheets_load_own_blob_urls_and_frames_refuse_them() {
     big_stack(|| {
         // The control: the same insertions with same-origin http(s) URLs load.
         let (lines, color) = insert("(text,type,name)=>name");
         assert_eq!(lines, ["frame ran", "script ran"]);
         assert_eq!(color, BLUE);
-        // With `blob:` URLs of the document's own store, none of them loads.
+        // With `blob:` URLs of the document's own store, the script runs and the sheet
+        // applies; the frame does not load.
         let (lines, color) = insert("(text,type)=>URL.createObjectURL(new Blob([text],{type}))");
-        assert!(lines.is_empty(), "{lines:?}");
-        assert_eq!(color, WHITE);
+        assert_eq!(lines, ["script ran"]);
+        assert_eq!(color, BLUE);
+    })
+}
+
+/// `sha256` of `console.log('ok')`.
+const HASH: &str = "sha256-z45zR03J8fjhB+XZI75tfFNuEulXqY6Qn0ZMYwFwVws=";
+
+/// Inserts classic and module scripts with `blob:` URLs (live, revoked, typed or not, with
+/// SRI); each logs its name when it runs and `error <id>` when it fails.
+const BLOB_SCRIPTS: &str = r#"<body><script>
+const js=(t,type="text/javascript")=>URL.createObjectURL(new Blob([t],{type}));
+const add=(id,src,attrs={})=>{
+    const s=document.createElement("script");
+    for(const k in attrs)s.setAttribute(k,attrs[k]);
+    s.onerror=()=>console.log("error "+id);
+    s.setAttribute("src",src);
+    document.body.append(s);
+};
+add("classic",js("console.log('classic')"));
+add("untyped",js("console.log('untyped')",""));
+add("plain",js("console.log('plain')","text/plain"));
+add("module",js("console.log('module',import.meta.url.startsWith('blob:https://a.test/'))"),{type:"module"});
+add("untyped-module",js("console.log('untyped module')",""),{type:"module"});
+add("sri",js("console.log('ok')"),{integrity:"HASH"});
+add("bad-sri",js("console.log('bad')"),{integrity:"HASH"});
+const gone=js("console.log('revoked')");URL.revokeObjectURL(gone);
+add("revoked",gone);
+add("errors",js("try{null.x}catch(e){console.log('caught')}throw new Error('own')"));
+onerror=m=>{console.log("window "+m);return true};
+</script>"#;
+
+fn blob_scripts(csp: &str, lines: usize) -> Vec<String> {
+    let html = format!(
+        r#"<meta http-equiv="Content-Security-Policy" content="{csp}">{}"#,
+        BLOB_SCRIPTS.replace("HASH", HASH)
+    );
+    let mut v = view(page(&html), true);
+    sorted(wait(&mut v, lines))
+}
+
+#[test]
+fn blob_scripts_run_from_the_own_store_under_csp_types_and_sri() {
+    big_stack(|| {
+        assert_eq!(
+            blob_scripts("script-src 'unsafe-inline' blob:", 10),
+            [
+                "caught",
+                "classic",
+                "error bad-sri",
+                "error plain",
+                "error revoked",
+                "error untyped-module",
+                "module true",
+                "ok",
+                "untyped",
+                // Same-origin with the document: the error is not muted.
+                "window Error: own (unknown at :1:49)",
+            ]
+        );
+        // `'self'`, `*` and `default-src` without `blob:` refuse every one of them.
+        for csp in [
+            "script-src 'unsafe-inline' 'self' *",
+            "default-src 'unsafe-inline' 'self' https://a.test",
+        ] {
+            assert_eq!(
+                blob_scripts(csp, 9),
+                [
+                    "error bad-sri",
+                    "error classic",
+                    "error errors",
+                    "error module",
+                    "error plain",
+                    "error revoked",
+                    "error sri",
+                    "error untyped",
+                    "error untyped-module",
+                ],
+                "{csp}"
+            );
+        }
+    })
+}
+
+#[test]
+fn frames_cannot_run_blob_scripts_of_their_parent() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script>
+            window.mine=URL.createObjectURL(new Blob(["console.log('parent script in frame')"],{type:"text/javascript"}));
+            </script>
+            <iframe srcdoc="<script>
+                const run=(tag,src)=>{const s=document.createElement('script');
+                    s.onerror=()=>console.log(tag+' error');s.src=src;document.body.append(s);};
+                run('own',URL.createObjectURL(new Blob([&quot;console.log('frame own')&quot;],{type:'text/javascript'})));
+                console.log(parent.mine.slice(0,22));run('parent',parent.mine);
+            </script>"></iframe>"#,
+        );
+        let mut v = view(mock, true);
+        assert_eq!(
+            sorted(wait(&mut v, 3)),
+            ["blob:https://a.test/", "frame own", "parent error"]
+        );
+    })
+}
+
+/// A page whose rows `#a`, `#b` and `#c` (20 px high each) a `blob:` sheet may colour.
+const BLOB_SHEETS: &str = r##"<style>body{margin:0}div{height:20px}</style>
+<div id=a></div><div id=b></div><div id=c></div>
+<script>
+const css=(t,type="text/css")=>URL.createObjectURL(new Blob([t],{type}));
+const link=href=>{const l=document.createElement("link");
+    l.setAttribute("rel","stylesheet");l.setAttribute("href",href);
+    document.head.append(l);return l;};
+const u=css("#a{background:blue}");
+const first=link(u);
+link(css("#b{background:blue}","text/plain"));
+link(css("#c{background:blue}",""));
+</script>"##;
+
+fn sheet_page(csp: &str) -> View {
+    let html =
+        format!(r#"<meta http-equiv="Content-Security-Policy" content="{csp}">{BLOB_SHEETS}"#);
+    view(page(&html), true)
+}
+
+#[test]
+fn blob_stylesheets_apply_from_the_own_store_under_csp() {
+    big_stack(|| {
+        let mut v = sheet_page("style-src 'unsafe-inline' blob:");
+        wait(&mut v, 0);
+        assert_eq!(pixel(&mut v, 10, 10), BLUE, "text/css");
+        assert_eq!(pixel(&mut v, 10, 30), WHITE, "text/plain");
+        assert_eq!(pixel(&mut v, 10, 50), BLUE, "no type");
+        // Same-origin with the document: script reads the rules.
+        assert!(v.evaluate_script(r#"console.log(first.sheet.cssRules[0].cssText)"#));
+        assert_eq!(wait(&mut v, 1), ["#a { background:blue }"]);
+        // Revoked: the link that loaded it keeps its sheet through a new collection, a new
+        // link of the same URL gets nothing.
+        assert!(v.evaluate_script(
+            r##"URL.revokeObjectURL(u);
+            const s=document.createElement("style");s.textContent="#b{color:red}";
+            document.head.append(s);"##
+        ));
+        wait(&mut v, 0);
+        assert_eq!(pixel(&mut v, 10, 10), BLUE, "kept after revocation");
+        assert!(v.evaluate_script(r#"first.remove();link(u);"#));
+        wait(&mut v, 0);
+        assert_eq!(pixel(&mut v, 10, 10), WHITE, "a new use of a revoked URL");
+        // `'self'`, `*` and `default-src` without `blob:` refuse them.
+        for csp in [
+            "style-src 'unsafe-inline' 'self' *",
+            "default-src 'unsafe-inline' 'self' https://a.test",
+        ] {
+            let mut v = sheet_page(csp);
+            wait(&mut v, 0);
+            assert_eq!(pixel(&mut v, 10, 10), WHITE, "{csp}");
+            assert_eq!(pixel(&mut v, 10, 50), WHITE, "{csp}");
+        }
     })
 }
 

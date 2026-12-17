@@ -3553,11 +3553,19 @@ impl View {
                     self.header_referrer_policy,
                 ));
                 host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
-                host.fetch = Some(Rc::new(script_fetch::ScriptFetch::new(
+                let fetch = Rc::new(script_fetch::ScriptFetch::new(
                     &script_net,
                     origin.clone(),
                     self.header_referrer_policy,
-                )));
+                ));
+                // `blob:` scripts resolve in the document's own store.
+                if let Some(loader) = host.loader.as_mut() {
+                    loader.set_blobs(fetch.blob_store());
+                }
+                if let Some(modules) = host.modules.as_mut() {
+                    modules.set_blobs(fetch.blob_store());
+                }
+                host.fetch = Some(fetch);
                 host.navigation = Some(script_navigation::ScriptNavigation::new(
                     url.clone(),
                     self.next_script_position.take(),
@@ -3618,6 +3626,11 @@ impl View {
         let mut sheet_net = self.net.sheet_net();
         sheet_net.policy = policy.clone();
         let mut sheet_cache = stylesheets::SheetCache::new(&url, Some(sheet_net));
+        // `blob:` sheets resolve in the store of the document's script context, like images.
+        sheet_cache.blobs = script
+            .as_ref()
+            .and_then(|h| h.fetch.as_ref())
+            .map(|f| (f.blob_store(), origin.clone()));
         let sheet_mode = self.sheet_fetch_mode();
         let loaded = stylesheets::author_sheets(
             &document,

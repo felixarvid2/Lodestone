@@ -741,7 +741,8 @@ impl ScriptHost {
                 url,
                 timing,
             } => {
-                if let Some(base) = self.url()
+                if let Some(timing) = timing
+                    && let Some(base) = self.url()
                     && let Some(src) = doc.element(id).and_then(|e| e.attr("src"))
                     && let Ok(request) = crate::base_url::document_base(doc, &base).join(src)
                     && let Some(el) = self.event_loop()
