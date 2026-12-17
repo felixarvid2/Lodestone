@@ -640,6 +640,7 @@ mod text_shadow {
             color: Color::BLACK,
             glyphs: run.glyphs.into(),
             skew: 0.0,
+            vertical: None,
         }
     }
 
@@ -794,9 +795,11 @@ mod text_shadow {
                 selection: None,
                 find: Vec::new(),
                 custom: None,
+                vertical: None,
             }],
             atomics: vec![],
             inline_boxes: vec![],
+            vertical: false,
         }];
         b
     }

@@ -273,6 +273,7 @@ fn layout_lines<T: TextSystem>(
             cb_index: std::collections::HashMap::new(),
             track,
             next_edges: Vec::new(),
+            vertical: engine.vertical_mode.get(),
         };
         cx.refresh_range();
         cx
@@ -990,6 +991,9 @@ struct InlineContext<'a, T> {
     /// `position: relative` elements whose start edge opens the line after the one being
     /// finished (see [`Self::layout_paragraph`]).
     next_edges: Vec<lode_dom::NodeId>,
+    /// The writing mode of the transposed vertical block being laid out (`None` outside one):
+    /// each text fragment is classified upright or sideways for painting.
+    vertical: Option<lode_css::WritingMode>,
 }
 
 impl<T: TextSystem> InlineContext<'_, T> {
@@ -2657,6 +2661,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 Point { x: pen, y: base },
                 (f.size, f.ascent, f.descent),
             );
+            let vertical = self.vertical.map(|_| crate::VerticalText {
+                upright: crate::vertical::upright_glyphs(text, &glyphs, style.text_orientation),
+                center: 0.0,
+            });
             let mut fragment = TextFragment {
                 node: *node,
                 text: std::sync::Arc::from(text),
@@ -2680,6 +2688,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 selection: None,
                 find: Vec::new(),
                 custom: None,
+                vertical,
             };
             if let Some(&(dx, dy)) = rel.last()
                 && (dx != 0.0 || dy != 0.0)
@@ -2890,6 +2899,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 height,
             },
             baseline,
+            vertical: false,
             fragments,
             atomics,
             inline_boxes: boxes,

@@ -364,3 +364,181 @@ fn a_deeply_nested_vertical_tree_does_not_overflow_the_stack() {
     let t = d.layout();
     assert!(approx(rect(&t, last).width, 1.0));
 }
+
+// ---------------------------------------------------------------- inline flow (step 2)
+
+fn paragraph(
+    mode: WritingMode,
+    w: LPA,
+    h: LPA,
+    orientation: lode_css::TextOrientation,
+    text: &str,
+) -> (LayoutTree, NodeId, LayoutBox) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = w;
+            s.height = h;
+            s.font_size = 16.0;
+            s.text_orientation = orientation;
+        }),
+    );
+    d.text(c, text);
+    let t = d.layout();
+    let b = get(&t, c).clone();
+    (t, c, b)
+}
+
+#[test]
+fn a_vertical_paragraph_breaks_into_vertical_columns() {
+    for (mode, x1, x2) in [
+        (WritingMode::VerticalLr, 0.0, 19.2),
+        (WritingMode::VerticalRl, 180.8, 161.6),
+    ] {
+        let (t, id, c) = paragraph(
+            mode,
+            LPA::Px(200.0),
+            LPA::Px(100.0),
+            lode_css::TextOrientation::Mixed,
+            "aaaa aaaa aaaa",
+        );
+        // The container is 200 wide (block axis) and 100 tall (inline axis).
+        assert_rect(&t, id, 0.0, 0.0, 200.0, 100.0);
+        assert_eq!(c.lines.len(), 2);
+        assert!(c.lines.iter().all(|l| l.vertical));
+        let l1 = &c.lines[0];
+        let l2 = &c.lines[1];
+        assert!(approx(l1.rect.x, x1) && approx(l1.rect.y, 0.0));
+        assert!(approx(l1.rect.width, 19.2) && approx(l1.rect.height, 100.0));
+        assert!(approx(l2.rect.x, x2) && approx(l2.rect.y, 0.0));
+        assert!(approx(l2.rect.width, 19.2) && approx(l2.rect.height, 100.0));
+        // The baseline is near the block-start side of the column (the glyphs read down and
+        // are rotated clockwise, tops facing right).
+        assert!(approx(l1.baseline, x1 + 4.8));
+        // "aaaa aaaa " on the first line (8 glyphs of 8px, the trailing space is 8px too but
+        // the content is 9 characters before the break).
+        let f = &l1.fragments[0];
+        assert!(approx(f.origin.x, x1 + 4.8) && approx(f.origin.y, 0.0));
+        assert!(approx(f.width, 72.0));
+        assert!(
+            !f.vertical
+                .as_ref()
+                .expect("vertical")
+                .upright
+                .iter()
+                .any(|&u| u)
+        );
+    }
+}
+
+#[test]
+fn an_auto_block_size_wraps_the_vertical_lines() {
+    let (t, id, c) = paragraph(
+        WritingMode::VerticalLr,
+        LPA::Auto,
+        LPA::Px(100.0),
+        lode_css::TextOrientation::Mixed,
+        "aaaa aaaa aaaa",
+    );
+    // Two columns of 19.2 each: the physical width is the block size.
+    assert_rect(&t, id, 0.0, 0.0, 38.4, 100.0);
+    assert_eq!(c.lines.len(), 2);
+}
+
+#[test]
+fn mixed_text_orientation_is_per_character() {
+    let mixed = lode_css::TextOrientation::Mixed;
+    let (_t, _, c) = paragraph(
+        WritingMode::VerticalRl,
+        LPA::Px(200.0),
+        LPA::Px(200.0),
+        mixed,
+        "a\u{25FD}",
+    );
+    let f = &c.lines[0].fragments[0];
+    let v = f.vertical.as_ref().expect("vertical");
+    // Latin "a" is rotated; U+25FD (white medium-small square) is upright in mixed.
+    assert_eq!(&v.upright[..], &[false, true]);
+    // An upright-mode fragment is upright even for Latin; sideways is rotated even for CJK.
+    let (_t, _, c) = paragraph(
+        WritingMode::VerticalRl,
+        LPA::Px(200.0),
+        LPA::Px(200.0),
+        lode_css::TextOrientation::Upright,
+        "a\u{4E00}",
+    );
+    let v = c.lines[0].fragments[0].vertical.as_ref().expect("vertical");
+    assert_eq!(&v.upright[..], &[true, true]);
+    let (_t, _, c) = paragraph(
+        WritingMode::VerticalRl,
+        LPA::Px(200.0),
+        LPA::Px(200.0),
+        lode_css::TextOrientation::Sideways,
+        "a\u{4E00}",
+    );
+    let v = c.lines[0].fragments[0].vertical.as_ref().expect("vertical");
+    assert_eq!(&v.upright[..], &[false, false]);
+}
+
+#[test]
+fn vertical_lines_use_the_physical_height_for_breaking() {
+    // 13 ideographs at 8px each: 12 fit in 96 of the 100px height; the 13th starts a column.
+    let (_t, _, c) = paragraph(
+        WritingMode::VerticalLr,
+        LPA::Px(200.0),
+        LPA::Px(100.0),
+        lode_css::TextOrientation::Mixed,
+        "\u{4E00}\u{4E00}\u{4E00}\u{4E00}\u{4E00}\u{4E00}\u{4E00}\u{4E00}\u{4E00}\u{4E00}\u{4E00}\u{4E00}\u{4E00}",
+    );
+    assert_eq!(c.lines.len(), 2);
+    assert!(approx(c.lines[0].fragments[0].width, 96.0));
+    assert!(approx(c.lines[1].fragments[0].width, 8.0));
+    // The ideographs are upright in mixed orientation.
+    assert!(
+        c.lines[0].fragments[0]
+            .vertical
+            .as_ref()
+            .expect("vertical")
+            .upright
+            .iter()
+            .all(|&u| u)
+    );
+}
+
+#[test]
+fn unsupported_inline_content_stays_horizontal() {
+    // An `inline-block` in the subtree is not supported: the container is laid out
+    // horizontally (as wide as the viewport).
+    let mode = WritingMode::VerticalLr;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(body, "div", vertical(mode, |_| {}));
+    let ib = d.el(
+        c,
+        "span",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            writing_mode: mode,
+            ..inline()
+        },
+    );
+    d.el(ib, "div", child(mode, |_| {}));
+    let t = d.layout();
+    assert!(approx(rect(&t, c).width, 800.0));
+}
+
+#[test]
+fn too_much_vertical_text_falls_back_to_horizontal_layout() {
+    let mode = WritingMode::VerticalLr;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(body, "div", vertical(mode, |s| s.height = LPA::Px(100.0)));
+    let text = "a".repeat(crate::vertical::MAX_VERTICAL_TEXT + 1);
+    d.text(c, &text);
+    let t = d.layout();
+    // The subtree is over the text budget: the container is laid out horizontally.
+    assert!(approx(rect(&t, c).width, 800.0));
+}

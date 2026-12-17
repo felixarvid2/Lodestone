@@ -62,6 +62,7 @@ fn main() {
                 .glyphs
                 .into(),
             skew: 0.0,
+            vertical: None,
         });
         items.push(DisplayItem::SolidRect {
             rect: rect(200.0, y + 44.0, 1520.0, 1.0),

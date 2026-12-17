@@ -3703,12 +3703,22 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   copy of its subtree by the block algorithm and mapped back to physical coordinates; placed by the horizontal parent
   (auto side margins centre a box with a width), margins do not collapse with its children. Unsupported subtrees
   (inline content, floats, flex, grid, tables, positioned, rtl, more than 10 000 boxes) stay horizontal. Tests: `tests/vertical.rs`.
-- [ ] Vertical inline flow, step 2: line boxes in a vertical block container are vertical columns
+- [x] Vertical inline flow, step 2: line boxes in a vertical block container are vertical columns
   stacked along the block axis; text is drawn rotated 90 degrees clockwise (`sideways`, and `mixed`
   for scripts without an upright orientation) or upright per character (`upright` and `mixed` for
   upright scripts such as CJK, using the Unicode Vertical_Orientation property bundled as a small
   table), line breaking along the vertical inline axis. Pixel tests for a vertical paragraph and a
   mixed upright run.
+  Done: vertical subtrees now accept inline content (text, inline elements, forced breaks): the
+  inline algorithm runs on transposed styles and lines are mapped to physical columns; each text
+  fragment carries per-glyph upright flags from a small Vertical_Orientation table and the painter
+  draws upright glyphs centred in the column or sideways glyphs rotated 90° clockwise (pixel tests
+  in `lodestone/tests/vertical_flow.rs`, layout tests in `lode-layout/src/tests/vertical.rs`).
+  Deviations: glyphs advance by horizontal advances, no `text-decoration`, `text-emphasis`,
+  `text-shadow`, `text-overflow: ellipsis`, `line-clamp`, `::first-line`, `initial-letter`, bidi,
+  relative inline positioning, inline-block, selection/find highlights (horizontal only), and
+  `text-orientation: mixed` uses U/Tu ranges of the property; logical properties still resolve as
+  horizontal-tb. Limits: 10 000 boxes, 20 000 inline items and 100 000 text bytes per subtree.
 - [ ] Orthogonal flows, step 3: a vertical box in a horizontal parent (and the reverse) is sized
   with CSS Writing Modes 4 §7.3's fallback available size, with percentages and `auto` resolved
   against it. Pixel test for an orthogonal box, update `docs/features.toml` and the roadmap.

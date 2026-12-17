@@ -272,6 +272,20 @@ pub struct TextFragment {
     pub find: Vec<TextSelection>,
     /// Low to high priority custom highlights, attached only during painting.
     pub custom: Option<std::sync::Arc<[HighlightSpan]>>,
+    /// How the fragment is painted when it is in a vertical writing mode (`None` for horizontal
+    /// text).
+    pub vertical: Option<VerticalText>,
+}
+
+/// How a text fragment of a vertical writing mode is painted (CSS Writing Modes 4 §5.1): each
+/// glyph is either upright or rotated 90° clockwise.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VerticalText {
+    /// One flag per glyph of the fragment: `true` upright, `false` rotated 90° clockwise.
+    pub upright: std::sync::Arc<[bool]>,
+    /// Physical x of the centre of the line box (the column) the fragment is in, for upright
+    /// glyphs, px.
+    pub center: f32,
 }
 
 /// The selected span of a [`TextFragment`]: a horizontal interval of the fragment and the
@@ -294,7 +308,10 @@ pub struct TextSelection {
 pub struct LineBox {
     pub rect: Rect,
     /// y of the baseline, relative to the content-box origin of the box that holds the line.
+    /// For a vertical column (`vertical`), x of the baseline instead.
     pub baseline: f32,
+    /// The line is a vertical column (its baseline is on the physical x axis).
+    pub vertical: bool,
     pub fragments: Vec<TextFragment>,
     /// Atomic inline-level boxes (`inline-block`) placed on this line, in tree
     /// order.
@@ -664,6 +681,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             subgrid: Default::default(),
             icb_height: viewport.height,
             vertical_depth: std::cell::Cell::new(0),
+            vertical_mode: std::cell::Cell::new(None),
         };
         // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the
         // initial containing block (the viewport at the canvas origin).
