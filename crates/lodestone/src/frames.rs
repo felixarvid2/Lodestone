@@ -63,8 +63,12 @@
 //! (`OpenInNewViewRequested`); another name the first `<iframe name>` of the page in tree order,
 //! frames inside a frame searched before its next sibling, and only frames of this page (an
 //! unknown name is not a new window, as for links of the page). The same applies to a link of
-//! the page itself whose `target` names an iframe. Navigating a frame sets its source to the
-//! link's URL (fragment dropped) until the iframe's own `src`/`srcdoc` changes; the next
+//! the page itself whose `target` names an iframe, and to a `GET` form submission of the page
+//! whose `formtarget` or `target` names one (see the `submit` module). A sandboxed frame (see
+//! `Sandbox`) may only navigate itself and its descendants, the view only with
+//! `allow-top-navigation` or `allow-top-navigation-by-user-activation`, and a new view only with
+//! `allow-popups`; a link that asks for anything else does nothing. Navigating a frame sets its
+//! source to the link's URL (fragment dropped) until the iframe's own `src`/`srcdoc` changes; the next
 //! synchronisation loads it exactly like a first load (every check above, the caps, the
 //! recursion guard; the referrer is the link's: its document's URL and `referrerpolicy`, none
 //! for `rel=noreferrer`). The old document stays until the new one is ready; a blocked or
@@ -246,9 +250,11 @@ pub(crate) struct FrameEnv {
 /// The `sandbox` attribute of an iframe, as far as this engine honours it (HTML, "parse a
 /// sandboxing directive"): a sandboxed frame runs no script unless `allow-scripts` is given,
 /// and gets an opaque origin unless `allow-same-origin` is given. The flags are read when the
-/// frame's document is built and a nested frame inherits its parent's. The other tokens
-/// (forms, popups, top navigation, ...) need nothing here: a frame cannot submit forms, open
-/// windows or navigate its parent.
+/// frame's document is built and a nested frame inherits its parent's. Link navigations of a
+/// sandboxed frame (see `View::activate_frame_link`) reach only the frame itself and its
+/// descendants (the sandboxed navigation flag), the view only with `allow-top-navigation` or
+/// `allow-top-navigation-by-user-activation` (a click is a user activation), and a new view only
+/// with `allow-popups`. `allow-forms` needs nothing: a frame cannot submit forms.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sandbox {
     /// A `sandbox` attribute applies (this frame's or an ancestor's).
@@ -259,6 +265,10 @@ pub(crate) struct Sandbox {
     pub same_origin: bool,
     pub modals: bool,
     pub fullscreen_blocked: bool,
+    /// A user-activated navigation may reach the view (every sandbox on the way allows it).
+    pub top_navigation: bool,
+    /// A navigation may open a new view (every sandbox on the way allows it).
+    pub popups: bool,
 }
 
 impl Sandbox {
@@ -276,6 +286,9 @@ impl Sandbox {
                 .any(|t| t.eq_ignore_ascii_case(token))
         };
         let (scripts, same_origin) = (has("allow-scripts"), has("allow-same-origin"));
+        let top_navigation =
+            has("allow-top-navigation") || has("allow-top-navigation-by-user-activation");
+        let popups = has("allow-popups");
         if self.active {
             Sandbox {
                 fullscreen_blocked,
@@ -283,6 +296,8 @@ impl Sandbox {
                 scripts: self.scripts && scripts,
                 same_origin: self.same_origin && same_origin,
                 modals: self.modals && has("allow-modals"),
+                top_navigation: self.top_navigation && top_navigation,
+                popups: self.popups && popups,
             }
         } else {
             Sandbox {
@@ -291,12 +306,24 @@ impl Sandbox {
                 scripts,
                 same_origin,
                 modals: has("allow-modals"),
+                top_navigation,
+                popups,
             }
         }
     }
 
     pub(crate) fn allows_scripts(self) -> bool {
         !self.active || self.scripts
+    }
+
+    /// Whether a user-activated navigation of this document may navigate the view.
+    pub(crate) fn allows_top_navigation(self) -> bool {
+        !self.active || self.top_navigation
+    }
+
+    /// Whether this document may open a new view.
+    pub(crate) fn allows_popups(self) -> bool {
+        !self.active || self.popups
     }
 }
 
@@ -2267,6 +2294,11 @@ fn run_fetch(
 }
 
 impl FrameDoc {
+    /// The sandboxing flags the document runs under.
+    pub(crate) fn sandbox(&self) -> Sandbox {
+        self.sandbox
+    }
+
     pub(crate) fn boundary_generation(&self) -> u64 {
         self.images.generation()
     }

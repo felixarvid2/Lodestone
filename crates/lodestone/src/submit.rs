@@ -23,8 +23,14 @@
 //! **Method, action, enctype.** `formaction`, `formmethod` and `formenctype` of the submitter
 //! override the form's `action`, `method` and `enctype`. The method is `get` (default and for
 //! every unknown value) or `post`; `dialog` is not supported (refused). The action is resolved
-//! against the document base URL; an empty or missing action is the document URL. `target` is
-//! ignored: the submission always navigates this view. Only `http`, `https`, `file` (when
+//! against the document base URL; an empty or missing action is the document URL. The target is
+//! the submitter's `formtarget`, else the form's `target` (`<base target>` is not read): a `GET`
+//! whose target names an `<iframe name>` of the page (`View::named_frame`; the keywords never
+//! do) loads in that frame, after the CSP `form-action` check, through every check of a frame
+//! navigation (URL policy and mixed content, `frame-src`, `X-Frame-Options`, the embedder's
+//! policy, the caps); see the `frames` module. Every other submission (a `POST`, `_self`,
+//! `_parent`, `_top`, `_blank`, an unknown name) navigates this view, so a form never opens
+//! another view. Only `http`, `https`, `file` (when
 //! enabled for the view) and `about:blank` are navigated to; `javascript:` (never run),
 //! `mailto:`, `data:` and any other scheme are refused with
 //! [`ViewEvent::FormSubmissionBlocked`](crate::ViewEvent::FormSubmissionBlocked), and the page
@@ -69,8 +75,8 @@
 //! without `for`, the first labelable descendant. A checkbox toggles and a radio is checked, a
 //! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
 //! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
-//! labeled elements; target
-//! browsing contexts; `<input type=image>` coordinates; `dirname`; file names of file controls in
+//! labeled elements; a `POST` into a frame; forms inside frame documents (they do not submit);
+//! `<input type=image>` coordinates; `dirname`; file names of file controls in
 //! the urlencoded and `text/plain` encodings (left out there); charsets other than UTF-8.
 
 use lode_dom::forms::{self as f, FormEnctype, FormMethod};
@@ -211,7 +217,9 @@ pub(crate) fn labeled_control(doc: &Document, label: NodeId) -> Option<NodeId> {
 
 /// What a submission does, decided from the document; the view then navigates or reports.
 pub(crate) enum Plan {
-    Navigate(HistoryEntry),
+    /// The entry to navigate to and the submission's target (the submitter's `formtarget`,
+    /// else the form's `target`), trimmed.
+    Navigate(HistoryEntry, Option<String>),
     Blocked(SubmissionBlocked),
 }
 
@@ -318,7 +326,10 @@ pub(crate) fn plan(
         }
     }
     entry.referrer = crate::referrer::navigation_referrer(doc, form_node, document_url, policy);
-    Plan::Navigate(entry)
+    let target = over("formtarget")
+        .or_else(|| attr(form_node, "target"))
+        .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned());
+    Plan::Navigate(entry, target)
 }
 
 /// The `multipart/form-data` body (HTML §4.10.21.8) of the entry list: the native list with the
@@ -508,7 +519,7 @@ impl View {
 
     pub(crate) fn apply_form_plan(&mut self, form_node: NodeId, plan: Plan) {
         match plan {
-            Plan::Navigate(entry) => {
+            Plan::Navigate(entry, target) => {
                 if let Some(page) = &self.page
                     && !page.csp.allows_form_action(&entry.url, &page.url, false)
                 {
@@ -516,6 +527,16 @@ impl View {
                         form: NodeHandle::of(form_node),
                         reason: SubmissionBlocked::ContentSecurityPolicy,
                     });
+                    return;
+                }
+                // A `GET` whose target names an iframe of the page loads in that frame, through
+                // every check of a frame navigation (URL policy and mixed content, `frame-src`,
+                // `X-Frame-Options`, the embedder's policy, the caps).
+                if entry.submission.is_none()
+                    && let Some(path) = target.as_deref().and_then(|t| self.named_frame(t))
+                {
+                    let referrer = entry.referrer.map(|r| *r);
+                    self.navigate_frame(&path, entry.url, referrer, false);
                     return;
                 }
                 self.request(NavigationCause::FormSubmit, NavTarget::Push(entry));

@@ -2421,10 +2421,27 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   default policy, before the attribute changes. Today `setAttribute('onclick', string)` installs a
   handler that runs under `require-trusted-types-for 'script'`. A future `document.write` binding
   must check its HTML too. Tests through `lodestone` (`trusted_types.rs`).
-- [ ] (claude session) Route form target and submitter formtarget in the native navigation
+- [x] (claude session) Route form target and submitter formtarget in the native navigation
   planner when host-approved browsing context targets are available. Keep the existing CSP,
   sandbox and navigation checks. Part 26 reflects the attributes in script and retains the
   current-view rule. Cross-context navigation is outside the script task.
+  Done: `submit::plan` snapshots the target (`formtarget`, else `target`); `apply_form_plan`
+  checks `form-action`, then loads a `GET` whose target names an `<iframe name>` of the page
+  (`View::named_frame`, keywords excluded) through `navigate_frame` and every frame check
+  (URL policy and mixed content, `frame-src`, `X-Frame-Options`, embedder policy). `POST`,
+  keywords, `_blank` and unknown names still navigate the view. Frame links now honour the
+  sandbox: only self and descendants, the view with `allow-top-navigation(-by-user-activation)`,
+  a new view with `allow-popups` (`frames::Sandbox`, `View::activate_frame_link`). Tests:
+  `form_targets.rs`.
+- [ ] (claude session) Submit forms inside frame documents and `POST` into frames. Today a
+  frame's submit buttons, implicit submission and `requestSubmit` do nothing, and a page `POST`
+  whose target names a frame navigates the view. Needs: a frame navigation that carries a body
+  and an `Origin` header through the frame loader (never stored for reload), the frame's own CSP
+  `form-action`, the `allow-forms` sandbox flag (inherited like the others in
+  `frames::Sandbox`), target resolution from the frame with the same sandbox rules as frame
+  links (self and descendants; the view only with `allow-top-navigation`; `_blank` refused
+  without `allow-popups` and otherwise the current-view rule), and `<base target>` for forms and
+  links. Tests through `lodestone`.
 
 - [x] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
   The core currently returns SubmissionBlocked::Multipart before building the entry list.

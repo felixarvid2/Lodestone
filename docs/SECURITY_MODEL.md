@@ -1237,8 +1237,13 @@ page loaded with `load_html` (opaque) is therefore opaque too. An opaque origin 
 `fetch()`, no external classic scripts and no modules. Scripts, `fetch()` and modules follow the
 frame's own CSP (header and `<meta>`, or the parent's for `srcdoc` and `about:blank`), and the
 embedder's `ResourcePolicy`. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
-the flags; the other sandbox tokens need nothing (a frame cannot submit forms, open windows or
-navigate its parent), and the CSP `sandbox` directive is not honoured. A frame has no storage and
+the flags. A link in a sandboxed frame (HTML "allowed by sandboxing to navigate") navigates only
+the frame itself or a descendant; `_top`, and `_parent` of a frame of the page, need
+`allow-top-navigation` or `allow-top-navigation-by-user-activation` (a click is a user
+activation); `_parent` of a nested frame and the name of any other frame do nothing; `_blank`
+and Ctrl, Meta or middle clicks ask for a new view only with `allow-popups`. Every sandbox on
+the way must allow a token. `allow-forms` needs nothing (a frame cannot submit forms), and the
+CSP `sandbox` directive is not honoured. A frame has no storage and
 no `document.cookie`. Its requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
@@ -1465,7 +1470,12 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   redirect driver and policy then run on every hop as for any document); `javascript:` is never run,
   and `mailto:`, `data:`, `file:` (for POST) and every other scheme are refused with
   `ViewEvent::FormSubmissionBlocked`. A `GET` to `file:` is a normal `file:` navigation and needs
-  `allow_file_urls`. `target` is ignored, so a form cannot open another view.
+  `allow_file_urls`. A form cannot open another view: the target (the submitter's `formtarget`,
+  else the form's `target`) only routes a `GET` whose target names an `<iframe name>` of the page
+  into that frame, after the CSP `form-action` check, through every check of a frame navigation
+  (URL policy with mixed content blocking, `frame-src`, `X-Frame-Options`, the embedder's
+  policy, the caps); every other submission (`POST`, the keywords, `_blank`, unknown names)
+  navigates the view as before. Forms inside frame documents do not submit.
 - The body of a `POST` is at most 1 MiB (`lode_net::limits::MAX_REQUEST_BODY_BYTES`, also checked by
   the redirect driver and `HttpFetcher`); a `GET` query is held to the same limit. The entry list is
   built with a running byte count and gives up at 1 MiB of names and values (before encoding, so the
