@@ -27,9 +27,10 @@
 //!
 //! If the work abandoned frames (a deadline dropped the evaluation future), the native returns a
 //! non-catchable error instead, so Boa unwinds straight to the host and never resumes the
-//! abandoned bytecode. The context is then poisoned, as before.
+//! abandoned bytecode. [`BaseFrame::run`] then sets the poison flag it is handed itself, so no
+//! caller can leave a context with abandoned frames usable.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -55,9 +56,15 @@ pub(crate) fn is_base(path: &boa_engine::vm::SourcePath) -> bool {
 
 type Job = Box<dyn FnOnce(&mut Context)>;
 
-/// The pending job, shared by the host and the native function.
+/// The pending job, shared by the host and the native function, and whether the last job left
+/// abandoned frames above the base frame.
 #[derive(Clone, Default, Trace, Finalize)]
-struct Slot(#[unsafe_ignore_trace] Rc<RefCell<Option<Job>>>);
+struct Slot {
+    #[unsafe_ignore_trace]
+    job: Rc<RefCell<Option<Job>>>,
+    #[unsafe_ignore_trace]
+    abandoned: Rc<Cell<bool>>,
+}
 
 /// The private base function and its job slot. Nothing about it is reachable from page script.
 pub(crate) struct BaseFrame {
@@ -93,22 +100,28 @@ impl BaseFrame {
     }
 
     /// Runs `job` on top of the base frame and returns its result. `Err` only when the job could
-    /// not start (a limit tripped on the way in) or abandoned frames (then the error is the
-    /// engine's, and the caller already knows why from the job's own result).
+    /// not start (a limit tripped on the way in). When the job abandoned frames (a deadline
+    /// dropped an evaluation), `poisoned` is set: those frames are stale, and the context must
+    /// not run script again. The result is still the job's, which says why.
     pub(crate) fn run<R: 'static>(
         &self,
         ctx: &mut Context,
+        poisoned: &mut bool,
         job: impl FnOnce(&mut Context) -> R + 'static,
     ) -> JsResult<R> {
         let out: Rc<RefCell<Option<R>>> = Rc::new(RefCell::new(None));
         let into = out.clone();
-        let previous = self.slot.0.replace(Some(Box::new(move |ctx| {
+        let previous = self.slot.job.replace(Some(Box::new(move |ctx| {
             let r = job(ctx);
             *into.borrow_mut() = Some(r);
         })));
         let called = self.base.call(&JsValue::undefined(), &[], ctx);
         // Not run when a limit stopped the call before the native.
-        self.slot.0.replace(previous);
+        self.slot.job.replace(previous);
+        if self.slot.abandoned.replace(false) {
+            debug_assert!(called.is_err(), "abandoned frames unwind with an error");
+            *poisoned = true;
+        }
         let result = out.borrow_mut().take();
         match (result, called) {
             (Some(r), _) => Ok(r),
@@ -122,14 +135,16 @@ impl BaseFrame {
 }
 
 fn run_pending(_: &JsValue, _: &[JsValue], slot: &Slot, ctx: &mut Context) -> JsResult<JsValue> {
-    let Some(job) = slot.0.borrow_mut().take() else {
+    let Some(job) = slot.job.borrow_mut().take() else {
         return Ok(JsValue::undefined());
     };
     let depth = ctx.stack_trace().count();
     job(ctx);
     if ctx.stack_trace().count() != depth {
         // Abandoned frames sit above the base frame: returning normally would resume them on
-        // Boa's synchronous path, without a deadline. A non-catchable error unwinds to the host.
+        // Boa's synchronous path, without a deadline. A non-catchable error unwinds to the host,
+        // and the host poisons the context.
+        slot.abandoned.set(true);
         return Err(RuntimeLimitError::StackSize.into());
     }
     Ok(JsValue::undefined())

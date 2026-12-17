@@ -335,8 +335,7 @@ impl JsContext {
             .map_err(convert_error)?;
         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
         let promise = self
-            .base
-            .run(&mut self.ctx, move |ctx| module.load_link_evaluate(ctx))
+            .on_base(move |ctx| module.load_link_evaluate(ctx))
             .map_err(convert_error)?;
         let drained = self.drain_jobs(deadline);
         let result = match promise.state() {
@@ -630,8 +629,7 @@ impl JsContext {
         let budget = self.limits.budget.max(1);
         let value = {
             let harvested = self
-                .base
-                .run(&mut self.ctx, dom::observer::harvest)
+                .on_base(dom::observer::harvest)
                 .and_then(|r| r)
                 .map_err(convert_error);
             self.mark_checkpoint_error(&harvested);
@@ -645,7 +643,7 @@ impl JsContext {
                 self.mark_checkpoint_error(&delivered);
                 delivered?;
             }
-            let run = self.base.run(&mut self.ctx, move |ctx| {
+            let run = self.on_base(move |ctx| {
                 drive(script.evaluate_async_with_budget(ctx, budget), deadline)
             });
             match run {
@@ -682,6 +680,15 @@ impl JsContext {
         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
         self.drain_jobs(deadline)?;
         Ok(Value::Undefined)
+    }
+
+    /// Runs `job` on the base frame (see [`base_frame`]): every host entry into the engine goes
+    /// through here. A job that abandoned frames poisons the context.
+    pub(crate) fn on_base<R: 'static>(
+        &mut self,
+        job: impl FnOnce(&mut Context) -> R + 'static,
+    ) -> boa_engine::JsResult<R> {
+        self.base.run(&mut self.ctx, &mut self.poisoned, job)
     }
 
     fn mark_checkpoint_error(&mut self, r: &Result<(), JsError>) {
@@ -739,7 +746,7 @@ impl JsContext {
         let r = (|| {
             let delivery = Script::parse(Source::from_bytes(source), None, &mut self.ctx)
                 .map_err(convert_error)?;
-            let run = self.base.run(&mut self.ctx, move |ctx| {
+            let run = self.on_base(move |ctx| {
                 drive(delivery.evaluate_async_with_budget(ctx, budget), deadline)
             });
             match run {
@@ -761,20 +768,18 @@ impl JsContext {
         if dom::layers::pending(&self.ctx) {
             self.deliver_reactions("__lodeDetails()", self.limits.budget.max(1), deadline)?;
         }
-        self.base
-            .run(&mut self.ctx, dom::observer::checkpoint)
+        self.on_base(dom::observer::checkpoint)
             .and_then(|r| r)
             .map_err(convert_error)?;
         let run_jobs = |ctx: &mut Context| ctx.run_jobs();
         let Some(micro) = self.micro.clone() else {
             return self
-                .base
-                .run(&mut self.ctx, run_jobs)
+                .on_base(run_jobs)
                 .and_then(|r| r)
                 .map_err(convert_error);
         };
         micro.begin(deadline);
-        let r = self.base.run(&mut self.ctx, run_jobs).and_then(|r| r);
+        let r = self.on_base(run_jobs).and_then(|r| r);
         if let Some(stop) = micro.take_stop() {
             // Jobs were dropped or abandoned: promise state is no longer consistent.
             self.poisoned = true;
@@ -1110,6 +1115,26 @@ mod tests {
             c.eval("(function () { return 7; })()"),
             Ok(Value::Number(7.0))
         );
+    }
+
+    #[test]
+    fn a_base_frame_job_that_abandons_frames_poisons_the_context() {
+        let mut c = quick();
+        let script =
+            Script::parse(Source::from_bytes("while (true) {}"), None, &mut c.ctx).unwrap();
+        // The caller ignores the job's result (`None`: the deadline passed). The base frame
+        // still poisons the context, because frames of the dropped evaluation are left.
+        let expired = Instant::now();
+        let r = c.on_base(move |ctx| {
+            drive(script.evaluate_async_with_budget(ctx, 1), Some(expired)).is_none()
+        });
+        assert!(matches!(r, Ok(true)), "{r:?}");
+        assert!(c.is_poisoned());
+        assert_eq!(c.eval("1"), Err(JsError::Poisoned));
+        // A job that finishes leaves the flag alone.
+        let mut c = quick();
+        assert!(matches!(c.on_base(|_| 1), Ok(1)));
+        assert!(!c.is_poisoned());
     }
 
     #[test]
