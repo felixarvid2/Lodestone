@@ -225,13 +225,24 @@ pub(crate) mod host {
     }
 
     /// Queues the trusted event for [`HOST_ENTRY`]; false when no listener is on its path.
+    pub(crate) use events::Listened;
+
     pub(crate) fn prepare(
         shared: &Rc<Shared>,
         ctx: &mut Context,
         target: HostTarget,
         event: &HostEvent,
-    ) -> JsResult<bool> {
-        events::prepare_host(shared, ctx, target, event)
+    ) -> JsResult<Option<Listened>> {
+        events::listened_host(shared, ctx, target, event)
+    }
+
+    pub(crate) fn create(
+        shared: &Rc<Shared>,
+        ctx: &mut Context,
+        listened: Listened,
+        event: &HostEvent,
+    ) -> JsResult<()> {
+        events::create_host(shared, ctx, listened, event)
     }
 
     /// The global the host calls to run a prepared event.

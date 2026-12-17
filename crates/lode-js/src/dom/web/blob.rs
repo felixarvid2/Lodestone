@@ -159,3 +159,72 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(Reader(blob.as_callable().ok_or_else(illegal)?));
     crate::dom::navigation::install_copier(ctx, blob)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Reader;
+    use crate::dom::fetch::FormFilesError;
+    use crate::{JsContext, Limits, Value};
+    use boa_engine::{Script, Source};
+    use lode_dom::{Attribute, Document};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    // The host reads the files of a multipart submission outside any script, through the Blob
+    // reader, a JS function. Make it throw from a nested frame: the frame must not stay on
+    // Boa's stack (see `base_frame.rs`), so the read has to run on the base frame.
+    #[test]
+    fn reading_form_files_releases_the_stack_after_an_uncaught_throw() {
+        let mut d = Document::new();
+        let root = d.root();
+        let html = d.create_element("html", vec![]);
+        d.append_child(root, html).unwrap();
+        let form = d.create_element(
+            "form",
+            vec![
+                Attribute::new("method", "post"),
+                Attribute::new("enctype", "multipart/form-data"),
+            ],
+        );
+        d.append_child(html, form).unwrap();
+        let input = d.create_element(
+            "input",
+            vec![
+                Attribute::new("type", "file"),
+                Attribute::new("name", "f"),
+                Attribute::new("id", "f"),
+            ],
+        );
+        d.append_child(form, input).unwrap();
+        let doc = Rc::new(RefCell::new(d));
+        let mut c = JsContext::new(Limits {
+            stack_size_limit: 4000,
+            ..Limits::default()
+        });
+        c.attach_document(doc).unwrap();
+        c.eval(
+            "var t = new DataTransfer(); t.items.add(new File(['x'], 'a.txt'));\
+             document.getElementById('f').files = t.files;",
+        )
+        .unwrap();
+        let fake = Script::parse(
+            Source::from_bytes(
+                "(function (o, limit) { (function (a, b, c, d) { throw 1; })(o, limit, 1, 2); })",
+            ),
+            None,
+            &mut c.ctx,
+        )
+        .unwrap()
+        .evaluate(&mut c.ctx)
+        .unwrap();
+        c.ctx.insert_data(Reader(fake.as_object().unwrap().clone()));
+        // Each read left the throwing frame on the stack: a few hundred exhausted it.
+        for _ in 0..4000 {
+            assert_eq!(c.form_files(form, None), Err(FormFilesError::TooLarge));
+        }
+        assert_eq!(
+            c.eval("(function (a) { return a; })(7)"),
+            Ok(Value::Number(7.0))
+        );
+    }
+}

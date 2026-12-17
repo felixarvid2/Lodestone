@@ -447,7 +447,12 @@ impl JsContext {
         let Some(shared) = self.dom.clone().filter(|_| !self.poisoned) else {
             return Ok(dom::fetch::FormFiles::default());
         };
-        dom::fetch::form_files::for_submission(&mut self.ctx, &shared, form, submitter)
+        // The Blob reader is a JS function, so the files are read on the base frame. A limit that
+        // stops the base frame before the reader counts as the reader refusing a file.
+        self.on_base(move |ctx| {
+            dom::fetch::form_files::for_submission(ctx, &shared, form, submitter)
+        })
+        .unwrap_or(Err(dom::fetch::FormFilesError::TooLarge))
     }
 
     /// Dispatches a trusted event at `target` (the host's input: `click`, `keydown`, `load`, ...)
@@ -477,8 +482,19 @@ impl JsContext {
         if self.poisoned {
             return Err(JsError::Poisoned);
         }
-        let listen =
-            dom::host::prepare(&shared, &mut self.ctx, target, event).map_err(convert_error)?;
+        // Making the event object can call into script, so it runs on the base frame.
+        let listen = match dom::host::prepare(&shared, &mut self.ctx, target, event)
+            .map_err(convert_error)?
+        {
+            Some(listened) => {
+                let event = event.clone();
+                self.on_base(move |ctx| dom::host::create(&shared, ctx, listened, &event))
+                    .and_then(|r| r)
+                    .map_err(convert_error)?;
+                true
+            }
+            None => false,
+        };
         let picker = if let dom::HostTarget::Node(n) = target
             && event.type_ == "click"
             && event.kind == dom::HostEventKind::Mouse
