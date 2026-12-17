@@ -20,7 +20,8 @@ use std::{
 
 use lode_dom::Document;
 use lode_js::dom::fetch::{
-    Completion, Failure, FetchHost, MAX_REQUEST_BODY_BYTES, ObjectUrlError, Request, Response,
+    Completion, Failure, FetchHost, FetchProgress, MAX_REQUEST_BODY_BYTES, ObjectUrlError, Request,
+    Response,
 };
 use lode_net::blob::{BlobError, BlobStore, SharedBlobStore};
 use lode_net::{CancelToken, Csp, Destination, Method, Origin, ReferrerPolicy, RequestMode, Url};
@@ -35,17 +36,26 @@ const MAX_IN_FLIGHT: usize = 8;
 const MAX_REQUESTS: u64 = 256;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
+/// One item for the script task queue: a request's completion, or one of its progress
+/// notifications (XHR only; bounded per request, see `network::Notifier`). Both travel through
+/// one channel, so a notification never follows its completion.
+#[derive(Debug)]
+pub(crate) enum Task {
+    Done(Completion),
+    Progress(FetchProgress),
+}
+
 pub(crate) struct ScriptFetch {
     pool: Arc<WorkerPool>,
     hub: Arc<WakeHub>,
     client: Option<network::Client>,
     header_policy: ReferrerPolicy,
     policy: RefCell<(Arc<Csp>, Option<ReferrerPolicy>)>,
-    tx: Sender<Completion>,
-    rx: Receiver<Completion>,
+    tx: Sender<Task>,
+    rx: Receiver<Task>,
     next_id: Cell<u64>,
     pending: RefCell<HashMap<u64, CancelToken>>,
-    ready: RefCell<VecDeque<Completion>>,
+    ready: RefCell<VecDeque<Task>>,
     sources: RefCell<sources::Sources>,
     /// The document's origin, its `blob:` URL store (see `lode_net::blob`) and the embedder
     /// policy asked for `blob:` fetches.
@@ -189,7 +199,12 @@ impl ScriptFetch {
 
     fn in_flight(&self) -> usize {
         self.pending.borrow().len()
-            + self.ready.borrow().len()
+            + self
+                .ready
+                .borrow()
+                .iter()
+                .filter(|t| matches!(t, Task::Done(_)))
+                .count()
             + self.blob_queue.borrow().len()
             + self.sources.borrow().len()
     }
@@ -233,21 +248,27 @@ impl ScriptFetch {
             .map(|(id, _)| id)
             .collect();
         let mut ready = self.ready.borrow_mut();
-        ready.extend(blobs.into_iter().map(|id| Completion {
-            id,
-            result: Err(Failure::Aborted),
-            timing: None,
-        }));
-        for item in ready.iter_mut() {
-            item.result = Err(Failure::Aborted);
-        }
-        for (id, token) in self.pending.borrow_mut().drain() {
-            token.cancel();
-            ready.push_back(Completion {
+        // Progress of a cancelled request is dropped; its completion becomes an abort.
+        ready.retain(|t| matches!(t, Task::Done(_)));
+        ready.extend(blobs.into_iter().map(|id| {
+            Task::Done(Completion {
                 id,
                 result: Err(Failure::Aborted),
                 timing: None,
-            });
+            })
+        }));
+        for item in ready.iter_mut() {
+            if let Task::Done(item) = item {
+                item.result = Err(Failure::Aborted);
+            }
+        }
+        for (id, token) in self.pending.borrow_mut().drain() {
+            token.cancel();
+            ready.push_back(Task::Done(Completion {
+                id,
+                result: Err(Failure::Aborted),
+                timing: None,
+            }));
         }
         self.sources.borrow_mut().stop();
         if !ready.is_empty() || self.sources.borrow().has_ready() {
@@ -255,16 +276,21 @@ impl ScriptFetch {
         }
     }
 
-    pub(crate) fn next(&self) -> Option<Completion> {
+    pub(crate) fn next(&self) -> Option<Task> {
         if let Some(item) = self.ready.borrow_mut().pop_front() {
             return Some(item);
         }
         let blob = self.blob_queue.borrow_mut().pop_front();
         if let Some((id, url)) = blob {
-            return Some(self.deliver_blob(id, &url));
+            return Some(Task::Done(self.deliver_blob(id, &url)));
         }
         while let Ok(item) = self.rx.try_recv() {
-            if self.pending.borrow_mut().remove(&item.id).is_some() {
+            let live = match &item {
+                Task::Done(done) => self.pending.borrow_mut().remove(&done.id).is_some(),
+                // A notification of an aborted or completed request is stale.
+                Task::Progress(p) => self.pending.borrow().contains_key(&p.id),
+            };
+            if live {
                 return Some(item);
             }
         }
@@ -333,7 +359,10 @@ impl FetchHost for ScriptFetch {
         if let Some(token) = self.pending.borrow_mut().remove(&id) {
             token.cancel();
         }
-        self.ready.borrow_mut().retain(|v| v.id != id);
+        self.ready.borrow_mut().retain(|v| match v {
+            Task::Done(v) => v.id != id,
+            Task::Progress(v) => v.id != id,
+        });
         self.blob_queue.borrow_mut().retain(|(v, _)| *v != id);
     }
 
@@ -391,23 +420,31 @@ impl FetchHost for ScriptFetch {
             return self.start_blob(source, &request);
         }
         let id = self.reserve_id()?;
+        let preflight = request.use_cors_preflight;
+        let progress = request.progress;
         let (client, req, csp) = self.prepare(doc, source, request)?;
         let source = source.clone();
         let tx = self.tx.clone();
         let hub = self.hub.clone();
         let token = CancelToken::new();
         let cancel = token.clone();
+        let notify = progress.then(|| network::Notifier {
+            id,
+            tx: tx.clone(),
+            hub: hub.clone(),
+            cancel: token.clone(),
+        });
         self.pool
             .submit(Box::new(move || {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    client.fetch(req, &source, &csp, &cancel)
+                    client.fetch(req, &source, &csp, &cancel, preflight, notify)
                 }))
                 .unwrap_or(Err(Failure::Network));
                 let (result, timing) = match result {
                     Ok((response, timing)) => (Ok(response), Some(timing)),
                     Err(e) => (Err(e), None),
                 };
-                let completion = Completion { id, result, timing };
+                let completion = Task::Done(Completion { id, result, timing });
                 if !cancel.is_cancelled() && tx.send(completion).is_ok() {
                     hub.wake()
                 }
@@ -449,6 +486,8 @@ mod tests {
             body: Some(body),
             mode: "cors".into(),
             credentials: "same-origin".into(),
+            use_cors_preflight: false,
+            progress: false,
         }
     }
 
@@ -527,7 +566,7 @@ mod tests {
         let id = fetch.start(&doc, &page, request).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let done = loop {
-            if let Some(done) = fetch.next() {
+            if let Some(Task::Done(done)) = fetch.next() {
                 break done;
             }
             assert!(Instant::now() < deadline, "no completion");

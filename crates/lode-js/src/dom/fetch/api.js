@@ -652,6 +652,13 @@
         422:"Unprocessable Content",429:"Too Many Requests",500:"Internal Server Error",
         501:"Not Implemented",502:"Bad Gateway",503:"Service Unavailable",504:"Gateway Timeout"};
     const xhrToken={__proto__:null};
+    // A filtered host response; `empty` for a head without its body.
+    function wrap(result,empty){
+        const status=result.status;
+        return makeResponse({__proto__:null,status,statusText:phrases[status] || "",type:result.type,url:result.url,
+            redirected:result.redirected,headers:immutable(hostHeaders(C.headerEntries(result.headers),"response")),
+            body:empty ? null : result.takeBytes(),used:false});
+    }
     async function fetch(input,init=undefined) {
         if (!arguments.length) throw new Type("Expected a request or URL");
         const req=new Request(input,init),state=get(requests,req);
@@ -662,12 +669,13 @@
             checkAbort(raw.signal);
             raw=new RawRequest(raw,{__proto__:null,body:payload});
         }
-        const result=await owned(start(raw,undefined,state.keepalive,arguments[2]===xhrToken));
+        // XHR passes a private record: its progress sink and its upload listener flag.
+        const hooks=arguments[2]===xhrToken?arguments[3]:null;
+        const notify=hooks?(kind,loaded,head)=>hooks.notify(kind,loaded,head===undefined?undefined:wrap(head,true)):undefined;
+        const result=await owned(start(raw,undefined,state.keepalive,!!hooks,notify,!!hooks&&hooks.preflight));
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
-        const response=makeResponse({__proto__:null,status,statusText:phrases[status] || "",type:result.type,url:result.url,
-            redirected:result.redirected,headers:immutable(hostHeaders(C.headerEntries(result.headers),"response")),
-            body:empty ? null : result.takeBytes(),used:false});
+        const response=wrap(result,empty);
         // Resolving XHR's private promise must never consult a page-added
         // Response.prototype.then. Public fetch still resolves with the Response.
         return arguments[2]===xhrToken?{__proto__:null,response}:response;
@@ -703,7 +711,13 @@
     // XHR only receives original request and response operations. Install
     // them from the new local classes before exposing them to the page.
     const readXHR={__proto__:null,
-        send:(req,init)=>owned(fetch(req,init,xhrToken)),
+        send:(req,hooks)=>owned(fetch(req,undefined,xhrToken,hooks)),
+        // The byte length of a request's extracted body, or null without a body.
+        length(req){
+            const body=required(requests,req).body;
+            if(body===null)return null;
+            return typeof body==="string"?byteCount(encode(body)):bufferLength(body);
+        },
         read(response){
             const bytes=consume(required(responses,response));
             return {__proto__:null,text:decodeText(bytes),loaded:bufferLength(bytes)};

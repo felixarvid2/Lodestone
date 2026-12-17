@@ -209,7 +209,10 @@ impl ScriptHost {
                     break;
                 }
                 let task = match self.fetch.as_ref().and_then(|f| f.next()) {
-                    Some(done) => {
+                    Some(crate::script_fetch::Task::Progress(progress)) => {
+                        el.deliver_fetch_progress(progress).ok()
+                    }
+                    Some(crate::script_fetch::Task::Done(done)) => {
                         let outcome = el.deliver_fetch(done).ok();
                         if !el.is_poisoned()
                             && let Some(result) = el.js_mut().flush_timeline()

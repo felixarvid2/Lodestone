@@ -1018,11 +1018,19 @@ stream and gives each branch independent bytes. Service workers remain unsupport
 
 `XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
 It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
-`error`, `timeout`, `abort` and `loadend`. A single download progress event reports the
-buffered byte count. A valid positive exposed Content-Length supplies the total.
-`open(method, url, false)` throws `NotSupportedError`. The transport returns a status
-code only, so `statusText` uses a conventional phrase for common codes and otherwise
-an empty string. Bodies are buffered before delivery. No upload progress events are sent.
+`error`, `timeout`, `abort` and `loadend`. Once the final response passed its checks the
+host reports the filtered head (`HEADERS_RECEIVED`, status and headers readable) and then
+body byte counts (`LOADING`, `progress`) at most every 50 ms and 64 times per request; the
+last `progress`, `load` and `loadend` carry the buffered byte count. A valid positive
+exposed Content-Length supplies the total. `xhr.upload` (`XMLHttpRequestUpload`, with
+`XMLHttpRequestEventTarget` as the shared base, neither constructible) gets `loadstart`,
+then `progress`, `load` and `loadend` with the body's byte length when the response is
+accepted, or the error, `abort` or `timeout` event and `loadend` with 0 and 0. A listener
+on it at `send()` forces a CORS preflight for cross-origin requests (see
+`docs/SECURITY_MODEL.md`). The transport sends the body in one call, so there is no
+per-chunk upload progress. `open(method, url, false)` throws `NotSupportedError`. The
+transport returns a status code only, so `statusText` uses a conventional phrase for
+common codes and otherwise an empty string. Bodies are buffered before delivery.
 
 ### Modules
 

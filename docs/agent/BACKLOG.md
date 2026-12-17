@@ -2590,10 +2590,18 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Done in the core: `lode_js::dom::fetch::encode_form_data` (part count and encoded size caps,
   escaped names, checked types, random boundary) and the 1 MiB request body cap that
   `ScriptFetch` checks in `normalize` and `start`. Part 22 connects the binary bindings.
-- [ ] (claude session) Add bounded upload and incremental download notifications to the
+- [x] (claude session) Add bounded upload and incremental download notifications to the
   script Fetch host. Account for `XMLHttpRequest.upload` listeners in the core CORS
   preflight decision before sending anything. Test redirects, cancellation, denied origins
   and credential modes before exposing these events to script.
+  Done: `Request::use_cors_preflight` (XHR's upload listener flag, sampled natively) forces
+  the preflight on every cross-origin hop; `lode_js::dom::fetch::Progress` (upload, head,
+  body counts at most every 50 ms, 64 per request) only after the final response passed its
+  checks, through the completion channel; `xhr.upload`, `XMLHttpRequestUpload` and
+  `XMLHttpRequestEventTarget` with spec event order. Tests in
+  `lodestone/tests/script_fetch/xhr_progress.rs` and `script_fetch/network.rs`.
+  Remaining: per-chunk upload progress (the transport sends the at most 1 MiB body in one
+  call, so upload reports only its completion, once the response is accepted).
 
 - [x] (claude session) Preserve the final URL and origin-clean result of stylesheet fetches
   through redirects and imports in the sheet cache. Authorize CSSOM reads and mutations

@@ -100,7 +100,7 @@ const NAMES: &str = r#"(() => {
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
-        "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "EventSource", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
+        "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload", "EventSource", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
         "PermissionStatus", "ClipboardItem", "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
         "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
@@ -2011,7 +2011,10 @@ fn progress_handlers_use_the_current_callback_during_dispatch_and_check_the_rece
               const r=new FileReader(), x=new XMLHttpRequest(), log=[];
               const next=()=>{log.push("new");return false};
               for(const t of [r,x]){
-                  const desc=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t),"onprogress");
+                  // XHR's handlers live on XMLHttpRequestEventTarget.prototype.
+                  let proto=Object.getPrototypeOf(t);
+                  while(!Object.getOwnPropertyDescriptor(proto,"onprogress"))proto=Object.getPrototypeOf(proto);
+                  const desc=Object.getOwnPropertyDescriptor(proto,"onprogress");
                   for(const f of [desc.get,desc.set]){
                       try{f.call(t===x?r:x,next)}catch(e){log.push(e.name)}
                   }

@@ -1,9 +1,13 @@
 //! CORS, CSP, embedder policy and response filtering for Fetch. The
 //! redirect driver owns redirect limits, referrer policy and origin taint.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    io::Read,
+    sync::{Arc, mpsc::Sender},
+    time::{Duration, Instant},
+};
 
-use lode_js::dom::fetch::{Failure, Request, Response};
+use lode_js::dom::fetch::{Failure, FetchProgress, Progress, Request, Response};
 use lode_net::{
     BlockReason, CancelToken, CredentialsMode, Csp, Destination, FetchError, FetchRequest,
     FetchResponse, Fetcher, Initiator, Method, Origin, ReferrerPolicy, RequestMode, Url, cors,
@@ -11,8 +15,65 @@ use lode_net::{
     timing::ResourceTiming,
 };
 
-use super::{MAX_RESPONSE_BYTES, headers, method};
-use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
+use super::{MAX_RESPONSE_BYTES, Task, headers, method};
+use crate::{ResourceDecision, ResourcePolicy, ResourceRequest, net::WakeHub};
+
+/// Least time between two body progress notifications of one request (XHR's "roughly 50ms").
+pub(super) const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
+/// Most body progress notifications of one request, whatever its size and pacing.
+pub(super) const MAX_BODY_NOTICES: u32 = 64;
+
+/// Sends the progress notifications of one request through the completion channel, so none
+/// can arrive after its completion, and none once it is cancelled.
+#[derive(Clone)]
+pub(super) struct Notifier {
+    pub(super) id: u64,
+    pub(super) tx: Sender<Task>,
+    pub(super) hub: Arc<WakeHub>,
+    pub(super) cancel: CancelToken,
+}
+
+impl Notifier {
+    fn send(&self, event: Progress) {
+        if !self.cancel.is_cancelled()
+            && self
+                .tx
+                .send(Task::Progress(FetchProgress { id: self.id, event }))
+                .is_ok()
+        {
+            self.hub.wake()
+        }
+    }
+}
+
+/// Counts the body bytes the limited reader takes and reports, throttled and capped, the bytes
+/// received before the latest chunk: never the final count, which the completion carries.
+struct Counted {
+    inner: Box<dyn Read + Send>,
+    notify: Notifier,
+    loaded: u64,
+    last: Option<Instant>,
+    sent: u32,
+}
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            let before = self.loaded;
+            self.loaded = self.loaded.saturating_add(n as u64);
+            if before > 0
+                && self.sent < MAX_BODY_NOTICES
+                && self.last.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL)
+            {
+                self.sent += 1;
+                self.last = Some(Instant::now());
+                self.notify.send(Progress::Body(before));
+            }
+        }
+        Ok(n)
+    }
+}
 
 pub(crate) fn valid_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
@@ -99,18 +160,52 @@ impl Client {
             })
     }
 
+    /// `preflight` is the request's use-CORS-preflight flag. With `notify`, progress is reported
+    /// only once `open` accepted the final response: no notification for a failed request.
     pub(super) fn fetch(
         &self,
         req: FetchRequest,
         source: &Url,
         csp: &Csp,
         cancel: &CancelToken,
+        preflight: bool,
+        notify: Option<Notifier>,
     ) -> Result<(Response, lode_js::dom::ResourceTiming), Failure> {
         let name = req.url.clone();
+        let uploading = req.body.is_some();
         let (mut response, body, mut timing) = self
-            .open(req, source, csp, cancel)
+            .open(req, source, csp, cancel, preflight)
             .map_err(|_| Failure::Network)?;
+        // A declared length over the cap (or an expired deadline) fails before script hears
+        // of the head, as without notifications.
+        if let Some(body) = &body {
+            body.check_body_budget().map_err(|_| Failure::Network)?;
+        }
+        let notify = notify.filter(|_| response.kind != "opaque");
+        if let Some(notify) = &notify {
+            if uploading {
+                notify.send(Progress::Upload);
+            }
+            notify.send(Progress::Head(Response {
+                url: response.url.clone(),
+                status: response.status,
+                kind: response.kind,
+                redirected: response.redirected,
+                headers: response.headers.clone(),
+                body: vec![],
+            }));
+        }
         if let Some(mut body) = body {
+            if let Some(notify) = notify {
+                let inner = std::mem::replace(&mut body.response.body, Box::new(std::io::empty()));
+                body.response.body = Box::new(Counted {
+                    inner,
+                    notify,
+                    loaded: 0,
+                    last: None,
+                    sent: 0,
+                });
+            }
             response.body = body.read_body().map_err(|_| Failure::Network)?;
             timing = body.timing().clone();
         }
@@ -121,12 +216,16 @@ impl Client {
     /// The one HTTP entry for both delivery modes. No body leaves this
     /// function until the redirect driver checked every hop (including CORS)
     /// and the final status, header budget and response visibility are known.
+    ///
+    /// `preflight` forces a CORS preflight before every cross-origin hop (Fetch's
+    /// use-CORS-preflight flag, set by XHR's upload listener flag), before any body byte is sent.
     pub(super) fn open(
         &self,
         req: FetchRequest,
         source: &Url,
         csp: &Csp,
         cancel: &CancelToken,
+        preflight: bool,
     ) -> Result<(Response, Option<FinalResponse>, ResourceTiming), FetchError> {
         let mode = req.mode;
         let include = req.credentials == CredentialsMode::Include;
@@ -140,6 +239,7 @@ impl Client {
         let transport = Preflight {
             fetcher: &*self.fetcher,
             deadline: Instant::now() + limits.timeout,
+            force: preflight,
         };
         let mut result = fetch_with_redirects(
             &transport,
@@ -200,13 +300,15 @@ impl Client {
 struct Preflight<'a> {
     fetcher: &'a dyn Fetcher,
     deadline: Instant,
+    /// The use-CORS-preflight flag: preflight even a safelisted method and headers.
+    force: bool,
 }
 
 impl Fetcher for Preflight<'_> {
     fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
         if req.cors_tainting {
             let names = headers::unsafe_names(req);
-            if !headers::safe_method(req.method) || !names.is_empty() {
+            if self.force || !headers::safe_method(req.method) || !names.is_empty() {
                 let mut options = FetchRequest::new(req.url.clone(), Destination::Connect);
                 options.method = Method::Options;
                 options.mode = RequestMode::Cors;
@@ -242,5 +344,93 @@ impl Fetcher for Preflight<'_> {
             }
         }
         self.fetcher.fetch(req, cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::net::{NetState, WorkerPool};
+
+    /// One byte per read.
+    struct Trickle(usize);
+
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 0 || buf.is_empty() {
+                return Ok(0);
+            }
+            self.0 -= 1;
+            buf[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    fn counted(bytes: usize, cancel: CancelToken) -> (Counted, mpsc::Receiver<Task>) {
+        let net = NetState::new(Arc::new(WorkerPool::new()), None, None);
+        let (tx, rx) = mpsc::channel();
+        let notify = Notifier {
+            id: 7,
+            tx,
+            hub: net.script_net().hub.clone(),
+            cancel,
+        };
+        let reader = Counted {
+            inner: Box::new(Trickle(bytes)),
+            notify,
+            loaded: 0,
+            last: None,
+            sent: 0,
+        };
+        (reader, rx)
+    }
+
+    fn bodies(rx: &mpsc::Receiver<Task>) -> Vec<u64> {
+        rx.try_iter()
+            .map(|t| match t {
+                Task::Progress(FetchProgress {
+                    id: 7,
+                    event: Progress::Body(n),
+                }) => n,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn body_progress_is_throttled_and_never_reports_the_final_count() {
+        let (mut reader, rx) = counted(500, CancelToken::new());
+        let mut out = vec![];
+        reader.read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), 500);
+        // 500 back-to-back chunks: one notification (the second chunk), then the interval.
+        assert_eq!(bodies(&rx), [1]);
+        // A single-chunk body reports nothing: the completion carries the count.
+        let (mut reader, rx) = counted(1, CancelToken::new());
+        reader.read_to_end(&mut out).unwrap();
+        assert!(bodies(&rx).is_empty());
+    }
+
+    #[test]
+    fn body_progress_is_capped_per_request_and_silent_once_cancelled() {
+        let (mut reader, rx) = counted(1000, CancelToken::new());
+        let mut byte = [0u8; 1];
+        // Pretend every chunk arrives after the interval.
+        while reader.read(&mut byte).unwrap() == 1 {
+            reader.last = None;
+        }
+        let seen = bodies(&rx);
+        assert_eq!(seen.len(), MAX_BODY_NOTICES as usize);
+        assert!(seen.windows(2).all(|w| w[0] < w[1]));
+        assert!(seen.iter().all(|&n| n < 1000));
+        let cancel = CancelToken::new();
+        let (mut reader, rx) = counted(10, cancel.clone());
+        cancel.cancel();
+        while reader.read(&mut byte).unwrap() == 1 {
+            reader.last = None;
+        }
+        assert!(bodies(&rx).is_empty());
     }
 }

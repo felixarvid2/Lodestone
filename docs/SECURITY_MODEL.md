@@ -2516,6 +2516,22 @@ these facts:
   Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
   from their native byte ranges. Native multipart form navigation uses the same encoder.
   `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
+  **XHR progress.** Any listener or handler on `xhr.upload` at `send()` (sampled natively,
+  so a page wrapper of `addEventListener` cannot hide one) sets the request's
+  use-CORS-preflight flag: every cross-origin hop, including one reached by a redirect, gets
+  the uncredentialed OPTIONS preflight even for a safelisted method and headers, before any
+  body byte is sent. The host reports progress only for XHR requests and only after the
+  final response passed every hop's URL, CSP, embedder, CORS and header checks: the upload
+  completion, then the filtered head (`HEADERS_RECEIVED`), then body byte counts, at most
+  one per 50 ms and 64 per request, never the final count. They travel in the completion
+  channel, so none follows a completion, an abort or `View::stop`. A request that fails
+  before its final response is accepted (preflight, CORS, redirect, credentials or a
+  declared length over the 2 MiB cap) gets no head, no byte count and no upload
+  completion: script sees `error`/`loadend` with 0 and 0, also on `xhr.upload`. An accepted
+  response whose body later overruns the cap or the deadline may have shown its head and
+  partial counts first, as in browsers; its bytes are never exposed. Upload
+  completion is reported once the response is accepted, not when the last byte leaves, so
+  its timing reveals nothing about a response script may not read.
   It cannot make synchronous requests. Responses are capped at 2 MiB after decompression. Script header
   processing is limited to 128 pairs and 64 KiB. Workers return owned data to the realm.
   `AbortController` cancels by request, `View::stop` cancels outstanding requests, and
