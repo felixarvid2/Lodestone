@@ -565,3 +565,213 @@ fn permission_fullscreen_requires_delegation_on_each_iframe() {
         }
     });
 }
+
+/// Pumps `v` until its console has a line starting with `last` (or 3 s pass), then a little
+/// longer for anything that would come after it.
+fn pump_until(v: &mut View, events: &mut Vec<ViewEvent>, last: &str) {
+    let start = Instant::now();
+    while !console(events).iter().any(|l| l.starts_with(last))
+        && start.elapsed() < Duration::from_secs(3)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+    }
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(5));
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+    }
+}
+
+/// The console of a page that frames `https://b.test/frame` (`frame`, under `csp` if any), with
+/// `https://b.test/ins.js` and `https://b.test/mod.js` there to insert; pumped until a line
+/// starts with `last`.
+fn inserted_in_frame(frame: &str, csp: Option<&str>, last: &str) -> Vec<String> {
+    let mock = page(r#"<iframe src="https://b.test/frame"></iframe>"#);
+    let mut headers = vec![HTML];
+    if let Some(csp) = csp {
+        headers.push(("Content-Security-Policy", csp));
+    }
+    mock.respond("https://b.test/frame", 200, &headers, frame.as_bytes())
+        .respond(
+            "https://b.test/ins.js",
+            200,
+            &[JS],
+            b"console.log('external ran', typeof frameValue)",
+        )
+        .respond(
+            "https://b.test/mod.js",
+            200,
+            &[JS],
+            b"console.log('module ran', typeof frameValue, import.meta.url)",
+        );
+    let (mut v, mut events) = run(mock);
+    pump_until(&mut v, &mut events, last);
+    assert!(errors(&events).is_empty(), "{events:?}");
+    console(&events).into_iter().map(String::from).collect()
+}
+
+#[test]
+fn a_frame_timer_can_insert_an_external_classic_script() {
+    big_stack(|| {
+        let logs = inserted_in_frame(
+            r#"<script>var frameValue = 1; setTimeout(() => {
+                const s = document.createElement('script');
+                s.src = 'ins.js';
+                s.onload = () => console.log('onload');
+                document.body.append(s);
+            }, 10)</script>"#,
+            None,
+            "onload",
+        );
+        assert_eq!(logs, ["external ran number", "onload"]);
+    });
+}
+
+#[test]
+fn a_frame_timer_can_insert_an_inline_classic_script() {
+    big_stack(|| {
+        let logs = inserted_in_frame(
+            r#"<script>var frameValue = 1; setTimeout(() => {
+                const s = document.createElement('script');
+                s.textContent = "console.log('inline ran', typeof frameValue)";
+                document.body.append(s);
+                console.log('after append');
+            }, 10)</script>"#,
+            None,
+            "after append",
+        );
+        // Inserted scripts are prepared once the task that inserted them ends.
+        assert_eq!(logs, ["after append", "inline ran number"]);
+    });
+}
+
+#[test]
+fn a_frame_timer_can_insert_a_module_script() {
+    big_stack(|| {
+        let logs = inserted_in_frame(
+            r#"<script>var frameValue = 1; setTimeout(() => {
+                const s = document.createElement('script');
+                s.type = 'module';
+                s.src = 'mod.js';
+                document.body.append(s);
+            }, 10)</script>"#,
+            None,
+            "module ran",
+        );
+        assert_eq!(logs, ["module ran number https://b.test/mod.js"]);
+    });
+}
+
+#[test]
+fn a_frame_timer_can_insert_a_blob_script_its_policy_allows() {
+    big_stack(|| {
+        let frame = r#"<script>var frameValue = 1; setTimeout(() => {
+                const url = URL.createObjectURL(new Blob(
+                    ["console.log('blob ran', typeof frameValue)"], {type: 'text/javascript'}));
+                const s = document.createElement('script');
+                s.src = url;
+                s.onerror = () => console.log('blob error');
+                document.body.append(s);
+            }, 10)</script>"#;
+        let logs = inserted_in_frame(frame, Some("script-src 'unsafe-inline' blob:"), "blob");
+        assert_eq!(logs, ["blob ran number"]);
+        // Without `blob:` in the frame's policy the same script is blocked.
+        let logs = inserted_in_frame(frame, Some("script-src 'unsafe-inline'"), "blob");
+        assert_eq!(logs, ["blob error"]);
+    });
+}
+
+#[test]
+fn a_script_a_frame_inserts_without_its_policys_nonce_stays_blocked() {
+    big_stack(|| {
+        let logs = inserted_in_frame(
+            r#"<script nonce=n>setTimeout(() => {
+                for (const nonce of ['', 'n']) {
+                    const s = document.createElement('script');
+                    if (nonce) s.nonce = nonce;
+                    s.textContent = `console.log('ran with nonce ${nonce || 'none'}')`;
+                    document.body.append(s);
+                }
+                console.log('done');
+            }, 10)</script>"#,
+            Some("script-src 'nonce-n'"),
+            "done",
+        );
+        assert_eq!(logs, ["done", "ran with nonce n"]);
+    });
+}
+
+#[test]
+fn a_srcdoc_frame_inserts_scripts_under_the_policy_it_inherits() {
+    big_stack(|| {
+        let frame = srcdoc(
+            r#"<script nonce=n>setTimeout(() => {
+                for (const nonce of ['', 'n']) {
+                    const s = document.createElement('script');
+                    if (nonce) s.nonce = nonce;
+                    s.textContent = `console.log('ran with nonce ${nonce || 'none'}')`;
+                    document.body.append(s);
+                }
+                console.log('done');
+            }, 10)</script>"#,
+        );
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            PAGE,
+            200,
+            &[HTML, ("Content-Security-Policy", "script-src 'nonce-n'")],
+            format!(r#"<iframe srcdoc="{frame}"></iframe>"#).as_bytes(),
+        );
+        let (mut v, mut events) = run(mock);
+        pump_until(&mut v, &mut events, "ran with");
+        assert_eq!(console(&events), ["done", "ran with nonce n"], "{events:?}");
+    });
+}
+
+#[test]
+fn a_sandboxed_frame_without_allow_scripts_still_inserts_nothing() {
+    big_stack(|| {
+        let frame = srcdoc(
+            r#"<script>setTimeout(() => {
+                const s = document.createElement('script');
+                s.textContent = "console.log('inserted ran')";
+                document.body.append(s);
+            }, 10)</script>"#,
+        );
+        let mock = page(&format!(
+            r#"<iframe sandbox srcdoc="{frame}"></iframe>
+            <iframe sandbox="allow-same-origin" srcdoc="{frame}"></iframe>
+            <script>setTimeout(() => console.log('page done'), 100)</script>"#
+        ));
+        let (mut v, mut events) = run(mock);
+        pump_until(&mut v, &mut events, "page done");
+        assert_eq!(console(&events), ["page done"], "{events:?}");
+    });
+}
+
+#[test]
+fn a_script_a_frame_inserts_cannot_reach_the_page_globals() {
+    big_stack(|| {
+        let frame = srcdoc(
+            r#"<script>setTimeout(() => {
+                const s = document.createElement('script');
+                s.textContent = "globalThis.fromFrame = 1; console.log('frame sees', typeof secret, parent.secret)";
+                document.body.append(s);
+            }, 10)</script>"#,
+        );
+        let mock = page(&format!(
+            r#"<script>globalThis.secret = 'page'</script>
+            <iframe srcdoc="{frame}"></iframe>
+            <script>setTimeout(() => console.log('page sees', typeof fromFrame), 300)</script>"#
+        ));
+        let (mut v, mut events) = run(mock);
+        pump_until(&mut v, &mut events, "page sees");
+        assert_eq!(
+            console(&events),
+            ["frame sees undefined undefined", "page sees undefined"],
+            "{events:?}"
+        );
+    });
+}

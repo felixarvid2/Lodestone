@@ -16,7 +16,9 @@
 //! external scripts are waited for, `defer` scripts and modules run after them), then dispatches
 //! `DOMContentLoaded` and, once its script loads are done, `load` at the frame's `window`. A
 //! frame script therefore sees the whole frame document, not the part parsed before it. Later
-//! pumps run the frame's timers and animation frames. One pump spends about 16 ms on frame
+//! pumps run the frame's timers and animation frames. Scripts these (or a delivered event)
+//! insert are prepared right after, as the page prepares its own
+//! (`ScriptHost::schedule_inserted`). One pump spends about 16 ms on frame
 //! scripts; the frames it does not reach run at the next pump, which comes at once.
 //!
 //! # Limits and what a frame has
@@ -454,6 +456,9 @@ impl FrameScript {
         {
             self.host.deliver_layout(doc);
         }
+        // Scripts a timer, a listener or a promise job inserted: prepared as the page prepares
+        // its own after each run (`View::run_in_page`), under the frame's own policy.
+        self.host.schedule_inserted(doc);
         let mut loaded = false;
         if !self.host.load_fired && !self.host.disabled && self.host.pending_loads() == 0 {
             self.host.load_fired = true;
@@ -469,16 +474,22 @@ impl FrameScript {
                 HostTarget::Window,
                 &HostEvent::new("pageshow", false, false),
             );
+            self.host.schedule_inserted(doc);
         }
         drop(lease);
         let mutated = take_mutated(doc, transitions) || self.sheets_dirty();
+        // A load an inserted script started since the tick.
+        let next_wakeup = match (tick.next_wakeup, self.host.load_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         OneRun {
             mutated,
             loaded,
             next_wakeup: if self.host.disabled {
                 None
             } else {
-                tick.next_wakeup
+                next_wakeup
             },
             events: self.host.take_events(),
         }
@@ -507,6 +518,7 @@ impl FrameScript {
         let allowed = self.host.guarded(doc, |host, doc| {
             let lease = Lease::new(host.layout_slot(), sheets);
             let allowed = host.dispatch(doc, target, event);
+            host.schedule_inserted(doc);
             drop(lease);
             allowed
         });
