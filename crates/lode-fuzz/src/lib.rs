@@ -392,8 +392,9 @@ pub fn fuzz_pipeline(data: &[u8]) {
 /// a document; a seeded sequence of attribute, class, text, insert and remove mutations follows,
 /// and after each batch `lode_css::restyle_animated` must leave the styles
 /// `compute_styles_animated` computes with the same animated values (or decline with `None`).
-/// Some runs add a sheet of `transition` declarations with durations of a few frames and some
-/// `style` values declare their own: after each batch the transitions are decided as a view
+/// Some runs add a sheet of `transition` declarations with durations of a few frames (on
+/// elements and on `::before`, `::after` and `::marker` boxes, which classes change or take
+/// away) and some `style` values declare their own: after each batch the transitions are decided as a view
 /// does (`Transitions::after_style`, then a restyle of the elements whose animated values
 /// changed), time advances by a seeded few milliseconds (`Transitions::tick`, then a restyle
 /// again), and every step is compared with a full cascade. Bounded: 10 batches of at most 4
@@ -421,7 +422,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
     let sheet = lode_css::parse_stylesheet(&css, Origin::Author);
     let transition_css = match rng.below(4) {
         0 => RESTYLE_TRANSITION_CSS,
-        1 => "* { transition: all 30ms 5ms linear }",
+        1 => "*, *::before, *::after, *::marker { transition: all 30ms 5ms linear }",
         _ => "",
     };
     let transition_sheet = lode_css::parse_stylesheet(transition_css, Origin::Author);
@@ -580,6 +581,10 @@ const RESTYLE_TRANSITION_CSS: &str = "
 div, p, span, .a { transition: color 30ms linear, width 25ms 5ms, opacity 40ms -10ms, \
 letter-spacing 20ms steps(3), visibility 30ms, margin-left 15ms ease-in }
 .a { color: green; width: 50px } .b { opacity: .2; letter-spacing: 1px } #a { margin-left: 5% }
+div::before, p::after, li::marker { content: 'x'; transition: color 30ms linear, \
+letter-spacing 20ms steps(3), opacity 25ms 5ms, width 20ms }
+.a::before, .a::after, .a::marker { color: blue; letter-spacing: 2px; opacity: .5 }
+.b::before, .b::marker { content: none } .c::after { display: none } #a::before { width: 9px }
 ";
 
 /// Incremental layout against a layout from scratch: a document of [`generate::relayout_doc`]
