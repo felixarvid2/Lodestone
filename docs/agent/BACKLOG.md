@@ -2796,6 +2796,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   build-time CSP. Rebuild the wrapped policy when the head's `<meta>` policies change (never
   weaker: keep what was in force) and test an image, a stylesheet and an `<iframe>` added
   after a late `img-src 'none'`, `style-src 'none'` and `frame-src 'none'`.
+  Also from the review: `csp::current` runs on every repaint for the page and every frame
+  document (`Page::sync_frames`, `FrameDoc::refresh`), cloning the policy and re-parsing the
+  head's `<meta>` policies each time. The work is linear in the head's meta bytes (the page can
+  only slow itself), but it should run only when an inheriting frame is built, or be cached by
+  DOM generation.
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`

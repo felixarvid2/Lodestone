@@ -752,3 +752,31 @@ fn a_frames_frames_created_after_its_late_meta_csp_inherit_it() {
         }
     })
 }
+
+#[test]
+fn a_removed_trusted_types_only_meta_is_inherited() {
+    big_stack(|| {
+        // A `<meta>` with only Trusted Types directives keeps a rule but no policy: it must still
+        // reach frames created after it was removed, once a script was checked under it.
+        let html = r#"<head></head><body><script>
+const END="<"+"/script>";
+const inner=who=>"<body><script>try{document.body.innerHTML='<b>x</b>';console.log('"+who+" sink ran')}"
+    +"catch(e){console.log('"+who+" '+e.name)}"+END;
+const meta=document.createElement("meta");
+meta.setAttribute("http-equiv","Content-Security-Policy");
+meta.setAttribute("content","require-trusted-types-for 'script'");
+setTimeout(()=>{
+    document.head.append(meta);
+    const s=document.createElement("script");
+    s.textContent="setTimeout(()=>{meta.remove();"
+        +"const b=document.createElement('iframe');"
+        +"b.setAttribute('src',URL.createObjectURL(new Blob([inner('blob')],{type:'text/html'})));"
+        +"document.body.append(b)},0)";
+    document.head.append(s);
+},0);
+</script>"#;
+        let mut v = view(page(html));
+        // (The page enforces the rule too, so it cannot set a `srcdoc` string.)
+        assert_eq!(wait(&mut v, 1).sorted(), ["blob TypeError"]);
+    })
+}

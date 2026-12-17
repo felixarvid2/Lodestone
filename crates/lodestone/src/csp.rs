@@ -90,7 +90,7 @@ pub(crate) fn current<'a>(
         csp.to_mut()
             .retain_constraints(&csp_so_far(document, &Csp::default()));
     }
-    if let Some(observed) = observed.filter(|o| !o.is_empty()) {
+    if let Some(observed) = observed.filter(|o| !o.is_empty() || o.has_trusted_types()) {
         csp.to_mut().retain_constraints(observed);
     }
     csp
