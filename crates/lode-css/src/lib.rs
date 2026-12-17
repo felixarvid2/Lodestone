@@ -3422,16 +3422,24 @@ pub struct StyledDocument {
     /// The after-change values that animated values replaced, per element with running
     /// transitions (see `transition.rs`).
     anim_base: HashMap<NodeId, Vec<(properties::Prop, AnimValue)>>,
-    /// Some element got a non-initial `transition-*` style.
+    /// The same for the generated boxes (`::before`, `::after`, `::marker`) with running
+    /// transitions.
+    pseudo_anim_base: HashMap<(NodeId, PseudoElement), Vec<(properties::Prop, AnimValue)>>,
+    /// Some element or generated box got a non-initial `transition-*` style.
     has_transitions: bool,
     /// The styles elements with a `transition-*` style had before they were restyled, until
     /// `Transitions::after_style` takes them.
     before_change: HashMap<NodeId, SharedStyle>,
+    /// The same for generated boxes with a `transition-*` style.
+    pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle>,
     /// The styles of the document this one replaced (a full restyle, see
     /// [`StyledDocument::keep_before_change`]), until `Transitions::after_style` takes them: the
     /// before-change styles of the elements the cascade did not note in `before_change`.
     prior: Vec<Option<(u32, SharedStyle)>>,
-    /// Elements the cascade recomputed with a `transition-*` style before or after, until
+    /// The generated-box styles of the document a full restyle replaced, as `prior`.
+    prior_pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    /// Elements the cascade recomputed with a `transition-*` style before or after (on the
+    /// element or one of its generated boxes), until
     /// `Transitions::after_style` takes them; `restyled_all` when every element must be
     /// examined (a new document, or the list overflowed).
     restyled: Vec<NodeId>,
@@ -3539,7 +3547,8 @@ struct FirstLetterEntry {
 ///
 /// The style of a `Marker` only has the properties that apply to `::marker` (CSS Pseudo-Elements
 /// 4 §4.4: `color`, the font properties, `white-space`, `text-transform`, `letter-spacing`,
-/// `content` and custom properties, inherited from the list item); all others are ignored.
+/// `content`, the transition properties and custom properties, inherited from the list item);
+/// all others are ignored.
 /// Unlike `Before` / `After` it is present whenever a `::marker` rule matches a `list-item`
 /// element, and `content` is `None` for `normal` (the marker of `list-style-type`) and
 /// `Some` of an empty list for `none` (no marker).
@@ -3585,9 +3594,12 @@ impl StyledDocument {
             vars: vec![None; node_count],
             inc: None,
             anim_base: HashMap::new(),
+            pseudo_anim_base: HashMap::new(),
             has_transitions: false,
             before_change: HashMap::new(),
+            pseudo_before_change: HashMap::new(),
             prior: Vec::new(),
+            prior_pseudo: HashMap::new(),
             restyled: Vec::new(),
             restyled_all: true,
         }
@@ -3602,6 +3614,14 @@ impl StyledDocument {
     }
     pub(crate) fn set_before_change(&mut self, el: NodeId, style: SharedStyle) {
         self.before_change.insert(el, style);
+    }
+    pub(crate) fn set_pseudo_before_change(
+        &mut self,
+        el: NodeId,
+        which: PseudoElement,
+        style: SharedStyle,
+    ) {
+        self.pseudo_before_change.insert((el, which), style);
     }
     /// Records that the cascade recomputed `el`, which has or had a transition style.
     pub(crate) fn note_restyled(&mut self, el: NodeId) {
@@ -3621,8 +3641,14 @@ impl StyledDocument {
     }
     pub(crate) fn take_before_change(&mut self) -> transition::BeforeChange {
         transition::BeforeChange::new(
-            std::mem::take(&mut self.before_change),
-            std::mem::take(&mut self.prior),
+            (
+                std::mem::take(&mut self.before_change),
+                std::mem::take(&mut self.pseudo_before_change),
+            ),
+            (
+                std::mem::take(&mut self.prior),
+                std::mem::take(&mut self.prior_pseudo),
+            ),
         )
     }
     /// Keeps the styles of `old`, the document a full restyle replaces with this one, as the
@@ -3639,10 +3665,21 @@ impl StyledDocument {
             kept.entry(el).or_insert(style);
         }
         self.before_change = kept;
-        self.prior = if old.prior.is_empty() {
-            std::mem::take(&mut old.styles)
+        let mut kept = std::mem::take(&mut old.pseudo_before_change);
+        for (key, style) in self.pseudo_before_change.drain() {
+            kept.entry(key).or_insert(style);
+        }
+        self.pseudo_before_change = kept;
+        (self.prior, self.prior_pseudo) = if old.prior.is_empty() {
+            (
+                std::mem::take(&mut old.styles),
+                std::mem::take(&mut old.pseudo),
+            )
         } else {
-            std::mem::take(&mut old.prior)
+            (
+                std::mem::take(&mut old.prior),
+                std::mem::take(&mut old.prior_pseudo),
+            )
         };
     }
     /// The after-change value of `p` on `el` when an animated value replaced it.
@@ -3660,6 +3697,50 @@ impl StyledDocument {
         if !self.anim_base.is_empty() {
             self.anim_base.remove(&el);
         }
+    }
+    /// The after-change value of `p` on the generated box `which` of `el` when an animated
+    /// value replaced it.
+    pub(crate) fn pseudo_anim_base(
+        &self,
+        el: NodeId,
+        which: PseudoElement,
+        p: properties::Prop,
+    ) -> Option<&AnimValue> {
+        if self.pseudo_anim_base.is_empty() {
+            return None;
+        }
+        self.pseudo_anim_base
+            .get(&(el, which))?
+            .iter()
+            .find(|(q, _)| *q == p)
+            .map(|(_, v)| v)
+    }
+    pub(crate) fn set_pseudo_anim_base(
+        &mut self,
+        el: NodeId,
+        which: PseudoElement,
+        base: Vec<(properties::Prop, AnimValue)>,
+    ) {
+        self.pseudo_anim_base.insert((el, which), base);
+    }
+    /// Forgets the after-change values of the generated boxes of `el` (before the cascade
+    /// computes them again).
+    pub(crate) fn clear_pseudo_anim_bases(&mut self, el: NodeId) {
+        if !self.pseudo_anim_base.is_empty() {
+            for which in transition::TRANSITION_PSEUDOS {
+                self.pseudo_anim_base.remove(&(el, which));
+            }
+        }
+    }
+    /// Whether a generated box of `el` that can transition (`::before`, `::after`, `::marker`)
+    /// has a non-initial `transition-*` style.
+    pub(crate) fn pseudo_has_transition(&self, el: NodeId) -> bool {
+        !self.pseudo.is_empty()
+            && transition::TRANSITION_PSEUDOS.into_iter().any(|which| {
+                self.pseudo
+                    .get(&(el, which))
+                    .is_some_and(|s| s.transition.is_some())
+            })
     }
     /// The lowercase `font-family` names (the named families before the first generic keyword)
     /// that some computed style of the document uses, pseudo-element styles included. The loader
@@ -4024,7 +4105,10 @@ impl StyledDocument {
     pub fn forget_dead(&mut self, doc: &Document) {
         let live = |id: &NodeId| doc.contains(*id);
         self.anim_base.retain(|id, _| live(id));
+        self.pseudo_anim_base.retain(|(id, _), _| live(id));
         self.before_change.retain(|id, _| live(id));
+        self.pseudo_before_change.retain(|(id, _), _| live(id));
+        self.prior_pseudo.retain(|(id, _), _| live(id));
         self.pseudo.retain(|(id, _), _| live(id));
         self.first_letter.retain(|id, _| live(id));
         self.first_line.retain(|id, _| live(id));

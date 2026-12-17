@@ -53,7 +53,22 @@
 //! `display: none` stays rendered (its other transitions running) until its `display` transition
 //! ends. An element whose style was `display: none` has no before-change style. Not supported:
 //! `content-visibility`, `@starting-style` (so nothing transitions when an element is shown),
-//! pseudo-element transitions, `getAnimations()` and the Web Animations API.
+//! `getAnimations()` and the Web Animations API.
+//!
+//! # Generated boxes
+//!
+//! `::before`, `::after` and `::marker` ([`TRANSITION_PSEUDOS`]) transition as elements do:
+//! their records and animated values are keyed by (element, pseudo-element), the cascade applies
+//! the animated values to the box's style when it computes it with its element (and keeps the
+//! after-change values, see `StyledDocument::pseudo_anim_base`; those of the properties it
+//! inherits from an animated element are the element's), and their events carry
+//! [`TransitionEvent::pseudo`] and go to the element. `after_style` and `tick` return the
+//! element of a box whose animated values changed: a restyle of the element computes its boxes
+//! again. A box takes part while it is generated (`content` other than `none`, `display` other
+//! than `none`, for `::marker` a list item with a matching rule) and its element is rendered;
+//! when it stops being generated its transitions are cancelled, so a box set to
+//! `display: none` does not stay rendered with `allow-discrete` as an element does. The
+//! `::first-line` style of a box (`StyledDocument::first_line_pseudo`) is not animated.
 //!
 //! # Known deviations
 //!
@@ -70,8 +85,8 @@
 //!
 //! # Caps
 //!
-//! At most [`MAX_RUNNING_PER_ELEMENT`] running transitions per element and
-//! [`MAX_RUNNING_PER_DOCUMENT`] per document; a transition that would exceed a cap is not
+//! At most [`MAX_RUNNING_PER_ELEMENT`] running transitions per element and per generated box,
+//! and [`MAX_RUNNING_PER_DOCUMENT`] per document, those of generated boxes included; a transition that would exceed a cap is not
 //! started (the property takes its after-change value at once). Lists in the `transition-*`
 //! properties hold at most [`MAX_TRANSITION_LIST`] items (a longer one is invalid).
 
@@ -85,20 +100,53 @@ use crate::properties::{Prop, longhands_of};
 use crate::tokenizer::Token;
 use crate::{
     BoxShadow, Calc, Color, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Linear,
-    StyledDocument, TransformFunction, Visibility,
+    PseudoElement, StyledDocument, TransformFunction, Visibility,
 };
 
 /// Most items in one `transition-*` list; a longer list is invalid.
 pub const MAX_TRANSITION_LIST: usize = 256;
-/// Most running transitions on one element.
+/// Most running transitions on one element, and on each of its generated boxes
+/// ([`TRANSITION_PSEUDOS`]).
 pub const MAX_RUNNING_PER_ELEMENT: usize = 64;
-/// Most running transitions in one document.
+/// Most running transitions in one document, those of generated boxes included.
 pub const MAX_RUNNING_PER_DOCUMENT: usize = 4096;
 /// Most transition events queued between two [`Transitions::take_events`]; later ones are
 /// dropped (a script that restarts and cancels transitions in a loop without a frame).
 pub const MAX_QUEUED_EVENTS: usize = 4 * MAX_RUNNING_PER_DOCUMENT;
 /// Longest duration or delay kept, in seconds (larger values are clamped).
 const MAX_TIME_S: f32 = 1.0e7;
+
+/// The pseudo-elements that transition like elements, in the order their events come after
+/// their element's (the tree order of their boxes).
+pub(crate) const TRANSITION_PSEUDOS: [PseudoElement; 3] = [
+    PseudoElement::Marker,
+    PseudoElement::Before,
+    PseudoElement::After,
+];
+
+/// What transitions: an element (`None`) or one of its generated boxes.
+type Target = (NodeId, Option<PseudoElement>);
+
+/// Sorts targets in tree-arena order, an element before its generated boxes.
+fn target_order(t: &Target) -> (usize, u32, usize) {
+    let rank = match t.1 {
+        None => 0,
+        Some(w) => 1 + TRANSITION_PSEUDOS.iter().position(|&p| p == w).unwrap_or(0),
+    };
+    (t.0.index(), t.0.generation(), rank)
+}
+
+/// The style of the generated box `which` of `el`, if it generates one: a `::marker` with
+/// `content: none` generates none.
+fn pseudo_style(
+    styles: &StyledDocument,
+    el: NodeId,
+    which: PseudoElement,
+) -> Option<&ComputedStyle> {
+    styles.pseudo(el, which).filter(|s| {
+        which != PseudoElement::Marker || s.content.as_ref().is_none_or(|c| !c.is_empty())
+    })
+}
 
 /// The `transition-*` longhands, in the order of [`TransitionStyle`]'s lists.
 pub(crate) const TRANSITION_PROPS: [Prop; 5] = [
@@ -1466,18 +1514,50 @@ fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<B
 
 // ---- running transitions ----
 
-/// The animated values of the elements with running transitions, for the cascade.
+/// The animated values of the elements and generated boxes with running transitions, for the
+/// cascade.
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
     map: HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+    pseudo: HashMap<(NodeId, PseudoElement), Vec<(Prop, AnimValue)>>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.map.is_empty() && self.pseudo.is_empty()
     }
     pub(crate) fn get(&self, el: NodeId) -> Option<&[(Prop, AnimValue)]> {
+        if self.map.is_empty() {
+            return None;
+        }
         self.map.get(&el).map(|v| v.as_slice())
+    }
+    /// The animated values of the generated box `which` of `el`.
+    pub(crate) fn get_pseudo(
+        &self,
+        el: NodeId,
+        which: PseudoElement,
+    ) -> Option<&[(Prop, AnimValue)]> {
+        if self.pseudo.is_empty() {
+            return None;
+        }
+        self.pseudo.get(&(el, which)).map(|v| v.as_slice())
+    }
+    fn set(&mut self, t: Target, values: Option<Vec<(Prop, AnimValue)>>) {
+        match (t.1, values) {
+            (None, Some(v)) => {
+                self.map.insert(t.0, v);
+            }
+            (None, None) => {
+                self.map.remove(&t.0);
+            }
+            (Some(w), Some(v)) => {
+                self.pseudo.insert((t.0, w), v);
+            }
+            (Some(w), None) => {
+                self.pseudo.remove(&(t.0, w));
+            }
+        }
     }
 }
 
@@ -1502,10 +1582,12 @@ impl TransitionEventKind {
     }
 }
 
-/// One queued transition event (`TransitionEvent`; `pseudoElement` is always empty).
+/// One queued transition event (`TransitionEvent`), dispatched at `node`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransitionEvent {
     pub node: NodeId,
+    /// The generated box that transitions (`pseudoElement`), `None` for the element itself.
+    pub pseudo: Option<PseudoElement>,
     pub kind: TransitionEventKind,
     pub property: &'static str,
     /// Seconds.
@@ -1595,18 +1677,44 @@ impl Run {
 /// ones the cascade noted, then the styles of the document a full restyle replaced.
 pub(crate) struct BeforeChange {
     noted: HashMap<NodeId, crate::SharedStyle>,
+    noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
     prior: Vec<Option<(u32, crate::SharedStyle)>>,
+    prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
 }
+
+/// Before-change styles of elements, and of generated boxes.
+type NotedStyles = (
+    HashMap<NodeId, crate::SharedStyle>,
+    HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+);
+/// The styles of a replaced document: of elements by arena slot, and of generated boxes.
+type PriorStyles = (
+    Vec<Option<(u32, crate::SharedStyle)>>,
+    HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+);
 
 impl BeforeChange {
     pub(crate) fn new(
-        noted: HashMap<NodeId, crate::SharedStyle>,
-        prior: Vec<Option<(u32, crate::SharedStyle)>>,
+        (noted, noted_pseudo): NotedStyles,
+        (prior, prior_pseudo): PriorStyles,
     ) -> Self {
-        BeforeChange { noted, prior }
+        BeforeChange {
+            noted,
+            noted_pseudo,
+            prior,
+            prior_pseudo,
+        }
     }
 
-    fn get(&self, el: NodeId) -> Option<&ComputedStyle> {
+    fn get(&self, t: Target) -> Option<&ComputedStyle> {
+        let (el, which) = t;
+        if let Some(w) = which {
+            return self
+                .noted_pseudo
+                .get(&(el, w))
+                .or_else(|| self.prior_pseudo.get(&(el, w)))
+                .map(|s| &**s);
+        }
         if let Some(s) = self.noted.get(&el) {
             return Some(&**s);
         }
@@ -1627,7 +1735,8 @@ struct Rec {
 /// The running transitions of one document (see the module documentation).
 #[derive(Default, Debug)]
 pub struct Transitions {
-    records: HashMap<NodeId, Rec>,
+    /// By element, and by generated box.
+    records: HashMap<Target, Rec>,
     overrides: Overrides,
     running: usize,
     events: Vec<TransitionEvent>,
@@ -1712,13 +1821,15 @@ impl Transitions {
         self.inserted_unknown = false;
     }
 
-    /// Forgets the elements that are not in `doc` any more (freed nodes).
+    /// Forgets the elements that are not in `doc` any more (freed nodes), and their generated
+    /// boxes.
     pub fn forget_dead(&mut self, doc: &Document) {
         let before: usize = self.records.values().map(|r| r.running.len()).sum();
-        self.records.retain(|id, _| doc.contains(*id));
+        self.records.retain(|(id, _), _| doc.contains(*id));
         let after: usize = self.records.values().map(|r| r.running.len()).sum();
         self.running -= before - after;
         self.overrides.map.retain(|id, _| doc.contains(*id));
+        self.overrides.pseudo.retain(|(id, _), _| doc.contains(*id));
         self.inserted.retain(|id| doc.contains(*id));
     }
 
@@ -1732,37 +1843,35 @@ impl Transitions {
         styles.has_transitions() || !self.records.is_empty()
     }
 
-    fn refresh_override(&mut self, el: NodeId) {
-        match self.records.get(&el) {
-            Some(r) if !r.running.is_empty() => {
-                self.overrides.map.insert(
-                    el,
-                    r.running
-                        .iter()
-                        .map(|t| (t.prop, t.current.clone()))
-                        .collect(),
-                );
-            }
-            _ => {
-                self.overrides.map.remove(&el);
-            }
-        }
+    fn refresh_override(&mut self, t: Target) {
+        let values = match self.records.get(&t) {
+            Some(r) if !r.running.is_empty() => Some(
+                r.running
+                    .iter()
+                    .map(|r| (r.prop, r.current.clone()))
+                    .collect(),
+            ),
+            _ => None,
+        };
+        self.overrides.set(t, values);
     }
 
     /// Compares the after-change styles in `styles` with the last ones and starts, reverses or
-    /// cancels transitions (CSS Transitions 1 §3). `now` is the time of the style change, `None`
+    /// cancels transitions (CSS Transitions 1 §3), of elements and of their generated boxes
+    /// (`::before`, `::after`, `::marker`). `now` is the time of the style change, `None`
     /// outside a frame (the transitions then start at the next [`Transitions::tick`]). Returns
-    /// the elements whose animated values changed.
+    /// the elements whose animated values, or whose generated boxes' animated values, changed
+    /// (a restyle of the element computes its generated boxes again).
     pub fn after_style(
         &mut self,
         doc: &Document,
         styles: &mut StyledDocument,
         now: Option<Instant>,
     ) -> Vec<NodeId> {
-        let mut changed = Vec::new();
+        let mut changed: Vec<Target> = Vec::new();
         if !self.needs_scan(styles) {
             self.clear_inserted();
-            return changed;
+            return Vec::new();
         }
         // The styles that elements with a transition style had before this update, for the
         // properties whose before-change value is not recorded yet (a transition declared only
@@ -1777,16 +1886,17 @@ impl Transitions {
         let styles = &*styles;
         // A style change can only start or cancel a transition on an element whose style was
         // recomputed (an inherited change recomputes the children it reaches): the elements the
-        // cascade visited with a transition style before or after, and the elements with running
-        // transitions (they may have left the tree or been hidden). After a full restyle (a new
-        // `StyledDocument`) every element with a transition style or a record.
+        // cascade visited with a transition style before or after (on the element or one of its
+        // generated boxes), and the elements with running transitions (they may have left the
+        // tree or been hidden). After a full restyle (a new `StyledDocument`) every element with
+        // a transition style or a record.
         let mut candidates: Vec<NodeId> = if everything {
             doc.descendants(doc.root())
                 .filter(|&n| {
-                    self.records.contains_key(&n)
-                        || styles.get(n).is_some_and(|s| s.transition.is_some())
+                    styles.get(n).is_some_and(|s| s.transition.is_some())
+                        || styles.pseudo_has_transition(n)
                 })
-                .chain(self.records.keys().copied())
+                .chain(self.records.keys().map(|k| k.0))
                 .collect()
         } else {
             restyled
@@ -1795,7 +1905,7 @@ impl Transitions {
             self.records
                 .iter()
                 .filter(|(_, r)| !r.running.is_empty())
-                .map(|(k, _)| *k),
+                .map(|(k, _)| k.0),
         );
         candidates.sort_by_key(|n| (n.index(), n.generation()));
         candidates.dedup();
@@ -1807,184 +1917,241 @@ impl Transitions {
             } else {
                 (false, false)
             };
-            // Inserted since the last style change: no before-change style, and what ran before
-            // it left its old place is cancelled (it gets a fresh record below). After an
-            // overflowed log, elements with running transitions keep them (most were not moved).
-            let running_here = || self.records.get(&el).is_some_and(|r| !r.running.is_empty());
-            let back = connected && (fresh || (all_inserted && !running_here()));
-            if back && self.records.contains_key(&el) {
-                gone.push(el);
-                self.forget_gone(doc, &mut gone, now, &mut changed);
-            }
-            let style = if connected { styles.get(el) } else { None };
-            // An element whose after-change `display` is `none` takes no part in transitions,
-            // unless it is hiding with a `display` transition (`allow-discrete`): it was shown at
-            // the last style change, or its `display` transition still runs.
-            let shown_before =
-                !back && previous.get(el).is_some_and(|s| s.display != Display::None);
-            let hidden = |s: &&ComputedStyle| {
-                let display = match styles.anim_base(el, Prop::Display) {
-                    Some(AnimValue::Display(d)) => *d,
-                    _ => s.display,
-                };
-                display == Display::None && !self.hiding(el, s, shown_before)
-            };
-            let Some(style) = style.filter(|s| !hidden(s)) else {
-                if self.records.contains_key(&el) {
-                    gone.push(el);
-                }
-                continue;
-            };
-            let ts = style.transition.as_deref();
-            if ts.is_none() && !self.records.contains_key(&el) {
-                continue;
-            }
-            tracked.clear();
-            if let Some(ts) = ts {
-                ts.tracked(&mut tracked);
-                for p in ANIMATABLE_LISTS {
-                    if ts.params(p).is_some() {
-                        tracked.push(p);
-                    }
-                }
-            }
-            let base = |p: Prop| styles.anim_base(el, p).cloned().or_else(|| read(style, p));
-            let hides = base(Prop::Display) == Some(AnimValue::Display(Display::None));
-            // A style with `display: none` (as shown, the animated values applied) is not a
-            // before-change style: the element was not rendered.
-            let prev = previous
-                .get(el)
-                .filter(|s| !back && s.display != Display::None);
-            let rec = self.records.entry(el).or_default();
-            let mut new_after = Vec::with_capacity(tracked.len());
-            let mut touched = false;
-            for &p in &tracked {
-                let Some(after) = base(p) else { continue };
-                let old_after = rec
-                    .after
-                    .iter()
-                    .find(|(q, _)| *q == p)
-                    .map(|(_, v)| v.clone())
-                    .or_else(|| prev.and_then(|s| read(s, p)));
-                let params = ts.and_then(|t| t.params(p));
-                let ri = rec.running.iter().position(|r| r.prop == p);
-                let old_after_differs = old_after.as_ref().is_some_and(|o| *o != after);
-                match ri {
-                    None => {
-                        if let (true, Some(before), Some(params)) =
-                            (old_after_differs, old_after.as_ref(), params.as_ref())
-                            && let Some(run) = new_run(p, before, &after, params, now)
-                            && rec.running.len() < MAX_RUNNING_PER_ELEMENT
-                            && self.running < MAX_RUNNING_PER_DOCUMENT
-                        {
-                            rec.running.push(run);
-                            self.running += 1;
-                            touched = true;
-                        }
-                    }
-                    Some(i) if rec.running[i].to != after => {
-                        let old = rec.running.remove(i);
-                        self.running -= 1;
-                        touched = true;
-                        self.events.push(TransitionEvent {
-                            node: el,
-                            kind: TransitionEventKind::Cancel,
-                            property: prop_name(p),
-                            elapsed: old.cancel_elapsed(now),
-                        });
-                        let current = old.current.clone();
-                        if current == after {
-                            new_after.push((p, after));
-                            continue;
-                        }
-                        let Some(params) = params.as_ref() else {
-                            new_after.push((p, after));
-                            continue;
-                        };
-                        let run = if old.reversing_start == after {
-                            // Reversing (§3.1 step 4.3): shortened by how far the old one got.
-                            let factor = (old.output(now) * old.factor + 1.0 - old.factor)
-                                .abs()
-                                .clamp(0.0, 1.0);
-                            let mut adj = params.clone();
-                            adj.duration *= factor;
-                            if adj.delay < 0.0 {
-                                adj.delay *= factor;
-                            }
-                            new_run(p, &current, &after, &adj, now).map(|mut r| {
-                                r.factor = factor;
-                                r.reversing_start = old.to.clone();
-                                r
-                            })
-                        } else {
-                            new_run(p, &current, &after, params, now)
-                        };
-                        if let Some(run) = run
-                            && self.running < MAX_RUNNING_PER_DOCUMENT
-                        {
-                            rec.running.push(run);
-                            self.running += 1;
-                        }
-                    }
-                    Some(_) => {}
-                }
-                new_after.push((p, after));
-            }
-            // Transitions of properties no longer listed are cancelled.
-            let before = rec.running.len();
-            let events = &mut self.events;
-            rec.running.retain(|r| {
-                let keep = tracked.contains(&r.prop);
-                if !keep {
-                    events.push(TransitionEvent {
-                        node: el,
-                        kind: TransitionEventKind::Cancel,
-                        property: prop_name(r.prop),
-                        elapsed: r.cancel_elapsed(now),
-                    });
-                }
-                keep
+            // The element, then its generated boxes with a transition style or a record.
+            let boxes = TRANSITION_PSEUDOS.into_iter().filter(|&w| {
+                self.records.contains_key(&(el, Some(w)))
+                    || pseudo_style(styles, el, w).is_some_and(|s| s.transition.is_some())
             });
-            self.running -= before - rec.running.len();
-            touched |= before != rec.running.len();
-            rec.after = new_after;
-            // Hidden without a running `display` transition (none started: no duration, a
-            // cap): it leaves the transitions now, as any `display: none` element.
-            if hides && !rec.running.iter().any(|r| r.prop == Prop::Display) {
-                gone.push(el);
-            }
-            // An element without a transition style and without running transitions needs no
-            // record.
-            if ts.is_none() && rec.running.is_empty() {
-                self.records.remove(&el);
-            }
-            if touched {
-                changed.push(el);
+            let targets: Vec<Target> = std::iter::once((el, None))
+                .chain(boxes.map(|w| (el, Some(w))))
+                .collect();
+            for key in targets {
+                self.decide(
+                    key,
+                    (doc, styles, &previous),
+                    (connected, fresh, all_inserted),
+                    now,
+                    &mut tracked,
+                    (&mut gone, &mut changed),
+                );
             }
         }
-        // Elements that left the tree or are `display: none`.
+        // Elements that left the tree or are `display: none`, and boxes no longer generated.
         self.forget_gone(doc, &mut gone, now, &mut changed);
-        changed.sort_by_key(|n| (n.index(), n.generation()));
+        changed.sort_by_key(target_order);
         changed.dedup();
-        for &el in &changed {
-            if let (Some(r), Some(_)) = (self.records.get_mut(&el), now) {
+        for &t in &changed {
+            if let (Some(r), Some(_)) = (self.records.get_mut(&t), now) {
                 for run in &mut r.running {
                     run.current = run.value(now);
                 }
             }
-            self.refresh_override(el);
+            self.refresh_override(t);
         }
         self.events.truncate(MAX_QUEUED_EVENTS);
-        changed
+        let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
+        out.dedup();
+        out
     }
 
-    /// Whether `el`, whose after-change `display` is `none`, keeps its transitions while a
+    /// [`Transitions::after_style`] for one element or generated box `key`. `connected`: the
+    /// element is in the tree; `fresh`: it was inserted since the last style change;
+    /// `all_inserted`: the mutation log overflowed.
+    fn decide(
+        &mut self,
+        key: Target,
+        (doc, styles, previous): (&Document, &StyledDocument, &BeforeChange),
+        (connected, fresh, all_inserted): (bool, bool, bool),
+        now: Option<Instant>,
+        tracked: &mut Vec<Prop>,
+        (gone, changed): (&mut Vec<Target>, &mut Vec<Target>),
+    ) {
+        let (el, which) = key;
+        // Inserted since the last style change: no before-change style, and what ran before
+        // it left its old place is cancelled (it gets a fresh record below). After an
+        // overflowed log, elements with running transitions keep them (most were not moved).
+        let running_here = || {
+            self.records
+                .get(&key)
+                .is_some_and(|r| !r.running.is_empty())
+        };
+        let back = connected && (fresh || (all_inserted && !running_here()));
+        if back && self.records.contains_key(&key) {
+            gone.push(key);
+            self.forget_gone(doc, gone, now, changed);
+        }
+        // A generated box takes part while its element is rendered (as shown: an element
+        // hiding with a `display` transition still is) and the box is generated (`content`
+        // other than `none`, `display` other than `none`).
+        let style = match which {
+            _ if !connected => None,
+            None => styles.get(el),
+            Some(w) => styles
+                .get(el)
+                .filter(|s| s.display != Display::None)
+                .and_then(|_| pseudo_style(styles, el, w)),
+        };
+        let anim_base = |p: Prop| match which {
+            None => styles.anim_base(el, p),
+            Some(w) => styles.pseudo_anim_base(el, w, p),
+        };
+        // An element whose after-change `display` is `none` takes no part in transitions,
+        // unless it is hiding with a `display` transition (`allow-discrete`): it was shown at
+        // the last style change, or its `display` transition still runs.
+        let shown_before = !back
+            && previous
+                .get(key)
+                .is_some_and(|s| s.display != Display::None);
+        let hidden = |s: &&ComputedStyle| {
+            let display = match anim_base(Prop::Display) {
+                Some(AnimValue::Display(d)) => *d,
+                _ => s.display,
+            };
+            display == Display::None && !self.hiding(key, s, shown_before)
+        };
+        let Some(style) = style.filter(|s| !hidden(s)) else {
+            if self.records.contains_key(&key) {
+                gone.push(key);
+            }
+            return;
+        };
+        let ts = style.transition.as_deref();
+        if ts.is_none() && !self.records.contains_key(&key) {
+            return;
+        }
+        tracked.clear();
+        if let Some(ts) = ts {
+            ts.tracked(tracked);
+            for p in ANIMATABLE_LISTS {
+                if ts.params(p).is_some() {
+                    tracked.push(p);
+                }
+            }
+        }
+        let base = |p: Prop| anim_base(p).cloned().or_else(|| read(style, p));
+        let hides = base(Prop::Display) == Some(AnimValue::Display(Display::None));
+        // A style with `display: none` (as shown, the animated values applied) is not a
+        // before-change style: the element was not rendered.
+        let prev = previous
+            .get(key)
+            .filter(|s| !back && s.display != Display::None);
+        let rec = self.records.entry(key).or_default();
+        let mut new_after = Vec::with_capacity(tracked.len());
+        let mut touched = false;
+        for &p in tracked.iter() {
+            let Some(after) = base(p) else { continue };
+            let old_after = rec
+                .after
+                .iter()
+                .find(|(q, _)| *q == p)
+                .map(|(_, v)| v.clone())
+                .or_else(|| prev.and_then(|s| read(s, p)));
+            let params = ts.and_then(|t| t.params(p));
+            let ri = rec.running.iter().position(|r| r.prop == p);
+            let old_after_differs = old_after.as_ref().is_some_and(|o| *o != after);
+            match ri {
+                None => {
+                    if let (true, Some(before), Some(params)) =
+                        (old_after_differs, old_after.as_ref(), params.as_ref())
+                        && let Some(run) = new_run(p, before, &after, params, now)
+                        && rec.running.len() < MAX_RUNNING_PER_ELEMENT
+                        && self.running < MAX_RUNNING_PER_DOCUMENT
+                    {
+                        rec.running.push(run);
+                        self.running += 1;
+                        touched = true;
+                    }
+                }
+                Some(i) if rec.running[i].to != after => {
+                    let old = rec.running.remove(i);
+                    self.running -= 1;
+                    touched = true;
+                    self.events.push(TransitionEvent {
+                        node: el,
+                        pseudo: which,
+                        kind: TransitionEventKind::Cancel,
+                        property: prop_name(p),
+                        elapsed: old.cancel_elapsed(now),
+                    });
+                    let current = old.current.clone();
+                    if current == after {
+                        new_after.push((p, after));
+                        continue;
+                    }
+                    let Some(params) = params.as_ref() else {
+                        new_after.push((p, after));
+                        continue;
+                    };
+                    let run = if old.reversing_start == after {
+                        // Reversing (§3.1 step 4.3): shortened by how far the old one got.
+                        let factor = (old.output(now) * old.factor + 1.0 - old.factor)
+                            .abs()
+                            .clamp(0.0, 1.0);
+                        let mut adj = params.clone();
+                        adj.duration *= factor;
+                        if adj.delay < 0.0 {
+                            adj.delay *= factor;
+                        }
+                        new_run(p, &current, &after, &adj, now).map(|mut r| {
+                            r.factor = factor;
+                            r.reversing_start = old.to.clone();
+                            r
+                        })
+                    } else {
+                        new_run(p, &current, &after, params, now)
+                    };
+                    if let Some(run) = run
+                        && self.running < MAX_RUNNING_PER_DOCUMENT
+                    {
+                        rec.running.push(run);
+                        self.running += 1;
+                    }
+                }
+                Some(_) => {}
+            }
+            new_after.push((p, after));
+        }
+        // Transitions of properties no longer listed are cancelled.
+        let before = rec.running.len();
+        let events = &mut self.events;
+        rec.running.retain(|r| {
+            let keep = tracked.contains(&r.prop);
+            if !keep {
+                events.push(TransitionEvent {
+                    node: el,
+                    pseudo: which,
+                    kind: TransitionEventKind::Cancel,
+                    property: prop_name(r.prop),
+                    elapsed: r.cancel_elapsed(now),
+                });
+            }
+            keep
+        });
+        self.running -= before - rec.running.len();
+        touched |= before != rec.running.len();
+        rec.after = new_after;
+        // Hidden without a running `display` transition (none started: no duration, a
+        // cap): it leaves the transitions now, as any `display: none` element.
+        if hides && !rec.running.iter().any(|r| r.prop == Prop::Display) {
+            gone.push(key);
+        }
+        // An element without a transition style and without running transitions needs no
+        // record.
+        if ts.is_none() && rec.running.is_empty() {
+            self.records.remove(&key);
+        }
+        if touched {
+            changed.push(key);
+        }
+    }
+
+    /// Whether `key`, whose after-change `display` is `none`, keeps its transitions while a
     /// `display` transition with `allow-discrete` hides it (CSS Transitions 2 §3.1): it has one
     /// running, or it was shown at the last style change and its style transitions `display`.
     /// `shown_before`: the element's before-change style (when it has no record, or the record
     /// does not track `display`) was rendered.
-    fn hiding(&self, el: NodeId, style: &ComputedStyle, shown_before: bool) -> bool {
-        let rec = self.records.get(&el);
+    fn hiding(&self, key: Target, style: &ComputedStyle, shown_before: bool) -> bool {
+        let rec = self.records.get(&key);
         if rec.is_some_and(|r| r.running.iter().any(|t| t.prop == Prop::Display)) {
             return true;
         }
@@ -2005,47 +2172,51 @@ impl Transitions {
     fn forget_gone(
         &mut self,
         doc: &Document,
-        gone: &mut Vec<NodeId>,
+        gone: &mut Vec<Target>,
         now: Option<Instant>,
-        changed: &mut Vec<NodeId>,
+        changed: &mut Vec<Target>,
     ) {
-        for el in gone.drain(..) {
-            if let Some(rec) = self.records.remove(&el) {
+        for key in gone.drain(..) {
+            if let Some(rec) = self.records.remove(&key) {
                 self.running -= rec.running.len();
                 if !rec.running.is_empty() {
-                    if doc.contains(el) {
+                    if doc.contains(key.0) {
                         for r in &rec.running {
                             self.events.push(TransitionEvent {
-                                node: el,
+                                node: key.0,
+                                pseudo: key.1,
                                 kind: TransitionEventKind::Cancel,
                                 property: prop_name(r.prop),
                                 elapsed: r.cancel_elapsed(now),
                             });
                         }
                     }
-                    changed.push(el);
+                    changed.push(key);
                 }
             }
         }
     }
 
     /// Advances the running transitions to `now`: queues their events, drops the finished ones
-    /// and updates the animated values. Returns the elements whose values changed.
+    /// and updates the animated values. Returns the elements whose values, or whose generated
+    /// boxes' values, changed.
     pub fn tick(&mut self, now: Instant) -> Vec<NodeId> {
         let mut changed = Vec::new();
         let mut finished = 0;
-        // In tree-arena order, so that events of different elements come in a fixed order.
-        let mut order: Vec<NodeId> = self
+        // In tree-arena order, an element before its generated boxes, so that events of
+        // different targets come in a fixed order.
+        let mut order: Vec<Target> = self
             .records
             .iter()
             .filter(|(_, r)| !r.running.is_empty())
             .map(|(k, _)| *k)
             .collect();
-        order.sort_by_key(|n| n.index());
-        for el in order {
-            let Some(rec) = self.records.get_mut(&el) else {
+        order.sort_by_key(target_order);
+        for key in order {
+            let Some(rec) = self.records.get_mut(&key) else {
                 continue;
             };
+            let (el, which) = key;
             let mut touched = false;
             let events = &mut self.events;
             rec.running.retain_mut(|r| {
@@ -2054,32 +2225,24 @@ impl Transitions {
                 }
                 let name = prop_name(r.prop);
                 let at_start = (-r.delay).max(0.0).min(r.duration);
+                let event = |kind, elapsed| TransitionEvent {
+                    node: el,
+                    pseudo: which,
+                    kind,
+                    property: name,
+                    elapsed,
+                };
                 if !r.run_sent {
                     r.run_sent = true;
-                    events.push(TransitionEvent {
-                        node: el,
-                        kind: TransitionEventKind::Run,
-                        property: name,
-                        elapsed: at_start,
-                    });
+                    events.push(event(TransitionEventKind::Run, at_start));
                 }
                 let e = r.elapsed(now);
                 if e >= 0.0 && !r.start_sent {
                     r.start_sent = true;
-                    events.push(TransitionEvent {
-                        node: el,
-                        kind: TransitionEventKind::Start,
-                        property: name,
-                        elapsed: at_start,
-                    });
+                    events.push(event(TransitionEventKind::Start, at_start));
                 }
                 if e >= r.duration {
-                    events.push(TransitionEvent {
-                        node: el,
-                        kind: TransitionEventKind::End,
-                        property: name,
-                        elapsed: r.duration,
-                    });
+                    events.push(event(TransitionEventKind::End, r.duration));
                     touched = true;
                     finished += 1;
                     return false;
@@ -2092,17 +2255,18 @@ impl Transitions {
                 true
             });
             if touched {
-                changed.push(el);
+                changed.push(key);
             }
         }
         self.running -= finished;
         self.events.truncate(MAX_QUEUED_EVENTS);
-        // Elements in a deterministic order (events within an element keep their order).
-        changed.sort_by_key(|n| n.index());
-        for &el in &changed {
-            self.refresh_override(el);
+        for &t in &changed {
+            self.refresh_override(t);
         }
-        changed
+        // Elements in a deterministic order (events within an element keep their order).
+        let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
+        out.dedup();
+        out
     }
 
     /// When the next frame is wanted: `now` plus `frame` while transitions run, `None` otherwise.
@@ -2550,6 +2714,155 @@ mod tests {
             styles.get(div).unwrap().color
         );
         assert_eq!(styles.anim_base(em, Prop::Color), None);
+    }
+
+    /// `count` divs of class `a` in a body.
+    fn divs(count: usize) -> (Document, Vec<NodeId>) {
+        use lode_dom::Attribute;
+        let mut d = Document::new();
+        let root = d.root();
+        let html = d.create_element("html", Vec::new());
+        d.append_child(root, html).unwrap();
+        let body = d.create_element("body", Vec::new());
+        d.append_child(html, body).unwrap();
+        let els = (0..count)
+            .map(|_| {
+                let n = d.create_element("div", vec![Attribute::new("class", "a")]);
+                d.append_child(body, n).unwrap();
+                n
+            })
+            .collect();
+        (d, els)
+    }
+
+    const PSEUDO_SHEET: &str = ".a, .a::before, .a::after { color: rgb(0, 0, 0); opacity: 0; \
+        transition: color 1s linear, opacity 1s linear } .a::before, .a::after { content: 'x' } \
+        .go, .go::before, .go::after { color: rgb(255, 0, 0); opacity: 1 } \
+        .none::before { content: none }";
+
+    /// Styles `doc` with `PSEUDO_SHEET` and the animated values of `tr`, keeping `old` as the
+    /// before-change styles.
+    fn pseudo_styles(
+        doc: &Document,
+        tr: &Transitions,
+        old: Option<&mut StyledDocument>,
+    ) -> StyledDocument {
+        let sheet = crate::parse_stylesheet(PSEUDO_SHEET, crate::Origin::Author);
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let mut s = crate::compute_styles_animated(
+            doc,
+            &[crate::user_agent_stylesheet(), &sheet],
+            vp,
+            &crate::ContainerSizes::default(),
+            &crate::NoFontMetrics,
+            tr.overrides(),
+        );
+        if let Some(old) = old {
+            s.keep_before_change(old);
+        }
+        s
+    }
+
+    /// The transitions of `::before` and `::after` run with their element's, show their
+    /// animated values in the boxes' styles, report their pseudo-element in their events and
+    /// are cancelled when the box is no longer generated (`content: none`).
+    #[test]
+    fn generated_boxes_transition_and_cancel_when_they_go() {
+        let (mut doc, els) = divs(1);
+        let el = els[0];
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = pseudo_styles(&doc, &tr, None);
+        assert!(tr.after_style(&doc, &mut styles, Some(t0)).is_empty());
+        doc.set_attribute(el, "class", "a go");
+        let mut next = pseudo_styles(&doc, &tr, Some(&mut styles));
+        assert_eq!(tr.after_style(&doc, &mut next, Some(t0)), [el]);
+        assert_eq!(tr.running(), 6);
+        let at = t0 + std::time::Duration::from_millis(500);
+        assert_eq!(tr.tick(at), [el]);
+        let styles = pseudo_styles(&doc, &tr, Some(&mut next));
+        for which in [PseudoElement::Before, PseudoElement::After] {
+            let s = styles.pseudo(el, which).unwrap();
+            assert!(close(s.opacity, 0.5), "{which:?} {}", s.opacity);
+            assert!(s.color.r.abs_diff(128) <= 1, "{which:?} {:?}", s.color);
+            assert_eq!(
+                styles.pseudo_anim_base(el, which, Prop::Opacity),
+                Some(&AnimValue::Number(1.0))
+            );
+        }
+        let events = tr.take_events();
+        assert_eq!(events.len(), 12, "run and start of six transitions");
+        let pseudos: Vec<_> = events.iter().map(|e| e.pseudo).collect();
+        assert_eq!(
+            pseudos,
+            [
+                [None; 4],
+                [Some(PseudoElement::Before); 4],
+                [Some(PseudoElement::After); 4]
+            ]
+            .concat()
+        );
+        // `::before` is no longer generated: its two transitions are cancelled.
+        let mut styles = styles;
+        tr.after_style(&doc, &mut styles, Some(at));
+        doc.set_attribute(el, "class", "a go none");
+        let mut next = pseudo_styles(&doc, &tr, Some(&mut styles));
+        assert_eq!(tr.after_style(&doc, &mut next, Some(at)), [el]);
+        assert_eq!(tr.running(), 4);
+        let events = tr.take_events();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| e.kind == TransitionEventKind::Cancel
+            && e.pseudo == Some(PseudoElement::Before)
+            && close(e.elapsed, 0.5)));
+        assert!(
+            tr.overrides()
+                .get_pseudo(el, PseudoElement::Before)
+                .is_none()
+        );
+        assert!(
+            tr.overrides()
+                .get_pseudo(el, PseudoElement::After)
+                .is_some()
+        );
+        // A freed element takes its boxes' transitions with it.
+        doc.detach(el);
+        doc.collect();
+        tr.forget_dead(&doc);
+        assert_eq!(tr.running(), 0);
+        assert!(tr.overrides().is_empty());
+    }
+
+    /// The transitions of generated boxes count toward the document's cap.
+    #[test]
+    fn generated_boxes_count_toward_the_document_cap() {
+        // Six transitions per div (two on the element, two on each box): 700 divs want 4200.
+        let (mut doc, els) = divs(700);
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = pseudo_styles(&doc, &tr, None);
+        tr.after_style(&doc, &mut styles, Some(t0));
+        for &el in &els {
+            doc.set_attribute(el, "class", "a go");
+        }
+        let mut next = pseudo_styles(&doc, &tr, Some(&mut styles));
+        tr.after_style(&doc, &mut next, Some(t0));
+        assert_eq!(tr.running(), MAX_RUNNING_PER_DOCUMENT);
+        let on_boxes: usize = tr
+            .records
+            .iter()
+            .filter(|(k, _)| k.1.is_some())
+            .map(|(_, r)| r.running.len())
+            .sum();
+        // 682 divs in full (4092), then the 683rd's element and `::before`.
+        assert_eq!(on_boxes, 682 * 4 + 2);
+        // Finished: nothing left running, no box overrides.
+        tr.tick(t0 + std::time::Duration::from_secs(2));
+        assert_eq!(tr.running(), 0);
+        assert!(tr.overrides().is_empty());
     }
 
     #[test]

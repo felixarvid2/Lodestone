@@ -839,3 +839,206 @@ fn a_removed_or_navigated_frame_runs_no_more_listeners() {
         });
     }
 }
+
+// ---- pseudo-elements ----
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+fn set_class(v: &mut View, id: &str, class: &str) {
+    v.mutate(|d| {
+        let el = d.element_by_id(id).unwrap();
+        assert!(d.set_attribute(el, "class", class));
+    });
+}
+
+#[test]
+fn a_before_box_paints_its_half_way_background_and_width() {
+    let mut v = load(
+        "<style>body{margin:0}\
+         #a::before{content:'';display:block;height:50px;width:100px;background:rgb(255,0,0);\
+         transition:background-color 1s linear,width 1s linear}\
+         #a.x::before{background:rgb(0,0,255);width:200px}</style><div id=a></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    assert_eq!(v.pump(t0).next_wakeup, None, "no transition yet");
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    set_class(&mut v, "a", "x");
+    let status = v.pump(t0);
+    assert!(status.next_wakeup.is_some(), "a frame is wanted");
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    assert!(near(px(&v.render(), 120, 10), WHITE), "not wider yet");
+    v.pump(t0 + ms(500));
+    let f = v.render();
+    assert!(
+        near(px(&f, 10, 10), [128, 0, 128, 255]),
+        "{:?}",
+        px(&f, 10, 10)
+    );
+    // 150 px wide half way.
+    assert!(
+        near(px(&f, 140, 10), [128, 0, 128, 255]),
+        "{:?}",
+        px(&f, 140, 10)
+    );
+    assert!(near(px(&f, 160, 10), WHITE), "{:?}", px(&f, 160, 10));
+    let status = v.pump(t0 + ms(1000));
+    let f = v.render();
+    assert!(near(px(&f, 10, 10), [0, 0, 255, 255]));
+    assert!(near(px(&f, 190, 10), [0, 0, 255, 255]));
+    assert_eq!(status.next_wakeup, None, "finished: no more frames");
+}
+
+#[test]
+fn an_after_box_and_a_marker_transition_with_their_events() {
+    big_stack(|| {
+        let mut v = load(
+            &format!(
+                "<style>#a{{opacity:0;transition:opacity 1s linear}}\
+                 #a::after{{content:'x';opacity:0;transition:opacity 1s linear}}\
+                 #a.x,#a.x::after{{opacity:1}}\
+                 li::marker{{color:rgb(255,0,0);transition:color 1s linear}}\
+                 li.x::marker{{color:rgb(0,0,255)}}</style>\
+                 <div id=a></div><ul><li id=l>item</li></ul>\
+                 <script>{LISTEN}\
+                 var l = document.getElementById('l');\
+                 l.addEventListener('transitionend', function (e) {{\
+                   console.log('li ' + e.type + ' ' + e.propertyName + ' [' + e.pseudoElement + ']');\
+                 }});\
+                 setTimeout(function () {{ a.className = 'x'; l.className = 'x'; }}, 100);\
+                 setTimeout(function () {{\
+                   console.log('mid ' + getComputedStyle(a, '::after').opacity + ' '\
+                     + getComputedStyle(l, '::marker').color);\
+                 }}, 550);\
+                 </script>"
+            ),
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 100, 116, 350, 500, 600, 1200] {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                // The element's events come before its generated box's.
+                "transitionrun opacity 0 []",
+                "transitionstart opacity 0 []",
+                "transitionrun opacity 0 [::after]",
+                "transitionstart opacity 0 [::after]",
+                // Started at 100 ms: 0.4 at 500 ms, read at 600 ms before that frame's update.
+                "mid 0.4 rgb(153, 0, 102)",
+                "transitionend opacity 1 []",
+                "transitionend opacity 1 [::after]",
+                "li transitionend color [::marker]",
+            ]
+        );
+        assert_eq!(v.pump(t0 + ms(1300)).next_wakeup, None);
+    });
+}
+
+#[test]
+fn a_before_box_that_stops_being_generated_cancels_its_transitions() {
+    for removal in ["content:none", "display:none"] {
+        let removal = removal.to_owned();
+        big_stack(move || {
+            let mut v = load(
+                &format!(
+                    "<style>#a::before{{content:'x';opacity:0;transition:opacity 1s linear}}\
+                     #a.x::before{{opacity:1}} #a.x.y::before{{{removal}}}</style>\
+                     <div id=a></div><script>{LISTEN}\
+                     setTimeout(function () {{ a.className = 'x'; }}, 100);\
+                     setTimeout(function () {{ a.className = 'x y'; }}, 600);\
+                     </script>"
+                ),
+                true,
+            );
+            let t0 = Instant::now();
+            let mut log = Vec::new();
+            for t in [0, 100, 116, 600, 616, 2000] {
+                let status = v.pump(t0 + ms(t));
+                log.extend(console(&v.drain_events()));
+                if t == 2000 {
+                    assert_eq!(status.next_wakeup, None, "{removal}");
+                }
+            }
+            assert_eq!(
+                log,
+                [
+                    "transitionrun opacity 0 [::before]",
+                    "transitionstart opacity 0 [::before]",
+                    "transitioncancel opacity 0.5 [::before]",
+                ],
+                "{removal}"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_before_box_in_a_frame_document_transitions() {
+    let mut v = load(
+        "<body style='margin:0'><iframe id=f style='width:100px;height:100px;border:0;display:block' \
+         srcdoc=\"<style>body{margin:0}#b::before{content:'';display:block;height:50px;\
+         background:rgb(255,0,0);transition:background-color 1s linear}\
+         @media (min-width:150px){#b::before{background:rgb(0,0,255)}}</style><div id=b></div>\"></iframe>",
+        false,
+    );
+    let t0 = Instant::now();
+    assert_eq!(v.pump(t0).next_wakeup, None, "no transition yet");
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    set_style(
+        &mut v,
+        "f",
+        "width:180px;height:100px;border:0;display:block",
+    );
+    assert!(v.pump(t0).next_wakeup.is_some(), "a frame is wanted");
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [128, 0, 128, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+    assert_eq!(status.next_wakeup, None, "finished: no more frames");
+}
+
+#[test]
+fn a_before_box_inheriting_an_animated_colour_keeps_pace_with_its_element() {
+    // As `a_child_inheriting_an_animated_colour_keeps_pace_with_its_parent`, for a generated
+    // box: its after-change colour is its element's, so its own `color` transition is not
+    // cancelled and restarted every frame.
+    big_stack(|| {
+        let mut v = load(
+            "<style>#p::before{content:'x';transition:color 1s linear}</style>\
+             <div id=p style='color:rgb(255,0,0);transition:color 1s linear'></div>\
+             <script>\
+             var p = document.getElementById('p');\
+             p.addEventListener('transitioncancel', function (e) { console.log('cancel' + e.pseudoElement); });\
+             p.addEventListener('transitionend', function (e) { console.log('end' + e.pseudoElement); });\
+             setTimeout(function () { p.style.color = 'rgb(0, 0, 255)'; }, 100);\
+             setTimeout(function () {\
+               console.log(getComputedStyle(p).color + ' ' + getComputedStyle(p, '::before').color);\
+             }, 600);\
+             </script>",
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        let mut t = 0;
+        while t <= 1200 {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+            t += if t < 100 { 100 } else { 16 };
+        }
+        // The element's transition and the box's own, each ending once (no cancel).
+        assert_eq!(log.len(), 3, "{log:?}");
+        let colours: Vec<&str> = log[0].split(") ").collect();
+        assert_eq!(format!("{})", colours[0]), colours[1], "{log:?}");
+        assert_eq!(log[1..], ["end", "end::before"]);
+    });
+}
