@@ -1245,7 +1245,14 @@ opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `sr
 page loaded with `load_html` (opaque) is therefore opaque too. An opaque origin gets no
 `fetch()`, no external classic scripts and no modules. Scripts, `fetch()` and modules follow the
 frame's own CSP (header and `<meta>`, or the parent's for `srcdoc`, `about:blank` and `blob:`), and the
-embedder's `ResourcePolicy`. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
+embedder's `ResourcePolicy`. The parent's policy is the one in force when the frame is created
+(`csp::current`): its policy when it was built, plus the `<meta>` policies among the children of
+its `<head>` now (one a script inserted after the build, even in the same task) and what its
+scripts were checked under since (a `<meta>` policy a script inserted and removed again is kept
+once a script was checked under it, as the parent itself keeps it). Never weaker than the
+build-time policy. Deviation: the parent's own subresource and `frame-src` checks keep the
+build-time policy (`Page::policy` and a frame's `policy` wrap it); only its scripts, `fetch()`
+and the frames it creates see a later `<meta>` policy. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
 the flags. A link in a sandboxed frame (HTML "allowed by sandboxing to navigate") navigates only
 the frame itself or a descendant; `_top`, and `_parent` of a frame of the page, need
 `allow-top-navigation` or `allow-top-navigation-by-user-activation` (a click is a user
@@ -1892,9 +1899,16 @@ document. Rules:
   empty and gets no `load` event, as for other failed frame loads. An untyped blob is sniffed
   like a response without `Content-Type`. The document takes the creator's (the store's
   recorded) origin, never one parsed from the URL string, and, as `srcdoc` does, the
-  creator's CSP (header and `<meta>`; its own `<meta>` policies only add), Referrer Policy,
-  policy URL (also what its scripts' `location` reports and the referrer source of its
-  requests) and base URL; only `FrameHit::url` reports the `blob:` URL. So a page cannot use a
+  creator's CSP (header and `<meta>`, as in force when the frame is created; its own `<meta>`
+  policies only add), Referrer Policy,
+  policy URL (also what its scripts' `location` reports) and base URL; only `FrameHit::url`
+  reports the `blob:` URL. Referrer: its referrer source is the `blob:` URL, which Fetch
+  strips to no referrer, so none of its requests or navigations sends a `Referer`, whatever
+  its `<meta name=referrer>` or an element's `referrerpolicy` says: its loaders (images,
+  fonts, sheets, scripts, modules, `fetch`, XHR, `EventSource`) use a transport that clears
+  the request's referrer on every request and redirect hop (`net::NoReferrer`), and its
+  nested frames, links and form submissions use the `blob:` URL as the referrer source. A
+  `srcdoc` or `about:blank` document inside a `blob:` document inherits that. So a page cannot use a
   `blob:` frame to escape its own `script-src` (the blob's inline scripts need the creator's
   nonce, hash or `'unsafe-inline'`), and `*` or `'self'` never admit `blob:` inside it. The
   frame document has a store of its own (it cannot resolve its creator's URLs). `sandbox`

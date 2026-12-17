@@ -324,6 +324,11 @@ impl FrameScript {
         self.host.fetch.as_ref().map(|f| f.blob_store())
     }
 
+    /// The policy the frame's scripts observed so far (see `ScriptHost::refresh_policy`).
+    pub(crate) fn observed_csp(&self) -> &Csp {
+        &self.host.observed_csp
+    }
+
     /// Whether a CSSOM mutation changed a link sheet since the frame last collected its sheets.
     fn sheets_dirty(&self) -> bool {
         self.sheets.try_borrow().is_ok_and(|s| s.dirty)
@@ -331,12 +336,14 @@ impl FrameScript {
 
     /// The scripts of a frame document at `url` (what stands for it in policy checks, also what
     /// its `location` reports: the parent's URL for `srcdoc`, `about:blank` and `blob:`) with
-    /// `origin`, under the response's (or the inherited) `header_csp`.
+    /// `origin`, under the response's (or the inherited) `header_csp`. `referrer_url` is the
+    /// referrer source of the form submissions its scripts start (a `blob:` URL sends none;
+    /// `net`'s transport already strips the `Referer` of its fetches then).
     pub(crate) fn new(
         windows: Option<std::rc::Rc<dyn lode_js::dom::windows::WindowsHost>>,
         net: &ScriptNet,
         origin: Origin,
-        url: Url,
+        (url, referrer_url): (Url, Url),
         header_csp: Csp,
         referrer: ReferrerPolicy,
         (parsed, sheets): (Vec<NodeId>, Rc<RefCell<FrameSheets>>),
@@ -352,7 +359,8 @@ impl FrameScript {
         modules.set_blobs(fetch.blob_store());
         host.modules = Some(modules);
         host.fetch = Some(fetch);
-        host.navigation = Some(ScriptNavigation::frame(url, referrer));
+        let referrer_source = (referrer_url != url).then_some(referrer_url);
+        host.navigation = Some(ScriptNavigation::frame(url, referrer_source, referrer));
         host.windows = windows;
         FrameScript {
             host,
