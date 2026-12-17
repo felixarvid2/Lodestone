@@ -40,7 +40,7 @@ use boa_engine::error::RuntimeLimitError;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::PropertyDescriptor;
 use boa_engine::{
-    Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Script, Source, js_string,
+    Context, JsNativeError, JsResult, JsValue, NativeFunction, Script, Source, js_string,
 };
 use boa_gc::{Finalize, Trace};
 
@@ -179,13 +179,13 @@ pub(crate) fn filter_stack(ctx: &mut Context) -> JsResult<()> {
         NativeFunction::from_copy_closure_with_captures(
             |this, _, original: &JsObject, ctx| {
                 let stack = original.call(this, &[], ctx)?;
-                Ok(match stack.as_string() {
-                    Some(text) => match strip_stack(&text.to_std_string_escaped()) {
-                        Some(stripped) => JsString::from(stripped).into(),
-                        None => stack,
-                    },
-                    None => stack,
-                })
+                // Cut Boa's own string: the base frame's lines are ASCII, so their length is the
+                // same in code units as in the converted text.
+                let kept = stack.as_string().and_then(|text| {
+                    let cut = base_suffix(&text.to_std_string_escaped());
+                    (cut > 0).then(|| text.get(0..text.len() - cut)).flatten()
+                });
+                Ok(kept.map_or(stack, JsValue::from))
             },
             original,
         ),
@@ -205,12 +205,12 @@ pub(crate) fn filter_stack(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
-/// `stack` text without the base frame's lines, or `None` when it has none. Boa writes one
-/// `    at ...` line per frame, innermost first, each ending in a newline, so the base frame (the
-/// outermost frame) is at the end: its native and then its function. Only lines exactly as Boa
-/// writes them for the base frame are taken; a page function whose name contains the path keeps
-/// its line.
-fn strip_stack(text: &str) -> Option<String> {
+/// The length of the base frame's lines at the end of `stack` text (0 when there are none). Boa
+/// writes one `    at ...` line per frame, innermost first, each ending in a newline, so the
+/// base frame (the outermost frame) is at the end: its native and then its function. Only lines
+/// exactly as Boa writes them for the base frame count; a page function whose name contains the
+/// path keeps its line.
+fn base_suffix(text: &str) -> usize {
     let native = format!("    at {PATH} (native)");
     let body = format!("    at <main> ({PATH}:");
     let is_base = |line: &str| {
@@ -225,14 +225,11 @@ fn strip_stack(text: &str) -> Option<String> {
                         && l.bytes().chain(c.bytes()).all(|b| b.is_ascii_digit())
                 })
     };
-    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let before = lines.len();
-    while let Some(last) = lines.last()
-        && is_base(last.strip_suffix('\n').unwrap_or(last))
-    {
-        lines.pop();
-    }
-    (lines.len() != before).then(|| lines.concat())
+    text.split_inclusive('\n')
+        .rev()
+        .take_while(|line| is_base(line.strip_suffix('\n').unwrap_or(line)))
+        .map(str::len)
+        .sum()
 }
 
 /// Takes the base frame out of an error text as Boa writes it (a description, then one
@@ -269,21 +266,22 @@ pub(crate) fn clean(text: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, strip_stack};
+    use super::{base_suffix, clean};
 
     #[test]
-    fn strip_stack_takes_only_the_base_frame_lines_off_the_end() {
-        let text = "    at f (unknown at :1:20)\n    at <main> (unknown at :1:5)\n    \
-                    at lodestone:base-frame (native)\n    at <main> (lodestone:base-frame:1:43)\n";
-        assert_eq!(
-            strip_stack(text).as_deref(),
-            Some("    at f (unknown at :1:20)\n    at <main> (unknown at :1:5)\n")
+    fn only_the_base_frame_lines_at_the_end_of_a_stack_are_cut() {
+        let kept = "    at f (unknown at :1:20)\n    at <main> (unknown at :1:5)\n";
+        let text = format!(
+            "{kept}    at lodestone:base-frame (native)\n    \
+             at <main> (lodestone:base-frame:1:43)\n"
         );
+        assert_eq!(&text[..text.len() - base_suffix(&text)], kept);
         // Lines that only contain the path are a page's own.
         let named = "    at lodestone:base-frame (native) (unknown at :1:9)\n    \
                      at <main> (lodestone:base-frame:1:43) (unknown at :1:1)\n";
-        assert_eq!(strip_stack(named), None);
-        assert_eq!(strip_stack(""), None);
+        assert_eq!(base_suffix(named), 0);
+        assert_eq!(base_suffix(kept), 0);
+        assert_eq!(base_suffix(""), 0);
     }
 
     #[test]
