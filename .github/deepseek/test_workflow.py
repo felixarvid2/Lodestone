@@ -49,6 +49,8 @@ class WorkflowTest(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "base")
         self.git("clone", "--bare", ".", str(remote))
+        self.remote = remote
+        self.git("config", "--add", f"url.{remote}.insteadOf", "https://github.com/test/repo.git")
         self.env["BASE_SHA"] = self.git("rev-parse", "HEAD").strip()
         for name in ("PROMPT.md", "choose.py"):
             shutil.copy(TOOLS / name, self.bin)
@@ -100,6 +102,78 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual("pr merge" in commands, ok)
         self.assertEqual("workflow run" in commands, ok)
         self.assertEqual("pr close" in commands, not ok)
+
+    def move_main(self, text):
+        """Commits notes.md with `text` on the remote main, leaving the work tree at the base."""
+        self.git("checkout", "-q", "-b", "mainline")
+        self.write("notes.md", text)
+        self.git("add", "notes.md")
+        self.git("commit", "-qm", "main moved")
+        self.git("push", "-q", str(self.remote), "HEAD:refs/heads/main")
+        main = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "--detach", self.env["BASE_SHA"])
+        return main
+
+    def conflicting_agent(self, resolution):
+        """The agent also writes notes.md; asked to resolve (-c), it writes `resolution`."""
+        cli = self.bin / "claude"
+        self.stub("claude", f"""
+            if [ "$1" = -c ]; then
+                printf '{resolution}' >notes.md
+                echo '{{"type":"result","subtype":"success","is_error":false}}'
+                exit 0
+            fi
+            echo agent >notes.md
+        """ + cli.read_text().partition("set -eu\n")[2])
+
+    def publish_on(self, base):
+        self.git("reset", "-q", "--hard")
+        self.git("checkout", "-q", "--detach", base)
+        self.env["BASE_SHA"] = base
+        self.publish(True)
+
+    def test_a_conflict_with_main_is_resolved_on_top_of_main(self):
+        start = self.env["BASE_SHA"]
+        main = self.move_main("main\n")
+        self.conflicting_agent("main\\nagent\\n")
+        self.agent("passed")
+        self.assertEqual((self.out / "base").read_text().strip(), main)
+        self.assertIn("resolved the conflicts", (self.out / "checks.md").read_text())
+        self.assertIn("+agent", (self.out / "change.patch").read_text())
+        self.assertNotIn("-main", (self.out / "change.patch").read_text())
+        self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 2)
+        self.assertNotEqual(main, start)
+        self.publish_on(main)
+
+    def test_an_unresolved_conflict_keeps_the_old_base(self):
+        start = self.env["BASE_SHA"]
+        self.move_main("main\n")
+        self.conflicting_agent("<<<<<<< ours\\nmain\\n=======\\nagent\\n>>>>>>> theirs\\n")
+        self.agent("passed")
+        self.assertEqual((self.out / "base").read_text().strip(), start)
+        checks = (self.out / "checks.md").read_text()
+        self.assertIn("resolving the conflicts failed", checks)
+        self.assertIn("ok: checks", checks)
+        self.assertIn("+agent", (self.out / "change.patch").read_text())
+        self.assertNotIn("<<<<<<<", (self.out / "change.patch").read_text())
+
+    def test_no_conflict_session_when_time_is_up(self):
+        start = self.env["BASE_SHA"]
+        self.move_main("main\n")
+        self.conflicting_agent("main\\nagent\\n")
+        self.env["AGENT_SYNC_AFTER_S"] = "-1"
+        self.agent("passed")
+        self.assertEqual((self.out / "base").read_text().strip(), start)
+        self.assertIn("no time was left", (self.out / "checks.md").read_text())
+        self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 1)
+
+    def test_a_clean_main_move_is_left_to_the_publisher(self):
+        start = self.env["BASE_SHA"]
+        self.move_main("main\n")
+        self.agent("passed")
+        self.assertEqual((self.out / "base").read_text().strip(), start)
+        self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 1)
+        self.publish_on(start)
 
     def test_complete_run_infers_task_and_runs_ci(self):
         self.agent("passed")

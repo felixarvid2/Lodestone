@@ -106,7 +106,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      base: ${{ steps.base.outputs.sha }}
+      base: ${{ steps.result.outputs.base }}
       has_change: ${{ steps.result.outputs.has_change }}
       checks: ${{ steps.result.outputs.checks }}
       mode: ${{ steps.choose.outputs.mode }}
@@ -227,8 +227,25 @@ jobs:
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
         run: bash "$RUNNER_TEMP/agent-tools/agent.sh"
       - id: result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          START: ${{ steps.base.outputs.sha }}
         run: |
           echo "checks=$(cat "$RUNNER_TEMP/agent-out/status")" >> "$GITHUB_OUTPUT"
+          # agent.sh moves a conflicting change onto the current main (agent-out/base). The agent
+          # ran code in this job and could have written that file, so GitHub must confirm that the
+          # new base contains the start and is part of main before review, fix and publish use it.
+          base="$(cat "$RUNNER_TEMP/agent-out/base" 2>/dev/null || echo "$START")"
+          if [ "$base" != "$START" ]; then
+            if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] ||
+                [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$START...$base" --jq .status)" != ahead ] ||
+                ! [[ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...main" --jq .status)" =~ ^(ahead|identical)$ ]]; then
+              echo "::error::The change's new base is not a main commit after the start: $base"
+              exit 1
+            fi
+            echo "The change was moved onto main $base to resolve conflicts." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           if [ -s "$RUNNER_TEMP/agent-out/change.patch" ]; then
             echo "has_change=true" >> "$GITHUB_OUTPUT"
           else

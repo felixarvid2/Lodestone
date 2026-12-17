@@ -8,7 +8,9 @@
 # Optional: AGENT_TIME_LIMIT (default 80m), AGENT_MAX_TURNS (400), AGENT_REPAIR_ROUNDS (2), and
 # FORCED_TASK (an escalated task the agent must do instead of picking one), and NEXT_TASK (the
 # task choose.py picked for a normal DeepSeek run; it applies the skip, dependency and lane rules),
-# AGENT_LANE and AGENT_LANES (parallel agents; choose.py verify refuses another lane's task).
+# AGENT_LANE and AGENT_LANES (parallel agents; choose.py verify refuses another lane's task),
+# AGENT_SYNC_LIMIT (20m) and AGENT_SYNC_AFTER_S (6600: no conflict session after that many seconds),
+# MAIN_REMOTE (where main is fetched from; GitHub by default).
 set -euo pipefail
 
 time_limit="${AGENT_TIME_LIMIT:-80m}"
@@ -100,9 +102,60 @@ $(cat "$AGENT_OUT/checks.md")"
   args=(25m -c -p "$repair")
 done
 
+# Main moves while the agent works (other agents and Claude sessions merge meanwhile), and the
+# publisher drops a change that no longer merges cleanly with it. So a passing change that
+# conflicts with the current main gets one more session to resolve the conflicts on top of main,
+# and the checks run again there. A clean merge is left to the publisher. When there is no time
+# left, or the session or the checks fail, the change stays on the old base, as before. The new
+# base goes to $AGENT_OUT/base; the workflow checks it against GitHub before any job uses it.
+base="$BASE_SHA"
+sync_main() {
+  local remote="${MAIN_REMOTE:-https://github.com/${GITHUB_REPOSITORY}.git}" main work tree files
+  local id=(-c core.hooksPath=/dev/null -c user.name=agent -c user.email=agent@localhost)
+  git "${id[@]}" fetch -q --no-tags "$remote" main || return 0
+  main="$(git rev-parse FETCH_HEAD)"
+  [ "$main" != "$BASE_SHA" ] || return 0
+  git add -A
+  tree="$(git write-tree)"
+  work="$(git "${id[@]}" commit-tree "$tree" -p "$BASE_SHA" -m "agent change")"
+  files="$(git merge-tree --write-tree --name-only --no-messages "$main" "$work" | tail -n +2)" && return 0
+  if [ "$SECONDS" -gt "${AGENT_SYNC_AFTER_S:-6600}" ]; then
+    echo "The change conflicts with the current main; no time was left to resolve it." >>"$AGENT_OUT/checks.md"
+    return 0
+  fi
+  cp "$AGENT_OUT/checks.md" "$AGENT_OUT/checks-before-sync.md"
+  git reset -q --soft "$work"
+  git "${id[@]}" merge -q --no-commit --no-ff "$main" >/dev/null 2>&1 || true
+  local prompt="Main moved while you worked, and your change conflicts with it. Git has merged the
+current main into your work and left conflict markers in these files:
+
+$files
+
+Resolve every conflict so that the result keeps both main's changes and yours, and remove all
+conflict markers. Change nothing else. Do not run git commit, merge, reset, checkout, restore or
+stash. Keep PR_BODY.md accurate."
+  if run_agent "${AGENT_SYNC_LIMIT:-20m}" -c -p "$prompt"; then
+    git add -A
+    if ! git diff --cached "$main" | grep -qE '^\+(<<<<<<<|>>>>>>>)( |$)' &&
+        env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md" &&
+        python3 -I "$AGENT_TOOLS/choose.py" verify "$main" "$AGENT_OUT" >>"$AGENT_OUT/checks.md" 2>&1; then
+      base="$main"
+      printf '\nThe change conflicted with main %s; the agent resolved the conflicts (in: %s) and the checks passed again on top of it.\n' \
+        "$main" "$(echo $files)" >>"$AGENT_OUT/checks.md"
+      return 0
+    fi
+  fi
+  git reset -q --hard "$work"
+  cp "$AGENT_OUT/checks-before-sync.md" "$AGENT_OUT/checks.md"
+  echo "The change conflicts with the current main, and resolving the conflicts failed." >>"$AGENT_OUT/checks.md"
+}
+[ "$status" != passed ] || sync_main
+rm -f "$AGENT_OUT/checks-before-sync.md"
+
 echo "$status" >"$AGENT_OUT/status"
+echo "$base" >"$AGENT_OUT/base"
 git add -A
-git diff --cached --binary "$BASE_SHA" >"$AGENT_OUT/change.patch"
+git diff --cached --binary "$base" >"$AGENT_OUT/change.patch"
 echo "status: $status, patch bytes: $(wc -c <"$AGENT_OUT/change.patch")"
 
 # A session can return success after reverting its work. There is no patch
