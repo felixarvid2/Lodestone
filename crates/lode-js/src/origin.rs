@@ -77,9 +77,17 @@ pub(crate) enum Code {
 impl Origins {
     /// The source path of a script evaluated under `location`; `None` once the table is full.
     fn path_for(&self, location: &ScriptLocation) -> Option<PathBuf> {
-        if location.muted {
+        // Every muted script shares one entry, whatever its URL: the index is visible in the
+        // page's `stack`, so a per-URL index would tell the page which URL a cross-origin load
+        // ended at (its final URL after redirects). A muted location's URL is never reported.
+        let canonical;
+        let location = if location.muted {
             self.muted_ran.set(true);
-        }
+            canonical = muted();
+            &canonical
+        } else {
+            location
+        };
         let mut index = self.index.borrow_mut();
         let i = match index.get(location) {
             Some(i) => *i,
@@ -193,6 +201,26 @@ pub(crate) fn caller(ctx: &Context) -> Option<Code> {
         return None;
     }
     Some(table.lookup(path))
+}
+
+/// Whether every script frame on the stack is the page's: each frame's code resolves (see
+/// [`resolve_code`], with the location in effect standing in) to an unmuted location. Code that
+/// may be a muted script's (muted script code, `eval` or `Function` code once a muted script may
+/// have made it, opaque code once a muted script ran) or of unknown origin anywhere on the stack
+/// makes this false.
+pub(crate) fn stack_is_page(ctx: &Context) -> bool {
+    let Some(table) = origins(ctx) else {
+        return false;
+    };
+    let current = current(ctx);
+    if !current.as_ref().is_some_and(|l| !l.muted) {
+        return false;
+    }
+    ctx.stack_trace().all(|frame| {
+        let path = &frame.position().path;
+        crate::base_frame::is_base(path)
+            || resolve_code(ctx, table.lookup(path), current.clone()).is_some_and(|l| !l.muted)
+    })
 }
 
 /// A muted location (`Script error.` for the page and the host).

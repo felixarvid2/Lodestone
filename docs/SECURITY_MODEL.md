@@ -2660,18 +2660,21 @@ these facts:
     `MutationObserver` callback is reported under the location of its function's code, read
     from internal slots without running script: a function a muted script created stays muted
     when the page registers it, and a page function stays the page's when a muted script
-    registers it. The path never carries a URL (Boa prints it in the page-visible `stack`);
+    registers it. The path never carries a URL (Boa prints it in the page-visible `stack`), and
+    every muted script shares one index whatever its URL, so the index cannot tell which URL a
+    cross-origin load ended at;
     host-facing text shows `unknown at ` in its place. The host's base frame
     (`lodestone:base-frame`) is never in the table. Bound functions are followed to their
     target (at most 64 levels); a bound native (`Function.prototype.call.bind(f)`) is opaque.
     A `handleEvent` object is settled once the driver looked up the function; the lookup
     itself (getters, proxy traps) runs as opaque code. Natives keep the registration's location:
-    the script location in effect at `addEventListener`, at the `on*` assignment, at
-    `setTimeout`; for promise reactions and `queueMicrotask` the code of the calling frame when
-    it is an attributed script (so the continuation of an `await` in a muted async function is
-    muted), and when it is the host's own JS or `eval`/`Function` code, which may run on behalf
-    of any script, only a muted location in effect, else unknown (a page `eval` function that
-    awaits is unknown after the `await`).
+    for `addEventListener`, timers, animation frames, `MutationObserver`, promise reactions and
+    `queueMicrotask`, the code of the calling frame when it is an attributed script (so a muted
+    function that sets `setTimeout(Reflect.apply, ...)` during a page task, or the continuation
+    of an `await` in a muted async function, is muted), and when it is the host's own JS or
+    `eval`/`Function` code, which may run on behalf of any script, only a muted location in
+    effect, else unknown (a page `eval` function that awaits is unknown after the `await`); for
+    an `on*` assignment the script location in effect.
     Code from `eval` or `Function` has no path that leads to its creator: it keeps the
     registration's location until a caller that is not attributed page script (or any caller
     while a muted location is in effect) compiles a string; from then on it is muted unless the
@@ -2698,8 +2701,9 @@ these facts:
     checkpoint is reported under the location of the job that threw: the page's own microtask
     errors are reported in full again (message, filename, position and the thrown value), a
     muted script's are `Script error.` for the page and the embedder. Unhandled rejections
-    reach the page only when the rejecting job's location is the page's and no muted script's
-    code is the innermost frame. Custom element reactions that run before a script (for
+    reach the page only when the location in effect is the page's and every frame on the stack
+    resolves to the page (no muted script's code, and no `eval`/`Function` or opaque code once a
+    muted script may have made it). Custom element reactions that run before a script (for
     elements the parser inserted), and other checkpoint errors without a job, keep the unknown
     location: `Script error.` for the page, the full message for the embedder only (muted for
     the embedder as well when the task is muted). The `ErrorEvent` is dispatched by the bytecode

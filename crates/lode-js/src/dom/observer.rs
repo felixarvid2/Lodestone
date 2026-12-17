@@ -86,7 +86,7 @@ fn construct(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
         .first()
         .and_then(JsValue::as_callable)
         .ok_or_else(|| type_error("Expected a MutationObserver callback"))?;
-    let registered = crate::origin::current(ctx);
+    let registered = crate::origin::registration(ctx);
     Ok(JsObject::from_proto_and_data(
         proto,
         Observer {

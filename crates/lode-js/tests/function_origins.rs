@@ -477,3 +477,85 @@ fn content_attribute_compile_errors_are_reported_at_window_under_the_attributes_
         assert_eq!(r.errors, ["Script error."], "{r:?}");
     });
 }
+
+/// The `lodestone:script:<n>` index in a stack the script's function `f` makes.
+fn stack_index(l: &mut EventLoop, f: &str) -> String {
+    let stack = match l.js_mut().eval(&format!("{f}()")) {
+        Ok(Value::String(s)) => s,
+        other => panic!("{f}: {other:?}"),
+    };
+    let at = stack.find("lodestone:script:").expect(&stack);
+    stack[at..].split(':').nth(2).expect(&stack).to_owned()
+}
+
+#[test]
+fn script_indices_in_stacks_do_not_tell_muted_urls_apart() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        let src =
+            |name: &str| format!("window.{name} = function () {{ return new Error('x').stack; }};");
+        // Two cross-origin loads that may have ended at different URLs, and the page loading
+        // the first one's URL itself: the muted ones are indistinguishable from each other,
+        // and neither matches the page's own load of the URL.
+        script(&mut l, CDN, true, &src("a"));
+        script(&mut l, "https://b.test/other.js", true, &src("b"));
+        script(&mut l, CDN, false, &src("c"));
+        let (a, b, c) = (
+            stack_index(&mut l, "a"),
+            stack_index(&mut l, "b"),
+            stack_index(&mut l, "c"),
+        );
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    });
+}
+
+#[test]
+fn rejections_from_a_muted_scripts_dynamic_code_stay_hidden() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "var seen = [];\
+             addEventListener('unhandledrejection', function (e) { seen.push(String(e.reason && e.reason.message)); });",
+        );
+        script(
+            &mut l,
+            CDN,
+            true,
+            "window.go = new Function(\"Promise.reject(new Error('SECRET-DYN'));\");",
+        );
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "go(); Promise.reject(new Error('own'));",
+        );
+        l.run_until_idle();
+        let seen = l.js_mut().eval("seen.join('|')").unwrap();
+        assert_eq!(seen, Value::String("own".into()));
+    });
+}
+
+#[test]
+fn a_native_timer_callback_a_muted_function_sets_during_a_page_task_is_muted() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(&mut l, PAGE, false, LOGGER);
+        script(
+            &mut l,
+            CDN,
+            true,
+            "window.arm = function () {\
+               setTimeout(Reflect.apply, 0, function () { throw new Error('SECRET-T'); }, null, []);\
+             };",
+        );
+        script(&mut l, PAGE, false, "arm();");
+        let reports = l.run_until_idle();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].result, muted_result());
+        assert_muted(&mut l, "timer", 0);
+    });
+}

@@ -445,15 +445,8 @@ impl HostHooks for Rejections {
                 if tracked.len() < MAX_TRACKED_REJECTIONS {
                     tracked.push(promise.clone());
                     // Unknown and muted origins never expose the promise or its reason, nor
-                    // does a rejection while a muted script's code runs.
-                    let muted_code = matches!(
-                        crate::origin::caller(ctx),
-                        Some(crate::origin::Code::Script(ScriptLocation {
-                            muted: true,
-                            ..
-                        }))
-                    );
-                    if !muted_code
+                    // does a rejection while code that may be a muted script's is on the stack.
+                    if crate::origin::stack_is_page(ctx)
                         && ctx
                             .get_data::<CurrentLocation>()
                             .is_some_and(|l| l.0.borrow().as_ref().is_some_and(|s| !s.muted))
@@ -654,7 +647,8 @@ fn set_timer(args: &[JsValue], ctx: &mut Context, repeat: bool) -> JsResult<JsVa
     let level = st.nesting.get() + 1;
     let mut timer = Timer {
         priority: None,
-        location: st.location.borrow().clone(),
+        // The calling frame's code, not just the task's location (see `crate::origin`).
+        location: crate::origin::registration(ctx),
         callback,
         args: extra,
         due: st
@@ -698,7 +692,9 @@ pub(crate) fn scheduled(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
             .borrow_mut()
             .get_mut(&(id.as_number().unwrap() as u32))
         {
-            t.priority = Some(priority as u8)
+            t.priority = Some(priority as u8);
+            // The host's own scheduler keeps the location of the task that scheduled it.
+            t.location = st.location.borrow().clone();
         }
         return Ok(id);
     }
@@ -789,7 +785,7 @@ fn request_animation_frame(args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     st.next_raf_id.set(next);
     st.raf
         .borrow_mut()
-        .push((id, callback, st.location.borrow().clone()));
+        .push((id, callback, crate::origin::registration(ctx)));
     Ok(JsValue::from(id))
 }
 

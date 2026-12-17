@@ -664,7 +664,8 @@ fn add_event_listener(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
             once,
             passive,
             removed: Rc::new(Cell::new(false)),
-            origin: Origin(shared.events.current_location()),
+            // The calling frame's code, not just the task's location (see `crate::origin`).
+            origin: Origin(crate::origin::registration(ctx)),
         },
     )?;
     Ok(JsValue::undefined())
