@@ -69,7 +69,8 @@
 //! - **Color and file inputs**: `input type=color` shows a swatch of its sanitized value
 //!   (`#rrggbb`, default `#000000`) and is submitted, but clicking does nothing: there is no
 //!   native widget. Scripted inputs use the embedder picker and expose file data
-//!   through FormData. Native form navigation still refuses multipart POST.
+//!   through FormData; a `multipart/form-data` form submission sends the selected files (see the
+//!   `submit` module).
 //! - **Select**: ArrowUp and ArrowDown on a focused drop-down or single-selection list box select
 //!   the previous or next option that is not disabled. There is no pop-up.
 //! - The keys above are consumed: they do not scroll the page. Keys that do nothing in the

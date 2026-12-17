@@ -9,8 +9,8 @@
 //! form without a submit button is submitted only when it has at most one field that blocks
 //! implicit submission (an `input` that is a one-line text field, which here is every `type`
 //! that is not a checkbox, radio, button, submit, reset or hidden). `<input type=image>` is not
-//! an image button: it is a text field here, and `type=file` is not supported at all (such an
-//! input is not in the entry list).
+//! an image button: it is a text field here. `type=file` is in the entry list of a
+//! `multipart/form-data` submission only (see below); the text encodings leave it out.
 //!
 //! **Form owner and the form data set.** The owner of a control is the `form` element its `form`
 //! attribute names (none if there is no such form), else its nearest `<form>` ancestor; the DOM
@@ -34,13 +34,24 @@
 //!   serialization (an empty list gives a trailing `?`, as the standard says), the fragment is
 //!   kept, and the view navigates to the result with [`NavigationCause::FormSubmit`].
 //! - **POST** (`http(s)` only): the body is the urlencoded serialization
-//!   (`application/x-www-form-urlencoded`, the default) or the `text/plain` encoding
-//!   (`enctype=text/plain`), sent with the matching `Content-Type`; the navigation carries an
-//!   `Origin` header (`null` for `load_html` documents). `multipart/form-data` is **not
-//!   supported**: such a `POST` is refused (not silently sent urlencoded, which the server would
-//!   misread). The body is at most [`lode_net::limits::MAX_REQUEST_BODY_BYTES`] (1 MiB) and at
-//!   most 10 000 controls are submitted; larger forms are refused. A `GET` query is capped by
-//!   the same byte limit.
+//!   (`application/x-www-form-urlencoded`, the default), the `text/plain` encoding
+//!   (`enctype=text/plain`) or `multipart/form-data`, sent with the matching `Content-Type`
+//!   (with its `boundary` for multipart); the navigation carries an `Origin` header (`null` for
+//!   `load_html` documents). The body is at most [`lode_net::limits::MAX_REQUEST_BODY_BYTES`]
+//!   (1 MiB) and at most 10 000 controls are submitted; larger forms are refused. A `GET` query
+//!   is capped by the same byte limit.
+//! - **Multipart** (HTML §4.10.21.8): the entry list keeps the `input type=file` controls in tree
+//!   order. A control contributes one file part per selected file (name, type and bytes), or,
+//!   without a selection, one empty part with `filename=""` and `application/octet-stream`.
+//!   Selections exist only in the page's script realm (the host picker or a drop put them
+//!   there); `View::submit_form` and script submissions read them through
+//!   `lode_js::dom::fetch::FormFiles`, which uses private state only and never the filesystem.
+//!   Without scripting every file control is empty. A `formdata` listener's `File` values are
+//!   sent as file parts. The body is encoded by `lode_js::dom::fetch::encode_form_data`, the
+//!   script Fetch encoder: `"`, CR and LF in names and file names become `%22`, `%0D`, `%0A`
+//!   (after names' newlines become CRLF), the boundary is random, and at most 1,024 parts and
+//!   1 MiB of encoded body are allowed (refused with `TooManyEntries` / `TooLarge` before
+//!   anything is sent). Files are read under the same budget, so reading stops early.
 //! - **Redirects** after a `POST`: 301 and 302 become `GET`, 303 becomes `GET`, 307 and 308 keep
 //!   `POST` and the body (the redirect driver of `lode-net`); the body is dropped with the method.
 //! - **History**: the body is never stored. The committed history entry holds the final URL, so
@@ -58,7 +69,8 @@
 //! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
 //! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
 //! labeled elements; target
-//! browsing contexts; `<input type=image>` coordinates; `dirname`.
+//! browsing contexts; `<input type=image>` coordinates; `dirname`; file names of file controls in
+//! the urlencoded and `text/plain` encodings (left out there); charsets other than UTF-8.
 
 use lode_dom::forms::{self as f, FormEnctype, FormMethod};
 use lode_dom::{Document, NodeId};
