@@ -1,5 +1,6 @@
 //! `<iframe src=blob:>`: the owner document's own `blob:` URLs as frame documents. The frame
-//! takes the creator's origin, CSP and policy URL; `frame-src` (with its fallbacks) must list
+//! takes the creator's origin, CSP (as in force when the frame is created) and policy URL, and
+//! sends no `Referer`; `frame-src` (with its fallbacks) must list
 //! `blob:` explicitly; foreign, forged, revoked and navigated-to URLs leave the frame empty;
 //! `sandbox` still forces an opaque origin.
 
@@ -584,5 +585,198 @@ fn a_blob_frames_sandbox_is_inherited_by_its_frames() {
         );
         let mut v = view(page(&html));
         assert_eq!(wait(&mut v, 2).sorted(), ["open nested ran"]);
+    })
+}
+
+/// A document under `<meta name=referrer content=unsafe-url>` that makes requests below
+/// `/{dir}/`: an image (one more with `referrerpolicy=unsafe-url`), a stylesheet, a classic
+/// script, a nested frame and a script `fetch()`; it logs when its fetch answered, then
+/// submits a form that navigates the frame itself.
+fn referring_doc(dir: &str) -> String {
+    format!(
+        r#"<meta name=referrer content=unsafe-url><link rel=stylesheet href="/{dir}/s.css">
+        <img src="/{dir}/i.svg"><img referrerpolicy=unsafe-url src="/{dir}/j.svg">
+        <iframe src="/{dir}/nested"></iframe><script src="/{dir}/s.js"></script>
+        <form action="/{dir}/form"></form>
+        <script>const done=()=>{{console.log("{dir} fetched");document.forms[0].submit()}};
+        fetch("/{dir}/data").then(done,done)</script>"#
+    )
+}
+
+#[test]
+fn a_blob_document_sends_no_referrer() {
+    big_stack(|| {
+        // The blob frame's requests and its form navigation (under `/b/`) carry no
+        // `Referer`, whatever its policy says; the control, a `srcdoc` frame with the same markup (under `/c/`), sends the
+        // page's full URL as its `unsafe-url` policy asks.
+        let js = |dir: &str| referring_doc(dir).replace("</script>", "<\\/script>");
+        let html = with_csp(
+            "",
+            &format!(
+                r#"frame(doc(`{}`));
+                const s=document.createElement("iframe");s.setAttribute("srcdoc",`{}`);
+                document.body.append(s);"#,
+                js("b"),
+                js("c")
+            ),
+        );
+        let mock = page(&html);
+        let mut v = view(mock.clone());
+        assert_eq!(wait(&mut v, 2).sorted(), ["b fetched", "c fetched"]);
+        // The submissions navigate the frames once the view takes them in.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while mock
+            .calls()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/form"))
+            .count()
+            < 2
+            && Instant::now() < deadline
+        {
+            wait(&mut v, 0);
+        }
+        let calls = mock.calls();
+        for dir in ["b", "c"] {
+            let mut seen: Vec<(String, Option<String>)> = calls
+                .iter()
+                .filter(|r| r.url.path().starts_with(&format!("/{dir}/")))
+                .map(|r| {
+                    (
+                        r.url.path().to_owned(),
+                        r.referrer.as_ref().map(|u| u.to_string()),
+                    )
+                })
+                .collect();
+            seen.sort();
+            seen.dedup();
+            let want = if dir == "b" {
+                None
+            } else {
+                Some(PAGE.to_owned())
+            };
+            assert_eq!(
+                seen,
+                ["data", "form", "i.svg", "j.svg", "nested", "s.css", "s.js"]
+                    .map(|f| (format!("/{dir}/{f}"), want.clone())),
+                "{dir}"
+            );
+        }
+    })
+}
+
+/// Run in a document after it was built: inserts a `<meta>` CSP that allows only scripts with
+/// the nonce `n` into its head, then (in the same task) appends a `blob:` frame and a `srcdoc`
+/// frame, each with an inline script with and one without the nonce. `P` prefixes the lines.
+/// `MODE` `"removed"`: a script with the nonce is checked under the policy (the document records
+/// it), and in a later task `later()` removes the `<meta>`, inserts an inline script without the
+/// nonce and appends the frames. `MODE` `"parsed"`: the `<meta>` is inserted at once; the next
+/// parser-inserted script calls `later()`.
+const LATE_META: &str = r#"
+const END="<"+"/script>";
+const pre=self.P||"";
+const inner=who=>"<script>console.log('"+pre+who+" inline')"+END
+    +"<script nonce=n>console.log('"+pre+who+" nonce')"+END;
+const frames=()=>{
+    const b=document.createElement("iframe");
+    b.setAttribute("src",URL.createObjectURL(new Blob([inner("blob")],{type:"text/html"})));
+    document.body.append(b);
+    const s=document.createElement("iframe");
+    s.setAttribute("srcdoc",inner("srcdoc"));
+    document.body.append(s);
+};
+const script=(text,nonce)=>{
+    const s=document.createElement("script");
+    if(nonce)s.setAttribute("nonce",nonce);
+    s.textContent=text;
+    document.head.append(s);
+};
+const meta=document.createElement("meta");
+meta.setAttribute("http-equiv","Content-Security-Policy");
+meta.setAttribute("content","script-src 'nonce-n'");
+const later=()=>{
+    meta.remove();
+    // The document keeps the policy too.
+    script("console.log('"+pre+"inline after removal')");
+    frames();
+};
+if(self.MODE==="parsed"){
+    document.head.append(meta);
+}else{
+    setTimeout(()=>{
+        document.head.append(meta);
+        if(self.MODE==="removed")script("setTimeout(later,0)","n");else frames();
+    },0);
+}"#;
+
+#[test]
+fn frames_created_after_a_late_meta_csp_inherit_it() {
+    big_stack(|| {
+        let html = format!("<head></head><body><script>{LATE_META}</script>");
+        let mut v = view(page(&html));
+        assert_eq!(wait(&mut v, 2).sorted(), ["blob nonce", "srcdoc nonce"]);
+    })
+}
+
+#[test]
+fn a_late_meta_csp_is_inherited_after_its_removal() {
+    big_stack(|| {
+        let html = format!("<head></head><body><script>self.MODE='removed';{LATE_META}</script>");
+        let mut v = view(page(&html));
+        assert_eq!(wait(&mut v, 2).sorted(), ["blob nonce", "srcdoc nonce"]);
+    })
+}
+
+#[test]
+fn a_frames_frames_created_after_its_late_meta_csp_inherit_it() {
+    big_stack(|| {
+        // The page has no policy; its frame inserts one, then frames two documents: in a later
+        // task, or from its next parser-inserted script after the `<meta>` was removed again.
+        for mode in ["", "parsed"] {
+            let html = format!(
+                r#"<body><script type=text/plain id=late>{LATE_META}</script><script>
+                const f=document.createElement("iframe");
+                const late=document.getElementById("late").textContent;
+                const end="<"+"/script>";
+                f.setAttribute("srcdoc","<body><script>self.P='nested ';self.MODE='{mode}';"
+                    +late+end+"<script nonce=n>if(self.MODE)later()"+end);
+                document.body.append(f);
+                console.log("page ran");
+                </script>"#
+            );
+            let mut v = view(page(&html));
+            assert_eq!(
+                wait(&mut v, 3).sorted(),
+                ["nested blob nonce", "nested srcdoc nonce", "page ran"],
+                "{mode}"
+            );
+        }
+    })
+}
+
+#[test]
+fn a_removed_trusted_types_only_meta_is_inherited() {
+    big_stack(|| {
+        // A `<meta>` with only Trusted Types directives keeps a rule but no policy: it must still
+        // reach frames created after it was removed, once a script was checked under it.
+        let html = r#"<head></head><body><script>
+const END="<"+"/script>";
+const inner=who=>"<body><script>try{document.body.innerHTML='<b>x</b>';console.log('"+who+" sink ran')}"
+    +"catch(e){console.log('"+who+" '+e.name)}"+END;
+const meta=document.createElement("meta");
+meta.setAttribute("http-equiv","Content-Security-Policy");
+meta.setAttribute("content","require-trusted-types-for 'script'");
+setTimeout(()=>{
+    document.head.append(meta);
+    const s=document.createElement("script");
+    s.textContent="setTimeout(()=>{meta.remove();"
+        +"const b=document.createElement('iframe');"
+        +"b.setAttribute('src',URL.createObjectURL(new Blob([inner('blob')],{type:'text/html'})));"
+        +"document.body.append(b)},0)";
+    document.head.append(s);
+},0);
+</script>"#;
+        let mut v = view(page(html));
+        // (The page enforces the rule too, so it cannot set a `srcdoc` string.)
+        assert_eq!(wait(&mut v, 1).sorted(), ["blob TypeError"]);
     })
 }

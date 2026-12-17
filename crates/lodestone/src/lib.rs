@@ -1067,12 +1067,16 @@ impl Page {
         let mut laid_out = false;
         if !set.is_empty() || self.layout.root.is_some() {
             let chain = [frames::without_fragment(&self.url)];
+            // A `<meta>` policy a script added after the build is inherited too.
+            let observed = self.script.as_ref().map(|h| &h.observed_csp);
+            let csp = csp::current(&self.csp, observed, &self.document);
             let owner = frames::Owner {
                 origin: &self.origin,
                 sandbox: frames::Sandbox::default(),
                 origin_url: &self.url,
+                referrer_url: &self.url,
                 base: &self.base,
-                csp: &self.csp,
+                csp: &csp,
                 policy: self.policy.as_ref(),
                 referrer_policy: self.referrer_policy,
                 chain: &chain,

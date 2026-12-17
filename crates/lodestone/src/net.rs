@@ -249,6 +249,39 @@ pub(crate) struct NetResult {
     pub outcome: Result<FetchedDocument, LoadError>,
 }
 
+/// A transport that sends no `Referer`: what the loaders of a document without a referrer
+/// source use (a `blob:` frame document, and `srcdoc` / `about:blank` documents inside one;
+/// Fetch "determine request's referrer" strips local-scheme sources to no referrer). Every
+/// request it passes on, redirect hops included, has `referrer` cleared, whatever the
+/// document's or an element's Referrer Policy says.
+pub(crate) struct NoReferrer(pub(crate) Arc<dyn Fetcher>);
+
+impl NoReferrer {
+    /// `fetcher` behind a [`NoReferrer`].
+    pub(crate) fn wrap(fetcher: Arc<dyn Fetcher>) -> Arc<dyn Fetcher> {
+        Arc::new(NoReferrer(fetcher))
+    }
+}
+
+impl Fetcher for NoReferrer {
+    fn cookie_jar(&self) -> Option<&lode_net::CookieJar> {
+        self.0.cookie_jar()
+    }
+
+    fn fetch(
+        &self,
+        req: &FetchRequest,
+        cancel: &CancelToken,
+    ) -> Result<lode_net::FetchResponse, FetchError> {
+        if req.referrer.is_none() {
+            return self.0.fetch(req, cancel);
+        }
+        let mut req = req.clone();
+        req.referrer = None;
+        self.0.fetch(&req, cancel)
+    }
+}
+
 /// The network handles of one document's script loaders: the page's, or a frame's.
 #[derive(Clone)]
 pub(crate) struct ScriptNet {

@@ -124,8 +124,13 @@ impl ScriptNavigation {
     /// The model of a frame document at `url`: as [`ScriptNavigation::inert`], except that a
     /// form submission a frame script asks for (`form.submit()`, `requestSubmit()`) is queued
     /// as a plan for the view (see `View::apply_frame_form_plan`); loads and traversals are
-    /// still dropped.
-    pub(crate) fn frame(url: Url, header_policy: lode_net::ReferrerPolicy) -> Self {
+    /// still dropped. `referrer_source` replaces the document URL as the submission's referrer
+    /// source (a `blob:` document's `blob:` URL, which sends none).
+    pub(crate) fn frame(
+        url: Url,
+        referrer_source: Option<Url>,
+        header_policy: lode_net::ReferrerPolicy,
+    ) -> Self {
         let position = Position {
             index: 0,
             length: 1,
@@ -153,7 +158,7 @@ impl ScriptNavigation {
                         plan: submit::plan(
                             doc,
                             source,
-                            source,
+                            referrer_source.as_ref().unwrap_or(source),
                             &document_base(doc, source),
                             form,
                             submitter,
