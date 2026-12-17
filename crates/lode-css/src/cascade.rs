@@ -4722,9 +4722,14 @@ impl<'a, 'o> Pass<'a, 'o> {
         // Shown from `display: none` (an incremental restyle; the stored style is the one
         // rendered, with the animated values): its style before is kept for
         // `Transitions::after_style`, which then knows that neither it nor its descendants had
-        // a before-change style (CSS Transitions 2 §3.3).
+        // a before-change style (CSS Transitions 2 §3.3). The after-change `display` decides:
+        // an element hiding with a `display` transition is rendered, but not shown.
         let hidden = computed.display == crate::Display::None;
-        let shown = !hidden
+        let after_display = match out.anim_base(el, Prop::Display) {
+            Some(crate::AnimValue::Display(d)) => *d,
+            _ => computed.display,
+        };
+        let shown = after_display != crate::Display::None
             && old
                 .as_ref()
                 .is_some_and(|o| o.display == crate::Display::None);

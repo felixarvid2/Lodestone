@@ -2381,15 +2381,20 @@ fn placement(
     let mut cur = Some(el);
     while let Some(n) = cur {
         fresh = fresh || (!inserted.is_empty() && inserted.contains(&n));
-        let none = styles.get(n).is_some_and(|s| s.display == Display::None);
-        if n != el && none {
+        let style = styles.get(n);
+        if n != el && style.is_some_and(|s| s.display == Display::None) {
             rendered = false;
         }
-        // Shown from `display: none` (as rendered: an element hiding with a `display`
-        // transition was stored with its animated `display`): neither it nor anything below it
-        // had a style at the last style change (CSS Transitions 2 §3.3).
+        // Shown from `display: none` (the before-change style as rendered: an element hiding
+        // with a `display` transition was stored with its animated `display`; the after-change
+        // `display` now): neither it nor anything below it had a style at the last style change
+        // (CSS Transitions 2 §3.3).
+        let after_none = match styles.anim_base(n, Prop::Display) {
+            Some(AnimValue::Display(d)) => *d == Display::None,
+            _ => style.is_some_and(|s| s.display == Display::None),
+        };
         fresh = fresh
-            || (!none
+            || (!after_none
                 && !previous.is_empty()
                 && previous
                     .get((n, None))

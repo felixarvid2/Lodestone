@@ -616,3 +616,63 @@ fn a_frame_documents_descendants_fade_in_when_their_ancestor_is_shown() {
         assert!(near(px(&v.render(), 10, 10), BLUE));
     });
 }
+
+#[test]
+fn an_element_hiding_with_allow_discrete_keeps_its_descendants_when_something_else_changes() {
+    // While `#p` hides, an unrelated change restyles only `#o`: `#p` is not taken for shown
+    // from `display: none` (its `display` transition keeps running, and `.f` does not restart).
+    let mut v = load(
+        &format!(
+            "{FADE}<style>#p{{transition:display 1s allow-discrete}}.h{{display:none}}</style>\
+             <div id=p><div><div class=f></div></div></div><div id=o></div>"
+        ),
+        false,
+    );
+    let t0 = Instant::now();
+    fades_at(&mut v, t0, &[10]);
+    v.mutate(|d| {
+        let p = d.element_by_id("p").unwrap();
+        d.set_attribute(p, "class", "h");
+    });
+    let t1 = t0 + ms(2000);
+    v.pump(t1);
+    v.mutate(|d| {
+        let o = d.element_by_id("o").unwrap();
+        d.set_attribute(o, "style", "height:1px");
+    });
+    v.pump(t1);
+    assert!(
+        near(px(&v.render(), 10, 10), BLUE),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t1 + ms(100));
+    assert!(
+        near(px(&v.render(), 10, 10), BLUE),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t1 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), WHITE), "hidden at the end");
+    assert_eq!(status.next_wakeup, None);
+}
+
+#[test]
+fn a_descendant_without_a_starting_rule_does_not_transition_when_its_ancestor_is_shown() {
+    // Shown and changed in the same update: it had no before-change style, and no starting
+    // rule matches it, so it takes its new value at once.
+    let mut v = load(
+        "<style>body{margin:0}.h{display:none}.g{height:50px;background:rgb(255,0,0);\
+         transition:background-color 1s linear}.g.x{background:rgb(0,0,255)}\
+         @starting-style{.f{opacity:0}}</style>\
+         <div id=p class=h><div><div id=g class=g></div></div></div>",
+        false,
+    );
+    let t0 = show(&mut v, "p");
+    v.mutate(|d| {
+        let g = d.element_by_id("g").unwrap();
+        d.set_attribute(g, "class", "g x");
+    });
+    assert_eq!(v.pump(t0).next_wakeup, None);
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+}
