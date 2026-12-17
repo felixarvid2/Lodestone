@@ -2038,6 +2038,100 @@ fn picker_denial_cancel_reset_and_caps() {
 }
 
 #[test]
+fn picker_reflection_reaches_the_host_and_date_time_pickers_and_the_file_count_cap_apply() {
+    big_stack(|| {
+        use lodestone::{PickedFile, WebDecision as D, WebRequest as R};
+        use std::{cell::RefCell, rc::Rc};
+        let page = r#"<!doctype html><style>body{margin:0}button{display:block;width:160px;height:50px}</style>
+ <button>file</button><button>date</button><button>time</button>
+ <input type=file><input type=date><input type=time>
+ <script>
+ const [f,d,t]=document.querySelectorAll('input');
+ f.webkitdirectory=true;f.multiple=true;f.accept="image/*";
+ console.log(f.getAttribute("webkitdirectory"),f.hasAttribute("multiple"),f.getAttribute("accept"),f.webkitdirectory,f.multiple,f.accept);
+ f.onchange=()=>console.log("change");
+ const [a,b,c]=document.querySelectorAll('button');
+ a.onclick=()=>{try{f.showPicker()}catch(e){console.log(e.name,f.files.length)}};
+ b.onclick=()=>{d.showPicker();console.log(d.value)};
+ c.onclick=()=>{t.showPicker();console.log(t.value)};
+ </script>"#;
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let mut v = hosted_page(page, move |r| match r {
+            R::Picker {
+                kind,
+                accept,
+                multiple,
+                directory,
+            } => {
+                log.borrow_mut()
+                    .push(format!("{kind} {accept} {multiple} {directory}"));
+                match kind.as_str() {
+                    // One file more than a selection may hold.
+                    "file" => D::Files(
+                        (0..33)
+                            .map(|i| PickedFile {
+                                name: format!("f{i}"),
+                                content_type: String::new(),
+                                last_modified: 0,
+                                bytes: vec![1],
+                            })
+                            .collect(),
+                    ),
+                    "date" => D::Text("2026-12-17".into()),
+                    "time" => D::Text("13:45".into()),
+                    _ => D::Deny,
+                }
+            }
+            _ => D::Deny,
+        });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [" true image/* true true image/*"]
+        );
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["QuotaExceededError 0"]);
+        click_row(&mut v, 1);
+        assert_eq!(messages(&settle(&mut v)), ["2026-12-17"]);
+        click_row(&mut v, 2);
+        assert_eq!(messages(&settle(&mut v)), ["13:45"]);
+        assert_eq!(
+            *seen.borrow(),
+            [
+                "file image/* true true",
+                "date  false false",
+                "time  false false"
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_file_input_click_without_a_host_does_nothing() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<input type=file><script>
+ const f=document.querySelector('input');
+ for(const t of ["input","change","cancel"])f.addEventListener(t,()=>console.log(t));
+ f.onclick=()=>console.log("click");
+ </script>"#,
+        );
+        assert!(messages(&ev).is_empty(), "{ev:?}");
+        click_row(&mut v, 0);
+        let ev = settle(&mut v);
+        assert_eq!(messages(&ev), ["click"], "{ev:?}");
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, ViewEvent::WebPermission { .. })),
+            "{ev:?}"
+        );
+        v.evaluate_script("console.log(f.files.length,f.value===\"\")");
+        assert_eq!(messages(&settle(&mut v)), ["0 true"]);
+    });
+}
+
+#[test]
 fn beforeunload_requires_activation_and_a_host_veto() {
     big_stack(|| {
         use lodestone::{WebDecision as D, WebRequest as R};
