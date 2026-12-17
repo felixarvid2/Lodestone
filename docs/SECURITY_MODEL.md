@@ -1121,7 +1121,9 @@ policy. The rules live beside the load checks (`Csp::trusted_types`), so a polic
 these directives still counts, and they survive `extend` and `retain_constraints` (removing a
 `<meta>` does not lift them). `Content-Security-Policy-Report-Only` headers are now read for these
 two directives only: their violations are reported in the page with the `report` disposition and
-they never refuse (nothing is sent; `report-uri` stays unsent). Decisions: `requires_trusted_types`,
+they refuse nothing themselves (nothing is sent; `report-uri` stays unsent). As the spec says, a
+report-only requirement still runs the page's default policy at a sink: its conversion is used
+and its exception propagates, as under an enforced one (page code either way). Decisions: `requires_trusted_types`,
 `trusted_types_sink_violations`, `trusted_types_policy_violations(name, created)`; every policy
 with a directive must allow.
 
@@ -1142,8 +1144,10 @@ the lazy binding hands to Rust at install; page code cannot forge or reach it.
 Deviations: Boa's compilation hook sees strings, not the arguments (no HostGetCodeForEval), so
 `eval(trustedScript)` returns the object unevaluated, and compilation (and a script-inserted
 script) is trusted when its source equals trusted data made in this context: a string equal to
-code a policy already approved passes. `document.write`, `innerText` and `iframe.srcdoc` are not
-bound, so they are not sinks; event handler attributes set by `setAttribute` are not checked
+code a policy already approved passes. `document.write` and `innerText` are not bound, so they are not
+sinks. Known gap: `iframe` `srcdoc` has no IDL property, but `setAttribute('srcdoc', string)` loads
+a document whose parser-inserted scripts can run, unchecked by Trusted Types (the frame's own CSP
+still applies); event handler attributes set by `setAttribute` are not checked
 (handler compilation follows `script-src-attr` as before). `Function` without parameters reaches
 the default policy as `eval` with its body. Reports carry a sample (sink name and 40 characters,
 or 40 characters of a policy name) only if the policy's script source list has

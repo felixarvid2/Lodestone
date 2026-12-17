@@ -2404,7 +2404,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   core. Expose policy creation and sink checks (HTML insertion and parsing, document.write,
   script source and text, string timers and dynamic compilation) to the bindings. Apply the
   default policy through those checks. A trusted value must never override a CSP denial.
-  Done: `lode_net::Csp::{requires_trusted_types, trusted_types_sink_violations, trusted_types_policy_violations, add_report_only_headers}`; bindings call `lode_js::dom::trusted::compliant` (sinks), `trusted::compilation` (eval hook), the `policyName`/`attach`/`madeScript` hooks of `trusted.js` and `JsContext::{set_trusted_types, inserted_script_allowed}`; `document.write`, `innerText` and `srcdoc` have no binding to check yet.
+  Done: `lode_net::Csp::{requires_trusted_types, trusted_types_sink_violations, trusted_types_policy_violations, add_report_only_headers}`; bindings call `lode_js::dom::trusted::compliant` (sinks), `trusted::compilation` (eval hook), the `policyName`/`attach`/`madeScript` hooks of `trusted.js` and `JsContext::{set_trusted_types, inserted_script_allowed}`; `document.write` and `innerText` have no binding to check yet, and `setAttribute('srcdoc')` is not checked.
 - [x] (claude session) Extend the page image loader to track detached Image objects created by
   script. The same sync pass discovers connected and detached images. Keep the candidate selection,
   origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.

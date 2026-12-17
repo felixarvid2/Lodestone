@@ -396,17 +396,15 @@ pub(super) fn policy_name(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> J
     Ok((!blocked).into())
 }
 
-/// `attach(record)`: the binding's private record, once, at install.
+/// `attach(record)`: the binding's private record, at install.
 pub(super) fn attach(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let record = args
         .first()
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
-    let s = state(ctx);
-    let mut inner = s.0.borrow_mut();
-    if inner.record.is_none() {
-        inner.record = Some(record.clone());
-    }
+    // An install that failed after this call runs again with new brands and a new default
+    // policy slot: the newest record is the live one (no value of a failed install escaped).
+    state(ctx).0.borrow_mut().record = Some(record.clone());
     Ok(JsValue::undefined())
 }
 

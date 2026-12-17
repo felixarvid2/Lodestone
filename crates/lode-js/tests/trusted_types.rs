@@ -341,6 +341,62 @@ fn violations_are_reported_in_the_page_and_report_only_refuses_nothing() {
 }
 
 #[test]
+fn report_only_still_runs_the_default_policy() {
+    let report_only = Some(Policy {
+        require: Some(true),
+        names: None,
+        sample: false,
+    });
+    page(report_only, |c| {
+        c.eval(
+            "trustedTypes.createPolicy('default', {createHTML(v) { \
+               if (v === 'throw') throw new RangeError('no'); return v === 'null' ? null : v + '!'; }});",
+        )
+        .unwrap();
+        // The spec's "Get Trusted Type compliant string" includes report-only policies: the
+        // conversion is used, its exception propagates, and no conversion refuses nothing.
+        is(c, "m.innerHTML = 'a'; m.innerHTML", "a!");
+        is(c, "err(() => { m.innerHTML = 'throw' })", "RangeError");
+        is(c, "m.innerHTML = 'null'; m.innerHTML", "null");
+    });
+}
+
+#[test]
+fn a_failed_install_leaves_the_live_record_to_the_next_one() {
+    page(enforced(), |c| {
+        c.eval(
+            "function plain(n) { return n ? plain(n - 1) : 1 } \
+             function deep(n) { return n ? deep(n - 1) : typeof trustedTypes } 1",
+        )
+        .unwrap();
+        // The deepest call that fits without the binding fails when it has to install it...
+        let deepest = (0..400)
+            .rev()
+            .find(|k| c.eval(&format!("plain({k})")) == Ok(Value::Number(1.0)))
+            .unwrap();
+        assert!(c.eval(&format!("deep({deepest})")).is_err());
+        // ... and the install runs again from a shallower call.
+        let ok = (0..deepest)
+            .rev()
+            .find_map(|k| c.eval(&format!("deep({k})")).ok());
+        assert_eq!(ok, Some(Value::String("object".into())));
+        c.eval(POLICY).unwrap();
+        is(
+            c,
+            "var h = p.createHTML('<u>z</u>'); TrustedHTML.prototype.toString = () => 'no'; \
+             m.innerHTML = h; m.innerHTML",
+            "<u>z</u>",
+        );
+        is(
+            c,
+            "trustedTypes.createPolicy('default', {createHTML: v => v + '?'}); \
+             m.innerHTML = 'q'; m.innerHTML",
+            "q?",
+        );
+    });
+}
+
+#[test]
 fn checks_do_not_install_the_binding_or_hold_the_document() {
     page(enforced(), |c| {
         // A refusal without any trusted value: the binding need not be installed.
