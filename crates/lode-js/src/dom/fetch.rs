@@ -36,6 +36,7 @@ const MAX_HEADER_PAIRS: usize = 128;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const DELIVER: &str = "__lodeDeliverFetch";
+const DELIVER_PROGRESS: &str = "__lodeDeliverFetchProgress";
 type Fields = Vec<(String, String)>;
 
 #[derive(Clone, Debug)]
@@ -46,6 +47,13 @@ pub struct Request {
     pub body: Option<Vec<u8>>,
     pub mode: String,
     pub credentials: String,
+    /// Fetch's "use-CORS-preflight flag", set from XMLHttpRequest's upload listener flag: the
+    /// host sends a CORS preflight before a cross-origin request even when its method and
+    /// headers are safelisted, so no byte of the body reaches a server that did not opt in.
+    /// Only the private XHR path sets it; a page's `Request` never carries it.
+    pub use_cors_preflight: bool,
+    /// Whether the host may report [`FetchProgress`] for this request (XMLHttpRequest only).
+    pub progress: bool,
 }
 
 #[derive(Debug)]
@@ -71,6 +79,28 @@ pub struct Completion {
     /// The Resource Timing record of a network response, filtered by the host's timing allow
     /// check over every hop. `None` records only the start and end.
     pub timing: Option<super::ResourceTiming>,
+}
+
+/// A progress notification for a request started with [`Request::progress`]. A host sends
+/// them only for a response that passed every hop's checks (CORS, CSP, embedder policy and the
+/// header filter), in this order: [`Progress::Upload`] (requests with a body), then
+/// [`Progress::Head`], then at most a bounded number of [`Progress::Body`], all before the
+/// request's [`Completion`]. A failed request gets none, so script learns no size or timing of a
+/// response it may not read.
+#[derive(Debug)]
+pub enum Progress {
+    /// The request body was transmitted (the final response passed its checks).
+    Upload,
+    /// The filtered status, headers and URL of the final response; its body is empty.
+    Head(Response),
+    /// Body bytes received so far, never the final count (the completion reports that).
+    Body(u64),
+}
+
+#[derive(Debug)]
+pub struct FetchProgress {
+    pub id: u64,
+    pub event: Progress,
 }
 
 /// One EventSource task. The host retains the response reader and owns
@@ -156,6 +186,9 @@ struct Bridge {
     pending: RefCell<HashMap<u64, (Option<JsObject>, ResolvingFunctions)>>,
     keepalive: RefCell<HashMap<u64, usize>>,
     ready: RefCell<Option<Completion>>,
+    /// The private progress sink of each XHR request, removed at its completion or abort.
+    progress: RefCell<HashMap<u64, JsObject>>,
+    progress_ready: RefCell<Option<FetchProgress>>,
     source_task: RefCell<Option<SourceTask>>,
     headers: JsObject,
     request: JsObject,
@@ -288,9 +321,14 @@ fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObj
                 body: None,
                 mode: "cors".into(),
                 credentials: "same-origin".into(),
+                use_cors_preflight: false,
+                progress: false,
             }
         }
     };
+    // A copied `Request` keeps its own flags only through the private XHR path in `start`.
+    req.use_cors_preflight = false;
+    req.progress = false;
     if let Some(init) = args.get(1).filter(|v| !v.is_null_or_undefined()) {
         let init = init
             .as_object()
@@ -452,6 +490,12 @@ fn header_members(b: &mut Builder<'_>) {
 fn start(args: &[JsValue], ctx: &mut Context, beacon: bool) -> JsResult<(u64, Option<JsObject>)> {
     let (mut request, signal) = parse(args, ctx)?;
     let keep = beacon || args.get(2).is_some_and(JsValue::to_boolean);
+    // The internal XHR path passes its progress sink and upload listener flag after the
+    // initiator flag; page script never reaches this function with its own arguments.
+    let xhr = !beacon && args.get(3).is_some_and(JsValue::to_boolean);
+    let sink = args.get(4).and_then(JsValue::as_callable).filter(|_| xhr);
+    request.progress = sink.is_some();
+    request.use_cors_preflight = xhr && args.get(5).is_some_and(JsValue::to_boolean);
     if beacon && bridge(ctx)?.host.safelisted(&request) {
         request.mode = "no-cors".into();
         bridge(ctx)?
@@ -481,11 +525,12 @@ fn start(args: &[JsValue], ctx: &mut Context, beacon: bool) -> JsResult<(u64, Op
             if keep {
                 bridge.keepalive.borrow_mut().insert(id, bytes);
             }
-            // The internal XHR path passes a fourth argument; page script never reaches
-            // this function with its own arguments.
+            if let Some(sink) = sink {
+                bridge.progress.borrow_mut().insert(id, sink);
+            }
             let initiator = if beacon {
                 "beacon"
-            } else if args.get(3).is_some_and(JsValue::to_boolean) {
+            } else if xhr {
                 "xmlhttprequest"
             } else {
                 "fetch"
@@ -523,6 +568,7 @@ fn deliver(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let Some(Completion { id, result, .. }) = bridge.ready.borrow_mut().take() else {
         return Ok(JsValue::undefined());
     };
+    bridge.progress.borrow_mut().remove(&id);
     let Some((_, fns)) = bridge.pending.borrow_mut().remove(&id) else {
         return Ok(JsValue::undefined());
     };
@@ -549,6 +595,43 @@ fn deliver(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         }
     };
     function.call(&JsValue::undefined(), &[value], ctx)?;
+    Ok(JsValue::undefined())
+}
+
+/// Hand one [`FetchProgress`] to the private sink of its request: `(kind, loaded, response)`,
+/// where `response` is the filtered head for `"head"`. Requests without a sink (Fetch, aborted
+/// or completed requests) ignore it.
+fn deliver_progress(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let bridge = bridge(ctx)?;
+    let Some(FetchProgress { id, event }) = bridge.progress_ready.borrow_mut().take() else {
+        return Ok(JsValue::undefined());
+    };
+    let Some(sink) = bridge.progress.borrow().get(&id).cloned() else {
+        return Ok(JsValue::undefined());
+    };
+    let args = match event {
+        Progress::Upload => [js_string!("upload").into(), 0.into(), JsValue::undefined()],
+        Progress::Body(loaded) => [
+            js_string!("body").into(),
+            // At most the 2 MiB response cap in practice; a double holds it exactly.
+            (loaded as f64).into(),
+            JsValue::undefined(),
+        ],
+        Progress::Head(mut data) => {
+            data.body.clear();
+            let headers = headers(ctx, &data.headers)?;
+            let head = JsObject::from_proto_and_data(
+                bridge.response.clone(),
+                ResponseObject {
+                    data,
+                    body: RefCell::new(None),
+                    headers,
+                },
+            );
+            [js_string!("head").into(), 0.into(), head.into()]
+        }
+    };
+    sink.call(&JsValue::undefined(), &args, ctx)?;
     Ok(JsValue::undefined())
 }
 
@@ -659,7 +742,10 @@ pub(super) static API: super::lazy::Binding = super::lazy::Binding {
 
 pub(super) static XHR: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("fetch/xhr.js"),
-    hooks: &[super::event_handlers::target_handler],
+    hooks: &[
+        super::event_handlers::target_handler,
+        super::event_handlers::target_listened,
+    ],
 };
 
 fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
@@ -681,6 +767,8 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         pending: RefCell::default(),
         keepalive: RefCell::default(),
         ready: RefCell::default(),
+        progress: RefCell::default(),
+        progress_ready: RefCell::default(),
         source_task: RefCell::default(),
         headers,
         request: request.prototype(),
@@ -743,12 +831,22 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     lazy.defer_with(
         ctx,
         &XHR,
-        &[(&global, "XMLHttpRequest", HIDDEN)],
+        &[
+            (&global, "XMLHttpRequest", HIDDEN),
+            (&global, "XMLHttpRequestEventTarget", HIDDEN),
+            (&global, "XMLHttpRequestUpload", HIDDEN),
+        ],
         Some(ensure.into()),
     )?;
     event_source::install(ctx)?;
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
     ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
+    let entry = NativeFunction::from_fn_ptr(deliver_progress).to_js_function(ctx.realm());
+    ctx.register_global_property(
+        js_string!(DELIVER_PROGRESS),
+        entry,
+        Attribute::NON_ENUMERABLE,
+    )?;
     Ok(())
 }
 
@@ -776,5 +874,18 @@ impl crate::EventLoop {
             *bridge.ready.borrow_mut() = Some(completion);
         }
         self.run_script_now("__lodeDeliverFetch()")
+    }
+
+    /// Deliver one progress notification of an XHR request as a task, under the same deadline
+    /// and accounting as [`Self::deliver_fetch`]. Notifications of requests that already
+    /// completed or were aborted are dropped.
+    pub fn deliver_fetch_progress(
+        &mut self,
+        progress: FetchProgress,
+    ) -> Result<crate::TaskReport, crate::QueueError> {
+        if let Some(bridge) = self.js_mut().ctx.get_data::<Bridge>() {
+            *bridge.progress_ready.borrow_mut() = Some(progress);
+        }
+        self.run_script_now("__lodeDeliverFetchProgress()")
     }
 }

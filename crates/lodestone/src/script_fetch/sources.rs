@@ -60,6 +60,8 @@ impl Source {
                 "same-origin"
             }
             .into(),
+            use_cors_preflight: false,
+            progress: false,
         }
     }
 
@@ -170,7 +172,8 @@ impl ScriptFetch {
         self.pool
             .submit(Box::new(move || {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    let (response, body, _) = client.open(req, &document, &csp, &pipe.cancel)?;
+                    let (response, body, _) =
+                        client.open(req, &document, &csp, &pipe.cancel, false)?;
                     let mime = response
                         .headers
                         .iter()

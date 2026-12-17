@@ -408,6 +408,22 @@ fn this_handler(this: &JsValue, ty: &str, ctx: &mut Context) -> JsResult<(Recv, 
     }
 }
 
+/// Whether a private binding's own `EventTarget` has any listener or event handler now
+/// (XMLHttpRequest's "upload listener flag", sampled at `send()`). Native, so no page
+/// override of `addEventListener` or the handler accessors can hide a registration.
+pub(super) fn target_listened(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let target = args.first().ok_or_else(illegal)?;
+    let (recv, shared) = events::this_recv(target, ctx)?;
+    if !matches!(recv, Recv::Obj(_)) {
+        return Err(illegal());
+    }
+    Ok(events::read_list(&shared, &recv, |list| list.iter().any(|l| !l.removed.get())).into())
+}
+
 /// Private bindings supply their own branded, non-node
 /// EventTarget and a fixed event name. They have no content attributes.
 /// Removing a handler frees its slot, even during dispatch.

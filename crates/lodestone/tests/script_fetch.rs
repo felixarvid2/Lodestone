@@ -2180,6 +2180,8 @@ fn font_set_waits_for_the_host_even_when_public_load_hooks_change() {
 
 #[path = "script_fetch/event_source.rs"]
 mod event_source;
+#[path = "script_fetch/xhr_progress.rs"]
+mod xhr_progress;
 
 #[test]
 fn nested_signal_cancellation_reaches_an_inflight_request_before_observers() {

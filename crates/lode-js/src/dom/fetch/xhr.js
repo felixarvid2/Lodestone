@@ -1,6 +1,8 @@
 // Async XHR uses exactly the Fetch entry point, its response filtering and
 // its real abort hook. A stale completion cannot affect a reopened object.
-(function (P,share,ensureFetch,handler) {
+// Progress comes from the host only for a response that passed every check:
+// the upload completion, the filtered head and bounded body counts.
+(function (P,share,ensureFetch,handler,listened) {
     "use strict";
     const K=ensureFetch().xhr;
     const get=P.weakMapGet,set=P.weakMapSet,slots=new P.WeakMap();
@@ -42,13 +44,56 @@
             cancel(active.controller);
         }
     }
+    // Upload events go only to a target that had listeners at send() (the
+    // upload listener flag, which also forced a CORS preflight).
+    function fireUpload(s,active,type,loaded,total) {
+        if (active.listened) dispatch(s.upload,progress(type,loaded,total));
+    }
     function fail(xhr,s,active,type) {
         if (s.active!==active) return;
         stop(s);
         reset(s);
         transition(xhr,s,4);
+        if (!active.uploaded) {
+            active.uploaded=true;
+            fireUpload(s,active,type,0,0);
+            fireUpload(s,active,"loadend",0,0);
+        }
         fire(xhr,type);
         fire(xhr,"loadend");
+    }
+    // Request end-of-body: progress, load and loadend at the upload target.
+    function uploaded(s,active) {
+        if (active.uploaded) return;
+        active.uploaded=true;
+        const n=active.length;
+        fireUpload(s,active,"progress",n,n);
+        if (s.active!==active) return;
+        fireUpload(s,active,"load",n,n);
+        if (s.active!==active) return;
+        fireUpload(s,active,"loadend",n,n);
+    }
+    function expected(response) {
+        const size=header(responseHeaders(response),"content-length");
+        return size!==null && exec(/^[0-9]+$/,size) && isSafe(+size) ? +size : 0;
+    }
+    // A host notification for the active request; stale ones are ignored.
+    function notice(xhr,s,active,kind,loaded,head) {
+        if (s.active!==active) return;
+        if (kind==="upload") {
+            uploaded(s,active);
+        } else if (kind==="head") {
+            uploaded(s,active);
+            if (s.active!==active || s.ready!==1) return;
+            s.incoming=head;
+            transition(xhr,s,2);
+        } else if (kind==="body" && s.ready>=2) {
+            if (s.ready===2) {
+                transition(xhr,s,3);
+                if (s.active!==active) return;
+            }
+            fire(xhr,"progress",loaded,expected(s.incoming));
+        }
     }
     function arm(xhr,s) {
         const active=s.active;
@@ -62,14 +107,28 @@
     async function send(xhr,s,active,body) {
         let response, result, total=0;
         try {
-            response=(await readXHR.send(s.request,{__proto__:null,body,credentials:s.credentials?"include":"same-origin",
-                signal:signal(active.controller)})).response;
+            const req=new Request(s.request,{__proto__:null,body,credentials:s.credentials?"include":"same-origin",
+                signal:signal(active.controller)});
+            const length=readXHR.length(req);
+            // A request without a body has completed its upload.
+            if (length===null) active.uploaded=true;
+            else {
+                active.length=length;
+                fireUpload(s,active,"loadstart",0,length);
+                if (s.active!==active) return;
+            }
+            const hooks={__proto__:null,preflight:active.listened,
+                notify:(kind,loaded,head)=>notice(xhr,s,active,kind,loaded,head)};
+            response=(await readXHR.send(req,hooks)).response;
+            if (s.active!==active) return;
+            uploaded(s,active);
             if (s.active!==active) return;
             s.incoming=response;
-            transition(xhr,s,2);
-            if (s.active!==active) return;
-            const size=header(responseHeaders(response),"content-length");
-            if (size!==null && exec(/^[0-9]+$/,size) && isSafe(+size)) total=+size;
+            if (s.ready<2) {
+                transition(xhr,s,2);
+                if (s.active!==active) return;
+            }
+            total=expected(response);
             result=readXHR.read(response);
         } catch (_) {
             fail(xhr,s,active,"error");
@@ -78,8 +137,7 @@
         if (s.active!==active) return;
         const text=result.text,loaded=result.loaded;
         s.text=text;
-        // The host delivers one bounded buffer, never partial network data.
-        if (loaded) {
+        if (loaded && s.ready<3) {
             transition(xhr,s,3);
             if (s.active!==active) return;
         }
@@ -94,11 +152,38 @@
         fire(xhr,"load",loaded,total);
         fire(xhr,"loadend",loaded,total);
     }
-    class XMLHttpRequest extends P.EventTarget {
+    // XMLHttpRequestEventTarget and XMLHttpRequestUpload have no public
+    // constructor: only XMLHttpRequest (or a page subclass of it) and this
+    // binding create instances.
+    let making=false;
+    class XMLHttpRequestEventTarget extends P.EventTarget {
         constructor() {
+            if (!making) throw new Invalid("Illegal constructor");
+            making=false;
             super();
+        }
+    }
+    class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {
+        constructor() {
+            if (!making) throw new Invalid("Illegal constructor");
+            super();
+        }
+    }
+    const uploads=new P.WeakMap();
+    function upload(s) {
+        if (s.upload===null) {
+            making=true;
+            try {s.upload=new XMLHttpRequestUpload()} finally {making=false}
+            set(uploads,s.upload,true);
+        }
+        return s.upload;
+    }
+    class XMLHttpRequest extends XMLHttpRequestEventTarget {
+        constructor() {
+            making=true;
+            try {super()} finally {making=false}
             set(slots,this,{__proto__:null,ready:0,active:null,request:null,type:"",timeout:0,credentials:false,
-                text:"",json:null,incoming:null});
+                text:"",json:null,incoming:null,upload:null});
         }
         open(method,url,async=true) {
             if (arguments.length<2) throw new Invalid("Expected method and URL");
@@ -120,17 +205,22 @@
             const s=state(this);
             opened(s);
             const method=requestMethod(s.request);
-            const active={__proto__:null,controller:new Controller(),start:now(),timer:undefined};
+            const body=method==="GET" || method==="HEAD" ? null : data;
+            // The upload listener flag is sampled natively, before loadstart. Without a
+            // body the upload is complete at once.
+            const active={__proto__:null,controller:new Controller(),start:now(),timer:undefined,
+                listened:s.upload!==null && listened(s.upload),uploaded:body===null,length:0};
             s.active=active;
             try {arm(this,s)} catch(e) {stop(s);throw e}
             fire(this,"loadstart");
-            if (s.active===active) send(this,s,active,method==="GET" || method==="HEAD" ? null : data);
+            if (s.active===active) send(this,s,active,body);
         }
         abort() {
             const s=state(this);
             if (s.active) fail(this,s,s.active,"abort");
             if (s.ready===4) {s.ready=0;reset(s);}
         }
+        get upload() {return upload(state(this))}
         get readyState() {return state(this).ready}
         get status() {const r=state(this).incoming;return r?responseStatus(r):0}
         get statusText() {const r=state(this).incoming;return r?responseStatusText(r):""}
@@ -183,13 +273,18 @@
         define(proto,names[i],{__proto__:null,value:i,enumerable:true});
         define(XMLHttpRequest,names[i],{__proto__:null,value:i,enumerable:true});
     }
-    const events=["readystatechange","loadstart","progress","load","error","abort","timeout","loadend"];
-    for(let i=0;i<events.length;++i){
-        const type=events[i];
-        define(proto,"on"+type,{__proto__:null,enumerable:true,configurable:true,
-            get(){state(this);return handler(this,type)},
-            set(fn){state(this);handler(this,type,fn)}
+    // Handlers of XMLHttpRequestEventTarget check the brand of either target.
+    const branded=t=>{if (!get(uploads,t)) state(t)};
+    const events=["loadstart","progress","load","error","abort","timeout","loadend"];
+    const base=XMLHttpRequestEventTarget.prototype;
+    for(let i=0;i<=events.length;++i){
+        const type=i<events.length?events[i]:"readystatechange", target=i<events.length?base:proto;
+        define(target,"on"+type,{__proto__:null,enumerable:true,configurable:true,
+            get(){branded(this);return handler(this,type)},
+            set(fn){branded(this);handler(this,type,fn)}
         });
     }
+    share(P.global,"XMLHttpRequestEventTarget",{__proto__:null,value:XMLHttpRequestEventTarget,configurable:true,writable:true});
+    share(P.global,"XMLHttpRequestUpload",{__proto__:null,value:XMLHttpRequestUpload,configurable:true,writable:true});
     share(P.global,"XMLHttpRequest",{__proto__:null,value:XMLHttpRequest,configurable:true,writable:true});
 })
