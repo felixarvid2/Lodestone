@@ -22,8 +22,9 @@
 //!   iframe's own `src` (links and forms never follow `blob:`, and a navigation of the frame
 //!   never resolves one), resolved when the frame is synchronised, in the store of the
 //!   document that holds the iframe and for its origin. The document takes the creator's
-//!   origin (unless the sandbox makes it opaque), CSP, Referrer Policy and policy URL, as
-//!   `srcdoc` does; its reported URL and base fallback are the `blob:` URL.
+//!   origin (unless the sandbox makes it opaque), CSP, Referrer Policy, policy URL (what its
+//!   scripts' `location` reports) and base URL, as `srcdoc` does; its reported URL
+//!   ([`FrameHit::url`]) is the `blob:` URL.
 //!
 //! Every `src` other than `blob:` goes through `lode_net::policy::check_request` (destination
 //! `Frame`: schemes, bad ports, `file:` gating, mixed content); every `src` then through the
@@ -596,12 +597,14 @@ enum Step {
 
 /// One nested document with everything its rendering needs.
 pub(crate) struct FrameDoc {
-    /// The document URL as reported (`about:blank`, `about:srcdoc`, or the response URL).
+    /// The document URL as reported (`about:blank`, `about:srcdoc`, a `blob:` URL, or the
+    /// response URL).
     url: Url,
     /// What stands for the document in policy checks and as the base fallback.
     origin_url: Url,
-    /// The document's origin: the response URL's, the owner's for `srcdoc` and `about:blank`,
-    /// and a new opaque origin for `data:` and for a sandbox without `allow-same-origin`.
+    /// The document's origin: the response URL's, the owner's for `srcdoc`, `about:blank` and
+    /// `blob:` (the owner created the blob: its store's recorded origin), and a new opaque
+    /// origin for `data:` and for a sandbox without `allow-same-origin`.
     origin: lode_net::Origin,
     /// The sandboxing flags of the document (inherited by its frames).
     sandbox: Sandbox,
@@ -711,7 +714,8 @@ pub(crate) struct FramePoint {
 /// innermost frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameHit {
-    /// The URL of that frame's document: `about:blank`, `about:srcdoc` or the response URL.
+    /// The URL of that frame's document: `about:blank`, `about:srcdoc`, a `blob:` URL or the
+    /// response URL.
     pub url: Url,
     /// Nesting level: 1 for a frame of the page, 2 for a frame in a frame.
     pub depth: usize,
@@ -2291,7 +2295,12 @@ fn load_url(
     let failed = Step::Done(Outcome::Failed);
     if url.scheme() == "blob" {
         // Refused by the URL policy for every destination: only the owner's own store.
-        return Step::Done(load_blob(url, referrer.is_none() && form.is_none(), owner, cx));
+        return Step::Done(load_blob(
+            url,
+            referrer.is_none() && form.is_none(),
+            owner,
+            cx,
+        ));
     }
     let url = match policy::check_request(
         url,
@@ -3224,10 +3233,10 @@ impl FrameDoc {
         let env = cx.env;
         let inherits = !matches!(source, Source::Url(_));
         // A `blob:` document (only ever resolved in the owner's own store, see `load_blob`)
-        // takes its creator's origin, CSP, Referrer Policy and policy URL, as `srcdoc` does:
-        // never an origin parsed from the URL string, and no CSP of its own to escape the
-        // creator's. Its URL (reported, and its base fallback, so relative URLs do not
-        // resolve) is the `blob:` URL.
+        // takes its creator's origin, CSP, Referrer Policy, policy URL (also what its scripts'
+        // `location` reports) and base URL fallback, as `srcdoc` does: never an origin parsed
+        // from the URL string, and no CSP of its own to escape the creator's. Only its
+        // reported URL (`FrameHit::url`) is the `blob:` URL.
         let blob = matches!(source, Source::Url(u) if u.scheme() == "blob");
         let inherits_policy = inherits || blob;
         let origin_url = if inherits_policy {
@@ -3235,7 +3244,7 @@ impl FrameDoc {
         } else {
             loaded.url.clone()
         };
-        let fallback_base = if inherits {
+        let fallback_base = if inherits_policy {
             owner.base.clone()
         } else {
             loaded.url.clone()

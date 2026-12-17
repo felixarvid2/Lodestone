@@ -10,8 +10,9 @@ use std::{
 
 use lode_net::{Destination, MockFetcher};
 use lodestone::{
-    AllowAll, Engine, EngineConfig, InputEvent, LoadMode, Modifiers, PointerButton, ResourceDecision, ResourcePolicy, ResourceRequest,
-    Url, View, ViewConfig, ViewEvent, ViewServices,
+    AllowAll, Engine, EngineConfig, InputEvent, LoadMode, Modifiers, PointerButton,
+    ResourceDecision, ResourcePolicy, ResourceRequest, Url, View, ViewConfig, ViewEvent,
+    ViewServices,
 };
 
 const PAGE: &str = "https://a.test/page";
@@ -255,7 +256,11 @@ fn the_embedders_policy_and_the_document_cap_apply() {
         );
         let seen = wait(&mut v, 0);
         assert_eq!(seen.blocked.len(), 1);
-        assert_eq!(pixel(&mut v, 25, 25), WHITE, "the embedder vetoes blob: frames");
+        assert_eq!(
+            pixel(&mut v, 25, 25),
+            WHITE,
+            "the embedder vetoes blob: frames"
+        );
         // A blob over the document byte cap fails like a network error (no block event).
         let html = with_csp(
             "",
@@ -334,7 +339,11 @@ fn only_the_owners_own_store_resolves() {
             ["child framed true", "page framed"]
         );
         // The child (50 px) holds its two 25 px frames.
-        assert_eq!(pixel(&mut v, 12, 25), WHITE, "the parent's URL in the child");
+        assert_eq!(
+            pixel(&mut v, 12, 25),
+            WHITE,
+            "the parent's URL in the child"
+        );
         assert_eq!(pixel(&mut v, 37, 25), BLUE, "the child's own URL");
         assert_eq!(
             frames(&mut v, 4)[1..],
@@ -487,5 +496,43 @@ fn the_blob_url_never_stands_for_the_document_in_policy_checks() {
         assert_eq!(own_image_in_blob_frame("*"), WHITE);
         assert_eq!(own_image_in_blob_frame("'self'"), WHITE);
         assert_eq!(own_image_in_blob_frame("blob:"), BLUE, "the control");
+    })
+}
+
+#[test]
+fn a_blob_frame_resolves_relative_urls_and_reports_location_as_its_creator() {
+    big_stack(|| {
+        // Like `srcdoc`: `location` and the base URL are the creator's (a relative script and
+        // image load from the creator's directory); a hit test reports the `blob:` URL.
+        let mock = page(&with_csp(
+            "",
+            r#"frame(doc(`<style>body{margin:0}img{display:block;width:50px;height:50px}</style>
+                <img src="i.svg"><script src="r.js"><\/script>
+                <script>console.log("location", location.href)<\/script>`));"#,
+        ));
+        mock.respond(
+            "https://a.test/i.svg",
+            200,
+            &[("Content-Type", "image/svg+xml")],
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="blue"/></svg>"#,
+        )
+        .respond(
+            "https://a.test/r.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            b"console.log('relative script')",
+        );
+        let mut v = view(mock);
+        assert_eq!(
+            wait(&mut v, 2).sorted(),
+            [&format!("location {PAGE}"), "relative script"]
+        );
+        assert_eq!(pixel(&mut v, 25, 25), BLUE);
+        let hit = v
+            .hit_test(25.0, 25.0)
+            .and_then(|h| h.frame)
+            .expect("a frame hit");
+        assert_eq!(hit.url.scheme(), "blob");
+        assert!(hit.url.as_str().starts_with("blob:https://a.test/"));
     })
 }
