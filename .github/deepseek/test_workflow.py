@@ -114,13 +114,14 @@ class WorkflowTest(unittest.TestCase):
         self.git("checkout", "-q", "--detach", self.env["BASE_SHA"])
         return main
 
-    def conflicting_agent(self, resolution):
+    def conflicting_agent(self, resolution, extra="", result="success"):
         """The agent also writes notes.md; asked to resolve (-c), it writes `resolution`."""
         cli = self.bin / "claude"
         self.stub("claude", f"""
             if [ "$1" = -c ]; then
                 printf '{resolution}' >notes.md
-                echo '{{"type":"result","subtype":"success","is_error":false}}'
+                {extra}
+                echo '{{"type":"result","subtype":"{result}","is_error":false}}'
                 exit 0
             fi
             echo agent >notes.md
@@ -156,6 +157,31 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("ok: checks", checks)
         self.assertIn("+agent", (self.out / "change.patch").read_text())
         self.assertNotIn("<<<<<<<", (self.out / "change.patch").read_text())
+
+    def test_an_aborted_merge_keeps_the_old_base(self):
+        start = self.env["BASE_SHA"]
+        self.move_main("main\n")
+        self.conflicting_agent("agent\\n", extra="git merge --abort; echo agent >notes.md")
+        self.agent("passed")
+        self.assertEqual((self.out / "base").read_text().strip(), start)
+        self.assertIn("resolving the conflicts failed", (self.out / "checks.md").read_text())
+
+    def test_a_failed_session_leaves_nothing_behind(self):
+        start = self.env["BASE_SHA"]
+        self.move_main("main\n")
+        self.conflicting_agent(
+            "main\\nagent\\n", result="error_max_turns",
+            extra='echo stray >stray.txt; echo changed >"$AGENT_OUT/PR_BODY.md"')
+        self.agent("passed")
+        self.assertEqual((self.out / "base").read_text().strip(), start)
+        patch = (self.out / "change.patch").read_text()
+        self.assertNotIn("stray", patch)
+        self.assertIn("+agent", patch)
+        self.assertEqual((self.out / "PR_BODY.md").read_text(), "Body\n")
+        self.assertFalse((self.out / "before-sync").exists())
+        checks = (self.out / "checks.md").read_text()
+        self.assertIn("ok: checks", checks)
+        self.assertIn("resolving the conflicts failed", checks)
 
     def test_no_conflict_session_when_time_is_up(self):
         start = self.env["BASE_SHA"]

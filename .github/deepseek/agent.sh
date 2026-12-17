@@ -110,23 +110,29 @@ done
 # base goes to $AGENT_OUT/base; the workflow checks it against GitHub before any job uses it.
 base="$BASE_SHA"
 sync_main() {
-  local remote="${MAIN_REMOTE:-https://github.com/${GITHUB_REPOSITORY}.git}" main work tree files
+  local remote="${MAIN_REMOTE:-https://github.com/${GITHUB_REPOSITORY}.git}" main work tree files code=0 f
   local id=(-c core.hooksPath=/dev/null -c user.name=agent -c user.email=agent@localhost)
+  local saved=(checks.md PR_BODY.md PR_TITLE.txt TASK.txt)
   git "${id[@]}" fetch -q --no-tags "$remote" main || return 0
   main="$(git rev-parse FETCH_HEAD)"
   [ "$main" != "$BASE_SHA" ] || return 0
   git add -A
   tree="$(git write-tree)"
   work="$(git "${id[@]}" commit-tree "$tree" -p "$BASE_SHA" -m "agent change")"
-  files="$(git merge-tree --write-tree --name-only --no-messages "$main" "$work" | tail -n +2)" && return 0
+  files="$(git merge-tree --write-tree --name-only --no-messages "$main" "$work")" || code=$?
+  # 0: merges cleanly (left to the publisher); 1: conflicts; anything else: an error.
+  [ "$code" = 1 ] || return 0
+  files="$(tail -n +2 <<<"$files")"
   if [ "$SECONDS" -gt "${AGENT_SYNC_AFTER_S:-6600}" ]; then
     echo "The change conflicts with the current main; no time was left to resolve it." >>"$AGENT_OUT/checks.md"
     return 0
   fi
-  cp "$AGENT_OUT/checks.md" "$AGENT_OUT/checks-before-sync.md"
+  mkdir -p "$AGENT_OUT/before-sync"
+  for f in "${saved[@]}"; do [ ! -e "$AGENT_OUT/$f" ] || cp "$AGENT_OUT/$f" "$AGENT_OUT/before-sync/"; done
   git reset -q --soft "$work"
   git "${id[@]}" merge -q --no-commit --no-ff "$main" >/dev/null 2>&1 || true
-  local prompt="Main moved while you worked, and your change conflicts with it. Git has merged the
+  if [ "$(git rev-parse -q --verify MERGE_HEAD)" = "$main" ]; then
+    local prompt="Main moved while you worked, and your change conflicts with it. Git has merged the
 current main into your work and left conflict markers in these files:
 
 $files
@@ -134,23 +140,35 @@ $files
 Resolve every conflict so that the result keeps both main's changes and yours, and remove all
 conflict markers. Change nothing else. Do not run git commit, merge, reset, checkout, restore or
 stash. Keep PR_BODY.md accurate."
-  if run_agent "${AGENT_SYNC_LIMIT:-20m}" -c -p "$prompt"; then
-    git add -A
-    if ! git diff --cached "$main" | grep -qE '^\+(<<<<<<<|>>>>>>>)( |$)' &&
-        env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md" &&
-        python3 -I "$AGENT_TOOLS/choose.py" verify "$main" "$AGENT_OUT" >>"$AGENT_OUT/checks.md" 2>&1; then
-      base="$main"
-      printf '\nThe change conflicted with main %s; the agent resolved the conflicts (in: %s) and the checks passed again on top of it.\n' \
-        "$main" "$(echo $files)" >>"$AGENT_OUT/checks.md"
-      return 0
+    # The merge must still be in progress afterwards: without main merged in, the patch against
+    # main would revert everything main gained since the start.
+    if run_agent "${AGENT_SYNC_LIMIT:-20m}" -c -p "$prompt" &&
+        [ "$(git rev-parse -q --verify MERGE_HEAD)" = "$main" ]; then
+      git add -A
+      git diff --cached "$main" >"$AGENT_OUT/sync.diff"
+      if ! grep -E '^\+(<<<<<<<|>>>>>>>)( |$)' "$AGENT_OUT/sync.diff" >/dev/null &&
+          env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md" &&
+          python3 -I "$AGENT_TOOLS/choose.py" verify "$main" "$AGENT_OUT" >>"$AGENT_OUT/checks.md" 2>&1; then
+        base="$main"
+        printf '\nThe change conflicted with main %s; the agent resolved the conflicts (in: %s) and the checks passed again on top of it.\n' \
+          "$main" "$(echo $files)" >>"$AGENT_OUT/checks.md"
+        rm -rf "$AGENT_OUT/before-sync" "$AGENT_OUT/sync.diff"
+        return 0
+      fi
     fi
   fi
+  # Back to the change as it passed the checks: files the session created go too.
+  git merge --abort >/dev/null 2>&1 || true
   git reset -q --hard "$work"
-  cp "$AGENT_OUT/checks-before-sync.md" "$AGENT_OUT/checks.md"
+  git clean -fdq
+  for f in "${saved[@]}"; do
+    rm -f "$AGENT_OUT/$f"
+    [ ! -e "$AGENT_OUT/before-sync/$f" ] || cp "$AGENT_OUT/before-sync/$f" "$AGENT_OUT/"
+  done
+  rm -rf "$AGENT_OUT/before-sync" "$AGENT_OUT/sync.diff"
   echo "The change conflicts with the current main, and resolving the conflicts failed." >>"$AGENT_OUT/checks.md"
 }
 [ "$status" != passed ] || sync_main
-rm -f "$AGENT_OUT/checks-before-sync.md"
 
 echo "$status" >"$AGENT_OUT/status"
 echo "$base" >"$AGENT_OUT/base"
