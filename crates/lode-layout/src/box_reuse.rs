@@ -573,15 +573,21 @@ fn same_item(a: &InlineItem, b: &InlineItem) -> bool {
                 style,
                 generated,
                 first_line,
+                option_selected,
             },
             InlineItem::Text {
                 node: node2,
                 style: style2,
                 generated: generated2,
                 first_line: first_line2,
+                option_selected: selected2,
             },
         ) => {
-            node == node2 && style == style2 && generated == generated2 && first_line == first_line2
+            node == node2
+                && style == style2
+                && generated == generated2
+                && first_line == first_line2
+                && option_selected == selected2
         }
         (InlineItem::Open(x), InlineItem::Open(y)) => {
             x.node == y.node

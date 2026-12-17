@@ -770,6 +770,7 @@ pub(crate) fn process_with(
                 style,
                 generated,
                 first_line,
+                ..
             } => {
                 let text: &str = match (generated, doc.data(*node)) {
                     (Some(g), _) => g,
@@ -842,6 +843,7 @@ mod tests {
                         style: lode_css::SharedStyle::new(style),
                         generated: None,
                         first_line: None,
+                        option_selected: false,
                     }
                 }
             })
@@ -944,6 +946,7 @@ mod tests {
             style: lode_css::SharedStyle::default(),
             generated: None,
             first_line: Some(lode_css::SharedStyle::new(fl)),
+            option_selected: false,
         }
     }
 
@@ -997,6 +1000,7 @@ mod tests {
             style: lode_css::SharedStyle::new(pre.clone()),
             generated: None,
             first_line: Some(lode_css::SharedStyle::new(pre)),
+            option_selected: false,
         }];
         let ps = process_with(&it, &d, Styling::until((0, 2)));
         assert_eq!(texts(&ps), ["ab", "cd"]);

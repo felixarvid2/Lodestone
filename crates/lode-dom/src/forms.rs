@@ -755,12 +755,66 @@ pub fn options(doc: &Document, select: NodeId) -> Vec<NodeId> {
     out
 }
 
+/// The largest display size of a list box (rows shown); larger `size` values are clamped.
+pub const MAX_SELECT_ROWS: u32 = 1000;
+/// Characters of option labels painted in one list box; later options are not painted.
+pub const MAX_LIST_BOX_CHARS: usize = 64 * 1024;
+
 /// A list box (`multiple`, or `size` above 1) rather than a drop-down.
 pub fn select_is_list_box(d: &ElementData) -> bool {
     has_attr(d, "multiple")
         || d.attr("size")
             .and_then(|s| s.trim().parse::<u32>().ok())
             .is_some_and(|n| n > 1)
+}
+
+/// The display size of a `select` in rows (HTML §4.10.7): a positive `size` attribute, else 4
+/// with `multiple`, else 1, clamped to [`MAX_SELECT_ROWS`].
+pub fn select_display_size(d: &ElementData) -> u32 {
+    let size = d
+        .attr("size")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&n| n > 0);
+    size.unwrap_or(if has_attr(d, "multiple") { 4 } else { 1 })
+        .min(MAX_SELECT_ROWS)
+}
+
+/// One row a list box paints: the `option` and its label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListBoxRow {
+    pub option: NodeId,
+    pub text: String,
+    pub selected: bool,
+}
+
+/// The rows a list box `select` paints, in tree order: every `option` with its label
+/// ([`option_label`]) and whether it is selected ([`selected_options`]). Empty for a drop-down
+/// and for any other node. At most [`MAX_SCAN_NODES`] options and [`MAX_LIST_BOX_CHARS`]
+/// characters of labels are returned.
+pub fn list_box_rows(doc: &Document, select: NodeId) -> Vec<ListBoxRow> {
+    let Some(d) = doc.element(select) else {
+        return Vec::new();
+    };
+    if !html(d) || d.name != "select" || !select_is_list_box(d) {
+        return Vec::new();
+    }
+    let chosen = selected_options(doc, select);
+    let mut chars = 0usize;
+    let mut rows = Vec::new();
+    for option in options(doc, select) {
+        let text = option_label(doc, option);
+        let len = text.chars().count();
+        if !rows.is_empty() && chars + len > MAX_LIST_BOX_CHARS {
+            break;
+        }
+        chars += len;
+        rows.push(ListBoxRow {
+            option,
+            selected: chosen.contains(&option),
+            text,
+        });
+    }
+    rows
 }
 
 /// The selected options of `select`: for a drop-down the last option with `selected`, or
@@ -1310,7 +1364,7 @@ pub struct ControlText {
 /// - `input type=submit|reset|button`: the `value`, else "Submit" / "Reset" / "".
 /// - `textarea`: its text, else the `placeholder`.
 /// - `select`: the label of the first selected option (empty for a list box without a
-///   selection); a list box shows one line, not `size` rows.
+///   selection); a list box paints its options as rows instead (see [`list_box_rows`]).
 pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
     let d = doc.element(node)?;
     if !html(d) {
@@ -1975,6 +2029,82 @@ mod tests {
         let m1 = el(&mut d, s4, "option", &[("selected", "")]);
         let m2 = el(&mut d, s4, "option", &[("selected", "")]);
         assert_eq!(selected_options(&d, s4), vec![m1, m2]);
+    }
+
+    #[test]
+    fn select_display_size_defaults_and_caps() {
+        let (mut d, r) = root();
+        let mut size = |attrs: &[(&str, &str)]| {
+            let n = el(&mut d, r, "select", attrs);
+            select_display_size(d.element(n).unwrap())
+        };
+        assert_eq!(size(&[]), 1);
+        assert_eq!(size(&[("multiple", "")]), 4);
+        assert_eq!(size(&[("size", "3")]), 3);
+        assert_eq!(size(&[("size", "1")]), 1);
+        assert_eq!(size(&[("size", "1"), ("multiple", "")]), 1);
+        // Zero, negative and garbage are ignored: 4 with `multiple`, else 1.
+        assert_eq!(size(&[("size", "0"), ("multiple", "")]), 4);
+        assert_eq!(size(&[("size", "0")]), 1);
+        assert_eq!(size(&[("size", "-3")]), 1);
+        assert_eq!(size(&[("size", "abc"), ("multiple", "")]), 4);
+        assert_eq!(size(&[("size", "99999999")]), MAX_SELECT_ROWS);
+    }
+
+    #[test]
+    fn list_box_rows_are_the_options_in_order() {
+        let (mut d, r) = root();
+        // A drop-down has no rows.
+        let dd = el(&mut d, r, "select", &[]);
+        el(&mut d, dd, "option", &[]);
+        assert!(list_box_rows(&d, dd).is_empty());
+        let s = el(&mut d, r, "select", &[("size", "3")]);
+        let o1 = el(&mut d, s, "option", &[]);
+        d.append_text(o1, " One  two ");
+        let g = el(&mut d, s, "optgroup", &[]);
+        let o2 = el(&mut d, g, "option", &[("label", "Two"), ("selected", "")]);
+        let o3 = el(&mut d, g, "option", &[]);
+        let rows = list_box_rows(&d, s);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].option, o1);
+        assert_eq!(rows[0].text, "One two");
+        assert!(!rows[0].selected);
+        assert_eq!(rows[1].option, o2);
+        assert_eq!(rows[1].text, "Two");
+        assert!(rows[1].selected);
+        assert_eq!(rows[2].option, o3);
+        assert!(rows[2].text.is_empty());
+        assert!(!rows[2].selected);
+        // A `multiple` list box has every selected option selected.
+        let m = el(&mut d, r, "select", &[("multiple", "")]);
+        let a = el(&mut d, m, "option", &[("selected", "")]);
+        let b = el(&mut d, m, "option", &[]);
+        let c = el(&mut d, m, "option", &[("selected", "")]);
+        let rows: Vec<(NodeId, bool)> = list_box_rows(&d, m)
+            .into_iter()
+            .map(|r| (r.option, r.selected))
+            .collect();
+        assert_eq!(rows, vec![(a, true), (b, false), (c, true)]);
+    }
+
+    #[test]
+    fn list_box_rows_are_capped() {
+        let (mut d, r) = root();
+        let s = el(&mut d, r, "select", &[("size", "3")]);
+        for _ in 0..(MAX_SCAN_NODES + 100) {
+            el(&mut d, s, "option", &[("label", "x")]);
+        }
+        assert_eq!(list_box_rows(&d, s).len(), MAX_SCAN_NODES);
+        // The total label text of one list box is capped.
+        let s2 = el(&mut d, r, "select", &[("multiple", "")]);
+        let long = "x".repeat(MAX_CONTROL_CHARS);
+        for _ in 0..40 {
+            el(&mut d, s2, "option", &[("label", long.as_str())]);
+        }
+        let rows = list_box_rows(&d, s2);
+        let total: usize = rows.iter().map(|r| r.text.chars().count()).sum();
+        assert!(total <= MAX_LIST_BOX_CHARS);
+        assert_eq!(rows.len(), MAX_LIST_BOX_CHARS / MAX_CONTROL_CHARS);
     }
 
     #[test]

@@ -184,6 +184,91 @@ fn textarea_cols_and_rows() {
 }
 
 #[test]
+fn list_box_selects_get_row_height_padding_and_line_height() {
+    let fs = 13.333_f32;
+    let height_of = |s: &ComputedStyle| match s.height {
+        LengthPercentageAuto::Px(v) => v,
+        ref other => panic!("{other:?}"),
+    };
+    let rows = |s: &ComputedStyle| match s.line_height {
+        LineHeight::Px(v) => v,
+        LineHeight::Normal => panic!("normal"),
+    };
+    // `size=3`: three rows of 1.2em, plus the 1px border on each side (border-box).
+    let s = style_of("select", &[("size", "3")]);
+    assert!((rows(&s) - 1.2 * fs).abs() < 1e-3);
+    assert!((height_of(&s) - (3.6 * fs + 2.0)).abs() < 1e-2);
+    assert_eq!(s.padding.top, LengthPercentage::Px(0.0));
+    assert_eq!(s.padding.bottom, LengthPercentage::Px(0.0));
+    assert_eq!(s.padding.left, LengthPercentage::Px(4.0));
+    assert_eq!(s.padding.right, LengthPercentage::Px(4.0));
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    // `multiple` defaults to four rows; `size` overrides it (even with `multiple`).
+    let s = style_of("select", &[("multiple", "")]);
+    assert!((height_of(&s) - (4.8 * fs + 2.0)).abs() < 1e-2);
+    let s = style_of("select", &[("multiple", ""), ("size", "2")]);
+    assert!((height_of(&s) - (2.4 * fs + 2.0)).abs() < 1e-2);
+    let s = style_of("select", &[("size", "99999999")]);
+    assert!((height_of(&s) - (1200.0 * fs + 2.0)).abs() < 1e-1);
+    // A drop-down (no `multiple`, `size` 0, 1 or invalid) keeps the arrow padding, no row
+    // height and a normal line height.
+    for attrs in [
+        &[][..],
+        &[("size", "0")][..],
+        &[("size", "1")][..],
+        &[("size", "abc")][..],
+    ] {
+        let s = style_of("select", attrs);
+        assert_eq!(s.line_height, LineHeight::Normal);
+        assert_eq!(s.height, LengthPercentageAuto::Auto);
+        assert_eq!(s.padding.right, LengthPercentage::Px(22.0));
+        assert_eq!(s.padding.left, LengthPercentage::Px(4.0));
+    }
+    // Author rules win over the hints.
+    let (mut d, b) = body();
+    let n = el(&mut d, b, "select", &[("size", "3")]);
+    let sheet = parse_stylesheet(
+        "select { height: 40px; padding: 0; line-height: 20px }",
+        Origin::Author,
+    );
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    let s = st.get(n).unwrap();
+    assert_eq!(s.height, LengthPercentageAuto::Px(40.0));
+    assert_eq!(s.padding.left, LengthPercentage::Px(0.0));
+    assert_eq!(s.line_height, LineHeight::Px(20.0));
+    // `field-sizing: content` drops the height hint (the box sizes to its rows).
+    let (mut d, b) = body();
+    let n = el(&mut d, b, "select", &[("size", "3")]);
+    let sheet = parse_stylesheet("select { field-sizing: content }", Origin::Author);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(st.get(n).unwrap().height, LengthPercentageAuto::Auto);
+}
+
+#[test]
+fn list_box_options_show_unless_an_author_display_none_hides_them() {
+    let (mut d, b) = body();
+    let list = el(&mut d, b, "select", &[("size", "3")]);
+    let option = el(&mut d, list, "option", &[]);
+    let group = el(&mut d, list, "optgroup", &[]);
+    let in_group = el(&mut d, group, "option", &[]);
+    let hidden = el(&mut d, list, "option", &[("class", "none")]);
+    let hidden_group = el(&mut d, list, "optgroup", &[("class", "none")]);
+    let drop = el(&mut d, b, "select", &[]);
+    let drop_option = el(&mut d, drop, "option", &[]);
+    let outside = el(&mut d, b, "option", &[]);
+    let sheet = parse_stylesheet(".none { display: none }", Origin::Author);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(st.get(option).unwrap().display, Display::Block);
+    assert_eq!(st.get(group).unwrap().display, Display::Block);
+    assert_eq!(st.get(in_group).unwrap().display, Display::Block);
+    assert_eq!(st.get(hidden).unwrap().display, Display::None);
+    assert_eq!(st.get(hidden_group).unwrap().display, Display::None);
+    // Outside a list box options stay hidden (the UA sheet).
+    assert_eq!(st.get(drop_option).unwrap().display, Display::None);
+    assert_eq!(st.get(outside).unwrap().display, Display::None);
+}
+
+#[test]
 fn field_sizing_content_drops_the_size_hints_but_not_author_width() {
     let (mut d, b) = body();
     let i = el(&mut d, b, "input", &[("size", "10")]);
