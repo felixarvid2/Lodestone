@@ -1779,6 +1779,16 @@ numbers are clamped to the property's range (non-negative widths, paddings and
 blur, opacity in 0..1), and every animated length, number and transform argument
 to ±10^7 with NaN as 0, however far an easing function overshoots. Transition events are dispatched once per pump; at most
 16384 wait between two pumps (`MAX_QUEUED_EVENTS`), later ones are dropped.
+`@starting-style` rules (top level, nested in style rules, inside `@media`,
+`@supports`, `@layer`) are ordinary rules with a flag: they count toward the
+sheet's selector, nesting and block-depth caps (16 levels, shared) and are
+indexed apart, so they never apply to after-change styles. A starting style is
+one more cascade of an element or generated box the cascade computes anyway,
+only for one with a transition style that a starting rule matches, at most 4096
+per cascade pass (`MAX_STARTING_STYLES_PER_PASS`; past it, targets get none and
+transition from nothing); they are kept only until the transitions are decided.
+A page whose first styles start transitions runs one more rendering update when
+it is installed.
 
 ### DOM positions and device information
 
