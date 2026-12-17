@@ -3339,3 +3339,35 @@ fn a_reinserted_element_does_not_transition_from_its_old_style() {
     assert_eq!(v.page.as_ref().unwrap().transitions.running(), 1);
     verify(&v, 0);
 }
+
+/// However many elements an update takes out of the tree (there was a cap of 65 536 noted
+/// removals), one that comes back starts without a before-change style.
+#[test]
+fn a_reinserted_element_does_not_transition_after_many_removals() {
+    let html = format!(
+        "<style>a {{ color: rgb(0, 0, 200); transition: color 1s linear }} i {{ display: none }}\
+         </style><div id=box><a href=#x id=a>link</a></div><div id=many>{}</div>",
+        "<i></i>".repeat(70_000)
+    );
+    let mut v = loaded(&html);
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let many = d.element_by_id("many").unwrap();
+        d.detach(many);
+        let a = d.element_by_id("a").unwrap();
+        d.detach(a);
+        d.set_attribute(a, "style", "color: rgb(200, 0, 0)");
+        let b = d.element_by_id("box").unwrap();
+        assert!(d.append_child(b, a));
+    });
+    v.pump(t0 + Duration::from_millis(10));
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 0);
+    // A later change of the element transitions.
+    v.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        d.set_attribute(a, "style", "color: rgb(0, 200, 0)");
+    });
+    v.pump(t0 + Duration::from_millis(20));
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 1);
+}

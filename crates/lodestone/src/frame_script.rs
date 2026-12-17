@@ -220,11 +220,12 @@ pub(crate) enum Delivery {
 }
 
 /// Whether script changed `doc`; the frame is then styled and laid out from scratch (the log
-/// only says that it changed).
-fn take_mutated(doc: &mut Document) -> bool {
+/// only says that it changed, and which subtrees were inserted: `transitions` notes those, see
+/// `lode_css::Transitions::note_mutations`).
+fn take_mutated(doc: &mut Document, transitions: &mut lode_css::Transitions) -> bool {
     let mutated = doc.has_pending_mutations();
     if mutated {
-        doc.take_mutations();
+        transitions.note_mutations(&doc.take_mutations());
     }
     mutated
 }
@@ -370,16 +371,18 @@ impl FrameScript {
     pub(crate) fn run(
         &mut self,
         doc: &mut Document,
+        transitions: &mut lode_css::Transitions,
         now: Instant,
         viewport: lode_css::Viewport,
     ) -> OneRun {
         // A panic inside the frame's context ends scripting for this frame only (see
         // `ScriptHost::guarded`); the lease is given back while it unwinds.
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.run_unguarded(doc, now, viewport)
+            self.run_unguarded(doc, &mut *transitions, now, viewport)
         }));
         run.unwrap_or_else(|_| {
             self.host.poison_after_panic(doc);
+            take_mutated(doc, transitions);
             OneRun {
                 mutated: true,
                 loaded: false,
@@ -392,6 +395,7 @@ impl FrameScript {
     fn run_unguarded(
         &mut self,
         doc: &mut Document,
+        transitions: &mut lode_css::Transitions,
         now: Instant,
         viewport: lode_css::Viewport,
     ) -> OneRun {
@@ -439,7 +443,7 @@ impl FrameScript {
             );
         }
         drop(lease);
-        let mutated = take_mutated(doc) || self.sheets_dirty();
+        let mutated = take_mutated(doc, transitions) || self.sheets_dirty();
         OneRun {
             mutated,
             loaded,
@@ -456,6 +460,7 @@ impl FrameScript {
     pub(crate) fn deliver(
         &mut self,
         doc: &mut Document,
+        transitions: &mut lode_css::Transitions,
         target: HostTarget,
         event: &HostEvent,
     ) -> Delivery {
@@ -479,7 +484,7 @@ impl FrameScript {
         });
         Delivery::Done {
             allowed: allowed.unwrap_or(true),
-            mutated: take_mutated(doc) || self.sheets_dirty(),
+            mutated: take_mutated(doc, transitions) || self.sheets_dirty(),
             events: self.host.take_events(),
         }
     }

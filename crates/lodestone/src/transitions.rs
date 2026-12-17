@@ -24,6 +24,15 @@
 //! the next pump. While transitions run, or events wait, `PumpStatus::next_wakeup` is `now` plus
 //! one frame (1/60 s): never `now` itself, so a view with running transitions does not busy-loop.
 //!
+//! # Frame documents
+//!
+//! Each `<iframe>` document has its own `lode_css::Transitions` (in its `FrameDoc`), driven by
+//! the same pump: step 1 also advances the transitions of every frame document and dispatches
+//! their events in the frame's script context, and the frame's next restyle (always a full one)
+//! decides its transitions with the replaced styles as the before-change styles, at the pump's
+//! `now`. The transitions go away with the document (a navigation of the frame, its removal).
+//! A pump with no animating frame does not walk the frames (`FrameSet::animating`).
+//!
 //! `getComputedStyle` reads the styles of the last rendering update, so it returns the animated
 //! value. `Element.getAnimations()` and the Web Animations API are not implemented.
 
@@ -35,6 +44,7 @@ use crate::{Page, View};
 /// changes transition from (see `lode_css::Transitions::after_style`).
 pub(crate) fn first_styles(page: &mut Page) {
     if !page.transitions.needs_scan(&page.styles) {
+        page.transitions.clear_inserted();
         return;
     }
     let changed = page
@@ -75,6 +85,7 @@ pub(crate) fn settle(
     now: Option<Instant>,
 ) -> Settled {
     if !transitions.needs_scan(styles) {
+        transitions.clear_inserted();
         return Settled::Unchanged;
     }
     let changed = transitions.after_style(inputs.doc, styles, now);
@@ -100,26 +111,28 @@ pub(crate) fn settle(
     }
 }
 
-/// Notes the elements a mutation batch took out of the tree: they have no before-change style
-/// when they come back (see `lode_css::Transitions::note_removed`).
-pub(crate) fn note_removed(page: &mut Page, batch: &lode_dom::MutationBatch) {
-    if !page.transitions.needs_scan(&page.styles) {
-        return;
-    }
-    for m in &batch.records {
-        if let lode_dom::Mutation::Children { removed, .. } = m {
-            for &n in removed {
-                page.transitions
-                    .note_removed(&page.document, &page.styles, n);
-            }
-        }
-    }
+/// Notes the subtrees a mutation batch inserted: their elements have no before-change style
+/// (see `lode_css::Transitions::note_inserted`). One set entry per inserted root, kept until the
+/// next rendering update decides the transitions.
+pub(crate) fn note_inserted(page: &mut Page, batch: &lode_dom::MutationBatch) {
+    page.transitions.note_mutations(batch);
 }
 
 impl View {
     /// Advances the page's transitions to `now`, marks what changed and dispatches the queued
     /// transition events.
     pub(crate) fn tick_transitions(&mut self, now: Instant) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        // The frame documents' transitions (each document runs its own).
+        if page.subframes.animating() {
+            let mut reported = Vec::new();
+            if page.subframes.tick_transitions(now, &mut reported) {
+                page.frames_stale = true;
+            }
+            self.frame_events(reported);
+        }
         let Some(page) = self.page.as_mut() else {
             return;
         };
@@ -149,7 +162,9 @@ impl View {
     /// events wait.
     pub(crate) fn transitions_wakeup(&self, now: Instant) -> Option<Instant> {
         let page = self.page.as_ref()?;
-        (page.transitions.running() > 0 || page.transitions.has_events())
-            .then(|| now + crate::script_loop::FRAME_INTERVAL)
+        (page.transitions.running() > 0
+            || page.transitions.has_events()
+            || page.subframes.animating())
+        .then(|| now + crate::script_loop::FRAME_INTERVAL)
     }
 }

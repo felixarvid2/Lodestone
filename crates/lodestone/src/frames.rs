@@ -405,6 +405,9 @@ pub(crate) struct SyncCx<'a> {
     /// Frame documents with a script context so far (see
     /// [`crate::frame_script::MAX_SCRIPTED_FRAMES`]).
     pub scripted: usize,
+    /// The time of the style changes this synchronisation sees (the pump's `now`; `None`
+    /// outside a pump): the transitions they start start then (see the `transitions` module).
+    pub now: Option<Instant>,
 }
 
 impl<'a> SyncCx<'a> {
@@ -416,6 +419,7 @@ impl<'a> SyncCx<'a> {
             blocked: Vec::new(),
             deadline: Instant::now() + FETCH_BUDGET,
             scripted: 0,
+            now: None,
         }
     }
 
@@ -455,6 +459,9 @@ pub(crate) struct FrameSet {
     slots: HashMap<NodeId, Slot>,
     /// A frame's document was styled and laid out since the last synchronisation.
     laid_out: bool,
+    /// A frame document (at any depth) has running transitions or queued transition events, as
+    /// of the last synchronisation or tick: only then does a pump tick the frames' transitions.
+    animating: bool,
 }
 
 struct Slot {
@@ -563,6 +570,9 @@ pub(crate) struct FrameDoc {
     /// The frame's own `@font-face` faces; its layout uses `fonts.ctx`.
     fonts: fonts::PageFonts,
     styles: lode_css::StyledDocument,
+    /// The document's own CSS transitions (see the `transitions` module): they run with the
+    /// page's pump and go away with the document (a navigation of the frame, its removal).
+    transitions: lode_css::Transitions,
     layout: LayoutTree,
     layout_cache: lode_layout::LayoutCache,
     /// The viewport: the iframe's content box in CSS px, and the device pixel ratio.
@@ -1185,6 +1195,7 @@ impl FrameSet {
         self.laid_out = false;
         if wanted.is_empty() {
             self.slots.clear();
+            self.animating = false;
             self.laid_out = before > 0;
             return before > 0;
         }
@@ -1305,6 +1316,11 @@ impl FrameSet {
                 self.laid_out |= std::mem::take(&mut frame.laid_out);
             }
         }
+        self.animating = self
+            .slots
+            .values()
+            .filter_map(|s| s.doc.as_deref())
+            .any(FrameDoc::animating);
         changed
     }
 
@@ -1391,6 +1407,66 @@ impl FrameSet {
         self.run_scripts_pass(now, run, false);
     }
 
+    /// Whether a frame document (at any depth) has running transitions or queued transition
+    /// events: the pump then ticks them ([`FrameSet::tick_transitions`]) and wants the next
+    /// frame.
+    pub(crate) fn animating(&self) -> bool {
+        self.animating
+    }
+
+    /// Advances the transitions of every frame document to `now` (see
+    /// `View::tick_transitions`): a frame whose animated values changed is styled and laid
+    /// out again at the next synchronisation, and the queued transition events are dispatched
+    /// in the frame's context (what its scripts report goes to `out`). Returns whether a
+    /// frame must be styled again. Does nothing when no frame animates.
+    pub(crate) fn tick_transitions(
+        &mut self,
+        now: Instant,
+        out: &mut Vec<(Url, crate::script::ScriptEvent)>,
+    ) -> bool {
+        if !self.animating {
+            return false;
+        }
+        let mut changed = false;
+        let mut animating = false;
+        for slot in self.slots.values_mut() {
+            let Some(d) = slot.doc.as_deref_mut() else {
+                continue;
+            };
+            if d.transitions.running() > 0 || d.transitions.has_events() {
+                if !d.transitions.tick(now).is_empty() {
+                    d.restyle = true;
+                    changed = true;
+                }
+                for e in d.transitions.take_events() {
+                    let Some(script) = d.script.as_mut() else {
+                        break;
+                    };
+                    let mut event = lode_js::dom::HostEvent::new(e.kind.event_type(), true, false);
+                    event.transition = Some((e.property.to_string(), f64::from(e.elapsed)));
+                    if let crate::frame_script::Delivery::Done {
+                        mutated, events, ..
+                    } = script.deliver(
+                        &mut d.document,
+                        &mut d.transitions,
+                        lode_js::dom::HostTarget::Node(e.node),
+                        &event,
+                    ) {
+                        if mutated {
+                            d.restyle = true;
+                            changed = true;
+                        }
+                        out.extend(events.into_iter().map(|ev| (d.url.clone(), ev)));
+                    }
+                }
+            }
+            changed |= d.frames.tick_transitions(now, out);
+            animating |= d.animating();
+        }
+        self.animating = animating;
+        changed
+    }
+
     /// The oldest `last_turn` of the frames that run scripts, at any depth.
     pub(crate) fn oldest_script_turn(&self) -> Option<u64> {
         self.slots
@@ -1425,7 +1501,12 @@ impl FrameSet {
                 run.ran_one = true;
                 script.last_turn = run.turn;
                 script.update_visibility(&mut d.document, run);
-                let one = script.run(&mut d.document, now, viewport_of(d.size, d.dpr));
+                let one = script.run(
+                    &mut d.document,
+                    &mut d.transitions,
+                    now,
+                    viewport_of(d.size, d.dpr),
+                );
                 if one.loaded
                     && let Some(window) = &d.window
                 {
@@ -1459,7 +1540,9 @@ impl FrameSet {
             };
             if d.window.as_ref().map(crate::windows::WindowHandle::id) == Some(window) {
                 let delivery = match d.script.as_mut() {
-                    Some(script) => script.deliver(&mut d.document, target, event),
+                    Some(script) => {
+                        script.deliver(&mut d.document, &mut d.transitions, target, event)
+                    }
                     None => crate::frame_script::Delivery::Gone,
                 };
                 if let crate::frame_script::Delivery::Done { mutated: true, .. } = delivery {
@@ -1644,7 +1727,7 @@ impl FrameSet {
     ) -> Option<(crate::frame_script::Delivery, Url)> {
         let d = self.frame_mut(path)?;
         let delivery = match d.script.as_mut() {
-            Some(script) => script.deliver(&mut d.document, target, event),
+            Some(script) => script.deliver(&mut d.document, &mut d.transitions, target, event),
             None => crate::frame_script::Delivery::Gone,
         };
         if let crate::frame_script::Delivery::Done { mutated: true, .. } = delivery {
@@ -2976,12 +3059,14 @@ impl FrameDoc {
         let mut layout_cache = lode_layout::LayoutCache::new();
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
+        let mut transitions = lode_css::Transitions::new();
         let (styles, layout) = style_with_fonts(
             &document,
             &sheets,
             &mut fonts,
             (viewport, size),
             (&mut layout_cache, &images.by_node),
+            (&mut transitions, cx.now, lode_css::StyledDocument::new(0)),
         );
         images::load_backgrounds(&mut images, &layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
@@ -3013,6 +3098,7 @@ impl FrameDoc {
             images,
             fonts,
             styles,
+            transitions,
             layout,
             layout_cache,
             size,
@@ -3134,6 +3220,12 @@ impl FrameDoc {
 
     /// Resizes to `size` if it changed, synchronises the frames inside and rebuilds the display
     /// list when something changed. Returns whether the display list was rebuilt.
+    /// Whether this document or one of its frames has running transitions or queued
+    /// transition events.
+    fn animating(&self) -> bool {
+        self.transitions.running() > 0 || self.transitions.has_events() || self.frames.animating
+    }
+
     fn refresh(&mut self, size: Size, cx: &mut SyncCx<'_>) -> bool {
         let resized = size != self.size || self.dpr != cx.env.dpr;
         if resized {
@@ -3155,12 +3247,14 @@ impl FrameDoc {
             let viewport = viewport_of(self.size, self.dpr);
             let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(self.author.iter());
+            let old = std::mem::replace(&mut self.styles, lode_css::StyledDocument::new(0));
             (self.styles, self.layout) = style_with_fonts(
                 &self.document,
                 &sheets,
                 &mut self.fonts,
                 (viewport, size),
                 (&mut self.layout_cache, &self.images.by_node),
+                (&mut self.transitions, cx.now, old),
             );
             images::load_backgrounds(&mut self.images, &self.layout);
             self.refresh_scroll();
@@ -3668,15 +3762,26 @@ impl Page {
 /// Styles and lays out `document` with the frame's faces, and again when the styles start using
 /// a family with a declared `@font-face` whose face is there right away (`data:`, `file:`), as
 /// the page does. `http(s)` faces arrive later ([`FrameSet::apply_font`]).
+///
+/// The frame's transitions are decided on the new styles, with `old` (the styles they replace)
+/// as the before-change styles (see `crate::transitions`).
 fn style_with_fonts(
     document: &Document,
     sheets: &[&Stylesheet],
     fonts: &mut fonts::PageFonts,
     (viewport, size): (lode_css::Viewport, Size),
     (cache, images): (&mut lode_layout::LayoutCache, &lode_layout::ImageMap),
+    (transitions, now, mut old): (
+        &mut lode_css::Transitions,
+        Option<Instant>,
+        lode_css::StyledDocument,
+    ),
 ) -> (lode_css::StyledDocument, LayoutTree) {
-    let run = |fonts: &fonts::PageFonts, cache: &lode_layout::LayoutCache| {
-        let (styles, layout, _, _) = crate::style_and_layout(
+    let run = |fonts: &fonts::PageFonts,
+               cache: &lode_layout::LayoutCache,
+               transitions: &mut lode_css::Transitions,
+               old: &mut lode_css::StyledDocument| {
+        let (styles, layout, _, _) = crate::style_and_layout_animated(
             document,
             sheets,
             &fonts.ctx,
@@ -3684,13 +3789,19 @@ fn style_with_fonts(
             size,
             None,
             (cache, images),
+            crate::Anim::Live {
+                transitions,
+                now,
+                old,
+            },
         );
         (styles, layout)
     };
-    let (styles, layout) = run(fonts, cache);
+    let (styles, layout) = run(fonts, cache, transitions, &mut old);
     if fonts.update(sheets, viewport, &styles.used_font_families()) {
         *cache = lode_layout::LayoutCache::new();
-        return run(fonts, cache);
+        let mut old = styles;
+        return run(fonts, cache, transitions, &mut old);
     }
     (styles, layout)
 }

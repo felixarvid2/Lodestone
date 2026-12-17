@@ -516,13 +516,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             }
         }
         let batch = doc.take_mutations();
-        for m in &batch.records {
-            if let lode_dom::Mutation::Children { removed, .. } = m {
-                for &n in removed {
-                    transitions.note_removed(&doc, &styled, n);
-                }
-            }
-        }
+        transitions.note_mutations(&batch);
         let roots = lode_css::roots_from_mutations(&doc, &batch);
         restyle(&doc, &mut styled, &transitions, roots, "after the edits");
         // The style change event: transitions start, reverse or are cancelled, and their

@@ -26,7 +26,11 @@
 //! The before-change value of a property no transition was recorded for is the element's stored
 //! style: the cascade notes it when it restyles the element, and after a full restyle (a sheet
 //! change, container queries, a resize) the embedder hands the replaced document over with
-//! [`crate::StyledDocument::keep_before_change`].
+//! [`crate::StyledDocument::keep_before_change`]. An element inserted since the last style change
+//! (new, moved, or back after it was taken out) has no before-change style: the embedder notes
+//! the inserted subtrees' roots from the mutation log ([`Transitions::note_mutations`]), and
+//! `after_style` checks a candidate's ancestors against them on the walk up that tells whether it
+//! is in the tree, so the cost does not grow with the size of the subtrees.
 //! The embedder also calls [`Transitions::tick`] with the frame time, which advances them,
 //! completes them and queues
 //! the `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` events.
@@ -45,7 +49,7 @@
 //! `min()` / `max()`, ...), is discrete: it does not transition, unless
 //! `transition-behavior: allow-discrete` is set, which flips the value half way (only for the
 //! listed properties). Not supported: `display` / `content-visibility` with `allow-discrete`,
-//! pseudo-element transitions, `getAnimations()` and the Web Animations API.
+//! `@starting-style`, pseudo-element transitions, `getAnimations()` and the Web Animations API.
 //!
 //! # Known deviations
 //!
@@ -55,7 +59,9 @@
 //!   inherited but declared `inherit` takes the parent's animated value as its after-change
 //!   value, and so does a value that depends on an animated one (`currentcolor`, `em`).
 //! - `currentcolor` in `box-shadow` resolves against the element's own colour when it starts.
-//! - Iframe documents do not run transitions.
+//! - An overflowed mutation log (see `lode_dom::MutationBatch::overflowed`) does not say what was
+//!   inserted: every element is then treated as inserted, so no transition starts in that update
+//!   and the running ones of the elements it examines are cancelled.
 //!
 //! # Caps
 //!
@@ -1585,13 +1591,6 @@ impl BeforeChange {
             _ => None,
         }
     }
-
-    fn remove(&mut self, el: NodeId) {
-        self.noted.remove(&el);
-        if let Some(slot) = self.prior.get_mut(el.index()) {
-            *slot = None;
-        }
-    }
 }
 
 #[derive(Default, Debug)]
@@ -1610,17 +1609,14 @@ pub struct Transitions {
     events: Vec<TransitionEvent>,
     /// Elements examined by the last `after_style`.
     scanned: usize,
-    /// Elements taken out of the tree since the last `after_style` (see
-    /// [`Transitions::note_removed`]).
-    removed: Vec<NodeId>,
-    /// Removed elements not seen back in the tree yet: the stored style of one that comes back
-    /// is not its before-change style.
-    detached: HashSet<NodeId>,
+    /// The roots of the subtrees inserted into a tree since the last `after_style` (see
+    /// [`Transitions::note_mutations`]): their elements were not in the document at the last
+    /// style change, so they have no before-change style.
+    inserted: HashSet<NodeId>,
+    /// Insertions happened that were not noted (an overflowed mutation log): every element is
+    /// treated as inserted at the next `after_style`.
+    inserted_unknown: bool,
 }
-
-/// Most removed elements noted between two rendering updates; past it the rest are not noted
-/// (they may transition from the style they had before they were taken out).
-const MAX_NOTED_REMOVALS: usize = 1 << 16;
 
 impl Transitions {
     pub fn new() -> Self {
@@ -1648,22 +1644,39 @@ impl Transitions {
         self.scanned
     }
 
-    /// Notes that `node` and its subtree were taken out of the tree. They have no before-change
-    /// style when they come back, in a later update or in the same one (a move): their running
-    /// transitions are cancelled and their records dropped at the next
-    /// [`Transitions::after_style`].
-    pub fn note_removed(&mut self, doc: &Document, styles: &StyledDocument, node: NodeId) {
-        if !self.needs_scan(styles) {
+    /// Notes the subtrees a mutation batch inserted (see [`Transitions::note_inserted`]); an
+    /// overflowed batch, whose records are gone, counts as an insertion of every element.
+    pub fn note_mutations(&mut self, batch: &lode_dom::MutationBatch) {
+        if batch.overflowed {
+            self.inserted_unknown = true;
+        }
+        for m in &batch.records {
+            if let lode_dom::Mutation::Children { added, .. } = m {
+                self.note_inserted(added.iter().copied());
+            }
+        }
+    }
+
+    /// Notes that `roots` and their subtrees were inserted into a tree (a new node, one that was
+    /// taken out earlier, or a move). An element in them was not in the document at the last
+    /// style change, so it has no before-change style (CSS Transitions 1 §3): at the next
+    /// [`Transitions::after_style`] its stored style is not compared with its new one, and its
+    /// running transitions and record from before are dropped. Costs one set entry per root,
+    /// whatever the subtree's size; the set is emptied by every `after_style`.
+    pub fn note_inserted(&mut self, roots: impl IntoIterator<Item = NodeId>) {
+        if self.inserted_unknown {
             return;
         }
-        for n in doc.descendants(node) {
-            if self.removed.len() + self.detached.len() >= MAX_NOTED_REMOVALS {
-                return;
-            }
-            if doc.element(n).is_some() {
-                self.removed.push(n);
-            }
+        self.inserted.extend(roots);
+    }
+
+    /// Forgets the insertions noted since the last [`Transitions::after_style`] (an update that
+    /// has nothing to examine, see [`Transitions::needs_scan`]).
+    pub fn clear_inserted(&mut self) {
+        if !self.inserted.is_empty() {
+            self.inserted = HashSet::new();
         }
+        self.inserted_unknown = false;
     }
 
     /// Forgets the elements that are not in `doc` any more (freed nodes).
@@ -1673,7 +1686,7 @@ impl Transitions {
         let after: usize = self.records.values().map(|r| r.running.len()).sum();
         self.running -= before - after;
         self.overrides.map.retain(|id, _| doc.contains(*id));
-        self.detached.retain(|id| doc.contains(*id));
+        self.inserted.retain(|id| doc.contains(*id));
     }
 
     /// Whether events wait for [`Transitions::take_events`].
@@ -1715,20 +1728,19 @@ impl Transitions {
     ) -> Vec<NodeId> {
         let mut changed = Vec::new();
         if !self.needs_scan(styles) {
+            self.clear_inserted();
             return changed;
         }
         // The styles that elements with a transition style had before this update, for the
         // properties whose before-change value is not recorded yet (a transition declared only
         // in the new style, or a newly listed property).
-        let mut previous = styles.take_before_change();
+        let previous = styles.take_before_change();
         let (restyled, everything) = styles.take_restyled();
-        // Elements taken out of the tree lose their before-change style and their transitions.
+        // The subtrees inserted since the last style change: their elements have no
+        // before-change style.
+        let inserted = std::mem::take(&mut self.inserted);
+        let all_inserted = std::mem::take(&mut self.inserted_unknown);
         let mut gone = Vec::new();
-        for el in std::mem::take(&mut self.removed) {
-            previous.remove(el);
-            self.detached.insert(el);
-            gone.push(el);
-        }
         let styles = &*styles;
         // A style change can only start or cancel a transition on an element whose style was
         // recomputed (an inherited change recomputes the children it reaches): the elements the
@@ -1755,15 +1767,21 @@ impl Transitions {
         candidates.sort_by_key(|n| (n.index(), n.generation()));
         candidates.dedup();
         self.scanned = candidates.len();
-        // Cancelled first: a removed element that is back gets a fresh record below.
-        self.forget_gone(doc, &mut gone, now, &mut changed);
         let mut tracked = Vec::new();
         for el in candidates {
-            let style = if doc.element(el).is_some() && connected(doc, el) {
-                styles.get(el)
+            let (connected, fresh) = if doc.element(el).is_some() {
+                placement(doc, el, &inserted)
             } else {
-                None
+                (false, false)
             };
+            // Inserted since the last style change: no before-change style, and what ran before
+            // it left its old place is cancelled (it gets a fresh record below).
+            let back = connected && (fresh || all_inserted);
+            if back && self.records.contains_key(&el) {
+                gone.push(el);
+                self.forget_gone(doc, &mut gone, now, &mut changed);
+            }
+            let style = if connected { styles.get(el) } else { None };
             let Some(style) = style.filter(|s| s.display != Display::None) else {
                 if self.records.contains_key(&el) {
                     gone.push(el);
@@ -1784,8 +1802,6 @@ impl Transitions {
                 }
             }
             let base = |p: Prop| styles.anim_base(el, p).cloned().or_else(|| read(style, p));
-            // Back in the tree: no before-change style.
-            let back = !self.detached.is_empty() && self.detached.remove(&el);
             let prev = previous.get(el).filter(|_| !back);
             let rec = self.records.entry(el).or_default();
             let mut new_after = Vec::with_capacity(tracked.len());
@@ -2015,17 +2031,20 @@ impl Transitions {
     }
 }
 
-/// Whether `el` is in the document tree.
-fn connected(doc: &Document, el: NodeId) -> bool {
+/// Whether `el` is in the document tree, and whether it or an ancestor is in `inserted` (one
+/// walk up the tree).
+fn placement(doc: &Document, el: NodeId, inserted: &HashSet<NodeId>) -> (bool, bool) {
     let root = doc.root();
+    let mut fresh = false;
     let mut cur = Some(el);
     while let Some(n) = cur {
+        fresh = fresh || (!inserted.is_empty() && inserted.contains(&n));
         if n == root {
-            return true;
+            return (true, fresh);
         }
         cur = doc.get(n).and_then(|x| x.parent());
     }
-    false
+    (false, fresh)
 }
 
 fn new_run(

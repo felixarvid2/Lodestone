@@ -501,3 +501,143 @@ fn a_child_inheriting_an_animated_colour_keeps_pace_with_its_parent() {
         assert_eq!(log[1], "end");
     });
 }
+
+// ---- frame documents ----
+
+/// A page with one iframe (100 px wide) whose document has a box that turns blue from 150 px
+/// on, with a background transition.
+fn framed() -> View {
+    load(
+        "<body style='margin:0'><iframe id=f style='width:100px;height:100px;border:0;display:block' \
+         srcdoc=\"<style>body{margin:0}#b{height:50px;background:rgb(255,0,0);\
+         transition:background-color 1s linear}\
+         @media (min-width:150px){#b{background:rgb(0,0,255)}}</style><div id=b></div>\"></iframe>",
+        false,
+    )
+}
+
+#[test]
+fn a_frame_document_runs_its_own_transitions() {
+    let mut v = framed();
+    let t0 = Instant::now();
+    assert_eq!(v.pump(t0).next_wakeup, None, "no transition yet");
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    // The iframe widens: the frame's media query flips and its box transitions.
+    set_style(
+        &mut v,
+        "f",
+        "width:180px;height:100px;border:0;display:block",
+    );
+    let status = v.pump(t0);
+    assert!(status.next_wakeup.is_some(), "a frame is wanted");
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [128, 0, 128, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+    assert_eq!(status.next_wakeup, None, "finished: no more frames");
+}
+
+#[test]
+fn removing_or_navigating_a_frame_drops_its_transitions() {
+    for removal in [true, false] {
+        let mut v = framed();
+        let t0 = Instant::now();
+        v.pump(t0);
+        set_style(
+            &mut v,
+            "f",
+            "width:180px;height:100px;border:0;display:block",
+        );
+        assert!(v.pump(t0).next_wakeup.is_some());
+        v.mutate(|d| {
+            let f = d.element_by_id("f").unwrap();
+            if removal {
+                d.detach(f);
+            } else {
+                assert!(d.set_attribute(f, "srcdoc", "<p>other</p>"));
+            }
+        });
+        assert_eq!(v.pump(t0 + ms(100)).next_wakeup, None, "removal: {removal}");
+        assert_eq!(v.pump(t0 + ms(200)).next_wakeup, None, "removal: {removal}");
+    }
+}
+
+#[test]
+fn a_frame_dispatches_its_transition_events_and_skips_reinserted_elements() {
+    big_stack(|| {
+        let mut v = load(
+            "<iframe id=f srcdoc=\"<style>#a,#b{height:10px;background:rgb(255,0,0);\
+             transition:background-color 1s linear} #a.x,#b.x{background:rgb(0,0,255)}</style>\
+             <div id=a></div><div id=b></div><script>\
+             var a = document.getElementById('a'), b = document.getElementById('b');\
+             a.addEventListener('transitionend', function (e) { console.log('end ' + e.propertyName + ' ' + e.elapsedTime); });\
+             b.addEventListener('transitionrun', function (e) { console.log('b runs'); });\
+             setTimeout(function () {\
+               a.className = 'x';\
+               var p = b.parentNode; p.removeChild(b); b.className = 'x'; p.appendChild(b);\
+             }, 0);\
+             </script>\"></iframe>",
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 16, 32, 500, 1100, 1200] {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["end background-color 1"]);
+        assert_eq!(v.pump(t0 + ms(1300)).next_wakeup, None);
+    });
+}
+
+#[test]
+fn a_container_query_that_flips_during_a_transition_starts_the_childs() {
+    // The container's width transitions across the query's threshold: the child's colour
+    // changes in a container pass and transitions from the time the query flipped.
+    let mut v = load(
+        "<style>body{margin:0}#c{container-type:inline-size;width:100px;\
+         transition:width 1s linear}#k{height:50px;background:rgb(255,0,0);\
+         transition:background-color 1s linear}\
+         @container (min-width:140px){#k{background:rgb(0,0,255)}}</style>\
+         <div id=c><div id=k></div></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "c", "width:200px");
+    assert!(v.pump(t0).next_wakeup.is_some());
+    v.pump(t0 + ms(250));
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    // 150 px wide: the query holds now, and the child starts from red.
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [255, 0, 0, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t0 + ms(750));
+    assert!(
+        near(px(&v.render(), 10, 10), [191, 0, 64, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t0 + ms(1000));
+    assert!(
+        near(px(&v.render(), 10, 10), [128, 0, 128, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    assert!(
+        near(px(&v.render(), 195, 10), [128, 0, 128, 255]),
+        "the container is 200 px wide"
+    );
+    v.pump(t0 + ms(1400));
+    let status = v.pump(t0 + ms(1500));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+    assert_eq!(status.next_wakeup, None);
+}

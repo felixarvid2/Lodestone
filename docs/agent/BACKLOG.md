@@ -2660,6 +2660,19 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   pseudo-elements, `@starting-style` and `display` with `allow-discrete`. A test for a
   container query that flips during a transition (the settle path has none). Removed elements
   past the 65 536 noted per update can transition from their old style when they come back.
+  Done (claude session): each frame document runs its own transitions (`FrameDoc::transitions`,
+  ticked by the page's pump through `FrameSet::tick_transitions`, events dispatched in the
+  frame's context, dropped with the document on navigation or removal, no frame walk while none
+  animates); a container-query test through the settle path
+  (`a_container_query_that_flips_during_a_transition_starts_the_childs`); the removal cap is
+  gone: the embedder notes the roots of inserted subtrees (`Transitions::note_mutations`) and
+  `after_style` checks a candidate's ancestors on the walk that already tells whether it is in
+  the tree, so a reinserted element starts fresh whatever the subtree sizes (an overflowed
+  mutation log counts as inserting everything). Frames note their inserted subtrees too.
+  Remaining: transitions on `::before` / `::after` / `::marker` (the overrides, records and
+  events are keyed by element; they need an (element, pseudo) key and `pseudoElement` in the
+  events), `@starting-style` and `display` / `content-visibility` with `allow-discrete` (see
+  the separate `@starting-style` item, still open).
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
