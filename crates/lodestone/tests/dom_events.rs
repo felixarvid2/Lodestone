@@ -2437,7 +2437,10 @@ fn key_autorepeat_and_touch_start_are_not_new_gestures() {
         v.set_max_touch_points(2);
         v.send_touch(Start, 1, 10., 10.);
         v.send_touch(End, 1, 10., 10.);
-        assert_eq!(messages(&settle(&mut v)), ["down false false", "up true true"]);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["down false false", "up true true"]
+        );
     });
 }
 
