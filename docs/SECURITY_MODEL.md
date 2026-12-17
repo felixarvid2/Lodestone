@@ -1213,9 +1213,10 @@ dispatch follows the frame document tree, which `MAX_FRAME_DEPTH` (8) bounds.
 
 User activation across frames (`lodestone::windows`, HTML "activation notification" and "consume
 user activation"). Transient and sticky activation are kept per window in the view's window tree,
-not per context. A primary `pointerdown` or a non-shortcut `keydown` dispatched in a document's
-context (the same trigger as before; compatibility mouse events and `click` never renew it, a
-synthetic event never notifies) stamps that window, every ancestor window whatever its origin, and
+not per context. A primary mouse or pen `pointerdown`, a touch `pointerup` (so starting a scroll
+or swipe is not a gesture) or a non-shortcut `keydown` that is not an autorepeat, dispatched in a
+document's context (compatibility mouse events and `click` never renew it, a synthetic event
+never notifies), stamps that window, every ancestor window whatever its origin, and
 every descendant window whose origin is same origin with the document's. A cross-origin child, a
 `sandbox` child without `allow-same-origin` (a fresh opaque origin) and a sibling are never
 activated by it. An opaque origin is same origin with nothing here, not even an inherited copy of

@@ -159,9 +159,24 @@ fn tree(ctx: &Context) -> Option<std::rc::Rc<dyn super::windows::WindowsHost>> {
 pub(crate) fn trusted_dispatch(ctx: &Context, e: &HostEvent) {
     if let Some(h) = ctx.get_data::<Access>()
         && match e.kind {
-            HostEventKind::Pointer => e.type_ == "pointerdown" && e.button == 0,
+            // HTML's activation-triggering input events: `pointerdown` for a mouse, `pointerup`
+            // for touch (so starting a scroll or swipe is not a gesture), and `keydown` other
+            // than Escape and shortcuts. An autorepeated key is not a new gesture.
+            HostEventKind::Pointer => {
+                e.button == 0
+                    && if e.touch_pointer.is_some() {
+                        e.type_ == "pointerup"
+                    } else {
+                        e.type_ == "pointerdown"
+                    }
+            }
             HostEventKind::Keyboard => {
-                e.type_ == "keydown" && e.key != "Escape" && !e.ctrl && !e.alt && !e.meta
+                e.type_ == "keydown"
+                    && !e.repeat
+                    && e.key != "Escape"
+                    && !e.ctrl
+                    && !e.alt
+                    && !e.meta
             }
             _ => false,
         }

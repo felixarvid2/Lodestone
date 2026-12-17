@@ -2398,6 +2398,50 @@ fn physical_activation_is_shared_and_consumed_once_for_clipboard_and_share() {
     });
 }
 #[test]
+fn key_autorepeat_and_touch_start_are_not_new_gestures() {
+    use lodestone::TouchPhase::*;
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}div{height:100px}</style><div></div><script>
+ const a=navigator.userActivation,d=document.querySelector("div");
+ document.oncopy=e=>{e.preventDefault();e.clipboardData.setData("text","copy")};
+ // Spend the activation each time, so a later event must bring a new one.
+ const use=t=>console.log(t,a.isActive,document.execCommand("copy"));
+ document.onkeydown=e=>use("key "+e.repeat);
+ d.addEventListener("pointerdown",()=>use("down"));
+ d.addEventListener("pointerup",()=>use("up"));
+ </script>"#,
+            |r| match r {
+                R::WriteClipboard(_) => D::Grant,
+                _ => D::Deny,
+            },
+        );
+        settle(&mut v);
+        for pressed in [true, true, true, false, true] {
+            v.send_input(InputEvent::Key {
+                key: Key::Char('x'),
+                modifiers: Modifiers::default(),
+                pressed,
+            });
+        }
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "key false true true",
+                "key true false false",
+                "key true false false",
+                "key false true true"
+            ]
+        );
+        v.set_max_touch_points(2);
+        v.send_touch(Start, 1, 10., 10.);
+        v.send_touch(End, 1, 10., 10.);
+        assert_eq!(messages(&settle(&mut v)), ["down false false", "up true true"]);
+    });
+}
+
+#[test]
 fn host_can_exchange_png_clipboard_items_only_with_explicit_grants() {
     big_stack(|| {
         use lodestone::{WebDecision as D, WebRequest as R};
