@@ -20,7 +20,11 @@ and every task goes back to the first.
 (Actions → DeepSeek agent → Run workflow, choosing the lane). Only one run per lane is active at a
 time; the next run of that lane waits for it. Because GitHub's cron can start late or skip runs, each run whose agent produced a change
 also starts the next run itself (the `next` job), so the agent works continuously. A run that
-produced nothing does not chain, and the schedule takes over.
+produced nothing does not chain, and the schedule takes over. The `next` job also restarts the
+other lanes whose chain stopped (`.github/deepseek/revive.sh`): a lane with no run queued or in
+progress (run titles name the lane), with a task of its own, and whose last three runs did not all
+fail. The `runcomputer` lane's slower free model gets a 100-minute session and one repair round
+(80 minutes and two rounds for `openscale`).
 
 1. **agent** job (read-only repository access):
    - `.github/deepseek/choose.py` decides who runs: DeepSeek by default, or **Claude** (Sonnet 5.5
