@@ -12,7 +12,7 @@ use std::{
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use lode_net::MockFetcher;
 use lodestone::{
-    AllowAll, Engine, EngineConfig, LoadMode, View, ViewConfig, ViewEvent, ViewServices,
+    AllowAll, Engine, EngineConfig, LoadMode, Url, View, ViewConfig, ViewEvent, ViewServices,
 };
 
 const PAGE: &str = "https://a.test/page";
@@ -837,6 +837,56 @@ fn font_face_objects_load_blob_urls_of_the_own_store_under_csp() {
                 vec!["Live NetworkError, Late NetworkError, Forged NetworkError".to_owned()],
                 (0, 3)
             )
+        );
+    })
+}
+
+#[test]
+fn a_view_without_a_transport_has_no_blob_urls() {
+    big_stack(|| {
+        // Without a transport no document has a tuple origin (markup loaded with
+        // `load_html` is opaque, `file:` origins are opaque, `http(s)` needs the fetcher), so
+        // no `blob:` URL can be created there and no loader has one to resolve; `http(s)`
+        // scripts fail as before.
+        let e = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = e.create_view(
+            ViewConfig {
+                width: 200,
+                height: 200,
+                scale_factor: 1.0,
+            },
+            Box::new(AllowAll),
+        );
+        v.load_html(
+            r#"<body><script>
+            try{URL.createObjectURL(new Blob(["x"]))}catch(e){console.log("create", e.name)}
+            const s=document.createElement("script");
+            s.onerror=()=>console.log("http script error");
+            s.setAttribute("src","https://a.test/s.js");
+            document.body.append(s);
+            </script>"#,
+            Url::parse(PAGE).unwrap(),
+        );
+        let mut lines = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while lines.len() < 3 && Instant::now() < deadline {
+            v.pump(Instant::now());
+            lines.extend(v.drain_events().into_iter().filter_map(|e| match e {
+                ViewEvent::Console { message, .. } => Some(message),
+                _ => None,
+            }));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            sorted(lines),
+            [
+                "create SecurityError",
+                "external script needs a network document and a fetcher",
+                "http script error",
+            ]
         );
     })
 }
