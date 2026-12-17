@@ -363,7 +363,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 }
 pub(in crate::dom) static BINDING: dom::lazy::Binding = dom::lazy::Binding {
     source: include_str!("xml.js"),
-    hooks: &[op],
+    hooks: &[op, super::parser::parse_document],
 };
 
 pub(in crate::dom) fn install(

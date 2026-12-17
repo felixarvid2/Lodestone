@@ -2216,12 +2216,21 @@ fn run_fetch(
     // `X-Frame-Options`: DENY forbids framing, SAMEORIGIN allows the same origin only.
     // A header `frame-ancestors` supersedes it (CSP 3 §6.4.2), so it is read first.
     let final_url = response.url.clone();
-    let csp = Csp::parse_headers(
+    let mut csp = Csp::parse_headers(
         response
             .response
             .headers
             .iter()
             .filter(|(n, _)| n.eq_ignore_ascii_case("content-security-policy"))
+            .map(|(_, v)| v.as_str()),
+    );
+    // Report-only policies: only their Trusted Types directives are read, and never refuse.
+    csp.add_report_only_headers(
+        response
+            .response
+            .headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("content-security-policy-report-only"))
             .map(|(_, v)| v.as_str()),
     );
     if csp.has_frame_ancestors() {

@@ -1,5 +1,7 @@
 // Only the factory creates brands. A brand never bypasses a native sink's policy.
-(function(P,share,isHandler){
+// The native sink checks (dom/trusted.rs) reach the brands and the default policy only
+// through the frozen record handed to attach.
+(function(P,share,isHandler,policyName,attach,madeScript){
     "use strict";
     const brands=new P.WeakMap(),policies=new P.WeakMap(),key={__proto__:null};
     const get=P.weakMapGet,set=P.weakMapSet;
@@ -43,7 +45,9 @@
         const output=P.reflectApply(fn,undefined,a);
         const result=input(output??"");
         // URL outputs are scalar strings. HTML and script retain DOMString data.
-        return make(type,type===TrustedScriptURL?P.wellFormed(result):result);
+        const data=type===TrustedScriptURL?P.wellFormed(result):result;
+        if(type===TrustedScript)madeScript(1,data);else if(type===TrustedScriptURL)madeScript(2,data);
+        return make(type,data);
     }
     class TrustedTypePolicy{
         constructor(k,r){if(k!==key)fail();set(policies,this,r)}
@@ -54,6 +58,7 @@
     }
     let count=0,defaultPolicy=null;
     const emptyHTML=make(TrustedHTML,""),emptyScript=make(TrustedScript,"");
+    madeScript(1,"");
     function check(receiver){if(receiver!==factory)fail()}
     function callback(fn){if(fn!==undefined&&typeof fn!=="function")fail();return fn}
     class TrustedTypePolicyFactory{
@@ -66,7 +71,11 @@
             const r={__proto__:null,name,createHTML:callback(options?.createHTML),
                 createScript:callback(options?.createScript),createScriptURL:callback(options?.createScriptURL)};
             // Read and convert the dictionary first. A getter can re-enter this factory.
-            if((name==="default"&&defaultPolicy)||name.length>256||count>=64)fail();
+            if(name.length>256||count>=64)fail();
+            // CSP trusted-types first (it reports), then the default slot.
+            if(!policyName(name,false))fail();
+            if(name==="default"&&defaultPolicy)fail();
+            policyName(name,true);
             count++;
             const policy=new TrustedTypePolicy(key,r);
             if(name==="default")defaultPolicy=policy;
@@ -100,6 +109,23 @@
         }
     }
     const factory=new TrustedTypePolicyFactory(key);
+    const types=P.setPrototypeOf([TrustedHTML,TrustedScript,TrustedScriptURL],null);
+    const names=P.setPrototypeOf(["TrustedHTML","TrustedScript","TrustedScriptURL"],null);
+    const methods=P.setPrototypeOf(["createHTML","createScript","createScriptURL"],null);
+    // For the native sinks only: the data of a brand of the expected type, and the default
+    // policy's conversion (null without one, without its function, or for a null result).
+    attach(P.freeze({__proto__:null,
+        unwrap(kind,v){const r=get(brands,v);return r&&r.type===types[kind]?r.value:null},
+        apply(kind,v,sink){
+            if(!defaultPolicy)return null;
+            const fn=get(policies,defaultPolicy)[methods[kind]];
+            if(!fn)return null;
+            const a=P.setPrototypeOf([],null);a[0]=v;a[1]=names[kind];a[2]=sink;
+            const output=P.reflectApply(fn,undefined,a);
+            if(output===null||output===undefined)return null;
+            const result=input(output);
+            return kind===2?P.wellFormed(result):result;
+        }}));
     const expose=(k,v)=>{
         P.defineProperty(v.prototype,P.toStringTag,{__proto__:null,value:k,configurable:true});
         share(P.global,k,{__proto__:null,value:v,writable:true,configurable:true});

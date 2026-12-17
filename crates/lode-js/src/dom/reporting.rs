@@ -65,6 +65,9 @@ pub struct PolicyViolation {
     pub source: String,
     pub line: u32,
     pub column: u32,
+    /// Reported for a `Content-Security-Policy-Report-Only` policy (disposition `report`):
+    /// nothing was refused.
+    pub report_only: bool,
 }
 
 #[derive(Default)]
@@ -105,6 +108,23 @@ pub(super) fn handler_denied(ctx: &Context, src: &str) {
         }
     }
     q.rows.borrow_mut().push(row);
+}
+
+/// Whether the running script is attributed and not muted: only then may a report carry a
+/// sample of what it passed (the rule of [`eval_denied`]).
+pub(super) fn attributed(ctx: &Context) -> bool {
+    ctx.get_data::<crate::event_loop::CurrentLocation>()
+        .is_some_and(|loc| loc.0.borrow().as_ref().is_some_and(|l| !l.muted))
+}
+
+/// Queues one violation found inside the context (Trusted Types), within the queue cap.
+pub(super) fn push_violation(ctx: &Context, row: PolicyViolation) {
+    let Some(q) = ctx.get_data::<Violations>() else {
+        return;
+    };
+    if q.rows.borrow().len() < 64 && row.blocked.len() <= 4096 && row.sample.len() <= 160 {
+        q.rows.borrow_mut().push(row);
+    }
 }
 
 pub(crate) fn eval_denied(ctx: &Context, body: &boa_engine::JsString) {
@@ -217,7 +237,7 @@ pub(super) fn take_reports(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsR
         .rows
         .take();
     let status = ctx.get_data::<DocumentStatus>().map_or(0, |s| s.0);
-    let mut out: Vec<JsValue> = Vec::with_capacity(2 + rows.len() * 8);
+    let mut out: Vec<JsValue> = Vec::with_capacity(2 + rows.len() * 9);
     let shared = super::events::shared_of(ctx)?;
     let url = super::navigation::document_url(&shared)
         .and_then(|mut url| {
@@ -258,6 +278,7 @@ pub(super) fn take_reports(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsR
             JsValue::from(row.line),
             row.column.into(),
             u32::from(status).into(),
+            row.report_only.into(),
         ]);
     }
     Ok(JsArray::from_iter(out, ctx).into())

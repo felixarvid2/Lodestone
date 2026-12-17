@@ -18,7 +18,12 @@ pub(super) static POLICY: Binding = Binding {
 };
 pub(super) static TRUSTED: Binding = Binding {
     source: include_str!("trusted.js"),
-    hooks: &[handler_attribute],
+    hooks: &[
+        handler_attribute,
+        super::trusted::policy_name,
+        super::trusted::attach,
+        super::trusted::made_script,
+    ],
 };
 
 /// Sink introspection uses the handlers supported by this document. It does not

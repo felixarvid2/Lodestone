@@ -63,7 +63,7 @@
     }
     function flush(){
         const rows=take(),url=rows[0],referrer=rows[1];
-        for(let i=2;i<rows.length;i+=8){
+        for(let i=2;i<rows.length;i+=9){
             const directive=rows[i],blocked=rows[i+1];
             if(directive==="deprecation"){
                 record("deprecation",url,P.freeze({id:blocked,message:"Document.execCommand is deprecated.",anticipatedRemoval:null,sourceFile:null,lineNumber:null,columnNumber:null}));
@@ -71,11 +71,12 @@
             }
             const originalPolicy=rows[i+2],sample=rows[i+3],sourceFile=rows[i+4];
             const lineNumber=rows[i+5],columnNumber=rows[i+6],statusCode=rows[i+7];
+            const disposition=rows[i+8]?"report":"enforce";
             const data={__proto__:null,documentURI:url,referrer,blockedURI:blocked,
-                violatedDirective:directive,effectiveDirective:directive,disposition:"enforce",
+                violatedDirective:directive,effectiveDirective:directive,disposition,
                 originalPolicy,sample,sourceFile,lineNumber,columnNumber,statusCode};
             const body=P.freeze({documentURL:url,referrer:data.referrer,blockedURL:blocked,effectiveDirective:directive,
-                disposition:"enforce",sample:sample||null,sourceFile:sourceFile||null,
+                disposition,sample:sample||null,sourceFile:sourceFile||null,
                 lineNumber:lineNumber||null,columnNumber:columnNumber||null,statusCode,originalPolicy});
             record("csp-violation",url,body);
             // A swapped superclass must never run on a host-initiated dispatch.

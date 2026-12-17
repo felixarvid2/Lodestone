@@ -27,12 +27,29 @@ fn html(this: &JsValue, outer: bool) -> JsResult<JsValue> {
 }
 
 /// Convert before borrowing the document. Only the two attribute setters use
-/// Web IDL's LegacyNullToEmptyString.
-fn markup(shared: &Shared, value: &JsValue, setter: bool, ctx: &mut Context) -> JsResult<String> {
-    if setter && value.is_null() {
-        return Ok(String::new());
-    }
-    let raw = value.to_string(ctx)?;
+/// Web IDL's LegacyNullToEmptyString. A Trusted Types sink (`sink`, the name the default policy
+/// and the reports see) checks the value first ([`super::trusted::compliant`]).
+fn markup(
+    shared: &Shared,
+    value: &JsValue,
+    setter: bool,
+    sink: Option<&str>,
+    ctx: &mut Context,
+) -> JsResult<String> {
+    let empty = JsValue::from(JsString::default());
+    let value = if setter && value.is_null() {
+        &empty
+    } else {
+        value
+    };
+    let checked = match sink {
+        Some(sink) => super::trusted::compliant(ctx, value, super::trusted::Kind::Html, sink)?,
+        None => None,
+    };
+    let raw = match checked {
+        Some(s) => s,
+        None => value.to_string(ctx)?,
+    };
     let too_large = || shared.exc("QuotaExceededError", "the HTML input is too large");
     if raw.len() > MAX_MARKUP_BYTES {
         return Err(too_large());
@@ -246,12 +263,14 @@ fn set_html(
     args: &[JsValue],
     ctx: &mut Context,
     change: Change,
+    sink: &str,
 ) -> JsResult<JsValue> {
     let (_, shared) = this_element(this)?;
     let input = markup(
         &shared,
         args.first().ok_or_else(|| type_error("missing HTML"))?,
         true,
+        Some(sink),
         ctx,
     )?;
     // A string conversion can adopt the receiver into another document.
@@ -305,7 +324,13 @@ fn adjacent_args<'a>(args: &'a [JsValue], ctx: &mut Context) -> JsResult<(String
 fn adjacent_html(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, shared) = this_element(this)?;
     let (position, value) = adjacent_args(args, ctx)?;
-    let input = markup(&shared, value, false, ctx)?;
+    let input = markup(
+        &shared,
+        value,
+        false,
+        Some("Element insertAdjacentHTML"),
+        ctx,
+    )?;
     let (id, shared) = this_element(this)?;
     let pos = Position::parse(&shared, &position)?;
     replace(&shared, id, Change::Adjacent(pos), &input, None)?;
@@ -355,20 +380,20 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
         b,
         "innerHTML",
         |this, _, _| html(this, false),
-        |this, args, ctx| set_html(this, args, ctx, Change::Inner),
+        |this, args, ctx| set_html(this, args, ctx, Change::Inner, "Element innerHTML"),
     );
     accessor(
         b,
         "outerHTML",
         |this, _, _| html(this, true),
-        |this, args, ctx| set_html(this, args, ctx, Change::Outer),
+        |this, args, ctx| set_html(this, args, ctx, Change::Outer, "Element outerHTML"),
     );
     method(b, "getHTML", 0, |this, _, _| html(this, false));
     method(b, "setHTMLUnsafe", 1, |this, args, ctx| {
         if args.is_empty() {
             return Err(type_error("Expected markup"));
         }
-        set_html(this, args, ctx, Change::Inner)
+        set_html(this, args, ctx, Change::Inner, "Element setHTMLUnsafe")
     });
     method(b, "insertAdjacentHTML", 2, adjacent_html);
     method(b, "insertAdjacentElement", 2, adjacent_element);

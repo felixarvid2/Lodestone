@@ -885,6 +885,10 @@ fn installing_never_calls_page_code() {
         "typeof ClipboardItem",
         "window.IntersectionObserver = 1",
         "__lodeLayoutObservers()",
+        "typeof trustedTypes",
+        // A sink reads the brand through the binding's private record.
+        "document.createElement('div').innerHTML = trustedTypes.emptyHTML",
+        "Function(trustedTypes.createPolicy('h', {createScript: s => s}).createScript('1'))()",
     ] {
         // Each trigger is a fresh page. Like the surface comparison above,
         // give it its own Boa heap so collection of earlier pages cannot
