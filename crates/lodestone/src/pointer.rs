@@ -555,6 +555,11 @@ impl View {
     /// it (`_parent`), the view (`_top`, or `_parent` of a frame of the page), a frame named by
     /// an `<iframe name>` of the page, or a new view (`_blank`, Ctrl, Meta or a middle click).
     /// Navigating the view goes through the same path as a click on the page's own link.
+    /// A sandboxed frame (HTML "allowed by sandboxing to navigate") reaches only itself and its
+    /// descendants, the view only with `allow-top-navigation(-by-user-activation)` and a new
+    /// view only with `allow-popups` and `allow-popups-to-escape-sandbox`; any other navigation
+    /// of it does nothing. A name that finds a frame the link's document is not familiar with
+    /// (another origin, not an ancestor or descendant) does nothing.
     pub(crate) fn activate_frame_link(
         &mut self,
         link: FrameLink,
@@ -573,8 +578,20 @@ impl View {
             ..
         } = link;
         let keyword = target.as_deref().map(str::to_ascii_lowercase);
+        let sandbox = self
+            .page
+            .as_ref()
+            .and_then(|p| p.subframes.frame_at(&path))
+            .map(|f| f.sandbox());
+        // A link of a frame that went away navigates nothing.
+        let Some(sandbox) = sandbox else {
+            return;
+        };
         let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
         if background || keyword.as_deref() == Some("_blank") {
+            if !sandbox.allows_popups() {
+                return;
+            }
             let disposition = if background {
                 OpenDisposition::NewBackgroundView
             } else {
@@ -593,13 +610,37 @@ impl View {
             Some(_) => {
                 let mut found = Vec::new();
                 let named = target.as_deref().unwrap_or("");
-                let hit = self
-                    .page
-                    .as_ref()
-                    .is_some_and(|p| p.subframes.find_named(&p.document, named, &mut found));
-                Some(if hit { found } else { path.clone() })
+                let Some(page) = self.page.as_ref() else {
+                    return;
+                };
+                if !page.subframes.find_named(&page.document, named, &mut found) {
+                    // An unknown name: the frame itself.
+                    Some(path.clone())
+                } else if found.starts_with(&path)
+                    || path.starts_with(&found)
+                    || page
+                        .subframes
+                        .frame_at(&path)
+                        .zip(page.subframes.frame_at(&found))
+                        .is_some_and(|(a, b)| a.origin().same_origin(b.origin()))
+                {
+                    // HTML "familiar with": the frame itself, its ancestors and descendants,
+                    // and frames whose document is same-origin with the link's.
+                    Some(found)
+                } else {
+                    // A frame of another origin elsewhere in the page: nothing happens.
+                    return;
+                }
             }
         };
+        let allowed = match &dest {
+            None => sandbox.allows_top_navigation(),
+            // The sandboxed navigation flag: only the frame itself and its descendants.
+            Some(dest) => !sandbox.active || dest.starts_with(&path),
+        };
+        if !allowed {
+            return;
+        }
         match dest {
             Some(dest) => {
                 let in_document = fragment_only && dest == path;
@@ -613,8 +654,26 @@ impl View {
         }
     }
 
+    /// The iframes down to the frame of the page that `target` names (see
+    /// `FrameSet::find_named`). `None` for the keywords (`_self`, `_parent`, `_top`,
+    /// `_blank`), an empty name and a name no frame of the page has.
+    pub(crate) fn named_frame(&self, target: &str) -> Option<Vec<NodeId>> {
+        if target.is_empty()
+            || ["_self", "_parent", "_top", "_blank"]
+                .iter()
+                .any(|k| target.eq_ignore_ascii_case(k))
+        {
+            return None;
+        }
+        let page = self.page.as_ref()?;
+        let mut path = Vec::new();
+        page.subframes
+            .find_named(&page.document, target, &mut path)
+            .then_some(path)
+    }
+
     /// Navigates the iframe at `path` and schedules the rendering update that loads it.
-    fn navigate_frame(
+    pub(crate) fn navigate_frame(
         &mut self,
         path: &[NodeId],
         url: Url,

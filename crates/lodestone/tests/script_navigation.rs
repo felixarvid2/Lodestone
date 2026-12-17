@@ -1139,6 +1139,48 @@ fn request_submit_checks_submitters_but_does_not_validate_inactive_forms() {
 }
 
 #[test]
+fn a_formnovalidate_submitter_skips_validation_for_request_submit_and_click() {
+    big_stack(|| {
+        let (mut v, mock) = page(
+            "<form method=post action=/send><input required name=x>\
+             <button id=plain>plain</button><button id=skip name=b value=1>skip</button></form>",
+        );
+        respond(&mock, "https://a.test/send", "ok");
+        run(
+            &mut v,
+            r#"
+            const f=document.forms[0], plain=document.querySelector('#plain'),
+                skip=document.querySelector('#skip');
+            f.querySelector('input').oninvalid=()=>console.log("invalid");
+            f.onsubmit=e=>console.log("submit",e.submitter.id);
+            skip.formNoValidate=true;
+            console.log(skip.getAttribute("formnovalidate"),plain.formNoValidate);
+            f.requestSubmit(plain);
+            plain.click();
+        "#,
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), [" false", "invalid", "invalid"]);
+        assert!(mock.calls().is_empty());
+        run(&mut v, "f.requestSubmit(skip)");
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["submit skip"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].body.as_deref(), Some(&b"x=&b=1"[..]));
+        // The same through the activation behaviour of the button.
+        let (mut v, mock) = page(
+            "<form method=post action=/send><input required name=x>\
+             <button formnovalidate>skip</button></form>",
+        );
+        respond(&mock, "https://a.test/send", "ok");
+        run(&mut v, "document.querySelector('button').click()");
+        pump(&mut v);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
 fn request_submit_during_invalid_cannot_reenter_after_turning_off_validation() {
     big_stack(|| {
         let (mut v, mock) = page("<form><input required></form>");

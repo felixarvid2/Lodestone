@@ -2404,7 +2404,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   core. Expose policy creation and sink checks (HTML insertion and parsing, document.write,
   script source and text, string timers and dynamic compilation) to the bindings. Apply the
   default policy through those checks. A trusted value must never override a CSP denial.
-  Done: `lode_net::Csp::{requires_trusted_types, trusted_types_sink_violations, trusted_types_policy_violations, add_report_only_headers}`; bindings call `lode_js::dom::trusted::compliant` (sinks), `trusted::compilation` (eval hook), the `policyName`/`attach`/`madeScript` hooks of `trusted.js` and `JsContext::{set_trusted_types, inserted_script_allowed}`; `document.write` and `innerText` have no binding to check yet, and `setAttribute('srcdoc')` is not checked.
+  Done: `lode_net::Csp::{requires_trusted_types, trusted_types_sink_violations, trusted_types_policy_violations, add_report_only_headers}`; bindings call `lode_js::dom::trusted::compliant` (sinks), `trusted::compilation` (eval hook), the `policyName`/`attach`/`madeScript` hooks of `trusted.js` and `JsContext::{set_trusted_types, inserted_script_allowed}`; `document.write` and `innerText` have no binding to check yet; `setAttribute` of `on*` and `srcdoc` is checked since the item "Apply Trusted Types to attribute sinks".
 - [x] (claude session) Extend the page image loader to track detached Image objects created by
   script. The same sync pass discovers connected and detached images. Keep the candidate selection,
   origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
@@ -2413,10 +2413,47 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [x] (claude session) Expose content-visibility subtree skipping in CSS and layout, including
   the skipped state of auto containers for checkVisibility({contentVisibilityAuto:true}).
   Paint, hit testing and the CSSOM use the same viewport plus one viewport of overscan.
-- [ ] (claude session) Route form target and submitter formtarget in the native navigation
+- [x] (claude session) Apply Trusted Types to attribute sinks: `setAttribute`, `setAttributeNS`,
+  `Attr.value`, `setAttributeNode` and `NamedNodeMap.setNamedItem` must run "get Trusted
+  Types-compliant attribute value" with the types `trustedTypes.getAttributeType` reports (`on*`
+  event handler content attributes: `TrustedScript`; iframe `srcdoc`: `TrustedHTML`, also the
+  `srcdoc` property; SVG script `href`: `TrustedScriptURL`), through `trusted::compliant` and the
+  default policy, before the attribute changes. Tests through `lodestone` (`trusted_types.rs`).
+  Done: `setAttribute` (`lode_js::dom::node::attribute_sink`) checks `on*` handlers and HTML
+  iframe `srcdoc` before the change. `setAttributeNS`, writable `Attr` nodes, the `srcdoc`
+  property and SVG script execution do not exist, so they have nothing to check; a future
+  binding for any of them, or for `document.write`, must use the same check.
+- [x] (claude session) Route form target and submitter formtarget in the native navigation
   planner when host-approved browsing context targets are available. Keep the existing CSP,
   sandbox and navigation checks. Part 26 reflects the attributes in script and retains the
   current-view rule. Cross-context navigation is outside the script task.
+  Done: `submit::plan` snapshots the target (`formtarget`, else `target`); `apply_form_plan`
+  checks `form-action`, then loads a `GET` whose target names an `<iframe name>` of the page
+  (`View::named_frame`, keywords excluded) through `navigate_frame` and every frame check
+  (URL policy and mixed content, `frame-src`, `X-Frame-Options`, embedder policy). `POST`,
+  keywords, `_blank` and unknown names still navigate the view. Frame links now honour the
+  sandbox: only self and descendants, the view with `allow-top-navigation(-by-user-activation)`,
+  a new view with `allow-popups` plus `allow-popups-to-escape-sandbox` (`frames::Sandbox`, `View::activate_frame_link`). Tests:
+  `form_targets.rs`.
+- [ ] (claude session) Submit forms inside frame documents and `POST` into frames. Today a
+  frame's submit buttons, implicit submission and `requestSubmit` do nothing, and a page `POST`
+  whose target names a frame navigates the view. Needs: a frame navigation that carries a body
+  and an `Origin` header through the frame loader (never stored for reload), the frame's own CSP
+  `form-action`, the `allow-forms` sandbox flag (inherited like the others in
+  `frames::Sandbox`), target resolution from the frame with the same sandbox rules as frame
+  links (self and descendants; the view only with `allow-top-navigation`; `_blank` refused
+  without `allow-popups` and `allow-popups-to-escape-sandbox` and otherwise the current-view rule), and `<base target>` for forms and
+  links. Tests through `lodestone`.
+- [x] (claude session) Restrict named-frame targets of frame links to frames the source may
+  navigate (HTML "choose a navigable" with "familiar with" and "allowed to navigate"): today an
+  unsandboxed frame of any origin can navigate any `<iframe name>` of the page by name
+  (`FrameSet::find_named` searches the whole page). Also pass the sandbox flags with
+  `OpenInNewViewRequested` from an `allow-popups` frame unless it has
+  `allow-popups-to-escape-sandbox`. Tests through `lodestone` (`form_targets.rs`).
+  Done: `View::activate_frame_link` follows a name only to the frame itself, an ancestor or
+  descendant, or a same-origin frame (else nothing happens); a sandboxed frame opens a new view
+  only with `allow-popups` and `allow-popups-to-escape-sandbox` (fail closed instead of passing
+  flags). Tests: `form_targets.rs`.
 
 - [x] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
   The core currently returns SubmissionBlocked::Multipart before building the entry list.
@@ -3385,13 +3422,21 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   activation, `AbortError` without a host) and `navigator.vibrate` (host, `false` without one).
   Secure contexts only; `permissions.query` reports the host's answers. Caps on open
   notifications and watches. Tests through `lodestone` with and without a host.
-- [ ] (claimed: claude) File inputs and pickers: `<input type=file>` with `files` (`FileList`),
+- [x] (claimed: claude) File inputs and pickers: `<input type=file>` with `files` (`FileList`),
   `accept`, `multiple` and `webkitdirectory` reflection, a host file-picker `ViewEvent` on
   activation (transient activation; nothing happens without a host), `change`, `input` and
   `cancel` events, `File` objects from host bytes (`name`, `type`, `lastModified`), files in
   `FormData` and multipart form submission if they are not there yet, and `showPicker()` for file,
   date, time and color inputs (`NotAllowedError` without activation, `NotSupportedError` without a
   host). Caps on file count and total bytes. Tests through `lodestone`.
+  Done: `lode-js` `dom/picker.js` and `dom/devices.rs` (`WebRequest::Picker` with `accept`,
+  `multiple`, `directory`; 32 files, 1 MiB, 255-byte names; `QuotaExceededError`), the private
+  selection store (`dom/devices/selection.rs`) feeding `FormData`, script Fetch and the native
+  multipart submission (`lodestone::submit`). Tests: `dom_events.rs`
+  (`activated_files_reach_formdata_with_metadata_and_bytes`, `picker_denial_cancel_reset_and_caps`,
+  `picker_reflection_reaches_the_host_and_date_time_pickers_and_the_file_count_cap_apply`,
+  `a_file_input_click_without_a_host_does_nothing`), `multipart_submission.rs`, `lode-js`
+  `file_inputs.rs`.
 - [x] (claimed: claude) Web Locks inside one page: `navigator.locks.request(name, options,
   callback)` with `exclusive` and `shared` modes, `ifAvailable`, `steal`, `signal` (`AbortError`),
   the lock held until the callback's promise settles, `navigator.locks.query()` and `LockManager`,
@@ -3467,14 +3512,18 @@ part 17. Native multipart POST is done (part 17); the part 25 file input item ca
   and `<textarea>` (typing, deletion, paste, IME commit from part 25), checkbox, radio and
   `<select>` changes from clicks and keys; `change` on blur for text fields only when the value
   changed. Script `value` writes fire nothing. Tests through `lodestone`.
-- [ ] (claimed: claude) Form submission from script: `form.requestSubmit(submitter)` (validation,
+- [x] (claimed: claude) Form submission from script: `form.requestSubmit(submitter)` (validation,
   `submit` as a `SubmitEvent` with `submitter`), `form.submit()` without events, the `formdata`
   event, `new FormData(form, submitter)`, `formaction`/`formmethod`/`formenctype`/`formtarget`/
   `formnovalidate` on submitters, and `<button type=reset>`. The navigation itself goes through
   the core's form submission (CSP `form-action` and mixed content stay the core's). Tests through
   `lodestone`.
-  Remaining in part 17 — formtarget reflects in script. The navigation planner only
-  navigates the current view. Native multipart POST stays blocked.
+  Done: `lode-js` `dom/constraints.js` and the submit bindings, the core's `lodestone::submit`
+  (validation with `formnovalidate`, `form-action`, multipart). Tests: `script_navigation.rs`
+  (`requestSubmit`, `submit()`, `formdata`, `SubmitEvent`, `new FormData(form, submitter)`,
+  reset buttons, `a_formnovalidate_submitter_skips_validation_for_request_submit_and_click`),
+  `form_submission.rs`, `multipart_submission.rs`. `formtarget`/`target` routing to frames is
+  the part 17 `(claude session)` item "Route form target and submitter formtarget".
 - [x] (claimed: claude) Focus management: `focusin`/`focusout` (bubbling, after `blur`/before
   `focus`), `relatedTarget` on all four, `tabIndex` reflection with the default per element,
   sequential navigation for Tab and Shift+Tab in the view (positive `tabindex` first, then tree
@@ -3526,13 +3575,16 @@ part 17. Native multipart POST is done (part 17); the part 25 file input item ca
   `isActive`) from real view input only (not synthetic events or `click()`), the transient window
   and its consumption, used by every API that the backlog says needs activation; `navigator.share`
   and `canShare` through a host `ViewEvent`, refused by default. Tests through `lodestone`.
-- [ ] (claimed: claude) Performance timeline: `PerformanceObserver` (`observe` with `type`/
+- [x] (claimed: claude) Performance timeline: `PerformanceObserver` (`observe` with `type`/
   `entryTypes`/`buffered`, `takeRecords`, `supportedEntryTypes`), `navigation` and `resource`
   entries from the core's load timings (cross-origin timing details zeroed without
   `Timing-Allow-Origin`), `paint` entries (`first-paint`, `first-contentful-paint`) from the view,
   and capped buffers with `resourcetimingbufferfull`. Tests through `lodestone`.
-  Remaining in part 17 — preserve validated Timing-Allow-Origin across the entire
-  redirect chain. Cross-origin details stay zero until then.
+  Done: `lode-js` `dom/timeline.js` (250-entry default buffer), `lode_net::timing` (the
+  Timing-Allow-Origin check on every redirect hop, see the part 17 item). Tests:
+  `resource_timing.rs` (every loader, redirect chains), `script_fetch.rs` (navigation, paint,
+  buffer full, buffered observers), `dom_events.rs`
+  (`timeline_buffered_observation_take_records_and_disconnect`).
 - [x] (claimed: claude) HTML parsing and serialization APIs, where missing: `DOMParser`
   (`text/html`, scripts inert), `XMLSerializer` for HTML documents, the `outerHTML` setter,
   `insertAdjacentHTML`, `Element.getHTML`/`setHTMLUnsafe` and `Document.parseHTMLUnsafe` (no shadow
@@ -3638,16 +3690,18 @@ tasks come first.
   redirects, `sample` only with `'report-sample'`), and `ReportingObserver` for `csp-violation`
   and `deprecation` reports with a capped buffer. Nothing is sent over the network (`report-uri`
   and `report-to` stay unsent). The core's decision does not change. Tests through `lodestone`.
-- [ ] (claimed: claude) Trusted Types: `trustedTypes.createPolicy`, `TrustedHTML`, `TrustedScript`,
+- [x] (claimed: claude) Trusted Types: `trustedTypes.createPolicy`, `TrustedHTML`, `TrustedScript`,
   `TrustedScriptURL`, the `default` policy, `isHTML`/`isScript`/`isScriptURL`, `emptyHTML`,
   `emptyScript`, and enforcement of CSP `require-trusted-types-for 'script'` and `trusted-types`
   at the HTML, script and script-URL sinks (`innerHTML`, `outerHTML`, `insertAdjacentHTML`,
   `setHTMLUnsafe`, `document.write`, script `src` and text, string timers, `eval` through the
   core's CSP hook). Enforcement only adds refusals. Directive parsing lives in the core (part 17
   task if missing). Tests through `lodestone`.
-  The policy factory, default-policy slot, value types, receiver and brand checks and sink
-  introspection are available. The policy core still needs to provide directive and sink
-  checks (part 17). No binding treats a trusted value as permission to execute.
+  Done: `lode-js` `dom/trusted.js` and `dom/trusted.rs` on the CSP core's directives (part 17
+  item); every listed sink is checked (`trusted_types.rs`), and script text nodes and
+  `setAttribute('src')` are caught when the script is prepared. `document.write` has no binding at all, so it has
+  nothing to check yet. Attribute sinks (`on*` handlers, `srcdoc`): see the part 17 item
+  "Apply Trusted Types to attribute sinks".
 - [x] (claimed: claude) The Sanitizer API: `Element.setHTML`, `ShadowRoot`-free `Document.parseHTML`, and
   `Sanitizer` with its configuration (`elements`, `removeElements`, `replaceWithChildrenElements`,
   `attributes`, `removeAttributes`, `comments`, `dataAttributes`) on top of a baseline that always
