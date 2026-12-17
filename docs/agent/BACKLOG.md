@@ -2363,9 +2363,16 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   one generated text line per option, forced line breaks between them, `option_selected` on
   `InlineItem::Text` / `TextFragment` and a `LIST_BOX_HIGHLIGHT` line rect in paint; unit,
   hint, layout and pixel tests including a hostile list box.
-- [ ] `<select multiple>` and `<select size=N>` (N > 1) list-box input: click, Shift+click,
+- [x] `<select multiple>` and `<select size=N>` (N > 1) list-box input: click, Shift+click,
   Ctrl+click and arrow-key selection through the `lodestone` input API (one option without
   `multiple`, several with `multiple`), with input tests.
+  Done: `lode-dom::forms` `click_control_selected` (one option, sets anchor/cursor),
+  `toggle_control_selected` (Ctrl/Meta: toggles in `multiple`, one option otherwise),
+  `set_control_range_selected` (Shift: range from the anchor, skipping disabled options),
+  `step_control_selected` (arrows skip disabled options; Shift extends in `multiple`); scripts
+  and reset clear the anchor/cursor. `lodestone` maps pointer presses on a list-box row to
+  the row under the pointer (shown options only) and consumes the arrows; unit and
+  `form_editing` input tests.
 - [ ] `<select multiple>` and `<select size=N>` (N > 1) list-box form submission: every selected
   option is submitted (one without `multiple`), with submission tests.
 - [x] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,

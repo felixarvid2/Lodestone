@@ -2346,10 +2346,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`LIST_BOX_HIGHLIGHT`, `#3390FF` at alpha 0.4) behind it, on the whole line. Options and
   `optgroup`s inside a list box get a lowest-priority `display: block` hint (so options show,
   and an author `display: none` on either hides the option or the group's options). A list
-  box has no implicit first selection (only `multiple` keeps several selected options). Not
-  done: click,
-  Shift + click, Ctrl/Cmd + click and arrow-key selection in a list box (`multiple` ignores the
-  arrow keys), option hover and disabled styling, author styles on `option` / `optgroup`, the
+  box has no implicit first selection (only `multiple` keeps several selected options); a
+  click on a row selects it (a plain click replaces the selection, Ctrl/Cmd + click toggles a
+  row in a `multiple` list box, Shift + click selects the range from the anchor), and
+  ArrowUp/ArrowDown move the selection (skipping disabled options; Shift extends a `multiple`
+  selection from the anchor). Not done: option hover and disabled styling, author styles on
+  `option` / `optgroup`, the
   drop-down pop-up, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
   borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
   `:valid` / `:invalid` / `:in-range`, `:user-valid`. `field-sizing: fixed | content` (CSS UI 4, not

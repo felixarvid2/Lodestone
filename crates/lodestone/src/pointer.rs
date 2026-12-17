@@ -401,7 +401,7 @@ impl View {
             if pressed {
                 self.edit_place(x, y, false);
             }
-            self.forms_press(target.as_ref().map(|t| t.element), x, y);
+            self.forms_press(target.as_ref().map(|t| t.element), x, y, modifiers);
             self.pointer.frame_button_press = self.frame_button_at(target.as_ref());
             self.details_press(x, y);
             self.pointer.image_press = target.as_ref().map(|t| t.element);
