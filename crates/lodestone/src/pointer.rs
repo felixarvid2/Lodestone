@@ -463,7 +463,7 @@ impl View {
                 if let Some((path, node)) = frame_button
                     && self.frame_button_at(target.as_ref()) == Some((path.clone(), node))
                 {
-                    self.activate_frame_button(&path, node);
+                    self.activate_frame_button(&path, node, true);
                 }
                 self.details_release(x, y);
                 let pressed = self.pointer.image_press.take();

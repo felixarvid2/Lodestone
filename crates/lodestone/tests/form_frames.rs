@@ -763,3 +763,88 @@ fn an_invalid_form_in_a_frame_does_not_submit() {
     let _ = events(&mut v);
     assert_eq!(calls_to(&mock, "/result").len(), 1);
 }
+
+#[test]
+fn a_cross_site_frames_post_gets_no_same_site_cookies() {
+    use lode_net::{SiteContext, cookies::site_context};
+    // A b.test frame posting into itself, to the page's site: third-party, no cookies.
+    let (mut v, mock) = framed(
+        "",
+        "https://b.test/frame",
+        form_doc("", "action=https://a.test/result method=post"),
+    );
+    click(&mut v, 10.0, 10.0);
+    let _ = events(&mut v);
+    let calls = calls_to(&mock, "/result");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(site_context(&calls[0]), SiteContext::CrossSite);
+
+    // The same POST from a same-site frame keeps its cookies.
+    let (mut v, mock) = framed(
+        "",
+        "https://a.test/frame",
+        form_doc("", "action=https://a.test/result method=post"),
+    );
+    click(&mut v, 10.0, 10.0);
+    let _ = events(&mut v);
+    let calls = calls_to(&mock, "/result");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(site_context(&calls[0]), SiteContext::SameSite);
+
+    // A sandboxed (opaque) same-site frame is cross-site too.
+    let (mut v, mock) = framed(
+        "sandbox=allow-forms",
+        "https://a.test/frame",
+        form_doc("", "action=https://a.test/result method=post"),
+    );
+    click(&mut v, 10.0, 10.0);
+    let _ = events(&mut v);
+    let calls = calls_to(&mock, "/result");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(site_context(&calls[0]), SiteContext::CrossSite);
+
+    // A b.test frame's POST that navigates the view to a.test: no Strict or Lax cookies.
+    let (mut v, mock) = framed(
+        "",
+        "https://b.test/frame",
+        form_doc("", "action=https://a.test/result method=post target=_top"),
+    );
+    click(&mut v, 10.0, 10.0);
+    let _ = events(&mut v);
+    let calls = calls_to(&mock, "/result");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].destination, Destination::Document);
+    assert_eq!(
+        site_context(&calls[0]),
+        SiteContext::CrossSiteUnsafeNavigation
+    );
+}
+
+#[test]
+fn a_key_on_a_button_a_frame_script_focused_is_not_a_user_activation() {
+    big_stack(|| {
+        // A cross-origin frame focuses its own submit button; the user's next Space must not
+        // navigate the view (the script rules apply), but after the user's Tab it does.
+        for user_focus in [false, true] {
+            let body = form_doc("", "action=https://a.test/result target=_top").replace(
+                "</form>",
+                "</form><script>document.querySelector('button').focus()</script>",
+            );
+            let page = iframe("name=f src=https://b.test/frame");
+            let mock = mock(&page, &[("https://b.test/frame", &[], body)]);
+            let mut v = open(&mock, true);
+            if user_focus {
+                key(&mut v, Key::Tab);
+                let _ = events(&mut v);
+            }
+            key(&mut v, Key::Space);
+            let _ = events(&mut v);
+            let want = if user_focus {
+                "https://a.test/result?x=1"
+            } else {
+                "https://a.test/page"
+            };
+            assert_eq!(url(&v), want, "user focus {user_focus}");
+        }
+    });
+}

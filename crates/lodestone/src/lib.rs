@@ -1006,6 +1006,10 @@ struct Page {
     /// (the iframes from the page down): key events go to its `<body>` (see the `dom_events`
     /// module). Cleared when the page's or another document's element gets the focus.
     focused_frame: Option<Vec<lode_dom::NodeId>>,
+    /// The element of a frame's document that the user focused (a pointer press or Tab), with
+    /// the iframes down to it. A key on a frame's form counts as a user activation only while
+    /// this is still the focused element (a frame script's `focus()` is not the user's).
+    user_frame_focus: Option<(Vec<lode_dom::NodeId>, lode_dom::NodeId)>,
     activated: bool,
     held_keys: Vec<Key>,
     composition: Option<lode_dom::NodeId>,
@@ -3803,6 +3807,7 @@ impl View {
             policy,
             subframes: frames::FrameSet::default(),
             focused_frame: None,
+            user_frame_focus: None,
             activated: false,
             held_keys: Vec::new(),
             composition: None,

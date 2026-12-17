@@ -700,8 +700,9 @@ impl View {
 
     /// A click (or Enter or Space) on the button `node` of the frame document at `path`: a
     /// submit button submits its form (see the module documentation). Reset and plain buttons
-    /// do nothing in a frame.
-    pub(crate) fn activate_frame_button(&mut self, path: &[NodeId], node: NodeId) {
+    /// do nothing in a frame. `activated`: the user's own action (a click, or a key on an
+    /// element the user focused); otherwise the rules of a script's submission apply.
+    pub(crate) fn activate_frame_button(&mut self, path: &[NodeId], node: NodeId, activated: bool) {
         let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
             return;
         };
@@ -712,17 +713,17 @@ impl View {
         if let (Some(ButtonKind::Submit), Some(form_node)) =
             (button_kind(doc, node), f::form_owner(doc, node))
         {
-            self.submit_frame_form(path, form_node, Some(node));
+            self.submit_frame_form(path, form_node, Some(node), activated);
         }
     }
 
     /// Enter in the field `node` of the frame document at `path`: implicit submission.
-    pub(crate) fn frame_implicit_submit(&mut self, path: &[NodeId], node: NodeId) {
+    pub(crate) fn frame_implicit_submit(&mut self, path: &[NodeId], node: NodeId, activated: bool) {
         let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
             return;
         };
         if let Some((form_node, submitter)) = implicit_submission(frame.document(), node) {
-            self.submit_frame_form(path, form_node, submitter);
+            self.submit_frame_form(path, form_node, submitter, activated);
         }
     }
 
@@ -730,7 +731,13 @@ impl View {
     /// (no validation, no `submit` event without it), static validation, then the `submit`
     /// event in the frame's own context (canceled, or the frame's scripts not run yet: nothing
     /// is submitted), then the plan.
-    fn submit_frame_form(&mut self, path: &[NodeId], form_node: NodeId, submitter: Option<NodeId>) {
+    fn submit_frame_form(
+        &mut self,
+        path: &[NodeId],
+        form_node: NodeId,
+        submitter: Option<NodeId>,
+        activated: bool,
+    ) {
         let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
             return;
         };
@@ -759,7 +766,7 @@ impl View {
         // File controls of a frame have no selection here; a selection the frame's realm
         // holds is refused by `multipart` rather than sent empty.
         let plan = frame.plan_submission(form_node, submitter, None, Ok(FormFiles::default()));
-        self.apply_frame_form_plan(path, plan, true);
+        self.apply_frame_form_plan(path, plan, activated);
     }
 
     fn frame_form_blocked(&mut self, path: &[NodeId], reason: SubmissionBlocked) {

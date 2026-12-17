@@ -2454,6 +2454,10 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   submitter's `Origin` and `form-action` on redirects, its body taken when the load starts; a
   frame's submission to the view carries the frame's `Origin` and policy
   (`HistoryEntry::form_source`). `<base target>` for links and forms of the page and frames.
+  Security review fixes: cookie site context of a frame navigation or unsafe-method request
+  also judges its initiator (cross-site or opaque: no cookies), a cross-site top-level `POST`
+  withholds Lax cookies (`SiteContext::CrossSiteUnsafeNavigation`), and a key on a frame
+  element a script focused is not a user activation (`Page::user_frame_focus`).
   Tests: `form_frames.rs`, `form_targets.rs`. Remaining: editing, toggling, reset and labels
   inside frame documents; file selections in frame forms; user activation for script
   submissions in frames (#417's mechanism is not consulted: a click handler's `requestSubmit()`

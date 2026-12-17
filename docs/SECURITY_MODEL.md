@@ -911,8 +911,12 @@ documents is not consulted, by design).
   the initiator when that is missing; no context at all counts as a top-level navigation).
   Sites are scheme plus full host (no public suffix list), so subdomains of one registrable
   domain count as different sites: this blocks more than a browser, never less. A top-level
-  navigation started from another site (`Request::initiator`) withholds `SameSite=Strict`
-  cookies. Redirect hops are evaluated one by one, so a cross-site hop of a subresource gets
+  navigation started from another site (`Request::initiator`, an opaque one included) withholds
+  `SameSite=Strict` cookies, and with an unsafe method (a form `POST`) also `Lax` ones (and
+  those without `SameSite`): only `SameSite=None` goes. A frame navigation (a frame's form
+  submission included) or any unsafe-method request whose initiator is of another site than
+  its URL, or opaque, is third-party whatever the top-level site, so a cross-site or sandboxed
+  frame's `POST` to the page's site carries no cookies. Redirect hops are evaluated one by one, so a cross-site hop of a subresource gets
   and sets nothing. `SameSite=None` is accepted only with `Secure` and is also blocked as a
   third-party cookie; a missing `SameSite` is `Lax`. A `Secure` cookie is neither set from nor
   sent over `http:`, and an `http:` response cannot overwrite one. **Public suffixes**: no list
@@ -1508,7 +1512,10 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   of a frame have no selection; one its realm holds is refused (`FilesUnavailable`).
 - A `POST` into a frame (from the page or a frame) goes through the frame loader with its body
   and the submitting document's `Origin` (`null` for an opaque, e.g. sandboxed, document), never
-  the embedder's. The body is taken out when the load starts, so a later load of that frame
+  the embedder's. Its cookies follow the submitter's site (see the cookie rules: a
+  cross-site or opaque submitter gets none). A key on a frame's button or field counts as a user
+  activation only if the user focused that element (pointer press or Tab); after a frame
+  script's `focus()` the script rules apply. The body is taken out when the load starts, so a later load of that frame
   (cancelled fetch, resynchronisation) is a `GET`; frame navigations have no history. Every
   redirect hop of a submission into a frame is checked against the submitter's `form-action` as
   well as `frame-src` and the embedder's policy. A frame's submission that navigates the view

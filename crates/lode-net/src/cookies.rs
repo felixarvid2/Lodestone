@@ -134,6 +134,11 @@ pub enum SiteContext {
     SameSite,
     /// A top-level navigation started from another site: `Strict` cookies are withheld.
     CrossSiteNavigation,
+    /// A top-level navigation with an unsafe method (a form `POST`) started from another site
+    /// (or an opaque origin): `Strict` and `Lax` cookies (and those without `SameSite`, which
+    /// count as `Lax`) are withheld; only `SameSite=None` ones are sent. Lax cookies go only
+    /// with safe-method top-level navigations.
+    CrossSiteUnsafeNavigation,
     /// A third-party request: no cookies are sent and none are stored ("third-party cookies
     /// blocked"). This includes `SameSite=None`.
     CrossSite,
@@ -141,8 +146,13 @@ pub enum SiteContext {
 
 /// The [`SiteContext`] of `req` (for the URL it currently has: call it per redirect hop).
 ///
-/// - `Destination::Document` is a top-level navigation. With an `initiator` of another site it
-///   is [`SiteContext::CrossSiteNavigation`], otherwise [`SiteContext::SameSite`].
+/// - `Destination::Document` is a top-level navigation. With an `initiator` of another site (or
+///   an opaque one) it is [`SiteContext::CrossSiteNavigation`], or for an unsafe method (`POST`)
+///   [`SiteContext::CrossSiteUnsafeNavigation`]; otherwise [`SiteContext::SameSite`].
+/// - A frame navigation (`Destination::Frame`) or an unsafe-method request whose `initiator`
+///   (the document that started it: the embedder, or the frame that submitted a form) is of
+///   another site than the URL, or opaque, is [`SiteContext::CrossSite`]: a cross-site
+///   frame's form `POST` to the page's site carries no cookies.
 /// - Other requests compare their site with `top_level_url`, or, without it, with the initiator.
 ///   Different sites (or an opaque one) are [`SiteContext::CrossSite`].
 /// - With neither, there is no site context and the request counts as a top-level navigation.
@@ -151,11 +161,20 @@ pub enum SiteContext {
 /// and `b.example.com` are different sites here: this blocks more, never less, than a browser.
 pub fn site_context(req: &FetchRequest) -> SiteContext {
     let own = crate::Site::of(&req.url);
+    let foreign = req.initiator.as_ref().is_some_and(|init| {
+        let site = init.site();
+        site.is_opaque() || site != own
+    });
+    let unsafe_method = !matches!(req.method, crate::Method::Get | crate::Method::Head);
     if req.destination == Destination::Document {
-        return match &req.initiator {
-            Some(init) if init.site() != own => SiteContext::CrossSiteNavigation,
-            _ => SiteContext::SameSite,
+        return match (foreign, unsafe_method) {
+            (true, true) => SiteContext::CrossSiteUnsafeNavigation,
+            (true, false) => SiteContext::CrossSiteNavigation,
+            (false, _) => SiteContext::SameSite,
         };
+    }
+    if foreign && (req.destination == Destination::Frame || unsafe_method) {
+        return SiteContext::CrossSite;
     }
     let top = match (&req.top_level_url, &req.initiator) {
         (Some(top), _) => crate::Site::of(top),
@@ -318,6 +337,8 @@ impl CookieJar {
                     && !(script && c.http_only)
                     && (!c.secure || secure_url)
                     && !(ctx == SiteContext::CrossSiteNavigation && c.same_site == SameSite::Strict)
+                    && !(ctx == SiteContext::CrossSiteUnsafeNavigation
+                        && c.same_site != SameSite::None)
             })
             .collect();
         hits.sort_by(|a, b| b.path.len().cmp(&a.path.len()).then(a.seq.cmp(&b.seq)));
@@ -1033,6 +1054,12 @@ mod tests {
                 .as_deref(),
             Some("n=1; l=3; d=4")
         );
+        // A cross-site POST navigation: only SameSite=None.
+        assert_eq!(
+            j.cookie_header(&url, SiteContext::CrossSiteUnsafeNavigation)
+                .as_deref(),
+            Some("n=1")
+        );
         // Third-party: nothing, not even SameSite=None.
         assert_eq!(j.cookie_header(&url, SiteContext::CrossSite), None);
     }
@@ -1205,5 +1232,33 @@ mod tests {
         assert_eq!(site_context(&d), SiteContext::CrossSiteNavigation);
         d.initiator = Some(Origin::of(&u("http://a.test/x")));
         assert_eq!(site_context(&d), SiteContext::SameSite);
+        // A cross-site (or opaque) form POST navigation withholds Lax cookies too.
+        let mut p = FetchRequest::post(u("http://a.test/"), Destination::Document, vec![], "x/y");
+        p.initiator = Some(Origin::of(&u("http://b.test/")));
+        assert_eq!(site_context(&p), SiteContext::CrossSiteUnsafeNavigation);
+        p.initiator = Some(Origin::opaque());
+        assert_eq!(site_context(&p), SiteContext::CrossSiteUnsafeNavigation);
+        p.initiator = Some(Origin::of(&u("http://a.test/x")));
+        assert_eq!(site_context(&p), SiteContext::SameSite);
+        // A frame navigation or POST judged by its initiator as well as the top-level site.
+        for post in [false, true] {
+            let mut f = if post {
+                FetchRequest::post(u("http://a.test/r"), Destination::Frame, vec![], "x/y")
+            } else {
+                FetchRequest::new(u("http://a.test/r"), Destination::Frame)
+            };
+            f.top_level_url = Some(u("http://a.test/page"));
+            f.initiator = Some(Origin::of(&u("http://a.test/page")));
+            assert_eq!(site_context(&f), SiteContext::SameSite);
+            f.initiator = Some(Origin::of(&u("http://b.test/frame")));
+            assert_eq!(site_context(&f), SiteContext::CrossSite);
+            f.initiator = Some(Origin::opaque());
+            assert_eq!(site_context(&f), SiteContext::CrossSite);
+        }
+        // A same-site fetch POST from a cross-site frame: no cookies either.
+        let mut x = FetchRequest::post(u("http://a.test/api"), Destination::Connect, vec![], "x/y");
+        x.top_level_url = Some(u("http://a.test/page"));
+        x.initiator = Some(Origin::of(&u("http://b.test/")));
+        assert_eq!(site_context(&x), SiteContext::CrossSite);
     }
 }

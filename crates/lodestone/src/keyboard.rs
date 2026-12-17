@@ -502,6 +502,12 @@ impl View {
         else {
             return false;
         };
+        // The key is the user's, but the focus may be a frame script's `focus()`: only an
+        // element the user focused (press or Tab) makes it a user-activated submission.
+        let activated = self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.user_frame_focus.as_ref() == Some(&(path.clone(), node)));
         let Some(doc) = self
             .page
             .as_ref()
@@ -520,7 +526,7 @@ impl View {
                 PointerButton::Primary,
                 modifiers,
             ) {
-                self.activate_frame_button(&path, node);
+                self.activate_frame_button(&path, node, activated);
             }
             return true;
         }
@@ -536,7 +542,7 @@ impl View {
                     )
             });
         if key == Key::Enter && field {
-            self.frame_implicit_submit(&path, node);
+            self.frame_implicit_submit(&path, node, activated);
             return true;
         }
         false
@@ -590,6 +596,7 @@ impl View {
         let mut set = std::mem::take(&mut page.subframes);
         changed |= set.focus_in(&stop.path, stop.node, true);
         page.subframes = set;
+        page.user_frame_focus = page.subframes.focused_position();
         if changed {
             page.frames_stale = true;
             self.invalidate_frame();
@@ -676,6 +683,7 @@ impl View {
             None => set.clear_focus(),
         };
         page.subframes = set;
+        page.user_frame_focus = page.subframes.focused_position();
         if frame_changed {
             page.frames_stale = true;
         }
@@ -693,6 +701,7 @@ impl View {
         };
         let mut changed = page.document.set_focus(node, visible);
         page.focused_frame = None;
+        page.user_frame_focus = None;
         // Only one document has focus: focus on the page clears every frame's.
         let mut set = std::mem::take(&mut page.subframes);
         let frames_changed = set.clear_focus();
