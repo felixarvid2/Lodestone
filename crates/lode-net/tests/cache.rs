@@ -144,6 +144,30 @@ fn a_max_age_response_is_served_from_the_cache_without_a_request() {
 }
 
 #[test]
+fn the_cache_is_partitioned_by_top_level_site() {
+    let s = serve(|_, _| reply("200 OK", &[("Cache-Control", "max-age=3600")], b"one"));
+    let f = fetcher();
+    let from = |top: &str| {
+        let mut r = FetchRequest::new(s.url("/shared.png"), Destination::Image);
+        r.top_level_url = Some(u(top));
+        r
+    };
+    get(&f, &from("https://a.test/page"));
+    // The same site (another path or port) hits the entry; another site does not see it.
+    get(&f, &from("https://a.test:8443/other"));
+    assert_eq!(s.requests(), 1);
+    get(&f, &from("https://b.test/"));
+    assert_eq!(s.requests(), 2);
+    get(&f, &from("http://a.test/"));
+    assert_eq!(s.requests(), 3);
+    // A request without a top-level URL has its own partition.
+    get(&f, &doc(s.url("/shared.png")));
+    assert_eq!(s.requests(), 4);
+    get(&f, &from("https://b.test/again"));
+    assert_eq!(s.requests(), 4);
+}
+
+#[test]
 fn a_stale_etag_response_is_revalidated_with_a_conditional_request() {
     let s = serve(|head, n| {
         if n == 0 {

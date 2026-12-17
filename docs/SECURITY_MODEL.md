@@ -883,7 +883,9 @@ documents is not consulted, by design).
   `CookieJar` (see the next item). Timeouts: connect 30 s, read 30 s, total 120 s.
 - HTTP memory cache (`lode_net::CachingFetcher`, opt-in; `lode-shell --allow-network` turns it
   on, `--no-cache` off): a private, in-memory RFC 9111 cache around any `Fetcher`, keyed by the
-  URL without fragment, `Vary`-aware, never written to disk, per wrapper (shared between views
+  request's top-level site and the URL without fragment (partitioned like browsers' caches, so
+  a page cannot probe from load times or Resource Timing whether another site loaded a resource;
+  requests without a top-level URL share one partition), `Vary`-aware, never written to disk, per wrapper (shared between views
   only if the embedder shares the `Arc<HttpCache>`). **Caps:** 8 MiB per stored body (a bigger
   response streams through unstored; only the prefix read so far plus one 16 KiB chunk is held
   while deciding), 64 MiB for all entries together (bodies, headers, keys, 128 bytes overhead
@@ -1781,10 +1783,15 @@ filter before any value leaves the network layer. After a failed check an entry 
 start and end times. All other phases and the transfer, encoded and decoded sizes are 0. This
 is stricter than Fetch for a CORS response, which hides only the times there. An opaque
 response reports status 0 and no body sizes even with timing allowed. A cache hit has
-transferSize 0, so no network transfer is implied. transferSize otherwise adds Resource
+transferSize 0, so no network transfer is implied; the HTTP cache is partitioned by top-level
+site, so a hit only reveals a load made under the same top-level site. TAO values are split as
+Fetch's "get, decode, and split" (a comma inside a quoted string does not split). transferSize otherwise adds Resource
 Timing's fixed 300 bytes instead of the real header length. A page with an opaque origin
 (`load_html`, error pages) still sends its base URL's origin as the initiator of image, sheet
-and font requests, so its entries are redacted entirely, whatever the check said.
+and font requests, so its entries are redacted entirely, whatever the check said. That
+redaction is at the top-level view's call site: frame loaders do not report entries yet, and
+whoever wires them up must pass the frame document's real origin (opaque for a sandboxed frame
+without `allow-same-origin`) instead of relying on the check alone.
 
 A view has 128 channel endpoints, up to 16 ports in a transfer and 1024 bytes per broadcast
 name. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured

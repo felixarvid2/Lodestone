@@ -32,12 +32,50 @@ use crate::origin::Origin;
 use crate::request::{CacheState, RequestMode};
 
 /// The `Timing-Allow-Origin` values of `headers` (Fetch "get, decode, and split").
-fn allow_values(headers: &[(String, String)]) -> impl Iterator<Item = &str> {
-    headers
+fn allow_values(headers: &[(String, String)]) -> impl Iterator<Item = String> {
+    let joined = headers
         .iter()
         .filter(|(n, _)| n.eq_ignore_ascii_case("timing-allow-origin"))
-        .flat_map(|(_, v)| v.split(','))
-        .map(|v| v.trim_matches([' ', '\t']))
+        .map(|(_, v)| v.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    get_decode_split(&joined).into_iter()
+}
+
+/// Fetch's "get, decode, and split" of a combined header value: commas inside an HTTP quoted
+/// string do not split, and the quotes (and backslash escapes) are removed from the value, so
+/// `"x,*,y"` is one value that matches nothing.
+fn get_decode_split(input: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut value = String::new();
+    let mut chars = input.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                // A quoted string, to its closing quote or the end of the input.
+                value.push('"');
+                while let Some(q) = chars.next() {
+                    match q {
+                        '\\' => {
+                            if let Some(e) = chars.next() {
+                                value.push(e);
+                            }
+                        }
+                        '"' => break,
+                        q => value.push(q),
+                    }
+                }
+                value.push('"');
+            }
+            ',' => values.push(std::mem::take(&mut value)),
+            c => value.push(c),
+        }
+    }
+    values.push(value);
+    values
+        .into_iter()
+        .map(|v| v.trim_matches([' ', '\t']).to_owned())
+        .collect()
 }
 
 /// How a response may be read (Fetch "response tainting").
@@ -111,7 +149,9 @@ impl TaoState {
                 o.ascii_serialization()
             }
         });
-        let pass = if allow_values(headers).any(|v| v == "*" || Some(v) == serialized.as_deref()) {
+        let pass = if allow_values(headers)
+            .any(|v| v == "*" || Some(v.as_str()) == serialized.as_deref())
+        {
             true
         } else if self.mode == RequestMode::Navigate
             && self.last.as_ref().is_some_and(|u| !self.same_as_request(u))
@@ -311,6 +351,10 @@ mod tests {
             (&["HTTPS://A.TEST"][..], false),
             (&["null"][..], false),
             (&[][..], false),
+            // A comma inside a quoted string does not split (Fetch "get, decode, and split").
+            (&["\"x,*,y\""][..], false),
+            (&["\"https://c.test,\" , *"][..], true),
+            (&["\"a\\\",*"][..], false),
         ] {
             let t = chain(RequestMode::Cors, &[("https://b.test/x", tao)]);
             assert_eq!(t.passed(), pass, "{tao:?}");
