@@ -1,18 +1,24 @@
 # The DeepSeek agent
 
 An autonomous coding agent works on Lodestone around the clock. It is the DeepSeek model, driven
-by the Claude Code CLI inside GitHub Actions, in two parallel lanes:
+by the Claude Code CLI inside GitHub Actions. It can run in parallel lanes; only `openscale` runs
+now:
 
 | Lane | Provider | Model | Schedule |
 |---|---|---|---|
 | `openscale` | the openscale API | `deepseek/deepseek-v4.1-flash` | minutes 11 and 41 |
-| `runcomputer` | the runcomputer.id API (Anthropic Messages format) | `deepseek-v4.1-flash-1214-free` (repository variable `RUNCOMPUTER_MODEL`) | minutes 26 and 56 |
+| `runcomputer` (off) | the runcomputer.id API (Anthropic Messages format) | repository variable `RUNCOMPUTER_MODEL` | none |
 
 Each lane has its own chain of runs. `choose.py` gives every backlog task to exactly one lane (a
 stable split by the task's marker key), so the two agents never take the same task, and the checks
 refuse a change that ticks another lane's task. The repository variable `DEEPSEEK_LANES` (default
-`openscale,runcomputer`) lists the lanes that run: set it to `openscale` to stop the second agent,
-and every task goes back to the first.
+`openscale`) lists the lanes that run; with one lane, every task is that lane's.
+
+The `runcomputer` lane is off since 2026-12-17: runcomputer.id withdrew the free
+`deepseek-v4.1-flash-1214-free` model, and its other models need a paid balance. To turn it back
+on, set `DEEPSEEK_LANES` to `openscale,runcomputer`, set `RUNCOMPUTER_MODEL` (for example
+`deepseek-v4.1-flash`) and the `RUNCOMPUTER_API_KEY` secret, and restore its schedule
+(`- cron: "26,56 * * * *"`) in the workflow.
 
 ## How a run works
 
@@ -23,8 +29,8 @@ also starts the next run itself (the `next` job), so the agent works continuousl
 produced nothing does not chain, and the schedule takes over. The `next` job also restarts the
 other lanes whose chain stopped (`.github/deepseek/revive.sh`): a lane with no run queued or in
 progress (run titles name the lane), with a task of its own, and whose last three runs did not all
-fail. The `runcomputer` lane's slower free model gets a 100-minute session and one repair round
-(80 minutes and two rounds for `openscale`).
+fail. The `runcomputer` lane gets a 100-minute session and one repair round (80 minutes and two
+rounds for `openscale`).
 
 1. **agent** job (read-only repository access):
    - `.github/deepseek/choose.py` decides who runs: DeepSeek by default, or **Claude** (Sonnet 5.5
