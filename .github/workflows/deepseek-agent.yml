@@ -106,7 +106,6 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      base: ${{ steps.base.outputs.sha }}
       has_change: ${{ steps.result.outputs.has_change }}
       checks: ${{ steps.result.outputs.checks }}
       mode: ${{ steps.choose.outputs.mode }}
@@ -242,10 +241,52 @@ jobs:
           path: ${{ runner.temp }}/agent-out
           retention-days: 14
 
+  # agent.sh may move a change that conflicts with main onto a newer main (agent-out/base). Agent
+  # code ran on the agent job's runner and could have changed anything there, so the new base is
+  # checked here, on a fresh runner, before review, fix and publish check it out and run its tools:
+  # it must be a main tip (main's first-parent history) that contains the run's start.
+  base:
+    needs: agent
+    if: needs.agent.outputs.has_change == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-out
+          path: ${{ runner.temp }}/agent-out
+      - id: check
+        env:
+          START: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          base="$(head -n 1 "$RUNNER_TEMP/agent-out/base" 2>/dev/null | head -c 64 || true)"
+          [ -n "$base" ] || base="$START"
+          if [ "$base" != "$START" ]; then
+            if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::The change's new base is not a commit id."
+              exit 1
+            fi
+            git init -q "$RUNNER_TEMP/main"
+            cd "$RUNNER_TEMP/main"
+            git fetch -q --no-tags --depth=500 "https://github.com/$REPO.git" main
+            if ! git rev-list --first-parent FETCH_HEAD | grep -Fx "$base" >/dev/null ||
+                ! git merge-base --is-ancestor "$START" "$base"; then
+              echo "::error::The change's new base $base is not a main tip after the start $START."
+              exit 1
+            fi
+            echo "The change was moved onto main $base to resolve conflicts." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
   # Claude reviews the change before it can be merged. Read-only, and the patch is sent to the API as
   # data (no tools, nothing executed). review.py comes from the base commit, not from the patch.
   review:
-    needs: agent
+    needs: [agent, base]
     if: needs.agent.outputs.has_change == 'true' && needs.agent.outputs.checks == 'passed'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -256,7 +297,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.agent.outputs.base }}
+          ref: ${{ needs.base.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -294,7 +335,7 @@ jobs:
   # There is no repair round. The fixed patch replaces the agent's only if its checks pass and a
   # fresh review (next job) approves it.
   fix:
-    needs: [agent, review]
+    needs: [agent, base, review]
     if: needs.review.outputs.verdict == 'request_changes'
     runs-on: ubuntu-latest
     timeout-minutes: 80
@@ -312,7 +353,7 @@ jobs:
           df -h /
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.agent.outputs.base }}
+          ref: ${{ needs.base.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -325,7 +366,7 @@ jobs:
       - name: Copy the tools, apply and guard the agent's change
         id: apply
         env:
-          BASE_SHA: ${{ needs.agent.outputs.base }}
+          BASE_SHA: ${{ needs.base.outputs.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/agent-out-fixed" "$RUNNER_TEMP/agent-tools"
           cp .github/deepseek/{PROMPT.md,checks.sh,choose.py,guard.sh,fix.sh} "$RUNNER_TEMP/agent-tools/"
@@ -340,7 +381,7 @@ jobs:
         run: npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_FIX_VERSION}"
       - name: Fix the review findings (Claude, file tools only)
         env:
-          BASE_SHA: ${{ needs.agent.outputs.base }}
+          BASE_SHA: ${{ needs.base.outputs.sha }}
           AGENT_OUT: ${{ runner.temp }}/agent-out-fixed
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools
           FIX_REVIEW: ${{ runner.temp }}/review/review.md
@@ -359,7 +400,7 @@ jobs:
         run: rustup show
       - name: Check the fixed change
         env:
-          BASE_SHA: ${{ needs.agent.outputs.base }}
+          BASE_SHA: ${{ needs.base.outputs.sha }}
           AGENT_TREE: ${{ steps.apply.outputs.tree }}
           AGENT_OUT: ${{ runner.temp }}/agent-out-fixed
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools
@@ -383,7 +424,7 @@ jobs:
   # Reviews the fixed change again, the same way as `review` (read-only, the patch as data, review.py
   # from the base commit). The PR body gets both reviews.
   rereview:
-    needs: [agent, fix]
+    needs: [agent, base, fix]
     if: needs.fix.result == 'success' && needs.fix.outputs.checks == 'passed' && needs.fix.outputs.has_change == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -394,7 +435,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.agent.outputs.base }}
+          ref: ${{ needs.base.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -437,10 +478,10 @@ jobs:
   # Fresh runner with write access. It applies the patch as data and never runs agent-written code;
   # the full CI runs on the pushed branch in ci.yml with read-only access.
   publish:
-    needs: [agent, review, fix, rereview]
+    needs: [agent, base, review, fix, rereview]
     # Runs even if the review job failed: then the verdict is empty, treated as `error`, and the PR
     # is left open for a person instead of being merged.
-    if: always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true'
+    if: always() && needs.agent.result == 'success' && needs.base.result == 'success' && needs.agent.outputs.has_change == 'true'
     runs-on: ubuntu-latest
     # Up to three CI rounds of about 40 minutes each; publish.sh starts the last round only before
     # PUBLISH_RETEST_BEFORE_MIN, so the job ends on its own well before this timeout.
@@ -453,7 +494,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.agent.outputs.base }}
+          ref: ${{ needs.base.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -481,7 +522,7 @@ jobs:
       - name: Guard, push, open the PR, run CI and merge
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ needs.agent.outputs.base }}
+          BASE_SHA: ${{ needs.base.outputs.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MODE: ${{ needs.agent.outputs.mode }}
           NEXT_TASK: ${{ needs.agent.outputs.task }}
