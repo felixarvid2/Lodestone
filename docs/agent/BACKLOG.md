@@ -3994,10 +3994,15 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   ways, nested, `@media` / `@layer`, a `::before` box, first load, a frame at load and on
   insertion, CSSOM, `content-visibility`), the parser and the per-pass cap in `lode-css`;
   starting styles and `allow-discrete` in the restyle and relayout fuzzers.
+  An element under a `display: none` ancestor does not start from its starting style.
   Remaining: the descendants of an element shown from `display: none` are not restyled by the
   change, so they do not transition from their starting styles (they keep their stored style
   as a before-change style when they are restyled later); a generated box set to
-  `display: none` is not kept rendered by `allow-discrete`.
+  `display: none` is not kept rendered by `allow-discrete`. Not checked yet: the first styles
+  are decided when the page is built, so `@starting-style` rules of a `<link>` sheet still
+  loading then probably do not fade elements in at load (the sheet's arrival is a full restyle
+  with the first styles as before-change styles); a test like `async_stylesheets.rs` would
+  tell.
 - [ ] `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size()` in sizing
   properties: transitions between a length and `auto`, `min-content`, `max-content` or
   `fit-content` when allowed, interpolating through `calc-size()`. Tests for the computed value,
