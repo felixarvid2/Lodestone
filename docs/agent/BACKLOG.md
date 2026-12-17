@@ -3852,6 +3852,12 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   from them (`lodestone/src/transitions.rs`), together with `transition-behavior: allow-discrete`
   for `display` and `content-visibility` as CSS Transitions 2 says. Tests through the transition
   machinery for a fade-in on insertion and on `display` change.
+  Done (claude session, transitions follow-ups): the hiding direction of `display` with
+  `allow-discrete` (an element set to `display: none` stays rendered until its `display`
+  transition ends; tests in `lodestone/tests/transitions.rs` and `incremental_layout.rs`).
+  Remaining: `@starting-style` itself (parsing at top level and nested, and the starting style
+  as the before-change style of an inserted or newly shown element), the showing direction of
+  `display`, and `content-visibility` with `allow-discrete`.
 - [ ] `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size()` in sizing
   properties: transitions between a length and `auto`, `min-content`, `max-content` or
   `fit-content` when allowed, interpolating through `calc-size()`. Tests for the computed value,

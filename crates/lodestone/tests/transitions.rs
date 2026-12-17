@@ -654,7 +654,8 @@ fn display_none_with_allow_discrete_waits_for_the_fade_out() {
         };
         let mut v = load(
             &format!(
-                "<body style='margin:0'><div id=a style='{}'></div><div style='height:50px;\
+                "<body style='margin:0'><div id=a style='{}'><div style='margin-left:100px;\
+                 height:50px;background:rgb(0,255,0)'></div></div><div style='height:50px;\
                  background:rgb(0,0,255)'></div>",
                 style("")
             ),
@@ -679,6 +680,12 @@ fn display_none_with_allow_discrete_waits_for_the_fade_out() {
             px(&v.render(), 10, 10)
         );
         assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]));
+        // The child fades with it.
+        assert!(
+            near(px(&v.render(), 150, 10), [128, 255, 128, 255]),
+            "{:?}",
+            px(&v.render(), 150, 10)
+        );
         v.pump(t0 + ms(900));
         assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]));
         let status = v.pump(t0 + ms(1000));

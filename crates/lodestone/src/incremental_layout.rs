@@ -3340,6 +3340,68 @@ fn a_reinserted_element_does_not_transition_from_its_old_style() {
     verify(&v, 0);
 }
 
+/// An overflowed mutation log does not say what was inserted: elements with running
+/// transitions keep them, the others start none in that update.
+#[test]
+fn an_overflowed_mutation_log_keeps_running_transitions() {
+    let html = format!(
+        "<style>a {{ color: rgb(0, 0, 200); transition: color 1s linear }}</style>\
+         <a href=#x id=a>a</a><a href=#y id=b>b</a><div id=many>{}</div>",
+        "<i></i>".repeat(100)
+    );
+    let mut v = loaded(&html);
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        d.set_attribute(a, "style", "color: rgb(200, 0, 0)");
+    });
+    v.pump(t0 + Duration::from_millis(10));
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 1);
+    v.mutate(|d| {
+        let many = d.element_by_id("many").unwrap();
+        for i in 0..(lode_dom::MIN_MUTATION_LOG_CAP + 10) {
+            d.set_attribute(many, "title", &i.to_string());
+        }
+        let b = d.element_by_id("b").unwrap();
+        d.set_attribute(b, "style", "color: rgb(0, 200, 0)");
+    });
+    v.pump(t0 + Duration::from_millis(20));
+    assert_eq!(
+        v.page.as_ref().unwrap().transitions.running(),
+        1,
+        "a runs, b did not start"
+    );
+    verify(&v, 0);
+}
+
+/// Hiding with a `display` transition keeps the element and its children laid out, as a full
+/// style and layout with the same animated values would.
+#[test]
+fn a_display_transition_keeps_the_subtree_exact() {
+    let mut v = loaded(
+        "<div id=t style='opacity:1;transition:opacity 1s linear, display 1s allow-discrete'>\
+         <p>child <b>text</b></p></div><p>after</p>",
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let t = d.element_by_id("t").unwrap();
+        d.set_attribute(
+            t,
+            "style",
+            "display:none;opacity:0;transition:opacity 1s linear, display 1s allow-discrete",
+        );
+    });
+    v.pump(t0);
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 2);
+    v.pump(t0 + Duration::from_millis(500));
+    verify(&v, 1);
+    v.pump(t0 + Duration::from_millis(1000));
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 0);
+    verify(&v, 2);
+}
+
 /// However many elements an update takes out of the tree (there was a cap of 65 536 noted
 /// removals), one that comes back starts without a before-change style.
 #[test]

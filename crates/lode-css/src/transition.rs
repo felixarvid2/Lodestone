@@ -64,8 +64,9 @@
 //!   value, and so does a value that depends on an animated one (`currentcolor`, `em`).
 //! - `currentcolor` in `box-shadow` resolves against the element's own colour when it starts.
 //! - An overflowed mutation log (see `lode_dom::MutationBatch::overflowed`) does not say what was
-//!   inserted: every element is then treated as inserted, so no transition starts in that update
-//!   and the running ones of the elements it examines are cancelled.
+//!   inserted: every element without running transitions is then treated as inserted, so no
+//!   transition starts on one in that update; elements with running transitions keep them (and
+//!   start or retarget as usual), even one that was in fact moved.
 //!
 //! # Caps
 //!
@@ -1798,8 +1799,10 @@ impl Transitions {
                 (false, false)
             };
             // Inserted since the last style change: no before-change style, and what ran before
-            // it left its old place is cancelled (it gets a fresh record below).
-            let back = connected && (fresh || all_inserted);
+            // it left its old place is cancelled (it gets a fresh record below). After an
+            // overflowed log, elements with running transitions keep them (most were not moved).
+            let running_here = || self.records.get(&el).is_some_and(|r| !r.running.is_empty());
+            let back = connected && (fresh || (all_inserted && !running_here()));
             if back && self.records.contains_key(&el) {
                 gone.push(el);
                 self.forget_gone(doc, &mut gone, now, &mut changed);
@@ -1835,6 +1838,7 @@ impl Transitions {
                 }
             }
             let base = |p: Prop| styles.anim_base(el, p).cloned().or_else(|| read(style, p));
+            let hides = base(Prop::Display) == Some(AnimValue::Display(Display::None));
             // A style with `display: none` (as shown, the animated values applied) is not a
             // before-change style: the element was not rendered.
             let prev = previous
@@ -1933,6 +1937,11 @@ impl Transitions {
             self.running -= before - rec.running.len();
             touched |= before != rec.running.len();
             rec.after = new_after;
+            // Hidden without a running `display` transition (none started: no duration, a
+            // cap): it leaves the transitions now, as any `display: none` element.
+            if hides && !rec.running.iter().any(|r| r.prop == Prop::Display) {
+                gone.push(el);
+            }
             // An element without a transition style and without running transitions needs no
             // record.
             if ts.is_none() && rec.running.is_empty() {

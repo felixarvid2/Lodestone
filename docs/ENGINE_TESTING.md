@@ -137,8 +137,10 @@ times and checks pixels (the colour half way through a 1 s transition, a reverse
 delays and `steps()`, opacity and width), the wakeup of one frame, and with scripting the order
 and details of `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` and
 the animated value `getComputedStyle` returns, transitions inside `<iframe>` documents (their
-pixels, their events, and no wakeup once the frame navigates or is removed), and a container
-query that flips while its container's width transitions. `incremental_layout.rs` checks that every frame of
+pixels, their events, and no wakeup once the frame navigates or is removed), a container
+query that flips while its container's width transitions, and `display: none` with a
+`display` transition (`allow-discrete`) that keeps the element and its children rendered until
+the fade ends. `incremental_layout.rs` checks that every frame of
 a width transition equals a full style and layout with the same animated values (block reuse
 and the block cache stay exact) and that a finished transition leaves exactly the after-change
 style. Timing functions and interpolation have unit tests in `lode-css` (`transition.rs`).
