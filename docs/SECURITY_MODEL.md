@@ -2525,8 +2525,11 @@ these facts:
   completion, then the filtered head (`HEADERS_RECEIVED`), then body byte counts, at most
   one per 50 ms and 64 per request, never the final count. They travel in the completion
   channel, so none follows a completion, an abort or `View::stop`. A request that fails
-  (preflight, CORS, redirect or credentials) gets no head, no byte count and no upload
-  completion: script sees `error`/`loadend` with 0 and 0, also on `xhr.upload`. Upload
+  before its final response is accepted (preflight, CORS, redirect, credentials or a
+  declared length over the 2 MiB cap) gets no head, no byte count and no upload
+  completion: script sees `error`/`loadend` with 0 and 0, also on `xhr.upload`. An accepted
+  response whose body later overruns the cap or the deadline may have shown its head and
+  partial counts first, as in browsers; its bytes are never exposed. Upload
   completion is reported once the response is accepted, not when the last byte leaves, so
   its timing reveals nothing about a response script may not read.
   It cannot make synchronous requests. Responses are capped at 2 MiB after decompression. Script header

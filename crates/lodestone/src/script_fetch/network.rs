@@ -176,6 +176,11 @@ impl Client {
         let (mut response, body, mut timing) = self
             .open(req, source, csp, cancel, preflight)
             .map_err(|_| Failure::Network)?;
+        // A declared length over the cap (or an expired deadline) fails before script hears
+        // of the head, as without notifications.
+        if let Some(body) = &body {
+            body.check_body_budget().map_err(|_| Failure::Network)?;
+        }
         let notify = notify.filter(|_| response.kind != "opaque");
         if let Some(notify) = &notify {
             if uploading {

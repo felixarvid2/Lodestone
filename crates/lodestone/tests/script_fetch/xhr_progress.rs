@@ -323,6 +323,25 @@ fn responses_that_fail_cors_report_no_head_size_or_upload_completion() {
 }
 
 #[test]
+fn oversized_responses_report_no_head_or_progress() {
+    big_stack(|| {
+        // Declared over the 2 MiB cap: refused before the head is announced.
+        let served = Served::new(|_, _| {
+            Some(FetchResponse::new(
+                200,
+                vec![("Content-Length".into(), (3 << 20).to_string())],
+                Box::new(Cursor::new(vec![b'x'; 1000])),
+            ))
+        });
+        let mut v = page(served);
+        assert_eq!(
+            run(&mut v, "request('GET','/declared',null,false)"),
+            ["xhr:loadstart:0:0:false rs4:0 xhr:error:0:0:false xhr:loadend:0:0:false"]
+        );
+    });
+}
+
+#[test]
 fn redirects_preflight_each_cross_origin_hop_and_deny_without_progress() {
     big_stack(|| {
         let served = Served::new(|req, _| {
