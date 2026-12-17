@@ -45,6 +45,8 @@ fn schedule(
     if !can_submit(shared, id)? {
         return Ok(JsValue::undefined());
     }
+    // A page over its navigation quota reads no files.
+    nav(shared)?.borrow().check_quota(shared)?;
     // Snapshot the selected files with the rest of the entry list, now.
     let files = form_files::for_submission(ctx, shared, id, button);
     schedule_entries(shared, id, button, None, files)
@@ -71,6 +73,7 @@ pub(in crate::dom) fn edited(args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     if !can_submit(&s, id)? {
         return Ok(JsValue::undefined());
     }
+    nav(&s)?.borrow().check_quota(&s)?;
     let multipart = forms::is_multipart_post(&*s.doc()?, id, button);
     let files = if multipart {
         edited_files(ctx, args.get(4), entries.len())

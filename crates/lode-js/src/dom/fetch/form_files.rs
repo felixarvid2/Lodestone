@@ -9,8 +9,8 @@
 //!
 //! The work is bounded before it is done: at most [`MAX_FORM_PARTS`] files and at most
 //! [`MAX_REQUEST_BODY_BYTES`] of file bytes, names and types together; reading stops at the
-//! first file over either budget and the submission is refused. One Blob read is itself capped at
-//! 1 MiB by the Blob reader.
+//! first file over either budget and the submission is refused. The Blob reader refuses a Blob
+//! larger than the remaining byte budget before it copies it, so no submission copies more.
 
 use super::{MAX_FORM_PARTS, MAX_REQUEST_BODY_BYTES};
 use crate::dom::{Shared, devices::selection, web};
@@ -86,8 +86,10 @@ pub(in crate::dom) fn read_file(
     value: &JsValue,
     budget: &mut Budget,
 ) -> Result<Option<SelectedFile>, FormFilesError> {
-    // The reader refuses (throws) above 1 MiB before it copies anything.
-    let record = web::blob_bytes(&JsValue::undefined(), &[value.clone(), true.into()], ctx)
+    // The reader refuses (throws) a Blob larger than the remaining byte budget (at most 1 MiB)
+    // before it copies anything, so one submission never copies more than its budget.
+    let limit = JsValue::from(budget.bytes as f64);
+    let record = web::blob_bytes(&JsValue::undefined(), &[value.clone(), limit], ctx)
         .map_err(|_| FormFilesError::TooLarge)?;
     let Some(record) = record.as_object() else {
         return Ok(None);
