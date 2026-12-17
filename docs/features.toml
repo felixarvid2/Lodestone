@@ -783,7 +783,7 @@ note = "Live form, label and option collections, selectedness, values, attribute
 [[category.feature]]
 name = "Editing, clipboard, drag and fullscreen"
 status = "partial"
-note = "Boundary events for mouse and pointer input, auxclick, editable hosts, designMode, selection painting, text commands, clipboard events and in-page drags. Clipboard writes and fullscreen require trusted input and a host grant. Headless permissions are denied."
+note = "Boundary events for mouse and pointer input, auxclick, editable hosts, designMode, selection painting, text commands, clipboard events and in-page drags. Clipboard writes and fullscreen require trusted input and a host grant. Transient user activation follows HTML across frames: a gesture activates its window, its ancestors and its same-origin descendants, and one use consumes it in the whole frame tree. Headless permissions are denied."
 
 [[category.feature]]
 name = "Constraint validation"

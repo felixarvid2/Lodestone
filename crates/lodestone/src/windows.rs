@@ -9,11 +9,18 @@
 //! (`Origin` values, never URLs: a sandboxed `srcdoc` frame has its parent's URL and an opaque
 //! origin). A window whose document was replaced or whose frame was removed is gone: work for it
 //! is dropped.
+//!
+//! The tree also keeps each window's user activation (HTML "user activation"): a gesture in a
+//! document activates its window, every ancestor and every same-origin descendant, and the first
+//! API that uses transient activation consumes it in every window of the tree (see
+//! [`WindowTree::notify_activation`] and [`WindowTree::consume_activation`]). Host grants are
+//! still asked with the requesting window's own origin.
 
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use lode_dom::NodeId;
@@ -53,7 +60,16 @@ struct Entry {
     /// The iframe element in the parent's document that shows this window.
     iframe: Option<NodeId>,
     origin: Origin,
+    /// The window's last activation timestamp (HTML "user activation"): `None` before the
+    /// first activation (positive infinity) and after a consumption (negative infinity);
+    /// `sticky` tells those two apart.
+    activated_at: Option<Instant>,
+    sticky: bool,
 }
+
+/// How long an activation stays transient (HTML "transient activation duration"). The same
+/// five seconds the context-local fallback in `lode_js` uses.
+pub(crate) const TRANSIENT_ACTIVATION: Duration = Duration::from_secs(5);
 
 /// Something to deliver to a window's context.
 pub(crate) enum Work {
@@ -138,6 +154,8 @@ impl WindowTree {
                 parent: parent.map(|p| p.0),
                 iframe: parent.map(|p| p.1),
                 origin,
+                activated_at: None,
+                sticky: false,
             },
         );
         if parent.is_none() {
@@ -150,6 +168,116 @@ impl WindowTree {
             tree: tree.clone(),
             id,
         }
+    }
+
+    /// The top-level window `id` belongs to, through its parents; `None` for a window that is
+    /// gone or whose chain is broken (a frame of a document that was replaced).
+    fn top_of(&self, mut id: WindowId) -> Option<WindowId> {
+        // A chain is at most as long as the tree is large; guard against a cycle anyway.
+        for _ in 0..=self.windows.len() {
+            match self.windows.get(&id)?.parent {
+                Some(parent) => id = parent,
+                None => return (self.top == Some(id)).then_some(id),
+            }
+        }
+        None
+    }
+
+    /// Whether `ancestor` is a proper ancestor of `id`.
+    fn is_ancestor(&self, ancestor: WindowId, mut id: WindowId) -> bool {
+        for _ in 0..=self.windows.len() {
+            match self.windows.get(&id).and_then(|e| e.parent) {
+                Some(parent) if parent == ancestor => return true,
+                Some(parent) => id = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// HTML "activation notification" for a user gesture dispatched in the document of `id`
+    /// at `now`: the window itself, every ancestor window (whatever its origin) and every
+    /// descendant window whose origin is same origin with `id`'s get `now` as their last
+    /// activation timestamp. An opaque origin is same origin with nothing here, not even a copy
+    /// of itself (stricter than the standard, which lets an `about:srcdoc` child of an opaque
+    /// document share its origin). A window that is gone or not in the current top-level
+    /// window's tree activates nothing.
+    pub(crate) fn notify_activation(&mut self, id: WindowId, now: Instant) {
+        if self.top_of(id).is_none() {
+            return;
+        }
+        let Some(origin) = self.windows.get(&id).map(|e| e.origin.clone()) else {
+            return;
+        };
+        let mut chosen = vec![id];
+        let mut up = id;
+        while let Some(parent) = self.windows.get(&up).and_then(|e| e.parent) {
+            if chosen.contains(&parent) {
+                break;
+            }
+            chosen.push(parent);
+            up = parent;
+        }
+        if !origin.is_opaque() {
+            chosen.extend(
+                self.windows
+                    .iter()
+                    .filter(|&(&w, e)| {
+                        !e.origin.is_opaque()
+                            && e.origin.same_origin(&origin)
+                            && self.is_ancestor(id, w)
+                    })
+                    .map(|(&w, _)| w),
+            );
+        }
+        for w in chosen {
+            if let Some(e) = self.windows.get_mut(&w) {
+                e.activated_at = Some(now);
+                e.sticky = true;
+            }
+        }
+    }
+
+    /// Whether the window `id` has transient activation at `now`; a gone window has none.
+    pub(crate) fn transient_activation(&self, id: WindowId, now: Instant) -> bool {
+        self.windows
+            .get(&id)
+            .and_then(|e| e.activated_at)
+            .is_some_and(|at| now.saturating_duration_since(at) < TRANSIENT_ACTIVATION)
+    }
+
+    /// Whether the window `id` has sticky activation (`hasBeenActive`).
+    pub(crate) fn sticky_activation(&self, id: WindowId) -> bool {
+        self.windows.get(&id).is_some_and(|e| e.sticky)
+    }
+
+    /// HTML "consume user activation" by an API that needs transient activation in `id`'s
+    /// context: returns whether `id` had transient activation at `now`, and if it had, every
+    /// window of its top-level window's tree (every origin) loses its transient activation and
+    /// keeps its sticky activation. Without transient activation nothing changes.
+    pub(crate) fn consume_activation(&mut self, id: WindowId, now: Instant) -> bool {
+        if !self.transient_activation(id, now) {
+            return false;
+        }
+        let Some(top) = self.top_of(id) else {
+            // Not in the current tree: it had a stamp, but can consume only its own.
+            if let Some(e) = self.windows.get_mut(&id) {
+                e.activated_at = None;
+            }
+            return false;
+        };
+        let tree: Vec<WindowId> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|&w| self.top_of(w) == Some(top))
+            .collect();
+        for w in tree {
+            if let Some(e) = self.windows.get_mut(&w) {
+                e.activated_at = None;
+            }
+        }
+        true
     }
 
     fn push(&mut self, work: Work) {
@@ -426,6 +554,26 @@ impl WindowsHost for ContextWindows {
         emit(origin.clone());
         handler(&crate::ViewEvent::WebPermission { origin, request })
     }
+    fn notify_activation(&self) -> bool {
+        self.tree
+            .borrow_mut()
+            .notify_activation(self.own, Instant::now());
+        true
+    }
+    fn activation(&self) -> Option<(bool, bool)> {
+        let t = self.tree.borrow();
+        Some((
+            t.transient_activation(self.own, Instant::now()),
+            t.sticky_activation(self.own),
+        ))
+    }
+    fn consume_activation(&self) -> Option<bool> {
+        Some(
+            self.tree
+                .borrow_mut()
+                .consume_activation(self.own, Instant::now()),
+        )
+    }
     fn reserve_dialog(&self) -> bool {
         let mut t = self.tree.borrow_mut();
         if t.dialogs >= 8 || !t.windows.contains_key(&self.own) {
@@ -483,5 +631,176 @@ impl WindowsHost for ContextWindows {
             sender_origin,
             data,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn origin(s: &str) -> Origin {
+        Origin::of(&url::Url::parse(s).unwrap())
+    }
+
+    /// top (a) > [same (a) > deep (a)], [cross (b) > back (a), cross_child (b)], [sandboxed (opaque)]
+    struct Fixture {
+        tree: Tree,
+        top: WindowHandle,
+        same: WindowHandle,
+        deep: WindowHandle,
+        cross: WindowHandle,
+        back: WindowHandle,
+        cross_child: WindowHandle,
+        sandboxed: WindowHandle,
+    }
+
+    fn fixture() -> Fixture {
+        let tree = WindowTree::new_tree();
+        let a = origin("https://a.test/");
+        let b = origin("https://b.test/");
+        let top = WindowTree::register(&tree, None, a.clone());
+        let root = lode_dom::Document::new().root();
+        let n = |_: u8| root;
+        let same = WindowTree::register(&tree, Some((top.id(), n(1))), a.clone());
+        let deep = WindowTree::register(&tree, Some((same.id(), n(1))), a.clone());
+        let cross = WindowTree::register(&tree, Some((top.id(), n(2))), b.clone());
+        let back = WindowTree::register(&tree, Some((cross.id(), n(1))), a);
+        let cross_child = WindowTree::register(&tree, Some((cross.id(), n(2))), b);
+        let sandboxed = WindowTree::register(&tree, Some((top.id(), n(3))), Origin::opaque());
+        Fixture {
+            tree,
+            top,
+            same,
+            deep,
+            cross,
+            back,
+            cross_child,
+            sandboxed,
+        }
+    }
+
+    impl Fixture {
+        fn active(&self, now: Instant) -> Vec<bool> {
+            let t = self.tree.borrow();
+            [
+                &self.top,
+                &self.same,
+                &self.deep,
+                &self.cross,
+                &self.back,
+                &self.cross_child,
+                &self.sandboxed,
+            ]
+            .iter()
+            .map(|w| t.transient_activation(w.id(), now))
+            .collect()
+        }
+    }
+
+    #[test]
+    fn a_gesture_activates_same_origin_descendants_only() {
+        let f = fixture();
+        let now = Instant::now();
+        f.tree.borrow_mut().notify_activation(f.top.id(), now);
+        // The same-origin grandchild under a cross-origin child is activated (the standard
+        // filters each descendant by origin); the cross-origin and opaque children are not.
+        assert_eq!(f.active(now), [true, true, true, false, true, false, false]);
+    }
+
+    #[test]
+    fn a_gesture_in_a_frame_activates_its_ancestors_and_not_its_siblings() {
+        let f = fixture();
+        let now = Instant::now();
+        f.tree.borrow_mut().notify_activation(f.back.id(), now);
+        assert_eq!(
+            f.active(now),
+            [true, false, false, true, true, false, false]
+        );
+        let f = fixture();
+        f.tree.borrow_mut().notify_activation(f.cross.id(), now);
+        assert_eq!(
+            f.active(now),
+            [true, false, false, true, false, true, false]
+        );
+        let f = fixture();
+        f.tree.borrow_mut().notify_activation(f.sandboxed.id(), now);
+        assert_eq!(
+            f.active(now),
+            [true, false, false, false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn an_opaque_origin_is_same_origin_with_nothing_even_a_copy_of_itself() {
+        let tree = WindowTree::new_tree();
+        let o = Origin::opaque();
+        let top = WindowTree::register(&tree, None, o.clone());
+        let iframe = lode_dom::Document::new().root();
+        let child = WindowTree::register(&tree, Some((top.id(), iframe)), o);
+        let now = Instant::now();
+        tree.borrow_mut().notify_activation(top.id(), now);
+        assert!(tree.borrow().transient_activation(top.id(), now));
+        assert!(!tree.borrow().transient_activation(child.id(), now));
+    }
+
+    #[test]
+    fn consumption_in_one_window_consumes_in_the_whole_tree_and_keeps_sticky() {
+        let f = fixture();
+        let now = Instant::now();
+        f.tree.borrow_mut().notify_activation(f.top.id(), now);
+        f.tree
+            .borrow_mut()
+            .notify_activation(f.cross_child.id(), now);
+        assert_eq!(f.active(now), [true, true, true, true, true, true, false]);
+        // A cross-origin frame's API consumes the activation of the whole tree.
+        assert!(
+            f.tree
+                .borrow_mut()
+                .consume_activation(f.cross_child.id(), now)
+        );
+        assert_eq!(f.active(now), [false; 7]);
+        let t = f.tree.borrow();
+        for w in [&f.top, &f.same, &f.deep, &f.cross, &f.back, &f.cross_child] {
+            assert!(t.sticky_activation(w.id()));
+        }
+        assert!(!t.sticky_activation(f.sandboxed.id()));
+        drop(t);
+        // Only once.
+        assert!(!f.tree.borrow_mut().consume_activation(f.top.id(), now));
+        // A window without transient activation consumes nothing of the others.
+        let f = fixture();
+        f.tree.borrow_mut().notify_activation(f.cross.id(), now);
+        assert!(!f.tree.borrow_mut().consume_activation(f.same.id(), now));
+        assert!(f.tree.borrow().transient_activation(f.top.id(), now));
+    }
+
+    #[test]
+    fn transient_activation_expires_after_five_seconds() {
+        let f = fixture();
+        let now = Instant::now();
+        f.tree.borrow_mut().notify_activation(f.top.id(), now);
+        let later = now + TRANSIENT_ACTIVATION - Duration::from_millis(1);
+        assert!(f.tree.borrow().transient_activation(f.same.id(), later));
+        let expired = now + TRANSIENT_ACTIVATION;
+        assert!(!f.tree.borrow().transient_activation(f.same.id(), expired));
+        assert!(!f.tree.borrow().transient_activation(f.top.id(), expired));
+        assert!(!f.tree.borrow_mut().consume_activation(f.top.id(), expired));
+        assert!(f.tree.borrow().sticky_activation(f.same.id()));
+    }
+
+    #[test]
+    fn a_gone_window_and_a_stale_tree_activate_nothing() {
+        let f = fixture();
+        let now = Instant::now();
+        let gone = f.deep.id();
+        drop(f.deep);
+        f.tree.borrow_mut().notify_activation(gone, now);
+        assert!(!f.tree.borrow().transient_activation(f.top.id(), now));
+        // A new page replaces the top: the old page's frames are no longer in its tree.
+        let new_top = WindowTree::register(&f.tree, None, origin("https://a.test/"));
+        f.tree.borrow_mut().notify_activation(f.same.id(), now);
+        assert!(!f.tree.borrow().transient_activation(f.same.id(), now));
+        f.tree.borrow_mut().notify_activation(new_top.id(), now);
+        assert!(!f.tree.borrow().transient_activation(f.top.id(), now));
     }
 }
