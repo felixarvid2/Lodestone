@@ -128,6 +128,9 @@ fn elements_present_at_the_first_style_transition_from_their_starting_style() {
     // before-change style for them (there was none), so the starting style is used; the
     // spec's example transitions an `h1` "when it is initially rendered".
     let mut v = load(&format!("{FADE}<div class=f></div>"), false);
+    // The load ran the rendering update the transitions need: nothing waits, and the layout
+    // and display list are those of the start values.
+    v.debug_check_incremental_layout().unwrap();
     // The first frame already shows the starting value (no flash of the final one).
     assert!(
         near(px(&v.render(), 10, 10), RED),

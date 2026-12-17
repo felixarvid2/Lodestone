@@ -1783,8 +1783,9 @@ p:nth-child(odd of .cap) { text-indent: 4px } [data-k] p { font-size: 12.5px }
 
 /// `transition` declarations with short durations and delays (some negative) on the common
 /// elements and on generated boxes (`::before`, `::after`, `::marker`), for the properties the
-/// classes of [`RELAYOUT_CSS`] change (and a class that takes a `::before` away): added to some
-/// [`relayout_doc`] documents only.
+/// classes of [`RELAYOUT_CSS`] change (and a class that takes a `::before` away), and
+/// `@starting-style` rules (top level, nested, in `@media`) that inserted, shown and first-styled
+/// elements and boxes transition from: added to some [`relayout_doc`] documents only.
 pub const RELAYOUT_TRANSITION_CSS: &str = "
 p, li, section, article, span, em, b, div { transition: width 40ms linear, margin-bottom 30ms \
 10ms, padding 25ms ease-in, letter-spacing 35ms -10ms steps(3), word-spacing 30ms, text-indent \
@@ -1795,6 +1796,10 @@ visibility 30ms, margin-left 15ms }
 30ms, color 25ms linear, word-spacing 20ms 5ms, font-size 30ms -5ms, padding-left 20ms }
 .ls::before, .ls::after { letter-spacing: 2.5px } .up::before { color: red; padding-left: 3px }
 .ws::after { word-spacing: 4px } .big::marker { font-size: 22px } .low::before { content: none }
+@starting-style { p, li, div { opacity: .3; margin-bottom: 7px } .bef::before, li::marker { \
+color: blue; letter-spacing: 3px } }
+span { @starting-style { letter-spacing: 3px; padding: 2px } }
+@media (min-width: 1px) { @starting-style { section, article { width: 10px; text-indent: 4px } } }
 ";
 
 /// `transition: all` on every element and generated box: added to some [`relayout_doc`]
