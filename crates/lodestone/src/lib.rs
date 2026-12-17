@@ -777,6 +777,8 @@ pub enum ViewEvent {
     /// unsupported `enctype`, a `POST` to a scheme other than `http(s)`, a body over the limit,
     /// ...). The page stays as it is. Accepted submissions are visible as the usual
     /// `NavigationStarted` (cause [`NavigationCause::FormSubmit`]) and need no event of their own.
+    /// For a form inside a frame document `form` is the page's `<iframe>` that holds it (the
+    /// outermost one); a submission into a frame starts no navigation of the view.
     FormSubmissionBlocked {
         form: NodeHandle,
         reason: SubmissionBlocked,

@@ -51,7 +51,10 @@ fn iframe(attrs: &str) -> String {
 }
 
 /// The page `https://a.test/page` (`body`), and blue results at `a.test` and `b.test`.
-fn mock(body: &str, extra: &[(&str, &[(&str, &str)], String)]) -> Arc<MockFetcher> {
+/// A document a test serves: URL, extra headers and body.
+type Served<'a> = (&'a str, &'a [(&'a str, &'a str)], String);
+
+fn mock(body: &str, extra: &[Served<'_>]) -> Arc<MockFetcher> {
     let mock = Arc::new(MockFetcher::new());
     let html = [("Content-Type", "text/html")];
     mock.respond("https://a.test/page", 200, &html, doc(body).as_bytes());
@@ -596,4 +599,28 @@ fn request_submit_from_a_frame_script_submits_under_the_frames_rules() {
         let _ = events(&mut v);
         assert_eq!(url(&v), "https://a.test/result?x=1");
     });
+}
+
+#[test]
+fn a_frame_posts_redirects_stay_under_the_submitters_form_action() {
+    let page = format!(
+        "<meta http-equiv=Content-Security-Policy content=\"form-action 'self'\">{}\
+         <form action=/redirect method=post target=f><input type=hidden name=x value=1>\
+         <button style='position:absolute;left:150px;top:0;width:50px;height:50px;border:0'>go</button></form>",
+        iframe("name=f src=/frame")
+    );
+    let mock = mock(&page, &[("https://a.test/frame", &[], solid("red"))]);
+    mock.respond(
+        "https://a.test/redirect",
+        307,
+        &[("Location", "https://b.test/result")],
+        b"",
+    );
+    let mut v = open(&mock, false);
+    click(&mut v, 160.0, 10.0);
+    let _ = events(&mut v);
+    assert_eq!(calls_to(&mock, "/redirect").len(), 1);
+    // The hop is refused: the frame is left empty (a blocked navigation), nothing reaches b.test.
+    assert!(calls_to(&mock, "/result").is_empty());
+    assert_eq!(url(&v), "https://a.test/page");
 }

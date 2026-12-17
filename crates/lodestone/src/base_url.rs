@@ -5,8 +5,8 @@
 //! (the fallback base URL). It is used for `<img src>`, `<link href>`, `<a href>` and the
 //! `@import` and `url()` of `<style>` elements and `style` attributes. When that `href` does not
 //! parse, or its scheme is `data` or `javascript`, the base is the document URL: later `<base>`
-//! elements are not tried. The `target` attribute of `<base>` is not used. The fragment of the
-//! base is dropped by URL resolution.
+//! elements are not tried. The `target` attribute of `<base>` is read by `submit::base_target`
+//! (the target of links and forms). The fragment of the base is dropped by URL resolution.
 //!
 //! The base is recomputed by the rendering update when a mutation can change it (a child list
 //! change, an `href` change or an overflowed log); a change re-resolves the images and rebuilds

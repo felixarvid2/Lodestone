@@ -37,7 +37,9 @@
 //! supported). Keyboard focus and activation are in the `keyboard` module; a pointer press focuses
 //! the nearest focusable element or clears focus. A link inside an `<iframe>`'s document is
 //! followed the same way (hover, cursor and click; the `frames` module has the `target` rules);
-//! a `target` on a link of the page that names an `<iframe>` navigates that frame. Not done:
+//! a `target` on a link of the page (else the document's `<base target>`) that names an
+//! `<iframe>` navigates that frame. A press and release on a submit button inside a frame's
+//! document submits its form (see the `submit` module). Not done:
 //! `target` names other than `_blank` and the names of the page's frames, `rel`, downloads,
 //! drag, touch. Presses on overlay scrollbars belong to the
 //! `scrollbar` module and never reach the content.

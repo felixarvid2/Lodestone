@@ -24,13 +24,34 @@
 //! override the form's `action`, `method` and `enctype`. The method is `get` (default and for
 //! every unknown value) or `post`; `dialog` is not supported (refused). The action is resolved
 //! against the document base URL; an empty or missing action is the document URL. The target is
-//! the submitter's `formtarget`, else the form's `target` (`<base target>` is not read): a `GET`
-//! whose target names an `<iframe name>` of the page (`View::named_frame`; the keywords never
-//! do) loads in that frame, after the CSP `form-action` check, through every check of a frame
-//! navigation (URL policy and mixed content, `frame-src`, `X-Frame-Options`, the embedder's
-//! policy, the caps); see the `frames` module. Every other submission (a `POST`, `_self`,
-//! `_parent`, `_top`, `_blank`, an unknown name) navigates this view, so a form never opens
-//! another view. Only `http`, `https`, `file` (when
+//! the submitter's `formtarget`, else the form's `target`, else the `target` of the document's
+//! first `<base target>`: a submission whose target names an `<iframe name>` of the page
+//! (`View::named_frame`; the keywords never do) loads in that frame, after the CSP `form-action`
+//! check, through every check of a frame navigation (URL policy and mixed content, `frame-src`,
+//! `X-Frame-Options`, the embedder's policy, the caps); see the `frames` module. A `POST` there
+//! carries its body and the page's `Origin` through the frame loader once (see below). Every
+//! other submission (`_self`, `_parent`, `_top`, `_blank`, an unknown name) navigates this view,
+//! so a form never opens another view.
+//!
+//! **Forms in frame documents.** A submit button of a frame's document submits on a click
+//! (press and release on it), on Enter or Space while it has focus, and Enter in a one-line
+//! field, checkbox or radio button there is implicit submission (the same default-button rule);
+//! a frame script's `form.submit()` and `requestSubmit()` are planned in the frame and carried
+//! out at the next pump. Reset buttons, labels and toggles of a frame do nothing. In order: the
+//! frame's sandbox must have `allow-forms` (else `FormSubmissionBlocked` with `Sandboxed`, and
+//! no validation or `submit` event), static validation (an invalid form does not submit; no
+//! `invalid` event, no message), the cancelable `submit` event in the frame's context (nothing
+//! is submitted while the frame's scripts have not run yet), the plan from the frame's document,
+//! base URL and Referrer Policy, then the frame's own CSP `form-action`. The target is resolved
+//! by the frame link rules (`View::frame_destination`): the frame itself and its descendants,
+//! by name an ancestor or a same-origin frame (a sandboxed frame only itself and its
+//! descendants), the view only with `allow-top-navigation` (or `-by-user-activation` for a click
+//! or key; a script's submission has no activation), and `_blank` only with `allow-popups` and
+//! `allow-popups-to-escape-sandbox`, where it navigates the view under the `_top` rule. Anything
+//! else does nothing. A blocked submission is reported with the page's `<iframe>` (the
+//! outermost one on the way) as `form`. A `POST` sends the frame's `Origin` (`null` when
+//! opaque), into a frame or to the view, and its redirects are checked against the frame's
+//! `form-action`. Only `http`, `https`, `file` (when
 //! enabled for the view) and `about:blank` are navigated to; `javascript:` (never run),
 //! `mailto:`, `data:` and any other scheme are refused with
 //! [`ViewEvent::FormSubmissionBlocked`](crate::ViewEvent::FormSubmissionBlocked), and the page
@@ -61,6 +82,9 @@
 //!   anything is sent). Files are read under the same budget, so reading stops early.
 //! - **Redirects** after a `POST`: 301 and 302 become `GET`, 303 becomes `GET`, 307 and 308 keep
 //!   `POST` and the body (the redirect driver of `lode-net`); the body is dropped with the method.
+//! - **Into a frame**: the body rides on the frame's navigation and is taken out when the load
+//!   starts, so any later load of that frame is a `GET`; every redirect hop is checked against
+//!   the submitter's `form-action` too.
 //! - **History**: the body is never stored. The committed history entry holds the final URL, so
 //!   reload, back and forward re-request it with `GET` and **never re-submit** the form. (After
 //!   a `POST` that was not redirected this fetches the action URL with `GET`, which a server may
@@ -75,8 +99,8 @@
 //! without `for`, the first labelable descendant. A checkbox toggles and a radio is checked, a
 //! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
 //! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
-//! labeled elements; a `POST` into a frame; forms inside frame documents (they do not submit);
-//! `<input type=image>` coordinates; `dirname`; file names of file controls in
+//! labeled elements; editing, toggling, reset and labels inside frame documents (their forms
+//! submit what the attributes and scripts set); `<input type=image>` coordinates; `dirname`; file names of file controls in
 //! the urlencoded and `text/plain` encodings (left out there); charsets other than UTF-8.
 
 use lode_dom::forms::{self as f, FormEnctype, FormMethod};
@@ -225,7 +249,7 @@ pub(crate) fn labeled_control(doc: &Document, label: NodeId) -> Option<NodeId> {
 pub(crate) enum Plan {
     /// The entry to navigate to and the submission's target (the submitter's `formtarget`,
     /// else the form's `target`), trimmed.
-    Navigate(HistoryEntry, Option<String>),
+    Navigate(Box<HistoryEntry>, Option<String>),
     Blocked(SubmissionBlocked),
 }
 
@@ -337,7 +361,7 @@ pub(crate) fn plan(
         .or_else(|| attr(form_node, "target"))
         .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned())
         .or_else(|| base_target(doc));
-    Plan::Navigate(entry, target)
+    Plan::Navigate(Box::new(entry), target)
 }
 
 /// The `target` of the document's first `<base>` element that has one, trimmed (HTML
@@ -607,7 +631,7 @@ impl View {
                 if let Some(path) = target.as_deref().and_then(|t| self.named_frame(t))
                     && let Some(page) = &self.page
                 {
-                    let mut entry = entry;
+                    let mut entry = *entry;
                     let form = crate::frames::FrameForm {
                         body: entry.submission.take(),
                         origin: page.origin.clone(),
@@ -618,7 +642,7 @@ impl View {
                     self.navigate_frame(&path, entry.url, referrer, false, Some(form));
                     return;
                 }
-                self.request(NavigationCause::FormSubmit, NavTarget::Push(entry));
+                self.request(NavigationCause::FormSubmit, NavTarget::Push(*entry));
             }
             Plan::Blocked(reason) => {
                 self.events.push_back(ViewEvent::FormSubmissionBlocked {
@@ -757,7 +781,7 @@ impl View {
     /// else does nothing.
     pub(crate) fn apply_frame_form_plan(&mut self, path: &[NodeId], plan: Plan, activated: bool) {
         let (mut entry, target) = match plan {
-            Plan::Navigate(entry, target) => (entry, target),
+            Plan::Navigate(entry, target) => (*entry, target),
             Plan::Blocked(reason) => {
                 self.frame_form_blocked(path, reason);
                 return;

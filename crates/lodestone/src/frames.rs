@@ -63,8 +63,11 @@
 //! (`OpenInNewViewRequested`); another name the first `<iframe name>` of the page in tree order,
 //! frames inside a frame searched before its next sibling, and only frames of this page (an
 //! unknown name is not a new window, as for links of the page). The same applies to a link of
-//! the page itself whose `target` names an iframe, and to a `GET` form submission of the page
-//! whose `formtarget` or `target` names one (see the `submit` module). A sandboxed frame (see
+//! the page itself whose `target` (or `<base target>`) names an iframe, and to a form
+//! submission of the page whose `formtarget`, `target` or `<base target>` names one (a `POST`
+//! with its body and `Origin`; see the `submit` module). A frame's links without a `target` use
+//! its document's `<base target>`, and its forms submit by the same rules as its links (see
+//! `View::frame_destination` and the `submit` module), with `allow-forms` in a sandbox. A sandboxed frame (see
 //! `Sandbox`) may only navigate itself and its descendants, the view only with
 //! `allow-top-navigation` or `allow-top-navigation-by-user-activation`, and a new view only with
 //! `allow-popups` and `allow-popups-to-escape-sandbox` (a new view carries no sandbox flags);
@@ -182,7 +185,7 @@
 //! inserted or changed.
 //!
 //! Not supported (documented, not hidden): `allow`, `loading`,
-//! `<iframe>` content (fallback text) rendering, form keys and form submission inside a frame,
+//! `<iframe>` content (fallback text) rendering, form editing, toggling and reset inside a frame,
 //! frame history (back and forward), `<area>` links, downloads from a frame's link, a
 //! navigation to a URL's fragment after loading (the fragment is dropped), and a frame that is
 //! `display: none` (no box, so no load).
