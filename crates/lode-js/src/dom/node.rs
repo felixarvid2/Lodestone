@@ -241,11 +241,47 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         ));
     }
     let name = arg_string(args, 0, ctx)?;
-    let value = arg_string(args, 1, ctx)?;
+    let value = match attribute_sink(this, &name)? {
+        // "Get Trusted Types-compliant attribute value": before anything changes.
+        Some((kind, sink)) => match super::trusted::compliant(ctx, &args[1], kind, &sink)? {
+            Some(v) => v.to_std_string_escaped(),
+            None => arg_string(args, 1, ctx)?,
+        },
+        None => arg_string(args, 1, ctx)?,
+    };
+    // The default policy and string conversions are page code: resolve the receiver again.
     let (id, shared) = this_element(this)?;
     valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
     set_named_attribute(&shared, id, &name, &value)?;
     Ok(JsValue::undefined())
+}
+
+/// The Trusted Types sink of setting the attribute `name` of the element `this` (Trusted
+/// Types, "get Trusted Types-compliant attribute value"): an event handler content attribute
+/// takes a `TrustedScript` (sink `Element on...`), an HTML iframe's `srcdoc` a `TrustedHTML`
+/// (sink `HTMLIFrameElement srcdoc`). Script `src` is checked when the script is prepared.
+/// Every other name is decided without touching the document.
+fn attribute_sink(this: &JsValue, name: &str) -> JsResult<Option<(super::trusted::Kind, String)>> {
+    if let Some(event) = super::event_handlers::handler_type(name) {
+        return Ok(Some((
+            super::trusted::Kind::Script,
+            format!("Element on{event}"),
+        )));
+    }
+    if !name.eq_ignore_ascii_case("srcdoc") {
+        return Ok(None);
+    }
+    let (id, shared) = this_element(this)?;
+    let iframe = read(&shared, id, |d| {
+        d.element(id)
+            .is_some_and(|e| e.namespace == Namespace::Html && e.name == "iframe")
+    })?;
+    Ok(iframe.then(|| {
+        (
+            super::trusted::Kind::Html,
+            "HTMLIFrameElement srcdoc".to_owned(),
+        )
+    }))
 }
 
 pub(super) fn set_named_attribute(
