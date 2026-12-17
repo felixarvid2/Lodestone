@@ -383,7 +383,8 @@ fn an_async_script_cannot_rewrite_the_script_the_parser_just_finished() {
         // The parser finishes `t`, then runs the async script (loaded during the busy one)
         // before preparing `t`.
         let source = "const el = document.getElementById('t');
-            if (el) el.firstChild.data = 'console.log(\"rewritten\")'; else console.log('early')";
+            if (el) { el.firstChild.data = 'console.log(\"rewritten\")'; console.log('async') }
+            else console.log('early')";
         let html = format!(
             r#"<head><script async src="{ASYNC}"></script><script>
             const t = Date.now(); while (Date.now() - t < 200) {{}}</script>
@@ -397,7 +398,9 @@ fn an_async_script_cannot_rewrite_the_script_the_parser_just_finished() {
         for _ in 0..5 {
             let (lines, _) = run_with(&html, &headers, &[(ASYNC, source)]);
             assert!(!lines.iter().any(|l| l == "rewritten"), "{lines:?}");
-            if lines.is_empty() {
+            // The async script ran in the window (it logs `async`), and the rewritten script
+            // was refused: neither the original nor the new text ran.
+            if lines == ["async"] {
                 decided += 1;
             }
         }

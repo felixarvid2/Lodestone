@@ -178,6 +178,9 @@ impl Drop for Lease<'_> {
 
 /// The script state of one page.
 pub(crate) struct ScriptHost {
+    /// Parsing has finished (`finish`): fetch policy snapshots carry the document's referrer
+    /// policy from then on.
+    parse_finished: bool,
     pub(crate) reports: crate::csp::Reports,
     pub(crate) document_status: u16,
     pub(crate) hidden: bool,
@@ -387,6 +390,7 @@ impl ScriptHost {
             storage: None,
             windows: None,
             fetch: None,
+            parse_finished: false,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             modals: true,
@@ -482,10 +486,7 @@ impl ScriptHost {
         if kind == Kind::Skip {
             return;
         }
-        let policy = self.refresh_policy(doc);
-        if let Some(fetch) = &self.fetch {
-            fetch.set_policy(policy.clone(), None);
-        }
+        self.refresh_policy(doc);
         if !self.trusted_parsed(doc, script, parsed) {
             return;
         }
@@ -787,6 +788,10 @@ impl ScriptHost {
             crate::csp::compilation_reports(el.js_mut(), &policy);
             crate::csp::trusted_types(el.js_mut(), &policy);
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
+        }
+        // `fetch()` and XHR from the script about to run use the same snapshot.
+        if let Some(fetch) = &self.fetch {
+            fetch.set_policy(policy.clone(), self.parse_finished.then_some(doc));
         }
         policy
     }
@@ -1264,23 +1269,14 @@ impl ScriptHost {
     /// such attributes gets its context here if no script made one; and `DOMContentLoaded` is
     /// dispatched at the document (it bubbles to `window`).
     pub(crate) fn finish(&mut self, doc: &mut Document) {
-        let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
-        policy.retain_constraints(&self.observed_csp);
-        self.observed_csp = policy.clone();
-        self.inline_ok = policy.allows_inline_handler();
-        if let Some(el) = self.el.as_mut() {
-            el.js_mut().set_eval_allowed(policy.allows_eval());
-            crate::csp::compilation_reports(el.js_mut(), &policy);
-            crate::csp::trusted_types(el.js_mut(), &policy);
-            el.js_mut().set_inline_handlers_allowed(self.inline_ok);
-        }
-        if let Some(fetch) = &self.fetch {
-            fetch.set_policy(policy, Some(doc));
-        }
+        self.parse_finished = true;
+        self.refresh_policy(doc);
         self.set_ready(doc, lode_js::dom::ReadyState::Interactive);
         while !self.disabled
             && let Some((id, module)) = self.deferred.pop_front()
         {
+            // A `<meta>` policy added by an earlier deferred script applies to this one.
+            self.refresh_policy(doc);
             if module {
                 if let Some(done) = self.modules.as_mut().and_then(|m| m.wait(id)) {
                     self.module_settled(doc, done);
