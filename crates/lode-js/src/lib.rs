@@ -44,6 +44,7 @@
 //! its call frames on Boa's VM stack, so every later call returns [`JsError::Poisoned`] and the
 //! caller must drop the context. All other errors leave the context usable.
 
+mod base_frame;
 pub mod console;
 pub mod dom;
 pub mod event_loop;
@@ -190,6 +191,9 @@ pub struct JsContext {
     pub(crate) dom: Option<Rc<dom::Shared>>,
     /// The module loader (see the `modules` module); shared with Boa.
     modules: Rc<modules::WebModuleLoader>,
+    /// The frame every evaluation runs on, so an uncaught throw cannot leave values on Boa's
+    /// stack (see the `base_frame` module).
+    base: base_frame::BaseFrame,
 }
 
 impl std::fmt::Debug for JsContext {
@@ -241,9 +245,10 @@ impl JsContext {
         modules: Rc<modules::WebModuleLoader>,
     ) -> Self {
         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
+        let base = base_frame::BaseFrame::install(&mut ctx).expect("the base frame installs");
         let rt = ctx.runtime_limits_mut();
         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
-        rt.set_recursion_limit(limits.recursion_limit);
+        rt.set_recursion_limit(limits.recursion_limit.saturating_add(base_frame::DEPTH));
         rt.set_stack_size_limit(limits.stack_size_limit);
         Self {
             ctx,
@@ -255,6 +260,7 @@ impl JsContext {
             rejections: None,
             dom: None,
             modules,
+            base,
         }
     }
 
@@ -328,7 +334,10 @@ impl JsContext {
             .module(key, meta_url, &mut self.ctx)
             .map_err(convert_error)?;
         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
-        let promise = module.load_link_evaluate(&mut self.ctx);
+        let promise = self
+            .base
+            .run(&mut self.ctx, move |ctx| module.load_link_evaluate(ctx))
+            .map_err(convert_error)?;
         let drained = self.drain_jobs(deadline);
         let result = match promise.state() {
             PromiseState::Rejected(reason) => {
@@ -620,7 +629,11 @@ impl JsContext {
         let deadline = self.limits.deadline.map(|d| start + d);
         let budget = self.limits.budget.max(1);
         let value = {
-            let harvested = dom::observer::harvest(&mut self.ctx).map_err(convert_error);
+            let harvested = self
+                .base
+                .run(&mut self.ctx, dom::observer::harvest)
+                .and_then(|r| r)
+                .map_err(convert_error);
             self.mark_checkpoint_error(&harvested);
             harvested?;
             // The parser can have inserted already-registered custom elements since the
@@ -632,13 +645,16 @@ impl JsContext {
                 self.mark_checkpoint_error(&delivered);
                 delivered?;
             }
-            let fut = script.evaluate_async_with_budget(&mut self.ctx, budget);
-            match drive(fut, deadline) {
-                Some(r) => r,
-                None => {
+            let run = self.base.run(&mut self.ctx, move |ctx| {
+                drive(script.evaluate_async_with_budget(ctx, budget), deadline)
+            });
+            match run {
+                Ok(Some(r)) => r,
+                Ok(None) => {
                     self.poisoned = true;
                     return Err(JsError::DeadlineExceeded);
                 }
+                Err(e) => Err(e),
             }
         };
         self.set_current_script(None);
@@ -723,13 +739,16 @@ impl JsContext {
         let r = (|| {
             let delivery = Script::parse(Source::from_bytes(source), None, &mut self.ctx)
                 .map_err(convert_error)?;
-            let fut = delivery.evaluate_async_with_budget(&mut self.ctx, budget);
-            match drive(fut, deadline) {
-                Some(result) => result.map(|_| ()).map_err(convert_error),
-                None => {
+            let run = self.base.run(&mut self.ctx, move |ctx| {
+                drive(delivery.evaluate_async_with_budget(ctx, budget), deadline)
+            });
+            match run {
+                Ok(Some(result)) => result.map(|_| ()).map_err(convert_error),
+                Ok(None) => {
                     self.poisoned = true;
                     Err(JsError::DeadlineExceeded)
                 }
+                Err(e) => Err(convert_error(e)),
             }
         })();
         if let (Some(c), Some(saved)) = (cell, saved) {
@@ -742,12 +761,20 @@ impl JsContext {
         if dom::layers::pending(&self.ctx) {
             self.deliver_reactions("__lodeDetails()", self.limits.budget.max(1), deadline)?;
         }
-        dom::observer::checkpoint(&mut self.ctx).map_err(convert_error)?;
+        self.base
+            .run(&mut self.ctx, dom::observer::checkpoint)
+            .and_then(|r| r)
+            .map_err(convert_error)?;
+        let run_jobs = |ctx: &mut Context| ctx.run_jobs();
         let Some(micro) = self.micro.clone() else {
-            return self.ctx.run_jobs().map_err(convert_error);
+            return self
+                .base
+                .run(&mut self.ctx, run_jobs)
+                .and_then(|r| r)
+                .map_err(convert_error);
         };
         micro.begin(deadline);
-        let r = self.ctx.run_jobs();
+        let r = self.base.run(&mut self.ctx, run_jobs).and_then(|r| r);
         if let Some(stop) = micro.take_stop() {
             // Jobs were dropped or abandoned: promise state is no longer consistent.
             self.poisoned = true;
@@ -769,7 +796,7 @@ impl JsContext {
             JsVariant::Float64(r) => Value::Number(r),
             JsVariant::String(s) => Value::String(s.to_std_string_escaped()),
             // `display` renders without running script (no getters, no `toString` overrides).
-            _ => Value::Other(v.display().to_string()),
+            _ => Value::Other(base_frame::clean(v.display().to_string())),
         })
     }
 }
@@ -840,7 +867,7 @@ pub(crate) fn convert_error(e: BoaError) -> JsError {
     if let Some(m) = dom::describe_exception(&e) {
         return JsError::Thrown(m);
     }
-    JsError::Thrown(e.to_string())
+    JsError::Thrown(base_frame::clean(e.to_string()))
 }
 
 #[cfg(test)]
@@ -1034,6 +1061,102 @@ mod tests {
             );
             assert_eq!(c.eval("1"), Ok(Value::Number(1.0)));
         });
+    }
+
+    /// Recurses until the recursion limit stops it (not catchable); `deepest` is then read by
+    /// a second script.
+    const DEPTH_PROBE: &str = "var deepest = 0; function d(n) { deepest = n; d(n + 1); } d(1)";
+
+    #[test]
+    fn the_base_frame_costs_no_recursion_depth() {
+        on_big_stack(|| {
+            // Boa without the base frame, as scripts ran before it existed.
+            let mut raw = Context::default();
+            raw.runtime_limits_mut().set_recursion_limit(30);
+            let mut run = |src: &str| {
+                Script::parse(Source::from_bytes(src), None, &mut raw)
+                    .unwrap()
+                    .evaluate(&mut raw)
+            };
+            assert!(run(DEPTH_PROBE).is_err());
+            let expected = run("deepest").unwrap().as_number().unwrap();
+            assert!(expected > 20.0, "{expected}");
+            let mut c = JsContext::new(Limits {
+                recursion_limit: 30,
+                ..Limits::default()
+            });
+            assert_eq!(
+                c.eval(DEPTH_PROBE),
+                Err(JsError::LimitExceeded(LimitKind::Recursion))
+            );
+            assert_eq!(c.eval("deepest"), Ok(Value::Number(expected)));
+        });
+    }
+
+    #[test]
+    fn uncaught_throws_across_a_frame_do_not_exhaust_the_stack() {
+        let mut c = JsContext::new(Limits {
+            stack_size_limit: 2000,
+            ..Limits::default()
+        });
+        // Each throw left the callee's frame on Boa's stack: about 120 of them exhausted it.
+        for _ in 0..2000 {
+            assert!(matches!(
+                c.eval("(function (a, b, c, d) { throw 1; })(1, 2, 3, 4)"),
+                Err(JsError::Thrown(_))
+            ));
+        }
+        assert_eq!(
+            c.eval("(function () { return 7; })()"),
+            Ok(Value::Number(7.0))
+        );
+    }
+
+    #[test]
+    fn declarations_before_an_uncaught_throw_stay_global() {
+        let mut c = quick();
+        let r = c.eval(
+            "var a = 1; let b = 2; const k = 3; function f() { return 4; } class C {}\
+             (function () { throw new Error('t'); })(); var late = 5;",
+        );
+        assert!(
+            matches!(&r, Err(JsError::Thrown(m)) if m.starts_with("Error: t")),
+            "{r:?}"
+        );
+        assert_eq!(
+            c.eval("[a, b, k, f(), typeof C, typeof late, late].join()"),
+            Ok(Value::String("1,2,3,4,function,undefined,".into()))
+        );
+        // Lexical declarations of the failed script are still global, and still not redeclarable.
+        assert!(matches!(
+            c.eval("let b = 9;"),
+            Err(JsError::Syntax(_) | JsError::Thrown(_))
+        ));
+        assert_eq!(
+            c.eval("Object.getOwnPropertyDescriptor(globalThis, 'a').configurable"),
+            Ok(Value::Bool(false))
+        );
+    }
+
+    #[test]
+    fn caught_exceptions_keep_their_value_and_position() {
+        let mut c = quick();
+        assert_eq!(
+            c.eval(
+                "var e0 = new TypeError('q'); var got;\
+                 try { (function () { throw e0; })(); } catch (e) { got = e; }\
+                 got === e0 && got.message"
+            ),
+            Ok(Value::String("q".into()))
+        );
+        // Uncaught: the description has the script's position, the backtrace no base frame.
+        let r = c.eval("\n  (function f() { throw new Error('y'); })()");
+        let Err(JsError::Thrown(m)) = r else {
+            panic!("{r:?}")
+        };
+        assert!(m.starts_with("Error: y (unknown at :2:"), "{m}");
+        assert!(!m.contains(base_frame::PATH), "{m}");
+        assert!(m.contains("at f ("), "{m}");
     }
 
     #[test]
