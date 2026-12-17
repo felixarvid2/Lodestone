@@ -68,6 +68,9 @@ pub(crate) fn shift_fragment(f: &mut TextFragment, dx: f32, dy: f32) {
     if let Some(m) = f.emphasis.as_mut() {
         shift_point(&mut m.origin, dx, dy);
     }
+    if let Some(v) = f.vertical.as_mut() {
+        v.center = finite(v.center + dx);
+    }
 }
 
 /// Moves what `b` holds in its own frame: its line boxes, fragments, inline element fragments and
@@ -92,7 +95,9 @@ fn shift_marker(b: &mut LayoutBox, dx: f32, dy: f32) {
 pub(crate) fn shift_lines(lines: &mut [LineBox], dx: f32, dy: f32) {
     for line in lines {
         shift_rect(&mut line.rect, dx, dy);
-        line.baseline = finite(line.baseline + dy);
+        // A vertical column's baseline is on the x axis.
+        let d = if line.vertical { dx } else { dy };
+        line.baseline = finite(line.baseline + d);
         for f in &mut line.fragments {
             shift_fragment(f, dx, dy);
         }

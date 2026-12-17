@@ -470,6 +470,9 @@ pub enum DisplayItem {
         color: Color,
         glyphs: std::sync::Arc<[ShapedGlyph]>,
         skew: f32,
+        /// How the glyphs are painted in a vertical writing mode (`None` for horizontal text):
+        /// each glyph upright or rotated 90° clockwise (CSS Writing Modes 4 §5.1).
+        vertical: Option<lode_layout::VerticalText>,
     },
     /// One `text-shadow` layer of a text fragment (CSS Text Decoration 3 §4.1): the glyphs of
     /// the run at `origin` plus its decoration lines `lines` (all of them, line-throughs
@@ -3278,7 +3281,8 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             );
         }
     };
-    if !f.shadows.is_empty() {
+    let vertical = f.vertical.is_some();
+    if !f.shadows.is_empty() && !vertical {
         let lines: Vec<Rect> = f
             .decorations
             .iter()
@@ -3323,7 +3327,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
     for d in f
         .decorations
         .iter()
-        .filter(|d| d.kind != DecorationKind::LineThrough)
+        .filter(|d| d.kind != DecorationKind::LineThrough && !vertical)
     {
         decoration(out, d);
     }
@@ -3332,12 +3336,20 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
         let size = f.font_size;
         let lean = skew_reach(f.skew, size);
-        Extent::of(
-            origin.x - 0.5 * size - lean,
-            origin.y - 1.5 * size,
-            origin.x + advance + 0.5 * size + lean,
-            origin.y + 0.75 * size,
-        )
+        match &f.vertical {
+            Some(v) => Extent::of(
+                origin.x.min(v.center) - 2.0 * size - lean,
+                origin.y - 1.5 * size,
+                origin.x.max(v.center) + 2.0 * size + lean,
+                origin.y + advance + 1.5 * size,
+            ),
+            None => Extent::of(
+                origin.x - 0.5 * size - lean,
+                origin.y - 1.5 * size,
+                origin.x + advance + 0.5 * size + lean,
+                origin.y + 0.75 * size,
+            ),
+        }
     };
     out.push_lazy(
         DisplayItem::Text {
@@ -3347,6 +3359,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             color: fade(f.color, opacity),
             glyphs: f.glyphs.clone(),
             skew: f.skew,
+            vertical: f.vertical.clone(),
         },
         extent,
     );
@@ -3366,6 +3379,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                     color,
                     glyphs: m.glyphs.as_slice().into(),
                     skew: 0.0,
+                    vertical: None,
                 },
                 || {
                     let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
@@ -3379,12 +3393,14 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             );
         }
     }
-    for d in f
-        .decorations
-        .iter()
-        .filter(|d| d.kind == DecorationKind::LineThrough)
-    {
-        decoration(out, d);
+    if !vertical {
+        for d in f
+            .decorations
+            .iter()
+            .filter(|d| d.kind == DecorationKind::LineThrough)
+        {
+            decoration(out, d);
+        }
     }
 }
 
@@ -5814,6 +5830,8 @@ struct GlyphRun<'a> {
     size: f32,
     glyphs: &'a [ShapedGlyph],
     skew: f32,
+    /// A vertical run: per-glyph orientation and the column centre.
+    vertical: Option<&'a lode_layout::VerticalText>,
 }
 
 impl GlyphRun<'_> {
@@ -5825,16 +5843,46 @@ impl GlyphRun<'_> {
         cache: &mut GlyphCache,
         fonts: &lode_text::FontContext,
     ) {
+        let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
         let mut pen = 0.0f32;
-        for g in self.glyphs {
+        for (i, g) in self.glyphs.iter().enumerate() {
             let key = (g.font, g.glyph_id, self.size.to_bits(), self.skew.to_bits());
             let path = cache
                 .entry(key)
                 .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, self.size, self.skew));
-            if let Some(path) = path {
-                let x = self.origin.x + pen + g.x_offset;
-                let y = self.origin.y - g.y_offset;
-                target.fill_path(path, paint, FillRule::Winding, ts.pre_translate(x, y), None);
+            let Some(path) = path else {
+                pen += g.x_advance;
+                continue;
+            };
+            match self.vertical {
+                None => {
+                    let x = self.origin.x + pen + g.x_offset;
+                    let y = self.origin.y - g.y_offset;
+                    target.fill_path(path, paint, FillRule::Winding, ts.pre_translate(x, y), None);
+                }
+                Some(v) if v.upright.get(i).copied().unwrap_or(false) => {
+                    // Upright: centred in the column and in the glyph's advance slot.
+                    let m = fonts.metrics(g.font, self.size);
+                    let slot = g.x_advance;
+                    let total = m.ascent + m.descent;
+                    let baseline = self.origin.y + pen + 0.5 * (slot - total) + m.ascent;
+                    let x = v.center - 0.5 * g.x_advance + g.x_offset;
+                    let y = baseline - g.y_offset;
+                    target.fill_path(
+                        path,
+                        paint,
+                        FillRule::Winding,
+                        ts.pre_translate(clean(x), clean(y)),
+                        None,
+                    );
+                }
+                Some(_) => {
+                    // Sideways: rotated 90° clockwise, advancing down the column.
+                    let bx = self.origin.x + g.y_offset;
+                    let by = self.origin.y + pen + g.x_offset;
+                    let m = Transform::from_row(0.0, 1.0, -1.0, 0.0, clean(bx), clean(by));
+                    target.fill_path(path, paint, FillRule::Winding, ts.pre_concat(m), None);
+                }
             }
             pen += g.x_advance;
         }
@@ -6206,8 +6254,21 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
             Some((b.y, b.y + b.height))
         }
         DisplayItem::Text {
-            origin, font_size, ..
-        } => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
+            origin,
+            font_size,
+            glyphs,
+            vertical,
+            ..
+        } => match vertical {
+            Some(_) => {
+                let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+                Some((
+                    origin.y - 1.5 * font_size,
+                    origin.y + advance + 1.5 * font_size,
+                ))
+            }
+            None => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
+        },
         DisplayItem::TextShadow {
             origin,
             font_size,
@@ -6849,6 +6910,7 @@ fn rasterize_inner(
                     size: *font_size,
                     glyphs,
                     skew: *skew,
+                    vertical: None,
                 };
                 let shadow = TextShadowDraw {
                     run: &run,
@@ -7147,6 +7209,7 @@ fn rasterize_inner(
                 color,
                 glyphs,
                 skew,
+                vertical,
             } => {
                 let color = fade(*color, flat);
                 if color.is_transparent() {
@@ -7154,8 +7217,22 @@ fn rasterize_inner(
                 }
                 let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
                 let lean = skew_reach(*skew, *font_size);
-                if !overlaps(origin.x - lean, origin.x + advance + lean, vx0, vx1)
-                    || !overlaps(origin.y - 2.0 * font_size, origin.y + font_size, vy0, vy1)
+                let bounds = match vertical {
+                    Some(v) => (
+                        origin.x.min(v.center) - 2.0 * font_size - lean,
+                        origin.x.max(v.center) + 2.0 * font_size + lean,
+                        origin.y - 1.5 * font_size,
+                        origin.y + advance + 1.5 * font_size,
+                    ),
+                    None => (
+                        origin.x - 0.5 * font_size - lean,
+                        origin.x + advance + 0.5 * font_size + lean,
+                        origin.y - 1.5 * font_size,
+                        origin.y + 0.75 * font_size,
+                    ),
+                };
+                if !overlaps(bounds.0, bounds.1, vx0, vx1)
+                    || !overlaps(bounds.2, bounds.3, vy0, vy1)
                 {
                     continue;
                 }
@@ -7165,14 +7242,10 @@ fn rasterize_inner(
                     size: *font_size,
                     glyphs,
                     skew: *skew,
+                    vertical: vertical.as_ref(),
                 };
                 // The same generous extent the display list uses.
-                let d = to_dev(
-                    origin.x - 0.5 * font_size - lean,
-                    origin.y - 1.5 * font_size,
-                    origin.x + advance + 0.5 * font_size + lean,
-                    origin.y + 0.75 * font_size,
-                );
+                let d = to_dev(bounds.0, bounds.2, bounds.1, bounds.3);
                 match place(clip, d, surface) {
                     Place::Skip => {}
                     Place::Direct => run.draw(target, ts, &paint, &mut cache, fonts),
@@ -7376,6 +7449,7 @@ mod tests {
             selection: None,
             find: Vec::new(),
             custom: None,
+            vertical: None,
         }
     }
 
@@ -7396,6 +7470,7 @@ mod tests {
             fragments: vec![fragment("a")],
             atomics: vec![],
             inline_boxes: vec![],
+            vertical: false,
         }];
         let mut child = lbox(rect(10.0, 10.0, 20.0, 20.0), Color::rgb(2, 2, 2));
         child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))];
@@ -7462,6 +7537,7 @@ mod tests {
             fragments: vec![text(12)],
             atomics: vec![],
             inline_boxes: vec![],
+            vertical: false,
         }];
         ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))];
         let mut last = lbox(rect(40.0, 0.0, 5.0, 5.0), Color::rgb(7, 7, 7));
@@ -7481,6 +7557,7 @@ mod tests {
                 },
             ],
             inline_boxes: vec![],
+            vertical: false,
         }];
         root.children = vec![lbox(rect(0.0, 50.0, 5.0, 5.0), Color::rgb(8, 8, 8))];
         let list = build_display_list(&tree(root));
@@ -7538,6 +7615,7 @@ mod tests {
                 layout: atomic,
             }],
             inline_boxes: vec![inline],
+            vertical: false,
         }];
         mid.marker = Some(ListMarker::Bullet {
             shape: BulletShape::Square,
@@ -7915,6 +7993,7 @@ mod tests {
             color: Color::BLACK,
             glyphs: run.glyphs.into(),
             skew: 0.0,
+            vertical: None,
         }]);
         let img = rasterize(&l, &f, 200, 100, 1.0);
         let mut inside = 0;
@@ -9063,6 +9142,7 @@ mod tests {
             ])],
             atomics: vec![],
             inline_boxes: vec![],
+            vertical: false,
         }];
         let list = build_display_list(&tree(root));
         let kinds: Vec<String> = list
@@ -9110,6 +9190,7 @@ mod tests {
             fragments: vec![hidden, transparent, empty_width],
             atomics: vec![],
             inline_boxes: vec![],
+            vertical: false,
         }];
         let list = build_display_list(&tree(root));
         let kinds: Vec<&str> = list
@@ -9135,6 +9216,7 @@ mod tests {
             fragments: vec![f],
             atomics: vec![],
             inline_boxes: vec![],
+            vertical: false,
         }];
         let list = build_display_list(&tree(root));
         match (&list.items[0], &list.items[1]) {
@@ -9622,6 +9704,7 @@ mod tests {
             fragments: vec![fragment("x")],
             atomics: vec![],
             inline_boxes: vec![],
+            vertical: false,
         }];
         item.marker = Some(ListMarker::Bullet {
             shape: BulletShape::Disc,
@@ -9870,6 +9953,7 @@ mod tests {
             }],
             atomics: vec![],
             inline_boxes: vec![],
+            vertical: false,
         }];
         b.children = vec![lbox(rect(30.0, 30.0, 200.0, 5.0), Color::rgb(2, 2, 2))];
         root.children = vec![b];
@@ -10280,6 +10364,7 @@ mod tests {
             color: Color::BLACK,
             glyphs: run.glyphs.into(),
             skew: 0.0,
+            vertical: None,
         };
         let plain = rasterize(&list(vec![text.clone()]), &f, 120, 80, 1.0);
         let clipped = rasterize(
@@ -10647,6 +10732,7 @@ mod tests {
             fragments,
             atomics: vec![],
             inline_boxes,
+            vertical: false,
         }];
         root
     }
@@ -10807,6 +10893,7 @@ mod tests {
             fragments: vec![hidden_text],
             atomics: vec![],
             inline_boxes: vec![],
+            vertical: false,
         }];
         hide(&mut parent);
         // Relative to the parent's content origin (10, 10): document (60, 60) and (80, 10).
@@ -10912,6 +10999,7 @@ mod index_tests {
             color: Color::BLACK,
             glyphs: f.shape(font, size, s).glyphs.into(),
             skew: 0.0,
+            vertical: None,
         }
     }
 

@@ -110,6 +110,7 @@ impl Gen<'_> {
                     color,
                     glyphs: self.fonts.shape(font, size, "Hxg ij").glyphs.into(),
                     skew: 0.0,
+                    vertical: None,
                 }
             }
         };

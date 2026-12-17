@@ -143,6 +143,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         selection: None,
         find: Vec::new(),
         custom: None,
+        vertical: None,
     });
 }
 
@@ -293,5 +294,6 @@ fn apply_ellipsis_rtl<T: TextSystem>(
         selection: None,
         find: Vec::new(),
         custom: None,
+        vertical: None,
     });
 }

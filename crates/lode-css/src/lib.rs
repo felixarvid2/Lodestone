@@ -3320,6 +3320,8 @@ impl ComputedStyle {
             text_align: parent.text_align,
             text_align_last: parent.text_align_last,
             direction: parent.direction,
+            writing_mode: parent.writing_mode,
+            text_orientation: parent.text_orientation,
             white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,

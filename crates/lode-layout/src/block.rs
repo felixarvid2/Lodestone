@@ -61,7 +61,7 @@
 
 use lode_css::{
     BoxSizing, Clear, ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto,
-    Overflow, Position, SizeKeyword,
+    Overflow, Position, SizeKeyword, WritingMode,
 };
 use lode_dom::Document;
 use std::cell::Cell;
@@ -993,6 +993,9 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Greater than 0 while the transposed copy of a vertical box is laid out: the block cache
     /// is bypassed (its entries are keyed by boxes of the real tree).
     pub vertical_depth: Cell<u32>,
+    /// The writing mode of the vertical block whose transposed subtree is being laid out
+    /// (`None` outside one): inline layout turns text into vertical columns per fragment.
+    pub vertical_mode: Cell<Option<WritingMode>>,
     /// Inline box fragments this layout pass may still create
     /// ([`crate::inline::MAX_INLINE_BOX_FRAGMENTS`]).
     pub inline_box_budget: Cell<usize>,

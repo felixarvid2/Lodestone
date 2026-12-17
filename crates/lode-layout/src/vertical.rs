@@ -1,6 +1,6 @@
-//! Vertical block flow, step 1 (CSS Writing Modes 4 §3 and §7.3): a block container with
-//! `writing-mode: vertical-rl | vertical-lr` whose whole subtree is block boxes with block-level
-//! children only.
+//! Vertical block and inline flow (CSS Writing Modes 4 §3, §5.1 and §7.3): a block container
+//! with `writing-mode: vertical-rl | vertical-lr` whose subtree is block boxes, with block-level
+//! children and inline content (text, inline elements and forced breaks).
 //!
 //! The box is an *orthogonal flow root*. Its subtree is laid out by the ordinary block algorithm
 //! in logical axes (inline size = physical height, block size = physical width): a transposed
@@ -20,31 +20,54 @@
 //! the containing block's height when that is definite, the initial containing block's otherwise
 //! (§7.3.1 simplified); percentages of its `height` need a definite containing block height.
 //!
-//! Not supported (the box is then laid out as a horizontal one, as before): inline content in
-//! the subtree (step 2), floats, tables, flex, grid, multicol, list items, replaced boxes,
-//! out-of-flow, positioned, transformed or size-contained boxes, intrinsic size keywords,
-//! `direction: rtl`, a mixed writing mode in the subtree, a vertical box laid out as a flex or
-//! grid item, float or `inline-block`, a vertical `<html>` root, a vertical box beside floats,
-//! and more than [`MAX_VERTICAL_BOXES`] boxes in one subtree. The shrink-to-fit width of a
-//! horizontal ancestor does not measure a vertical child (its intrinsic widths are the
-//! horizontal ones).
+//! Inline content: line boxes are vertical columns stacked along the block axis; the horizontal
+//! inline algorithm runs on transposed styles, breaking lines along the physical height and
+//! laying the lines out along the physical width. Each line is mapped to a physical column.
+//! Text is painted by [`crate::VerticalText`]: rotated 90° clockwise for `text-orientation:
+//! sideways` and for `mixed` characters without an upright orientation, and upright per
+//! character for `upright` and `mixed` upright characters ([`is_upright`], a small table of the
+//! Unicode Vertical_Orientation property's `U` / `Tu` ranges). A glyph advances along the inline
+//! axis by its horizontal advance in both orientations (the fonts' vertical metrics are not
+//! used), and upright glyphs are centred in the column. `text-decoration`, `text-emphasis`,
+//! `text-shadow`, `text-overflow: ellipsis`, `line-clamp`, `::first-line`, `initial-letter`,
+//! `unicode-bidi`, `position: relative` on inline content, selection and find highlights (which
+//! stay horizontal) are not supported in vertical inline content: the subtree is then laid out
+//! horizontally, as before.
+//!
+//! Not supported (the box is then laid out as a horizontal one, as before): floats, tables,
+//! flex, grid, multicol, list items, replaced boxes, out-of-flow, positioned, transformed or
+//! size-contained boxes, intrinsic size keywords, `direction: rtl`, a mixed writing mode in the
+//! subtree, a vertical box laid out as a flex or grid item, float or `inline-block`, a vertical
+//! `<html>` root, a vertical box beside floats, and more than [`MAX_VERTICAL_BOXES`] boxes,
+//! [`MAX_VERTICAL_ITEMS`] inline items or [`MAX_VERTICAL_TEXT`] bytes of text in one subtree.
+//! The shrink-to-fit width of a horizontal ancestor does not measure a vertical child (its
+//! intrinsic widths are the horizontal ones).
 
 use lode_css::{
     ComputedStyle, ContainerType, ContentVisibility, Direction, Display, Edges, Float,
-    LengthPercentageAuto, Position, SharedStyle, SizeKeyword, WritingMode,
+    InitialLetter, LengthPercentageAuto, Position, SharedStyle, SizeKeyword, TextEmphasisStyle,
+    TextOrientation, TextOverflow, UnicodeBidi, WritingMode,
 };
+use lode_dom::{Document, NodeData};
+use lode_text::ShapedGlyph;
 
 use crate::block::{
     BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, resolve_margin, resolve_size,
     solve_width,
 };
-use crate::box_gen::{BoxContent, BoxNode, MAX_DEPTH};
+use crate::box_gen::{BoxContent, BoxNode, InlineItem, MAX_DEPTH, OpenItem};
 use crate::text_system::{TextSystem, finite, non_negative};
-use crate::{BoxKind, EdgeSizes, LayoutBox, Rect};
+use crate::{BoxKind, EdgeSizes, LayoutBox, LineBox, Point, Rect};
 
 /// Most boxes in the subtree of one vertical box handled by this module (the subtree is copied
 /// once, and laid out once); a larger one is laid out horizontally (docs/SECURITY_MODEL.md).
 pub(crate) const MAX_VERTICAL_BOXES: usize = 10_000;
+
+/// Most inline items in one vertical subtree (each is copied once).
+pub(crate) const MAX_VERTICAL_ITEMS: usize = 20_000;
+
+/// Most bytes of text in one vertical subtree (each text is shaped and painted vertically).
+pub(crate) const MAX_VERTICAL_TEXT: usize = 100_000;
 
 /// Edges in physical order to the logical order of a block-level box (`top` = block-start,
 /// `bottom` = block-end, `left` = inline-start, `right` = inline-end) in `mode` (`ltr`).
@@ -77,10 +100,74 @@ fn to_physical(e: EdgeSizes, mode: WritingMode) -> EdgeSizes {
     }
 }
 
+/// Budget of one subtree check (bounded work on adversarial input, docs/SECURITY_MODEL.md).
+struct Budget {
+    boxes: usize,
+    items: usize,
+    text: usize,
+}
+
+/// Style of an inline item that can be transposed (no decorations, features that assume
+/// horizontal coordinates, or positioning).
+fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
+    s.writing_mode == mode
+        && s.direction == Direction::Ltr
+        && s.position == Position::Static
+        && s.unicode_bidi == UnicodeBidi::Normal
+        && s.text_shadow.is_empty()
+        && s.text_decorations.is_empty()
+        && s.text_emphasis_style == TextEmphasisStyle::None
+        && s.initial_letter == InitialLetter::Normal
+        && s.transform.is_empty()
+        && s.filter.is_empty()
+        && s.text_overflow == TextOverflow::Clip
+}
+
+/// Whether one inline item can be laid out in the transposed subtree.
+fn eligible_item(item: &InlineItem, mode: WritingMode, doc: &Document, b: &mut Budget) -> bool {
+    b.items = b.items.saturating_add(1);
+    if b.items > MAX_VERTICAL_ITEMS {
+        return false;
+    }
+    match item {
+        InlineItem::Text {
+            node,
+            style,
+            generated,
+            first_line,
+        } => {
+            if first_line.is_some() || !inline_style_ok(style, mode) {
+                return false;
+            }
+            let len = match generated.as_deref() {
+                Some(g) => g.len(),
+                None => match doc.data(*node) {
+                    NodeData::Text(t) => t.len(),
+                    _ => return false,
+                },
+            };
+            b.text = b.text.saturating_add(len);
+            b.text <= MAX_VERTICAL_TEXT
+        }
+        InlineItem::Open(o) => {
+            o.abs.is_none() && o.first_line.is_none() && inline_style_ok(&o.style, mode)
+        }
+        InlineItem::Close | InlineItem::LineBreak => true,
+        // An `inline-block` is not supported in a vertical flow.
+        InlineItem::Atomic(_) => false,
+    }
+}
+
 /// Whether `b` and its whole subtree can be laid out by this module (see the module comment).
-fn eligible(b: &BoxNode, mode: WritingMode, count: &mut usize, depth: usize) -> bool {
-    *count += 1;
-    if *count > MAX_VERTICAL_BOXES || depth > MAX_DEPTH {
+fn eligible(
+    b: &BoxNode,
+    mode: WritingMode,
+    doc: &Document,
+    budget: &mut Budget,
+    depth: usize,
+) -> bool {
+    budget.boxes += 1;
+    if budget.boxes > MAX_VERTICAL_BOXES || depth > MAX_DEPTH {
         return false;
     }
     let s = &b.style;
@@ -95,7 +182,7 @@ fn eligible(b: &BoxNode, mode: WritingMode, count: &mut usize, depth: usize) -> 
     ]
     .iter()
     .all(|k| **k == SizeKeyword::None);
-    let plain = b.kind == BoxKind::Block
+    let plain = matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
         && s.display == Display::Block
         && s.writing_mode == mode
         && s.direction == Direction::Ltr
@@ -109,6 +196,8 @@ fn eligible(b: &BoxNode, mode: WritingMode, count: &mut usize, depth: usize) -> 
         && crate::block::size_containment(s) == (false, false)
         && !s.is_multicol()
         && s.aspect_ratio.is_none()
+        && s.line_clamp.is_none()
+        && s.text_overflow == TextOverflow::Clip
         && no_keywords
         && b.extra.is_none()
         && b.first_line.is_none()
@@ -118,10 +207,10 @@ fn eligible(b: &BoxNode, mode: WritingMode, count: &mut usize, depth: usize) -> 
         return false;
     }
     match &b.content {
-        BoxContent::Blocks(children) => {
-            children.iter().all(|c| eligible(c, mode, count, depth + 1))
-        }
-        BoxContent::Inline(items) => items.is_empty(),
+        BoxContent::Blocks(children) => children
+            .iter()
+            .all(|c| eligible(c, mode, doc, budget, depth + 1)),
+        BoxContent::Inline(items) => items.iter().all(|i| eligible_item(i, mode, doc, budget)),
     }
 }
 
@@ -183,15 +272,52 @@ fn transposed_style(
     SharedStyle::new(s)
 }
 
+/// The transposed copy of one inline item.
+fn transpose_item(item: &InlineItem, mode: WritingMode) -> Option<InlineItem> {
+    Some(match item {
+        InlineItem::Text {
+            node,
+            style,
+            generated,
+            ..
+        } => InlineItem::Text {
+            node: *node,
+            style: transposed_style(style, mode, None),
+            generated: generated.clone(),
+            first_line: None,
+        },
+        InlineItem::Open(o) => InlineItem::Open(Box::new(OpenItem {
+            node: o.node,
+            style: transposed_style(&o.style, mode, None),
+            alpha: o.alpha,
+            first_line: None,
+            abs: None,
+        })),
+        InlineItem::Close => InlineItem::Close,
+        InlineItem::LineBreak => InlineItem::LineBreak,
+        InlineItem::Atomic(_) => return None,
+    })
+}
+
 /// The transposed copy of the subtree of `b` (checked by [`eligible`], so depth is bounded).
-fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> BoxNode {
+fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<BoxNode> {
     let content = match &b.content {
         BoxContent::Blocks(children) => {
-            BoxContent::Blocks(children.iter().map(|c| transpose(c, mode, None)).collect())
+            let mut out = Vec::with_capacity(children.len());
+            for c in children {
+                out.push(transpose(c, mode, None)?);
+            }
+            BoxContent::Blocks(out)
         }
-        BoxContent::Inline(_) => BoxContent::Inline(Vec::new()),
+        BoxContent::Inline(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for i in items {
+                out.push(transpose_item(i, mode)?);
+            }
+            BoxContent::Inline(out)
+        }
     };
-    BoxNode {
+    Some(BoxNode {
         kind: b.kind,
         node: b.node,
         order: b.order,
@@ -201,7 +327,7 @@ fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> BoxNode
         abs: Vec::new(),
         inline_relative: None,
         first_line: None,
-    }
+    })
 }
 
 /// Maps the logical layout of a transposed subtree to physical coordinates.
@@ -217,14 +343,64 @@ struct Mapper {
 }
 
 impl Mapper {
+    /// Maps a logical rectangle (a box in transposed coordinates) to physical coordinates.
+    fn map_rect(&self, r: Rect) -> Rect {
+        let u = r.x - self.root_x;
+        let v = r.y;
+        let x = if self.mode == WritingMode::VerticalRl {
+            self.width - v - r.height
+        } else {
+            v
+        };
+        Rect {
+            x: finite(self.origin_x + x),
+            y: finite(self.origin_y + u),
+            width: r.height,
+            height: r.width,
+        }
+    }
+
+    /// Maps a vertical line box and its content (a vertical column) to physical coordinates.
+    /// Glyphs are rotated 90° clockwise, so the cross axis of the text is reversed within the
+    /// column in both writing modes (in `vertical-rl` this matches the global mapping; in
+    /// `vertical-lr` the column order stays left to right).
+    fn map_line(&self, line: &mut LineBox) -> bool {
+        if !line.atomics.is_empty() {
+            return false;
+        }
+        let logical = line.rect;
+        let physical = self.map_rect(logical);
+        let slot = logical.height;
+        let left = physical.x;
+        let baseline = finite(left + slot - (line.baseline - logical.y));
+        line.rect = physical;
+        line.baseline = baseline;
+        line.vertical = true;
+        for f in &mut line.fragments {
+            let ox = f.origin.x;
+            let oy = f.origin.y;
+            let x = finite(left + slot - (oy - logical.y));
+            let y = finite(self.origin_y + ox - self.root_x);
+            f.origin = Point { x, y };
+            // Decorations, emphasis marks, selection and find highlights are not supported in
+            // vertical inline content (eligible rejects them), so only the origin moves.
+            if let Some(v) = &mut f.vertical {
+                v.center = finite(left + slot / 2.0);
+            }
+        }
+        for ib in &mut line.inline_boxes {
+            ib.rect = self.map_rect(ib.rect);
+            ib.border = to_physical(ib.border, self.mode);
+        }
+        true
+    }
+
     /// Maps `l` and its descendants in place, restoring the styles of `orig`. False when the
     /// layout does not have the shape of the box tree.
     fn map(&self, l: &mut LayoutBox, orig: &BoxNode) -> bool {
-        let children: &[BoxNode] = match &orig.content {
-            BoxContent::Blocks(c) => c,
-            BoxContent::Inline(_) => &[],
-        };
-        if l.children.len() != children.len() || l.marker.is_some() {
+        if l.marker.is_some()
+            || !l.lines.is_empty() && matches!(orig.content, BoxContent::Blocks(_))
+        {
             return false;
         }
         l.style = orig.style.clone();
@@ -263,10 +439,18 @@ impl Mapper {
         d.padding = padding;
         d.border = border;
         d.margin = to_physical(d.margin, self.mode);
-        l.children
-            .iter_mut()
-            .zip(children)
-            .all(|(child, node)| self.map(child, node))
+        match &orig.content {
+            BoxContent::Blocks(children) => {
+                l.children.len() == children.len()
+                    && l.children
+                        .iter_mut()
+                        .zip(children)
+                        .all(|(child, node)| self.map(child, node))
+            }
+            BoxContent::Inline(_) => {
+                l.children.is_empty() && l.lines.iter_mut().all(|line| self.map_line(line))
+            }
+        }
     }
 }
 
@@ -282,14 +466,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
     ) -> Option<Box<BlockResult<'b>>> {
         let mode = b.style.writing_mode;
-        if !self.floats.borrow().is_empty() || !eligible(b, mode, &mut 0, 0) {
+        if !self.floats.borrow().is_empty() {
+            return None;
+        }
+        let mut budget = Budget {
+            boxes: 0,
+            items: 0,
+            text: 0,
+        };
+        if !eligible(b, mode, self.doc, &mut budget, 0) {
             return None;
         }
         let basis = RootBasis {
             width: cb.width,
             height: cb.height,
         };
-        let transposed = transpose(b, mode, Some(basis));
+        let transposed = transpose(b, mode, Some(basis))?;
         // The inline size of the container: the height of its containing block.
         let available = non_negative(cb.height.unwrap_or(self.icb_height));
         let logical_cb = ContainingBlock {
@@ -298,7 +490,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             height: Some(cb.width),
             rtl: false,
         };
-        self.vertical_depth.set(self.vertical_depth.get() + 1);
+        let depth = self.vertical_depth.replace(self.vertical_depth.get() + 1);
+        let previous = self.vertical_mode.replace(Some(mode));
         let laid_out = self.layout_block(
             &transposed,
             logical_cb,
@@ -306,7 +499,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             CollapsedMargin::default(),
             Flow::Root,
         );
-        self.vertical_depth.set(self.vertical_depth.get() - 1);
+        self.vertical_mode.set(previous);
+        self.vertical_depth.set(depth);
         let mut layout = laid_out.layout;
 
         // The box's own margins: placed by the parent's rules (CSS 2.1 §10.3.3, §8.3.1).
@@ -348,4 +542,164 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             abs: Vec::new(),
         }))
     }
+}
+
+/// Whether `c` has an upright orientation in vertical text (Unicode Vertical_Orientation property
+/// value `U` or `Tu`, the upright characters of `text-orientation: mixed`; CSS Writing Modes 4
+/// §5.1). The table holds the main upright ranges: CJK ideographs, kana, Hangul, bopomofo, Yi,
+/// CJK symbols and radicals, fullwidth forms, and the upright symbols and emoji.
+fn is_upright(c: char) -> bool {
+    static UPRIGHT: &[(char, char)] = &[
+        ('\u{1100}', '\u{115F}'),
+        ('\u{231A}', '\u{231B}'),
+        ('\u{2329}', '\u{232A}'),
+        ('\u{23E9}', '\u{23EC}'),
+        ('\u{23F0}', '\u{23F0}'),
+        ('\u{23F3}', '\u{23F3}'),
+        ('\u{25FD}', '\u{25FE}'),
+        ('\u{2614}', '\u{2615}'),
+        ('\u{2648}', '\u{2653}'),
+        ('\u{267F}', '\u{267F}'),
+        ('\u{2693}', '\u{2693}'),
+        ('\u{26A1}', '\u{26A1}'),
+        ('\u{26AA}', '\u{26AB}'),
+        ('\u{26BD}', '\u{26BE}'),
+        ('\u{26C4}', '\u{26C5}'),
+        ('\u{26CE}', '\u{26CE}'),
+        ('\u{26D4}', '\u{26D4}'),
+        ('\u{26EA}', '\u{26EA}'),
+        ('\u{26F2}', '\u{26F3}'),
+        ('\u{26F5}', '\u{26F5}'),
+        ('\u{26FA}', '\u{26FA}'),
+        ('\u{26FD}', '\u{26FD}'),
+        ('\u{2705}', '\u{2705}'),
+        ('\u{270A}', '\u{270B}'),
+        ('\u{2728}', '\u{2728}'),
+        ('\u{274C}', '\u{274C}'),
+        ('\u{274E}', '\u{274E}'),
+        ('\u{2753}', '\u{2755}'),
+        ('\u{2757}', '\u{2757}'),
+        ('\u{2795}', '\u{2797}'),
+        ('\u{27B0}', '\u{27B0}'),
+        ('\u{27BF}', '\u{27BF}'),
+        ('\u{2B1B}', '\u{2B1C}'),
+        ('\u{2B50}', '\u{2B50}'),
+        ('\u{2B55}', '\u{2B55}'),
+        ('\u{2E80}', '\u{2E99}'),
+        ('\u{2E9B}', '\u{2EF3}'),
+        ('\u{2F00}', '\u{2FD5}'),
+        ('\u{2FF0}', '\u{2FFB}'),
+        ('\u{3000}', '\u{303E}'),
+        ('\u{3041}', '\u{3096}'),
+        ('\u{309B}', '\u{30FF}'),
+        ('\u{3105}', '\u{312F}'),
+        ('\u{3131}', '\u{318E}'),
+        ('\u{3190}', '\u{31E3}'),
+        ('\u{31F0}', '\u{321E}'),
+        ('\u{3220}', '\u{32FE}'),
+        ('\u{3300}', '\u{4DBF}'),
+        ('\u{4E00}', '\u{A48C}'),
+        ('\u{A490}', '\u{A4C6}'),
+        ('\u{A960}', '\u{A97C}'),
+        ('\u{AC00}', '\u{D7A3}'),
+        ('\u{F900}', '\u{FAFF}'),
+        ('\u{FE10}', '\u{FE19}'),
+        ('\u{FE30}', '\u{FE52}'),
+        ('\u{FE54}', '\u{FE66}'),
+        ('\u{FE68}', '\u{FE6B}'),
+        ('\u{FF01}', '\u{FF60}'),
+        ('\u{FFE0}', '\u{FFE6}'),
+        ('\u{16FE0}', '\u{16FE4}'),
+        ('\u{16FF0}', '\u{16FF1}'),
+        ('\u{17000}', '\u{187F7}'),
+        ('\u{18800}', '\u{18CD5}'),
+        ('\u{18D00}', '\u{18D08}'),
+        ('\u{1B000}', '\u{1B122}'),
+        ('\u{1B132}', '\u{1B132}'),
+        ('\u{1B150}', '\u{1B152}'),
+        ('\u{1B155}', '\u{1B155}'),
+        ('\u{1B164}', '\u{1B167}'),
+        ('\u{1B170}', '\u{1B2FB}'),
+        ('\u{1F004}', '\u{1F004}'),
+        ('\u{1F0CF}', '\u{1F0CF}'),
+        ('\u{1F18E}', '\u{1F18E}'),
+        ('\u{1F191}', '\u{1F19A}'),
+        ('\u{1F200}', '\u{1F202}'),
+        ('\u{1F210}', '\u{1F23B}'),
+        ('\u{1F240}', '\u{1F248}'),
+        ('\u{1F250}', '\u{1F251}'),
+        ('\u{1F260}', '\u{1F265}'),
+        ('\u{1F300}', '\u{1F320}'),
+        ('\u{1F32D}', '\u{1F335}'),
+        ('\u{1F337}', '\u{1F37C}'),
+        ('\u{1F37E}', '\u{1F393}'),
+        ('\u{1F3A0}', '\u{1F3CA}'),
+        ('\u{1F3CF}', '\u{1F3D3}'),
+        ('\u{1F3E0}', '\u{1F3F0}'),
+        ('\u{1F3F4}', '\u{1F3F4}'),
+        ('\u{1F3F8}', '\u{1F43E}'),
+        ('\u{1F440}', '\u{1F440}'),
+        ('\u{1F442}', '\u{1F4FC}'),
+        ('\u{1F4FF}', '\u{1F53D}'),
+        ('\u{1F54B}', '\u{1F54E}'),
+        ('\u{1F550}', '\u{1F567}'),
+        ('\u{1F57A}', '\u{1F57A}'),
+        ('\u{1F595}', '\u{1F596}'),
+        ('\u{1F5A4}', '\u{1F5A4}'),
+        ('\u{1F5FB}', '\u{1F64F}'),
+        ('\u{1F680}', '\u{1F6C5}'),
+        ('\u{1F6CC}', '\u{1F6CC}'),
+        ('\u{1F6D0}', '\u{1F6D2}'),
+        ('\u{1F6D5}', '\u{1F6D7}'),
+        ('\u{1F6DC}', '\u{1F6DF}'),
+        ('\u{1F6EB}', '\u{1F6EC}'),
+        ('\u{1F6F4}', '\u{1F6FC}'),
+        ('\u{1F7E0}', '\u{1F7EB}'),
+        ('\u{1F7F0}', '\u{1F7F0}'),
+        ('\u{1F90C}', '\u{1F93A}'),
+        ('\u{1F93C}', '\u{1F945}'),
+        ('\u{1F947}', '\u{1F9FF}'),
+        ('\u{1FA70}', '\u{1FA7C}'),
+        ('\u{1FA80}', '\u{1FA88}'),
+        ('\u{1FA90}', '\u{1FABD}'),
+        ('\u{1FABF}', '\u{1FAC5}'),
+        ('\u{1FACE}', '\u{1FADB}'),
+        ('\u{1FAE0}', '\u{1FAE8}'),
+        ('\u{1FAF0}', '\u{1FAF8}'),
+        ('\u{20000}', '\u{2FFFD}'),
+        ('\u{30000}', '\u{3FFFD}'),
+    ];
+    UPRIGHT
+        .binary_search_by(|&(lo, hi)| {
+            if c < lo {
+                std::cmp::Ordering::Greater
+            } else if c > hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+/// One upright flag per glyph of a text fragment shaped in a vertical writing mode: `true` when
+/// the glyph is upright, `false` when it is rotated 90° clockwise.
+pub(crate) fn upright_glyphs(
+    text: &str,
+    glyphs: &[ShapedGlyph],
+    orientation: TextOrientation,
+) -> std::sync::Arc<[bool]> {
+    let flags: Vec<bool> = match orientation {
+        TextOrientation::Sideways => vec![false; glyphs.len()],
+        TextOrientation::Upright => vec![true; glyphs.len()],
+        TextOrientation::Mixed => glyphs
+            .iter()
+            .map(|g| {
+                text.get(g.cluster as usize..)
+                    .and_then(|s| s.chars().next())
+                    .is_some_and(is_upright)
+            })
+            .collect(),
+    };
+    flags.into()
 }

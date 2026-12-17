@@ -134,16 +134,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
 - CSS Writing Modes 4 `writing-mode` and `text-orientation` (`lode-css`): **Partial**. Both are parsed,
-  inherited and serialized (SVG 1.1 aliases mapped, `sideways-*` invalid). Vertical block flow,
-  step 1 (`vertical.rs`): a `vertical-rl | vertical-lr` block container whose subtree is block
-  boxes with block-level children only is an orthogonal flow root: children stack right to left
-  or left to right, a child's inline size is its height, sizes, margins, padding and borders map
-  through the writing mode (margins collapse along the block axis), and the root is placed by its
-  horizontal parent. Not supported (laid out horizontally as before): inline content (step 2),
-  floats, tables, flex, grid, multicol, list items, replaced, out-of-flow, positioned or
-  transformed boxes, size keywords, `direction: rtl`, a vertical `<html>`, a vertical box as a
-  flex/grid item, float or `inline-block` or beside floats, and more than 10 000 boxes in one
-  subtree. Logical properties still resolve as `horizontal-tb`; vertical inline flow is next
+  inherited and serialized (SVG 1.1 aliases mapped, `sideways-*` invalid). Vertical block and
+  inline flow (`vertical.rs`): a `vertical-rl | vertical-lr` block container whose subtree is
+  block boxes (with block-level children and inline content) is an orthogonal flow root:
+  children stack right to left or left to right, sizes, margins, padding and borders map
+  through the writing mode (margins collapse along the block axis), inline content is laid out
+  along the physical height into vertical columns stacked along the block axis, and the root is
+  placed by its horizontal parent. Text is painted rotated 90° clockwise (`sideways`, and
+  `mixed` for characters without an upright orientation) or upright per character (`upright`,
+  and `mixed` for upright characters using a small Unicode Vertical_Orientation table); glyphs
+  advance by horizontal advances and upright glyphs are centred in the column. Not supported
+  (laid out horizontally as before): floats, tables, flex, grid, multicol, list items,
+  replaced, out-of-flow, positioned or transformed boxes, size keywords, `direction: rtl`, a
+  vertical `<html>`, a vertical box as a flex/grid item, float or `inline-block` or beside
+  floats, inline-block in vertical content, text-decoration, text-emphasis, text-shadow,
+  `text-overflow: ellipsis`, `line-clamp`, `::first-line`, `initial-letter`, bidi in vertical
+  content, relative inline positioning, and more than 10 000 boxes, 20 000 inline items or
+  100 000 text bytes in one subtree. Selection and find highlights stay horizontal. Logical
+  properties still resolve as `horizontal-tb`; orthogonal flow sizing (step 3) is next
   (backlog part 28).
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,

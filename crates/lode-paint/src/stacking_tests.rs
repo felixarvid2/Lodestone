@@ -254,6 +254,7 @@ fn layered_inline_blocks_leave_the_line() {
             },
         ],
         inline_boxes: vec![],
+        vertical: false,
     }];
     assert_eq!(order(&list(root)), "1 2 3");
 }
