@@ -125,6 +125,9 @@ pub(crate) enum BoxExtra {
     Replaced(ReplacedContent),
     /// A mark painted over a box that lays out normally (the arrow of a `select`).
     Decor(ControlMark),
+    /// An orthogonal (horizontal) child of a vertical box, kept in its own writing mode and
+    /// laid out physically (CSS Writing Modes 4 §7.3).
+    Orthogonal(BoxNode),
 }
 
 impl BoxNode {

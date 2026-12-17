@@ -690,6 +690,8 @@ fn layout_atomic<T: TextSystem>(
         width: cbw,
         height: cb_height,
         rtl: false,
+        orthogonal_fallback: None,
+        nearest_scrollport: None,
     };
     let r = engine.layout_block(
         &a.node,
@@ -2520,6 +2522,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             width: self.width,
             height: self.cb_height,
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let mut rel: Vec<(f32, f32)> = Vec::new();
         for &open in &self.open {

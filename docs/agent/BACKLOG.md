@@ -3719,9 +3719,15 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   relative inline positioning, inline-block, selection/find highlights (horizontal only), and
   `text-orientation: mixed` uses U/Tu ranges of the property; logical properties still resolve as
   horizontal-tb. Limits: 10 000 boxes, 20 000 inline items and 100 000 text bytes per subtree.
-- [ ] Orthogonal flows, step 3: a vertical box in a horizontal parent (and the reverse) is sized
+- [x] Orthogonal flows, step 3: a vertical box in a horizontal parent (and the reverse) is sized
   with CSS Writing Modes 4 §7.3's fallback available size, with percentages and `auto` resolved
   against it. Pixel test for an orthogonal box, update `docs/features.toml` and the roadmap.
+  Done: when the containing block's block size is indefinite, an orthogonal flow uses the smallest
+  fixed constraint from the containing block's inner max/min size, the nearest ancestor scrollport
+  and the initial containing block (§7.3.1); percentage sizes and `auto` inline size resolve
+  against it. A horizontal box inside a vertical parent is laid out physically and spliced into the
+  transposed tree, so both directions work. Layout tests in `lode-layout/src/tests/vertical.rs`,
+  pixel test in `lodestone/tests/vertical_flow.rs`.
 - [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as

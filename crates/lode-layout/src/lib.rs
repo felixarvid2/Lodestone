@@ -660,6 +660,8 @@ pub(crate) fn layout_images<T: TextSystem>(
             width: viewport.width,
             height: Some(viewport.height),
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let engine = BlockLayout {
             doc,
@@ -680,6 +682,8 @@ pub(crate) fn layout_images<T: TextSystem>(
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
             subgrid: Default::default(),
             icb_height: viewport.height,
+            icb_width: viewport.width,
+            transposed: std::cell::Cell::new(false),
             vertical_depth: std::cell::Cell::new(0),
             vertical_mode: std::cell::Cell::new(None),
         };

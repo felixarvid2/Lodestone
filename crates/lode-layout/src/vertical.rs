@@ -52,10 +52,10 @@ use lode_dom::{Document, NodeData};
 use lode_text::ShapedGlyph;
 
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, resolve_margin, resolve_size,
-    solve_width,
+    Adjoin, BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, resolve_margin,
+    resolve_size, solve_width,
 };
-use crate::box_gen::{BoxContent, BoxNode, InlineItem, MAX_DEPTH, OpenItem};
+use crate::box_gen::{BoxContent, BoxExtra, BoxNode, InlineItem, MAX_DEPTH, OpenItem};
 use crate::text_system::{TextSystem, finite, non_negative};
 use crate::{BoxKind, EdgeSizes, LayoutBox, LineBox, Point, Rect};
 
@@ -110,7 +110,7 @@ struct Budget {
 /// Style of an inline item that can be transposed (no decorations, features that assume
 /// horizontal coordinates, or positioning).
 fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
-    s.writing_mode == mode
+    (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
         && s.direction == Direction::Ltr
         && s.position == Position::Static
         && s.unicode_bidi == UnicodeBidi::Normal
@@ -184,7 +184,7 @@ fn eligible(
     .all(|k| **k == SizeKeyword::None);
     let plain = matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
         && s.display == Display::Block
-        && s.writing_mode == mode
+        && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
         && s.direction == Direction::Ltr
         && s.position == Position::Static
         && s.float == Float::None
@@ -220,6 +220,8 @@ fn eligible(
 struct RootBasis {
     width: f32,
     height: Option<f32>,
+    /// The fallback available size in the box's inline axis (CSS Writing Modes 4 §7.3.1).
+    fallback: f32,
 }
 
 /// A size as a pixel length, `auto` when it does not resolve.
@@ -261,15 +263,90 @@ fn transposed_style(
                 left: m(&src.margin.top),
                 right: m(&src.margin.bottom),
             };
-            s.width = px(&src.height, r.height);
+            let hbase = Some(r.height.unwrap_or(r.fallback));
+            s.width = px(&src.height, hbase);
             s.height = px(&src.width, Some(r.width));
-            s.min_width = px(&src.min_height, r.height);
+            s.min_width = px(&src.min_height, hbase);
             s.min_height = px(&src.min_width, Some(r.width));
-            s.max_width = px(&src.max_height, r.height);
+            s.max_width = px(&src.max_height, hbase);
             s.max_height = px(&src.max_width, Some(r.width));
         }
     }
     SharedStyle::new(s)
+}
+
+/// The style of an orthogonal (horizontal) box represented as a vertical-lr box in the
+/// transposed space of a vertical parent: its physical axes are swapped and its margins,
+/// borders and padding map through the vertical writing mode.
+fn transposed_orthogonal_style(src: &ComputedStyle) -> SharedStyle {
+    let mut s = src.clone();
+    s.writing_mode = WritingMode::VerticalLr;
+    s.padding = to_logical(&src.padding, WritingMode::VerticalLr);
+    s.border_width = to_logical(&src.border_width, WritingMode::VerticalLr);
+    s.border_style = to_logical(&src.border_style, WritingMode::VerticalLr);
+    s.border_color = to_logical(&src.border_color, WritingMode::VerticalLr);
+    s.margin = to_logical(&src.margin, WritingMode::VerticalLr);
+    s.width = src.height.clone();
+    s.height = src.width.clone();
+    s.min_width = src.min_height.clone();
+    s.min_height = src.min_width.clone();
+    s.max_width = src.max_height.clone();
+    s.max_height = src.max_width.clone();
+    SharedStyle::new(s)
+}
+
+/// A copy of the subtree `b` (for an orthogonal child laid out physically, with its own
+/// writing mode). The subtree is checked by [`eligible`], so depth is bounded.
+fn clone_box(b: &BoxNode) -> Option<BoxNode> {
+    let content = match &b.content {
+        BoxContent::Blocks(children) => {
+            let mut out = Vec::with_capacity(children.len());
+            for c in children {
+                out.push(clone_box(c)?);
+            }
+            BoxContent::Blocks(out)
+        }
+        BoxContent::Inline(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for i in items {
+                out.push(match i {
+                    InlineItem::Text {
+                        node,
+                        style,
+                        generated,
+                        first_line,
+                    } => InlineItem::Text {
+                        node: *node,
+                        style: style.clone(),
+                        generated: generated.clone(),
+                        first_line: first_line.clone(),
+                    },
+                    InlineItem::Open(o) => InlineItem::Open(Box::new(OpenItem {
+                        node: o.node,
+                        style: o.style.clone(),
+                        alpha: o.alpha,
+                        first_line: o.first_line.clone(),
+                        abs: None,
+                    })),
+                    InlineItem::Close => InlineItem::Close,
+                    InlineItem::LineBreak => InlineItem::LineBreak,
+                    InlineItem::Atomic(_) => return None,
+                });
+            }
+            BoxContent::Inline(out)
+        }
+    };
+    Some(BoxNode {
+        kind: b.kind,
+        node: b.node,
+        order: b.order,
+        style: b.style.clone(),
+        content,
+        extra: None,
+        abs: Vec::new(),
+        inline_relative: None,
+        first_line: None,
+    })
 }
 
 /// The transposed copy of one inline item.
@@ -301,6 +378,20 @@ fn transpose_item(item: &InlineItem, mode: WritingMode) -> Option<InlineItem> {
 
 /// The transposed copy of the subtree of `b` (checked by [`eligible`], so depth is bounded).
 fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<BoxNode> {
+    if b.style.writing_mode == WritingMode::HorizontalTb {
+        let original = clone_box(b)?;
+        return Some(BoxNode {
+            kind: b.kind,
+            node: b.node,
+            order: b.order,
+            style: transposed_orthogonal_style(&b.style),
+            content: BoxContent::Blocks(Vec::new()),
+            extra: Some(Box::new(BoxExtra::Orthogonal(original))),
+            abs: Vec::new(),
+            inline_relative: None,
+            first_line: None,
+        });
+    }
     let content = match &b.content {
         BoxContent::Blocks(children) => {
             let mut out = Vec::with_capacity(children.len());
@@ -398,6 +489,21 @@ impl Mapper {
     /// Maps `l` and its descendants in place, restoring the styles of `orig`. False when the
     /// layout does not have the shape of the box tree.
     fn map(&self, l: &mut LayoutBox, orig: &BoxNode) -> bool {
+        if orig.style.writing_mode.is_vertical() != self.mode.is_vertical() {
+            if l.children.len() != 1 {
+                return false;
+            }
+            let mut pl = l.children.pop().expect("checked");
+            let target = self.map_rect(l.dimensions.border_box());
+            let local = pl.dimensions.border_box();
+            let dx = finite(target.x - local.x);
+            let dy = finite(target.y - local.y);
+            crate::translate(&mut pl, dx, dy);
+            pl.style = orig.style.clone();
+            pl.dimensions.margin = to_physical(l.dimensions.margin, self.mode);
+            *l = pl;
+            return true;
+        }
         if l.marker.is_some()
             || !l.lines.is_empty() && matches!(orig.content, BoxContent::Blocks(_))
         {
@@ -455,6 +561,116 @@ impl Mapper {
 }
 
 impl<T: TextSystem> BlockLayout<'_, T> {
+    /// The ICB size along the block axis of the current layout space (physical height, or
+    /// physical width in a transposed space).
+    fn icb_block_axis(&self) -> f32 {
+        if self.transposed.get() {
+            self.icb_width
+        } else {
+            self.icb_height
+        }
+    }
+
+    /// Lays out the orthogonal (horizontal) child `orig` of a vertical box whose transposed
+    /// copy is `b`, physically, and returns a wrapper in the transposed space: its box model
+    /// is the physical one mapped to the transposed axes, and its children hold the physical
+    /// layout for [`Mapper::map`] to splice in.
+    pub(crate) fn layout_orthogonal_child<'b>(
+        &self,
+        b: &'b BoxNode,
+        orig: &BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+    ) -> Option<Box<BlockResult<'b>>> {
+        let fallback = non_negative(match cb.orthogonal_fallback {
+            Some(f) => f.min(self.icb_block_axis()),
+            None => self.icb_block_axis(),
+        });
+        let avail = non_negative(cb.height.unwrap_or(fallback));
+        let phys_cb = ContainingBlock {
+            x: 0.0,
+            width: avail,
+            height: Some(cb.width),
+            rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
+        };
+        let mut phys = clone_box(orig)?;
+        let mut ps = (*orig.style).clone();
+        ps.margin = Edges {
+            top: LengthPercentageAuto::Px(0.0),
+            bottom: LengthPercentageAuto::Px(0.0),
+            left: LengthPercentageAuto::Px(0.0),
+            right: LengthPercentageAuto::Px(0.0),
+        };
+        phys.style = SharedStyle::new(ps);
+        let prev = self.transposed.replace(false);
+        let pl = self.layout_block(&phys, phys_cb, 0.0, CollapsedMargin::default(), Flow::Root);
+        self.transposed.set(prev);
+        let d = &pl.layout.dimensions;
+        let mut ws = (*b.style).clone();
+        ws.writing_mode = WritingMode::HorizontalTb;
+        ws.box_sizing = lode_css::BoxSizing::ContentBox;
+        ws.size_keywords = Default::default();
+        ws.width = LengthPercentageAuto::Px(non_negative(d.content.height));
+        ws.height = LengthPercentageAuto::Px(non_negative(d.content.width));
+        ws.min_width = LengthPercentageAuto::Px(0.0);
+        ws.max_width = LengthPercentageAuto::Auto;
+        ws.min_height = LengthPercentageAuto::Px(0.0);
+        ws.max_height = LengthPercentageAuto::Auto;
+        ws.padding = Edges {
+            top: lode_css::LengthPercentage::Px(non_negative(d.padding.left)),
+            bottom: lode_css::LengthPercentage::Px(non_negative(d.padding.right)),
+            left: lode_css::LengthPercentage::Px(non_negative(d.padding.top)),
+            right: lode_css::LengthPercentage::Px(non_negative(d.padding.bottom)),
+        };
+        ws.border_width = Edges {
+            top: non_negative(d.border.left),
+            bottom: non_negative(d.border.right),
+            left: non_negative(d.border.top),
+            right: non_negative(d.border.bottom),
+        };
+        let om = &orig.style.margin;
+        let mb = |v: &LengthPercentageAuto| resolve_margin(v, cb.width).unwrap_or(0.0);
+        ws.margin = Edges {
+            top: LengthPercentageAuto::Px(mb(&om.left)),
+            bottom: LengthPercentageAuto::Px(mb(&om.right)),
+            left: match om.top {
+                LengthPercentageAuto::Auto => LengthPercentageAuto::Auto,
+                _ => LengthPercentageAuto::Px(mb(&om.top)),
+            },
+            right: match om.bottom {
+                LengthPercentageAuto::Auto => LengthPercentageAuto::Auto,
+                _ => LengthPercentageAuto::Px(mb(&om.bottom)),
+            },
+        };
+        let wrapper = BoxNode {
+            kind: b.kind,
+            node: b.node,
+            order: b.order,
+            style: SharedStyle::new(ws),
+            content: BoxContent::Blocks(Vec::new()),
+            extra: None,
+            abs: Vec::new(),
+            inline_relative: None,
+            first_line: None,
+        };
+        let mut r =
+            self.layout_block_adjoining(&wrapper, cb, y, incoming, Flow::Normal, Adjoin::default());
+        r.layout.children = vec![pl.layout];
+        r.layout.style = b.style.clone();
+        let r = *r;
+        Some(Box::new(BlockResult {
+            layout: r.layout,
+            baseline: r.baseline,
+            margin_out: r.margin_out,
+            collapsed_through: r.collapsed_through,
+            first_baseline: r.first_baseline,
+            abs: Vec::new(),
+        }))
+    }
+
     /// Lays out the vertical block container `b` (see the module comment) in normal flow of a
     /// horizontal parent whose content box is `cb`, after content ending at `y` with `incoming`
     /// margins. `None` when `b` is not supported here; the caller lays it out horizontally.
@@ -477,21 +693,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if !eligible(b, mode, self.doc, &mut budget, 0) {
             return None;
         }
+        let fallback = non_negative(match cb.orthogonal_fallback {
+            Some(f) => f.min(self.icb_block_axis()),
+            None => self.icb_block_axis(),
+        });
         let basis = RootBasis {
             width: cb.width,
             height: cb.height,
+            fallback,
         };
         let transposed = transpose(b, mode, Some(basis))?;
-        // The inline size of the container: the height of its containing block.
-        let available = non_negative(cb.height.unwrap_or(self.icb_height));
+        // The inline size of the container: the height of its containing block, or the
+        // fallback available size when that is indefinite (§7.3.1).
+        let available = non_negative(cb.height.unwrap_or(fallback));
         let logical_cb = ContainingBlock {
             x: 0.0,
             width: available,
             height: Some(cb.width),
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let depth = self.vertical_depth.replace(self.vertical_depth.get() + 1);
         let previous = self.vertical_mode.replace(Some(mode));
+        let was_transposed = self.transposed.replace(true);
         let laid_out = self.layout_block(
             &transposed,
             logical_cb,
@@ -499,6 +724,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             CollapsedMargin::default(),
             Flow::Root,
         );
+        self.transposed.set(was_transposed);
         self.vertical_mode.set(previous);
         self.vertical_depth.set(depth);
         let mut layout = laid_out.layout;

@@ -897,6 +897,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: cb_height,
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let r = self.layout_block(
             node,
@@ -1033,6 +1035,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: area.height,
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let mut children = Vec::with_capacity(fl.items.len());
         let mut first_baseline = None;

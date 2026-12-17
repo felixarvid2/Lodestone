@@ -299,7 +299,7 @@ fn the_margins_of_a_vertical_box_do_not_collapse_with_its_children() {
 }
 
 #[test]
-fn a_percentage_height_needs_a_definite_containing_block_height() {
+fn a_percentage_height_resolves_against_the_fallback_available_size() {
     let mode = WritingMode::VerticalLr;
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -312,8 +312,103 @@ fn a_percentage_height_needs_a_definite_containing_block_height() {
         }),
     );
     let t = d.layout();
-    // The body's height is auto: the percentage is `auto`, which fills the viewport height.
-    assert_rect(&t, c, 0.0, 0.0, 50.0, 600.0);
+    // The body's height is auto: the percentage resolves against the fallback available size
+    // (the initial containing block's height, CSS Writing Modes 4 §7.3.1).
+    assert_rect(&t, c, 0.0, 0.0, 50.0, 300.0);
+}
+
+#[test]
+fn the_fallback_available_size_is_limited_by_the_containing_blocks_max_size() {
+    let mode = WritingMode::VerticalLr;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            max_height: LPA::Px(200.0),
+            ..block()
+        },
+    );
+    let c = d.el(
+        p,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(50.0);
+            s.height = LPA::Percent(50.0);
+        }),
+    );
+    let t = d.layout();
+    // The containing block's inner max height (200) is smaller than the ICB height (600).
+    assert_rect(&t, c, 0.0, 0.0, 50.0, 100.0);
+}
+
+#[test]
+fn the_fallback_available_size_is_limited_by_a_scrollport() {
+    let mode = WritingMode::VerticalLr;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(150.0),
+            overflow_y: lode_css::Overflow::Auto,
+            ..block()
+        },
+    );
+    let c = d.el(
+        p,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(50.0);
+            s.height = LPA::Auto;
+        }),
+    );
+    let t = d.layout();
+    // The nearest ancestor scrollport's inner size (150) is smaller than the ICB height.
+    assert_rect(&t, c, 0.0, 0.0, 50.0, 150.0);
+}
+
+#[test]
+fn a_horizontal_box_in_a_vertical_parent_is_sized_with_the_fallback_available_size() {
+    for (mode, ax, hx) in [
+        (WritingMode::VerticalLr, 0.0, 800.0),
+        (WritingMode::VerticalRl, 400.0, 0.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.height = LPA::Px(200.0);
+            }),
+        );
+        let auto = d.el(
+            p,
+            "div",
+            ComputedStyle {
+                height: LPA::Px(100.0),
+                ..block()
+            },
+        );
+        let half = d.el(
+            p,
+            "div",
+            ComputedStyle {
+                width: LPA::Percent(50.0),
+                height: LPA::Px(100.0),
+                ..block()
+            },
+        );
+        let t = d.layout();
+        // The parent's width is auto (indefinite): the auto width fills the fallback
+        // available size (the ICB width, 800) and the percentage resolves against it (400).
+        assert_rect(&t, auto, ax, 0.0, 800.0, 100.0);
+        assert_rect(&t, half, hx, 0.0, 400.0, 100.0);
+        assert_rect(&t, p, 0.0, 0.0, 1200.0, 200.0);
+    }
 }
 
 #[test]

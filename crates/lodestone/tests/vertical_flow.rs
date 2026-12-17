@@ -121,3 +121,26 @@ fn mixed_text_orientation_paints_upright_characters_unrotated() {
         let _ = b;
     }
 }
+
+#[test]
+fn an_orthogonal_box_paints_its_fallback_sized_box() {
+    // A vertical box in a horizontal parent with height 50%: the parent's height is auto, so
+    // the percentage resolves against the ICB height (240) and the box is 120 tall.
+    let f = render(&format!(
+        "<!DOCTYPE html><style>{BASE} div{{writing-mode:vertical-rl;width:40px;height:50%;\
+         background:#000}}</style><div></div>"
+    ));
+    let b = ink_box(&f, (0, 0, 240, 240)).expect("ink");
+    assert!(b.0 <= 1 && b.2 >= 38 && b.2 <= 42, "ink {b:?}");
+    assert!(b.1 <= 1 && b.3 >= 118 && b.3 <= 122, "ink {b:?}");
+    // The reverse: a horizontal box in a vertical parent with width 50% resolves against
+    // the ICB width (240) and is 120 wide and 40 tall.
+    let f = render(&format!(
+        "<!DOCTYPE html><style>{BASE} #v{{writing-mode:vertical-lr;height:240px}} \
+         #c{{writing-mode:horizontal-tb;width:50%;height:40px;background:#000}}</style>\
+         <div id=v><div id=c></div></div>"
+    ));
+    let b = ink_box(&f, (0, 0, 240, 240)).expect("ink");
+    assert!(b.0 <= 1 && b.2 >= 118 && b.2 <= 122, "ink {b:?}");
+    assert!(b.1 <= 1 && b.3 >= 38 && b.3 <= 42, "ink {b:?}");
+}

@@ -2698,6 +2698,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: area.height,
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let mut out = FlexOutput {
             children: Vec::with_capacity(setup.items.len()),
@@ -2993,6 +2995,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: area.width,
             height: area.height,
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let mut out = FlexOutput {
             children: Vec::with_capacity(setup.items.len()),
@@ -3296,6 +3300,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: area.height,
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let mut out = FlexOutput {
             children: Vec::with_capacity(items.len()),

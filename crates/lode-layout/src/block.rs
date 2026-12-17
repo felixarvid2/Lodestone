@@ -119,6 +119,12 @@ pub(crate) struct ContainingBlock {
     pub width: f32,
     pub height: Option<f32>,
     pub rtl: bool,
+    /// The smallest fixed size of the containing block's inner max/min size and its nearest
+    /// ancestor scrollport's, in the block axis, for an orthogonal flow whose available inline
+    /// space is indefinite (CSS Writing Modes 4 §7.3.1).
+    pub orthogonal_fallback: Option<f32>,
+    /// The nearest ancestor scrollport's fixed inner size constraint in the block axis.
+    pub nearest_scrollport: Option<f32>,
 }
 
 /// Most out-of-flow boxes laid out per document; further ones generate no box. Each box is laid
@@ -563,6 +569,12 @@ struct Geometry {
     /// A transformed or filtered box is also the containing block of `fixed` descendants
     /// (CSS Transforms 1 §3, Filter Effects 1 §2).
     takes_fixed: bool,
+    /// The fixed constraints of CSS Writing Modes 4 §7.3.1 for an orthogonal child of this
+    /// box: the smallest of this box's inner max/min size and the nearest ancestor scrollport.
+    orthogonal_fallback: Option<f32>,
+    /// The nearest ancestor scrollport's fixed constraint in the block axis (this box's own if
+    /// it is a scroll container, else the one in `cb`).
+    nearest_scrollport: Option<f32>,
 }
 
 impl Geometry {
@@ -726,6 +738,10 @@ fn geometry(
             flow,
             Flow::Normal | Flow::Root | Flow::Float { .. } | Flow::Abs(_) | Flow::Atomic { .. }
         );
+    let specified_h =
+        hsize(&style.height).map(|v| clamp_size(v, (min_h, max_h.unwrap_or(MAX_COORD))));
+    let (orthogonal_fallback, nearest_scrollport) =
+        orthogonal_bounds(style, cb, pt, pb, bt, bb, specified_h, min_h, max_h);
     let mut g = Geometry {
         h,
         pt,
@@ -751,6 +767,8 @@ fn geometry(
         bfc: false,
         claims: false,
         takes_fixed: false,
+        orthogonal_fallback,
+        nearest_scrollport,
     };
     g.table_height = match flow {
         Flow::Flex { height, .. } => height,
@@ -990,6 +1008,12 @@ pub(crate) struct BlockLayout<'a, T> {
     /// The height of the initial containing block: the inline size an auto-height vertical box
     /// takes when its containing block has no definite height (see [`crate::vertical`]).
     pub icb_height: f32,
+    /// The width of the initial containing block, for an orthogonal flow in a transposed space.
+    pub icb_width: f32,
+    /// Whether the layout coordinates are a transposed space (the descendant of a vertical box
+    /// being laid out through horizontal rules).
+    pub transposed: Cell<bool>,
+
     /// Greater than 0 while the transposed copy of a vertical box is laid out: the block cache
     /// is bypassed (its entries are keyed by boxes of the real tree).
     pub vertical_depth: Cell<u32>,
@@ -1052,6 +1076,68 @@ pub(crate) fn resolve_size(v: &LengthPercentageAuto, base: Option<f32>) -> Optio
         LengthPercentageAuto::Calc(ref c) => base.map(|b| non_negative(c.resolve(b))),
         LengthPercentageAuto::Auto => None,
     }
+}
+
+/// Whether `s` makes its box a scroll container (CSS Overflow 3 §3: `overflow` other than
+/// `visible` or `clip` on either axis; its padding box is the scrollport).
+pub(crate) fn is_scroll_container_style(s: &ComputedStyle) -> bool {
+    let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
+    scrolls(s.overflow_x) || scrolls(s.overflow_y)
+}
+
+/// CSS Writing Modes 4 §7.3.1's fallback available size constraints in the block axis for an
+/// orthogonal child whose available inline space is indefinite: `(the smallest of the box's
+/// inner max/min size and the nearest ancestor scrollport's, the nearest ancestor scrollport's)`.
+#[allow(clippy::too_many_arguments)]
+fn orthogonal_bounds(
+    style: &ComputedStyle,
+    cb: ContainingBlock,
+    pt: f32,
+    pb: f32,
+    bt: f32,
+    bb: f32,
+    specified: Option<f32>,
+    _min_h: f32,
+    _max_h: Option<f32>,
+) -> (Option<f32>, Option<f32>) {
+    let vedges = pt + pb + bt + bb;
+    let fixed_max = content_size(&style.max_height, cb.height, vedges, style.box_sizing);
+    let fixed_min = content_min_size(&style.min_height, cb.height, vedges, style.box_sizing);
+    let own = match (fixed_max, fixed_min) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let scroll = if is_scroll_container_style(style) {
+        let port = |v: f32| non_negative(v + pt + pb);
+        specified
+            .map(port)
+            .map(|v| match fixed_max.map(port) {
+                Some(a) => v.min(a),
+                None => v,
+            })
+            .or_else(|| match (fixed_max.map(port), fixed_min.map(port)) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            })
+    } else {
+        None
+    };
+    let nearest = if is_scroll_container_style(style) {
+        scroll
+    } else {
+        cb.nearest_scrollport
+    };
+    let fallback = match (own, nearest) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    (fallback, nearest)
 }
 
 /// Horizontal box model (CSS 2.1 §10.3.3): returns content x, width and the
@@ -1479,6 +1565,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
+        if matches!(flow, Flow::Normal)
+            && let Some(BoxExtra::Orthogonal(orig)) = b.extra.as_deref()
+            && let Some(result) = self.layout_orthogonal_child(b, orig, cb, y, incoming)
+        {
+            return result;
+        }
         if matches!(flow, Flow::Normal)
             && b.style.writing_mode.is_vertical()
             && let Some(result) = self.layout_vertical(b, cb, y, incoming)
@@ -1993,6 +2085,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: g.h.width,
             height: g.specified_height,
             rtl: b.style.direction == lode_css::Direction::Rtl,
+            orthogonal_fallback: g.orthogonal_fallback,
+            nearest_scrollport: g.nearest_scrollport,
         };
         // A float laid out ahead of its turn, with the index of its box.
         let mut ready: Option<(usize, Box<BlockResult<'b>>)> = None;
@@ -2237,6 +2331,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     width: room + tl + tr,
                     height: cb.height,
                     rtl: cb.rtl,
+                    orthogonal_fallback: cb.orthogonal_fallback,
+                    nearest_scrollport: cb.nearest_scrollport,
                 };
                 return (narrowed, finite(y - edge));
             }
@@ -2849,6 +2945,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: Some(cbh),
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         (flow, cbk, known_y, vertical)
     }

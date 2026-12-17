@@ -1120,6 +1120,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: area.width,
             height: None,
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let top: Vec<&BoxNode> = g
             .captions
@@ -1208,6 +1210,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: column.1,
             height: None,
             rtl: false,
+            orthogonal_fallback: None,
+            nearest_scrollport: None,
         };
         let r = self.layout_block(
             cell.node,
@@ -1407,6 +1411,8 @@ fn table_assemble<'b, T: TextSystem>(
         width: grid_w,
         height: None,
         rtl: false,
+        orthogonal_fallback: None,
+        nearest_scrollport: None,
     };
     column_backgrounds(ctx, &tops, &rh, &mut out.children);
     let mut group_abs: Vec<PendingAbs<'_>> = Vec::new();
