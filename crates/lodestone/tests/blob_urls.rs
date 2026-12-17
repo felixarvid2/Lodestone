@@ -781,3 +781,61 @@ fn frames_do_not_apply_blob_stylesheets_of_their_parent() {
         assert_eq!(pixel(&mut v, 150, 180), BLUE, "the control frame");
     })
 }
+
+/// A page that fetches a font, makes `FontFace` objects of `blob:` URLs (a live one, one
+/// revoked before the face loads, one of a forged UUID) and logs how each load ends.
+fn blob_font_faces(csp: &str) -> (Vec<String>, (usize, usize)) {
+    let html = format!(
+        r#"<meta http-equiv="Content-Security-Policy" content="{csp}">
+        <body><script>
+        fetch("/f.ttf").then(r=>r.blob()).then(async b=>{{
+            const u=URL.createObjectURL(b), gone=URL.createObjectURL(b);
+            const live=new FontFace("Live","url("+u+")");
+            // Constructed while live, revoked before the load: the URL resolves when the
+            // source is tried.
+            const late=new FontFace("Late","url("+gone+")");
+            URL.revokeObjectURL(gone);
+            const forged=new FontFace("Forged","url(blob:https://a.test/00000000-0000-4000-8000-000000000000)");
+            const out=[];
+            for(const f of [live,late,forged]){{
+                document.fonts.add(f);
+                await f.load().then(()=>out.push(f.family+" "+f.status),e=>out.push(f.family+" "+e.name));
+            }}
+            console.log(out.join(", "));
+        }});
+        </script>"#
+    );
+    let mock = page(&html);
+    mock.respond(
+        "https://a.test/f.ttf",
+        200,
+        &[("Content-Type", "font/ttf")],
+        FONT,
+    );
+    let mut v = view(mock, true);
+    let lines = wait(&mut v, 1);
+    let stats = v.font_stats();
+    (lines, (stats.loaded, stats.failed))
+}
+
+#[test]
+fn font_face_objects_load_blob_urls_of_the_own_store_under_csp() {
+    big_stack(|| {
+        let allow = "script-src 'unsafe-inline'; connect-src 'self'; font-src blob:";
+        assert_eq!(
+            blob_font_faces(allow),
+            (
+                vec!["Live loaded, Late NetworkError, Forged NetworkError".to_owned()],
+                (1, 2)
+            )
+        );
+        let refuse = "script-src 'unsafe-inline'; connect-src 'self'; font-src 'self' *";
+        assert_eq!(
+            blob_font_faces(refuse),
+            (
+                vec!["Live NetworkError, Late NetworkError, Forged NetworkError".to_owned()],
+                (0, 3)
+            )
+        );
+    })
+}
