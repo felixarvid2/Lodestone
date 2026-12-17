@@ -392,3 +392,48 @@ fn css_starting_style_rule_in_the_cssom() {
         assert_eq!(log, ["true true 1 .a", "2 function"]);
     });
 }
+
+#[test]
+fn content_visibility_with_allow_discrete_keeps_the_contents_until_the_end() {
+    for allow in [true, false] {
+        let behaviour = if allow { " allow-discrete" } else { "" };
+        let mut v = load(
+            &format!(
+                "<style>body{{margin:0}}#a{{height:50px;transition:content-visibility 1s{behaviour}}}\
+                 #a.h{{content-visibility:hidden}}</style><div id=a><div style='height:50px;\
+                 background:rgb(0,0,255)'></div></div>"
+            ),
+            false,
+        );
+        let t0 = Instant::now();
+        assert_eq!(v.pump(t0).next_wakeup, None);
+        assert!(near(px(&v.render(), 10, 10), BLUE));
+        v.mutate(|d| {
+            let a = d.element_by_id("a").unwrap();
+            d.set_attribute(a, "class", "h");
+        });
+        let status = v.pump(t0);
+        if !allow {
+            assert_eq!(status.next_wakeup, None);
+            assert!(near(px(&v.render(), 10, 10), WHITE), "hidden at once");
+            continue;
+        }
+        assert!(status.next_wakeup.is_some());
+        v.pump(t0 + ms(900));
+        assert!(near(px(&v.render(), 10, 10), BLUE), "still shown");
+        let status = v.pump(t0 + ms(1000));
+        assert!(near(px(&v.render(), 10, 10), WHITE), "hidden at the end");
+        assert_eq!(status.next_wakeup, None);
+        // Back to `visible`: shown as soon as its transition has progressed (at progress 0
+        // the value is still the start one).
+        v.mutate(|d| {
+            let a = d.element_by_id("a").unwrap();
+            d.set_attribute(a, "class", "");
+        });
+        assert!(v.pump(t0 + ms(1100)).next_wakeup.is_some());
+        v.pump(t0 + ms(1116));
+        assert!(near(px(&v.render(), 10, 10), BLUE), "shown");
+        v.pump(t0 + ms(2100));
+        assert!(near(px(&v.render(), 10, 10), BLUE));
+    }
+}

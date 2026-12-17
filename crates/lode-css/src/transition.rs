@@ -31,6 +31,10 @@
 //! the inserted subtrees' roots from the mutation log ([`Transitions::note_mutations`]), and
 //! `after_style` checks a candidate's ancestors against them on the walk up that tells whether it
 //! is in the tree, so the cost does not grow with the size of the subtrees.
+//! The embedder also calls [`Transitions::tick`] with the frame time, which advances them,
+//! completes them and queues
+//! the `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` events.
+//! Both return the elements whose overrides changed; the embedder restyles them.
 //!
 //! # Starting styles
 //!
@@ -46,10 +50,6 @@
 //! (inserted, moved, shown from `display: none`, or present at the document's first style),
 //! so such a target transitions from it. An element only taken for inserted because the
 //! mutation log overflowed uses it only when it really had no rendered style.
-//! The embedder also calls [`Transitions::tick`] with the frame time, which advances them,
-//! completes them and queues
-//! the `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` events.
-//! Both return the elements whose overrides changed; the embedder restyles them.
 //!
 //! # What interpolates
 //!
@@ -66,9 +66,11 @@
 //! listed properties). `display` transitions only with `allow-discrete`: between `none` and
 //! another value the other value shows for the whole transition, so an element set to
 //! `display: none` stays rendered (its other transitions running) until its `display` transition
-//! ends. An element whose style was `display: none` has no before-change style: when it is
-//! shown it transitions from its starting style, if it has one. Not supported:
-//! `content-visibility`, `getAnimations()` and the Web Animations API.
+//! ends. `content-visibility` too transitions only with `allow-discrete`: between `hidden` and
+//! another value the other value shows for the whole transition, so contents set to `hidden`
+//! stay rendered until it ends. An element whose style was `display: none` has no
+//! before-change style: when it is shown it transitions from its starting style, if it has one.
+//! Not supported: `getAnimations()` and the Web Animations API.
 //!
 //! # Generated boxes
 //!
@@ -817,7 +819,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 42;
+pub const ANIMATABLE_COUNT: usize = 43;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -862,6 +864,7 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Visibility,
     // Discrete: only with `allow-discrete` (see `Run::value`).
     Prop::Display,
+    Prop::ContentVisibility,
 ];
 // `transform` and `box-shadow` are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
@@ -915,6 +918,7 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::ZIndex => "z-index",
         Prop::Visibility => "visibility",
         Prop::Display => "display",
+        Prop::ContentVisibility => "content-visibility",
         Prop::Transform => "transform",
         Prop::BoxShadow => "box-shadow",
         _ => "",
@@ -933,6 +937,7 @@ pub enum AnimValue {
     Lp(LengthPercentage),
     Visibility(Visibility),
     Display(Display),
+    ContentVisibility(crate::ContentVisibility),
     Transform(Vec<TransformFunction>),
     Shadows(Vec<BoxShadow>),
 }
@@ -1024,6 +1029,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::ZIndex => V::ZIndex(s.z_index),
         Prop::Visibility => V::Visibility(s.visibility),
         Prop::Display => V::Display(s.display),
+        Prop::ContentVisibility => V::ContentVisibility(s.content_visibility),
         Prop::Transform => V::Transform(s.transform.clone()),
         Prop::BoxShadow => V::Shadows(
             s.box_shadow
@@ -1184,6 +1190,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::ZIndex, V::ZIndex(z)) => s.z_index = *z,
         (Prop::Visibility, V::Visibility(v)) => s.visibility = *v,
         (Prop::Display, V::Display(d)) => s.display = *d,
+        (Prop::ContentVisibility, V::ContentVisibility(c)) => s.content_visibility = *c,
         (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
         (Prop::BoxShadow, V::Shadows(b)) => {
             s.box_shadow = b
@@ -1340,6 +1347,36 @@ pub fn interpolate(a: &AnimValue, b: &AnimValue, p: f32) -> Option<AnimValue> {
         (V::Shadows(x), V::Shadows(y)) => V::Shadows(interpolate_shadows(x, y, p)?),
         _ => return None,
     })
+}
+
+/// The value that shows strictly between `a` and `b` when one of them hides the element or its
+/// contents: CSS Display 4 §2.9 (as Web Animations interpolates it), between `display: none`
+/// and another value the other value; CSS Contain 2 §4.1, between `content-visibility: hidden`
+/// and another value "p values between 0 and 1 map to the non-hidden value". `None` for other
+/// pairs.
+fn shown_between(a: &AnimValue, b: &AnimValue) -> Option<AnimValue> {
+    use crate::ContentVisibility as Cv;
+    match (a, b) {
+        (AnimValue::Display(x), AnimValue::Display(y))
+            if (*x == Display::None) != (*y == Display::None) =>
+        {
+            Some(AnimValue::Display(if *x == Display::None {
+                *y
+            } else {
+                *x
+            }))
+        }
+        (AnimValue::ContentVisibility(x), AnimValue::ContentVisibility(y))
+            if (*x == Cv::Hidden) != (*y == Cv::Hidden) =>
+        {
+            Some(AnimValue::ContentVisibility(if *x == Cv::Hidden {
+                *y
+            } else {
+                *x
+            }))
+        }
+        _ => None,
+    }
 }
 
 fn identity_like(f: &TransformFunction) -> TransformFunction {
@@ -1659,17 +1696,13 @@ impl Run {
 
     fn value(&self, now: Option<Instant>) -> AnimValue {
         let p = self.output(now);
-        if let (AnimValue::Display(a), AnimValue::Display(b)) = (&self.from, &self.to)
-            && (*a == Display::None) != (*b == Display::None)
-        {
-            // CSS Display 4 §2.9 (as Web Animations interpolates it): between `none` and
-            // another value, the other value shows for the whole transition.
+        if let Some(shown) = shown_between(&self.from, &self.to) {
             return if p <= 0.0 {
                 self.from.clone()
             } else if p >= 1.0 {
                 self.to.clone()
             } else {
-                AnimValue::Display(if *a == Display::None { *b } else { *a })
+                shown
             };
         }
         if self.discrete {
