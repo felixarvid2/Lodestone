@@ -224,13 +224,14 @@ pub(crate) fn resolve(
     resolve_code(ctx, code, registered)
 }
 
-/// The registration location of a callback registered now: the code of the calling frame when
-/// it is an attributed script, else the location in effect. Used for promise reactions, whose
-/// native continuations (`await`) have no code of their own.
+/// The registration location of a callback registered now: the location of the calling frame's
+/// code (see [`resolve_code`], with the location in effect standing in), else the location in
+/// effect. Used for promise reactions and `queueMicrotask`, whose native callbacks (the
+/// continuation of an `await`) have no code of their own.
 pub(crate) fn registration(ctx: &Context) -> Option<ScriptLocation> {
     match caller(ctx) {
-        Some(Code::Script(l)) => Some(l),
-        _ => current(ctx),
+        Some(code) => resolve_code(ctx, code, current(ctx)),
+        None => current(ctx),
     }
 }
 

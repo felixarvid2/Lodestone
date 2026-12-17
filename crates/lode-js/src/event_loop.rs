@@ -21,7 +21,8 @@
 //! - **`queueMicrotask(f)`** puts `f` in the promise-job queue (`TypeError` unless callable). It
 //!   runs as a promise job, so under the job rules below: no loop-iteration counting inside the
 //!   callback beyond what Boa applies on its synchronous path, deadline checked between jobs. A
-//!   throw is the error of the checkpoint (reported like a script error), not a rejection.
+//!   throw is the error of the checkpoint (reported like a script error, under the origin of
+//!   the callback's code), not a rejection.
 //! - **`requestAnimationFrame(f)` / `cancelAnimationFrame(id)`**: callbacks wait until the host
 //!   calls [`EventLoop::run_animation_frame`] (one "frame"); ids are positive integers, never
 //!   reused, separate from timer ids. A frame runs the callbacks queued before it started, in
@@ -508,8 +509,9 @@ const NESTING_CLAMP_MS: u64 = 4;
 const NESTING_CLAMP_LEVEL: u32 = 5;
 
 /// The source of the script that is running: its URL and the loader's muted-errors flag. Timers,
-/// animation callbacks and DOM listeners record the location in effect when they are registered,
-/// and their errors are reported with it.
+/// animation callbacks and DOM listeners record the location in effect when they are registered;
+/// their errors are reported under the location of their code (`crate::origin`), with this one
+/// standing in when the code's cannot be told.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ScriptLocation {
     pub(crate) filename: Rc<str>,

@@ -10,13 +10,15 @@
 //!   **lazily**, the first time the handler is called or read, as `new Function("event", source)`
 //!   (so `event` is in scope; the `with (element)` / form / document scope chain of the standard
 //!   is not built, a documented deviation) and then becomes [`HandlerValue::Func`].
-//! - A compile error is reported to the host (a listener error) and leaves the handler `null`.
-//! - Each value keeps the [`Origin`] its errors are reported with (see
-//!   [`events::report_listener_exception`]): a function assigned to an `on*` property has the
-//!   script location of the assignment; a content attribute has the document's URL and is muted
-//!   only when it was set, or first seen, while a muted script ran. The origin belongs to the
+//! - A compile error leaves the handler `null` (reported as below).
+//! - Each value keeps an [`Origin`] (see [`events::report_listener_exception`]): a function
+//!   assigned to an `on*` property has the script location of the assignment, and its errors
+//!   follow the origin of the function's code when it can be told (`crate::origin`); a content
+//!   attribute has the document's URL and is muted only when it was set, or first seen, while a
+//!   muted script ran, and its compiled handler keeps that origin. The origin belongs to the
 //!   value, not to the listener slot, so a muted script that replaces the page's handler is
-//!   muted.
+//!   muted. A compile error found by a dispatch is reported at `window` under the attribute's
+//!   origin; one found by the IDL getter goes to the host only.
 //! - The page's policy decides whether inline handlers may be compiled
 //!   ([`crate::JsContext::set_inline_handlers_allowed`]): inline handlers are inline script, the
 //!   same `'unsafe-inline'` rule as `<script>`. A blocked handler is left `null` and reported

@@ -45,7 +45,8 @@
 //! `ErrorEvent` is dispatched at `window` (and `window.onerror` called) right away, then dispatch
 //! goes on with the next listener. Unless a handler cancels it, the message also goes to the host
 //! ([`EventReports::errors`]). Which details the page and the host see depends on the listener's
-//! [`Origin`], the script location recorded when the listener was registered (see
+//! [`Origin`]: the location of the listener's code when it can be told, else the script location
+//! recorded when the listener was registered (see `crate::origin` and
 //! [`report_listener_exception`]). While such an `ErrorEvent` is being dispatched, the window is
 //! in "error reporting mode": an exception thrown by an `error` listener goes only to the host,
 //! so an `error` handler that throws cannot recurse.
@@ -151,6 +152,7 @@ pub(super) struct Listener {
     #[unsafe_ignore_trace]
     pub removed: Rc<Cell<bool>>,
     /// The script location at `addEventListener` (event handlers keep theirs with the value).
+    /// Errors follow the origin of the callback's code; this stands in when it cannot be told.
     pub origin: Origin,
 }
 

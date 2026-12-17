@@ -183,7 +183,8 @@ pub struct JsContext {
     /// preserves identity. It never crosses the realm or the worker boundary.
     last_throw: Option<JsValue>,
     /// The error of the last evaluation came out of the microtask checkpoint (a promise job or
-    /// an observer callback), not from the script itself: its origin is unknown.
+    /// an observer callback), not from the script itself: it is reported under the location of
+    /// its job ([`Self::checkpoint_job`]), else as unknown.
     checkpoint_error: bool,
     /// The job whose error [`Self::checkpoint_error`] is, when a promise job or observer callback
     /// threw: its location (that of the code it called) and the thrown value.
@@ -717,11 +718,10 @@ impl JsContext {
         self.checkpoint_job.take()
     }
 
-    /// The microtask checkpoint. Promise jobs and observer callbacks run with an **unknown**
-    /// script location: a reaction can belong to any script (a cross-origin script loaded
-    /// without CORS can attach one to a promise a page task settles), so the timers and DOM
-    /// listeners they register get no origin, and listener errors are muted for the page (see
-    /// `dom/events.rs`). A muted task keeps its muted location (never less strict than before).
+    /// The microtask checkpoint. Every job starts under an **unknown** script location (a muted
+    /// task keeps its muted one): a job can belong to any script. A promise reaction,
+    /// `queueMicrotask` or `MutationObserver` callback then sets the location of its code (see
+    /// the `origin` module), which what it registers inherits and its error is reported with.
     /// The task's own location is restored afterwards for its error report.
     fn drain_jobs(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
         let cell = self
