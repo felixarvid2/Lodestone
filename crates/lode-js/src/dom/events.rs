@@ -206,6 +206,9 @@ struct Frame {
     last_handler: bool,
     /// The origin of the last callback handed out (its exceptions are reported with it).
     origin: Origin,
+    /// The registration origin of the last listener handed out (for a `handleEvent` object,
+    /// whose function is known only once the driver looked it up).
+    registered: Origin,
     /// The script location in effect when the dispatch began, restored at its end.
     outer: Option<ScriptLocation>,
 }
@@ -748,7 +751,7 @@ pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {
 /// returned array holds `dispatchEvent` and the entry the host runs. `callBind` is the original
 /// `Function.prototype.bind` applied with `call`, captured here so that page script cannot
 /// replace it.
-const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost) {
+const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost, settle) {
   var callBind = Function.prototype.call.bind(Function.prototype.bind);
   function run(target, event) {
     begin(target, event);
@@ -759,11 +762,13 @@ const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost) 
       r = undefined;
       try {
         var f = s[0];
+        if (s[2] === 3) throw f;
         if (s[2] === 1) {
           f = f.handleEvent;
           if (typeof f !== 'function') {
             throw new TypeError('the event listener object has no callable handleEvent');
           }
+          settle(f, event);
         }
         if (s[2] === 2) {
           // Window.onerror is the one handler where returning true cancels.
@@ -831,6 +836,7 @@ fn build_driver(ctx: &mut Context) -> JsResult<(JsObject, JsObject)> {
         native_fn(ctx, native_report),
         native_fn(ctx, native_reported),
         native_fn(ctx, native_take_host),
+        native_fn(ctx, native_settle),
     ];
     let pair = maker.call(&JsValue::undefined(), &args, ctx)?;
     let pair = pair
@@ -991,6 +997,7 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         current_target: JsValue::null(),
         last_handler: false,
         origin: Origin::default(),
+        registered: Origin::default(),
         outer: shared.events.current_location(),
     });
     Ok(JsValue::undefined())
@@ -1042,6 +1049,42 @@ fn native_report(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
         })
         .unwrap_or_default();
     report_listener_exception(&shared, ctx, thrown, &origin)
+}
+
+/// `settle(f, event)` in the driver: the `handleEvent` function `f` of the listener object the
+/// last `step` of `event`'s dispatch handed out runs now, under the origin of its code.
+fn native_settle(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let shared = shared_of(ctx)?;
+    let (Some(f), Some(event)) = (
+        args.first().and_then(JsValue::as_object),
+        args.get(1).and_then(JsValue::as_object),
+    ) else {
+        return Ok(JsValue::undefined());
+    };
+    let location = {
+        let frames = shared.events.frames.borrow();
+        let Some(frame) = frames
+            .iter()
+            .rev()
+            .find(|fr| JsObject::equals(&fr.event, &event))
+        else {
+            return Ok(JsValue::undefined());
+        };
+        frame.registered.0.clone()
+    };
+    let origin = Origin(crate::origin::resolve(ctx, &f, location));
+    {
+        let mut frames = shared.events.frames.borrow_mut();
+        if let Some(frame) = frames
+            .iter_mut()
+            .rev()
+            .find(|fr| JsObject::equals(&fr.event, &event))
+        {
+            frame.origin = origin.clone();
+        }
+    }
+    shared.events.swap_location(origin.0);
+    Ok(JsValue::undefined())
 }
 
 /// HTML "report an exception" for an exception a listener (or an event handler) threw.
@@ -1194,29 +1237,52 @@ fn step_frame(
             {
                 remove_listener(shared, cur, &l.removed);
             }
-            f.origin = l.origin.clone();
-            let (callback, this, kind): (JsObject, JsValue, i32) = match &l.cb {
-                Cb::Func(c) => (c.clone(), f.current_target.clone(), 0),
-                Cb::Object(o) => (o.clone(), o.clone().into(), 1),
-                Cb::Handler(cell) => match event_handlers::resolve(shared, ctx, cell)? {
-                    Some(c) => {
-                        f.origin = event_handlers::origin(cell);
+            // Errors follow the origin of the code that runs, not of the registration (see
+            // `crate::origin`); the registration's location stands in for code that has none.
+            f.registered = l.origin.clone();
+            let (callback, this, kind): (JsValue, JsValue, i32) = match &l.cb {
+                Cb::Func(c) => {
+                    f.origin = Origin(crate::origin::resolve(ctx, c, l.origin.0.clone()));
+                    (c.clone().into(), f.current_target.clone(), 0)
+                }
+                Cb::Object(o) => {
+                    // Looking up `handleEvent` can run any getter or proxy trap: opaque code
+                    // until `settle` learns the function.
+                    f.origin = Origin(crate::origin::resolve_code(
+                        ctx,
+                        crate::origin::Code::Opaque,
+                        l.origin.0.clone(),
+                    ));
+                    (o.clone().into(), o.clone().into(), 1)
+                }
+                Cb::Handler(cell) => match event_handlers::resolve_for_dispatch(shared, ctx, cell)?
+                {
+                    Ok(Some(c)) => {
+                        f.origin = event_handlers::call_origin(ctx, cell, &c);
                         f.last_handler = true;
                         let special = matches!(f.cur, Some(Recv::Key(Tk::Window)))
                             && ev.st.borrow().kind == event_types::Kind::Error
                             && ev.st.borrow().ty == "error";
-                        (c, f.current_target.clone(), if special { 2 } else { 0 })
+                        (
+                            c.into(),
+                            f.current_target.clone(),
+                            if special { 2 } else { 0 },
+                        )
                     }
-                    None => continue,
+                    Ok(None) => continue,
+                    // A content attribute that does not compile: the driver throws the error,
+                    // which is reported at `window` under the attribute's origin.
+                    Err((error, origin)) => {
+                        f.origin = origin;
+                        (error, JsValue::undefined(), 3)
+                    }
                 },
             };
             ev.st.borrow_mut().in_passive = l.passive;
             // The listener runs with its own location: the timers and listeners it registers
             // inherit it, as its errors do.
             shared.events.swap_location(f.origin.0.clone());
-            return Ok(
-                JsArray::from_iter([callback.into(), this, JsValue::from(kind)], ctx).into(),
-            );
+            return Ok(JsArray::from_iter([callback, this, JsValue::from(kind)], ctx).into());
         }
         // The next invocation.
         if ev.st.borrow().stop {
