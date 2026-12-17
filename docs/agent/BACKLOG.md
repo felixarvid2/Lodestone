@@ -3692,13 +3692,17 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   themselves, `writing-mode` and `text-orientation` parsed, inherited and serialized
   (`crates/lode-css/tests/writing_mode.rs`), layout still horizontal. The rest is the three tasks
   below, in order.
-- [ ] Vertical block flow, step 1: for `writing-mode: vertical-rl | vertical-lr` on a block container
+- [x] Vertical block flow, step 1: for `writing-mode: vertical-rl | vertical-lr` on a block container
   with block-level children only (no floats, tables, flex, grid or out-of-flow boxes), lay the
   children out as horizontal-axis stacking: the container's block size is its width, children are
   placed right to left (`vertical-rl`) or left to right (`vertical-lr`), a child's inline size is
   its height, `width`/`height` and the margins, borders and padding map through the writing mode,
   and the used box is reported in physical coordinates. Layout tests for both modes, auto and
   fixed sizes and nested vertical blocks; document the unsupported box kinds.
+  Done: new `vertical` module in `lode-layout`: the box is an orthogonal flow root laid out through a transposed
+  copy of its subtree by the block algorithm and mapped back to physical coordinates; placed by the horizontal parent
+  (auto side margins centre a box with a width), margins do not collapse with its children. Unsupported subtrees
+  (inline content, floats, flex, grid, tables, positioned, rtl, more than 10 000 boxes) stay horizontal. Tests: `tests/vertical.rs`.
 - [ ] Vertical inline flow, step 2: line boxes in a vertical block container are vertical columns
   stacked along the block axis; text is drawn rotated 90 degrees clockwise (`sideways`, and `mixed`
   for scripts without an upright orientation) or upright per character (`upright` and `mixed` for

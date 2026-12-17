@@ -134,9 +134,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
 - CSS Writing Modes 4 `writing-mode` and `text-orientation` (`lode-css`): **Partial**. Both are parsed,
-  inherited and serialized (SVG 1.1 aliases mapped, `sideways-*` invalid). Layout and painting are
-  still horizontal in every mode and logical properties still resolve as `horizontal-tb`; vertical
-  block and inline flow are planned in the backlog (part 28).
+  inherited and serialized (SVG 1.1 aliases mapped, `sideways-*` invalid). Vertical block flow,
+  step 1 (`vertical.rs`): a `vertical-rl | vertical-lr` block container whose subtree is block
+  boxes with block-level children only is an orthogonal flow root: children stack right to left
+  or left to right, a child's inline size is its height, sizes, margins, padding and borders map
+  through the writing mode (margins collapse along the block axis), and the root is placed by its
+  horizontal parent. Not supported (laid out horizontally as before): inline content (step 2),
+  floats, tables, flex, grid, multicol, list items, replaced, out-of-flow, positioned or
+  transformed boxes, size keywords, `direction: rtl`, a vertical `<html>`, a vertical box as a
+  flex/grid item, float or `inline-block` or beside floats, and more than 10 000 boxes in one
+  subtree. Logical properties still resolve as `horizontal-tb`; vertical inline flow is next
+  (backlog part 28).
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,

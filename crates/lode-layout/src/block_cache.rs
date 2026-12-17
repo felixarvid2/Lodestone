@@ -1007,6 +1007,7 @@ fn plain_container(b: &BoxNode, root: bool) -> Option<&[BoxNode]> {
         && s.column_span == ColumnSpan::None
         && (lays_out_visible(s) || (root && scroll_root(s)))
         && !s.is_multicol()
+        && !s.writing_mode.is_vertical()
         && !s.size_keywords.any()
         && s.effective_line_clamp().is_none()
         && b.first_line.is_none()
