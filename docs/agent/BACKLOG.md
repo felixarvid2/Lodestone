@@ -2347,10 +2347,28 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   or placeholder within `min-*` / `max-*` and a `textarea`'s auto height fits its lines. `select`
   is always sized to its selected option (no separate fixed width). Tests:
   `lode-css/tests/form_states.rs`, `lodestone/tests/form_controls.rs`.
-- [ ] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
+- [x] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
   `multiple`), each option on its own line, selected options highlighted, and click, Shift+click,
   Ctrl+click and arrow-key selection through the `lodestone` input API; form submission sends every
   selected option. Layout, pixel and submission tests.
+  Split into the three parts below after three closed attempts (#348 stopped by the review, #419
+  and #427 hit the 80-minute agent limit). #348 also got the selectedness wrong: only `multiple`
+  allows more than one selected option; `size=N` alone only changes the rendering.
+- [ ] (tag: listbox-dom) List boxes, part 1: the selectedness model in `lode-dom` (HTML §4.10.7 "selectedness
+  setting algorithm"). A `select` is a list box when it has `multiple` or a display size above 1;
+  only `multiple` allows several selected options, a list box without it keeps at most one (and,
+  unlike a drop-down, may have none). Setting an option's selectedness, `selected_options` and the
+  form entry list (every selected option with `multiple`) follow that. No layout or input changes.
+  Tests: `lode-dom` unit tests for `size=3` without `multiple` (one selected at most, none allowed),
+  `multiple` with and without `size`, and the submitted entry list for each.
+- [ ] (after: listbox-dom) (tag: listbox-layout) List boxes, part 2: layout and paint. A list box is an inline-block control N
+  rows high (`size`, else 4 with `multiple`), each option one line, selected options painted with
+  the UA selection colours, the rest clipped (no scrolling yet). Layout and pixel tests, and a
+  robustness test with 10 000 options.
+- [ ] (after: listbox-layout) List boxes, part 3: input through the `lodestone` API: click selects one
+  option, Ctrl+click toggles and Shift+click extends a range (both only with `multiple`), ArrowUp /
+  ArrowDown move the selection, and the list box scrolls to keep the focused option visible. Input
+  and submission tests.
 - [x] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,
   `min`/`max`/`step`, `minlength`/`maxlength` and `type=email|url` make a control invalid;
   `:valid`/`:invalid` (and `:user-valid`/`:user-invalid` after interaction) match; an implicit or
