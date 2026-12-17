@@ -1071,6 +1071,7 @@ impl Page {
                 origin: &self.origin,
                 sandbox: frames::Sandbox::default(),
                 origin_url: &self.url,
+                referrer_url: &self.url,
                 base: &self.base,
                 csp: &self.csp,
                 policy: self.policy.as_ref(),

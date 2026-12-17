@@ -586,3 +586,79 @@ fn a_blob_frames_sandbox_is_inherited_by_its_frames() {
         assert_eq!(wait(&mut v, 2).sorted(), ["open nested ran"]);
     })
 }
+
+/// A document under `<meta name=referrer content=unsafe-url>` that makes requests below
+/// `/{dir}/`: an image (one more with `referrerpolicy=unsafe-url`), a stylesheet, a classic
+/// script, a nested frame and a script `fetch()`; it logs when its fetch answered, then
+/// submits a form that navigates the frame itself.
+fn referring_doc(dir: &str) -> String {
+    format!(
+        r#"<meta name=referrer content=unsafe-url><link rel=stylesheet href="/{dir}/s.css">
+        <img src="/{dir}/i.svg"><img referrerpolicy=unsafe-url src="/{dir}/j.svg">
+        <iframe src="/{dir}/nested"></iframe><script src="/{dir}/s.js"></script>
+        <form action="/{dir}/form"></form>
+        <script>const done=()=>{{console.log("{dir} fetched");document.forms[0].submit()}};
+        fetch("/{dir}/data").then(done,done)</script>"#
+    )
+}
+
+#[test]
+fn a_blob_document_sends_no_referrer() {
+    big_stack(|| {
+        // The blob frame's requests and its form navigation (under `/b/`) carry no
+        // `Referer`, whatever its policy says; the control, a `srcdoc` frame with the same markup (under `/c/`), sends the
+        // page's full URL as its `unsafe-url` policy asks.
+        let js = |dir: &str| referring_doc(dir).replace("</script>", "<\\/script>");
+        let html = with_csp(
+            "",
+            &format!(
+                r#"frame(doc(`{}`));
+                const s=document.createElement("iframe");s.setAttribute("srcdoc",`{}`);
+                document.body.append(s);"#,
+                js("b"),
+                js("c")
+            ),
+        );
+        let mock = page(&html);
+        let mut v = view(mock.clone());
+        assert_eq!(wait(&mut v, 2).sorted(), ["b fetched", "c fetched"]);
+        // The submissions navigate the frames once the view takes them in.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while mock
+            .calls()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/form"))
+            .count()
+            < 2
+            && Instant::now() < deadline
+        {
+            wait(&mut v, 0);
+        }
+        let calls = mock.calls();
+        for dir in ["b", "c"] {
+            let mut seen: Vec<(String, Option<String>)> = calls
+                .iter()
+                .filter(|r| r.url.path().starts_with(&format!("/{dir}/")))
+                .map(|r| {
+                    (
+                        r.url.path().to_owned(),
+                        r.referrer.as_ref().map(|u| u.to_string()),
+                    )
+                })
+                .collect();
+            seen.sort();
+            seen.dedup();
+            let want = if dir == "b" {
+                None
+            } else {
+                Some(PAGE.to_owned())
+            };
+            assert_eq!(
+                seen,
+                ["data", "form", "i.svg", "j.svg", "nested", "s.css", "s.js"]
+                    .map(|f| (format!("/{dir}/{f}"), want.clone())),
+                "{dir}"
+            );
+        }
+    })
+}

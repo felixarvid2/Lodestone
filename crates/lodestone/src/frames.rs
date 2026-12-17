@@ -24,7 +24,8 @@
 //!   document that holds the iframe and for its origin. The document takes the creator's
 //!   origin (unless the sandbox makes it opaque), CSP, Referrer Policy, policy URL (what its
 //!   scripts' `location` reports) and base URL, as `srcdoc` does; its reported URL
-//!   ([`FrameHit::url`]) is the `blob:` URL.
+//!   ([`FrameHit::url`]) and its referrer source are the `blob:` URL, so its requests and
+//!   navigations send no `Referer` (its loaders use a `net::NoReferrer` transport).
 //!
 //! Every `src` other than `blob:` goes through `lode_net::policy::check_request` (destination
 //! `Frame`: schemes, bad ports, `file:` gating, mixed content); every `src` then through the
@@ -404,6 +405,10 @@ pub(crate) struct Owner<'a> {
     /// The URL that stands for the document in policy checks (the owner's URL, or the parent's
     /// for `about:blank` and `about:srcdoc`).
     pub origin_url: &'a Url,
+    /// The owner's referrer source: its URL for `http(s)` documents, the parent's for
+    /// `about:blank` and `about:srcdoc`, and the `blob:` URL of a `blob:` document (and of a
+    /// `srcdoc` inside one), which sends no referrer.
+    pub referrer_url: &'a Url,
     /// Relative `src` and `srcdoc` URLs resolve against this.
     pub base: &'a Url,
     pub csp: &'a Csp,
@@ -602,6 +607,13 @@ pub(crate) struct FrameDoc {
     url: Url,
     /// What stands for the document in policy checks and as the base fallback.
     origin_url: Url,
+    /// The document's referrer source (see [`Owner::referrer_url`]): a `blob:` URL means its
+    /// requests and navigations carry no `Referer` (its loaders use a [`crate::net::NoReferrer`]
+    /// transport).
+    referrer_url: Url,
+    /// The transport of the document's own loaders (sheets after a CSSOM edit): the view's, or
+    /// a [`crate::net::NoReferrer`] around it.
+    fetcher: Option<Arc<dyn Fetcher>>,
     /// The document's origin: the response URL's, the owner's for `srcdoc`, `about:blank` and
     /// `blob:` (the owner created the blob: its store's recorded origin), and a new opaque
     /// origin for `data:` and for a sandbox without `allow-same-origin`.
@@ -2364,7 +2376,7 @@ fn load_url(
                 Some(Some(r)) => (r.source.clone(), r.policy),
                 Some(None) => (owner.origin_url.clone(), ReferrerPolicy::NoReferrer),
                 None => (
-                    owner.origin_url.clone(),
+                    owner.referrer_url.clone(),
                     referrer::element_policy(el, owner.referrer_policy),
                 ),
             };
@@ -2679,7 +2691,7 @@ impl FrameDoc {
         crate::submit::plan(
             &self.document,
             &self.url,
-            &self.origin_url,
+            &self.referrer_url,
             &self.base,
             form,
             submitter,
@@ -2724,7 +2736,7 @@ impl FrameDoc {
             referrer: referrer::navigation_referrer(
                 &self.document,
                 a,
-                &self.origin_url,
+                &self.referrer_url,
                 self.referrer_policy,
             )
             .map(|b| *b),
@@ -3251,6 +3263,22 @@ impl FrameDoc {
         } else {
             loaded.url.clone()
         };
+        // A `blob:` document has no referrer source (Fetch strips local schemes), and neither
+        // has a `srcdoc` or `about:blank` document inside one: every request and navigation
+        // it makes sends no `Referer`, whatever its Referrer Policy (`<meta>` or attribute).
+        let referrer_url = if blob {
+            loaded.url.clone()
+        } else if inherits {
+            owner.referrer_url.clone()
+        } else {
+            origin_url.clone()
+        };
+        let fetcher = match &env.fetcher {
+            Some(f) if referrer_url.scheme() == "blob" => {
+                Some(crate::net::NoReferrer::wrap(Arc::clone(f)))
+            }
+            other => other.clone(),
+        };
         let origin = if sandbox.active && !sandbox.same_origin {
             lode_net::Origin::opaque()
         } else if inherits_policy {
@@ -3306,10 +3334,11 @@ impl FrameDoc {
                 window.as_ref().map(crate::windows::WindowHandle::context),
                 &crate::net::ScriptNet {
                     top_level: top_level.cloned(),
+                    fetcher: fetcher.clone(),
                     ..net.clone()
                 },
                 origin.clone(),
-                origin_url.clone(),
+                (origin_url.clone(), referrer_url.clone()),
                 header_csp.clone(),
                 loaded.referrer_policy,
                 (parsed_scripts, sheet_state.clone()),
@@ -3334,7 +3363,7 @@ impl FrameDoc {
                 top_level_url: top_level,
                 base_url: &base,
                 allow_file: env.allow_file,
-                fetcher: env.fetcher.as_ref(),
+                fetcher: fetcher.as_ref(),
                 policy: policy.as_ref(),
                 referrer_policy,
                 csp: &csp,
@@ -3346,6 +3375,7 @@ impl FrameDoc {
         let viewport = viewport_of(size, env.dpr);
         let top_url = owner.chain.first().cloned();
         let mut image_net = env.image_net.clone();
+        image_net.fetcher = fetcher.clone();
         image_net.policy = policy.clone();
         image_net.top_url = top_url.clone();
         // `blob:` images resolve in the frame document's own store (that of its script Fetch
@@ -3365,6 +3395,7 @@ impl FrameDoc {
         );
         // The frame's own faces (a fork of the engine's: the page's web faces are not shared).
         let mut font_net = env.font_net.clone();
+        font_net.fetcher = fetcher.clone();
         font_net.policy = policy.clone();
         font_net.top_url = top_url;
         // `blob:` fonts resolve in the frame document's own store, never the page's.
@@ -3407,6 +3438,8 @@ impl FrameDoc {
         let mut frame = FrameDoc {
             url: loaded.url,
             origin_url,
+            referrer_url,
+            fetcher,
             origin,
             sandbox,
             script,
@@ -3591,6 +3624,7 @@ impl FrameDoc {
             origin: &self.origin,
             sandbox: self.sandbox,
             origin_url: &self.origin_url,
+            referrer_url: &self.referrer_url,
             base: &self.base,
             csp: &self.csp,
             policy: self.policy.as_ref(),
@@ -3624,7 +3658,7 @@ impl FrameDoc {
                 top_level_url: self.chain.first(),
                 base_url: &self.base,
                 allow_file: env.allow_file,
-                fetcher: env.fetcher.as_ref(),
+                fetcher: self.fetcher.as_ref(),
                 policy: self.policy.as_ref(),
                 referrer_policy: self.referrer_policy,
                 csp: &self.csp,
@@ -3899,7 +3933,7 @@ impl FrameDoc {
             referrer: referrer::navigation_referrer(
                 &self.document,
                 a,
-                &self.origin_url,
+                &self.referrer_url,
                 self.referrer_policy,
             )
             .map(|b| *b),
