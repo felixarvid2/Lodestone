@@ -564,23 +564,26 @@ fn an_observer_gets_an_image_entry_in_the_pump_that_applies_the_image() {
         v.load_url(&a.url("/"));
         assert_eq!(wait(&mut v, 1), ["inserted"]);
         // Pump until the image is applied; the observer must have run in that same pump,
-        // because nothing asks the embedder for another one.
+        // because nothing asks the embedder for another one. The load can start and finish
+        // between two checks of `pending_subresources`, so the entry itself also ends the loop.
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut started = false;
-        while !(started && v.pending_subresources() == 0) {
+        let mut lines: Vec<String> = Vec::new();
+        loop {
             assert!(Instant::now() < deadline, "the image did not load");
-            v.pump(Instant::now());
             started |= v.pending_subresources() > 0;
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let lines: Vec<String> = v
-            .drain_events()
-            .into_iter()
-            .filter_map(|e| match e {
+            v.pump(Instant::now());
+            lines.extend(v.drain_events().into_iter().filter_map(|e| match e {
                 ViewEvent::Console { message, .. } => Some(message),
                 _ => None,
-            })
-            .collect();
+            }));
+            if v.pending_subresources() > 0 {
+                started = true;
+            } else if started || !lines.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
         assert_eq!(lines, [format!("{url} img {}", png().len())]);
     });
 }

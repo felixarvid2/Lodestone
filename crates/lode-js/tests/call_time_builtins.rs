@@ -107,7 +107,13 @@ fn context() -> (EventLoop, Rc<RefCell<Document>>) {
     )
     .document;
     let doc = Rc::new(RefCell::new(d));
-    let mut l = EventLoop::new(Limits::default(), LoopLimits::default());
+    // The hostile scripts are large and run in debug builds on loaded machines: a wall-clock
+    // deadline of one second is not what these tests check.
+    let limits = Limits {
+        deadline: Some(std::time::Duration::from_secs(30)),
+        ..Limits::default()
+    };
+    let mut l = EventLoop::new(limits, LoopLimits::default());
     let c = l.js_mut();
     c.attach_document(doc.clone()).unwrap();
     let page = url::Url::parse("https://x.test/").unwrap();

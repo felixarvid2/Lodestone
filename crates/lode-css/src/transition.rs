@@ -26,7 +26,11 @@
 //! The before-change value of a property no transition was recorded for is the element's stored
 //! style: the cascade notes it when it restyles the element, and after a full restyle (a sheet
 //! change, container queries, a resize) the embedder hands the replaced document over with
-//! [`crate::StyledDocument::keep_before_change`].
+//! [`crate::StyledDocument::keep_before_change`]. An element inserted since the last style change
+//! (new, moved, or back after it was taken out) has no before-change style: the embedder notes
+//! the inserted subtrees' roots from the mutation log ([`Transitions::note_mutations`]), and
+//! `after_style` checks a candidate's ancestors against them on the walk up that tells whether it
+//! is in the tree, so the cost does not grow with the size of the subtrees.
 //! The embedder also calls [`Transitions::tick`] with the frame time, which advances them,
 //! completes them and queues
 //! the `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` events.
@@ -44,7 +48,11 @@
 //! values of a listed property that cannot be interpolated (`auto` and a length, a `calc()` with
 //! `min()` / `max()`, ...), is discrete: it does not transition, unless
 //! `transition-behavior: allow-discrete` is set, which flips the value half way (only for the
-//! listed properties). Not supported: `display` / `content-visibility` with `allow-discrete`,
+//! listed properties). `display` transitions only with `allow-discrete`: between `none` and
+//! another value the other value shows for the whole transition, so an element set to
+//! `display: none` stays rendered (its other transitions running) until its `display` transition
+//! ends. An element whose style was `display: none` has no before-change style. Not supported:
+//! `content-visibility`, `@starting-style` (so nothing transitions when an element is shown),
 //! pseudo-element transitions, `getAnimations()` and the Web Animations API.
 //!
 //! # Known deviations
@@ -55,7 +63,10 @@
 //!   inherited but declared `inherit` takes the parent's animated value as its after-change
 //!   value, and so does a value that depends on an animated one (`currentcolor`, `em`).
 //! - `currentcolor` in `box-shadow` resolves against the element's own colour when it starts.
-//! - Iframe documents do not run transitions.
+//! - An overflowed mutation log (see `lode_dom::MutationBatch::overflowed`) does not say what was
+//!   inserted: every element without running transitions is then treated as inserted, so no
+//!   transition starts on one in that update; elements with running transitions keep them (and
+//!   start or retarget as usual), even one that was in fact moved.
 //!
 //! # Caps
 //!
@@ -743,7 +754,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 41;
+pub const ANIMATABLE_COUNT: usize = 42;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -786,6 +797,8 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Order,
     Prop::ZIndex,
     Prop::Visibility,
+    // Discrete: only with `allow-discrete` (see `Run::value`).
+    Prop::Display,
 ];
 // `transform` and `box-shadow` are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
@@ -838,6 +851,7 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::Order => "order",
         Prop::ZIndex => "z-index",
         Prop::Visibility => "visibility",
+        Prop::Display => "display",
         Prop::Transform => "transform",
         Prop::BoxShadow => "box-shadow",
         _ => "",
@@ -855,6 +869,7 @@ pub enum AnimValue {
     Lpa(LengthPercentageAuto),
     Lp(LengthPercentage),
     Visibility(Visibility),
+    Display(Display),
     Transform(Vec<TransformFunction>),
     Shadows(Vec<BoxShadow>),
 }
@@ -945,6 +960,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Order => V::Integer(s.order),
         Prop::ZIndex => V::ZIndex(s.z_index),
         Prop::Visibility => V::Visibility(s.visibility),
+        Prop::Display => V::Display(s.display),
         Prop::Transform => V::Transform(s.transform.clone()),
         Prop::BoxShadow => V::Shadows(
             s.box_shadow
@@ -1104,6 +1120,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::Order, V::Integer(n)) => s.order = *n,
         (Prop::ZIndex, V::ZIndex(z)) => s.z_index = *z,
         (Prop::Visibility, V::Visibility(v)) => s.visibility = *v,
+        (Prop::Display, V::Display(d)) => s.display = *d,
         (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
         (Prop::BoxShadow, V::Shadows(b)) => {
             s.box_shadow = b
@@ -1545,6 +1562,19 @@ impl Run {
 
     fn value(&self, now: Option<Instant>) -> AnimValue {
         let p = self.output(now);
+        if let (AnimValue::Display(a), AnimValue::Display(b)) = (&self.from, &self.to)
+            && (*a == Display::None) != (*b == Display::None)
+        {
+            // CSS Display 4 §2.9 (as Web Animations interpolates it): between `none` and
+            // another value, the other value shows for the whole transition.
+            return if p <= 0.0 {
+                self.from.clone()
+            } else if p >= 1.0 {
+                self.to.clone()
+            } else {
+                AnimValue::Display(if *a == Display::None { *b } else { *a })
+            };
+        }
         if self.discrete {
             return if p < 0.5 {
                 self.from.clone()
@@ -1585,13 +1615,6 @@ impl BeforeChange {
             _ => None,
         }
     }
-
-    fn remove(&mut self, el: NodeId) {
-        self.noted.remove(&el);
-        if let Some(slot) = self.prior.get_mut(el.index()) {
-            *slot = None;
-        }
-    }
 }
 
 #[derive(Default, Debug)]
@@ -1610,17 +1633,14 @@ pub struct Transitions {
     events: Vec<TransitionEvent>,
     /// Elements examined by the last `after_style`.
     scanned: usize,
-    /// Elements taken out of the tree since the last `after_style` (see
-    /// [`Transitions::note_removed`]).
-    removed: Vec<NodeId>,
-    /// Removed elements not seen back in the tree yet: the stored style of one that comes back
-    /// is not its before-change style.
-    detached: HashSet<NodeId>,
+    /// The roots of the subtrees inserted into a tree since the last `after_style` (see
+    /// [`Transitions::note_mutations`]): their elements were not in the document at the last
+    /// style change, so they have no before-change style.
+    inserted: HashSet<NodeId>,
+    /// Insertions happened that were not noted (an overflowed mutation log): every element is
+    /// treated as inserted at the next `after_style`.
+    inserted_unknown: bool,
 }
-
-/// Most removed elements noted between two rendering updates; past it the rest are not noted
-/// (they may transition from the style they had before they were taken out).
-const MAX_NOTED_REMOVALS: usize = 1 << 16;
 
 impl Transitions {
     pub fn new() -> Self {
@@ -1642,28 +1662,54 @@ impl Transitions {
         std::mem::take(&mut self.events)
     }
 
+    /// Puts back events taken with [`Transitions::take_events`] that were not dispatched (a
+    /// budget ran out): they come first at the next take, in their order.
+    pub fn requeue_events(&mut self, rest: Vec<TransitionEvent>) {
+        if !rest.is_empty() {
+            self.events.splice(0..0, rest);
+            self.events.truncate(MAX_QUEUED_EVENTS);
+        }
+    }
+
     /// How many elements the last [`Transitions::after_style`] examined (for tests: an edit on
     /// a page with many transition styles examines only what was restyled).
     pub fn last_scanned(&self) -> usize {
         self.scanned
     }
 
-    /// Notes that `node` and its subtree were taken out of the tree. They have no before-change
-    /// style when they come back, in a later update or in the same one (a move): their running
-    /// transitions are cancelled and their records dropped at the next
-    /// [`Transitions::after_style`].
-    pub fn note_removed(&mut self, doc: &Document, styles: &StyledDocument, node: NodeId) {
-        if !self.needs_scan(styles) {
+    /// Notes the subtrees a mutation batch inserted (see [`Transitions::note_inserted`]); an
+    /// overflowed batch, whose records are gone, counts as an insertion of every element.
+    pub fn note_mutations(&mut self, batch: &lode_dom::MutationBatch) {
+        if batch.overflowed {
+            self.inserted_unknown = true;
+        }
+        for m in &batch.records {
+            if let lode_dom::Mutation::Children { added, .. } = m {
+                self.note_inserted(added.iter().copied());
+            }
+        }
+    }
+
+    /// Notes that `roots` and their subtrees were inserted into a tree (a new node, one that was
+    /// taken out earlier, or a move). An element in them was not in the document at the last
+    /// style change, so it has no before-change style (CSS Transitions 1 §3): at the next
+    /// [`Transitions::after_style`] its stored style is not compared with its new one, and its
+    /// running transitions and record from before are dropped. Costs one set entry per root,
+    /// whatever the subtree's size; the set is emptied by every `after_style`.
+    pub fn note_inserted(&mut self, roots: impl IntoIterator<Item = NodeId>) {
+        if self.inserted_unknown {
             return;
         }
-        for n in doc.descendants(node) {
-            if self.removed.len() + self.detached.len() >= MAX_NOTED_REMOVALS {
-                return;
-            }
-            if doc.element(n).is_some() {
-                self.removed.push(n);
-            }
+        self.inserted.extend(roots);
+    }
+
+    /// Forgets the insertions noted since the last [`Transitions::after_style`] (an update that
+    /// has nothing to examine, see [`Transitions::needs_scan`]).
+    pub fn clear_inserted(&mut self) {
+        if !self.inserted.is_empty() {
+            self.inserted = HashSet::new();
         }
+        self.inserted_unknown = false;
     }
 
     /// Forgets the elements that are not in `doc` any more (freed nodes).
@@ -1673,7 +1719,7 @@ impl Transitions {
         let after: usize = self.records.values().map(|r| r.running.len()).sum();
         self.running -= before - after;
         self.overrides.map.retain(|id, _| doc.contains(*id));
-        self.detached.retain(|id| doc.contains(*id));
+        self.inserted.retain(|id| doc.contains(*id));
     }
 
     /// Whether events wait for [`Transitions::take_events`].
@@ -1715,20 +1761,19 @@ impl Transitions {
     ) -> Vec<NodeId> {
         let mut changed = Vec::new();
         if !self.needs_scan(styles) {
+            self.clear_inserted();
             return changed;
         }
         // The styles that elements with a transition style had before this update, for the
         // properties whose before-change value is not recorded yet (a transition declared only
         // in the new style, or a newly listed property).
-        let mut previous = styles.take_before_change();
+        let previous = styles.take_before_change();
         let (restyled, everything) = styles.take_restyled();
-        // Elements taken out of the tree lose their before-change style and their transitions.
+        // The subtrees inserted since the last style change: their elements have no
+        // before-change style.
+        let inserted = std::mem::take(&mut self.inserted);
+        let all_inserted = std::mem::take(&mut self.inserted_unknown);
         let mut gone = Vec::new();
-        for el in std::mem::take(&mut self.removed) {
-            previous.remove(el);
-            self.detached.insert(el);
-            gone.push(el);
-        }
         let styles = &*styles;
         // A style change can only start or cancel a transition on an element whose style was
         // recomputed (an inherited change recomputes the children it reaches): the elements the
@@ -1755,16 +1800,36 @@ impl Transitions {
         candidates.sort_by_key(|n| (n.index(), n.generation()));
         candidates.dedup();
         self.scanned = candidates.len();
-        // Cancelled first: a removed element that is back gets a fresh record below.
-        self.forget_gone(doc, &mut gone, now, &mut changed);
         let mut tracked = Vec::new();
         for el in candidates {
-            let style = if doc.element(el).is_some() && connected(doc, el) {
-                styles.get(el)
+            let (connected, fresh) = if doc.element(el).is_some() {
+                placement(doc, el, &inserted)
             } else {
-                None
+                (false, false)
             };
-            let Some(style) = style.filter(|s| s.display != Display::None) else {
+            // Inserted since the last style change: no before-change style, and what ran before
+            // it left its old place is cancelled (it gets a fresh record below). After an
+            // overflowed log, elements with running transitions keep them (most were not moved).
+            let running_here = || self.records.get(&el).is_some_and(|r| !r.running.is_empty());
+            let back = connected && (fresh || (all_inserted && !running_here()));
+            if back && self.records.contains_key(&el) {
+                gone.push(el);
+                self.forget_gone(doc, &mut gone, now, &mut changed);
+            }
+            let style = if connected { styles.get(el) } else { None };
+            // An element whose after-change `display` is `none` takes no part in transitions,
+            // unless it is hiding with a `display` transition (`allow-discrete`): it was shown at
+            // the last style change, or its `display` transition still runs.
+            let shown_before =
+                !back && previous.get(el).is_some_and(|s| s.display != Display::None);
+            let hidden = |s: &&ComputedStyle| {
+                let display = match styles.anim_base(el, Prop::Display) {
+                    Some(AnimValue::Display(d)) => *d,
+                    _ => s.display,
+                };
+                display == Display::None && !self.hiding(el, s, shown_before)
+            };
+            let Some(style) = style.filter(|s| !hidden(s)) else {
                 if self.records.contains_key(&el) {
                     gone.push(el);
                 }
@@ -1784,9 +1849,12 @@ impl Transitions {
                 }
             }
             let base = |p: Prop| styles.anim_base(el, p).cloned().or_else(|| read(style, p));
-            // Back in the tree: no before-change style.
-            let back = !self.detached.is_empty() && self.detached.remove(&el);
-            let prev = previous.get(el).filter(|_| !back);
+            let hides = base(Prop::Display) == Some(AnimValue::Display(Display::None));
+            // A style with `display: none` (as shown, the animated values applied) is not a
+            // before-change style: the element was not rendered.
+            let prev = previous
+                .get(el)
+                .filter(|s| !back && s.display != Display::None);
             let rec = self.records.entry(el).or_default();
             let mut new_after = Vec::with_capacity(tracked.len());
             let mut touched = false;
@@ -1880,6 +1948,11 @@ impl Transitions {
             self.running -= before - rec.running.len();
             touched |= before != rec.running.len();
             rec.after = new_after;
+            // Hidden without a running `display` transition (none started: no duration, a
+            // cap): it leaves the transitions now, as any `display: none` element.
+            if hides && !rec.running.iter().any(|r| r.prop == Prop::Display) {
+                gone.push(el);
+            }
             // An element without a transition style and without running transitions needs no
             // record.
             if ts.is_none() && rec.running.is_empty() {
@@ -1903,6 +1976,29 @@ impl Transitions {
         }
         self.events.truncate(MAX_QUEUED_EVENTS);
         changed
+    }
+
+    /// Whether `el`, whose after-change `display` is `none`, keeps its transitions while a
+    /// `display` transition with `allow-discrete` hides it (CSS Transitions 2 §3.1): it has one
+    /// running, or it was shown at the last style change and its style transitions `display`.
+    /// `shown_before`: the element's before-change style (when it has no record, or the record
+    /// does not track `display`) was rendered.
+    fn hiding(&self, el: NodeId, style: &ComputedStyle, shown_before: bool) -> bool {
+        let rec = self.records.get(&el);
+        if rec.is_some_and(|r| r.running.iter().any(|t| t.prop == Prop::Display)) {
+            return true;
+        }
+        let allowed = style
+            .transition
+            .as_deref()
+            .and_then(|t| t.params(Prop::Display))
+            .is_some_and(|p| p.allow_discrete);
+        let recorded = rec.and_then(|r| r.after.iter().find(|(p, _)| *p == Prop::Display));
+        allowed
+            && match recorded {
+                Some((_, v)) => *v != AnimValue::Display(Display::None),
+                None => shown_before,
+            }
     }
 
     /// Drops the records of `gone` and cancels their running transitions.
@@ -2015,17 +2111,20 @@ impl Transitions {
     }
 }
 
-/// Whether `el` is in the document tree.
-fn connected(doc: &Document, el: NodeId) -> bool {
+/// Whether `el` is in the document tree, and whether it or an ancestor is in `inserted` (one
+/// walk up the tree).
+fn placement(doc: &Document, el: NodeId, inserted: &HashSet<NodeId>) -> (bool, bool) {
     let root = doc.root();
+    let mut fresh = false;
     let mut cur = Some(el);
     while let Some(n) = cur {
+        fresh = fresh || (!inserted.is_empty() && inserted.contains(&n));
         if n == root {
-            return true;
+            return (true, fresh);
         }
         cur = doc.get(n).and_then(|x| x.parent());
     }
-    false
+    (false, fresh)
 }
 
 fn new_run(
