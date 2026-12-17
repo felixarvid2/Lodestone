@@ -606,3 +606,55 @@ fn the_page_cap_holds_for_async_sheets() {
     assert_eq!(gate.started().len(), 256);
     assert_color(&v.render(), RED);
 }
+
+/// The late sheet of the `@starting-style` tests: `.a` is blue, transitions its background, and
+/// starts red.
+const FADE_SHEET: &str = ".a{background:rgb(0,0,255);transition:background-color 1s linear}\
+                          @starting-style{.a{background:rgb(255,0,0)}}";
+
+/// `@starting-style` rules in a sheet that arrives before the first paint: the page was styled
+/// when it was built, so `.a` already had a style (transparent, no transition) and the sheet's
+/// arrival is a style change with that style as the before-change style. It transitions from
+/// transparent, not from its starting style. Browsers do not style a page before its
+/// render-blocking sheets arrive and would fade it in from red: see the backlog.
+#[test]
+fn starting_styles_of_a_sheet_that_arrives_before_the_first_paint() {
+    let gate = Gated::new();
+    let mut v = deferred(&gate, None);
+    load(&mut v, &page(&link("fade")));
+    assert_color(&v.render(), WHITE);
+    gate.release("fade", FADE_SHEET);
+    pump_until(&mut v, |v| v.pending_subresources() == 0);
+    let t0 = Instant::now();
+    let status = v.pump(t0);
+    assert!(status.next_wakeup.is_some(), "a transition runs");
+    // From transparent (painted white), half way at 500 ms, blue at the end.
+    assert_color(&v.render(), WHITE);
+    v.pump(t0 + Duration::from_millis(500));
+    assert_color(&v.render(), [128, 128, 255, 255]);
+    let status = v.pump(t0 + Duration::from_millis(1000));
+    assert_color(&v.render(), BLUE);
+    assert_eq!(status.next_wakeup, None);
+}
+
+/// A sheet that arrives after the page was painted without it: `.a` was rendered, so it has a
+/// before-change style and transitions from it (transparent), not from its starting style.
+#[test]
+fn starting_styles_of_a_sheet_that_arrives_after_the_first_paint() {
+    let gate = Gated::new();
+    let mut v = deferred(&gate, None);
+    load(&mut v, &page(&link("fade")));
+    let wake = v.pump(Instant::now()).next_wakeup.expect("deadline");
+    v.pump(wake);
+    assert_color(&v.render(), WHITE);
+    gate.release("fade", FADE_SHEET);
+    pump_until(&mut v, |v| v.pending_subresources() == 0);
+    let t0 = Instant::now();
+    v.pump(t0);
+    assert_color(&v.render(), WHITE);
+    v.pump(t0 + Duration::from_millis(500));
+    assert_color(&v.render(), [128, 128, 255, 255]);
+    let status = v.pump(t0 + Duration::from_millis(1000));
+    assert_color(&v.render(), BLUE);
+    assert_eq!(status.next_wakeup, None);
+}
