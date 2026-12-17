@@ -2701,10 +2701,20 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   stays rendered with its other transitions until its `display` transition ends (the
   non-`none` value shows for the whole transition), and a `display: none` style is no
   before-change style.
-  Remaining: transitions on `::before` / `::after` / `::marker` (the overrides, records and
-  events are keyed by element; they need an (element, pseudo) key and `pseudoElement` in the
-  events), `@starting-style` (the showing direction of `display`; see the separate item, still
-  open) and `content-visibility` with `allow-discrete`. Elements inside a `display: none`
+  Transitions on `::before` / `::after` / `::marker`: records and overrides are keyed by
+  (element, pseudo-element); the cascade applies a box's animated values when it computes the
+  box with its element (incremental and full restyles, frames too), keeps its after-change
+  values (inherited ones from the element's, so a box under an animating element does not
+  restart every frame) and its before-change style; a box that is no longer generated
+  (`content: none`, `display: none`, its element hidden) cancels its transitions; events go to
+  the element with `pseudoElement` set, under the same budgets; the transition properties apply
+  to `::marker`; the per-element cap applies to each box and the document cap counts them;
+  generated boxes in the restyle and relayout fuzzers.
+  Remaining: `@starting-style` (the showing direction of `display`; see the separate item,
+  still open) and `content-visibility` with `allow-discrete`. A generated box set to
+  `display: none` is not kept rendered by a `display` transition with `allow-discrete` (it is
+  not generated, so its transitions are cancelled), and the `::first-line` style of a box is not
+  animated. Elements inside a `display: none`
   subtree still keep their stored style as a before-change style when the subtree is shown.
   Performance: an animating frame document is restyled and laid out in full on every tick (a
   frame only has full restyles), with no cap on that work per pump beyond the frame count; an
