@@ -2842,18 +2842,40 @@ these facts:
     `ScriptError` unless a handler canceled it, and dispatch goes on with the next listener.
     Muted errors follow the origin of the **code** that runs, not of its registration
     (`lode-js` `origin.rs`): every script and module evaluated under a known location (URL and
-    the loader's muted flag) is parsed with an opaque Boa source path, `lodestone:script:<n>`,
-    indexing a per-context table (at most 4096 locations; later scripts get no path). Boa copies
-    the path into every function's code block, so a listener, an `on*` property value, a
+    the loader's muted flag) is parsed with a Boa source path that keys a per-context table (at
+    most 4096 locations; later scripts get no path). Boa copies the path into every function's
+    code block, so a listener, an `on*` property value, a
     timer, an animation frame callback, a promise reaction, a `queueMicrotask` or a
     `MutationObserver` callback is reported under the location of its function's code, read
     from internal slots without running script: a function a muted script created stays muted
     when the page registers it, and a page function stays the page's when a muted script
-    registers it. The path never carries a URL (Boa prints it in the page-visible `stack`), and
-    every muted script shares one index whatever its URL, so the index cannot tell which URL a
-    cross-origin load ended at;
-    host-facing text shows `unknown at ` in its place. The host's base frame
-    (`lodestone:base-frame`) is never in the table. Bound functions are followed to their
+    registers it. Boa prints the path in `Error.prototype.stack` and in error text, so it is
+    what script sees as a frame's file. A script that is not muted has its own URL as its path
+    (an inline script the document's URL; a module its own response URL, its
+    `import.meta.url`, also when imported): `stack`, `ErrorEvent.message` and the embedder's
+    error text show it with line and column, as browsers do. Nothing rewrites text into a URL,
+    so no function name and no `//# sourceURL=` comment (Boa ignores them; `eval` and
+    `Function` frames show Boa's `eval at `/`unknown at ` with positions inside the string,
+    also for code a muted script compiled, since Boa does not record who compiled it) can make
+    a frame show another script's URL. An empty URL, one over 2048 bytes, one with
+    control characters or one starting with `lodestone:` gets an opaque `lodestone:script:<n>`
+    path instead, shown as `unknown at `. Every muted script has the one path
+    `lodestone:muted` and one table entry, whatever its URL, so nothing in a `stack` tells
+    which URL a cross-origin load asked for or ended at (redirects included), or whether two
+    loads ended at the same URL. The `stack` getter and all host-facing error text show a
+    muted frame as `at <name> (cross-origin script)`: no URL, no line, no column (positions
+    would tell the page about text it cannot read, such as the length of personal data in it);
+    the function name and the frames of built-ins it calls stay, as in browsers
+    (`Function.prototype.toString` of a muted function the page holds gives its source
+    anyway), so a page can tell two muted scripts apart by the names of their functions on
+    its stack. The rewrite only drops a muted position or an opaque index, so a page name that
+    imitates either loses that part of its own text and cannot hide or move a real muted
+    frame. `ErrorEvent.lineno`/`colno` of a page report come from the innermost frame with a
+    position, which is never a muted one. Muted reports stay `Script error.` with an empty
+    filename and no position. A module is muted only while a muted script's location is in
+    effect when it is parsed; otherwise (also while a graph's imports load in promise jobs,
+    which have no location) its code is the page's: modules are fetched with CORS or come from
+    the document. The host's base frame (`lodestone:base-frame`) is never in the table. Bound functions are followed to their
     target (at most 64 levels); a bound native (`Function.prototype.call.bind(f)`) is opaque.
     A `handleEvent` object is settled once the driver looked up the function; the lookup
     itself (getters, proxy traps) runs as opaque code. Natives keep the registration's location:

@@ -2665,6 +2665,21 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   a compile error the IDL getter causes goes to the embedder only (no driver to dispatch it);
   reactions registered from `eval`/`Function` code or the host's JS (an `await` in page `eval`
   code, a shim's `queueMicrotask`) run with an unknown origin, as before.
+- [x] (claude session) Show real script URLs in `Error.prototype.stack`, `ErrorEvent.message`
+  and the embedder's error text instead of the opaque `lodestone:script:<n>` paths, without
+  showing anything of a muted script and without a redirect oracle.
+  Done: a script that is not muted is parsed with its URL as its Boa source path (inline: the
+  document's URL; a module: its own `import.meta.url`, also when imported), so nothing rewrites
+  text into a URL and no function name or `//# sourceURL=` can spoof one. Every muted script
+  shares the path `lodestone:muted`, which the `stack` getter and host text show as
+  `(cross-origin script)` without line or column; the function name stays. Empty, overlong or
+  `lodestone:` URLs keep an opaque path (`unknown at `). `lode-js` `origin.rs`,
+  `base_frame.rs`; tests in `function_origins.rs` and `lodestone/tests/script_sources.rs`
+  (redirects both ways), `docs/SECURITY_MODEL.md` (Events). Remaining: inline script lines
+  count from the script's start, not the document's; `on*` content attributes (compiled with
+  the `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code a muted script compiled
+  shows its positions inside the string and its names); muted frames keep function names and
+  the built-ins they call; `//# sourceURL=` is not supported.
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
