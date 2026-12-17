@@ -942,15 +942,11 @@ impl ScriptHost {
         let mut ran = false;
         while !self.disabled && start.elapsed() < budget {
             if let Some(done) = self.loader.as_mut().and_then(Loader::next) {
-                // A `<meta>` policy parsed since the last script applies to this one too.
-                if !ran {
-                    self.refresh_policy(doc);
-                }
+                // A `<meta>` policy parsed (or added) since the last script applies here too.
+                self.refresh_policy(doc);
                 self.completed(doc, done);
             } else if let Some(done) = self.modules.as_mut().and_then(Modules::next) {
-                if !ran {
-                    self.refresh_policy(doc);
-                }
+                self.refresh_policy(doc);
                 self.module_settled(doc, done);
             } else {
                 break;

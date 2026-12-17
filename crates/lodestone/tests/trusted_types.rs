@@ -377,6 +377,35 @@ fn a_parser_inserted_script_rewritten_before_it_runs_needs_a_trusted_source() {
 }
 
 #[test]
+fn an_async_script_cannot_rewrite_the_script_the_parser_just_finished() {
+    big_stack(|| {
+        const ASYNC: &str = "https://a.test/dir/async.js";
+        // The parser finishes `t`, then runs the async script (loaded during the busy one)
+        // before preparing `t`.
+        let source = "const el = document.getElementById('t');
+            if (el) el.firstChild.data = 'console.log(\"rewritten\")'; else console.log('early')";
+        let html = format!(
+            r#"<head><script async src="{ASYNC}"></script><script>
+            const t = Date.now(); while (Date.now() - t < 200) {{}}</script>
+            </head><body><script id=t>console.log("original")</script>"#
+        );
+        let headers = [(
+            "Content-Security-Policy",
+            "require-trusted-types-for 'script'",
+        )];
+        let mut decided = 0;
+        for _ in 0..5 {
+            let (lines, _) = run_with(&html, &headers, &[(ASYNC, source)]);
+            assert!(!lines.iter().any(|l| l == "rewritten"), "{lines:?}");
+            if lines.is_empty() {
+                decided += 1;
+            }
+        }
+        assert!(decided > 0, "the async script never ran in that window");
+    });
+}
+
+#[test]
 fn an_async_script_runs_under_a_meta_policy_parsed_before_it_ran() {
     big_stack(|| {
         const ASYNC: &str = "https://a.test/dir/async.js";
