@@ -695,15 +695,12 @@ fn own_blob_images_keep_a_canvas_origin_clean() {
         // The control: a cross-origin image still taints.
         assert!(v.evaluate_script(
             r#"const x=document.createElement("img");
+            x.onload=()=>console.log("loaded");
             x.setAttribute("src","https://b.test/x.png");
             document.body.append(x);"#
         ));
-        let end = Instant::now() + Duration::from_secs(5);
-        while v.pending_subresources() > 0 && Instant::now() < end {
-            v.pump(Instant::now());
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        wait(&mut v, 0);
+        // Wait for the load event: the fetch may not have started by the first pump.
+        assert_eq!(wait(&mut v, 1), ["loaded"]);
         assert!(v.evaluate_script(r#"console.log(draw(x))"#));
         assert_eq!(
             wait(&mut v, 1),
