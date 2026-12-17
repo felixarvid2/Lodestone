@@ -1,4 +1,6 @@
 name: DeepSeek agent
+# The lane in the run title lets the `next` job see which lanes have a run (revive.sh).
+run-name: DeepSeek agent (${{ inputs.lane || (github.event.schedule == '26,56 * * * *' && 'runcomputer') || 'openscale' }})
 
 # An autonomous coding agent (DeepSeek through openscale, driven by the Claude Code CLI) that takes
 # one task at a time from docs/agent/BACKLOG.md. A task DeepSeek failed twice is escalated to Claude
@@ -95,7 +97,9 @@ jobs:
     needs: gate
     if: needs.gate.outputs.paused == 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    # Room for the runcomputer lane's longer session (100 minutes, one 25-minute repair round and
+    # the checks); openscale's 80 minutes and two rounds fit as before.
+    timeout-minutes: 180
     permissions:
       contents: read
       pull-requests: read
@@ -185,6 +189,10 @@ jobs:
           AGENT_CONTEXT: ${{ runner.temp }}/agent-context
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools
           ANTHROPIC_BASE_URL: ${{ steps.provider.outputs.url }}
+          # The free runcomputer model answers in about half a minute per turn: a longer first
+          # session and one repair round (agent.sh defaults: 80m and two rounds).
+          AGENT_TIME_LIMIT: ${{ env.AGENT_LANE == 'runcomputer' && '100m' || '80m' }}
+          AGENT_REPAIR_ROUNDS: ${{ env.AGENT_LANE == 'runcomputer' && '1' || '2' }}
           # runcomputer's free model needs no key; Claude Code needs a token, so a placeholder
           # stands in when the optional RUNCOMPUTER_API_KEY secret is not set.
           ANTHROPIC_AUTH_TOKEN: ${{ env.AGENT_LANE == 'runcomputer' && (secrets.RUNCOMPUTER_API_KEY || 'none') || secrets.OPENSCALE_API_KEY }}
@@ -505,6 +513,8 @@ jobs:
     # does not chain (the cron schedule takes over), so it cannot turn into a tight loop. The
     # concurrency group queues the new run until this one has finished. Pausing
     # (DEEPSEEK_AGENT_PAUSED=true or docs/agent/PAUSED on main) also stops the chain.
+    # It also restarts the other lanes whose chain stopped (revive.sh): a lane with no run queued
+    # or in progress, that has a task of its own and did not fail its last three runs.
     needs: [agent, publish]
     if: >-
       always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true' &&
@@ -516,7 +526,12 @@ jobs:
       actions: write
       contents: read
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
       - name: Start the next agent run
+        id: next
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -529,3 +544,10 @@ jobs:
             exit 1
           fi
           gh workflow run deepseek-agent.yml --ref main -f lane="$AGENT_LANE"
+          echo "started=true" >>"$GITHUB_OUTPUT"
+      - name: Restart other lanes whose chain stopped
+        if: steps.next.outputs.started == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/deepseek/revive.sh
