@@ -938,6 +938,9 @@ struct Page {
     layout_cache: lode_layout::LayoutCache,
     /// Running CSS transitions and their animated values (see the `transitions` module).
     transitions: lode_css::Transitions,
+    /// [`View::anim_now`] for the page's frame documents, whose transitions start at the time
+    /// of the pump that restyles them (see the `frames` module).
+    anim_now: Option<Instant>,
     display_list: lode_paint::DisplayList,
     /// Spatial index of `display_list`, rebuilt with it.
     display_index: lode_paint::DisplayIndex,
@@ -1075,6 +1078,7 @@ impl Page {
                 window: self.window.as_ref().map(windows::WindowHandle::id),
             };
             let mut cx = frames::SyncCx::new(&self.frame_env, &self.fonts.ctx);
+            cx.now = self.anim_now;
             set.sync(&self.layout, &self.document, &owner, &mut cx);
             laid_out = set.take_laid_out();
             for url in cx.blocked {
@@ -1803,6 +1807,9 @@ impl View {
     /// sees it. While any run, `next_wakeup` is at most one frame (1/60 s) after `now`.
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
         self.anim_now = Some(now);
+        if let Some(page) = self.page.as_mut() {
+            page.anim_now = Some(now);
+        }
         let idle_end = Instant::now() + script_loop::FRAME_INTERVAL;
         self.net.hub.rearm();
         self.run_script_request();
@@ -1875,6 +1882,9 @@ impl View {
             next_wakeup = Some(now);
         }
         self.anim_now = None;
+        if let Some(page) = self.page.as_mut() {
+            page.anim_now = None;
+        }
         PumpStatus {
             next_wakeup,
             wants_frame: self.frame_wanted,
@@ -3783,6 +3793,7 @@ impl View {
             blocked_at_build: Vec::new(),
             layout_cache,
             transitions: lode_css::Transitions::new(),
+            anim_now: None,
             display_list: lode_paint::DisplayList {
                 background: lode_css::Color::WHITE,
                 items: Vec::new(),
@@ -4049,7 +4060,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             reports.changed_styles(&page.csp, &page.document, &batch);
         }
         page.dirty.absorb(&page.document, &page.styles, &batch);
-        transitions::note_removed(page, &batch);
+        transitions::note_inserted(page, &batch);
         // A `<base>` that changed re-resolves images, sheets (dirtied with the `<base>`
         // mutation itself) and links.
         let mut base_changed = false;
@@ -4145,7 +4156,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             page.document.set_active(active);
             let batch = page.document.take_mutations();
             page.dirty.absorb(&page.document, &page.styles, &batch);
-            transitions::note_removed(page, &batch);
+            transitions::note_inserted(page, &batch);
         }
     }
     if let (Some(nav), false) = (page.nav, blocked.is_empty()) {
