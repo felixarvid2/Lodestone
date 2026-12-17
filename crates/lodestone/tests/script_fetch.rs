@@ -3004,3 +3004,52 @@ fn local_response_stream_clone_copies_privately_without_changing_public_tee() {
         assert_eq!(out, ["true true 1/2 1/2 1/2 1/2"]);
     });
 }
+
+#[test]
+fn signal_handler_has_its_own_position_and_cannot_control_abort_steps() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let log = run(
+            &mut v,
+            r#"
+            const c=new AbortController(), s=c.signal, follow=AbortSignal.any([s]), result=[];
+            function count(e){result.push(e.target===s && this===s?s.aborted?"real":"fake":"bad")}
+            s.onabort=()=>result.push("old");
+            s.addEventListener("abort",()=>result.push("middle"));
+            s.addEventListener("abort",count);
+            s.onabort=count;
+            s.dispatchEvent(new Event("abort"));
+            result.push(s.aborted,follow.aborted);
+            s.removeEventListener("abort",count);
+            follow.onabort=()=>result.push(follow.reason);
+            c.abort("done");
+            c.abort("again");
+            console.log(result.join());
+        "#,
+        );
+        assert_eq!(log, ["fake,middle,fake,false,false,real,middle,done"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn signal_handler_replacement_during_dispatch_and_quota_failure_are_atomic() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let log = run(
+            &mut v,
+            r#"
+            const c=new AbortController(),s=c.signal,out=[];
+            for(let i=0;i<1024;i++)s.addEventListener("other",()=>{});
+            try{s.onabort=()=>{}}catch(e){out.push(e.name)}
+            out.push(s.onabort===null);
+            const d=new AbortController(), t=d.signal;
+            t.addEventListener("abort",()=>{t.onabort=()=>out.push("current")});
+            t.onabort=()=>out.push("old");
+            d.abort();
+            console.log(out.join());
+        "#,
+        );
+        assert_eq!(log, ["QuotaExceededError,true,current"]);
+    });
+}

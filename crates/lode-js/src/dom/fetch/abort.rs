@@ -20,10 +20,12 @@ impl Signals {
         let factory = Script::parse(Source::from_bytes(include_str!("abort.js")), None, ctx)?
             .evaluate(ctx)?;
         let cancel = NativeFunction::from_fn_ptr(cancel).to_js_function(ctx.realm());
+        let handler = NativeFunction::from_fn_ptr(crate::dom::event_handlers::target_handler)
+            .to_js_function(ctx.realm());
         let parts = factory
             .as_callable()
             .ok_or_else(illegal)?
-            .call(&JsValue::undefined(), &[cancel.into()], ctx)?
+            .call(&JsValue::undefined(), &[cancel.into(), handler.into()], ctx)?
             .as_object()
             .ok_or_else(illegal)?;
         for (i, name) in ["AbortController", "AbortSignal"].into_iter().enumerate() {

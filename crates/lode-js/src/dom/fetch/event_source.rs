@@ -76,7 +76,12 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 
 pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("event_source.js"),
-    hooks: &[open, close, take],
+    hooks: &[
+        open,
+        close,
+        take,
+        crate::dom::event_handlers::target_handler,
+    ],
 };
 
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {

@@ -386,3 +386,40 @@ fn event_tasks_allow_due_timers_and_microtasks_to_close_a_busy_source() {
         assert!(messages(&mut v).is_empty());
     });
 }
+
+#[test]
+fn source_handler_replacement_follows_the_assigning_scripts_error_policy() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            PAGE,
+            200,
+            &[("Content-Type", "text/html")],
+            br#"
+          <script>
+            const s=new EventSource("/stream");
+            s.close();
+            s.onmessage=()=>{};
+            window.onerror=(msg,url,line,col,error)=>{
+                console.log(msg,url==="",line,col,error===null);
+                return true;
+            };
+          </script>
+          <script src="https://b.test/other.js"></script>
+          <script>
+            s.dispatchEvent(new MessageEvent("message"));
+            console.log("done");
+          </script>
+        "#,
+        )
+        .respond(STREAM, 204, &[], b"")
+        .respond(
+            "https://b.test/other.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            br#"s.onmessage=()=>{throw Error("private")}"#,
+        );
+        let mut v = view(mock, None);
+        assert_eq!(wait(&mut v, 2), ["Script error. true 0 0 true", "done"]);
+    })
+}
