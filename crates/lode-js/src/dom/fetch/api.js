@@ -682,15 +682,18 @@
             throw e;
         }
     }});
+    // The edited list as JSON pairs (a File as its name, for the text encodings) and, in a
+    // private array, the File of each entry that has one, for multipart/form-data.
     function submit(form,button){
         const data=get(formData,new FormData(form,button));
         if(!data.edited)return null;
-        const out=bare([],null);
+        const out=bare([],null),files=bare([],null);
         for(let i=0;i<data.list.length;i++){
-            const item=data.list[i],v=item[1];
-            out[i]=bare([item[0],typeof v==="string"?v:fileName(v)],null);
+            const item=data.list[i],v=item[1],text=typeof v==="string";
+            out[i]=bare([item[0],text?v:fileName(v)],null);
+            files[i]=text?null:v;
         }
-        return stringify(out);
+        return bare([stringify(out),files],null);
     }
     const api={Headers,FormData,FormDataEvent,Request,Response,fetch}, names=keys(api);
     for(let i=0;i<names.length;i++){

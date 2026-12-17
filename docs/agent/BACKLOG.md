@@ -2417,10 +2417,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   sandbox and navigation checks. Part 26 reflects the attributes in script and retains the
   current-view rule. Cross-context navigation is outside the script task.
 
-- [ ] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
+- [x] (claude session) Define native multipart POST navigation in lodestone/src/submit.rs.
   The core currently returns SubmissionBlocked::Multipart before building the entry list.
   Keep navigation checks, resubmission policy, byte limits, disabled controls and CSP in the
   core. Part 25 supplies activated file selection and binary multipart FormData for script Fetch.
+  Done: `submit::plan` encodes multipart with the script Fetch encoder (1,024 parts, 1 MiB), file parts read from the realm's private selection store on every path.
 
 - [x] (claude session) Add incremental script-fetch body delivery for EventSource. The current
   completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
@@ -3430,7 +3431,7 @@ remaining part 25 task concerns file inputs.
 
 Part 26 progress is covered by #270, #271, #273, #274, #275 and #276. The three
 unchecked items below have script bindings and tests. The remaining core work is in
-part 17. The remaining part 25 item still requires native multipart POST.
+part 17. Native multipart POST is done (part 17); the part 25 file input item can use it.
 
 - [x] (claimed: claude) Hover events: `mouseover`/`mouseout`/`mouseenter`/`mouseleave` and the
   `pointerover`/`pointerout`/`pointerenter`/`pointerleave` pairs from the view's pointer moves, with

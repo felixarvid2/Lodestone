@@ -1371,7 +1371,28 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   the redirect driver and `HttpFetcher`); a `GET` query is held to the same limit. The entry list is
   built with a running byte count and gives up at 1 MiB of names and values (before encoding, so the
   encoded form is never built for a huge list) and at 10 000 controls (`MAX_FORM_CONTROLS`).
-  `multipart/form-data` is refused rather than sent in another encoding.
+- `multipart/form-data` (a `POST` whose `enctype`, or the submitter's `formenctype`, says so) is
+  built natively in `lodestone::submit` after the same scheme, `method`, entry-list (disabled,
+  form-less and `datalist` controls excluded) and size checks, and before CSP `form-action`, the
+  delegate and transport, exactly like the other encodings. It is encoded only by
+  `lode_js::dom::fetch::encode_form_data` (the script Fetch encoder): at most **1,024 parts**
+  (`MAX_FORM_PARTS`, one per text entry and one per file; more is `TooManyEntries`) and at most
+  **1 MiB for the encoded body**, framing included (`TooLarge`), both checked before the body is
+  allocated; names and file names escape `"`, CR and LF as `%22`, `%0D`, `%0A`; a part type that
+  is not printable ASCII becomes `application/octet-stream`; the boundary carries 128 random bits
+  and a part containing the delimiter is refused. The two 1 MiB caps are one constant (a compile
+  time assertion ties them). File controls contribute only bytes from the private selection store
+  of the page's script realm (`lode_js::dom::fetch::FormFiles`): the host picker's or a drop's
+  bytes, read through the private Blob reader, never through `files`, `File.name`, `FileList`
+  or any other public API, and never from a path or `value` the page supplies (no filesystem
+  access). Reading is bounded before it happens: at most 1,024 files and 1 MiB of file bytes,
+  names and types per submission, stopping at the first file over the budget (each Blob read is
+  itself capped at 1 MiB); over the budget the submission is refused. A file control without a
+  selection (always, without scripting) sends one empty part with `filename=""`; a control whose
+  selection can no longer be read (scripting ended for the page) refuses the submission
+  (`FilesUnavailable`) instead of sending it without the files. A `formdata`
+  listener's edits carry their `File` values the same way. The body is dropped from history like
+  any other `POST` body.
 - A `POST` carries an `Origin` header (`null` for `load_html` documents); callers cannot set `Origin`
   or `Content-Type` through request headers.
 - The POST body is never stored in history, so reload and back / forward cannot
@@ -1976,7 +1997,8 @@ Replacing a selection or clearing it is still possible. The selection store
 uses weak document identities and generational node ids, never filesystem
 paths. The native multipart encoder enforces 1,024 parts and
 1 MiB including framing before the Fetch host checks a request. Native
-multipart form navigation still returns SubmissionBlocked::Multipart.
+multipart form navigation uses the same encoder and caps, and reads the
+selected bytes only from this store (see form controls part 3).
 
 ### Session navigation and departure
 
@@ -2365,7 +2387,7 @@ these facts:
   script Fetch host refuses every request body over 1 MiB (`MAX_REQUEST_BODY_BYTES`) in
   `normalize` and again in `start`, before transport, whatever binding built it.
   Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
-  from their native byte ranges. Multipart navigation still has its own restrictions.
+  from their native byte ranges. Native multipart form navigation uses the same encoder.
   `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
   It cannot make synchronous requests. Responses are capped at 2 MiB after decompression. Script header
   processing is limited to 128 pairs and 64 KiB. Workers return owned data to the realm.

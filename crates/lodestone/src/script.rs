@@ -1275,6 +1275,27 @@ impl ScriptHost {
         }
     }
 
+    /// The selected files of `form`'s file controls for a native `multipart/form-data`
+    /// submission (see `lode_js::JsContext::form_files`): read under a lease, like a dispatch,
+    /// and never running page code. Empty once scripting has ended for the page.
+    pub(crate) fn form_files(
+        &mut self,
+        doc: &mut Document,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> Result<lode_js::dom::fetch::FormFiles, lode_js::dom::fetch::FormFilesError> {
+        let cell = self.cell.clone();
+        let Some(el) = self
+            .el
+            .as_mut()
+            .filter(|el| !self.disabled && !el.is_poisoned())
+        else {
+            return Ok(Default::default());
+        };
+        let _lease = Lease::new(&cell, doc);
+        el.js_mut().form_files(form, submitter)
+    }
+
     pub(crate) fn set_ready(&mut self, doc: &mut Document, ready: lode_js::dom::ReadyState) {
         self.ready = ready;
         if let Some(el) = self.el.as_mut()

@@ -1631,6 +1631,80 @@ fn normalize_newlines(s: &str) -> String {
     out
 }
 
+/// How a form is submitted (`method` / `formmethod`; HTML §4.10.18.6). Every unknown value is
+/// `Get`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FormMethod {
+    Get,
+    Post,
+    Dialog,
+}
+
+/// How a `POST` body is encoded (`enctype` / `formenctype`). Every unknown value is
+/// `Urlencoded`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FormEnctype {
+    Urlencoded,
+    Multipart,
+    TextPlain,
+}
+
+/// The `formmethod` of `submitter` if it has one, else the `method` of `form`.
+pub fn submission_method(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> FormMethod {
+    let v = submission_attr(doc, form, submitter, "formmethod", "method").unwrap_or("");
+    let v = v.trim_matches(|c: char| c.is_ascii_whitespace());
+    if v.eq_ignore_ascii_case("post") {
+        FormMethod::Post
+    } else if v.eq_ignore_ascii_case("dialog") {
+        FormMethod::Dialog
+    } else {
+        FormMethod::Get
+    }
+}
+
+/// The `formenctype` of `submitter` if it has one, else the `enctype` of `form`.
+pub fn submission_enctype(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> FormEnctype {
+    let v = submission_attr(doc, form, submitter, "formenctype", "enctype").unwrap_or("");
+    let v = v.trim_matches(|c: char| c.is_ascii_whitespace());
+    if v.eq_ignore_ascii_case("multipart/form-data") {
+        FormEnctype::Multipart
+    } else if v.eq_ignore_ascii_case("text/plain") {
+        FormEnctype::TextPlain
+    } else {
+        FormEnctype::Urlencoded
+    }
+}
+
+/// Whether submitting `form` with `submitter` is a `multipart/form-data` `POST`.
+pub fn is_multipart_post(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> bool {
+    submission_method(doc, form, submitter) == FormMethod::Post
+        && submission_enctype(doc, form, submitter) == FormEnctype::Multipart
+}
+
+fn submission_attr<'a>(
+    doc: &'a Document,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    over: &str,
+    own: &str,
+) -> Option<&'a str> {
+    submitter
+        .and_then(|s| doc.element(s))
+        .and_then(|e| e.attr(over))
+        .or_else(|| doc.element(form).and_then(|e| e.attr(own)))
+}
+
+/// One entry of [`entry_list_with_files`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// A string entry (CRLF newlines).
+    Text { name: String, value: String },
+    /// The `input type=file` `control` with the (CRLF-normalized) `name`. The files themselves
+    /// are not in the document: the caller resolves the control's selection, and a control
+    /// without one stands for one empty file with an empty name (HTML §4.10.21.4).
+    File { name: String, control: NodeId },
+}
+
 /// The entry list of `form` (HTML §4.10.21.4 "constructing the entry list") for a submission
 /// started by `submitter` (a submit button, or `None`), as `(name, value)` pairs with CRLF
 /// newlines, in tree order. Read from the current [`FormState`], so what the user typed is what
@@ -1647,19 +1721,46 @@ fn normalize_newlines(s: &str) -> String {
 ///
 /// - `range` and `color` inputs: their sanitized value ([`range_value`] as text, [`color_value`]).
 ///
-/// Left out: other buttons, `input type=file` and `type=image` (not supported: no file
-/// selection, no image buttons), and everything the engine does not model. `limit` is the most
-/// bytes of names and values together.
+/// Left out: other buttons, `input type=file` (only [`entry_list_with_files`], for
+/// `multipart/form-data`, lists them) and `type=image` (no image buttons), and everything the
+/// engine does not model. `limit` is the most bytes of names and values together.
 pub fn entry_list(
     doc: &Document,
     form: NodeId,
     submitter: Option<NodeId>,
     limit: usize,
 ) -> Result<Vec<(String, String)>, EntryListError> {
-    let mut out: Vec<(String, String)> = Vec::new();
+    Ok(entries(doc, form, submitter, limit, false)?
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Text { name, value } => Some((name, value)),
+            Entry::File { .. } => None,
+        })
+        .collect())
+}
+
+/// [`entry_list`] with the `input type=file` controls in their tree-order places, as
+/// [`Entry::File`] (the `multipart/form-data` entry list). The same filters and limits apply;
+/// each file control counts as one entry and its name against `limit`.
+pub fn entry_list_with_files(
+    doc: &Document,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    limit: usize,
+) -> Result<Vec<Entry>, EntryListError> {
+    entries(doc, form, submitter, limit, true)
+}
+
+fn entries(
+    doc: &Document,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    limit: usize,
+    files: bool,
+) -> Result<Vec<Entry>, EntryListError> {
+    let mut out: Vec<Entry> = Vec::new();
     let mut bytes = 0usize;
-    let mut push = |out: &mut Vec<(String, String)>, name: &str, value: &str| {
-        let (n, v) = (normalize_newlines(name), normalize_newlines(value));
+    let mut count = |out: &Vec<Entry>, n: &str, v: &str| {
         bytes = bytes.saturating_add(n.len()).saturating_add(v.len());
         if out.len() >= MAX_FORM_CONTROLS {
             return Err(EntryListError::TooManyEntries);
@@ -1667,7 +1768,18 @@ pub fn entry_list(
         if bytes > limit {
             return Err(EntryListError::TooLarge);
         }
-        out.push((n, v));
+        Ok(())
+    };
+    let mut push = |out: &mut Vec<Entry>, name: &str, value: Option<&str>, file: Option<NodeId>| {
+        let n = normalize_newlines(name);
+        if let Some(control) = file {
+            count(out, &n, "")?;
+            out.push(Entry::File { name: n, control });
+        } else {
+            let v = normalize_newlines(value.unwrap_or(""));
+            count(out, &n, &v)?;
+            out.push(Entry::Text { name: n, value: v });
+        }
         Ok(())
     };
     let controls = form_controls(doc, form);
@@ -1689,7 +1801,7 @@ pub fn entry_list(
             for (key, value) in items {
                 let key = if key.is_empty() { name } else { key };
                 if !key.is_empty() {
-                    push(&mut out, key, value)?
+                    push(&mut out, key, Some(value), None)?
                 }
             }
             continue;
@@ -1700,22 +1812,26 @@ pub fn entry_list(
         match d.name.as_str() {
             "button" => {
                 if submitter == Some(n) {
-                    push(&mut out, name, d.attr("value").unwrap_or(""))?;
+                    push(&mut out, name, d.attr("value"), None)?;
                 }
             }
             "select" => {
                 for o in selected_options(doc, n) {
                     if !is_disabled(doc, o) {
-                        push(&mut out, name, &option_value(doc, o))?;
+                        push(&mut out, name, Some(&option_value(doc, o)), None)?;
                     }
                 }
             }
-            "textarea" => push(&mut out, name, &current_text(doc, n))?,
+            "textarea" => push(&mut out, name, Some(&current_text(doc, n)), None)?,
             "input" => {
                 let raw_type = d.attr("type").map(str::trim);
-                if raw_type.is_some_and(|t| {
-                    t.eq_ignore_ascii_case("file") || t.eq_ignore_ascii_case("image")
-                }) {
+                if raw_type.is_some_and(|t| t.eq_ignore_ascii_case("image")) {
+                    continue;
+                }
+                if raw_type.is_some_and(|t| t.eq_ignore_ascii_case("file")) {
+                    if files {
+                        push(&mut out, name, None, Some(n))?;
+                    }
                     continue;
                 }
                 let Some(ty) = input_type(d) else { continue };
@@ -1728,26 +1844,31 @@ pub fn entry_list(
                                 .chars()
                                 .take(MAX_CONTROL_CHARS)
                                 .collect();
-                            push(&mut out, name, &v)?;
+                            push(&mut out, name, Some(&v), None)?;
                         }
                     }
                     InputType::Submit => {
                         if submitter == Some(n) {
-                            push(&mut out, name, d.attr("value").unwrap_or(""))?;
+                            push(&mut out, name, d.attr("value"), None)?;
                         }
                     }
                     InputType::Reset | InputType::Button | InputType::File => {}
                     InputType::Range | InputType::Color => {
-                        push(&mut out, name, &control_value(doc, n).unwrap_or_default())?;
+                        push(
+                            &mut out,
+                            name,
+                            Some(&control_value(doc, n).unwrap_or_default()),
+                            None,
+                        )?;
                     }
                     InputType::Hidden => {
                         if name.eq_ignore_ascii_case("_charset_") {
-                            push(&mut out, name, "UTF-8")?;
+                            push(&mut out, name, Some("UTF-8"), None)?;
                         } else {
-                            push(&mut out, name, &input_value(d, ty))?;
+                            push(&mut out, name, Some(&input_value(d, ty)), None)?;
                         }
                     }
-                    _ => push(&mut out, name, &current_text(doc, n))?,
+                    _ => push(&mut out, name, Some(&current_text(doc, n)), None)?,
                 }
             }
             _ => {}
@@ -2630,5 +2751,62 @@ mod tests {
         assert_eq!((s.fraction, s.region), (0.2, MeterRegion::EvenLessGood));
         let p = el(&mut d, r, "progress", &[]);
         assert_eq!(meter_state(&d, p), None);
+    }
+
+    #[test]
+    fn method_enctype_and_the_multipart_entry_list() {
+        let (mut doc, r) = root();
+        let form = el(
+            &mut doc,
+            r,
+            "form",
+            &[("method", " POST "), ("enctype", "Multipart/Form-Data")],
+        );
+        el(&mut doc, form, "input", &[("name", "t"), ("value", "1")]);
+        let f = el(
+            &mut doc,
+            form,
+            "input",
+            &[("type", "FILE"), ("name", "f\n")],
+        );
+        el(&mut doc, form, "input", &[("type", "file")]);
+        el(
+            &mut doc,
+            form,
+            "input",
+            &[("type", "file"), ("name", "off"), ("disabled", "")],
+        );
+        let get = el(&mut doc, form, "button", &[("formmethod", "dialog")]);
+        let text = el(&mut doc, form, "button", &[("formenctype", "text/plain")]);
+        assert!(is_multipart_post(&doc, form, None));
+        assert_eq!(submission_method(&doc, form, Some(get)), FormMethod::Dialog);
+        assert_eq!(
+            submission_enctype(&doc, form, Some(text)),
+            FormEnctype::TextPlain
+        );
+        assert!(!is_multipart_post(&doc, form, Some(text)));
+        assert_eq!(
+            entry_list_with_files(&doc, form, None, 1 << 20).unwrap(),
+            vec![
+                Entry::Text {
+                    name: "t".into(),
+                    value: "1".into()
+                },
+                Entry::File {
+                    name: "f\r\n".into(),
+                    control: f
+                },
+            ]
+        );
+        // The text encodings leave file controls out, as before.
+        assert_eq!(
+            entry_list(&doc, form, None, 1 << 20).unwrap(),
+            vec![("t".to_owned(), "1".to_owned())]
+        );
+        // A file control's name counts against the limit and the entry count.
+        assert_eq!(
+            entry_list_with_files(&doc, form, None, 3),
+            Err(EntryListError::TooLarge)
+        );
     }
 }

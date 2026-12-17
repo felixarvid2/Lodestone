@@ -424,6 +424,23 @@ impl JsContext {
         }
     }
 
+    /// The selected files of the file controls of `form` for a submission started by
+    /// `submitter`, read for the host's native `multipart/form-data` navigation (see
+    /// [`dom::fetch::FormFiles`]). Nothing is read, and the answer is empty, when the submission is
+    /// not a multipart `POST`, without a document or once the context is poisoned (the
+    /// selections are then out of reach; the host refuses a submission whose controls still
+    /// have one). Runs no page code.
+    pub fn form_files(
+        &mut self,
+        form: lode_dom::NodeId,
+        submitter: Option<lode_dom::NodeId>,
+    ) -> Result<dom::fetch::FormFiles, dom::fetch::FormFilesError> {
+        let Some(shared) = self.dom.clone().filter(|_| !self.poisoned) else {
+            return Ok(dom::fetch::FormFiles::default());
+        };
+        dom::fetch::form_files::for_submission(&mut self.ctx, &shared, form, submitter)
+    }
+
     /// Dispatches a trusted event at `target` (the host's input: `click`, `keydown`, `load`, ...)
     /// and returns whether it was **not** canceled (`false` means a listener called
     /// `preventDefault`, so the host skips the default action). Without a document, or when no
