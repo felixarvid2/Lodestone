@@ -26,7 +26,7 @@
 //! bytes, time, console messages), counted separately; a runaway script ends scripting for its
 //! own frame only. A frame context has `console`, the DOM, events, timers, `fetch()` (for a
 //! tuple origin), classic and module scripts, and a `location` and `history` that read the
-//! frame's URL (the parent's for `srcdoc` and `about:blank`). A navigation a frame script asks
+//! frame's URL (the parent's for `srcdoc`, `about:blank` and `blob:`). A navigation a frame script asks
 //! for (`location.href = ...`, `history.back()`) is dropped; a `javascript:` URL throws. A form
 //! submission (`form.submit()`, `requestSubmit()`) is planned in the frame and carried out by
 //! the view at the next pump under the frame's `allow-forms`, CSP `form-action` and target
@@ -330,7 +330,7 @@ impl FrameScript {
     }
 
     /// The scripts of a frame document at `url` (what stands for it in policy checks, also what
-    /// its `location` reports: the parent's URL for `srcdoc` and `about:blank`) with
+    /// its `location` reports: the parent's URL for `srcdoc`, `about:blank` and `blob:`) with
     /// `origin`, under the response's (or the inherited) `header_csp`.
     pub(crate) fn new(
         windows: Option<std::rc::Rc<dyn lode_js::dom::windows::WindowsHost>>,

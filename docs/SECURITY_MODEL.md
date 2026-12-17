@@ -807,9 +807,9 @@ documents is not consulted, by design).
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
-  `blob:`, other `about:`) is blocked. The image, script and font loaders and the sheet
-  cache alone resolve `blob:` URLs, in the document's own store, without `check_request`
-  (see `blob:` URLs below).
+  `blob:`, other `about:`) is blocked. The image, script and font loaders, the sheet cache
+  and the frame loader (an `<iframe>`'s own `src` only) alone resolve `blob:` URLs, in the
+  document's own store, without `check_request` (see `blob:` URLs below).
 - Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
   count, so `http://host:25/` is blocked).
 - Non-canonical URLs: a URL whose serialization parses to a different URL (the `url` crate is
@@ -1188,7 +1188,8 @@ that report-only policies never require or refuse.
 An `<iframe>` document is untrusted input like any page. It goes through the same URL policy as
 other loads (`check_request` with `Destination::Frame`: scheme allowlist, bad ports, `file:` only
 from a `file:` document, blockable mixed content, canonical URLs; `data:` and `about:blank` are
-allowed, `about:srcdoc`, `javascript:` and the rest are not), then the page's CSP (`frame-src`,
+allowed, `about:srcdoc`, `javascript:` and the rest are not; a `blob:` `src` skips it and
+resolves only in the embedding document's own store, see "`blob:` URLs"), then the page's CSP (`frame-src`,
 else `child-src`, else `default-src`, run by the wrapped `ResourcePolicy`, so it also covers every
 redirect hop) and the embedder's `ResourcePolicy` (asked with `Destination::Frame`). A blocked
 load makes no request. A `srcdoc` or `about:blank` frame keeps its parent's URL for policy checks,
@@ -1239,11 +1240,11 @@ queued messages and iframe `load` events per view (more are dropped), 64 deliver
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
 document has loaded.
 The frame's script services use the frame's own origin: the response URL's for `http(s)`, the
-owner's origin value (never one recomputed from a URL) for `srcdoc` and `about:blank`, a fresh
+owner's origin value (never one recomputed from a URL) for `srcdoc`, `about:blank` and `blob:`, a fresh
 opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `srcdoc` frame of a
 page loaded with `load_html` (opaque) is therefore opaque too. An opaque origin gets no
 `fetch()`, no external classic scripts and no modules. Scripts, `fetch()` and modules follow the
-frame's own CSP (header and `<meta>`, or the parent's for `srcdoc` and `about:blank`), and the
+frame's own CSP (header and `<meta>`, or the parent's for `srcdoc`, `about:blank` and `blob:`), and the
 embedder's `ResourcePolicy`. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
 the flags. A link in a sandboxed frame (HTML "allowed by sandboxing to navigate") navigates only
 the frame itself or a descendant; `_top`, and `_parent` of a frame of the page, need
@@ -1739,10 +1740,14 @@ A document adopts up to 64 sheets totaling 1 MiB.
 
 ### CSS transitions (`lode-css::transition`, `lodestone::transitions`)
 
-A page can start transitions on every element at every style change. At most 64
-transitions run per element and 4096 per document (`MAX_RUNNING_PER_ELEMENT`,
-`MAX_RUNNING_PER_DOCUMENT`); a transition past a cap is not started and the
-property takes its new value at once. A `transition-*` list holds at most 256
+A page can start transitions on every element at every style change, and on its
+`::before`, `::after` and `::marker` boxes. At most 64 transitions run per
+element and per generated box, and 4096 per document, those of generated boxes
+included (`MAX_RUNNING_PER_ELEMENT`, `MAX_RUNNING_PER_DOCUMENT`); a transition
+past a cap is not started and the property takes its new value at once. A
+box's transitions are recorded under its element (an element has at most three
+such boxes) and restyle that element; a box that is no longer generated
+cancels its transitions. A `transition-*` list holds at most 256
 items, a `linear()` easing at most 256 stops, durations and delays are clamped
 to 10^7 s and `steps()` to 10^6 steps. Time comes only from `View::pump(now)`:
 while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
@@ -1750,7 +1755,8 @@ while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
 Each frame restyles only the elements with running transitions (and what
 inherits from them) and relayouts incrementally. In a rendering update only
 the elements it restyled and those with running transitions are examined for new
-transitions (at most 65 536 noted between two updates; more fall back to one
+transitions, each with its generated boxes that have a transition style or a
+record (at most 65 536 elements noted between two updates; more fall back to one
 walk over the document), before the layout: the elements whose animated values
 changed are restyled once more (one incremental restyle of at most
 `MAX_RESTYLE_ROOTS` roots, else one full restyle) and the update lays out once,
@@ -1793,7 +1799,7 @@ Blob data stays in memory. There is no filesystem access or binary request
 upload path. The idle queue has 128 slots. Remaining frame
 time is rounded down to whole milliseconds.
 
-### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`, `lodestone::script_loader`, `lodestone::stylesheets`)
+### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`, `lodestone::script_loader`, `lodestone::stylesheets`, `lodestone::fonts`, `lodestone::frames`)
 
 `URL.createObjectURL` copies a blob's bytes into the `blob:` URL store of the calling
 document. Rules:
@@ -1867,11 +1873,50 @@ document. Rules:
   its origin (a frame's in the frame's store), when the rule's source is tried, after the
   page's CSP (`font-src`, `blob:` only by an explicit scheme source) and the embedder's
   policy (`Destination::Font`), within the per-font and per-page font byte caps; a revoked
-  URL fails like a network error. A `FontFace` object with a `blob:` source string is not
-  supported.
-- Refused as unsupported: frames and workers with a `blob:` URL, and navigation of any
-  window to one (`check_request` refuses the scheme for those
-  destinations; the navigation rule is "refused entirely").
+  URL fails like a network error. A `FontFace` object whose source string is `url(blob:...)`
+  takes the same path: the URL resolves when the source is tried (at `load()` or first use),
+  not when the object is constructed, so one revoked in between fails, and so does a forged
+  one.
+- Frames (`<iframe src=blob:...>`, `lodestone::frames::load_blob`): only the iframe's own
+  `src` attribute, which only the document holding the iframe can set (no document reaches
+  another's DOM), may name a `blob:` URL. It resolves when the frames are synchronised (the
+  rendering update after the attribute changed), synchronously on the embedder thread, in
+  the store of the document that holds the iframe (the page's, or a frame document's own for
+  its nested frames), for that document's origin, after its CSP (`frame-src`, else
+  `child-src`, else `default-src`; `blob:` matches only an explicit `blob:` scheme source,
+  never `*` or `'self'`) and the embedder's policy (`Destination::Frame`); a refusal is a
+  block (`ResourceBlocked`, the frame stays empty). A revoked, foreign (another document's or
+  frame's store, a same-origin one included) or forged URL, an owner with an opaque origin or
+  without a script context (no store), a blob over `EngineConfig::max_document_bytes`, or a
+  type that is not HTML, plain text or XHTML fails like a network error: the frame stays
+  empty and gets no `load` event, as for other failed frame loads. An untyped blob is sniffed
+  like a response without `Content-Type`. The document takes the creator's (the store's
+  recorded) origin, never one parsed from the URL string, and, as `srcdoc` does, the
+  creator's CSP (header and `<meta>`; its own `<meta>` policies only add), Referrer Policy,
+  policy URL (also what its scripts' `location` reports and the referrer source of its
+  requests) and base URL; only `FrameHit::url` reports the `blob:` URL. So a page cannot use a
+  `blob:` frame to escape its own `script-src` (the blob's inline scripts need the creator's
+  nonce, hash or `'unsafe-inline'`), and `*` or `'self'` never admit `blob:` inside it. The
+  frame document has a store of its own (it cannot resolve its creator's URLs). `sandbox`
+  applies as for any frame: without `allow-same-origin` the document is opaque (it creates
+  no URLs; its `postMessage` origin is `"null"`), without `allow-scripts` nothing runs, and
+  the flags are inherited. Revocation: a URL revoked before the synchronisation (also in the
+  same task that set `src`) leaves the frame empty; a frame that loaded keeps its document
+  after a revocation (setting the same `src` again does not reload); a new iframe, or a new
+  `src`, of a revoked URL stays empty. The recursion guard sees the `blob:` URL. A
+  `#fragment` link inside a `blob:` document only scrolls it (as in `srcdoc`), although it
+  resolves against the creator's base.
+- Navigation: links and forms never follow `blob:` (`followable` allows `http(s)` and
+  `file:`, the form planner those and `about:blank`), and a navigation of a frame (a link's `target`, a form) never
+  resolves a `blob:` URL (the frame loader takes `blob:` only from the attribute), because a
+  frame navigation does not record the document that started it and resolving in the
+  embedding document's store would let a child's link reach its parent's URLs. Navigation of
+  the view to `blob:` is refused (`check_request` refuses the scheme for `Document`; the
+  navigation rule is "refused entirely"), and so are workers (not implemented).
+- A view without a transport has no `blob:` URLs: no document there has a tuple origin
+  (`load_html` commits an opaque origin, `file:` origins are opaque, `http(s)` needs the
+  fetcher), so `URL.createObjectURL` throws `SecurityError` and no loader has a URL to
+  resolve.
 
 ### Custom element registry
 

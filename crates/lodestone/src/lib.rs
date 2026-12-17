@@ -1005,6 +1005,10 @@ struct Page {
     style_reports: Option<csp::Reports>,
     /// The nested documents of the page's `<iframe>`s (see the `frames` module).
     subframes: frames::FrameSet,
+    /// The page's own `blob:` URL store (that of its script Fetch host), kept here from the
+    /// build so that a frame synchronisation inside a script (when `script` is out on loan)
+    /// still resolves the page's `<iframe src=blob:>`; `None` without scripting.
+    blobs: Option<lode_net::blob::SharedBlobStore>,
     /// The frame document a pointer press inside it focused without focusing an element of it
     /// (the iframes from the page down): key events go to its `<body>` (see the `dom_events`
     /// module). Cleared when the page's or another document's element gets the focus.
@@ -1076,6 +1080,7 @@ impl Page {
                 depth: 0,
                 path: &[],
                 window: self.window.as_ref().map(windows::WindowHandle::id),
+                blobs: self.blobs.as_ref(),
             };
             let mut cx = frames::SyncCx::new(&self.frame_env, &self.fonts.ctx);
             cx.now = self.anim_now;
@@ -3835,6 +3840,10 @@ impl View {
             style_reports,
             policy,
             subframes: frames::FrameSet::default(),
+            blobs: script
+                .as_ref()
+                .and_then(|h| h.fetch.as_ref())
+                .map(|f| f.blob_store()),
             focused_frame: None,
             user_frame_focus: None,
             activated: false,

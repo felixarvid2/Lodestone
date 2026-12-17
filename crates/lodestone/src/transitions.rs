@@ -9,7 +9,8 @@
 //!    of their own style (children follow through inheritance, as for any style change);
 //! 2. dispatches the queued `transitionrun` / `transitionstart` / `transitionend` /
 //!    `transitioncancel` events to the page's script, in the order they happened (each with
-//!    `propertyName`, `elapsedTime` and an empty `pseudoElement`);
+//!    `propertyName`, `elapsedTime` and `pseudoElement`: a transition of a `::before`, `::after`
+//!    or `::marker` box goes to its element, with `pseudoElement` naming the box);
 //! 3. runs the rendering update, which restyles incrementally with the animated values applied
 //!    on top of the cascade and lays out again. Between the restyle and the layout the new
 //!    styles are compared with the last after-change styles ([`settle`]): style changes start,
@@ -43,6 +44,17 @@
 use std::time::Instant;
 
 use crate::{Page, View};
+
+/// A transition event's `pseudoElement`: the generated box that transitions, empty for the
+/// element itself.
+pub(crate) fn pseudo_name(which: Option<lode_css::PseudoElement>) -> &'static str {
+    match which {
+        Some(lode_css::PseudoElement::Before) => "::before",
+        Some(lode_css::PseudoElement::After) => "::after",
+        Some(lode_css::PseudoElement::Marker) => "::marker",
+        _ => "",
+    }
+}
 
 /// Compares the page's first styles with nothing: records the after-change styles later style
 /// changes transition from (see `lode_css::Transitions::after_style`).
@@ -158,6 +170,7 @@ impl View {
         for e in events {
             let mut event = lode_js::dom::HostEvent::new(e.kind.event_type(), true, false);
             event.transition = Some((e.property.to_string(), f64::from(e.elapsed)));
+            event.pseudo_element = crate::transitions::pseudo_name(e.pseudo).to_owned();
             self.run_in_page(|host, doc| {
                 if doc.get(e.node).is_some() {
                     host.dispatch(doc, lode_js::dom::HostTarget::Node(e.node), &event);

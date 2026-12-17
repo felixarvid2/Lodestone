@@ -2725,10 +2725,20 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   stays rendered with its other transitions until its `display` transition ends (the
   non-`none` value shows for the whole transition), and a `display: none` style is no
   before-change style.
-  Remaining: transitions on `::before` / `::after` / `::marker` (the overrides, records and
-  events are keyed by element; they need an (element, pseudo) key and `pseudoElement` in the
-  events), `@starting-style` (the showing direction of `display`; see the separate item, still
-  open) and `content-visibility` with `allow-discrete`. Elements inside a `display: none`
+  Transitions on `::before` / `::after` / `::marker`: records and overrides are keyed by
+  (element, pseudo-element); the cascade applies a box's animated values when it computes the
+  box with its element (incremental and full restyles, frames too), keeps its after-change
+  values (inherited ones from the element's, so a box under an animating element does not
+  restart every frame) and its before-change style; a box that is no longer generated
+  (`content: none`, `display: none`, its element hidden) cancels its transitions; events go to
+  the element with `pseudoElement` set, under the same budgets; the transition properties apply
+  to `::marker`; the per-element cap applies to each box and the document cap counts them;
+  generated boxes in the restyle and relayout fuzzers.
+  Remaining: `@starting-style` (the showing direction of `display`; see the separate item,
+  still open) and `content-visibility` with `allow-discrete`. A generated box set to
+  `display: none` is not kept rendered by a `display` transition with `allow-discrete` (it is
+  not generated, so its transitions are cancelled), and the `::first-line` style of a box is not
+  animated. Elements inside a `display: none`
   subtree still keep their stored style as a before-change style when the subtree is shown.
   Performance: an animating frame document is restyled and laid out in full on every tick (a
   frame only has full restyles), with no cap on that work per pump beyond the frame count; an
@@ -2750,10 +2760,24 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   with an explicit `blob:` source, the embedder policy, the caps, the type rules and SRI;
   the result is same-origin with the document. A link keeps a sheet whose URL is revoked
   after it loaded; other new uses fail (`tests/blob_urls.rs`). The `FrameSheets.base` comment
-  now says it is the build-time base. Remaining: `blob:` frames (`frame-src`, the frame
-  document taking the blob's origin) and workers; `FontFace` objects with a `blob:` source
-  string; `blob:` scripts on a view without a transport (the script loaders exist only with
-  a fetcher, so they fail there while `blob:` sheets, fonts and images work). Image fetches after `View::stop`: not reproduced. A test now counts transport
+  now says it is the build-time base. `<iframe src=blob:>` (claude session): the iframe's own
+  `src` resolves in the store of the document that holds the iframe (a frame's own for its
+  nested frames), for its origin, when the frames are synchronised, under its CSP
+  (`frame-src` -> `child-src` -> `default-src`, `blob:` only by an explicit scheme source),
+  the embedder's policy and the document byte cap, as HTML, plain text or XHTML by the blob's
+  type; a revoked, foreign or forged URL leaves the frame empty like a network error. The
+  document takes the creator's origin (opaque under a sandbox without `allow-same-origin`),
+  CSP, Referrer Policy, policy URL and base, as `srcdoc` does (`tests/blob_frames.rs`).
+  `FontFace` objects with a `url(blob:...)` source already took the `@font-face` path; now
+  pinned by a test (resolved when the source is tried). `blob:` on a view without a
+  transport: nothing to do, no document there has a tuple origin (`load_html` is opaque,
+  `file:` origins are opaque, `http(s)` needs the fetcher), so no `blob:` URL can exist there
+  (the old note that sheets, fonts and images work there was wrong); a test pins it.
+  Remaining: `blob:` workers; navigation of a frame to a `blob:` URL by a link or form of the
+  document that owns the blob (links and forms do not follow `blob:`, and a frame navigation
+  does not record the document that started it, so the frame loader takes `blob:` only from
+  the iframe's attribute; supporting it needs the initiator on the navigation and a check
+  that it is the embedding document). Image fetches after `View::stop`: not reproduced. A test now counts transport
   starts across a stop with running and queued fetches (more images than the workers, and a
   CSS background) in a page and in a frame, then pumps, paints, resizes and lets the late
   answers in: nothing starts again (`http_images.rs`
