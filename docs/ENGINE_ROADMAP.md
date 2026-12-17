@@ -2334,16 +2334,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `:default`, `:indeterminate` (radio groups without a checked member, `progress` without `value`),
   `:read-only`, `:read-write` (also `contenteditable`), `:required`, `:optional`, all from the
   attributes. Hit testing reports the controls like any element. Caps: see "Form controls" in
-  SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
-  drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
+  SECURITY_MODEL.md. List boxes (`<select multiple>` or `size` above 1; HTML §4.10.7): **Implemented**
+  (partial). A list box is N rows high (`size` when positive, else 4 with `multiple`, capped at
+  `MAX_SELECT_ROWS` 1000), with presentational hints `line-height: 1.2`,
+  `height: calc(N * 1.2em + 2px)` (the 1px border on each side, with the UA `border-box`) and
+  `padding: 0 4px` (no arrow room, and no arrow). It shows one generated line per option
+  (`lode_dom::forms::list_box_rows`: options in tree order, including those of `optgroup`s,
+  each label capped at `MAX_CONTROL_CHARS`, at most `MAX_SCAN_NODES` options and
+  `MAX_LIST_BOX_CHARS` 64 KiB of labels per list box), white space preserved and clipped to
+  its rows; a selected option's row is painted with the selection highlight
+  (`LIST_BOX_HIGHLIGHT`, `#3390FF` at alpha 0.4) behind it, on the whole line. Options and
+  `optgroup`s inside a list box get a lowest-priority `display: block` hint (so options show,
+  and an author `display: none` on either hides the option or the group's options). A list
+  box has no implicit first selection (only `multiple` keeps several selected options). Not
+  done: click,
+  Shift + click, Ctrl/Cmd + click and arrow-key selection in a list box (`multiple` ignores the
+  arrow keys), option hover and disabled styling, author styles on `option` / `optgroup`, the
+  drop-down pop-up, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
   borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
   `:valid` / `:invalid` / `:in-range`, `:user-valid`. `field-sizing: fixed | content` (CSS UI 4, not
   inherited) is parsed, computed and serialized: with `content` on `input`, `textarea` or
   `select` the `width` / `height` hints from `size` / `cols` / `rows` give way (not an author
   `width` / `height`), so the control sizes to its value or placeholder within `min-*` / `max-*`
-  (a `textarea`'s auto height to its lines); `select` is always sized to its selected option (no
-  widest-option width under `fixed`), and an empty field without a placeholder is one character
-  wide (the no-break space that holds its line). `accent-color` and `caret-color`
+  (a `textarea`'s auto height to its lines); a drop-down `select` is always sized to its
+  selected option, and a list box to its widest option (its rows), and an empty field without a
+  placeholder is one character wide (the no-break space that holds its line). `accent-color` and `caret-color`
   (inherited; `auto` or a colour, `currentcolor` against the element's own `color`) and
   `appearance: none | auto | <compat-auto>` (the 14 legacy keywords kept as written, all like
   `auto`; `base` and `base-select` invalid) are parsed and computed, but no control reads them

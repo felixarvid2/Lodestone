@@ -272,6 +272,10 @@ pub struct TextFragment {
     pub find: Vec<TextSelection>,
     /// Low to high priority custom highlights, attached only during painting.
     pub custom: Option<std::sync::Arc<[HighlightSpan]>>,
+    /// The line is the row of a selected option in a list box (`select` with `multiple`, or
+    /// `size` above 1): the painter draws the selection highlight behind the row (set by
+    /// layout, independent of the engine's document and field selection marks).
+    pub option_selected: bool,
     /// How the fragment is painted when it is in a vertical writing mode (`None` for horizontal
     /// text).
     pub vertical: Option<VerticalText>,
@@ -287,6 +291,15 @@ pub struct VerticalText {
     /// glyphs, px.
     pub center: f32,
 }
+
+/// The highlight behind a selected option row in a list box: the default document selection
+/// colour, `#3390FF` at alpha 0.4.
+pub const LIST_BOX_HIGHLIGHT: Color = Color {
+    r: 0x33,
+    g: 0x90,
+    b: 0xFF,
+    a: 0x66,
+};
 
 /// The selected span of a [`TextFragment`]: a horizontal interval of the fragment and the
 /// colours it is drawn with. A fragment holds glyphs of a single bidi level, so a selected range

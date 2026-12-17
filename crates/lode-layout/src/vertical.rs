@@ -138,6 +138,7 @@ fn eligible_item(item: &InlineItem, mode: WritingMode, doc: &Document, b: &mut B
             style,
             generated,
             first_line,
+            ..
         } => {
             if first_line.is_some() || !inline_style_ok(style, mode) {
                 return false;
@@ -288,6 +289,7 @@ fn transpose_item(item: &InlineItem, mode: WritingMode) -> Option<InlineItem> {
             style: transposed_style(style, mode, None),
             generated: generated.clone(),
             first_line: None,
+            option_selected: false,
         },
         InlineItem::Open(o) => InlineItem::Open(Box::new(OpenItem {
             node: o.node,

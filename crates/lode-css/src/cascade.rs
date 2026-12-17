@@ -2891,6 +2891,10 @@ fn is_block_container(d: Display) -> bool {
 /// a length), and the size of form controls: a text field's `size` (default 20) is
 /// `width: <size>ch` and a `textarea`'s `cols` (default 20) / `rows` (default 2) are
 /// `width: <cols>ch` and `height: <rows * 1.2>em` (the UA `line-height` of a textarea is 1.2).
+/// A list box `select` (`multiple`, or `size` above 1; HTML §4.10.7) gets `line-height: 1.2`,
+/// `height: calc(<rows * 1.2>em + 2px)` (the `1px` border on each side, with the UA
+/// `border-box`) and `padding: 0 4px` (no arrow room), where its rows are
+/// [`lode_dom::forms::select_display_size`] (N, or 4 with `multiple`, capped at 1000).
 /// Browsers use the font's average character width; `ch` (the advance of `0`) is the engine's
 /// approximation. Values are positive integers (zero and garbage fall back to the default) and
 /// are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`].
@@ -2955,6 +2959,26 @@ fn presentational_hint_css(
                 "width:{cols}ch;height:{}em;",
                 f64::from(rows) * 1.2
             ));
+        }
+        "select" if html && lode_dom::forms::select_is_list_box(data) => {
+            let rows = lode_dom::forms::select_display_size(data);
+            let tenths = u64::from(rows) * 12;
+            css.push_str(&format!(
+                "line-height:1.2;height:calc({}.{}em + 2px);padding:0 4px;",
+                tenths / 10,
+                tenths % 10
+            ));
+        }
+        "option" | "optgroup" if html => {
+            // The UA sheet hides them; inside a list box an `option` shows as a row, and an
+            // author `display` (e.g. `display: none`) wins over this hint (author origin,
+            // specificity 0, lowest).
+            let in_list_box = lode_dom::forms::select_of(doc, el)
+                .and_then(|s| doc.element(s))
+                .is_some_and(lode_dom::forms::select_is_list_box);
+            if in_list_box {
+                css.push_str("display:block;");
+            }
         }
         _ => {}
     }

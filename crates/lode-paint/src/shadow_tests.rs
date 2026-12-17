@@ -795,6 +795,7 @@ mod text_shadow {
                 selection: None,
                 find: Vec::new(),
                 custom: None,
+                option_selected: false,
                 vertical: None,
             }],
             atomics: vec![],

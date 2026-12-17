@@ -1919,6 +1919,9 @@ fn build_lists(
                     };
                     out.hit_region(rect, CornerRadii::ZERO, f.node);
                 }
+                if f.visible && f.option_selected {
+                    push_option_highlight(&mut out, f, line);
+                }
                 if f.visible && !f.find.is_empty() {
                     push_find_highlights(&mut out, f, line, at);
                 }
@@ -3129,6 +3132,32 @@ fn decoration_strokes(
 /// highlight text colour, the glyphs inside the interval are painted with it and the rest of the
 /// fragment keeps its own (each part is the whole fragment clipped to its side of the interval).
 /// Draws the find-in-page highlights of `f` behind its glyphs (and behind the selection).
+/// Draws the highlight of a selected option row of a list box behind the row (the full line
+/// box, `LIST_BOX_HIGHLIGHT`, faded by the fragment's opacity).
+fn push_option_highlight(out: &mut ListBuilder, f: &lode_layout::TextFragment, line: Rect) {
+    let opacity = sane_opacity(f.opacity);
+    if opacity <= 0.0 || line.width <= 0.0 || line.height <= 0.0 {
+        return;
+    }
+    let background = fade(lode_layout::LIST_BOX_HIGHLIGHT, opacity);
+    if background.is_transparent() {
+        return;
+    }
+    let rect = Rect {
+        x: line.x,
+        y: line.y,
+        width: line.width,
+        height: line.height,
+    };
+    out.push(
+        DisplayItem::SolidRect {
+            rect,
+            color: background,
+        },
+        Extent::of_rect(rect),
+    );
+}
+
 fn push_find_highlights(
     out: &mut ListBuilder,
     f: &lode_layout::TextFragment,
@@ -7449,6 +7478,7 @@ mod tests {
             selection: None,
             find: Vec::new(),
             custom: None,
+            option_selected: false,
             vertical: None,
         }
     }

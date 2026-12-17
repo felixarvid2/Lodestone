@@ -1472,6 +1472,16 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 - `size` and `cols` are clamped to 1000 and `rows` to 1000 (`MAX_CONTROL_COLS`, `MAX_CONTROL_ROWS` in
   `lode-css`); zero, negative and non-numeric values use the defaults. A control is one box with one line
   or a wrapped text: no new layout recursion.
+- A list box (`multiple`, or `size` above 1; `lode-dom::forms::select_display_size`) shows at
+  most `MAX_SELECT_ROWS` (1000) rows (the computed `height` is `calc(N * 1.2em + 2px)`).
+  `list_box_rows` labels at most `MAX_SCAN_NODES` (512) options, each label at most
+  `MAX_CONTROL_CHARS` (2000) characters, with a total of `MAX_LIST_BOX_CHARS` (64 KiB) per list
+  box; later options are not painted. Option labels are the text nodes of disjoint option
+  subtrees (the same bounded walk as `option_label`), so the work stays linear in the DOM
+  plus the caps. Each option is one generated text item of the box (no new box, recursion or
+  allocation per option beyond the layout line); a selected option paints one solid rectangle
+  per line fragment of its row (`LIST_BOX_HIGHLIGHT`, full line box), bounded by the same
+  lines.
 - Table attributes as presentational hints: `cellspacing` and `cellpadding` read at most 9 digits and are
   clamped to 10 000 px (`MAX_TABLE_ATTR` in `lode-css`); `width` / `height` on `table`, `td`, `th`, `col` use
   the `<img>` dimension rules. A `td` / `th` looks for its `cellpadding` by walking up to the nearest `table`
