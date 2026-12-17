@@ -236,6 +236,7 @@
         get containerName(){return P.regexpExec(/^(?!not\s)([^\s(]+)\s+/i,this.conditionText)?.[1]??""}
         get containerQuery(){return this.conditionText.slice(this.containerName.length).trim()}
     }
+    class CSSStartingStyleRule extends CSSGroupingRule{}
     class CSSPageRule extends CSSGroupingRule{
         get selectorText(){return state(this,CSSPageRule).head.slice(5).trim()}
         set selectorText(v){
@@ -252,14 +253,14 @@
         get inherits(){return state(this,CSSPropertyRule).descriptors[2]}
         get initialValue(){return state(this,CSSPropertyRule).descriptors[3]}
     }
-    const groupings=[CSSGroupingRule,CSSMediaRule,CSSSupportsRule,CSSLayerBlockRule,CSSContainerRule,CSSPageRule];
+    const groupings=[CSSGroupingRule,CSSMediaRule,CSSSupportsRule,CSSLayerBlockRule,CSSContainerRule,CSSPageRule,CSSStartingStyleRule];
     const grouping=Class=>{for(let i=0;i<groupings.length;i++)if(groupings[i]===Class)return true;return false;};
     const classes=new P.Map();
     P.mapSet(classes,"supports",[CSSSupportsRule,12]);P.mapSet(classes,"container",[CSSContainerRule,0]);
     P.mapSet(classes,"layer",[CSSLayerBlockRule,0]);P.mapSet(classes,"page",[CSSPageRule,6]);
     P.mapSet(classes,"",[CSSStyleRule,1]);P.mapSet(classes,"media",[CSSMediaRule,4]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
-    P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
+    P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"starting-style",[CSSStartingStyleRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
     function parse(css,s,parent,depth,strict){
         if(depth>16)fail("QuotaExceededError");
         const parts=split(cap(css)),out=array();
@@ -354,7 +355,7 @@
             try{change(s);}catch(e){s.rules=old;throw e;}
         }
     }
-    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSPropertyRule,
+    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSPropertyRule,CSSStartingStyleRule,
                     CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
                     CSSImportRule,CSSFontFaceRule,CSSKeyframesRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);

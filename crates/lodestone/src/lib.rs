@@ -934,6 +934,9 @@ struct Page {
     nav: Option<NavigationId>,
     /// Sheets the resource policy blocked while the page was built, reported by the commit.
     blocked_at_build: Vec<Url>,
+    /// The first styles started transitions (`@starting-style`): the view runs a rendering
+    /// update right after installing the page, so that it is laid out with their start values.
+    started_at_build: bool,
     /// Shaped text and reusable normal-flow blocks. Dropped on rebuild or font changes.
     layout_cache: lode_layout::LayoutCache,
     /// Running CSS transitions and their animated values (see the `transitions` module).
@@ -3472,6 +3475,7 @@ impl View {
         if url.scheme() == "about" && url.path() == "blank" {
             html_errors = 0;
         }
+        let started = std::mem::take(&mut page.started_at_build);
         self.page = Some(page);
         self.pointer.reset();
         self.touches = Default::default();
@@ -3512,6 +3516,11 @@ impl View {
                 html_errors,
                 css_errors,
             });
+        }
+        // Transitions started by the first styles (`@starting-style`): the page is laid out
+        // with their start values before anything reads it.
+        if started {
+            self.flush_rendering(false);
         }
         self.invalidate_frame();
         // A load held back for the previous page's images never finishes.
@@ -3800,6 +3809,7 @@ impl View {
             render_block: None,
             nav: None,
             blocked_at_build: Vec::new(),
+            started_at_build: false,
             layout_cache,
             transitions: lode_css::Transitions::new(),
             anim_now: None,
@@ -3868,8 +3878,9 @@ impl View {
             page.offsets = std::mem::take(&mut host.initial_scroll.borrow_mut().offsets);
         }
         page.blocked_at_build = loaded.newly_blocked;
-        // The first styles: what later style changes transition from.
-        transitions::first_styles(&mut page);
+        // The first styles: what later style changes transition from, and the transitions of
+        // the elements with a starting style.
+        page.started_at_build = transitions::first_styles(&mut page);
         page.refresh_scroll();
         if page.sheet_cache.pending() > 0 {
             page.render_block = Some(started + stylesheets::BLOCKING_TIMEOUT);

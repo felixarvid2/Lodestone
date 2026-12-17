@@ -429,8 +429,9 @@ impl WebModuleLoader {
                 .with_message(format!("the module {key} nests too deeply"))
                 .into());
         }
-        // Attributed to the location in effect, like a classic script (see `crate::origin`).
-        let path = crate::origin::script_path(context);
+        // Attributed to the module's own URL, or muted while a muted script's location is in
+        // effect (see `crate::origin`).
+        let path = crate::origin::module_path(context, meta_url);
         let src = Source::from_bytes(source.as_bytes());
         let module = match &path {
             Some(p) => Module::parse(src.with_path(p), None, context)?,

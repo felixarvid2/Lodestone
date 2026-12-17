@@ -1,0 +1,471 @@
+//! `@starting-style` (CSS Transitions 2 §3.3) through the transition machinery: an element or
+//! generated box without a before-change style (inserted, shown, or present at the document's
+//! first style) transitions from its starting style. Driven through `View::pump(now)` with
+//! explicit instants. Script tests run on a thread with a 256 MiB stack.
+
+use std::time::{Duration, Instant};
+
+use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig, ViewEvent};
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("spawn the script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn load(html: &str, scripting: bool) -> View {
+    let engine = Engine::new(EngineConfig {
+        scripting,
+        ..Default::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 200,
+            height: 200,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(html, Url::parse("https://a.test/").unwrap());
+    v.drain_events();
+    v
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+fn near(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 2)
+}
+
+fn console(events: &[ViewEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const PURPLE: [u8; 4] = [128, 0, 128, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+/// Asserts the pixel at (10, 10) after pumps at 0 (the style change), 500 and 1000 ms: red,
+/// purple, blue, and no frame wanted at the end.
+fn red_to_blue(v: &mut View, t0: Instant) {
+    let status = v.pump(t0);
+    assert!(status.next_wakeup.is_some(), "a frame is wanted");
+    assert!(
+        near(px(&v.render(), 10, 10), RED),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), PURPLE),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+    assert_eq!(status.next_wakeup, None, "finished: no more frames");
+}
+
+/// A page whose `.f` boxes are blue, transition their background, and start red.
+const FADE: &str = "<style>body{margin:0}.f{height:50px;background:rgb(0,0,255);\
+                    transition:background-color 1s linear}\
+                    @starting-style{.f{background:rgb(255,0,0)}}</style>";
+
+#[test]
+fn an_inserted_element_transitions_from_its_starting_style() {
+    let mut v = load(&format!("{FADE}<div id=host></div>"), false);
+    let t0 = Instant::now();
+    assert_eq!(v.pump(t0).next_wakeup, None, "nothing to transition yet");
+    v.mutate(|d| {
+        let host = d.element_by_id("host").unwrap();
+        let div = d.create_element("div");
+        d.set_attribute(div, "class", "f");
+        assert!(d.append_child(host, div));
+    });
+    red_to_blue(&mut v, t0);
+}
+
+#[test]
+fn an_inserted_element_without_a_starting_rule_does_not_transition() {
+    let mut v = load(
+        "<style>body{margin:0}.g{height:50px;background:rgb(0,0,255);\
+         transition:background-color 1s linear}\
+         @starting-style{.f{background:rgb(255,0,0)}}</style><div id=host></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let host = d.element_by_id("host").unwrap();
+        let div = d.create_element("div");
+        d.set_attribute(div, "class", "g");
+        assert!(d.append_child(host, div));
+    });
+    assert_eq!(v.pump(t0).next_wakeup, None);
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+}
+
+#[test]
+fn elements_present_at_the_first_style_transition_from_their_starting_style() {
+    // CSS Transitions 2 §3.3: the previous style change event did not establish a
+    // before-change style for them (there was none), so the starting style is used; the
+    // spec's example transitions an `h1` "when it is initially rendered".
+    let mut v = load(&format!("{FADE}<div class=f></div>"), false);
+    // The load ran the rendering update the transitions need: nothing waits, and the layout
+    // and display list are those of the start values.
+    v.debug_check_incremental_layout().unwrap();
+    // The first frame already shows the starting value (no flash of the final one).
+    assert!(
+        near(px(&v.render(), 10, 10), RED),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    red_to_blue(&mut v, Instant::now());
+}
+
+#[test]
+fn a_restyled_element_transitions_from_its_old_style_not_the_starting_one() {
+    let mut v = load(
+        "<style>body{margin:0}.f{height:50px;background:rgb(255,0,0);\
+         transition:background-color 1s linear}.f.x{background:rgb(0,0,255)}\
+         @starting-style{.f{background:rgb(0,255,0)}}</style><div id=a class=f></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    // The first style's own transition (green to red) runs to its end.
+    v.pump(t0);
+    v.pump(t0 + ms(1000));
+    assert_eq!(v.pump(t0 + ms(1100)).next_wakeup, None);
+    assert!(near(px(&v.render(), 10, 10), RED));
+    v.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        d.set_attribute(a, "class", "f x");
+    });
+    red_to_blue(&mut v, t0 + ms(2000));
+}
+
+#[test]
+fn nested_starting_style_applies_to_the_parent_selector() {
+    let mut v = load(
+        "<style>body{margin:0}.f{height:50px;background:rgb(0,0,255);\
+         transition:background-color 1s linear;\
+         @starting-style{background:rgb(255,0,0)}}</style>\
+         <div id=host></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let host = d.element_by_id("host").unwrap();
+        let div = d.create_element("div");
+        d.set_attribute(div, "class", "f");
+        assert!(d.append_child(host, div));
+    });
+    red_to_blue(&mut v, t0);
+}
+
+#[test]
+fn starting_style_inside_media_and_layer_blocks() {
+    // The rules cascade with the others: layer `l` comes after layer `a`.
+    for css in [
+        "@media (min-width:100px){@starting-style{.f{background:rgb(255,0,0)}}}",
+        "@starting-style{@layer l{.f{background:rgb(255,0,0)}}}",
+    ] {
+        let mut v = load(
+            &format!(
+                "<style>body{{margin:0}}@layer a{{.f{{height:50px;background:rgb(0,0,255);\
+                 transition:background-color 1s linear}}}}{css}</style><div class=f></div>"
+            ),
+            false,
+        );
+        red_to_blue(&mut v, Instant::now());
+    }
+    // A media query that does not apply: no starting style.
+    let mut v = load(
+        "<style>body{margin:0}.f{height:50px;background:rgb(0,0,255);\
+         transition:background-color 1s linear}\
+         @media (min-width:1000px){@starting-style{.f{background:rgb(255,0,0)}}}</style>\
+         <div class=f></div>",
+        false,
+    );
+    assert_eq!(v.pump(Instant::now()).next_wakeup, None);
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+    // A layered `@starting-style` rule loses to an unlayered rule: rules inside it "do not
+    // necessarily win over those outside".
+    let mut v = load(
+        "<style>body{margin:0}.f{height:50px;background:rgb(0,0,255);\
+         transition:background-color 1s linear}\
+         @starting-style{@layer l{.f{background:rgb(255,0,0)}}}</style><div class=f></div>",
+        false,
+    );
+    assert_eq!(v.pump(Instant::now()).next_wakeup, None);
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+}
+
+#[test]
+fn starting_style_does_not_apply_to_the_after_change_style() {
+    // An unlayered `@starting-style` rule wins over the plain rule in the cascade of the
+    // starting style, but never shows once the transition ends.
+    let mut v = load(&format!("{FADE}<div class=f></div>"), false);
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.pump(t0 + ms(2000));
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+}
+
+/// A box shown with `display` from `none`, fading its opacity in (the spec's `#target`
+/// example), with or without a `display` transition.
+fn shown(display_transition: bool) {
+    let transition = if display_transition {
+        "transition:opacity 1s linear,display 1s allow-discrete"
+    } else {
+        "transition:opacity 1s linear"
+    };
+    let mut v = load(
+        &format!(
+            "<style>body{{margin:0}}#t{{height:50px;background:rgb(0,0,255);{transition};\
+             opacity:1;@starting-style{{opacity:0}}}}#t.hidden{{display:none;opacity:0}}\
+             </style><div id=t class=hidden></div>"
+        ),
+        false,
+    );
+    let t0 = Instant::now();
+    assert_eq!(v.pump(t0).next_wakeup, None, "hidden: nothing runs");
+    assert!(near(px(&v.render(), 10, 10), WHITE));
+    v.mutate(|d| {
+        let t = d.element_by_id("t").unwrap();
+        d.set_attribute(t, "class", "");
+    });
+    let status = v.pump(t0);
+    assert!(status.next_wakeup.is_some(), "the fade-in runs");
+    assert!(near(px(&v.render(), 10, 10), WHITE), "starts transparent");
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [128, 128, 255, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+    assert_eq!(status.next_wakeup, None);
+    if !display_transition {
+        return;
+    }
+    // Hidden again: it fades out while still rendered (the hiding direction), then shown
+    // half way: the fade-out reverses from where it got, not from the starting style.
+    v.mutate(|d| {
+        let t = d.element_by_id("t").unwrap();
+        d.set_attribute(t, "class", "hidden");
+    });
+    v.pump(t0 + ms(2000));
+    v.pump(t0 + ms(2500));
+    assert!(
+        near(px(&v.render(), 10, 10), [128, 128, 255, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.mutate(|d| {
+        let t = d.element_by_id("t").unwrap();
+        d.set_attribute(t, "class", "");
+    });
+    v.pump(t0 + ms(2500));
+    assert!(
+        near(px(&v.render(), 10, 10), [128, 128, 255, 255]),
+        "reverses from half way: {:?}",
+        px(&v.render(), 10, 10)
+    );
+    // Shortened to half the duration (the reversing shortening factor).
+    let status = v.pump(t0 + ms(3000));
+    assert!(near(px(&v.render(), 10, 10), BLUE));
+    assert_eq!(status.next_wakeup, None);
+}
+
+#[test]
+fn an_element_shown_from_display_none_fades_in_from_its_starting_style() {
+    shown(false);
+}
+
+#[test]
+fn display_with_allow_discrete_fades_in_and_out() {
+    shown(true);
+}
+
+#[test]
+fn a_newly_generated_before_box_transitions_from_its_starting_style() {
+    let mut v = load(
+        "<style>body{margin:0}\
+         #a.x::before{content:'';display:block;height:50px;background:rgb(0,0,255);\
+         transition:background-color 1s linear}\
+         @starting-style{#a.x::before{background:rgb(255,0,0)}}</style><div id=a></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    assert_eq!(v.pump(t0).next_wakeup, None, "no box yet");
+    v.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        d.set_attribute(a, "class", "x");
+    });
+    red_to_blue(&mut v, t0);
+}
+
+#[test]
+fn a_frame_document_uses_starting_styles_at_load_and_on_insertion() {
+    big_stack(|| {
+        let mut v = load(
+            "<body style='margin:0'><iframe id=f style='width:100px;height:120px;border:0;\
+             display:block' srcdoc=\"<style>body{margin:0}.f{height:50px;\
+             background:rgb(0,0,255);transition:background-color 1s linear}\
+             @starting-style{.f{background:rgb(255,0,0)}}</style><div class=f></div>\
+             <script>setTimeout(function () {\
+               var d = document.createElement('div'); d.className = 'f';\
+               d.addEventListener('transitionrun', function () { console.log('runs'); });\
+               document.body.appendChild(d);\
+             }, 600);</script>\"></iframe>",
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        v.pump(t0);
+        log.extend(console(&v.drain_events()));
+        assert!(
+            near(px(&v.render(), 10, 10), RED),
+            "{:?}",
+            px(&v.render(), 10, 10)
+        );
+        v.pump(t0 + ms(500));
+        assert!(
+            near(px(&v.render(), 10, 10), PURPLE),
+            "{:?}",
+            px(&v.render(), 10, 10)
+        );
+        // The inserted box (at y 50) starts red once the timer ran.
+        let mut seen_red = false;
+        for t in [600, 616, 632, 700] {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+            seen_red |= near(px(&v.render(), 10, 60), RED);
+        }
+        assert!(seen_red, "{:?}", px(&v.render(), 10, 60));
+        for t in [1000, 1700, 1800, 1900] {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+        }
+        assert!(near(px(&v.render(), 10, 10), BLUE));
+        assert!(near(px(&v.render(), 10, 60), BLUE));
+        assert_eq!(log, ["runs"]);
+    });
+}
+
+#[test]
+fn css_starting_style_rule_in_the_cssom() {
+    big_stack(|| {
+        let mut v = load(
+            "<style>@starting-style { .a { opacity: 0 } }</style><script>\
+             setTimeout(function () {\
+             var r = document.styleSheets[0].cssRules[0];\
+             console.log(r instanceof CSSStartingStyleRule, r instanceof CSSGroupingRule,\
+               r.cssRules.length, r.cssRules[0].selectorText);\
+             r.insertRule('.b { opacity: 0 }', 1);\
+             console.log(r.cssRules.length, typeof CSSStartingStyleRule);\
+             }, 0);</script>",
+            true,
+        );
+        v.pump(Instant::now());
+        let log = console(&v.drain_events());
+        assert_eq!(log, ["true true 1 .a", "2 function"]);
+    });
+}
+
+#[test]
+fn content_visibility_with_allow_discrete_keeps_the_contents_until_the_end() {
+    for allow in [true, false] {
+        let behaviour = if allow { " allow-discrete" } else { "" };
+        let mut v = load(
+            &format!(
+                "<style>body{{margin:0}}#a{{height:50px;transition:content-visibility 1s{behaviour}}}\
+                 #a.h{{content-visibility:hidden}}</style><div id=a><div style='height:50px;\
+                 background:rgb(0,0,255)'></div></div>"
+            ),
+            false,
+        );
+        let t0 = Instant::now();
+        assert_eq!(v.pump(t0).next_wakeup, None);
+        assert!(near(px(&v.render(), 10, 10), BLUE));
+        v.mutate(|d| {
+            let a = d.element_by_id("a").unwrap();
+            d.set_attribute(a, "class", "h");
+        });
+        let status = v.pump(t0);
+        if !allow {
+            assert_eq!(status.next_wakeup, None);
+            assert!(near(px(&v.render(), 10, 10), WHITE), "hidden at once");
+            continue;
+        }
+        assert!(status.next_wakeup.is_some());
+        v.pump(t0 + ms(900));
+        assert!(near(px(&v.render(), 10, 10), BLUE), "still shown");
+        let status = v.pump(t0 + ms(1000));
+        assert!(near(px(&v.render(), 10, 10), WHITE), "hidden at the end");
+        assert_eq!(status.next_wakeup, None);
+        // Back to `visible`: shown as soon as its transition has progressed (at progress 0
+        // the value is still the start one).
+        v.mutate(|d| {
+            let a = d.element_by_id("a").unwrap();
+            d.set_attribute(a, "class", "");
+        });
+        assert!(v.pump(t0 + ms(1100)).next_wakeup.is_some());
+        v.pump(t0 + ms(1116));
+        assert!(near(px(&v.render(), 10, 10), BLUE), "shown");
+        v.pump(t0 + ms(2100));
+        assert!(near(px(&v.render(), 10, 10), BLUE));
+    }
+}
+
+#[test]
+fn an_element_under_a_hidden_parent_does_not_start_from_its_starting_style() {
+    let mut v = load(
+        &format!("{FADE}<div id=p style='display:none'><div class=f></div></div>"),
+        false,
+    );
+    assert_eq!(
+        v.pump(Instant::now()).next_wakeup,
+        None,
+        "nothing animates unseen"
+    );
+}
+
+#[test]
+fn a_navigation_to_a_page_with_starting_styles_reports_the_new_url_first() {
+    let mut v = load("<p>first page</p>", false);
+    v.load_html(
+        &format!("{FADE}<div class=f></div>"),
+        Url::parse("https://b.test/").unwrap(),
+    );
+    let events = v.drain_events();
+    let first = events
+        .iter()
+        .find(|e| !matches!(e, ViewEvent::NavigationStarted { .. }));
+    assert!(
+        matches!(first, Some(ViewEvent::UrlChanged { url, .. }) if url.as_str() == "https://b.test/"),
+        "{events:?}"
+    );
+    v.debug_check_incremental_layout().unwrap();
+    red_to_blue(&mut v, Instant::now());
+}

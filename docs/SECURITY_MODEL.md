@@ -1168,7 +1168,9 @@ only set an empty value). `setAttribute('src')` on a script is checked when the 
 prepared, not when it is set. `Function` without parameters reaches
 the default policy as `eval` with its body. Reports carry a sample (sink name and 40 characters,
 or 40 characters of a policy name) only if the policy's script source list has
-`'report-sample'` and the caller is attributed and not muted. `emptyScript` counts as trusted
+`'report-sample'` and the caller is the page's: a page location is in effect and every script
+frame on the stack is the page's (so not when page script calls a muted script's function that
+sets the sink). `emptyScript` counts as trusted
 data once the binding is installed. `createHTMLDocument` parses engine markup through a private
 hook, never through the sink.
 
@@ -1779,6 +1781,19 @@ numbers are clamped to the property's range (non-negative widths, paddings and
 blur, opacity in 0..1), and every animated length, number and transform argument
 to ±10^7 with NaN as 0, however far an easing function overshoots. Transition events are dispatched once per pump; at most
 16384 wait between two pumps (`MAX_QUEUED_EVENTS`), later ones are dropped.
+`@starting-style` rules (top level, nested in style rules, inside `@media`,
+`@supports`, `@layer`) are ordinary rules with a flag: they count toward the
+sheet's selector, nesting and block-depth caps (16 levels, shared) and are
+indexed apart, so they never apply to after-change styles. A starting style is
+one more cascade of an element or generated box the cascade computes anyway,
+only for one with a transition style that a starting rule matches, at most 4096
+per cascade pass (`MAX_STARTING_STYLES_PER_PASS`; past it, targets get none and
+transition from nothing). They are taken when the transitions are decided; the
+restyle that shows the newly animated values (or the full restyle that replaces
+it) computes them again, and those stay until the next decision: one entry per
+element or box, freed nodes pruned, at most about 2 × 4096 at a time.
+A page whose first styles start transitions runs one more rendering update when
+it is installed.
 
 ### DOM positions and device information
 
@@ -2375,7 +2390,12 @@ origin expose only its origin. Other non-HTTP schemes expose the scheme alone. C
 and fragments are removed. Reports share the refusing CSP text (up to the existing
 16 KiB header limit). Policy metadata never participates in constraint deduplication.
 The effective source list must opt in to samples, capped at 40 Unicode scalars per
-report. Muted or unattributed dynamic compilation discloses no source position or sample.
+report. Dynamic compilation discloses its source file, position and sample only when the code
+that compiles is the page's: a page location is in effect and every script frame on the stack
+is the page's (`origin::stack_is_page`). A muted function the page calls directly runs under the
+page's location, so the location alone is not enough; its `eval` or `Function` is reported with
+the directive and the policy only (no file, line 0, column 0, no sample), as is any muted or
+unattributed compilation.
 Later inline-style checks use at most 4096 node and attribute visits per mutation batch,
 coalescing changes to the same node and style kind. Missing or over-limit metadata is
 omitted. A document retains 64 recent reports and 32 observers, each
@@ -2829,18 +2849,40 @@ these facts:
     `ScriptError` unless a handler canceled it, and dispatch goes on with the next listener.
     Muted errors follow the origin of the **code** that runs, not of its registration
     (`lode-js` `origin.rs`): every script and module evaluated under a known location (URL and
-    the loader's muted flag) is parsed with an opaque Boa source path, `lodestone:script:<n>`,
-    indexing a per-context table (at most 4096 locations; later scripts get no path). Boa copies
-    the path into every function's code block, so a listener, an `on*` property value, a
+    the loader's muted flag) is parsed with a Boa source path that keys a per-context table (at
+    most 4096 locations; later scripts get no path). Boa copies the path into every function's
+    code block, so a listener, an `on*` property value, a
     timer, an animation frame callback, a promise reaction, a `queueMicrotask` or a
     `MutationObserver` callback is reported under the location of its function's code, read
     from internal slots without running script: a function a muted script created stays muted
     when the page registers it, and a page function stays the page's when a muted script
-    registers it. The path never carries a URL (Boa prints it in the page-visible `stack`), and
-    every muted script shares one index whatever its URL, so the index cannot tell which URL a
-    cross-origin load ended at;
-    host-facing text shows `unknown at ` in its place. The host's base frame
-    (`lodestone:base-frame`) is never in the table. Bound functions are followed to their
+    registers it. Boa prints the path in `Error.prototype.stack` and in error text, so it is
+    what script sees as a frame's file. A script that is not muted has its own URL as its path
+    (an inline script the document's URL; a module its own response URL, its
+    `import.meta.url`, also when imported): `stack`, `ErrorEvent.message` and the embedder's
+    error text show it with line and column, as browsers do. Nothing rewrites text into a URL,
+    so no function name and no `//# sourceURL=` comment (Boa ignores them; `eval` and
+    `Function` frames show Boa's `eval at `/`unknown at ` with positions inside the string,
+    also for code a muted script compiled, since Boa does not record who compiled it) can make
+    a frame show another script's URL. An empty URL, one over 2048 bytes, one with
+    control characters or one containing `lodestone:` gets an opaque `lodestone:script:<n>`
+    path instead, shown as `unknown at `. Every muted script has the one path
+    `lodestone:muted` and one table entry, whatever its URL, so nothing in a `stack` tells
+    which URL a cross-origin load asked for or ended at (redirects included), or whether two
+    loads ended at the same URL. The `stack` getter and all host-facing error text show a
+    muted frame as `at <name> (cross-origin script)`: no URL, no line, no column (positions
+    would tell the page about text it cannot read, such as the length of personal data in it);
+    the function name and the frames of built-ins it calls stay, as in browsers
+    (`Function.prototype.toString` of a muted function the page holds gives its source
+    anyway), so a page can tell two muted scripts apart by the names of their functions on
+    its stack. The rewrite only drops a muted position or an opaque index, so a page name that
+    imitates either loses that part of its own text and cannot hide or move a real muted
+    frame. `ErrorEvent.lineno`/`colno` of a page report come from the innermost frame with a
+    position, which is never a muted one. Muted reports stay `Script error.` with an empty
+    filename and no position. A module is muted only while a muted script's location is in
+    effect when it is parsed; otherwise (also while a graph's imports load in promise jobs,
+    which have no location) its code is the page's: modules are fetched with CORS or come from
+    the document. The host's base frame (`lodestone:base-frame`) is never in the table. Bound functions are followed to their
     target (at most 64 levels); a bound native (`Function.prototype.call.bind(f)`) is opaque.
     A `handleEvent` object is settled once the driver looked up the function; the lookup
     itself (getters, proxy traps) runs as opaque code. Natives keep the registration's location:

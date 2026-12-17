@@ -110,11 +110,13 @@ pub(super) fn handler_denied(ctx: &Context, src: &str) {
     q.rows.borrow_mut().push(row);
 }
 
-/// Whether the running script is attributed and not muted: only then may a report carry a
-/// sample of what it passed (the rule of [`eval_denied`]).
+/// Whether the code that made the call is the page's: a page location is in effect and every
+/// script frame on the stack is the page's ([`crate::origin::stack_is_page`]). Only then may a
+/// report carry a sample of what was passed, or a position (the rule of [`eval_denied`]). The
+/// location in effect alone is not enough: page script can call a muted script's function
+/// directly, and the frame that makes the call is then the muted script's.
 pub(super) fn attributed(ctx: &Context) -> bool {
-    ctx.get_data::<crate::event_loop::CurrentLocation>()
-        .is_some_and(|loc| loc.0.borrow().as_ref().is_some_and(|l| !l.muted))
+    crate::origin::stack_is_page(ctx)
 }
 
 /// Queues one violation found inside the context (Trusted Types), within the queue cap.
@@ -144,11 +146,12 @@ pub(crate) fn eval_denied(ctx: &Context, body: &boa_engine::JsString) {
         row.original = original.clone();
         sample = *opted_in;
     }
-    // A muted or unattributed task cannot disclose a caller's source, even
-    // if the document asked for samples. Do not convert an entire eval body.
-    if let Some(loc) = ctx.get_data::<crate::event_loop::CurrentLocation>()
-        && let Some(loc) = loc.0.borrow().as_ref()
-        && !loc.muted
+    // Code that may be a muted script's (a muted or unattributed task, or a muted frame anywhere
+    // on the stack, such as a muted function the page called directly) discloses no source
+    // file, position or sample, even if the document asked for samples: the report keeps only
+    // the directive and the policy. Do not convert an entire eval body.
+    if attributed(ctx)
+        && let Some(loc) = crate::origin::current(ctx)
     {
         if loc.filename.len() <= 4096
             && let Ok(mut url) = url::Url::parse(&loc.filename)
