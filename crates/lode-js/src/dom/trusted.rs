@@ -14,8 +14,8 @@
 //!   enforced policy throws a `TypeError`. Without any requirement the caller converts the value
 //!   as it always did, so enforcement only adds refusals.
 //! - [`compilation`]: the Trusted Types half of `eval` and `Function` ("Ensure CSP does not block
-//!   string compilation"), called by the compilation host hook after the `'unsafe-eval'` check,
-//!   which keeps refusing whatever the source is.
+//!   string compilation"), called by the compilation host hook after the `'unsafe-eval'` check
+//!   and the size limits, which keep refusing whatever the source is.
 //! - policy creation: `trustedTypes.createPolicy` asks [`policy_name`] (every `trusted-types`
 //!   directive must allow the name, duplicates need `'allow-duplicates'`).
 //!

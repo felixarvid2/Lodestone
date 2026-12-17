@@ -336,10 +336,7 @@ impl HostHooks for Rejections {
                 .with_message("CSP blocks dynamic code compilation")
                 .into());
         }
-        let limits = policy.limits;
-        // Trusted Types only after 'unsafe-eval': a TrustedScript never lifts that refusal.
-        crate::dom::trusted::compilation(ctx, parameters, body)?;
-        let policy = limits;
+        let policy = policy.limits;
         let mut left = policy.max_source_bytes;
         for text in parameters.iter().chain(std::iter::once(body)) {
             if text.len() > left {
@@ -357,7 +354,9 @@ impl HostHooks for Rejections {
             }
             left -= source.len();
         }
-        Ok(())
+        // Trusted Types only after 'unsafe-eval' and the size limits: a TrustedScript never
+        // lifts those refusals, and the default policy never sees an oversized source.
+        crate::dom::trusted::compilation(ctx, parameters, body)
     }
 
     fn promise_rejection_tracker(
