@@ -490,7 +490,7 @@ impl ScriptHost {
         if kind == Kind::Skip {
             return;
         }
-        self.refresh_policy(doc);
+        let policy = self.refresh_policy(doc);
         if !self.trusted_parsed(doc, script, parsed) {
             return;
         }
