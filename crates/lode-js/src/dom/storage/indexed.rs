@@ -149,7 +149,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 /// never calls into the binding (`op` answers synchronously).
 pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("indexed.js"),
-    hooks: &[op],
+    hooks: &[op, crate::dom::event_handlers::target_handler],
 };
 
 pub(in crate::dom) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
