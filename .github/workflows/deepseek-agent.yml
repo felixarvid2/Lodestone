@@ -9,11 +9,14 @@ run-name: DeepSeek agent (${{ inputs.lane || (github.event.schedule == '26,56 * 
 # When the review finds blocking issues, Claude fixes them in a read-only job and the fixed change
 # is reviewed again; it merges only if that second review approves. See docs/agent/README.md.
 #
-# Lanes: two agents run in parallel, each with its own model provider, schedule and chain of runs:
+# Lanes: agents can run in parallel, each with its own model provider, schedule and chain of runs:
 # `openscale` (DeepSeek through openscale, minutes 11 and 41) and `runcomputer` (DeepSeek through
-# runcomputer.id, minutes 26 and 56). Each backlog task belongs to one lane (choose.py), so they never
-# take the same task. The repository variable DEEPSEEK_LANES (default `openscale,runcomputer`)
-# lists the lanes that run; a lane missing from it stops at the gate.
+# runcomputer.id). Each backlog task belongs to one lane (choose.py), so they never take the same
+# task. The repository variable DEEPSEEK_LANES (default `openscale`) lists the lanes that run; a
+# lane missing from it stops at the gate. The runcomputer lane is off since 2026-12-17, when
+# runcomputer.id withdrew its free DeepSeek model: to turn it back on, set DEEPSEEK_LANES to
+# `openscale,runcomputer`, give it a model (RUNCOMPUTER_MODEL) and a key (RUNCOMPUTER_API_KEY), and
+# restore its schedule, `- cron: "26,56 * * * *"`.
 #
 # Pause it: commit an empty docs/agent/PAUSED to main (the gate job reads it from the latest main,
 # so queued runs stop too), set the repository variable DEEPSEEK_AGENT_PAUSED to true, or disable
@@ -22,9 +25,8 @@ run-name: DeepSeek agent (${{ inputs.lane || (github.event.schedule == '26,56 * 
 on:
   schedule:
     # The lane is read from the schedule: keep these strings equal to the ones in AGENT_LANE and
-    # the concurrency group below.
+    # the concurrency group below (a "26,56 * * * *" schedule runs the runcomputer lane).
     - cron: "11,41 * * * *"
-    - cron: "26,56 * * * *"
   workflow_dispatch:
     inputs:
       lane:
@@ -45,7 +47,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   AGENT_LANE: ${{ inputs.lane || (github.event.schedule == '26,56 * * * *' && 'runcomputer') || 'openscale' }}
-  AGENT_LANES: ${{ vars.DEEPSEEK_LANES || 'openscale,runcomputer' }}
+  AGENT_LANES: ${{ vars.DEEPSEEK_LANES || 'openscale' }}
   # Keeps target/ small enough for the hosted runner's disk: the agent's checks build the
   # workspace in debug and release, and debug info filled the disk on 2026-12-15.
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -165,7 +167,7 @@ jobs:
       - name: Model provider for this lane
         id: provider
         env:
-          RUNCOMPUTER_MODEL: ${{ vars.RUNCOMPUTER_MODEL || 'deepseek-v4.1-flash-1214-free' }}
+          RUNCOMPUTER_MODEL: ${{ vars.RUNCOMPUTER_MODEL || 'deepseek-v4.1-flash' }}
         run: |
           case "$AGENT_LANE" in
             runcomputer) url=https://api.runcomputer.id model="$RUNCOMPUTER_MODEL" ;;
@@ -189,12 +191,12 @@ jobs:
           AGENT_CONTEXT: ${{ runner.temp }}/agent-context
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools
           ANTHROPIC_BASE_URL: ${{ steps.provider.outputs.url }}
-          # The free runcomputer model answers in about half a minute per turn: a longer first
+          # The runcomputer gateway answers in about half a minute per turn: a longer first
           # session and one repair round (agent.sh defaults: 80m and two rounds).
           AGENT_TIME_LIMIT: ${{ env.AGENT_LANE == 'runcomputer' && '100m' || '80m' }}
           AGENT_REPAIR_ROUNDS: ${{ env.AGENT_LANE == 'runcomputer' && '1' || '2' }}
-          # runcomputer's free model needs no key; Claude Code needs a token, so a placeholder
-          # stands in when the optional RUNCOMPUTER_API_KEY secret is not set.
+          # runcomputer needs a RUNCOMPUTER_API_KEY secret with a balance. Claude Code needs a token,
+          # so a placeholder stands in when it is not set (the API then refuses the run).
           ANTHROPIC_AUTH_TOKEN: ${{ env.AGENT_LANE == 'runcomputer' && (secrets.RUNCOMPUTER_API_KEY || 'none') || secrets.OPENSCALE_API_KEY }}
           ANTHROPIC_MODEL: ${{ steps.provider.outputs.model }}
           ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ steps.provider.outputs.model }}
