@@ -244,6 +244,7 @@ impl JsContext {
         micro: Option<Rc<event_loop::Microtasks>>,
         modules: Rc<modules::WebModuleLoader>,
     ) -> Self {
+        base_frame::filter_stack(&mut ctx).expect("the stack getter installs on a fresh context");
         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
         let base = base_frame::BaseFrame::install(&mut ctx).expect("the base frame installs");
         let rt = ctx.runtime_limits_mut();
@@ -1135,6 +1136,54 @@ mod tests {
         let mut c = quick();
         assert!(matches!(c.on_base(|_| 1), Ok(1)));
         assert!(!c.is_poisoned());
+    }
+
+    #[test]
+    fn error_stacks_do_not_show_the_base_frame() {
+        let mut c = quick();
+        let stack = c.eval(
+            "function f() { return new Error('x').stack; }\n\
+             var caught; try { null.x; } catch (e) { caught = e.stack; }\n\
+             f()",
+        );
+        let Ok(Value::String(stack)) = stack else {
+            panic!("{stack:?}")
+        };
+        assert!(stack.starts_with("    at f ("), "{stack}");
+        assert!(stack.contains("    at <main> ("), "{stack}");
+        assert!(!stack.contains(base_frame::PATH), "{stack}");
+        let Ok(Value::String(caught)) = c.eval("caught") else {
+            panic!()
+        };
+        assert!(caught.contains("    at <main> ("), "{caught}");
+        assert!(!caught.contains(base_frame::PATH), "{caught}");
+        // Reactions run on the base frame too.
+        c.eval("Promise.resolve().then(function g() { caught = new TypeError('t').stack; })")
+            .unwrap();
+        let Ok(Value::String(reaction)) = c.eval("caught") else {
+            panic!()
+        };
+        assert!(reaction.starts_with("    at g ("), "{reaction}");
+        assert!(!reaction.contains(base_frame::PATH), "{reaction}");
+        // The accessor looks as before: same name, length, attributes and setter behaviour.
+        assert_eq!(
+            c.eval(
+                "var d = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');\
+                 [d.get.name, d.get.length, d.set.name, d.enumerable, d.configurable,\
+                  typeof d.get.prototype, d.get.call({}), d.get.call(1)].join()"
+            ),
+            Ok(Value::String(
+                "get stack,0,set stack,false,true,undefined,,".into()
+            ))
+        );
+        assert_eq!(
+            c.eval("var e = new Error('s'); e.stack = 'mine'; e.stack"),
+            Ok(Value::String("mine".into()))
+        );
+        assert!(matches!(
+            c.eval("new d.get()"),
+            Err(JsError::Thrown(m)) if m.starts_with("TypeError")
+        ));
     }
 
     #[test]

@@ -24,6 +24,8 @@
 //! which is now the base frame. Its source has the path [`PATH`] and its native function that
 //! name, and [`clean`] takes both out of error text again: the description gets the position of the outermost frame
 //! that remains (the script, as before), and the backtrace loses the base frame's line.
+//! Page script reads the same backtrace through `Error.prototype.stack`; [`filter_stack`] wraps
+//! Boa's getter so that the base frame's two lines are not part of it either.
 //!
 //! If the work abandoned frames (a deadline dropped the evaluation future), the native returns a
 //! non-catchable error instead, so Boa unwinds straight to the host and never resumes the
@@ -36,8 +38,9 @@ use std::rc::Rc;
 
 use boa_engine::error::RuntimeLimitError;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
+use boa_engine::property::PropertyDescriptor;
 use boa_engine::{
-    Context, JsNativeError, JsResult, JsValue, NativeFunction, Script, Source, js_string,
+    Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Script, Source, js_string,
 };
 use boa_gc::{Finalize, Trace};
 
@@ -150,6 +153,88 @@ fn run_pending(_: &JsValue, _: &[JsValue], slot: &Slot, ctx: &mut Context) -> Js
     Ok(JsValue::undefined())
 }
 
+/// Replaces the getter of `Error.prototype.stack` with one that calls Boa's own and drops the
+/// base frame's lines from the end of its text. Install it on a fresh realm, before anything can
+/// capture the original. The property keeps its attributes and setter, and the getter its name
+/// and length; nothing else about `stack` changes.
+pub(crate) fn filter_stack(ctx: &mut Context) -> JsResult<()> {
+    let proto = ctx.intrinsics().constructors().error().prototype();
+    let descriptor = Script::parse(
+        Source::from_bytes(b"Object.getOwnPropertyDescriptor(Error.prototype, 'stack')"),
+        None,
+        ctx,
+    )?
+    .evaluate(ctx)?;
+    let descriptor = descriptor
+        .as_object()
+        .ok_or_else(|| JsNativeError::typ().with_message("Error.prototype.stack"))?;
+    let original = descriptor
+        .get(js_string!("get"), ctx)?
+        .as_object()
+        .filter(JsObject::is_callable)
+        .ok_or_else(|| JsNativeError::typ().with_message("Error.prototype.stack getter"))?;
+    let setter = descriptor.get(js_string!("set"), ctx)?;
+    let getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_copy_closure_with_captures(
+            |this, _, original: &JsObject, ctx| {
+                let stack = original.call(this, &[], ctx)?;
+                Ok(match stack.as_string() {
+                    Some(text) => match strip_stack(&text.to_std_string_escaped()) {
+                        Some(stripped) => JsString::from(stripped).into(),
+                        None => stack,
+                    },
+                    None => stack,
+                })
+            },
+            original,
+        ),
+    )
+    .name(js_string!("get stack"))
+    .length(0)
+    .build();
+    proto.define_property_or_throw(
+        js_string!("stack"),
+        PropertyDescriptor::builder()
+            .get(getter)
+            .set(setter)
+            .enumerable(false)
+            .configurable(true),
+        ctx,
+    )?;
+    Ok(())
+}
+
+/// `stack` text without the base frame's lines, or `None` when it has none. Boa writes one
+/// `    at ...` line per frame, innermost first, each ending in a newline, so the base frame (the
+/// outermost frame) is at the end: its native and then its function. Only lines exactly as Boa
+/// writes them for the base frame are taken; a page function whose name contains the path keeps
+/// its line.
+fn strip_stack(text: &str) -> Option<String> {
+    let native = format!("    at {PATH} (native)");
+    let body = format!("    at <main> ({PATH}:");
+    let is_base = |line: &str| {
+        line == native
+            || line
+                .strip_prefix(&body)
+                .and_then(|rest| rest.strip_suffix(')'))
+                .and_then(|pos| pos.split_once(':'))
+                .is_some_and(|(l, c)| {
+                    !l.is_empty()
+                        && !c.is_empty()
+                        && l.bytes().chain(c.bytes()).all(|b| b.is_ascii_digit())
+                })
+    };
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let before = lines.len();
+    while let Some(last) = lines.last()
+        && is_base(last.strip_suffix('\n').unwrap_or(last))
+    {
+        lines.pop();
+    }
+    (lines.len() != before).then(|| lines.concat())
+}
+
 /// Takes the base frame out of an error text as Boa writes it (a description, then one
 /// `    at ...` line per frame, innermost first). The description's position, which Boa takes
 /// from the outermost frame, becomes that of the outermost remaining frame, or goes when there
@@ -184,7 +269,22 @@ pub(crate) fn clean(text: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::{clean, strip_stack};
+
+    #[test]
+    fn strip_stack_takes_only_the_base_frame_lines_off_the_end() {
+        let text = "    at f (unknown at :1:20)\n    at <main> (unknown at :1:5)\n    \
+                    at lodestone:base-frame (native)\n    at <main> (lodestone:base-frame:1:43)\n";
+        assert_eq!(
+            strip_stack(text).as_deref(),
+            Some("    at f (unknown at :1:20)\n    at <main> (unknown at :1:5)\n")
+        );
+        // Lines that only contain the path are a page's own.
+        let named = "    at lodestone:base-frame (native) (unknown at :1:9)\n    \
+                     at <main> (lodestone:base-frame:1:43) (unknown at :1:1)\n";
+        assert_eq!(strip_stack(named), None);
+        assert_eq!(strip_stack(""), None);
+    }
 
     #[test]
     fn clean_moves_the_description_position_to_the_outermost_remaining_frame() {
