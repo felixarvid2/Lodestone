@@ -2712,8 +2712,9 @@ these facts:
     function that sets `setTimeout(Reflect.apply, ...)` during a page task, or the continuation
     of an `await` in a muted async function, is muted), and when it is the host's own JS or
     `eval`/`Function` code, which may run on behalf of any script, only a muted location in
-    effect, else unknown (a page `eval` function that awaits is unknown after the `await`); for
-    an `on*` assignment the script location in effect.
+    effect, else unknown (a page `eval` function that awaits is unknown after the `await`); the
+    same for an `on*` assignment. A `scheduler.postTask` callback keeps the task's location only
+    when every frame on the stack at the call is the page's, else it is muted.
     Code from `eval` or `Function` has no path that leads to its creator: it keeps the
     registration's location until a caller that is not attributed page script (or any caller
     while a muted location is in effect) compiles a string; from then on it is muted unless the

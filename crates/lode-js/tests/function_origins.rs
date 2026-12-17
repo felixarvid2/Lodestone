@@ -559,3 +559,77 @@ fn a_native_timer_callback_a_muted_function_sets_during_a_page_task_is_muted() {
         assert_muted(&mut l, "timer", 0);
     });
 }
+
+#[test]
+fn post_task_callbacks_of_a_muted_library_stay_muted() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "var seen = [];\
+             addEventListener('unhandledrejection', function (e) { seen.push(String(e.reason && e.reason.message)); });",
+        );
+        script(
+            &mut l,
+            CDN,
+            true,
+            "window.lib = function () {\
+               scheduler.postTask(function () { throw new Error('SECRET-POST'); });\
+             };",
+        );
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "lib(); scheduler.postTask(function () { throw new Error('own'); });",
+        );
+        l.run_until_idle();
+        let seen = l.js_mut().eval("seen.join('|')").unwrap();
+        assert_eq!(seen, Value::String("own".into()));
+    });
+}
+
+#[test]
+fn an_event_handler_property_a_muted_function_sets_follows_the_callers_code() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(&mut l, PAGE, false, LOGGER);
+        // Page code from `Function` (no muted script compiled a string, so it is the
+        // registration's): assigned by a muted function during a page task, it is muted.
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "window.pageFn = new Function('thrown = new Error(\"via\"); throw thrown;');",
+        );
+        script(
+            &mut l,
+            CDN,
+            true,
+            "window.assign = function () { document.body.onclick = pageFn; };",
+        );
+        script(&mut l, PAGE, false, "assign();");
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "document.body.dispatchEvent(new Event('click'));",
+        );
+        assert_muted(&mut l, "on* set by a muted function", 1);
+        // The page assigning it itself reports in full.
+        script(&mut l, PAGE, false, "document.body.onclick = pageFn;");
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "document.body.dispatchEvent(new Event('click'));",
+        );
+        assert!(
+            log(&mut l).starts_with("event:Error: via"),
+            "{}",
+            log(&mut l)
+        );
+    });
+}

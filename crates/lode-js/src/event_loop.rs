@@ -703,8 +703,10 @@ pub(crate) fn scheduled(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
             .get_mut(&(id.as_number().unwrap() as u32))
         {
             t.priority = Some(priority as u8);
-            // The host's own scheduler keeps the location of the task that scheduled it.
-            t.location = st.location.borrow().clone();
+            // The host's own scheduler keeps the location of the task that scheduled it, but
+            // only when every frame that led here is the page's: a muted library calling
+            // `scheduler.postTask` during a page task gets a muted callback.
+            t.location = crate::origin::stack_location(ctx);
         }
         return Ok(id);
     }

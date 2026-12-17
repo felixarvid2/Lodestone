@@ -504,7 +504,7 @@ pub(super) fn target_handler(
         return read_handler(&shared, &recv, &ty, ctx);
     }
     if let Some(f) = values[0].as_callable() {
-        let value = HandlerValue::Func(f, Origin(shared.events.current_location()));
+        let value = HandlerValue::Func(f, Origin(crate::origin::registration(ctx)));
         return write_handler(&shared, &recv, &ty, value);
     }
     let removed = events::read_list(&shared, &recv, |listeners| {
@@ -547,7 +547,7 @@ fn handler_set(
     let (recv, shared) = this_handler(this, ty, ctx)?;
     // Not callable (including every primitive) means `null` (`[LegacyTreatNonObjectAsNull]`).
     let value = match args.first().and_then(JsValue::as_callable) {
-        Some(f) => HandlerValue::Func(f, Origin(shared.events.current_location())),
+        Some(f) => HandlerValue::Func(f, Origin(crate::origin::registration(ctx))),
         None => HandlerValue::None,
     };
     ensure_for_dispatch(&shared, &recv, ty);
