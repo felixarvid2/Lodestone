@@ -1274,6 +1274,40 @@ navigation rules (a frame navigates itself or a named frame, `_top` goes through
 a page link click), never a script navigation. Descending into frames for hit testing and
 dispatch follows the frame document tree, which `MAX_FRAME_DEPTH` (8) bounds.
 
+User activation across frames (`lodestone::windows`, HTML "activation notification" and "consume
+user activation"). Transient and sticky activation are kept per window in the view's window tree,
+not per context. A primary mouse or pen `pointerdown`, a touch `pointerup` (so starting a scroll
+or swipe is not a gesture) or a non-shortcut `keydown` that is not an autorepeat, dispatched in a
+document's context (compatibility mouse events and `click` never renew it, a synthetic event
+never notifies), stamps that window, every ancestor window whatever its origin, and
+every descendant window whose origin is same origin with the document's. A cross-origin child, a
+`sandbox` child without `allow-same-origin` (a fresh opaque origin) and a sibling are never
+activated by it. An opaque origin is same origin with nothing here, not even an inherited copy of
+itself (stricter than the standard, which treats an `about:srcdoc` child of an opaque document as
+same origin). `navigator.userActivation` reads the window's own state; transient activation lasts
+five seconds of monotonic time. An API that needs it (clipboard writes, fullscreen, pointer lock,
+sharing, notification permission, vibration, speech, gamepad haptics, pickers) consumes it in
+every window of the top-level window's tree, every origin included, so one gesture unlocks at most
+one such call anywhere in the tree. A window that is gone, or a frame of a replaced page, activates
+and consumes nothing. Decision: a gesture inside a frame, also a cross-origin or opaque one, gives
+its ancestors (up to the top-level page) transient activation, as the standard and browsers do.
+This is a behaviour change: before, a click in a cross-origin frame let only that frame pass
+the activation gate; now its ancestors (the top-level page included) pass it too. It widens the
+gate to what HTML allows and no further: the gesture is real input the user gave inside the
+page's area, it is spent by the first use anywhere in the tree, and every grant still goes through
+the requesting window's own origin, budget and flags (`View::set_permission_handler` sees the page's
+origin for a page request, the frame's for a frame request; opaque contexts are still refused
+without asking, fullscreen still needs `allowfullscreen` on every embedding iframe). A frame cannot
+spend its parent's activation for a host grant unless the gesture also activated the frame (the
+frame is an ancestor or a same-origin descendant of the document that received it; a same-origin
+sibling is not activated). Stricter than the
+standard: the page's `beforeunload` confirmation still needs a gesture dispatched in the page
+itself (a frame's gesture does not unlock it), and a frame without a script context (scripting
+off, `sandbox` without `allow-scripts`, past the 16-frame cap, scripts not started, ended by a
+runaway) notifies nothing, so a click in it activates no ancestor. The same holds for a page whose
+context was never created (no `<script>` and no `on*` attribute): a gesture in it activates none
+of its frames. Both fail closed.
+
 A frame's scroll containers and sticky boxes add no unbounded work: `scroll_containers` and
 `has_sticky` are one linear pass over the frame's layout tree, each offset is clamped to its
 scrollable overflow area, and a wheel descends at most the 8 nesting levels and walks each
@@ -1829,10 +1863,11 @@ invalid patterns are ignored. Validation shares the existing bounded control sca
 ### Editing, data transfer and host permissions
 
 Clipboard writes, sharing and fullscreen require a host grant and an unconsumed
-primary pointer press or non-shortcut key press in the same context. The JS binding
-expires transient activation after five seconds of monotonic time. Compatibility
-mouse and click events do not renew it. Synthetic events cannot grant it. No token
-crosses frames. Opaque contexts cannot call the handler. Every embedding iframe
+primary pointer press or non-shortcut key press that activated the requesting window.
+Transient activation expires after five seconds of monotonic time. Compatibility
+mouse and click events do not renew it. Synthetic events cannot grant it. Activation
+crosses frames only as HTML's activation notification allows, and one use consumes it
+in the whole tree (see "User activation across frames"). Opaque contexts cannot call the handler. Every embedding iframe
 must have allowfullscreen. Requests are capped at 128 per document and clipboard
 strings at 64 KiB. Clipboard writes accept one item with up to two representations.
 PNG bytes take precedence and are limited to 1 MiB. The binding checks the PNG

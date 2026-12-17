@@ -1345,7 +1345,10 @@ Check the supplied origin and WebRequest and return WebDecision. The same reques
 the event queue. Without a handler, permission queries return denied and clipboard promises reject.
 A clipboard read needs an explicit Text or ClipboardPng reply. Writes use
 WriteClipboard or WriteClipboardPng with one preferred representation. User
-activation is single-use, local to the context and expires after five seconds.
+activation is single-use and expires after five seconds. In a view it is kept per window in the
+window tree (`lodestone::windows`): a gesture activates its window, its ancestors and its
+same-origin descendants, and one use consumes it in every window of the tree. A context without
+a windows host keeps it local.
 execCommand copy uses the same host grant. It dispatches the same scoped clipboard
 event as keyboard copy. A cancelled event supplies the handler's text, otherwise
 copy reads the current selection. The transfer closes after dispatch, including on

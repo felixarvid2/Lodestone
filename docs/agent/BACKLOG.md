@@ -2439,8 +2439,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   fonts, classic and module scripts, fetch and XHR hand the filtered record to the timeline.
   Redirect, fetch, request and response times and body sizes are measured. DNS, connect and
   TLS equal fetchStart.
-- [ ] (claude session) Define propagation of transient user activation across frame contexts.
+- [x] (claude session) Define propagation of transient user activation across frame contexts.
   Part 26 limits a gesture to its own context and consumes it once. Host grants still apply.
+  Done: activation lives per window in `lodestone::windows`. A gesture stamps its window, every
+  ancestor and the same-origin descendants (opaque origins match nothing). One use consumes it in
+  the whole tree. Host grants keep the requester's own origin. A page `beforeunload` prompt
+  still needs a page gesture. See SECURITY_MODEL.md, "User activation across frames".
 - [x] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
   default): decide how the View shares its document with a script context (the
   `Rc<RefCell<Document>>` question in JS_GATE.md), run a script thread with a large explicit stack,

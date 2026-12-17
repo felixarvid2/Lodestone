@@ -147,30 +147,70 @@ impl crate::JsContext {
         });
     }
 }
+/// The window tree that tracks activation across this context's frames, when the host has
+/// one (see `WindowsHost::notify_activation`). Without it activation is local to the context.
+fn tree(ctx: &Context) -> Option<std::rc::Rc<dyn super::windows::WindowsHost>> {
+    shared_of(ctx)
+        .ok()
+        .and_then(|s| super::windows::host_of(&s))
+}
 // Grant once per physical gesture. Compatibility mousedown and click must
 // never refresh a grant consumed by an earlier pointerdown handler.
 pub(crate) fn trusted_dispatch(ctx: &Context, e: &HostEvent) {
     if let Some(h) = ctx.get_data::<Access>()
         && match e.kind {
-            HostEventKind::Pointer => e.type_ == "pointerdown" && e.button == 0,
+            // HTML's activation-triggering input events: `pointerdown` for a mouse, `pointerup`
+            // for touch (so starting a scroll or swipe is not a gesture), and `keydown` other
+            // than Escape and shortcuts. An autorepeated key is not a new gesture.
+            HostEventKind::Pointer => {
+                e.button == 0
+                    && if e.touch_pointer.is_some() {
+                        e.type_ == "pointerup"
+                    } else {
+                        e.type_ == "pointerdown"
+                    }
+            }
             HostEventKind::Keyboard => {
-                e.type_ == "keydown" && e.key != "Escape" && !e.ctrl && !e.alt && !e.meta
+                e.type_ == "keydown"
+                    && !e.repeat
+                    && e.key != "Escape"
+                    && !e.ctrl
+                    && !e.alt
+                    && !e.meta
             }
             _ => false,
         }
+        && !tree(ctx).is_some_and(|t| t.notify_activation())
     {
         h.activated.set(true);
         h.input.set(Some(Instant::now()));
     }
 }
-fn active(a: &Access) -> bool {
+fn local_active(a: &Access) -> bool {
     a.input
         .get()
         .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
 }
+/// (transient, sticky) activation of this context's window. No handler means none.
+fn activation(ctx: &Context) -> (bool, bool) {
+    let Some(a) = ctx.get_data::<Access>() else {
+        return (false, false);
+    };
+    tree(ctx)
+        .and_then(|t| t.activation())
+        .unwrap_or_else(|| (local_active(a), a.activated.get()))
+}
+/// Consumes transient activation (in the whole window tree when the host tracks it) and
+/// returns whether there was any. No handler means none.
 pub(super) fn activate(ctx: &Context) -> bool {
+    if ctx.get_data::<Access>().is_none() {
+        return false;
+    }
+    if let Some(fresh) = tree(ctx).and_then(|t| t.consume_activation()) {
+        return fresh;
+    }
     ctx.get_data::<Access>().is_some_and(|a| {
-        let fresh = active(a);
+        let fresh = local_active(a);
         a.input.set(None);
         fresh
     })
@@ -207,11 +247,8 @@ fn permission(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
             super::reporting::deprecated_exec(ctx);
             Ok(JsValue::undefined())
         }
-        "active" => Ok(ctx.get_data::<Access>().is_some_and(active).into()),
-        "ever" => Ok(ctx
-            .get_data::<Access>()
-            .is_some_and(|h| h.activated.get())
-            .into()),
+        "active" => Ok(activation(ctx).0.into()),
+        "ever" => Ok(activation(ctx).1.into()),
         "enabled" => Ok(enabled.into()),
         "query" => {
             let name = string(1);
