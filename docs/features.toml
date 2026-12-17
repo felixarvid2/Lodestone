@@ -517,6 +517,11 @@ note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped
 demo = "typography"
 
 [[category.feature]]
+name = "`writing-mode` and `text-orientation`"
+status = "partial"
+note = "Parsed, inherited and serialized (`horizontal-tb`, `vertical-rl`, `vertical-lr`, the SVG 1.1 aliases; `mixed`, `upright`, `sideways`); `sideways-rl`/`sideways-lr` invalid; layout and painting stay horizontal in every mode and logical properties are not yet resolved per writing mode"
+
+[[category.feature]]
 name = "`hanging-punctuation`"
 status = "partial"
 note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quote, a closing one, and a stop or comma outside the line box (not counted in alignment or justification); line breaking still counts the hanging character; first and last line of the block only; none in right-to-left or bidi lines"

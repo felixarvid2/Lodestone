@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::hash::RandomState;
 use std::sync::Arc;
 
+use crate::WritingMode;
 use crate::border_image::{SpecOutset, SpecWidth};
 use crate::calc::{Lin, SCalc};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape};
@@ -46,10 +47,10 @@ use crate::{
     PseudoElement, ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument,
     Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
     TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
-    TextEmphasisStyle, TextOverflow, TextShadow, TextTransform, TextTransformExtra,
-    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
-    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    TextEmphasisStyle, TextOrientation, TextOverflow, TextShadow, TextTransform,
+    TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
+    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
+    VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1394,6 +1395,16 @@ fn compute_element_into(
         Act::Initial => Direction::Ltr,
         Act::Value(Value::Direction(v)) => *v,
         Act::Value(_) => parent.direction,
+    };
+    s.writing_mode = match act(cascaded, Prop::WritingMode) {
+        Act::Initial => WritingMode::HorizontalTb,
+        Act::Value(Value::WritingMode(v)) => *v,
+        Act::Inherit | Act::Value(_) => parent.writing_mode,
+    };
+    s.text_orientation = match act(cascaded, Prop::TextOrientation) {
+        Act::Initial => TextOrientation::Mixed,
+        Act::Value(Value::TextOrientation(v)) => *v,
+        Act::Inherit | Act::Value(_) => parent.text_orientation,
     };
     s.unicode_bidi = match act(cascaded, Prop::UnicodeBidi) {
         Act::Inherit => parent.unicode_bidi,

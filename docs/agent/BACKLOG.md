@@ -3680,13 +3680,34 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   `inset-inline-end` and the rest) against the element's writing mode instead of always
   horizontal. Layout stays horizontal in this task (documented). Tests for computed values and the
   logical-to-physical mapping in all three modes and both directions.
-- [ ] Vertical block layout for `writing-mode: vertical-rl | vertical-lr`: block boxes stack along
+- [x] Vertical block layout for `writing-mode: vertical-rl | vertical-lr`: block boxes stack along
   the horizontal axis, line boxes are vertical columns, text is drawn rotated 90 degrees
   (`sideways`) or upright per character (`upright`, and `mixed` for scripts the bundled fonts mark
   as upright), and an orthogonal flow (a vertical box in a horizontal parent) is sized with the
   spec's fallback available size. Floats, tables, flex and grid in vertical modes may stay
   unsupported (documented). Pixel tests for a vertical paragraph, a mixed upright run and an
   orthogonal box.
+  Split (two earlier runs timed out at 1500 to 2100 changed lines; `writing-mode` did not exist at
+  all, and the engine's block and inline layout assume a horizontal flow). Done: the properties
+  themselves, `writing-mode` and `text-orientation` parsed, inherited and serialized
+  (`crates/lode-css/tests/writing_mode.rs`), layout still horizontal. The rest is the three tasks
+  below, in order.
+- [ ] Vertical block flow, step 1: for `writing-mode: vertical-rl | vertical-lr` on a block container
+  with block-level children only (no floats, tables, flex, grid or out-of-flow boxes), lay the
+  children out as horizontal-axis stacking: the container's block size is its width, children are
+  placed right to left (`vertical-rl`) or left to right (`vertical-lr`), a child's inline size is
+  its height, `width`/`height` and the margins, borders and padding map through the writing mode,
+  and the used box is reported in physical coordinates. Layout tests for both modes, auto and
+  fixed sizes and nested vertical blocks; document the unsupported box kinds.
+- [ ] Vertical inline flow, step 2: line boxes in a vertical block container are vertical columns
+  stacked along the block axis; text is drawn rotated 90 degrees clockwise (`sideways`, and `mixed`
+  for scripts without an upright orientation) or upright per character (`upright` and `mixed` for
+  upright scripts such as CJK, using the Unicode Vertical_Orientation property bundled as a small
+  table), line breaking along the vertical inline axis. Pixel tests for a vertical paragraph and a
+  mixed upright run.
+- [ ] Orthogonal flows, step 3: a vertical box in a horizontal parent (and the reverse) is sized
+  with CSS Writing Modes 4 §7.3's fallback available size, with percentages and `auto` resolved
+  against it. Pixel test for an orthogonal box, update `docs/features.toml` and the roadmap.
 - [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as
