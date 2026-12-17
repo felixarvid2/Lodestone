@@ -2588,7 +2588,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   observers; checkpoint errors are reported per job; attribute compile errors at `window` in a
   dispatch. Boa hides proxy internals and the creator of `eval`/`Function` code, so both keep
   the registration only until a muted script may have made them, then they are muted. Remaining:
-  a compile error the IDL getter causes goes to the embedder only (no driver to dispatch it).
+  a compile error the IDL getter causes goes to the embedder only (no driver to dispatch it);
+  reactions registered from `eval`/`Function` code or the host's JS (an `await` in page `eval`
+  code, a shim's `queueMicrotask`) run with an unknown origin, as before.
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.

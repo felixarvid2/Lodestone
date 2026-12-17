@@ -2663,11 +2663,15 @@ these facts:
     registers it. The path never carries a URL (Boa prints it in the page-visible `stack`);
     host-facing text shows `unknown at ` in its place. The host's base frame
     (`lodestone:base-frame`) is never in the table. Bound functions are followed to their
-    target (at most 64 levels). A `handleEvent` object is settled once the driver looked up
-    the function; the lookup itself (getters, proxy traps) runs as opaque code. Natives keep
-    the registration's location (the script location in effect at `addEventListener`, at the
-    `on*` assignment, at `setTimeout`; for promise reactions and `queueMicrotask` the code of
-    the calling frame, so the continuation of an `await` in a muted async function is muted).
+    target (at most 64 levels); a bound native (`Function.prototype.call.bind(f)`) is opaque.
+    A `handleEvent` object is settled once the driver looked up the function; the lookup
+    itself (getters, proxy traps) runs as opaque code. Natives keep the registration's location:
+    the script location in effect at `addEventListener`, at the `on*` assignment, at
+    `setTimeout`; for promise reactions and `queueMicrotask` the code of the calling frame when
+    it is an attributed script (so the continuation of an `await` in a muted async function is
+    muted), and when it is the host's own JS or `eval`/`Function` code, which may run on behalf
+    of any script, only a muted location in effect, else unknown (a page `eval` function that
+    awaits is unknown after the `await`).
     Code from `eval` or `Function` has no path that leads to its creator: it keeps the
     registration's location until a caller that is not attributed page script (or any caller
     while a muted location is in effect) compiles a string; from then on it is muted unless the

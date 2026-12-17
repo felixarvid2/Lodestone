@@ -86,6 +86,11 @@ impl Origins {
             None => {
                 let mut locations = self.locations.borrow_mut();
                 if locations.len() >= MAX_LOCATIONS {
+                    // The script's functions will look like dynamic code: if it is muted, such
+                    // code can no longer be told apart from a muted script's.
+                    if location.muted {
+                        self.dynamic_tainted.set(true);
+                    }
                     return None;
                 }
                 locations.push(location.clone());
@@ -152,12 +157,14 @@ pub(crate) fn code_of(ctx: &Context, f: &JsObject) -> Code {
         return Code::Opaque;
     };
     let mut f = f.clone();
+    let mut bound = false;
     for _ in 0..=MAX_UNWRAP {
         let target = f
             .downcast_ref::<BoundFunction>()
             .map(|b| b.target_function().clone());
         if let Some(target) = target {
             f = target;
+            bound = true;
             continue;
         }
         if let Some(code) = f
@@ -167,7 +174,9 @@ pub(crate) fn code_of(ctx: &Context, f: &JsObject) -> Code {
             return code;
         }
         if f.is::<NativeFunctionObject>() {
-            return Code::Native;
+            // A bound native calls what it was bound to (`Function.prototype.call.bind(f)`),
+            // whoever's that is.
+            return if bound { Code::Opaque } else { Code::Native };
         }
         return Code::Opaque;
     }
@@ -225,12 +234,15 @@ pub(crate) fn resolve(
 }
 
 /// The registration location of a callback registered now: the location of the calling frame's
-/// code (see [`resolve_code`], with the location in effect standing in), else the location in
-/// effect. Used for promise reactions and `queueMicrotask`, whose native callbacks (the
-/// continuation of an `await`) have no code of their own.
+/// code when it is an attributed script. When it is not (the host's own JS, `eval` or `Function`
+/// code, which may run on behalf of any script), only a muted location in effect is kept, else
+/// the origin is unknown. With no script frame, the location in effect. Used for promise
+/// reactions and `queueMicrotask`, whose native callbacks (the continuation of an `await`) have
+/// no code of their own.
 pub(crate) fn registration(ctx: &Context) -> Option<ScriptLocation> {
     match caller(ctx) {
-        Some(code) => resolve_code(ctx, code, current(ctx)),
+        Some(Code::Script(l)) => Some(l),
+        Some(_) => current(ctx).filter(|l| l.muted),
         None => current(ctx),
     }
 }
@@ -344,6 +356,23 @@ mod tests {
             resolve_code(&c.ctx, Code::Opaque, None).map(|l| l.muted),
             Some(true)
         );
+    }
+
+    #[test]
+    fn a_muted_script_past_the_table_cap_taints_dynamic_code() {
+        let mut c = JsContext::new(Limits::default());
+        let cell = Rc::new(RefCell::new(None));
+        c.ctx.insert_data(CurrentLocation(cell.clone()));
+        for i in 0..super::MAX_LOCATIONS {
+            *cell.borrow_mut() = Some(location(&format!("https://a.test/{i}.js"), false));
+            assert!(script_path(&c.ctx).is_some());
+        }
+        let page = Some(location("https://a.test/0.js", false));
+        assert_eq!(resolve_code(&c.ctx, Code::Dynamic, page.clone()), page);
+        *cell.borrow_mut() = Some(location("https://b.test/x.js", true));
+        assert_eq!(script_path(&c.ctx), None);
+        let resolved = resolve_code(&c.ctx, Code::Dynamic, page).unwrap();
+        assert!(resolved.muted);
     }
 
     #[test]

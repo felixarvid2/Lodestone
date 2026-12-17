@@ -120,6 +120,10 @@ fn a_muted_scripts_functions_stay_muted_when_the_page_registers_them() {
                 "addEventListener('x', secret.bind(null).bind(null));",
             ),
             (
+                "bound native",
+                "addEventListener('x', Function.prototype.call.bind(secret));",
+            ),
+            (
                 "handleEvent object of the page",
                 "addEventListener('x', { handleEvent: secret });",
             ),
@@ -343,6 +347,23 @@ fn the_pages_own_microtask_errors_are_reported_in_full_and_muted_ones_stay_muted
         let r = task(&mut l, PAGE, false, "later();");
         assert_eq!(r, muted_result());
         assert_muted(&mut l, "muted microtask", 0);
+        // The host's own JS delivers a muted script's callback from a microtask it queued
+        // during a page task: the job's origin is unknown, never the page's.
+        script(
+            &mut l,
+            CDN,
+            true,
+            "window.blob = function () {\
+               document.createElement('canvas').toBlob(function () { throw new Error('SECRET-BLOB'); });\
+             };",
+        );
+        let r = task(&mut l, PAGE, false, "blob();");
+        assert!(
+            matches!(&r, Err(lode_js::JsError::Thrown(m)) if m.contains("SECRET-BLOB")),
+            "{r:?}"
+        );
+        assert_eq!(log(&mut l), MUTED);
+        clear(&mut l);
         // Listeners the page's own reactions register are the page's again.
         script(
             &mut l,
