@@ -115,6 +115,22 @@ pub trait WindowsHost {
     fn reserve_dialog(&self) -> bool {
         false
     }
+    /// HTML "activation notification": a trusted activation-triggering input event was
+    /// dispatched in this context. Returns `false` when the host does not track activation, and
+    /// the context then keeps its own, local to it.
+    fn notify_activation(&self) -> bool {
+        false
+    }
+    /// This window's (transient, sticky) activation, when the host tracks activation.
+    fn activation(&self) -> Option<(bool, bool)> {
+        None
+    }
+    /// HTML "consume user activation": whether this window had transient activation, which is
+    /// then consumed in every window of its top-level window's tree. `None` when the host does
+    /// not track activation.
+    fn consume_activation(&self) -> Option<bool> {
+        None
+    }
     /// This context's own window.
     fn own(&self) -> WindowId;
     /// The parent of `id`; `None` for the top-level window and for a window that is gone.

@@ -229,6 +229,8 @@ impl View {
                 && !event.alt))
             && let Some(page) = self.page.as_mut()
         {
+            // The `beforeunload` confirmation needs a gesture in the page itself; a gesture in a
+            // frame activates the page's window (see `windows`) but not this.
             page.activated = true
         }
         // Through the page lease (see `cssom`), so that listeners can read geometry and computed

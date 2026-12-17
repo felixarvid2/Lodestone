@@ -387,7 +387,8 @@ fn an_async_script_cannot_rewrite_the_script_the_parser_just_finished() {
             else console.log('early')";
         let html = format!(
             r#"<head><script async src="{ASYNC}"></script><script>
-            const t = Date.now(); while (Date.now() - t < 200) {{}}</script>
+            function spin() {{ for (let i = 0; i < 10000; i++) {{}} }}
+            const t = Date.now(); while (Date.now() - t < 200) spin();</script>
             </head><body><script id=t>console.log("original")</script>"#
         );
         let headers = [(
@@ -419,7 +420,8 @@ fn an_async_script_runs_under_a_meta_policy_parsed_before_it_ran() {
         // reaches the last script, after the `<meta>`.
         let html = format!(
             r#"<head><script async src="{ASYNC}"></script><script>
-            const t = Date.now(); while (Date.now() - t < 200) {{}}</script>
+            function spin() {{ for (let i = 0; i < 10000; i++) {{}} }}
+            const t = Date.now(); while (Date.now() - t < 200) spin();</script>
             <meta http-equiv=Content-Security-Policy content="require-trusted-types-for 'script'">
             </head><body><script>console.log('last')</script>"#
         );
