@@ -2809,7 +2809,13 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   after its parse never run. Done: `FrameScript::run` and `deliver` call
   `ScriptHost::schedule_inserted` after the frame's tick, `load` and delivered events, as the
   page does; tests in `iframe_scripts.rs` (classic, inline, module, `blob:`, nonce, inherited
-  `srcdoc` policy, sandbox, page globals).
+  `srcdoc` policy, late `<meta>` policy, sandbox, page globals). Left: the wakeup a frame
+  (and the page) reports is computed before inserted scripts are prepared, so a timer an
+  inserted inline script sets is not in it; the next pump still runs it. The `deliver` path
+  has no test of its own (the next frame tick would prepare those scripts anyway). Page and
+  frames prepare inserted scripts after a whole tick, not after each task, so a later timer in
+  the same tick runs before them. `HTMLMetaElement.httpEquiv` is not reflected (use
+  `setAttribute('http-equiv', ...)`).
 - [ ] (claude session) A `<meta>` CSP a script inserts after the build applies to that document's
   scripts, `fetch()` and the frames it creates (`csp::current`), but not to its own
   subresources or `frame-src` checks: `Page::policy` and a frame's `policy` wrap the

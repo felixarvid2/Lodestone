@@ -704,6 +704,34 @@ fn a_script_a_frame_inserts_without_its_policys_nonce_stays_blocked() {
 }
 
 #[test]
+fn a_meta_policy_a_frame_adds_later_applies_to_its_inserted_scripts() {
+    big_stack(|| {
+        let logs = inserted_in_frame(
+            r#"<script>
+            function insert(text) {
+                const s = document.createElement('script');
+                s.textContent = text;
+                document.body.append(s);
+            }
+            // The second step is a task the first inserted script queues.
+            function late() {
+                const meta = document.createElement('meta');
+                meta.setAttribute('http-equiv', 'Content-Security-Policy');
+                meta.setAttribute('content', "script-src 'none'");
+                document.head.append(meta);
+                insert("console.log('after ran')");
+                console.log('done');
+            }
+            setTimeout(() => insert("console.log('before ran'); setTimeout(late, 0)"), 10);
+            </script>"#,
+            None,
+            "done",
+        );
+        assert_eq!(logs, ["before ran", "done"]);
+    });
+}
+
+#[test]
 fn a_srcdoc_frame_inserts_scripts_under_the_policy_it_inherits() {
     big_stack(|| {
         let frame = srcdoc(
