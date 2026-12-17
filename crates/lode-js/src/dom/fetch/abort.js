@@ -1,6 +1,6 @@
 // Trusted realm bootstrap. Only genuine signals can reach the cancellation
 // hook. A synthetic abort event never cancels a network request.
-(function (cancel) {
+(function (cancel, handler) {
     "use strict";
     const Target = EventTarget;
     const signals = new WeakMap();
@@ -9,8 +9,6 @@
     const get = bind(WeakMap.prototype.get);
     const set = bind(WeakMap.prototype.set);
     const dispatch = bind(EventTarget.prototype.dispatchEvent);
-    const listen = bind(EventTarget.prototype.addEventListener);
-    const remove = bind(EventTarget.prototype.removeEventListener);
     const Exception = DOMException, EventCtor = Event, timer = globalThis.setTimeout;
     const typeError = TypeError, rangeError = RangeError, finite = Number.isFinite;
     const bare = Object.setPrototypeOf;
@@ -49,7 +47,7 @@
     // Allocate through the captured parent: a page can replace the class's [[Prototype]].
     function makeSignal() {
         const signal = bare(new Target(), AbortSignal.prototype);
-        set(signals, signal, {__proto__: null, reason: undefined, handler: null});
+        set(signals, signal, {__proto__: null, reason: undefined});
         return signal;
     }
     class AbortSignal extends Target {
@@ -60,13 +58,8 @@
             const reason = state(this).reason;
             if (reason !== undefined) throw reason;
         }
-        get onabort() { return state(this).handler; }
-        set onabort(value) {
-            const s = state(this);
-            if (s.handler) remove(this, "abort", s.handler);
-            s.handler = typeof value === "function" ? value : null;
-            if (s.handler) listen(this, "abort", s.handler);
-        }
+        get onabort() { state(this); return handler(this, "abort"); }
+        set onabort(value) { state(this); handler(this, "abort", value); }
         static any(iterable) {
             // The iterator can run script, including aborting a source
             // already yielded. Complete conversion before checking reasons.
