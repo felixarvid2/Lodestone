@@ -2291,9 +2291,13 @@ receives bytes only after the read completes and the abort state is checked agai
   so about 120 uncaught errors at the default limit made every later call fail with a stack-size
   error, and the arguments (node wrappers among them) stayed reachable for the life of the
   context. Every entry (scripts, custom element and details reactions, the microtask checkpoint,
-  modules) now runs on a private base frame that truncates the stack when it returns
+  modules, making a trusted event's object, reading a multipart submission's files) now runs on a
+  private base frame that truncates the stack when it returns
   (`crates/lode-js/src/base_frame.rs`); the recursion limit is raised by the two frames it adds, so
-  scripts keep the configured depth.
+  scripts keep the configured depth. A job that leaves abandoned frames (a deadline) poisons the
+  context inside `BaseFrame::run` itself, and `Error.prototype.stack` does not list the base frame
+  (see JS_GATE.md). A rejected module's promise is marked handled on the rejection tracker, not
+  with `catch`, so no page species getter runs outside a script or after poisoning.
 - Wall clock: 1 s deadline, cooperative (Boa's budgeted async evaluation, checked every 256 cycles);
   the context is poisoned afterwards and must be dropped.
 - **Not bounded** (open risks for phase 7): a single long native call (huge `sort`, `fill`,
@@ -2636,9 +2640,10 @@ these facts:
     on source errors. User Timing retains up to 256 marks and measures per realm,
     with names up to 1024 UTF-16 code units and the structured clone limits for detail.
   - Script errors at the window retain a single thrown value for dispatch and cap
-    messages at 4096 characters. Timers, animation callbacks and DOM listeners inherit the
-    loader's muted flag and the script URL (listeners: see Events below). Muted errors
-    expose no URL, location or thrown value.
+    messages at 4096 characters. Timers, animation callbacks, DOM listeners and microtasks
+    are reported under the origin of their function's code, the loader's muted flag and the
+    script URL included (see Events below). Muted errors expose no URL, location or thrown
+    value.
     Named storage operations use the existing origin checks and UTF-16 quota.
   - Inline style edits use the attribute byte limit and at most 4096 declarations.
     Per-page keyboard repeat tracking retains at most 64 pressed keys. Pointer and
@@ -2685,38 +2690,68 @@ these facts:
     budget (each runs under the 1 s deadline). A listener's exception is reported as HTML's
     "report an exception": a cancelable `ErrorEvent` at `window` (and `window.onerror`), then a
     `ScriptError` unless a handler canceled it, and dispatch goes on with the next listener.
-    Muted errors follow the listener's origin, the script location (URL and the loader's
-    muted flag) in effect when it was registered: at `addEventListener`, at an `on*` property
-    assignment (the origin belongs to the handler value, so a muted script that replaces the
-    page's handler is muted), or for a content attribute the document's URL, muted only when
-    `setAttribute` set it, or its handler was first created, while a muted script ran.
-    Handler markup a muted script inserts with `innerHTML` or `insertAdjacentHTML` is
-    usually materialized later and then gets the page's origin; the page can read that
-    source anyway, so no detail of the muted script's own code is exposed. A listener registered by a
-    muted listener, and a timer it sets, inherit its origin. Muted origins give the page and
-    the embedder only `Script error.` (empty filename, line and column 0, `error` null).
-    The dispatcher's origin never unmutes a listener. An unknown origin (no event loop, a
+    Muted errors follow the origin of the **code** that runs, not of its registration
+    (`lode-js` `origin.rs`): every script and module evaluated under a known location (URL and
+    the loader's muted flag) is parsed with an opaque Boa source path, `lodestone:script:<n>`,
+    indexing a per-context table (at most 4096 locations; later scripts get no path). Boa copies
+    the path into every function's code block, so a listener, an `on*` property value, a
+    timer, an animation frame callback, a promise reaction, a `queueMicrotask` or a
+    `MutationObserver` callback is reported under the location of its function's code, read
+    from internal slots without running script: a function a muted script created stays muted
+    when the page registers it, and a page function stays the page's when a muted script
+    registers it. The path never carries a URL (Boa prints it in the page-visible `stack`), and
+    every muted script shares one index whatever its URL, so the index cannot tell which URL a
+    cross-origin load ended at;
+    host-facing text shows `unknown at ` in its place. The host's base frame
+    (`lodestone:base-frame`) is never in the table. Bound functions are followed to their
+    target (at most 64 levels); a bound native (`Function.prototype.call.bind(f)`) is opaque.
+    A `handleEvent` object is settled once the driver looked up the function; the lookup
+    itself (getters, proxy traps) runs as opaque code. Natives keep the registration's location:
+    for `addEventListener`, timers, animation frames, `MutationObserver`, promise reactions and
+    `queueMicrotask`, the code of the calling frame when it is an attributed script (so a muted
+    function that sets `setTimeout(Reflect.apply, ...)` during a page task, or the continuation
+    of an `await` in a muted async function, is muted), and when it is the host's own JS or
+    `eval`/`Function` code, which may run on behalf of any script, only a muted location in
+    effect, else unknown (a page `eval` function that awaits is unknown after the `await`); the
+    same for an `on*` assignment. A `scheduler.postTask` callback keeps the task's location only
+    when every frame on the stack at the call is the page's, else it is muted.
+    Code from `eval` or `Function` has no path that leads to its creator: it keeps the
+    registration's location until a caller that is not attributed page script (or any caller
+    while a muted location is in effect) compiles a string; from then on it is muted unless the
+    registration is muted already. A `Proxy` (Boa keeps its target and handler private) and
+    other opaque callables keep the registration's location until a muted script has run in
+    the context, then they are muted. A content attribute has the document's URL, muted only
+    when `setAttribute` set it, or its handler was first created, while a muted script ran;
+    its compiled handler keeps that origin. Handler markup a muted script inserts with
+    `innerHTML` or `insertAdjacentHTML` is usually materialized later and then gets the page's
+    origin; the page can read that source anyway, so no detail of the muted script's own code
+    is exposed. A content attribute that does not compile is reported at `window` under the
+    attribute's origin when a dispatch compiles it (an `ErrorEvent` with the `SyntaxError`, or
+    `Script error.`); when the IDL getter compiles it, it goes to the embedder only, as
+    `Script error.` unless the origin is the page's. Callbacks run with the location they are
+    reported under in effect, so what they register inherits it. Muted origins give the page and
+    the embedder only `Script error.` (empty filename, line and column 0, `error` null). The
+    dispatcher's origin never unmutes a listener. An unknown origin (no event loop, a
     host-run setup script, a layout observer callback, a reaction to a `fetch` or
     `XMLHttpRequest` completion) fails closed: muted for the page, the full message for the
-    embedder only. The microtask checkpoint (promise jobs, `queueMicrotask`, mutation
-    observer callbacks) runs with an unknown location, because a reaction can belong to any
-    script: a cross-origin script can attach one to a promise a page task settles. In a
-    muted task the checkpoint keeps the muted location instead. So listeners and timers
-    registered from a reaction, or after an `await`, are muted for the page. An exception
-    that comes out of the checkpoint itself (a promise job, `queueMicrotask` or a
-    `MutationObserver` callback) is reported with an unknown origin too, not the draining
-    task's: `Script error.` for the page, the full message for the embedder only (muted
-    for the embedder as well when the task is muted). The page's own microtask errors
-    therefore also show `Script error.` to the page. Custom element reactions that run before a
-    script (for elements the parser inserted) follow the same location rule, and what they throw
-    is reported to the embedder only. The `ErrorEvent` is dispatched by the bytecode driver, so its listeners
-    run under the same limits and deadline as any listener. While it is dispatched the
-    window is in error reporting mode, so an `error` listener or `onerror` that throws is
-    reported only to the embedder and cannot recurse; a failure of the error dispatch itself
-    (for example `MAX_DISPATCH_DEPTH`) never stops the outer dispatch. Known gap: a function
-    created by a muted script but registered by a page script takes the page's origin (the
-    page has to obtain the function and register it itself). Handler content attributes
-    (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
+    embedder only. The microtask checkpoint starts every job under an unknown location (the
+    muted one in a muted task); a promise reaction, `queueMicrotask` or `MutationObserver`
+    callback then runs under the location of its code, and so does the rest of its job (the
+    rejection of the derived promise when a handler throws). An exception that comes out of the
+    checkpoint is reported under the location of the job that threw: the page's own microtask
+    errors are reported in full again (message, filename, position and the thrown value), a
+    muted script's are `Script error.` for the page and the embedder. Unhandled rejections
+    reach the page only when the location in effect is the page's and every frame on the stack
+    resolves to the page (no muted script's code, and no `eval`/`Function` or opaque code once a
+    muted script may have made it). Custom element reactions that run before a script (for
+    elements the parser inserted), and other checkpoint errors without a job, keep the unknown
+    location: `Script error.` for the page, the full message for the embedder only (muted for
+    the embedder as well when the task is muted). The `ErrorEvent` is dispatched by the bytecode
+    driver, so its listeners run under the same limits and deadline as any listener. While it
+    is dispatched the window is in error reporting mode, so an `error` listener or `onerror`
+    that throws is reported only to the embedder and cannot recurse; a failure of the error
+    dispatch itself (for example `MAX_DISPATCH_DEPTH`) never stops the outer dispatch.
+    Handler content attributes (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
     source size and nesting caps, and only when the page's CSP allows inline script (otherwise
     one `ResourceBlocked` with `Destination::Script`). A listener that captures the detached node
     it is registered on forms a cycle the collector cannot see through the host-owned store: the

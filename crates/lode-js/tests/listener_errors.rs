@@ -333,7 +333,7 @@ fn a_muted_reaction_drained_by_a_page_task_registers_a_muted_listener() {
 }
 
 #[test]
-fn reactions_of_a_muted_task_stay_muted_and_page_reactions_fail_closed() {
+fn reactions_of_a_muted_task_stay_muted_and_page_reactions_report_in_full() {
     big_stack(|| {
         let (_d, mut l, _btn) = page();
         script(&mut l, PAGE, false, LOGGER);
@@ -346,7 +346,7 @@ fn reactions_of_a_muted_task_stay_muted_and_page_reactions_fail_closed() {
                addEventListener('a', function () { throw new Error('secret'); });\
              });",
         );
-        // The page's own reaction: unknown origin, muted for the page only.
+        // The page's own reaction runs under the page's origin: its listener is the page's.
         script(
             &mut l,
             PAGE,
@@ -363,7 +363,8 @@ fn reactions_of_a_muted_task_stay_muted_and_page_reactions_fail_closed() {
         );
         assert_eq!(
             log(&mut l),
-            "event:Script error.,,0,0,null|event:Script error.,,0,0,null"
+            "event:Script error.,,0,0,null|\
+             event:Error: own (unknown at :1:61),https://a.test/page,1,79,other"
         );
         let r = l.js_mut().take_event_reports();
         assert_eq!(r.errors.len(), 2, "{r:?}");

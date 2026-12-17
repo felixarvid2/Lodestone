@@ -438,25 +438,60 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
   are unchanged (the script is still a classic script), the recursion limit is
   raised by the two frames the base adds (a test compares the reachable depth with
   bare Boa), and when a deadline abandons frames the native returns a
-  non-catchable error so the abandoned bytecode never resumes. Boa describes an
+  non-catchable error so the abandoned bytecode never resumes. `BaseFrame::run`
+  takes the context's poison flag and sets it itself in that case, so a caller
+  cannot leave a stale base frame usable; every entry goes through
+  `JsContext::on_base`, which hands it over. Boa describes an
   `Error` by its outermost frame, now the base frame, so error text is cleaned:
   the base frame's lines go and the description gets the outermost remaining
   frame's position, as before (unhandled rejection text keeps its position too).
   An `Error` shown as a completion value (no backtrace) loses the position.
-  Page-visible cost: `Error.prototype.stack` is Boa's own getter and lists every
-  captured frame, so it now ends with two lines for the base frame
-  (`at lodestone:base-frame (native)` and `at <main> (lodestone:base-frame:1:43)`),
-  like the host trampolines that listener and timer stacks already showed. With
-  the base frame bypassed, the four `dom_wrappers.rs` release tests, the stack
-  test and the depth test fail; the declaration and exception tests pass either way. Tests: `dom_wrappers.rs` (`..._released...`) and
-  `lib.rs` (`the_base_frame_costs_no_recursion_depth`,
+  `Error.prototype.stack` is Boa's own getter and lists every captured frame, so
+  it would end with the base frame's two lines (`at lodestone:base-frame (native)`
+  and `at <main> (lodestone:base-frame:1:43)`). The accessor is configurable, so
+  `base_frame::filter_stack` replaces the getter, on the fresh realm before any
+  web global can capture it, with a native of the same name and length that calls
+  Boa's and drops those two lines from the end of the text when they are exactly
+  as Boa writes them (a page function whose name contains the path keeps its
+  line); the setter and the attributes are Boa's. Stacks still show the host
+  trampolines of listeners and timers (`__lodeRunTimer()` and the like).
+  Host entries that are not scripts: making a trusted event's object
+  (`dom::host::create`; touch lists with node wrappers, message data, popstate
+  state, lazy bindings) and reading the files of a multipart submission through
+  the Blob reader (`JsContext::form_files`) call JS directly, so they run on the
+  base frame too. A rejected module's evaluation promise used to be marked
+  handled with `JsPromise::catch`, whose species lookup ran a page getter on
+  `Promise.prototype.constructor` outside any script, without a deadline and
+  even after the checkpoint poisoned the context; the host now takes it off the
+  rejection tracker directly (`Rejections::handle`) and runs no script (page
+  script never sees that promise, so no handler can come later). The listener
+  check before an event object stays off the base frame and runs no script, so
+  an event nobody listens to costs no call.
+  Every other host method enters through a trampoline script (`self.eval`):
+  input actions (`__lodeInput()`, which also runs the navigation `signal` and the
+  interaction `take` hooks), timers and animation frames, idle, image, font,
+  layout, media, cookie, timing, policy, rejection and fetch deliveries, and the
+  error event of `report_exception`. Natives that call JS (`history.pushState`'s
+  `signal`, console formatting, the observer and promise callbacks of the
+  checkpoint) only run inside such an entry, whose base frame truncates whatever
+  they leave when it returns. The `attach_*` methods, `install_console` and the
+  event loop's install call internal JS once per context on a fresh realm before
+  any page script; they stay direct. With the base frame bypassed, the four
+  `dom_wrappers.rs` release tests, the stack test, the depth test and the two
+  white-box tests (`touch.rs`, `web/blob.rs`, which make the callee throw from a
+  nested frame; no page-reachable throw was found on those two paths) fail, and
+  so does `..._species_getter_throws_for_a_rejected_module` without its
+  change (the getter then runs twice instead of once); the declaration and exception tests pass either way, and
+  `..._limit_stops_an_input_listener` guards the input trampoline path. Tests:
+  `dom_wrappers.rs` (`..._released...`), `lib.rs`
+  (`the_base_frame_costs_no_recursion_depth`,
   `uncaught_throws_across_a_frame_do_not_exhaust_the_stack`,
+  `a_base_frame_job_that_abandons_frames_poisons_the_context`,
+  `error_stacks_do_not_show_the_base_frame`,
   `declarations_before_an_uncaught_throw_stay_global`,
-  `caught_exceptions_keep_their_value_and_position`). Not covered: the few host
-  methods that call a JS function directly instead of evaluating a trampoline
-  script (for example some navigation and interaction callbacks) still enter Boa
-  without the base frame; an uncaught throw through a nested frame there leaks
-  as before. Route them through `BaseFrame::run` when they are touched.
+  `caught_exceptions_keep_their_value_and_position`), `dom/touch.rs`
+  (`a_wrapper_given_to_the_event_object_is_released_after_an_uncaught_throw`) and
+  `dom/web/blob.rs` (`reading_form_files_releases_the_stack_after_an_uncaught_throw`).
 
 - No public weak reference to a `JsObject` (`WeakRef` internals are `pub(crate)`); worked around with
   the traced cell above, using `boa_gc::WeakGc` directly. `WeakRef` itself was not used because it
@@ -784,22 +819,26 @@ Muted errors expose only "Script error.", an empty filename, zero coordinates an
 Coordinates refer to the script source and default to zero when Boa supplies no position.
 Exceptions thrown by DOM listeners and event handlers are reported the same way, right
 away, and dispatch goes on with the next listener. Their filename and muted flag come
-from the listener's origin: the script location in effect when it was registered with
-`addEventListener` or assigned to an `on*` property (a content attribute has the
-document's URL, muted only if a muted script set it with `setAttribute` or its handler was
-first created while one ran; markup a muted script inserted with `innerHTML` is usually
-materialized later with the page's origin, and the page can read that source anyway). A listener whose origin is unknown
-is muted for the page and reported in full only to the embedder. An `error` listener or
-`onerror` that throws while the `ErrorEvent` is dispatched is reported only to the
-embedder (HTML's error reporting mode), so it cannot recurse. Promise jobs and observer
-callbacks run with an unknown location (a muted task keeps its muted one), as do the
-layout observers delivered after layout and fetch completions: a reaction can belong to
-any script, so listeners registered from one are muted for the page. An exception
-that comes out of the checkpoint (a promise job or an observer callback) is reported
-with an unknown origin as well: `Script error.` for the page, the full message for the
-embedder unless the task is muted. Not yet covered: a
-function created by a muted script but registered by a same-origin one takes the
-registering script's origin.
+from the origin of the function's code (`lode-js` `origin.rs`): scripts and modules evaluated
+under a known location are parsed with an opaque source path that indexes a per-context table,
+so a function a muted script created stays muted when the page registers it, and a page
+function stays the page's when a muted script registers it. Bound functions are followed to
+their target, a `handleEvent` function is settled after the driver looked it up, natives keep
+the registration's location (at `addEventListener` or the `on*` assignment; a content attribute
+has the document's URL, muted only if a muted script set it with `setAttribute` or its handler
+was first created while one ran; markup a muted script inserted with `innerHTML` is usually
+materialized later with the page's origin, and the page can read that source anyway). Code
+from `eval` or `Function` and proxies keep the registration's location until a muted script may
+have made them, then they are muted. A listener whose origin is unknown is muted for the page
+and reported in full only to the embedder. An `error` listener or `onerror` that throws while
+the `ErrorEvent` is dispatched is reported only to the embedder (HTML's error reporting mode),
+so it cannot recurse. Timers, animation frames, promise reactions, `queueMicrotask` and
+`MutationObserver` callbacks follow the same rule; each microtask job runs under the origin of
+its callback's code, and an exception that comes out of the checkpoint is reported under the
+location of the job that threw (the page's own in full, a muted script's as `Script error.`).
+Custom element reactions and layout observers delivered after layout and fetch completions run
+with an unknown location. A content attribute that does not compile is reported at `window`
+under the attribute's origin when a dispatch compiles it.
 
 ### Timers and the frame loop (`View::pump`)
 

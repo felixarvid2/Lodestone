@@ -21,7 +21,8 @@
 //! - **`queueMicrotask(f)`** puts `f` in the promise-job queue (`TypeError` unless callable). It
 //!   runs as a promise job, so under the job rules below: no loop-iteration counting inside the
 //!   callback beyond what Boa applies on its synchronous path, deadline checked between jobs. A
-//!   throw is the error of the checkpoint (reported like a script error), not a rejection.
+//!   throw is the error of the checkpoint (reported like a script error, under the origin of
+//!   the callback's code), not a rejection.
 //! - **`requestAnimationFrame(f)` / `cancelAnimationFrame(id)`**: callbacks wait until the host
 //!   calls [`EventLoop::run_animation_frame`] (one "frame"); ids are positive integers, never
 //!   reused, separate from timer ids. A frame runs the callbacks queued before it started, in
@@ -78,8 +79,10 @@ use boa_engine::object::ObjectInitializer;
 use boa_engine::object::builtins::JsArray;
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Script, Source, js_string,
+    Context, JsData, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Script, Source,
+    js_string,
 };
+use boa_gc::{Finalize, Trace};
 
 use crate::{JsContext, JsError, Limits, Value};
 
@@ -181,6 +184,16 @@ pub(crate) struct Microtasks {
     deadline: Cell<Option<Instant>>,
     stop: Cell<Option<Stop>>,
     dropped_other: Cell<usize>,
+    /// The location of the job whose error is the checkpoint's (see [`Self::take_error`]).
+    error: RefCell<Option<JobError>>,
+}
+
+/// The first error of a checkpoint: the location in effect when its job ended (each job runs
+/// under the location of the code it calls, see [`crate::origin`]) and the thrown value.
+#[derive(Debug)]
+pub(crate) struct JobError {
+    pub(crate) location: Option<ScriptLocation>,
+    pub(crate) value: Option<JsValue>,
 }
 
 impl Microtasks {
@@ -192,7 +205,13 @@ impl Microtasks {
             deadline: Cell::new(None),
             stop: Cell::new(None),
             dropped_other: Cell::new(0),
+            error: RefCell::new(None),
         }
+    }
+
+    /// The origin of the error the last checkpoint returned, if it returned one; clears it.
+    pub(crate) fn take_error(&self) -> Option<JobError> {
+        self.error.take()
     }
 
     /// Starts a checkpoint under the task's `deadline`.
@@ -245,6 +264,11 @@ impl JobExecutor for Microtasks {
     fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
         let mut ran = 0usize;
         let mut first_error = None;
+        self.error.replace(None);
+        // Each job starts under the checkpoint's location (unknown, or muted in a muted task)
+        // and may set the location of the code it calls (`call_job_callback`, `queueMicrotask`,
+        // observer callbacks); the next job starts afresh.
+        let base = crate::origin::current(context);
         loop {
             // The borrow ends here: a job may enqueue more jobs.
             let Some(job) = self.queue.borrow_mut().pop_front() else {
@@ -261,10 +285,18 @@ impl JobExecutor for Microtasks {
                 self.queue.borrow_mut().clear();
                 break;
             }
-            if let Err(e) = job.call(context) {
-                first_error.get_or_insert(e);
+            crate::origin::set_current(context, base.clone());
+            let result = job.call(context);
+            if let Err(e) = result
+                && first_error.is_none()
+            {
+                let location = crate::origin::current(context);
+                let value = e.clone().into_opaque(context).ok();
+                self.error.replace(Some(JobError { location, value }));
+                first_error = Some(e);
             }
         }
+        crate::origin::set_current(context, base);
         if self.stop.get() == Some(Stop::QueueFull) {
             // Something was dropped while enqueueing: the rest of the queue is not trustworthy.
             self.queue.borrow_mut().clear();
@@ -315,7 +347,41 @@ pub(crate) fn compiling_handler(ctx: &Context, value: bool) {
     }
 }
 
+/// The registration location of a promise reaction (HTML's incumbent settings, as far as errors
+/// go): see [`crate::origin::registration`].
+#[derive(Trace, Finalize, JsData)]
+#[boa_gc(unsafe_empty_trace)]
+struct Registered(Option<ScriptLocation>);
+
 impl HostHooks for Rejections {
+    fn make_job_callback(
+        &self,
+        callback: boa_engine::object::builtins::JsFunction,
+        ctx: &mut Context,
+    ) -> boa_engine::job::JobCallback {
+        boa_engine::job::JobCallback::new(callback, Registered(crate::origin::registration(ctx)))
+    }
+
+    /// A promise reaction runs under the origin of its handler's code, and the rest of its job
+    /// (the rejection of the derived promise when the handler throws) too: the job loop resets
+    /// the location before the next job.
+    fn call_job_callback(
+        &self,
+        job: &boa_engine::job::JobCallback,
+        this: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let registered = job
+            .host_defined()
+            .downcast_ref::<Registered>()
+            .and_then(|r| r.0.clone());
+        let callback: JsObject = job.callback().clone().into();
+        let location = crate::origin::resolve(ctx, &callback, registered);
+        crate::origin::set_current(ctx, location);
+        job.callback().call(this, args, ctx)
+    }
+
     fn ensure_can_compile_strings(
         &self,
         _: boa_engine::realm::Realm,
@@ -324,6 +390,13 @@ impl HostHooks for Rejections {
         _: bool,
         ctx: &mut Context,
     ) -> JsResult<()> {
+        // Content attribute handlers are compiled by the host and keep their own origin.
+        if !ctx
+            .get_data::<Compilation>()
+            .is_some_and(|p| p.handler.get())
+        {
+            crate::origin::note_compile(ctx);
+        }
         let Some(policy) = ctx.get_data::<Compilation>() else {
             return crate::dom::trusted::compilation(ctx, parameters, body);
         };
@@ -371,26 +444,20 @@ impl HostHooks for Rejections {
             OperationType::Reject => {
                 if tracked.len() < MAX_TRACKED_REJECTIONS {
                     tracked.push(promise.clone());
-                    // Unknown and muted origins never expose the promise or its reason.
-                    if ctx
-                        .get_data::<CurrentLocation>()
-                        .is_some_and(|l| l.0.borrow().as_ref().is_some_and(|s| !s.muted))
+                    // Unknown and muted origins never expose the promise or its reason, nor
+                    // does a rejection while code that may be a muted script's is on the stack.
+                    if crate::origin::stack_is_page(ctx)
+                        && ctx
+                            .get_data::<CurrentLocation>()
+                            .is_some_and(|l| l.0.borrow().as_ref().is_some_and(|s| !s.muted))
                     {
                         self.visible.borrow_mut().push(promise.clone());
                     }
                 }
             }
             OperationType::Handle => {
-                tracked.retain(|p| p != promise);
-                self.visible.borrow_mut().retain(|p| p != promise);
-                let mut reported = self.reported.borrow_mut();
-                if let Some(i) = reported.iter().position(|p| p == promise) {
-                    let p = reported.remove(i);
-                    let mut handled = self.handled.borrow_mut();
-                    if handled.len() < MAX_TRACKED_REJECTIONS {
-                        handled.push(p)
-                    }
-                }
+                drop(tracked);
+                self.handle(promise);
             }
         }
     }
@@ -413,6 +480,24 @@ impl Rejections {
         (new, self.handled.take())
     }
 
+    /// A handler was added to `promise`: it is no longer an unhandled rejection (and one that
+    /// was reported becomes a `rejectionhandled`). The host calls this itself for a promise it
+    /// handles, which runs no script, unlike adding a handler with `then`.
+    pub(crate) fn handle(&self, promise: &JsObject<Promise>) {
+        if let Some(tracked) = &self.tracked {
+            tracked.borrow_mut().retain(|p| p != promise);
+        }
+        self.visible.borrow_mut().retain(|p| p != promise);
+        let mut reported = self.reported.borrow_mut();
+        if let Some(i) = reported.iter().position(|p| p == promise) {
+            let p = reported.remove(i);
+            let mut handled = self.handled.borrow_mut();
+            if handled.len() < MAX_TRACKED_REJECTIONS {
+                handled.push(p)
+            }
+        }
+    }
+
     /// The promises still unhandled, taken (the list is empty afterwards).
     pub(crate) fn take(&self) -> Vec<JsObject<Promise>> {
         self.tracked.as_ref().map(RefCell::take).unwrap_or_default()
@@ -427,9 +512,10 @@ const NESTING_CLAMP_MS: u64 = 4;
 const NESTING_CLAMP_LEVEL: u32 = 5;
 
 /// The source of the script that is running: its URL and the loader's muted-errors flag. Timers,
-/// animation callbacks and DOM listeners record the location in effect when they are registered,
-/// and their errors are reported with it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// animation callbacks and DOM listeners record the location in effect when they are registered;
+/// their errors are reported under the location of their code (`crate::origin`), with this one
+/// standing in when the code's cannot be told.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ScriptLocation {
     pub(crate) filename: Rc<str>,
     pub(crate) muted: bool,
@@ -571,7 +657,8 @@ fn set_timer(args: &[JsValue], ctx: &mut Context, repeat: bool) -> JsResult<JsVa
     let level = st.nesting.get() + 1;
     let mut timer = Timer {
         priority: None,
-        location: st.location.borrow().clone(),
+        // The calling frame's code, not just the task's location (see `crate::origin`).
+        location: crate::origin::registration(ctx),
         callback,
         args: extra,
         due: st
@@ -615,7 +702,11 @@ pub(crate) fn scheduled(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
             .borrow_mut()
             .get_mut(&(id.as_number().unwrap() as u32))
         {
-            t.priority = Some(priority as u8)
+            t.priority = Some(priority as u8);
+            // The host's own scheduler keeps the location of the task that scheduled it, but
+            // only when every frame that led here is the page's: a muted library calling
+            // `scheduler.postTask` during a page task gets a muted callback.
+            t.location = crate::origin::stack_location(ctx);
         }
         return Ok(id);
     }
@@ -681,7 +772,11 @@ fn queue_microtask(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let callback = args.first().and_then(JsValue::as_callable).ok_or_else(|| {
         JsNativeError::typ().with_message("queueMicrotask: the callback is not a function")
     })?;
+    // The job runs under the origin of the callback's code (its error is reported with it).
+    let registered = crate::origin::registration(ctx);
     ctx.enqueue_job(Job::PromiseJob(PromiseJob::new(move |ctx| {
+        let location = crate::origin::resolve(ctx, &callback, registered);
+        crate::origin::set_current(ctx, location);
         callback.call(&JsValue::undefined(), &[], ctx)
     })));
     Ok(JsValue::undefined())
@@ -702,7 +797,7 @@ fn request_animation_frame(args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     st.next_raf_id.set(next);
     st.raf
         .borrow_mut()
-        .push((id, callback, st.location.borrow().clone()));
+        .push((id, callback, crate::origin::registration(ctx)));
     Ok(JsValue::from(id))
 }
 
@@ -1004,17 +1099,35 @@ impl EventLoop {
         let Some(location) = self.state.location.borrow().clone() else {
             return result;
         };
-        // An error from the microtask checkpoint (a promise job or an observer callback) may
-        // belong to any script, not the task's: muted for the page, the full message for the
-        // host unless the task itself is muted.
-        let page_muted = location.muted || self.js.checkpoint_error();
-        if !self
-            .js
-            .report_exception(error, &location.filename, page_muted)?
-        {
+        // An error from the microtask checkpoint is reported under the location of the job
+        // that threw: a `queueMicrotask` or observer callback runs under the origin of its code
+        // (see `crate::origin`). Other checkpoint errors (custom element reactions) may belong
+        // to any script, not the task's: muted for the page, the full message for the host
+        // unless the task itself is muted.
+        let location = if self.js.checkpoint_error() {
+            let job = self.js.take_checkpoint_job();
+            let job_location = job.as_ref().and_then(|j| j.location.clone());
+            self.js.last_throw = match &job_location {
+                Some(l) if !l.muted => job.and_then(|j| j.value),
+                _ => None,
+            };
+            match job_location {
+                Some(l) => Some(l),
+                None if location.muted => Some(location),
+                None => None,
+            }
+        } else {
+            Some(location)
+        };
+        let page_muted = location.as_ref().is_none_or(|l| l.muted);
+        let filename = location
+            .as_ref()
+            .map(|l| l.filename.clone())
+            .unwrap_or_default();
+        if !self.js.report_exception(error, &filename, page_muted)? {
             return Ok(Value::Undefined);
         }
-        if location.muted {
+        if location.as_ref().is_some_and(|l| l.muted) {
             return Err(JsError::Thrown("Script error.".into()));
         }
         result
@@ -1217,6 +1330,7 @@ impl EventLoop {
                 break;
             };
             self.state.nesting.set(0);
+            let location = crate::origin::resolve(&self.js.ctx, &callback, location);
             let result =
                 self.call_via_trampoline(callback, vec![JsValue::from(timestamp)], location);
             self.end_of_task();
@@ -1250,7 +1364,7 @@ impl EventLoop {
     /// Runs the callback of timer `id`; `None` if it was cleared after it became due.
     fn run_timer(&mut self, id: u32) -> Option<TaskReport> {
         let st = self.state.clone();
-        let (callback, args, nesting, repeating, location) = {
+        let (callback, args, nesting, repeating, location, internal) = {
             let mut timers = st.timers.borrow_mut();
             let t = timers.get_mut(&id)?;
             let pending = (
@@ -1259,6 +1373,7 @@ impl EventLoop {
                 t.nesting,
                 t.interval,
                 t.location.clone(),
+                t.priority.is_some(),
             );
             if t.interval.is_none() {
                 timers.remove(&id);
@@ -1267,6 +1382,13 @@ impl EventLoop {
         };
         let fired_at = st.now.get();
         st.nesting.set(nesting);
+        // A page timer runs under the origin of its callback's code; the host's private
+        // scheduler keeps the location it was given.
+        let location = if internal {
+            location
+        } else {
+            crate::origin::resolve(&self.js.ctx, &callback, location)
+        };
         let result = self.call_via_trampoline(callback, args, location);
         if let Some(interval) = repeating {
             // Re-arm unless the callback cleared the timer (or the context is finished).

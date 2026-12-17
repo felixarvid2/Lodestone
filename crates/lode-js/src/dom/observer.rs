@@ -28,6 +28,10 @@ const MAX_FILTER: usize = 64;
 #[derive(JsData, Trace, Finalize)]
 struct Observer {
     callback: JsObject,
+    /// The location in effect at construction: the callback's origin when its code has none
+    /// (see `crate::origin`).
+    #[unsafe_ignore_trace]
+    registered: Option<crate::event_loop::ScriptLocation>,
 }
 
 struct Options {
@@ -82,7 +86,15 @@ fn construct(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
         .first()
         .and_then(JsValue::as_callable)
         .ok_or_else(|| type_error("Expected a MutationObserver callback"))?;
-    Ok(JsObject::from_proto_and_data(proto, Observer { callback }).into())
+    let registered = crate::origin::registration(ctx);
+    Ok(JsObject::from_proto_and_data(
+        proto,
+        Observer {
+            callback,
+            registered,
+        },
+    )
+    .into())
 }
 
 fn attribute_filter(value: JsValue, ctx: &mut Context) -> JsResult<Option<Vec<String>>> {
@@ -381,24 +393,35 @@ fn notify(ctx: &mut Context) -> JsResult<JsValue> {
         return Err(type_error("MutationObserver delivery limit exceeded"));
     };
     state.remaining.set(left);
+    // Each callback runs under the origin of its code; the job ends under the location of the
+    // first error, which the checkpoint reports it with.
+    let base = crate::origin::current(ctx);
     let mut first_error = None;
     for object in pending {
         let records = take(&state, &object);
         if records.is_empty() {
             continue;
         }
-        let callback = object
-            .downcast_ref::<Observer>()
-            .ok_or_else(illegal)?
-            .callback
-            .clone();
+        let (callback, registered) = {
+            let o = object.downcast_ref::<Observer>().ok_or_else(illegal)?;
+            (o.callback.clone(), o.registered.clone())
+        };
+        let location = crate::origin::resolve(ctx, &callback, registered);
+        crate::origin::set_current(ctx, location.clone());
         let receiver = JsValue::from(object);
         let args = [JsArray::from_iter(records, ctx).into(), receiver.clone()];
         if let Err(e) = callback.call(&receiver, &args, ctx) {
-            first_error.get_or_insert(e);
+            first_error.get_or_insert((e, location));
         }
+        crate::origin::set_current(ctx, base.clone());
     }
-    first_error.map_or(Ok(JsValue::undefined()), Err)
+    match first_error {
+        Some((e, location)) => {
+            crate::origin::set_current(ctx, location);
+            Err(e)
+        }
+        None => Ok(JsValue::undefined()),
+    }
 }
 
 pub(crate) fn checkpoint(ctx: &mut Context) -> JsResult<()> {
