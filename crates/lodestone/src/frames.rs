@@ -88,12 +88,12 @@
 //! recursion guard; the referrer is the link's: its document's URL and `referrerpolicy`, none
 //! for `rel=noreferrer`). The old document stays until the new one is ready; a blocked or
 //! failed navigation leaves the frame empty (no error page). A link to the same URL reloads.
-//! A link to a fragment of the document the frame shows (in `about:srcdoc` and `about:blank`
-//! documents, any `#fragment` link) scrolls the frame, as the page does, without loading. Frame
-//! navigations do not touch the view's history or URL and do not ask the delegate: frame
-//! history is not supported (back and forward act on the page's entries only). `javascript:`,
-//! `data:` (except as the frame's own source), `about:` and `mailto:` links are not followable,
-//! as for the page: nothing happens.
+//! A link to a fragment of the document the frame shows (in `about:srcdoc`, `about:blank` and
+//! `blob:` documents, any `#fragment` link) scrolls the frame, as the page does, without
+//! loading. Frame navigations do not touch the view's history or URL and do not ask the
+//! delegate: frame history is not supported (back and forward act on the page's entries
+//! only). `javascript:`, `data:` (except as the frame's own source), `about:` and `mailto:`
+//! links are not followable, as for the page: nothing happens.
 //!
 //! Scrolling (part 3a): the frame's document has its own scroll containers (`overflow` other
 //! than `visible` and `clip`), with the offsets of the `scroll` module kept in the frame, and
@@ -1404,7 +1404,8 @@ impl FrameSet {
     /// Queues the navigation of the iframe at `path` (the iframes from the page down, see
     /// [`Owner::path`]) to `url`: the next [`FrameSet::sync`] loads it through the same checks as
     /// the iframe's first load. A link to a fragment of the document the frame shows (or, with
-    /// `in_document`, any fragment of an `about:` document) only scrolls it.
+    /// `in_document`, any fragment of an `about:` or `blob:` document, whose links resolve
+    /// against another document's base) only scrolls it.
     pub(crate) fn navigate(
         &mut self,
         path: &[NodeId],
@@ -1421,7 +1422,7 @@ impl FrameSet {
             && form.as_ref().is_none_or(|f| f.body.is_none())
             && let Some(fragment) = url.fragment()
             && (without_fragment(&frame.url) == without_fragment(&url)
-                || (in_document && frame.url.scheme() == "about"))
+                || (in_document && matches!(frame.url.scheme(), "about" | "blob")))
         {
             frame.scroll_to_fragment(fragment);
             return FrameNavigation::Scrolled;

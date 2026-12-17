@@ -1888,9 +1888,11 @@ document. Rules:
   the flags are inherited. Revocation: a URL revoked before the synchronisation (also in the
   same task that set `src`) leaves the frame empty; a frame that loaded keeps its document
   after a revocation (setting the same `src` again does not reload); a new iframe, or a new
-  `src`, of a revoked URL stays empty. The recursion guard sees the `blob:` URL.
-- Navigation: links and forms never follow `blob:` (`followable` and the form planner allow
-  `http(s)`/`file:` only), and a navigation of a frame (a link's `target`, a form) never
+  `src`, of a revoked URL stays empty. The recursion guard sees the `blob:` URL. A
+  `#fragment` link inside a `blob:` document only scrolls it (as in `srcdoc`), although it
+  resolves against the creator's base.
+- Navigation: links and forms never follow `blob:` (`followable` allows `http(s)` and
+  `file:`, the form planner those and `about:blank`), and a navigation of a frame (a link's `target`, a form) never
   resolves a `blob:` URL (the frame loader takes `blob:` only from the attribute), because a
   frame navigation does not record the document that started it and resolving in the
   embedding document's store would let a child's link reach its parent's URLs. Navigation of

@@ -536,3 +536,53 @@ fn a_blob_frame_resolves_relative_urls_and_reports_location_as_its_creator() {
         assert!(hit.url.as_str().starts_with("blob:https://a.test/"));
     })
 }
+
+#[test]
+fn a_fragment_link_in_a_blob_frame_scrolls_it() {
+    big_stack(|| {
+        // The link resolves against the creator's base (`PAGE#x`), but in a `blob:` document
+        // a `#fragment` link only scrolls, as in `srcdoc`: no navigation, nothing blocked.
+        let html = with_csp(
+            "",
+            r##"frame(doc(`<style>body{margin:0}a{display:block;height:20px}</style>
+                <a href="#x">go</a><div style="height:500px"></div>
+                <div id=x style="height:100px;background:blue"></div>`)).onload=()=>console.log("loaded");"##,
+        );
+        let mut v = view(page(&html));
+        assert_eq!(wait(&mut v, 1).lines, ["loaded"]);
+        assert_eq!(pixel(&mut v, 25, 25), WHITE);
+        let (x, y, button) = (10.0, 10.0, PointerButton::Primary);
+        let modifiers = Modifiers::default();
+        v.send_input(InputEvent::PointerDown {
+            x,
+            y,
+            button,
+            modifiers,
+        });
+        v.send_input(InputEvent::PointerUp {
+            x,
+            y,
+            button,
+            modifiers,
+        });
+        let seen = wait(&mut v, 0);
+        assert!(seen.blocked.is_empty(), "{:?}", seen.blocked);
+        assert_eq!(pixel(&mut v, 25, 25), BLUE, "scrolled to #x");
+    })
+}
+
+#[test]
+fn a_blob_frames_sandbox_is_inherited_by_its_frames() {
+    big_stack(|| {
+        // A `srcdoc` frame inside a blob frame runs its script only when no sandbox on the
+        // way forbids it.
+        let html = with_csp(
+            "",
+            r#"const inner=tag=>doc(`<iframe srcdoc="<script>console.log('${tag} nested ran')<\/script>"></iframe>`);
+            frame(inner("sandboxed"),{sandbox:"allow-same-origin"});
+            frame(inner("open"));"#,
+        );
+        let mut v = view(page(&html));
+        assert_eq!(wait(&mut v, 2).sorted(), ["open nested ran"]);
+    })
+}
