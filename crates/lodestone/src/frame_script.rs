@@ -27,8 +27,11 @@
 //! own frame only. A frame context has `console`, the DOM, events, timers, `fetch()` (for a
 //! tuple origin), classic and module scripts, and a `location` and `history` that read the
 //! frame's URL (the parent's for `srcdoc` and `about:blank`). A navigation a frame script asks
-//! for (`location.href = ...`, `history.back()`, `form.submit()`) is dropped; a `javascript:`
-//! URL throws. A frame has no storage or `document.cookie`, its requests carry the top-level
+//! for (`location.href = ...`, `history.back()`) is dropped; a `javascript:` URL throws. A form
+//! submission (`form.submit()`, `requestSubmit()`) is planned in the frame and carried out by
+//! the view at the next pump under the frame's `allow-forms`, CSP `form-action` and target
+//! rules, as without user activation (the view only with plain `allow-top-navigation`; see the
+//! `submit` module). A frame has no storage or `document.cookie`, its requests carry the top-level
 //! page's URL (third-party cookies are blocked for them). Pointer and key input inside a frame is
 //! dispatched in the frame's own context, never the page's (see the `dom_events` module).
 //!
@@ -300,6 +303,11 @@ pub(crate) struct FrameRun {
 }
 
 impl FrameScript {
+    /// The form submission the frame's scripts queued, if any.
+    pub(crate) fn take_submit(&self) -> Option<crate::submit::Plan> {
+        self.host.navigation.as_ref()?.take_submit()
+    }
+
     pub(crate) fn font_registry(&self) -> lode_js::dom::fonts::Registry {
         self.host.fonts.clone()
     }
@@ -331,7 +339,7 @@ impl FrameScript {
         host.loader = Loader::new(net, origin.clone(), referrer);
         host.modules = Some(Modules::new(net, origin.clone(), referrer));
         host.fetch = Some(std::rc::Rc::new(ScriptFetch::new(net, origin, referrer)));
-        host.navigation = Some(ScriptNavigation::inert(url));
+        host.navigation = Some(ScriptNavigation::frame(url, referrer));
         host.windows = windows;
         FrameScript {
             host,

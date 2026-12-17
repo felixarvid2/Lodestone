@@ -341,6 +341,13 @@ impl View {
     /// chain). Enter activates the frame's focused link like a click there; Tab visits the
     /// page's and every frame's focusables in one sequence.
     fn frame_key(&mut self, key: Key, modifiers: Modifiers) {
+        if !modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.meta
+            && self.frame_form_key(key, modifiers)
+        {
+            return;
+        }
         if key == Key::Enter {
             self.activate_focused(modifiers);
             return;
@@ -479,6 +486,60 @@ impl View {
             }
             self.activate_frame_link(link, PointerButton::Primary, modifiers);
         }
+    }
+
+    /// Enter or Space on a focused button of a frame's document is a click on it (a submit
+    /// button submits, see the `submit` module); Enter in a one-line field, checkbox or radio
+    /// button there is implicit submission. Returns whether the key was taken.
+    fn frame_form_key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        if !matches!(key, Key::Enter | Key::Space) {
+            return false;
+        }
+        let Some((path, node)) = self
+            .page
+            .as_ref()
+            .and_then(|p| p.subframes.focused_position())
+        else {
+            return false;
+        };
+        let Some(doc) = self
+            .page
+            .as_ref()
+            .and_then(|p| p.subframes.frame_at(&path))
+            .map(|f| f.document())
+        else {
+            return false;
+        };
+        if crate::submit::button_kind(doc, node).is_some() {
+            // A click in the frame's context first; canceled, the button does nothing.
+            if self.dom_mouse_at(
+                &path,
+                "click",
+                node,
+                (0.0, 0.0),
+                PointerButton::Primary,
+                modifiers,
+            ) {
+                self.activate_frame_button(&path, node);
+            }
+            return true;
+        }
+        let field = doc
+            .element(node)
+            .filter(|e| e.namespace == lode_dom::Namespace::Html && e.name == "input")
+            .and_then(lode_dom::forms::input_type)
+            .is_some_and(|t| {
+                t.is_text_field()
+                    || matches!(
+                        t,
+                        lode_dom::forms::InputType::Checkbox | lode_dom::forms::InputType::Radio
+                    )
+            });
+        if key == Key::Enter && field {
+            self.frame_implicit_submit(&path, node);
+            return true;
+        }
+        false
     }
 
     fn move_focus(&mut self, forward: bool) {

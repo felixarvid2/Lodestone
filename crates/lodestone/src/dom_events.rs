@@ -193,20 +193,34 @@ impl View {
         target: HostTarget,
         event: &HostEvent,
     ) -> bool {
+        self.frame_dispatch_ready(path, target, event)
+            .unwrap_or(true)
+    }
+
+    /// As [`View::frame_dispatch`], but `None` when the frame's parsed scripts have not run
+    /// yet (their listeners are not registered), so a default action that a listener could
+    /// cancel can wait or be dropped instead of slipping past it.
+    pub(crate) fn frame_dispatch_ready(
+        &mut self,
+        path: &[NodeId],
+        target: HostTarget,
+        event: &HostEvent,
+    ) -> Option<bool> {
         use crate::frame_script::Delivery;
         let Some(page) = self.page.as_mut() else {
-            return true;
+            return Some(true);
         };
-        let Some((
-            Delivery::Done {
-                allowed,
-                mutated,
-                events,
-            },
-            url,
-        )) = page.subframes.dispatch(path, target, event)
-        else {
-            return true;
+        let (allowed, mutated, events, url) = match page.subframes.dispatch(path, target, event) {
+            Some((
+                Delivery::Done {
+                    allowed,
+                    mutated,
+                    events,
+                },
+                url,
+            )) => (allowed, mutated, events, url),
+            Some((Delivery::NotReady, _)) => return None,
+            _ => return Some(true),
         };
         page.frames_stale |= mutated;
         self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
@@ -215,7 +229,7 @@ impl View {
         if mutated {
             self.invalidate_frame();
         }
-        allowed
+        Some(allowed)
     }
 
     /// Dispatches `event` at `target` of the page and returns whether it was **not** canceled.
