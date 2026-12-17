@@ -121,3 +121,24 @@ fn mixed_text_orientation_paints_upright_characters_unrotated() {
         let _ = b;
     }
 }
+
+#[test]
+fn an_orthogonal_box_is_sized_by_the_fallback_available_size() {
+    // The body's height is auto, so the vertical box's `height: 50%` (its inline size) resolves
+    // against the viewport height (CSS Writing Modes 4 section 7.3.1): 120 of 240 px. Its
+    // `width` (the block size) is 40 px; an unsized one fills the fallback minus its margins.
+    let f = render(&format!(
+        "<!DOCTYPE html><style>{BASE} div{{writing-mode:vertical-rl;background:#000}}\
+         #a{{width:40px;height:50%}}\
+         #b{{width:20px;margin:10px 0 30px 100px}}</style>\
+         <div id=a></div><div id=b></div>"
+    ));
+    // #a: x 0..40, y 0..120.
+    assert!(dark(&f, 20, 5) && dark(&f, 20, 115) && dark(&f, 39, 60));
+    assert!(!dark(&f, 20, 125) && !dark(&f, 45, 60));
+    // #b starts below #a with a 10px margin (120 + 10), at x 100..120, 240 - 40 = 200px tall
+    // (it overflows the viewport; only the visible part is checked).
+    assert!(!dark(&f, 110, 125));
+    assert!(dark(&f, 110, 135) && dark(&f, 110, 235));
+    assert!(!dark(&f, 95, 200) && !dark(&f, 125, 200));
+}

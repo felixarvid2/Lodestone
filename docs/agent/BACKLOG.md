@@ -3719,9 +3719,21 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   relative inline positioning, inline-block, selection/find highlights (horizontal only), and
   `text-orientation: mixed` uses U/Tu ranges of the property; logical properties still resolve as
   horizontal-tb. Limits: 10 000 boxes, 20 000 inline items and 100 000 text bytes per subtree.
-- [ ] Orthogonal flows, step 3: a vertical box in a horizontal parent (and the reverse) is sized
+- [x] Orthogonal flows, step 3: a vertical box in a horizontal parent (and the reverse) is sized
   with CSS Writing Modes 4 §7.3's fallback available size, with percentages and `auto` resolved
   against it. Pixel test for an orthogonal box, update `docs/features.toml` and the roadmap.
+  Split (three earlier runs timed out): this task now covers a vertical box in a horizontal parent;
+  the reverse is the next task. Done: `auto` and percentages of a vertical box's `height`,
+  `min-height` and `max-height` resolve against the containing block's height, or the viewport
+  height as the fallback available size when that is indefinite (before, percentages became
+  `auto`); layout tests in `tests/vertical.rs`, pixel test in `lodestone/tests/vertical_flow.rs`.
+  Deviation: the ancestors' `max-height` is not consulted for the fallback.
+- [ ] Orthogonal flows, step 4: a horizontal box inside a vertical block container (the reverse
+  orthogonal flow, `vertical::eligible` rejects it today): lay the horizontal child out as its own
+  formatting context with the vertical parent's block size (its width) as the fallback available
+  size for `auto` and percentage `width`, and place it in the transposed flow by its physical size
+  and margins. Layout tests for both modes, nested orthogonal boxes and a pixel test; update
+  `docs/features.toml` and the roadmap.
 - [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as
