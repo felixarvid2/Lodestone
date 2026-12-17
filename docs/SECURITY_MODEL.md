@@ -1797,8 +1797,9 @@ document. Rules:
   imports): resolved on the main thread, when the script is prepared (a module when its
   fetch would start), in the document's own store with its origin; a URL of another document
   or origin, or a revoked one, fails like a network error (`error` event). Before the lookup
-  the page's CSP (`script-src`/`script-src-elem` with the element's nonce and hashes; `blob:`
-  only through an explicit `blob:` scheme source, never `'self'` or `*`) and the embedder's
+  the page's CSP (`script-src`/`script-src-elem`; URL matching needs an explicit `blob:`
+  scheme source, never `'self'` or `*`, while a matching nonce, matching integrity hashes and
+  `'strict-dynamic'` trust apply as for any script) and the embedder's
   policy (`Destination::Script`) must allow the URL. The source cap of the network path
   applies, and its type rules: a classic script may have no type, a module needs a
   JavaScript type, any other type fails. `integrity` (SRI) is checked against the blob's
