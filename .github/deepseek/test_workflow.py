@@ -103,11 +103,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual("workflow run" in commands, ok)
         self.assertEqual("pr close" in commands, not ok)
 
-    def move_main(self, text):
-        """Commits notes.md with `text` on the remote main, leaving the work tree at the base."""
+    def move_main(self, text, other=None):
+        """Commits notes.md with `text` (and other.md with `other`) on the remote main, leaving
+        the work tree at the base."""
         self.git("checkout", "-q", "-b", "mainline")
         self.write("notes.md", text)
-        self.git("add", "notes.md")
+        if other is not None:
+            self.write("other.md", other)
+        self.git("add", ".")
         self.git("commit", "-qm", "main moved")
         self.git("push", "-q", str(self.remote), "HEAD:refs/heads/main")
         main = self.git("rev-parse", "HEAD").strip()
@@ -165,6 +168,23 @@ class WorkflowTest(unittest.TestCase):
         self.agent("passed")
         self.assertEqual((self.out / "base").read_text().strip(), start)
         self.assertIn("resolving the conflicts failed", (self.out / "checks.md").read_text())
+
+    def test_a_session_that_drops_main_changes_keeps_the_old_base(self):
+        start = self.env["BASE_SHA"]
+        self.move_main("main\n", other="from main\n")
+        self.conflicting_agent("main\\nagent\\n", extra="rm other.md")
+        self.agent("passed")
+        self.assertEqual((self.out / "base").read_text().strip(), start)
+        self.assertIn("resolving the conflicts failed", (self.out / "checks.md").read_text())
+        self.assertNotIn("other.md", (self.out / "change.patch").read_text())
+        self.assertFalse((self.out / "sync-paths").exists())
+
+    def test_a_resolution_keeps_main_changes_outside_the_conflict(self):
+        main = self.move_main("main\n", other="from main\n")
+        self.conflicting_agent("main\\nagent\\n")
+        self.agent("passed")
+        self.assertEqual((self.out / "base").read_text().strip(), main)
+        self.assertNotIn("other.md", (self.out / "change.patch").read_text())
 
     def test_a_failed_session_leaves_nothing_behind(self):
         start = self.env["BASE_SHA"]

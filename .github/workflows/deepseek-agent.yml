@@ -106,7 +106,6 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      base: ${{ steps.base.outputs.sha }}
       has_change: ${{ steps.result.outputs.has_change }}
       checks: ${{ steps.result.outputs.checks }}
       mode: ${{ steps.choose.outputs.mode }}

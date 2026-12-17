@@ -146,13 +146,18 @@ stash. Keep PR_BODY.md accurate."
         [ "$(git rev-parse -q --verify MERGE_HEAD)" = "$main" ]; then
       git add -A
       git diff --cached "$main" >"$AGENT_OUT/sync.diff"
-      if ! grep -E '^\+(<<<<<<<|>>>>>>>)( |$)' "$AGENT_OUT/sync.diff" >/dev/null &&
+      # Every path that now differs from main must be one the change itself touched: anything
+      # else means the session dropped some of main's changes (a restore or checkout of a file).
+      git diff --cached --no-renames --name-only "$main" | sort >"$AGENT_OUT/sync-paths"
+      git diff --no-renames --name-only "$BASE_SHA" "$work" | sort >"$AGENT_OUT/own-paths"
+      if [ -z "$(comm -23 "$AGENT_OUT/sync-paths" "$AGENT_OUT/own-paths")" ] &&
+          ! grep -E '^\+(<<<<<<<|>>>>>>>)( |$)' "$AGENT_OUT/sync.diff" >/dev/null &&
           env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md" &&
           python3 -I "$AGENT_TOOLS/choose.py" verify "$main" "$AGENT_OUT" >>"$AGENT_OUT/checks.md" 2>&1; then
         base="$main"
         printf '\nThe change conflicted with main %s; the agent resolved the conflicts (in: %s) and the checks passed again on top of it.\n' \
           "$main" "$(echo $files)" >>"$AGENT_OUT/checks.md"
-        rm -rf "$AGENT_OUT/before-sync" "$AGENT_OUT/sync.diff"
+        rm -rf "$AGENT_OUT/before-sync" "$AGENT_OUT/sync.diff" "$AGENT_OUT/sync-paths" "$AGENT_OUT/own-paths"
         return 0
       fi
     fi
@@ -165,7 +170,7 @@ stash. Keep PR_BODY.md accurate."
     rm -f "$AGENT_OUT/$f"
     [ ! -e "$AGENT_OUT/before-sync/$f" ] || cp "$AGENT_OUT/before-sync/$f" "$AGENT_OUT/"
   done
-  rm -rf "$AGENT_OUT/before-sync" "$AGENT_OUT/sync.diff"
+  rm -rf "$AGENT_OUT/before-sync" "$AGENT_OUT/sync.diff" "$AGENT_OUT/sync-paths" "$AGENT_OUT/own-paths"
   echo "The change conflicts with the current main, and resolving the conflicts failed." >>"$AGENT_OUT/checks.md"
 }
 [ "$status" != passed ] || sync_main
