@@ -3438,6 +3438,14 @@ pub struct StyledDocument {
     prior: Vec<Option<(u32, SharedStyle)>>,
     /// The generated-box styles of the document a full restyle replaced, as `prior`.
     prior_pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    /// The starting styles (CSS Transitions 2 §3.3: the after-change style with the
+    /// `@starting-style` rules applied in addition) of the elements the cascade computed with a
+    /// transition style that an `@starting-style` rule matches, until
+    /// `Transitions::after_style` takes them (it uses one when the element has no
+    /// before-change style).
+    starting: HashMap<NodeId, SharedStyle>,
+    /// The same for generated boxes.
+    pseudo_starting: HashMap<(NodeId, PseudoElement), SharedStyle>,
     /// Elements the cascade recomputed with a `transition-*` style before or after (on the
     /// element or one of its generated boxes), until
     /// `Transitions::after_style` takes them; `restyled_all` when every element must be
@@ -3600,6 +3608,8 @@ impl StyledDocument {
             pseudo_before_change: HashMap::new(),
             prior: Vec::new(),
             prior_pseudo: HashMap::new(),
+            starting: HashMap::new(),
+            pseudo_starting: HashMap::new(),
             restyled: Vec::new(),
             restyled_all: true,
         }
@@ -3622,6 +3632,36 @@ impl StyledDocument {
         style: SharedStyle,
     ) {
         self.pseudo_before_change.insert((el, which), style);
+    }
+    /// Sets (or, with `None`, forgets) the starting style of `el` (see
+    /// [`StyledDocument::starting`]).
+    pub(crate) fn set_starting(&mut self, el: NodeId, style: Option<SharedStyle>) {
+        match style {
+            Some(s) => {
+                self.starting.insert(el, s);
+            }
+            None if !self.starting.is_empty() => {
+                self.starting.remove(&el);
+            }
+            None => {}
+        }
+    }
+    /// [`StyledDocument::set_starting`] for a generated box.
+    pub(crate) fn set_pseudo_starting(
+        &mut self,
+        el: NodeId,
+        which: PseudoElement,
+        style: Option<SharedStyle>,
+    ) {
+        match style {
+            Some(s) => {
+                self.pseudo_starting.insert((el, which), s);
+            }
+            None if !self.pseudo_starting.is_empty() => {
+                self.pseudo_starting.remove(&(el, which));
+            }
+            None => {}
+        }
     }
     /// Records that the cascade recomputed `el`, which has or had a transition style.
     pub(crate) fn note_restyled(&mut self, el: NodeId) {
@@ -3648,6 +3688,10 @@ impl StyledDocument {
             (
                 std::mem::take(&mut self.prior),
                 std::mem::take(&mut self.prior_pseudo),
+            ),
+            (
+                std::mem::take(&mut self.starting),
+                std::mem::take(&mut self.pseudo_starting),
             ),
         )
     }
@@ -4109,6 +4153,8 @@ impl StyledDocument {
         self.before_change.retain(|id, _| live(id));
         self.pseudo_before_change.retain(|(id, _), _| live(id));
         self.prior_pseudo.retain(|(id, _), _| live(id));
+        self.starting.retain(|id, _| live(id));
+        self.pseudo_starting.retain(|(id, _), _| live(id));
         self.pseudo.retain(|(id, _), _| live(id));
         self.first_letter.retain(|id, _| live(id));
         self.first_line.retain(|id, _| live(id));

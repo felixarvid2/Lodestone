@@ -126,6 +126,12 @@ pub(crate) struct RuleIndex<'a> {
     placeholder: Buckets<'a>,
     highlights: Vec<(std::sync::Arc<str>, Buckets<'a>)>,
     backdrop: Buckets<'a>,
+    /// The selectors of `@starting-style` rules (CSS Transitions 2 §3.3), without a
+    /// pseudo-element and ending in `::before` / `::after` / `::marker`: they only take part in
+    /// starting styles (see [`RuleIndex::matching_starting_rules`]); the others are not indexed.
+    starting: [Buckets<'a>; 4],
+    /// Whether any `@starting-style` selector is indexed (most documents have none).
+    pub(crate) has_starting: bool,
     /// Whether any `::first-line` rule is indexed (most documents have none).
     pub(crate) has_first_line: bool,
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
@@ -292,6 +298,8 @@ impl<'a> RuleIndex<'a> {
             placeholder: Buckets::default(),
             highlights: vec![],
             backdrop: Buckets::default(),
+            starting: Default::default(),
+            has_starting: false,
             has_first_line: false,
             layer_keys: layer_keys(sheets, viewport),
             cands: Vec::new(),
@@ -322,6 +330,14 @@ impl<'a> RuleIndex<'a> {
                         rule: ri,
                         sel: k,
                     };
+                    if rule.starting {
+                        let Some(slot) = starting_slot(sel.pseudo_element) else {
+                            continue;
+                        };
+                        ix.has_starting = true;
+                        ix.starting[slot].insert(sel.rightmost(), e);
+                        continue;
+                    }
                     let buckets = match sel.pseudo_element {
                         None => &mut ix.normal,
                         Some(PseudoElement::Before) => &mut ix.before,
@@ -375,7 +391,39 @@ impl<'a> RuleIndex<'a> {
         scopes: &ScopeTracker,
         pseudo: Option<PseudoElement>,
     ) -> Vec<Hit> {
+        self.matching_in(path, filter, budget, scopes, pseudo, false)
+    }
+
+    /// [`RuleIndex::matching_rules`] for the `@starting-style` rules only (an element, or its
+    /// `::before` / `::after` / `::marker` box); empty for other pseudo-elements.
+    pub(crate) fn matching_starting_rules(
+        &mut self,
+        path: &[ElementInfo<'_>],
+        filter: &AncestorFilter,
+        budget: &mut MatchBudget,
+        scopes: &ScopeTracker,
+        pseudo: Option<PseudoElement>,
+    ) -> Vec<Hit> {
+        if !self.has_starting || starting_slot(pseudo).is_none() {
+            return Vec::new();
+        }
+        self.matching_in(path, filter, budget, scopes, pseudo, true)
+    }
+
+    fn matching_in(
+        &mut self,
+        path: &[ElementInfo<'_>],
+        filter: &AncestorFilter,
+        budget: &mut MatchBudget,
+        scopes: &ScopeTracker,
+        pseudo: Option<PseudoElement>,
+        starting: bool,
+    ) -> Vec<Hit> {
         let b = match pseudo {
+            _ if starting => match starting_slot(pseudo) {
+                Some(slot) => &self.starting[slot],
+                None => return Vec::new(),
+            },
             None => &self.normal,
             Some(PseudoElement::Before) => &self.before,
             Some(PseudoElement::After) => &self.after,
@@ -453,6 +501,18 @@ impl<'a> RuleIndex<'a> {
             same_rule
         });
         hits
+    }
+}
+
+/// The `@starting-style` buckets of [`RuleIndex`] that hold selectors for `pseudo`: the
+/// element and the generated boxes that transition.
+fn starting_slot(pseudo: Option<PseudoElement>) -> Option<usize> {
+    match pseudo {
+        None => Some(0),
+        Some(PseudoElement::Before) => Some(1),
+        Some(PseudoElement::After) => Some(2),
+        Some(PseudoElement::Marker) => Some(3),
+        _ => None,
     }
 }
 
@@ -3434,6 +3494,107 @@ fn animate_pseudo(
     has_transition
 }
 
+/// Of the inherited properties whose after-change values `anim_inherit` holds (an animated
+/// ancestor, see [`Extra::anim_inherit`]), writes the after-change value into `style` where
+/// `cascaded` inherits it: a starting style inherits from its parent's after-change style
+/// (CSS Transitions 2 §3.3).
+fn inherit_after_change(
+    style: &mut ComputedStyle,
+    cascaded: &Cascaded,
+    anim_inherit: Option<&[(Prop, crate::AnimValue)]>,
+) {
+    for (p, v) in anim_inherit.into_iter().flatten() {
+        if matches!(act(cascaded, *p), Act::Inherit) {
+            crate::transition::write(style, *p, v);
+        }
+    }
+}
+
+/// The starting style (CSS Transitions 2 §3.3) of the generated box `which`, whose
+/// style `ps` the cascade of `matched` computed under its element's style `parent` (`extra`):
+/// `None` unless the box has a transition style, an `@starting-style` rule for it matches and
+/// the pass may compute one more (`left`). `only`: the properties that apply to the box
+/// (`::marker`); the others are not cascaded.
+#[allow(clippy::type_complexity)]
+fn starting_pseudo(
+    (index, path, filter, budget, scopes): (
+        &mut RuleIndex<'_>,
+        &[ElementInfo<'_>],
+        &AncestorFilter,
+        &mut MatchBudget,
+        &ScopeTracker,
+    ),
+    (which, matched, ps, parent, extra): (
+        PseudoElement,
+        &[Hit],
+        &ComputedStyle,
+        &ComputedStyle,
+        &Extra,
+    ),
+    (sheets, cq, vp, rem, fonts): (
+        &[&Stylesheet],
+        &mut crate::container::CqState<'_>,
+        Viewport,
+        f32,
+        &dyn crate::FontMetricsSource,
+    ),
+    (vars, reg, hasher, var_budget, spare): (
+        &VarMap,
+        &Registry,
+        &RandomState,
+        &mut Budget,
+        &mut CascadedPool,
+    ),
+    left: &mut usize,
+    only: Option<&[Prop]>,
+) -> Option<crate::SharedStyle> {
+    if !index.has_starting || ps.transition.is_none() || *left == 0 {
+        return None;
+    }
+    let mut hits = index.matching_starting_rules(path, filter, budget, scopes, Some(which));
+    cq.filter(sheets, &mut hits, vp, rem);
+    if hits.is_empty() {
+        return None;
+    }
+    *left -= 1;
+    hits.extend_from_slice(matched);
+    hits.sort_unstable();
+    let (mut sc, _) = cascade_declarations(
+        sheets,
+        &hits,
+        &index.layer_keys,
+        (&[], &[]),
+        false,
+        &VarEnv {
+            vars,
+            reg,
+            parent,
+            rem,
+            vp,
+            cq: cq.units(vp),
+            fonts,
+        },
+        hasher,
+        var_budget,
+        spare,
+    );
+    if let Some(only) = only {
+        let mut allowed = spare.take();
+        for &p in only {
+            allowed[p as usize] = sc[p as usize].take();
+        }
+        spare.give(std::mem::replace(&mut sc, allowed));
+    }
+    let (mut style, _) = compute_element(&sc, parent, extra, rem, vp, cq.units(vp), fonts);
+    inherit_after_change(
+        &mut style,
+        &sc,
+        extra.anim_inherit.as_deref().map(Vec::as_slice),
+    );
+    spare.give(sc);
+    Some(crate::SharedStyle::new(style))
+}
+
 /// [`run`] without style sharing (see [`ShareEntry`]), for the tests that compare the two.
 pub(crate) fn run_unshared(
     doc: &Document,
@@ -3608,7 +3769,16 @@ pub(crate) struct Pass<'a, 'o> {
     /// The animated values of running transitions (see `transition.rs`), applied on top of the
     /// computed style of their elements; `None` when there are none.
     anim: Option<&'a crate::Overrides>,
+    /// Starting styles this pass may still compute (see [`MAX_STARTING_STYLES_PER_PASS`]).
+    starting_left: usize,
 }
+
+/// Most starting styles (CSS Transitions 2 §3.3) one [`Pass`] computes, of elements and of
+/// generated boxes together. Each is one more cascade of a target the pass computes anyway,
+/// and only of one with a transition style that an `@starting-style` rule matches; past the
+/// cap, targets get none (they start no transition from one), as no more than
+/// [`crate::MAX_RUNNING_PER_DOCUMENT`] transitions can run in a document anyway.
+pub(crate) const MAX_STARTING_STYLES_PER_PASS: usize = crate::MAX_RUNNING_PER_DOCUMENT;
 
 impl<'a, 'o> Pass<'a, 'o> {
     #[allow(clippy::too_many_arguments)]
@@ -3667,6 +3837,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             share_tried: 0,
             share_hits: 0,
             anim: None,
+            starting_left: MAX_STARTING_STYLES_PER_PASS,
         }
     }
 
@@ -3755,6 +3926,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             share_tried,
             share_hits,
             anim,
+            starting_left,
             ..
         } = self;
         let data = doc.element(el)?;
@@ -3919,6 +4091,56 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             rem = style.font_size;
         }
+        // The starting style (CSS Transitions 2 §3.3: "the after-change style with
+        // @starting-style rules applied in addition", which "inherits from the parent's
+        // after-change style just like after-change style does"), for `Transitions::after_style`
+        // to use when the element has no before-change style. Only for an element with a
+        // transition style that an `@starting-style` rule matches: one more cascade at most.
+        let starting = if index.has_starting && style.transition.is_some() && *starting_left > 0 {
+            let mut hits = index.matching_starting_rules(path, filter, &mut *budget, scopes, None);
+            cq.filter(sheets, &mut hits, vp, rem);
+            if hits.is_empty() {
+                None
+            } else {
+                *starting_left -= 1;
+                hits.extend_from_slice(&matched);
+                hits.sort_unstable();
+                let attr_decls = match inline_css {
+                    Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
+                    None => Vec::new(),
+                };
+                let hints = presentational_hints(&hint_css);
+                let (sc, _) = cascade_declarations(
+                    sheets,
+                    &hits,
+                    &index.layer_keys,
+                    (&hints, &attr_decls),
+                    field_sizing,
+                    &VarEnv {
+                        vars: parent_vars,
+                        reg: &*registry,
+                        parent,
+                        rem,
+                        vp,
+                        cq: cq_units,
+                        fonts,
+                    },
+                    &*hasher,
+                    &mut *var_budget,
+                    &mut *spare,
+                );
+                let mut ss = crate::SharedStyle::new(ComputedStyle::default());
+                compute_element_into(
+                    &mut ss, &sc, parent, pextra, rem, vp, cq_units, fonts, false,
+                );
+                inherit_after_change(&mut ss, &sc, parent_anim.as_deref().map(Vec::as_slice));
+                spare.give(sc);
+                Some(ss)
+            }
+        } else {
+            None
+        };
+        out.set_starting(el, starting);
         // The animations origin: running transitions replace their properties' values, and the
         // after-change values they replace are kept for `Transitions::after_style`.
         let noted =
@@ -4136,6 +4358,15 @@ impl<'a, 'o> Pass<'a, 'o> {
                     compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp), fonts);
                 out.set_first_line_pseudo(el, which, fps);
             }
+            let starting = starting_pseudo(
+                (&mut *index, path, filter, &mut *budget, scopes),
+                (which, &matched, &ps, &style, &extra),
+                (sheets, &mut *cq, vp, rem, fonts),
+                (&vars, &*registry, &*hasher, &mut *var_budget, &mut *spare),
+                &mut *starting_left,
+                None,
+            );
+            out.set_pseudo_starting(el, which, starting);
             pseudo_noted |= animate_pseudo(
                 out,
                 *anim,
@@ -4184,6 +4415,15 @@ impl<'a, 'o> Pass<'a, 'o> {
                 spare.give(pc);
                 let (mut ps, _) =
                     compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                let starting = starting_pseudo(
+                    (&mut *index, path, filter, &mut *budget, scopes),
+                    (PseudoElement::Marker, &matched, &ps, &style, &extra),
+                    (sheets, &mut *cq, vp, rem, fonts),
+                    (&vars, &*registry, &*hasher, &mut *var_budget, &mut *spare),
+                    &mut *starting_left,
+                    Some(&MARKER_PROPS),
+                );
+                out.set_pseudo_starting(el, PseudoElement::Marker, starting);
                 pseudo_noted |= animate_pseudo(
                     out,
                     *anim,

@@ -31,6 +31,21 @@
 //! the inserted subtrees' roots from the mutation log ([`Transitions::note_mutations`]), and
 //! `after_style` checks a candidate's ancestors against them on the walk up that tells whether it
 //! is in the tree, so the cost does not grow with the size of the subtrees.
+//!
+//! # Starting styles
+//!
+//! `@starting-style` rules (CSS Transitions 2 §3.3; at top level, nested in style rules, and
+//! inside `@media`, `@supports`, `@layer`, ...) are kept in the sheet's rule list in source order
+//! with a flag, and indexed apart from the others, so they never apply to after-change styles.
+//! When the cascade computes an element or a `::before` / `::after` / `::marker` box that has a
+//! transition style and that a starting rule matches, it also computes its starting style: the
+//! cascade again with the starting rules added (they cascade like any other rules, so they do
+//! not necessarily win), inheriting from the parent's after-change style. At most
+//! `cascade::MAX_STARTING_STYLES_PER_PASS` per pass. `after_style` uses it in place of the
+//! before-change style of a target that has none: no record and no rendered previous style
+//! (inserted, moved, shown from `display: none`, or present at the document's first style),
+//! so such a target transitions from it. An element only taken for inserted because the
+//! mutation log overflowed uses it only when it really had no rendered style.
 //! The embedder also calls [`Transitions::tick`] with the frame time, which advances them,
 //! completes them and queues
 //! the `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` events.
@@ -51,9 +66,9 @@
 //! listed properties). `display` transitions only with `allow-discrete`: between `none` and
 //! another value the other value shows for the whole transition, so an element set to
 //! `display: none` stays rendered (its other transitions running) until its `display` transition
-//! ends. An element whose style was `display: none` has no before-change style. Not supported:
-//! `content-visibility`, `@starting-style` (so nothing transitions when an element is shown),
-//! `getAnimations()` and the Web Animations API.
+//! ends. An element whose style was `display: none` has no before-change style: when it is
+//! shown it transitions from its starting style, if it has one. Not supported:
+//! `content-visibility`, `getAnimations()` and the Web Animations API.
 //!
 //! # Generated boxes
 //!
@@ -1680,6 +1695,8 @@ pub(crate) struct BeforeChange {
     noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
     prior: Vec<Option<(u32, crate::SharedStyle)>>,
     prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    starting: HashMap<NodeId, crate::SharedStyle>,
+    starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
 }
 
 /// Before-change styles of elements, and of generated boxes.
@@ -1697,12 +1714,23 @@ impl BeforeChange {
     pub(crate) fn new(
         (noted, noted_pseudo): NotedStyles,
         (prior, prior_pseudo): PriorStyles,
+        (starting, starting_pseudo): NotedStyles,
     ) -> Self {
         BeforeChange {
             noted,
             noted_pseudo,
             prior,
             prior_pseudo,
+            starting,
+            starting_pseudo,
+        }
+    }
+
+    /// The starting style of `t` (CSS Transitions 2 §3.3), when the cascade computed one.
+    fn starting(&self, t: Target) -> Option<&ComputedStyle> {
+        match t.1 {
+            None => self.starting.get(&t.0).map(|s| &**s),
+            Some(w) => self.starting_pseudo.get(&(t.0, w)).map(|s| &**s),
         }
     }
 
@@ -2033,9 +2061,23 @@ impl Transitions {
         let hides = base(Prop::Display) == Some(AnimValue::Display(Display::None));
         // A style with `display: none` (as shown, the animated values applied) is not a
         // before-change style: the element was not rendered.
-        let prev = previous
-            .get(key)
-            .filter(|s| !back && s.display != Display::None);
+        let stored = previous.get(key);
+        let mut prev = stored.filter(|s| !back && s.display != Display::None);
+        // CSS Transitions 2 §3.3: "If an element does not have a before-change style for a
+        // given style change event, the starting style is used instead of the before-change
+        // style to compare with the after-change style to start transitions". Without a record
+        // and without a rendered previous style, the element (or box) was not rendered or not in
+        // the tree at the last style change: inserted, shown, or present at the document's first
+        // style (the spec's `h1` example transitions "when it is initially rendered"). An
+        // element only taken for inserted because the mutation log overflowed uses it only when
+        // it really had no rendered style.
+        let overflow_only = back && !fresh;
+        if prev.is_none()
+            && !self.records.contains_key(&key)
+            && (!overflow_only || stored.is_none_or(|s| s.display == Display::None))
+        {
+            prev = previous.starting(key);
+        }
         let rec = self.records.entry(key).or_default();
         let mut new_after = Vec::with_capacity(tracked.len());
         let mut touched = false;
@@ -2835,6 +2877,51 @@ mod tests {
         tr.forget_dead(&doc);
         assert_eq!(tr.running(), 0);
         assert!(tr.overrides().is_empty());
+    }
+
+    /// Starting styles (`@starting-style`) are computed only for targets with a transition
+    /// style that a starting rule matches, at most `MAX_STARTING_STYLES_PER_PASS` per cascade
+    /// pass, and start transitions only for targets without a before-change style.
+    #[test]
+    fn starting_styles_are_bounded_and_used_without_a_before_change_style() {
+        let sheet = crate::parse_stylesheet(
+            ".a { opacity: 1; transition: opacity 1s } .a::before { content: 'x'; opacity: 1; \
+             transition: opacity 1s } @starting-style { .a, .a::before { opacity: 0 } } \
+             @starting-style { body { opacity: 0 } }",
+            crate::Origin::Author,
+        );
+        let style =
+            |doc: &Document| crate::compute_styles(doc, &[crate::user_agent_stylesheet(), &sheet]);
+        // Two targets per div: 3000 divs want 6000 starting styles; `body` (no transition
+        // style) gets none.
+        let (doc, els) = divs(3000);
+        let mut styles = style(&doc);
+        assert_eq!(
+            styles.starting.len() + styles.pseudo_starting.len(),
+            crate::cascade::MAX_STARTING_STYLES_PER_PASS
+        );
+        let body = doc.node(els[0]).parent().unwrap();
+        assert!(!styles.starting.contains_key(&body));
+        // The after-change style does not see the starting rules.
+        assert_eq!(styles.get(body).unwrap().opacity, 1.0);
+        let mut tr = Transitions::new();
+        tr.after_style(&doc, &mut styles, None);
+        assert_eq!(tr.running(), MAX_RUNNING_PER_DOCUMENT);
+        // The next style change: everything had a before-change style, nothing starts anew.
+        let (doc, _) = divs(2);
+        let mut tr = Transitions::new();
+        let mut styles = style(&doc);
+        tr.after_style(&doc, &mut styles, None);
+        assert_eq!(tr.running(), 4);
+        // Started outside a frame: they start at the first tick.
+        let t0 = Instant::now();
+        tr.tick(t0);
+        tr.tick(t0 + std::time::Duration::from_secs(2));
+        assert_eq!(tr.running(), 0);
+        let mut next = style(&doc);
+        next.keep_before_change(&mut styles);
+        tr.after_style(&doc, &mut next, None);
+        assert_eq!(tr.running(), 0);
     }
 
     /// The transitions of generated boxes count toward the document's cap.
