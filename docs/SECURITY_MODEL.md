@@ -1786,7 +1786,10 @@ indexed apart, so they never apply to after-change styles. A starting style is
 one more cascade of an element or generated box the cascade computes anyway,
 only for one with a transition style that a starting rule matches, at most 4096
 per cascade pass (`MAX_STARTING_STYLES_PER_PASS`; past it, targets get none and
-transition from nothing); they are kept only until the transitions are decided.
+transition from nothing). They are taken when the transitions are decided; the
+restyle that shows the newly animated values (or the full restyle that replaces
+it) computes them again, and those stay until the next decision: one entry per
+element or box, freed nodes pruned, at most about 2 × 4096 at a time.
 A page whose first styles start transitions runs one more rendering update when
 it is installed.
 

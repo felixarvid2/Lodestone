@@ -3009,6 +3009,30 @@ mod tests {
         );
     }
 
+    /// The root element's starting style is blockified like its after-change style: a
+    /// `display` transition from it never shows an inline or table-internal root.
+    #[test]
+    fn the_roots_starting_style_is_blockified() {
+        let (doc, _) = divs(1);
+        let root = doc.document_element().unwrap();
+        for (start, want) in [
+            ("table-row", Display::Block),
+            ("contents", Display::Block),
+            ("inline", Display::Block),
+            ("inline-flex", Display::Flex),
+        ] {
+            let sheet = crate::parse_stylesheet(
+                &format!(
+                    "html {{ transition: display 1s allow-discrete }} \
+                     @starting-style {{ html {{ display: {start} }} }}"
+                ),
+                crate::Origin::Author,
+            );
+            let styles = crate::compute_styles(&doc, &[crate::user_agent_stylesheet(), &sheet]);
+            assert_eq!(styles.starting.get(&root).unwrap().display, want, "{start}");
+        }
+    }
+
     /// The transitions of generated boxes count toward the document's cap.
     #[test]
     fn generated_boxes_count_toward_the_document_cap() {

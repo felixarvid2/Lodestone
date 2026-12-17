@@ -3494,6 +3494,19 @@ fn animate_pseudo(
     has_transition
 }
 
+/// The `display` of the root element's box (CSS Display 3 §2.7): the root is blockified.
+fn root_display(d: Display) -> Display {
+    match d {
+        Display::Inline | Display::InlineBlock | Display::Contents => Display::Block,
+        Display::InlineFlex => Display::Flex,
+        Display::InlineGrid => Display::Grid,
+        Display::InlineGridLanes => Display::GridLanes,
+        Display::InlineTable => Display::Table,
+        d if d.is_table_internal() => Display::Block,
+        d => d,
+    }
+}
+
 /// Of the inherited properties whose after-change values `anim_inherit` holds (an animated
 /// ancestor, see [`Extra::anim_inherit`]), writes the after-change value into `style` where
 /// `cascaded` inherits it: a starting style inherits from its parent's after-change style
@@ -4075,17 +4088,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             style.direction = crate::bidi::auto_direction(doc, el, &mut auto_dir_budget);
         }
         if Some(el) == *root_el {
-            match style.display {
-                Display::Inline | Display::InlineBlock | Display::Contents => {
-                    style.display = Display::Block
-                }
-                Display::InlineFlex => style.display = Display::Flex,
-                Display::InlineGrid => style.display = Display::Grid,
-                Display::InlineGridLanes => style.display = Display::GridLanes,
-                Display::InlineTable => style.display = Display::Table,
-                d if d.is_table_internal() => style.display = Display::Block,
-                _ => {}
-            }
+            style.display = root_display(style.display);
             if previous_rem != style.font_size {
                 *rem_changed = true;
             }
@@ -4133,6 +4136,11 @@ impl<'a, 'o> Pass<'a, 'o> {
                 compute_element_into(
                     &mut ss, &sc, parent, pextra, rem, vp, cq_units, fonts, false,
                 );
+                // The root's box is blockified in its starting style too (the other display
+                // fix-ups, of floats and out-of-flow boxes, are in `compute_element_into`).
+                if Some(el) == *root_el {
+                    ss.display = root_display(ss.display);
+                }
                 inherit_after_change(&mut ss, &sc, parent_anim.as_deref().map(Vec::as_slice));
                 spare.give(sc);
                 Some(ss)
