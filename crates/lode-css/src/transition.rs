@@ -70,6 +70,12 @@
 //! another value the other value shows for the whole transition, so contents set to `hidden`
 //! stay rendered until it ends. An element whose style was `display: none` has no
 //! before-change style: when it is shown it transitions from its starting style, if it has one.
+//! Nor have its descendants (and their generated boxes), which had no style either: the cascade
+//! notes an element shown by an incremental restyle (`StyledDocument::note_shown`),
+//! `after_style` treats everything below it like an inserted subtree, and when starting rules
+//! exist the incremental restyle recomputes the shown subtree (not the `display: none` subtrees
+//! inside it) so that its starting styles are computed. After a full restyle the replaced styles
+//! say the same.
 //! Not supported: `getAnimations()` and the Web Animations API.
 //!
 //! # Generated boxes
@@ -1730,6 +1736,8 @@ pub(crate) struct BeforeChange {
     prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
     starting: HashMap<NodeId, crate::SharedStyle>,
     starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    /// The elements an incremental restyle showed from `display: none`.
+    shown: HashSet<NodeId>,
 }
 
 /// Before-change styles of elements, and of generated boxes.
@@ -1748,6 +1756,7 @@ impl BeforeChange {
         (noted, noted_pseudo): NotedStyles,
         (prior, prior_pseudo): PriorStyles,
         (starting, starting_pseudo): NotedStyles,
+        shown: HashSet<NodeId>,
     ) -> Self {
         BeforeChange {
             noted,
@@ -1756,7 +1765,24 @@ impl BeforeChange {
             prior_pseudo,
             starting,
             starting_pseudo,
+            shown,
         }
+    }
+
+    /// Whether no element can have been shown from `display: none` (see
+    /// [`BeforeChange::was_hidden`]).
+    fn is_empty(&self) -> bool {
+        self.shown.is_empty() && self.prior.is_empty()
+    }
+
+    /// Whether `el` had `display: none` as rendered at the last style change: an incremental
+    /// restyle noted it shown, or the styles a full restyle replaced say so. Not the noted
+    /// before-change styles: an animated restyle can note a style that was never rendered
+    /// (an element starting to hide with a `display` transition).
+    fn was_hidden(&self, el: NodeId) -> bool {
+        self.shown.contains(&el)
+            || matches!(self.prior.get(el.index()),
+                Some(Some((g, s))) if *g == el.generation() && s.display == Display::None)
     }
 
     /// The starting style of `t` (CSS Transitions 2 §3.3), when the cascade computed one.
@@ -1901,7 +1927,7 @@ impl Transitions {
 
     /// Whether [`Transitions::after_style`] has anything to do for `styles`.
     pub fn needs_scan(&self, styles: &StyledDocument) -> bool {
-        styles.has_transitions() || !self.records.is_empty()
+        styles.has_transitions() || !self.records.is_empty() || styles.has_shown()
     }
 
     fn refresh_override(&mut self, t: Target) {
@@ -1974,7 +2000,7 @@ impl Transitions {
         let mut tracked = Vec::new();
         for el in candidates {
             let (connected, fresh, rendered) = if doc.element(el).is_some() {
-                placement(doc, styles, el, &inserted)
+                placement(doc, (styles, &previous), el, &inserted)
             } else {
                 (false, false, false)
             };
@@ -2355,11 +2381,12 @@ impl Transitions {
     }
 }
 
-/// Whether `el` is in the document tree, whether it or an ancestor is in `inserted`, and
-/// whether no ancestor has `display: none` in `styles` (one walk up the tree).
+/// Whether `el` is in the document tree, whether it has no before-change style (it or an
+/// ancestor is in `inserted`, or was `display: none` in the before-change styles and is shown
+/// now), and whether no ancestor has `display: none` in `styles` (one walk up the tree).
 fn placement(
     doc: &Document,
-    styles: &StyledDocument,
+    (styles, previous): (&StyledDocument, &BeforeChange),
     el: NodeId,
     inserted: &HashSet<NodeId>,
 ) -> (bool, bool, bool) {
@@ -2369,9 +2396,19 @@ fn placement(
     let mut cur = Some(el);
     while let Some(n) = cur {
         fresh = fresh || (!inserted.is_empty() && inserted.contains(&n));
-        if n != el && styles.get(n).is_some_and(|s| s.display == Display::None) {
+        let style = styles.get(n);
+        if n != el && style.is_some_and(|s| s.display == Display::None) {
             rendered = false;
         }
+        // Shown from `display: none` (the before-change style as rendered: an element hiding
+        // with a `display` transition was stored with its animated `display`; the after-change
+        // `display` now): neither it nor anything below it had a style at the last style change
+        // (CSS Transitions 2 §3.3).
+        let after_none = match styles.anim_base(n, Prop::Display) {
+            Some(AnimValue::Display(d)) => *d == Display::None,
+            _ => style.is_some_and(|s| s.display == Display::None),
+        };
+        fresh = fresh || (!after_none && !previous.is_empty() && previous.was_hidden(n));
         if n == root {
             return (true, fresh, rendered);
         }

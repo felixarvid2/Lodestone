@@ -1280,7 +1280,10 @@ navigation without user activation: the view only from a sandboxed frame with pl
 `allow-top-navigation` or from an unsandboxed frame that is same-origin with the page (a
 cross-origin frame's script cannot navigate the view this way).
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
-scripts at the next `View::pump`. Caps: 16 frame documents per page run scripts (later ones
+scripts at the next `View::pump`. A script a frame inserts later (from a timer, a listener or a
+promise job) is prepared after that run or event in the frame, with the page's checks (CSP and
+nonces, Trusted Types, SRI and `crossorigin`, `blob:` from the frame's own store, module CORS and
+MIME) under the frame's own policy. Caps: 16 frame documents per page run scripts (later ones
 render without); each frame context has the per-document limits of a page (1000 scripts, 4 MiB
 of source, 5 s of script time while loading, the 1 s per-task deadline, the microtask and console
 caps), counted on its own, so a page with frames can use at most 17 times those. A runaway frame

@@ -2810,13 +2810,17 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   frames inherit the policy in force when they are created (`csp::current`: the build-time
   policy, the head's `<meta>` policies now and what the owner's scripts were checked under),
   not the owner's build-time snapshot (`blob_frames.rs` `*late_meta*`).
-- [ ] (claude session) Scripts a frame inserts from a timer, an event listener or another task
-  after its parse never run: `FrameScript::run` ticks the host but nothing calls
-  `ScriptHost::schedule_inserted` afterwards (the page does, in `cssom.rs`), so the queued
-  elements wait for an async load that may never come. Prepare them after each frame tick as
-  the page does, with the same CSP, Trusted Types and `blob:` checks, and test that a frame's
-  `setTimeout` can insert a classic, a module and a `blob:` script, and that one without its
-  policy's nonce stays blocked.
+- [x] (claude session) Scripts a frame inserts from a timer, an event listener or another task
+  after its parse never run. Done: `FrameScript::run` and `deliver` call
+  `ScriptHost::schedule_inserted` after the frame's tick, `load` and delivered events, as the
+  page does; tests in `iframe_scripts.rs` (classic, inline, module, `blob:`, nonce, inherited
+  `srcdoc` policy, late `<meta>` policy, sandbox, page globals). Left: the wakeup a frame
+  (and the page) reports is computed before inserted scripts are prepared, so a timer an
+  inserted inline script sets is not in it; the next pump still runs it. The `deliver` path
+  has no test of its own (the next frame tick would prepare those scripts anyway). Page and
+  frames prepare inserted scripts after a whole tick, not after each task, so a later timer in
+  the same tick runs before them. `HTMLMetaElement.httpEquiv` is not reflected (use
+  `setAttribute('http-equiv', ...)`).
 - [ ] (claude session) A `<meta>` CSP a script inserts after the build applies to that document's
   scripts, `fetch()` and the frames it creates (`csp::current`), but not to its own
   subresources or `frame-src` checks: `Page::policy` and a frame's `policy` wrap the
@@ -4022,14 +4026,23 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   insertion, CSSOM, `content-visibility`), the parser and the per-pass cap in `lode-css`;
   starting styles and `allow-discrete` in the restyle and relayout fuzzers.
   An element under a `display: none` ancestor does not start from its starting style.
-  Remaining: the descendants of an element shown from `display: none` are not restyled by the
-  change, so they do not transition from their starting styles (they keep their stored style
-  as a before-change style when they are restyled later); a generated box set to
-  `display: none` is not kept rendered by `allow-discrete`. Not checked yet: the first styles
-  are decided when the page is built, so `@starting-style` rules of a `<link>` sheet still
-  loading then probably do not fade elements in at load (the sheet's arrival is a full restyle
-  with the first styles as before-change styles); a test like `async_stylesheets.rs` would
-  tell.
+  Done (claude session, `@starting-style` follow-ups): the descendants of an element shown from
+  `display: none`, and their generated boxes, have no before-change style and transition from
+  their starting styles (the cascade notes the shown element; with starting rules the
+  incremental restyle recomputes the shown subtree, but not the `display: none` subtrees inside
+  it); frame documents too. Tests in `lodestone/tests/starting_style.rs`.
+  Checked: `@starting-style` rules in a `<link>` sheet still loading when the page is built do
+  not fade elements in, even when the sheet arrives before the first paint: the page was styled
+  at build, so the sheet's arrival is a style change with those styles as before-change styles
+  (tests in `async_stylesheets.rs`). A deviation: browsers do not style a page before its
+  render-blocking sheets arrive, so they would fade it in from its starting style. The same goes
+  for any `transition` in such a sheet: it animates from the styles of the build at first paint.
+  Remaining: treating a sheet that arrives before the first paint as part of the first styles
+  (no before-change styles, records dropped); a generated box set to `display: none` is not
+  kept rendered by `allow-discrete`. Seen while testing (before these follow-ups too): a hide
+  with `display` and `allow-discrete` reversed half way by a viewport resize (a full restyle)
+  snaps to its end instead of reversing; a reversal with a sheet change reverses. Test it in
+  `transitions.rs` and find which before-change style the resize path loses.
 - [ ] `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size()` in sizing
   properties: transitions between a length and `auto`, `min-content`, `max-content` or
   `fit-content` when allowed, interpolating through `calc-size()`. Tests for the computed value,
