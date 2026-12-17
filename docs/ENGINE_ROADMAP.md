@@ -151,8 +151,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-overflow: ellipsis`, `line-clamp`, `::first-line`, `initial-letter`, bidi in vertical
   content, relative inline positioning, and more than 10 000 boxes, 20 000 inline items or
   100 000 text bytes in one subtree. Selection and find highlights stay horizontal. Logical
-  properties still resolve as `horizontal-tb`; orthogonal flow sizing (step 3) is next
-  (backlog part 28).
+  properties still resolve as `horizontal-tb`. A vertical box in a horizontal parent is sized
+  with the fallback available size (CSS Writing Modes 4 §7.3.1: the containing block's height,
+  or the viewport's when that is indefinite; `auto` and percentages of its `height`, `min-height`
+  and `max-height` resolve against it; ancestors' `max-height` is not consulted); a horizontal
+  box inside a vertical one is not supported yet (backlog part 28).
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,

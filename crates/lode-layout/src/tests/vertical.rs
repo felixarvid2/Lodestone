@@ -299,7 +299,7 @@ fn the_margins_of_a_vertical_box_do_not_collapse_with_its_children() {
 }
 
 #[test]
-fn a_percentage_height_needs_a_definite_containing_block_height() {
+fn a_percentage_height_resolves_against_the_fallback_available_size() {
     let mode = WritingMode::VerticalLr;
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -312,8 +312,77 @@ fn a_percentage_height_needs_a_definite_containing_block_height() {
         }),
     );
     let t = d.layout();
-    // The body's height is auto: the percentage is `auto`, which fills the viewport height.
-    assert_rect(&t, c, 0.0, 0.0, 50.0, 600.0);
+    // The body's height is auto (indefinite): 50% of the viewport height (600), CSS Writing
+    // Modes 4 section 7.3.1.
+    assert_rect(&t, c, 0.0, 0.0, 50.0, 300.0);
+}
+
+#[test]
+fn a_percentage_height_resolves_against_a_definite_containing_block_height() {
+    let mode = WritingMode::VerticalRl;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut outer = block();
+    outer.height = LPA::Px(200.0);
+    let outer = d.el(body, "div", outer);
+    let c = d.el(
+        outer,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(50.0);
+            s.height = LPA::Percent(50.0);
+        }),
+    );
+    let t = d.layout();
+    assert_rect(&t, c, 0.0, 0.0, 50.0, 100.0);
+}
+
+#[test]
+fn min_and_max_height_percentages_clamp_the_inline_size_of_an_orthogonal_box() {
+    let mode = WritingMode::VerticalLr;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let capped = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(40.0);
+            s.max_height = LPA::Percent(25.0);
+        }),
+    );
+    let floored = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(40.0);
+            s.height = LPA::Px(10.0);
+            s.min_height = LPA::Percent(50.0);
+        }),
+    );
+    let t = d.layout();
+    // 25% and 50% of the 600 px fallback available size.
+    assert_rect(&t, capped, 0.0, 0.0, 40.0, 150.0);
+    assert_rect(&t, floored, 0.0, 150.0, 40.0, 300.0);
+}
+
+#[test]
+fn an_auto_inline_size_leaves_room_for_the_margins_of_an_orthogonal_box() {
+    let mode = WritingMode::VerticalRl;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(40.0);
+            s.margin.top = LPA::Px(30.0);
+            s.margin.bottom = LPA::Px(20.0);
+            s.padding.left = lode_css::LengthPercentage::Px(5.0);
+        }),
+    );
+    let t = d.layout();
+    // 600 (fallback) - 30 - 20 margins.
+    assert_rect(&t, c, 0.0, 30.0, 45.0, 550.0);
 }
 
 #[test]
