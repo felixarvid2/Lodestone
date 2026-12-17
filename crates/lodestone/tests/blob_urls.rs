@@ -398,6 +398,9 @@ add("bad-sri",js("console.log('bad')"),{integrity:"HASH"});
 const gone=js("console.log('revoked')");URL.revokeObjectURL(gone);
 add("revoked",gone);
 add("errors",js("try{null.x}catch(e){console.log('caught')}throw new Error('own')"));
+const dep=js("export const v='dep'");
+add("importer",js(`import {v} from "${dep}";console.log("static "+v);
+    import("${dep}").then(m=>console.log("dynamic "+m.v))`),{type:"module"});
 onerror=m=>{console.log("window "+m);return true};
 </script>"#;
 
@@ -414,16 +417,18 @@ fn blob_scripts(csp: &str, lines: usize) -> Vec<String> {
 fn blob_scripts_run_from_the_own_store_under_csp_types_and_sri() {
     big_stack(|| {
         assert_eq!(
-            blob_scripts("script-src 'unsafe-inline' blob:", 10),
+            blob_scripts("script-src 'unsafe-inline' blob:", 12),
             [
                 "caught",
                 "classic",
+                "dynamic dep",
                 "error bad-sri",
                 "error plain",
                 "error revoked",
                 "error untyped-module",
                 "module true",
                 "ok",
+                "static dep",
                 "untyped",
                 // Same-origin with the document: the error is not muted.
                 "window Error: own (unknown at :1:49)",
@@ -435,11 +440,12 @@ fn blob_scripts_run_from_the_own_store_under_csp_types_and_sri() {
             "default-src 'unsafe-inline' 'self' https://a.test",
         ] {
             assert_eq!(
-                blob_scripts(csp, 9),
+                blob_scripts(csp, 10),
                 [
                     "error bad-sri",
                     "error classic",
                     "error errors",
+                    "error importer",
                     "error module",
                     "error plain",
                     "error revoked",
@@ -479,7 +485,7 @@ fn frames_cannot_run_blob_scripts_of_their_parent() {
 
 /// A page whose rows `#a`, `#b` and `#c` (20 px high each) a `blob:` sheet may colour.
 const BLOB_SHEETS: &str = r##"<style>body{margin:0}div{height:20px}</style>
-<div id=a></div><div id=b></div><div id=c></div>
+<div id=a></div><div id=b></div><div id=c></div><div id=d></div>
 <script>
 const css=(t,type="text/css")=>URL.createObjectURL(new Blob([t],{type}));
 const link=href=>{const l=document.createElement("link");
@@ -489,6 +495,7 @@ const u=css("#a{background:blue}");
 const first=link(u);
 link(css("#b{background:blue}","text/plain"));
 link(css("#c{background:blue}",""));
+link(css("@import url("+css("#d{background:blue}")+");"));
 </script>"##;
 
 fn sheet_page(csp: &str) -> View {
@@ -505,6 +512,7 @@ fn blob_stylesheets_apply_from_the_own_store_under_csp() {
         assert_eq!(pixel(&mut v, 10, 10), BLUE, "text/css");
         assert_eq!(pixel(&mut v, 10, 30), WHITE, "text/plain");
         assert_eq!(pixel(&mut v, 10, 50), BLUE, "no type");
+        assert_eq!(pixel(&mut v, 10, 70), BLUE, "@import");
         // Same-origin with the document: script reads the rules.
         assert!(v.evaluate_script(r#"console.log(first.sheet.cssRules[0].cssText)"#));
         assert_eq!(wait(&mut v, 1), ["#a { background:blue }"]);
@@ -529,6 +537,7 @@ fn blob_stylesheets_apply_from_the_own_store_under_csp() {
             wait(&mut v, 0);
             assert_eq!(pixel(&mut v, 10, 10), WHITE, "{csp}");
             assert_eq!(pixel(&mut v, 10, 50), WHITE, "{csp}");
+            assert_eq!(pixel(&mut v, 10, 70), WHITE, "{csp}");
         }
     })
 }
@@ -746,5 +755,32 @@ fn blob_fonts_load_from_the_own_store_under_csp() {
             (0, 1),
             "'self' and * do not match blob:"
         );
+    })
+}
+
+#[test]
+fn frames_do_not_apply_blob_stylesheets_of_their_parent() {
+    big_stack(|| {
+        // The page applies its own sheet (its top 100 px turn blue); the frame below gets the
+        // same URL in a `<link>` of its markup and stays white (the control, a second frame
+        // whose own `<style>` makes it blue, shows the frame is painted there).
+        let mock = page(
+            r##"<style>body{margin:0}iframe{position:absolute;top:100px;width:100px;height:100px;border:0}</style>
+            <div id=a style="height:100px"></div><script>
+            const mine=URL.createObjectURL(new Blob(["#a{background:blue}body{background:blue}"],{type:"text/css"}));
+            const l=document.createElement("link");l.setAttribute("rel","stylesheet");l.setAttribute("href",mine);
+            document.head.append(l);
+            for(const [left,style] of [[0,""],[100,"body{background:blue}"]]){
+                const f=document.createElement("iframe");f.style.left=left+"px";
+                f.setAttribute("srcdoc",`<link rel=stylesheet href="${mine}"><style>body{margin:0}${style}</style><p>frame`);
+                document.body.append(f);
+            }
+            </script>"##,
+        );
+        let mut v = view(mock, true);
+        wait(&mut v, 0);
+        assert_eq!(pixel(&mut v, 10, 10), BLUE, "the page's own sheet");
+        assert_eq!(pixel(&mut v, 50, 180), WHITE, "the parent's URL in a frame");
+        assert_eq!(pixel(&mut v, 150, 180), BLUE, "the control frame");
     })
 }

@@ -1814,7 +1814,9 @@ document. Rules:
   readable. A new use needs the URL live: the cache keeps the sheets each `<link>` used at
   the last collection, so the link that loaded a sheet keeps it after a revocation, while
   another link, or the same link after it named another URL, gets nothing. A frame's sheets
-  resolve in the frame's own store.
+  resolve in the frame's own store (a frame collects its sheets at its build and again only
+  after a CSSOM mutation, so a link its scripts insert applies only then); the parent's URLs
+  fail there.
 - `@font-face`: the font loader resolves a `blob:` source in the document's own store with
   its origin (a frame's in the frame's store), when the rule's source is tried, after the
   page's CSP (`font-src`, `blob:` only by an explicit scheme source) and the embedder's

@@ -2678,12 +2678,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   after it loaded; other new uses fail (`tests/blob_urls.rs`). The `FrameSheets.base` comment
   now says it is the build-time base. Remaining: `blob:` frames (`frame-src`, the frame
   document taking the blob's origin) and workers; `FontFace` objects with a `blob:` source
-  string. Image fetches after `View::stop`: audited, not reproduced. `cancel_pending` cancels
-  and drains the running jobs, keeps the given-up URLs failed, and drops late results by
-  request id. A new fetch after a stop comes only from a new source: a script insertion
-  (timers keep running by design), a `srcset` choice on resize, or a background first laid
-  out after the stop. Whether a stop should also refuse those is a policy decision still to
-  make; it needs a test with a call count across stop, pump, resize and a frame refresh.
+  string; `blob:` scripts on a view without a transport (the script loaders exist only with
+  a fetcher, so they fail there while `blob:` sheets, fonts and images work). Image fetches after `View::stop`: not reproduced. A test now counts transport
+  starts across a stop with running and queued fetches (more images than the workers, and a
+  CSS background) in a page and in a frame, then pumps, paints, resizes and lets the late
+  answers in: nothing starts again (`http_images.rs`
+  `stop_never_restarts_running_or_queued_image_fetches_in_pages_or_frames`). A fetch after
+  a stop comes only from a new source (a script that sets a new `src`, timers keep running
+  by design, or a `srcset` choice on resize); whether a stop should refuse those too is a
+  policy decision still to make.
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`
