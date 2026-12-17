@@ -1740,10 +1740,14 @@ A document adopts up to 64 sheets totaling 1 MiB.
 
 ### CSS transitions (`lode-css::transition`, `lodestone::transitions`)
 
-A page can start transitions on every element at every style change. At most 64
-transitions run per element and 4096 per document (`MAX_RUNNING_PER_ELEMENT`,
-`MAX_RUNNING_PER_DOCUMENT`); a transition past a cap is not started and the
-property takes its new value at once. A `transition-*` list holds at most 256
+A page can start transitions on every element at every style change, and on its
+`::before`, `::after` and `::marker` boxes. At most 64 transitions run per
+element and per generated box, and 4096 per document, those of generated boxes
+included (`MAX_RUNNING_PER_ELEMENT`, `MAX_RUNNING_PER_DOCUMENT`); a transition
+past a cap is not started and the property takes its new value at once. A
+box's transitions are recorded under its element (an element has at most three
+such boxes) and restyle that element; a box that is no longer generated
+cancels its transitions. A `transition-*` list holds at most 256
 items, a `linear()` easing at most 256 stops, durations and delays are clamped
 to 10^7 s and `steps()` to 10^6 steps. Time comes only from `View::pump(now)`:
 while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
@@ -1751,7 +1755,8 @@ while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
 Each frame restyles only the elements with running transitions (and what
 inherits from them) and relayouts incrementally. In a rendering update only
 the elements it restyled and those with running transitions are examined for new
-transitions (at most 65 536 noted between two updates; more fall back to one
+transitions, each with its generated boxes that have a transition style or a
+record (at most 65 536 elements noted between two updates; more fall back to one
 walk over the document), before the layout: the elements whose animated values
 changed are restyled once more (one incremental restyle of at most
 `MAX_RESTYLE_ROOTS` roots, else one full restyle) and the update lays out once,

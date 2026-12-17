@@ -288,8 +288,10 @@ pub struct HostEvent {
     /// What a `message` event carries (`data`, `origin`, `source`).
     pub message: Option<super::windows::MessageEventInit>,
     /// A transition event's `propertyName` and `elapsedTime` (seconds): the event is a
-    /// `TransitionEvent` (whatever `kind` says), with an empty `pseudoElement`.
+    /// `TransitionEvent` (whatever `kind` says).
     pub transition: Option<(String, f64)>,
+    /// A transition event's `pseudoElement` (`::before`, ...; empty for the element itself).
+    pub pseudo_element: String,
 }
 
 impl HostEvent {
@@ -379,6 +381,7 @@ pub(super) fn create_host_event(
     if let Some((name, elapsed)) = &h.transition {
         st.property_name = name.clone();
         st.elapsed_time = *elapsed;
+        st.pseudo_element.clone_from(&h.pseudo_element);
     }
     if kind == Kind::Keyboard {
         let k = h.key.as_str();

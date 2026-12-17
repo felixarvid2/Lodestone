@@ -2700,7 +2700,7 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 21] = [
+const MARKER_PROPS: [Prop; 26] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2722,6 +2722,12 @@ const MARKER_PROPS: [Prop; 21] = [
     Prop::LetterSpacing,
     Prop::WordSpacing,
     Prop::Content,
+    // The transition properties apply too (CSS Pseudo-Elements 4 §4.4).
+    Prop::TransitionProperty,
+    Prop::TransitionDuration,
+    Prop::TransitionTimingFunction,
+    Prop::TransitionDelay,
+    Prop::TransitionBehavior,
 ];
 
 /// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
@@ -3378,6 +3384,56 @@ pub(crate) fn run_animated(
     run_with_budget(doc, sheets, vp, containers, fonts, true, Some(anim)).0
 }
 
+/// The animations origin of a generated box that can transition (`::before`, `::after`,
+/// `::marker`; see `transition.rs`), as `Pass::visit` applies it to its element: the animated
+/// values of its running transitions replace their properties' values in `ps`, and the
+/// after-change values they replace are kept for `Transitions::after_style`, as are those of the
+/// properties it inherits from an animated element (its element's after-change values) when it
+/// has a transition style. `cascaded` holds its cascaded values, `extra` its element's, `old`
+/// its style before. Notes a transition style and its before-change style; returns whether it
+/// has a transition style.
+fn animate_pseudo(
+    out: &mut StyledDocument,
+    anim: Option<&crate::Overrides>,
+    (el, which): (lode_dom::NodeId, PseudoElement),
+    (ps, cascaded, extra): (&mut ComputedStyle, &Cascaded, &Extra),
+    old: Option<&crate::SharedStyle>,
+) -> bool {
+    let has_transition = ps.transition.is_some();
+    if has_transition {
+        out.note_transitions();
+        if let Some(prev) = old {
+            out.set_pseudo_before_change(el, which, prev.clone());
+        }
+    }
+    let animated = anim.and_then(|a| a.get_pseudo(el, which));
+    let inherited = extra
+        .anim_inherit
+        .as_deref()
+        .filter(|_| has_transition || animated.is_some());
+    if animated.is_none() && inherited.is_none() {
+        return has_transition;
+    }
+    let mut base: Vec<(Prop, crate::AnimValue)> = inherited
+        .into_iter()
+        .flatten()
+        .filter(|(p, _)| matches!(act(cascaded, *p), Act::Inherit))
+        .cloned()
+        .collect();
+    for (p, v) in animated.into_iter().flatten() {
+        if !base.iter().any(|(q, _)| q == p)
+            && let Some(b) = crate::transition::read(ps, *p)
+        {
+            base.push((*p, b));
+        }
+        crate::transition::write(ps, *p, v);
+    }
+    if !base.is_empty() {
+        out.set_pseudo_anim_base(el, which, base);
+    }
+    has_transition
+}
+
 /// [`run`] without style sharing (see [`ShareEntry`]), for the tests that compare the two.
 pub(crate) fn run_unshared(
     doc: &Document,
@@ -3865,9 +3921,17 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
         // The animations origin: running transitions replace their properties' values, and the
         // after-change values they replace are kept for `Transitions::after_style`.
-        if style.transition.is_some() || out.get(el).is_some_and(|p| p.transition.is_some()) {
+        let noted =
+            style.transition.is_some() || out.get(el).is_some_and(|p| p.transition.is_some());
+        if noted {
             out.note_restyled(el);
         }
+        // The generated boxes that had a transition style: the element is examined for them.
+        let mut pseudo_noted = crate::transition::TRANSITION_PSEUDOS.into_iter().any(|w| {
+            pseudos_before
+                .get(w)
+                .is_some_and(|s| s.transition.is_some())
+        });
         if style.transition.is_some() {
             out.note_transitions();
             // The before-change style (the stored one, with the animated values of the last
@@ -4008,7 +4072,9 @@ impl<'a, 'o> Pass<'a, 'o> {
         if let Some(f) = &frame {
             out.set_first_line(el, f.style.clone(), is_first_line_root);
         }
-        // Generated boxes: `::before` and `::after` inherit from this element's style.
+        // Generated boxes: `::before` and `::after` inherit from this element's style. Their
+        // after-change values are recorded again below, when they are animated.
+        out.clear_pseudo_anim_bases(el);
         for which in [
             PseudoElement::Before,
             PseudoElement::After,
@@ -4041,7 +4107,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 &mut *var_budget,
                 &mut *spare,
             );
-            let (ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp), fonts);
+            let (mut ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp), fonts);
             if which == PseudoElement::Backdrop {
                 spare.give(pc);
                 out.keep_pseudo(el, which, ps, pseudos_before.get(which));
@@ -4070,6 +4136,13 @@ impl<'a, 'o> Pass<'a, 'o> {
                     compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp), fonts);
                 out.set_first_line_pseudo(el, which, fps);
             }
+            pseudo_noted |= animate_pseudo(
+                out,
+                *anim,
+                (el, which),
+                (&mut ps, &pc, &extra),
+                pseudos_before.get(which),
+            );
             spare.give(pc);
             out.keep_pseudo(el, which, ps, pseudos_before.get(which));
         }
@@ -4111,6 +4184,13 @@ impl<'a, 'o> Pass<'a, 'o> {
                 spare.give(pc);
                 let (mut ps, _) =
                     compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                pseudo_noted |= animate_pseudo(
+                    out,
+                    *anim,
+                    (el, PseudoElement::Marker),
+                    (&mut ps, &allowed, &extra),
+                    pseudos_before.get(PseudoElement::Marker),
+                );
                 spare.give(allowed);
                 let cost: usize = ps
                     .content
@@ -4366,6 +4446,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                     },
                 );
             }
+        }
+        if pseudo_noted && !noted {
+            out.note_restyled(el);
         }
         if let Some(cascaded) = cascaded {
             spare.give(cascaded);

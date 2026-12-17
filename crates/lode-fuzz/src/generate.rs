@@ -1782,7 +1782,8 @@ p:nth-child(odd of .cap) { text-indent: 4px } [data-k] p { font-size: 12.5px }
 ";
 
 /// `transition` declarations with short durations and delays (some negative) on the common
-/// elements, for the properties the classes of [`RELAYOUT_CSS`] change: added to some
+/// elements and on generated boxes (`::before`, `::after`, `::marker`), for the properties the
+/// classes of [`RELAYOUT_CSS`] change (and a class that takes a `::before` away): added to some
 /// [`relayout_doc`] documents only.
 pub const RELAYOUT_TRANSITION_CSS: &str = "
 p, li, section, article, span, em, b, div { transition: width 40ms linear, margin-bottom 30ms \
@@ -1790,7 +1791,16 @@ p, li, section, article, span, em, b, div { transition: width 40ms linear, margi
 20ms cubic-bezier(.2, 1.6, .8, -.5), opacity 45ms, top 25ms, border-width 20ms, color 30ms, \
 visibility 30ms, margin-left 15ms }
 .op0 { transition: opacity 50ms -20ms }
+.bef::before, .aft::after, .q::before, .cnt::before, li::marker { transition: letter-spacing \
+30ms, color 25ms linear, word-spacing 20ms 5ms, font-size 30ms -5ms, padding-left 20ms }
+.ls::before, .ls::after { letter-spacing: 2.5px } .up::before { color: red; padding-left: 3px }
+.ws::after { word-spacing: 4px } .big::marker { font-size: 22px } .low::before { content: none }
 ";
+
+/// `transition: all` on every element and generated box: added to some [`relayout_doc`]
+/// documents only (and to some documents of the restyle target).
+pub const TRANSITION_ALL_CSS: &str =
+    "*, *::before, *::after, *::marker { transition: all 30ms 5ms linear }";
 
 /// Rules with `:has()` on tagged anchors, which the incremental restyle handles by restyling the
 /// anchors above a change: added to some [`relayout_doc`] documents only.
@@ -1911,7 +1921,7 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     // them, and the frames between edits show the animated values.
     match rng.below(10) {
         0..=2 => s.push_str(RELAYOUT_TRANSITION_CSS),
-        3 => s.push_str("* { transition: all 30ms 5ms linear }"),
+        3 => s.push_str(TRANSITION_ALL_CSS),
         _ => {}
     }
     s.push_str("</style><body");
