@@ -342,3 +342,117 @@ fn indeterminate_matches_a_progress_without_a_usable_value() {
     assert!(matches(&d, junk, ":indeterminate"));
     assert!(!matches(&d, some, ":indeterminate"));
 }
+
+#[test]
+fn list_box_selects_size_rows_and_show_their_options() {
+    let (mut d, b) = body();
+    let lb = el(&mut d, b, "select", &[("size", "3")]);
+    let o1 = el(&mut d, lb, "option", &[]);
+    let o2 = el(&mut d, lb, "option", &[("selected", "")]);
+    let o3 = el(&mut d, lb, "option", &[]);
+    let _ = o1;
+    let mb = el(&mut d, b, "select", &[("multiple", "")]);
+    let m1 = el(&mut d, mb, "option", &[]);
+    let m2 = el(&mut d, mb, "option", &[("selected", "")]);
+    let og = el(&mut d, mb, "optgroup", &[("label", "G")]);
+    let ogopt = el(&mut d, og, "option", &[]);
+    let dd = el(&mut d, b, "select", &[]);
+    let dopt = el(&mut d, dd, "option", &[("selected", "")]);
+    let big = el(&mut d, b, "select", &[("multiple", ""), ("size", "99999")]);
+    let _ = el(&mut d, big, "option", &[]);
+    let st = compute_styles(&d, &[user_agent_stylesheet()]);
+    let s = st.get(lb).unwrap();
+    let expected = 3.0 * 1.2 * s.font_size + 2.0;
+    match s.height {
+        LengthPercentageAuto::Px(h) => assert!((h - expected).abs() < 0.1, "{h} vs {expected}"),
+        ref other => panic!("height is {other:?}"),
+    }
+    assert_eq!(s.line_height, LineHeight::Px(1.2 * s.font_size));
+    assert_eq!(s.padding.top, LengthPercentage::Px(0.0));
+    assert_eq!(s.padding.bottom, LengthPercentage::Px(0.0));
+    assert_eq!(s.padding.left, LengthPercentage::Px(4.0));
+    assert_eq!(s.padding.right, LengthPercentage::Px(4.0));
+    assert_eq!(s.white_space_collapse, WhiteSpace::Normal.collapse());
+    assert_eq!(s.text_wrap_mode, TextWrapMode::Wrap);
+    // Options of a list box are blocks with preserved white space; selected ones are blue
+    // with white text.
+    for o in [o1, o2, o3, m1, m2, ogopt] {
+        let o = st.get(o).unwrap();
+        assert_eq!(o.display, Display::Block);
+        assert_eq!(o.white_space_collapse, WhiteSpace::Pre.collapse());
+        assert_eq!(o.text_wrap_mode, TextWrapMode::Nowrap);
+    }
+    assert_eq!(st.get(og).unwrap().display, Display::Block);
+    let sel = st.get(o2).unwrap();
+    assert_eq!(
+        sel.background_color,
+        Color {
+            r: 51,
+            g: 144,
+            b: 255,
+            a: 255
+        }
+    );
+    assert_eq!(sel.color, Color::WHITE);
+    assert!(st.get(o1).unwrap().background_color.is_transparent());
+    assert_eq!(st.get(o1).unwrap().color, Color::BLACK);
+    // A `multiple` list box is 4 rows high without `size`, and 2 with `size=2`.
+    let four = st.get(mb).unwrap();
+    match four.height {
+        LengthPercentageAuto::Px(h) => {
+            assert!((h - (4.0 * 1.2 * four.font_size + 2.0)).abs() < 0.1)
+        }
+        ref other => panic!("height is {other:?}"),
+    }
+    // `size` is capped at 1000 rows.
+    let big = st.get(big).unwrap();
+    match big.height {
+        LengthPercentageAuto::Px(h) => {
+            assert!(
+                (h - (1000.0 * 1.2 * big.font_size + 2.0)).abs() < 5.0,
+                "{h}"
+            )
+        }
+        ref other => panic!("height is {other:?}"),
+    }
+    // A `size` of 1 without `multiple` is a drop-down: one line, no hint, option hidden.
+    let ddrop = el(&mut d, b, "select", &[("size", "1")]);
+    let dopt1 = el(&mut d, ddrop, "option", &[("selected", "")]);
+    let s1 = compute_styles(&d, &[user_agent_stylesheet()]);
+    assert_eq!(s1.get(ddrop).unwrap().height, LengthPercentageAuto::Auto);
+    assert_eq!(
+        s1.get(ddrop).unwrap().padding.right,
+        LengthPercentage::Px(22.0)
+    );
+    assert_eq!(s1.get(dopt1).unwrap().display, Display::None);
+    assert!(s1.get(dopt1).unwrap().background_color.is_transparent());
+    // A selected option of a drop-down gets no highlight either.
+    assert_eq!(st.get(dopt).unwrap().display, Display::None);
+    assert!(st.get(dopt).unwrap().background_color.is_transparent());
+    // Selecting another option (form state) moves the highlight.
+    assert!(d.set_control_selected(lb, o3));
+    let st2 = compute_styles(&d, &[user_agent_stylesheet()]);
+    assert!(st2.get(o2).unwrap().background_color.is_transparent());
+    assert_eq!(st2.get(o3).unwrap().color, Color::WHITE);
+    // Author rules beat the hints: `display: none` hides an option, `height` and `padding`
+    // win on the select, and `background-color` replaces the highlight.
+    let author = parse_stylesheet(
+        "select { height: 20px; padding: 0 } option.hide { display: none } \
+         option { background-color: yellow }",
+        Origin::Author,
+    );
+    d.set_attribute(o1, "class", "hide");
+    let st3 = compute_styles(&d, &[user_agent_stylesheet(), &author]);
+    assert_eq!(st3.get(o1).unwrap().display, Display::None);
+    assert_eq!(st3.get(lb).unwrap().height, LengthPercentageAuto::Px(20.0));
+    assert_eq!(st3.get(lb).unwrap().padding.left, LengthPercentage::Px(0.0));
+    assert_eq!(
+        st3.get(o3).unwrap().background_color,
+        Color {
+            r: 255,
+            g: 255,
+            b: 0,
+            a: 255
+        }
+    );
+}

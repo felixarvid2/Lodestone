@@ -71,8 +71,12 @@
 //!   native widget. Scripted inputs use the embedder picker and expose file data
 //!   through FormData; a `multipart/form-data` form submission sends the selected files (see the
 //!   `submit` module).
-//! - **Select**: ArrowUp and ArrowDown on a focused drop-down or single-selection list box select
-//!   the previous or next option that is not disabled. There is no pop-up.
+//! - **Select**: ArrowUp and ArrowDown on a focused drop-down or list box select the previous
+//!   or next option that is not disabled. A list box (`multiple`, or `size` above 1) lays out
+//!   its options as rows; a click selects only the option under the pointer, Shift + click
+//!   extends the selection from the anchor (on a `multiple` list box), Ctrl or Meta + click
+//!   toggles it on a `multiple` list box, and Shift + ArrowUp / ArrowDown extends from the
+//!   anchor. There is no pop-up.
 //! - The keys above are consumed: they do not scroll the page. Keys that do nothing in the
 //!   focused control (PageUp, PageDown, ...) still scroll.
 //! - **Caret**: a 1 CSS px wide line in the text colour, as high as the line, painted over the
@@ -523,7 +527,13 @@ impl View {
                     Key::ArrowDown => 1,
                     _ => return false,
                 };
-                self.step_select(node, step);
+                let changed = self.page.as_mut().is_some_and(|p| {
+                    p.document
+                        .step_control_selected(node, step, modifiers.shift)
+                });
+                if changed {
+                    self.control_changed(node);
+                }
                 true
             }
             Control::Text { number: true, .. }
@@ -855,24 +865,59 @@ impl View {
         self.set_range(node, p.min + frac * (p.max - p.min));
     }
 
-    fn step_select(&mut self, select: NodeId, step: isize) {
+    /// The list box `select` and the `option` under the viewport point `(x, y)`, if the
+    /// element `target` is in one: an option of it, or the select's own box (the option row
+    /// under the pointer).
+    fn list_box_at(&self, target: Option<NodeId>, x: f32, y: f32) -> Option<(NodeId, NodeId)> {
+        let page = self.page.as_ref()?;
+        let doc = &page.document;
+        let t = target?;
+        let mut select = None;
+        let mut option = None;
+        for n in std::iter::once(t).chain(doc.ancestors(t).take(MAX_CLICK_ANCESTORS)) {
+            let Some(d) = doc.element(n) else {
+                continue;
+            };
+            if d.namespace != lode_dom::Namespace::Html {
+                continue;
+            }
+            match d.name.as_str() {
+                "option" if option.is_none() => option = Some(n),
+                "select" => {
+                    if !f::select_is_list_box(d) {
+                        return None;
+                    }
+                    select = Some(n);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let select = select?;
+        let option = option
+            .filter(|&o| f::select_of(doc, o) == Some(select))
+            .or_else(|| page.option_at(self.scroll_y, select, x, y))?;
+        Some((select, option))
+    }
+
+    /// A primary press on `option` of the list box `select`: selects it, toggles it with Ctrl
+    /// or Meta, or extends the selection to it with Shift.
+    fn click_list_box(&mut self, select: NodeId, option: NodeId, modifiers: Modifiers) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
         let doc = &mut page.document;
-        let opts = f::options(doc, select);
-        let cur = f::selected_options(doc, select).first().copied();
-        let at = cur.and_then(|c| opts.iter().position(|&o| o == c));
-        let enabled = |o: &&NodeId| !f::is_disabled(doc, **o);
-        let target = match (at, step) {
-            (Some(i), s) if s < 0 => opts[..i].iter().rev().find(enabled).copied(),
-            (Some(i), _) => opts[i + 1..].iter().find(enabled).copied(),
-            (None, s) if s < 0 => opts.iter().rev().find(enabled).copied(),
-            (None, _) => opts.iter().find(enabled).copied(),
+        if f::is_disabled(doc, select) || f::is_disabled(doc, option) {
+            return;
+        }
+        let ok = if modifiers.shift {
+            doc.set_control_range_selected(select, option)
+        } else if modifiers.ctrl || modifiers.meta {
+            doc.toggle_control_selected(select, option)
+        } else {
+            doc.set_control_selected(select, option)
         };
-        if let Some(o) = target
-            && doc.set_control_selected(select, o)
-        {
+        if ok {
             self.control_changed(select);
         }
     }
@@ -881,14 +926,24 @@ impl View {
     /// `(x, y)`: remembers the control, button or label the click will activate and, in a
     /// focused text control, puts the caret at the pointer (a double click selects the word, a
     /// triple click the line) and starts a drag selection.
-    pub(crate) fn forms_press(&mut self, target: Option<NodeId>, x: f32, y: f32) {
+    pub(crate) fn forms_press(
+        &mut self,
+        target: Option<NodeId>,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    ) {
         self.pointer.control_press = None;
         self.pointer.field_drag = None;
+        self.pointer.range_drag = None;
+        if let Some((select, option)) = self.list_box_at(target, x, y) {
+            self.click_list_box(select, option, modifiers);
+            return;
+        }
         let (Some(page), Some(t)) = (self.page.as_ref(), target) else {
             return;
         };
         self.pointer.control_press = click_target(&page.document, t);
-        self.pointer.range_drag = None;
         if classify(&page.document, t) == Some(Control::Range) {
             self.pointer.range_drag = Some(t);
             self.set_range_from_x(t, x);
@@ -1257,6 +1312,55 @@ pub(crate) fn caret_item(
 }
 
 impl Page {
+    /// The `option` row of the list box `select` under the viewport point `(x, y)`, from the
+    /// laid-out option boxes (clipped to the select's padding box).
+    pub(crate) fn option_at(
+        &self,
+        scroll_y: f32,
+        select: NodeId,
+        x: f32,
+        y: f32,
+    ) -> Option<NodeId> {
+        let (dx, dy) = (x, y + scroll_y);
+        if !(dx.is_finite() && dy.is_finite()) {
+            return None;
+        }
+        self.with_paint_tree(scroll_y, |tree| {
+            let (bx, own) = find_node_box(tree.root.as_ref()?, select, Point::default())?;
+            let pad = bx.dimensions.padding;
+            let (px, py) = (own.x - pad.left, own.y - pad.top);
+            let (pw, ph) = (
+                bx.dimensions.content.width + pad.left + pad.right,
+                bx.dimensions.content.height + pad.top + pad.bottom,
+            );
+            if dx < px || dx >= px + pw || dy < py || dy >= py + ph {
+                return None;
+            }
+            let is_option = |n: NodeId| {
+                self.document
+                    .element(n)
+                    .is_some_and(|e| e.namespace == lode_dom::Namespace::Html && e.name == "option")
+            };
+            let mut stack: Vec<(&LayoutBox, Point)> =
+                bx.children.iter().rev().map(|c| (c, own)).collect();
+            while let Some((b, frame)) = stack.pop() {
+                if let Some(n) = b.node
+                    && is_option(n)
+                {
+                    let r = lode_layout::placed_border_box(b, frame);
+                    if dx >= r.x && dx < r.x + r.width && dy >= r.y && dy < r.y + r.height {
+                        return Some(n);
+                    }
+                }
+                let child_frame = lode_layout::content_origin(b, frame);
+                for c in b.children.iter().rev() {
+                    stack.push((c, child_frame));
+                }
+            }
+            None
+        })
+    }
+
     /// The char offsets (nearest cluster boundary, and start of the cluster under the point) of
     /// the viewport point `(x, y)` in the text control `node`, from the layout as painted.
     pub(crate) fn caret_at(

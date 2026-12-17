@@ -42,6 +42,14 @@ struct SelectionAnchor {
     direction: Option<SelectionDirection>,
 }
 
+/// The selection anchor and cursor of a list box `select`: the option a Shift range starts
+/// from, and the option ArrowUp / ArrowDown move from.
+#[derive(Clone, Copy, Debug, Default)]
+struct ListBoxState {
+    anchor: Option<NodeId>,
+    cursor: Option<NodeId>,
+}
+
 /// The edited state of the form controls of one document: values of text fields and
 /// textareas, checkedness of checkboxes and radios, the chosen option of a `select`, and the
 /// caret (a character index into the value) and the selection anchor next to it (the caret is the
@@ -53,6 +61,7 @@ pub struct FormState {
     checked: HashMap<NodeId, bool>,
     // An empty vector is an explicit empty selection, distinct from the HTML default.
     selected: HashMap<NodeId, Vec<NodeId>>,
+    list_box: HashMap<NodeId, ListBoxState>,
     detached_options: HashMap<NodeId, bool>,
     files: std::collections::HashSet<NodeId>,
     edited: Option<(NodeId, String)>,
@@ -72,6 +81,7 @@ impl FormState {
             v.retain(|node| !gone.contains(node));
             !gone.contains(k) && (empty || !v.is_empty())
         });
+        self.list_box.retain(|k, _| !gone.contains(k));
         self.detached_options.retain(|k, _| !gone.contains(k));
         self.edited = self.edited.take().filter(|(n, _)| !gone.contains(n));
         self.carets.retain(|k, _| !gone.contains(k));
@@ -244,16 +254,17 @@ impl Document {
         self.form.checked.insert(node, checked);
     }
 
-    /// Selects `option` in its drop-down or single-selection list box `select`. Returns false,
-    /// changing nothing, when `select` is not one, or `option` is not one of its options or is
-    /// disabled.
+    /// Selects only `option` in `select` (a drop-down, a list box click or its value). Returns
+    /// false, changing nothing, when `select` is not a `select`, or `option` is not one of its
+    /// options or is disabled. A list box also moves its anchor and cursor to `option`.
     pub fn set_control_selected(&mut self, select: NodeId, option: NodeId) -> bool {
         let Some(sd) = self.element(select) else {
             return false;
         };
-        if !html(sd) || sd.name != "select" || has_attr(sd, "multiple") {
+        if !html(sd) || sd.name != "select" {
             return false;
         }
+        let list_box = select_is_list_box(sd);
         if !options(self, select).contains(&option) || is_disabled(self, option) {
             return false;
         }
@@ -267,7 +278,163 @@ impl Document {
                 });
             }
         }
+        if list_box {
+            self.form.list_box.insert(
+                select,
+                ListBoxState {
+                    anchor: Some(option),
+                    cursor: Some(option),
+                },
+            );
+        }
         true
+    }
+
+    /// Toggles `option` in the list box `select` (Ctrl or Meta + click): a `multiple` list box
+    /// adds or removes it, a single-selection list box selects only it. Moves the anchor and
+    /// cursor to `option`. Returns false when `select` is not a list box, or `option` is not
+    /// one of its options or is disabled.
+    pub fn toggle_control_selected(&mut self, select: NodeId, option: NodeId) -> bool {
+        let Some(sd) = self.element(select) else {
+            return false;
+        };
+        if !html(sd) || sd.name != "select" || !select_is_list_box(sd) {
+            return false;
+        }
+        let multiple = has_attr(sd, "multiple");
+        if !options(self, select).contains(&option) || is_disabled(self, option) {
+            return false;
+        }
+        if !multiple {
+            return self.set_control_selected(select, option);
+        }
+        let mut choices = selected_options(self, select);
+        if let Some(i) = choices.iter().position(|&o| o == option) {
+            choices.remove(i);
+        } else {
+            choices.push(option);
+        }
+        self.set_options(select, choices);
+        self.form.list_box.insert(
+            select,
+            ListBoxState {
+                anchor: Some(option),
+                cursor: Some(option),
+            },
+        );
+        true
+    }
+
+    /// Extends the selection of the list box `select` from its anchor to `option` (Shift +
+    /// click or arrow): a `multiple` list box selects every enabled option between them, a
+    /// single-selection list box selects only `option`. The anchor stays where the range
+    /// started and the cursor moves to `option`. Returns false when `select` is not a list box,
+    /// or `option` is not one of its options or is disabled.
+    pub fn set_control_range_selected(&mut self, select: NodeId, option: NodeId) -> bool {
+        let Some(sd) = self.element(select) else {
+            return false;
+        };
+        if !html(sd) || sd.name != "select" || !select_is_list_box(sd) {
+            return false;
+        }
+        let multiple = has_attr(sd, "multiple");
+        let opts = options(self, select);
+        let Some(to) = opts.iter().position(|&o| o == option) else {
+            return false;
+        };
+        if is_disabled(self, option) {
+            return false;
+        }
+        if !multiple {
+            return self.set_control_selected(select, option);
+        }
+        let at = |o: NodeId| opts.iter().position(|&x| x == o);
+        let enabled = |o: NodeId| !is_disabled(self, o);
+        let anchor = self
+            .form
+            .list_box
+            .get(&select)
+            .and_then(|s| s.anchor)
+            .filter(|&a| at(a).is_some() && enabled(a))
+            .or_else(|| {
+                selected_options(self, select)
+                    .into_iter()
+                    .find(|&o| enabled(o))
+            })
+            .unwrap_or(option);
+        let from = at(anchor).unwrap_or(to);
+        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+        let choices: Vec<NodeId> = opts[lo..=hi]
+            .iter()
+            .copied()
+            .filter(|&o| enabled(o))
+            .collect();
+        self.set_options(select, choices);
+        self.form.list_box.insert(
+            select,
+            ListBoxState {
+                anchor: Some(anchor),
+                cursor: Some(option),
+            },
+        );
+        true
+    }
+
+    /// Moves the selection of the focused `select` by `step` enabled options (ArrowUp /
+    /// ArrowDown). A list box moves its cursor, selects only the target, or with `extend`
+    /// (Shift) on a `multiple` list box selects the range from its anchor. Returns whether a
+    /// selection was made; the key is consumed either way.
+    pub fn step_control_selected(&mut self, select: NodeId, step: isize, extend: bool) -> bool {
+        let Some(sd) = self.element(select) else {
+            return false;
+        };
+        if !html(sd) || sd.name != "select" {
+            return false;
+        }
+        let list_box = select_is_list_box(sd);
+        let multiple = has_attr(sd, "multiple");
+        let opts = options(self, select);
+        let cur = if list_box {
+            self.form
+                .list_box
+                .get(&select)
+                .and_then(|s| s.cursor)
+                .filter(|c| opts.contains(c))
+                .or_else(|| selected_options(self, select).first().copied())
+        } else {
+            selected_options(self, select).first().copied()
+        };
+        let at = cur.and_then(|c| opts.iter().position(|&o| o == c));
+        let enabled = |o: NodeId| !is_disabled(self, o);
+        let target = match (at, step) {
+            (Some(i), s) if s < 0 => opts[..i].iter().rev().find(|o| enabled(**o)).copied(),
+            (Some(i), _) => opts[i + 1..].iter().find(|o| enabled(**o)).copied(),
+            (None, s) if s < 0 => opts.iter().rev().find(|o| enabled(**o)).copied(),
+            (None, _) => opts.iter().find(|o| enabled(**o)).copied(),
+        };
+        let Some(o) = target else {
+            return false;
+        };
+        if list_box && extend && multiple {
+            let anchor = self
+                .form
+                .list_box
+                .get(&select)
+                .and_then(|s| s.anchor)
+                .filter(|&a| opts.contains(&a) && enabled(a))
+                .or(cur.filter(|&c| enabled(c)))
+                .unwrap_or(o);
+            self.form.list_box.insert(
+                select,
+                ListBoxState {
+                    anchor: Some(anchor),
+                    cursor: Some(o),
+                },
+            );
+            self.set_control_range_selected(select, o)
+        } else {
+            self.set_control_selected(select, o)
+        }
     }
 
     /// Set selectedness without modifying defaultSelected. Unlike a user
@@ -278,6 +445,7 @@ impl Document {
         }
         let choice = index.and_then(|i| options(self, select).get(i).copied());
         self.set_options(select, choice.into_iter().collect());
+        self.form.list_box.remove(&select);
     }
 
     /// The option.selected setter preserves other choices in a multiple list.
@@ -302,6 +470,7 @@ impl Document {
             choices.push(option)
         }
         self.set_options(select, choices);
+        self.form.list_box.remove(&select);
     }
 
     fn set_options(&mut self, select: NodeId, choices: Vec<NodeId>) {
@@ -755,12 +924,26 @@ pub fn options(doc: &Document, select: NodeId) -> Vec<NodeId> {
     out
 }
 
+/// The largest number of rows a list box `select` shows (`size` is clamped to it).
+pub const MAX_SELECT_ROWS: u32 = 1000;
+
+/// The `size` of a `select` as a positive integer, capped at [`MAX_SELECT_ROWS`].
+fn select_size(d: &ElementData) -> Option<u32> {
+    d.attr("size")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&n| n > 0)
+        .map(|n| n.min(MAX_SELECT_ROWS))
+}
+
 /// A list box (`multiple`, or `size` above 1) rather than a drop-down.
 pub fn select_is_list_box(d: &ElementData) -> bool {
-    has_attr(d, "multiple")
-        || d.attr("size")
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .is_some_and(|n| n > 1)
+    has_attr(d, "multiple") || select_size(d).is_some_and(|n| n > 1)
+}
+
+/// The number of rows a `select` shows: its `size` when positive, else 4 for a `multiple`
+/// list box and 1 for a drop-down. Capped at [`MAX_SELECT_ROWS`].
+pub fn select_display_size(d: &ElementData) -> u32 {
+    select_size(d).unwrap_or(if has_attr(d, "multiple") { 4 } else { 1 })
 }
 
 /// The selected options of `select`: for a drop-down the last option with `selected`, or
@@ -1309,8 +1492,8 @@ pub struct ControlText {
 /// - Text fields: the value (a password as U+2022 bullets), else the `placeholder`.
 /// - `input type=submit|reset|button`: the `value`, else "Submit" / "Reset" / "".
 /// - `textarea`: its text, else the `placeholder`.
-/// - `select`: the label of the first selected option (empty for a list box without a
-///   selection); a list box shows one line, not `size` rows.
+/// - `select`: the label of the first selected option (a drop-down only; a list box lays
+///   out its options as blocks, one line each, see `lode-css` and box generation).
 pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
     let d = doc.element(node)?;
     if !html(d) {
@@ -1372,6 +1555,9 @@ pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
             })
         }
         "select" => {
+            if select_is_list_box(d) {
+                return None;
+            }
             let label = selected_options(doc, node)
                 .first()
                 .map(|&o| option_label(doc, o))
@@ -1574,9 +1760,12 @@ impl Document {
             });
         }
         self.commit_text_edit(node);
-        if self.is_element(node, "select") && !self.form.detached_options.is_empty() {
-            for option in options(self, node) {
-                self.form.detached_options.remove(&option);
+        if self.is_element(node, "select") {
+            self.form.list_box.remove(&node);
+            if !self.form.detached_options.is_empty() {
+                for option in options(self, node) {
+                    self.form.detached_options.remove(&option);
+                }
             }
         }
         if let Some(chosen) = self.form.selected.remove(&node) {
@@ -1975,6 +2164,118 @@ mod tests {
         let m1 = el(&mut d, s4, "option", &[("selected", "")]);
         let m2 = el(&mut d, s4, "option", &[("selected", "")]);
         assert_eq!(selected_options(&d, s4), vec![m1, m2]);
+    }
+
+    #[test]
+    fn list_box_rows_and_selection_rules() {
+        let (mut d, r) = root();
+        let rows = |d: &Document, n: NodeId| d.element(n).map(select_display_size).unwrap();
+        let lb = |d: &Document, n: NodeId| d.element(n).map(select_is_list_box).unwrap();
+        let s0 = el(&mut d, r, "select", &[]);
+        assert_eq!(rows(&d, s0), 1);
+        assert!(!lb(&d, s0));
+        let s1 = el(&mut d, r, "select", &[("size", "1")]);
+        assert_eq!(rows(&d, s1), 1);
+        assert!(!lb(&d, s1));
+        let s2 = el(&mut d, r, "select", &[("size", "2")]);
+        assert_eq!(rows(&d, s2), 2);
+        assert!(lb(&d, s2));
+        let sm = el(&mut d, r, "select", &[("multiple", "")]);
+        assert_eq!(rows(&d, sm), 4);
+        assert!(lb(&d, sm));
+        let sm1 = el(&mut d, r, "select", &[("multiple", ""), ("size", "1")]);
+        assert_eq!(rows(&d, sm1), 1);
+        assert!(lb(&d, sm1));
+        let smx = el(
+            &mut d,
+            r,
+            "select",
+            &[("multiple", ""), ("size", "99999999")],
+        );
+        assert_eq!(rows(&d, smx), MAX_SELECT_ROWS);
+        let sbad = el(&mut d, r, "select", &[("size", "abc")]);
+        assert_eq!(rows(&d, sbad), 1);
+        assert!(!lb(&d, sbad));
+        let sneg = el(&mut d, r, "select", &[("size", "-3")]);
+        assert_eq!(rows(&d, sneg), 1);
+        assert!(!lb(&d, sneg));
+
+        // A multiple list box toggles and extends the selection; disabled options are skipped.
+        let m = el(&mut d, r, "select", &[("multiple", "")]);
+        let o1 = el(&mut d, m, "option", &[("value", "1")]);
+        let o2 = el(&mut d, m, "option", &[("value", "2")]);
+        let o3 = el(&mut d, m, "option", &[("value", "3"), ("disabled", "")]);
+        let o4 = el(&mut d, m, "option", &[("value", "4")]);
+        assert!(d.set_control_selected(m, o1));
+        assert_eq!(selected_options(&d, m), vec![o1]);
+        assert!(d.toggle_control_selected(m, o2));
+        assert_eq!(selected_options(&d, m), vec![o1, o2]);
+        assert!(d.toggle_control_selected(m, o1));
+        assert_eq!(selected_options(&d, m), vec![o2]);
+        // The anchor is `o1` (the last clicked), so the range `o1..=o4` skips `o3`.
+        assert!(d.set_control_range_selected(m, o4));
+        assert_eq!(selected_options(&d, m), vec![o1, o2, o4]);
+        assert!(!d.toggle_control_selected(m, o3), "disabled");
+        assert!(!d.set_control_range_selected(m, o3), "disabled");
+        // Arrow keys select one option without Shift and extend from the anchor with Shift.
+        assert!(d.set_control_selected(m, o1));
+        assert!(d.step_control_selected(m, 1, false));
+        assert_eq!(selected_options(&d, m), vec![o2]);
+        assert!(d.step_control_selected(m, 1, true));
+        assert_eq!(selected_options(&d, m), vec![o2, o4]);
+        assert!(d.step_control_selected(m, -1, false));
+        assert_eq!(selected_options(&d, m), vec![o2]);
+        assert!(d.step_control_selected(m, -1, false));
+        assert_eq!(selected_options(&d, m), vec![o1]);
+        assert!(!d.step_control_selected(m, -1, false));
+        assert_eq!(selected_options(&d, m), vec![o1]);
+
+        // A single-selection list box selects one option (a click, Ctrl or Shift + click,
+        // a range and the arrow keys all leave one selected).
+        let s = el(&mut d, r, "select", &[("size", "3")]);
+        let a = el(&mut d, s, "option", &[("value", "a")]);
+        let b = el(&mut d, s, "option", &[("value", "b")]);
+        let c = el(&mut d, s, "option", &[("value", "c")]);
+        assert!(selected_options(&d, s).is_empty());
+        assert!(d.set_control_selected(s, b));
+        assert_eq!(selected_options(&d, s), vec![b]);
+        assert!(d.toggle_control_selected(s, c));
+        assert_eq!(selected_options(&d, s), vec![c]);
+        assert!(d.set_control_range_selected(s, a));
+        assert_eq!(selected_options(&d, s), vec![a]);
+        assert!(d.step_control_selected(s, 1, false));
+        assert_eq!(selected_options(&d, s), vec![b]);
+        assert!(d.step_control_selected(s, 1, true));
+        assert_eq!(selected_options(&d, s), vec![c]);
+
+        // Every selected option of a list box is submitted; a single-selection list box
+        // submits only its one selected option.
+        let f = el(&mut d, r, "form", &[]);
+        let fm = el(&mut d, f, "select", &[("name", "m"), ("multiple", "")]);
+        let p1 = el(&mut d, fm, "option", &[("value", "1")]);
+        let _p2 = el(&mut d, fm, "option", &[("value", "2")]);
+        let p3 = el(&mut d, fm, "option", &[("value", "3")]);
+        assert!(d.set_control_selected(fm, p1));
+        assert!(d.toggle_control_selected(fm, p3));
+        let fs = el(&mut d, f, "select", &[("name", "s"), ("size", "3")]);
+        let q1 = el(&mut d, fs, "option", &[("value", "x")]);
+        let q2 = el(&mut d, fs, "option", &[("value", "y"), ("selected", "")]);
+        assert_eq!(selected_options(&d, fs), vec![q2]);
+        assert_eq!(
+            pairs(&d, f, None),
+            vec![p("m", "1"), p("m", "3"), p("s", "y")]
+        );
+        assert!(d.set_control_selected(fs, q1));
+        assert_eq!(
+            pairs(&d, f, None),
+            vec![p("m", "1"), p("m", "3"), p("s", "x")]
+        );
+        // A reset drops the list box state and restores the attributes.
+        d.reset_control(fm);
+        assert!(
+            selected_options(&d, fm).is_empty(),
+            "reset restores attributes"
+        );
     }
 
     #[test]

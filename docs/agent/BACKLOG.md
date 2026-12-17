@@ -2347,10 +2347,22 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   or placeholder within `min-*` / `max-*` and a `textarea`'s auto height fits its lines. `select`
   is always sized to its selected option (no separate fixed width). Tests:
   `lode-css/tests/form_states.rs`, `lodestone/tests/form_controls.rs`.
-- [ ] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
+- [x] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
   `multiple`), each option on its own line, selected options highlighted, and click, Shift+click,
   Ctrl+click and arrow-key selection through the `lodestone` input API; form submission sends every
   selected option. Layout, pixel and submission tests.
+  Done: `lode-dom::forms` `select_is_list_box`, `select_display_size` (`MAX_SELECT_ROWS` 1000),
+  `selected_options` (only `multiple` keeps several selected; a list box has no implicit
+  selection), `toggle_control_selected`, `set_control_range_selected` and
+  `step_control_selected` (anchor and cursor per select); `lode-css` presentational hints give
+  a list box `line-height: 1.2`, `height: calc(<rows * 1.2>em + 2px)`, `padding: 0 4px`,
+  `white-space: normal`, its options and optgroups `display: block` (`white-space: pre` on
+  options) and selected options `background-color: #3390ff; color: #fff`, all below author rules;
+  `control_text` returns none for a list box so box generation lays its options out; `lodestone`
+  clicks (plain, Shift + click, Ctrl/Meta + click), Shift + arrows and form submission of every
+  selected option. Not done: list box scrolling (options past the rows are clipped), optgroup
+  labels. Tests: `lode-dom/src/forms.rs`, `lode-css/tests/form_states.rs`,
+  `lode-layout/src/tests/forms.rs`, `lodestone/tests/select_list_box.rs`.
 - [x] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,
   `min`/`max`/`step`, `minlength`/`maxlength` and `type=email|url` make a control invalid;
   `:valid`/`:invalid` (and `:user-valid`/`:user-invalid` after interaction) match; an implicit or

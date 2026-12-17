@@ -1,6 +1,6 @@
 //! Form controls (HTML §15.5): the content a control paints comes from its attributes, a
-//! checkbox or radio button is a replaced box with a mark, a select is a box with its selected
-//! option's label and an arrow.
+//! checkbox or radio button is a replaced box with a mark, a drop-down select is a box with its
+//! selected option's label and an arrow, and a list box lays out one block per option.
 //!
 //! The fake text system makes every character 8px wide and every line 19.2px tall at 16px.
 
@@ -291,10 +291,57 @@ fn select_shows_the_selected_option_or_the_first() {
         b.replaced.and_then(|r| r.control),
         Some(ControlMark::SelectArrow { disabled: false })
     );
-    // A `multiple` list box has no implicit selection and no arrow.
-    let b = layout_control("select", &[("multiple", "")], |_| {}, opts(None));
-    // Empty, but still one line high (a no-break space).
-    assert_eq!(line_texts(&b), ["\u{a0}"]);
+    // A `multiple` list box has no implicit selection and no arrow: it lays out one block
+    // line per option (the styles of the options come from the presentational hints).
+    let opts = |sel: Option<usize>| {
+        move |d: &mut Doc, n: NodeId| {
+            for (i, label) in ["One", "Two", "Three"].into_iter().enumerate() {
+                let attrs: Vec<(&str, &str)> = if sel == Some(i) {
+                    vec![("selected", "")]
+                } else {
+                    vec![]
+                };
+                let st = ComputedStyle {
+                    display: Display::Block,
+                    line_height: LineHeight::Px(16.0),
+                    ..ComputedStyle::default()
+                };
+                let o = control(d, n, "option", &attrs, st);
+                d.text(o, label);
+            }
+        }
+    };
+    let b = layout_control(
+        "select",
+        &[("multiple", ""), ("size", "3")],
+        |s| s.height = LPA::Px(50.0),
+        opts(None),
+    );
+    assert!(b.lines.is_empty());
+    let lines: Vec<Vec<String>> = b.children.iter().map(line_texts).collect();
+    assert_eq!(
+        lines,
+        [
+            vec!["One".to_owned()],
+            vec!["Two".to_owned()],
+            vec!["Three".to_owned()]
+        ]
+    );
+    assert!(
+        b.children
+            .iter()
+            .all(|c| c.dimensions.content.height == 16.0)
+    );
+    assert!(b.replaced.is_none());
+    // A single-selection list box (`size` above 1) lays out its options the same way; no
+    // option is selected when none has `selected`.
+    let b = layout_control(
+        "select",
+        &[("size", "3")],
+        |s| s.height = LPA::Px(50.0),
+        opts(None),
+    );
+    assert_eq!(b.children.len(), 3);
     assert!(b.replaced.is_none());
 }
 

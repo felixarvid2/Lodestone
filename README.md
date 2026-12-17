@@ -133,12 +133,16 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   with scripting on, clicks, mouse moves, keys, focus, `submit` and `reset` reach listeners and `on*` attributes and `preventDefault` cancels the default action. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
 - Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
-  `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
+  `<button>` and `<select>` (a drop-down, or a list box with `multiple` or `size` above 1: N rows
+  high, 4 by default with `multiple`, each option on its own line, selected options highlighted
+  in blue) are drawn from their attributes, and `:checked`, `:disabled`,
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
   edited: typing, Backspace / Delete, arrows, Home / End, a caret placed by click, selection inside
   fields (Shift + keys, drag, double click, Ctrl + A / C / X), long values scrolling, `maxlength`, `readonly`, a
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
-  the arrow keys change a select's option (no pop-up). Forms submit: a submit button (click, Enter,
+  a click on a list box option selects it, Shift + click extends and Ctrl + click toggles it, and
+  the arrow keys change a select's option (Shift + arrows extend in a list box; no pop-up). Forms
+  submit: a submit button (click, Enter,
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
   (`application/x-www-form-urlencoded`, `text/plain` or `multipart/form-data` with the files chosen
   through the host picker, 1 MiB at most) through the view's `Fetcher`, with
@@ -150,9 +154,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `target` or `<base target>` names an `<iframe name>` of the page loads in that frame; every other
   target navigates this view. Forms inside frame documents submit too (buttons, Enter, Space,
   `requestSubmit()`), under the frame's own `form-action`, `allow-forms` and the frame link rules
-  for their target; `<base target>` also applies to links of the page and of frames. Not supported: IME, undo, spellcheck, a
+  for their target; `<base target>` also applies to links of the page and of frames. A list box
+  submits every selected option. Not supported: IME, undo, spellcheck, a
   clipboard API (copy is an event, paste is `InputEvent::Text`), bidi-aware caret movement in
-  fields, list boxes (`multiple`, `size` above 1), the select pop-up, built-in `date` / `time` /
+  fields, the select pop-up, list box scrolling and `<optgroup>` labels, built-in `date` / `time` /
   colour / file pickers (`date` and `time` are drawn as text, `color` as a swatch and `file` as a
   disabled-looking button; with scripting, a click on a file input and `showPicker()` ask the
   host through `WebRequest::Picker`, and without a host nothing happens), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and

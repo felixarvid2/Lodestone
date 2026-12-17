@@ -2895,6 +2895,15 @@ fn is_block_container(d: Display) -> bool {
 /// approximation. Values are positive integers (zero and garbage fall back to the default) and
 /// are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`].
 ///
+/// A list box `select` (`multiple`, or `size` above 1; HTML §4.10.7, §15.5.5) gets its display
+/// size from `size` (default 4 with `multiple`, capped at
+/// [`lode_dom::forms::MAX_SELECT_ROWS`]): `height: calc(<rows * 1.2>em + 2px)` (its border),
+/// `line-height: 1.2`, `padding: 0 4px` (no arrow room) and `white-space: normal` (so white
+/// space between options generates no line). Its `option` and `optgroup` children show as blocks
+/// (`display: block`, below any author rule, so an author `display: none` still hides them)
+/// with `white-space: pre` on the options; a selected option is highlighted in blue
+/// (`background-color: #3390ff; color: #fff`), also below author rules.
+///
 /// Table attributes (HTML §15.3.8): `<table cellspacing>` is `border-spacing`, `<table cellpadding>`
 /// is the padding of the `td`/`th` cells whose nearest `table` ancestor it is (read by walking up
 /// from the cell), and `width`/`height` of `table`, `td` and `th` (and `width` of `col`) are
@@ -2956,9 +2965,50 @@ fn presentational_hint_css(
                 f64::from(rows) * 1.2
             ));
         }
+        "select" if html => {
+            if lode_dom::forms::select_is_list_box(data) {
+                let rows = lode_dom::forms::select_display_size(data);
+                css.push_str(&format!(
+                    "line-height:1.2;height:calc({}em + 2px);padding:0px 4px;white-space:normal;",
+                    f64::from(rows) * 1.2
+                ));
+            }
+        }
+        "option" | "optgroup" if html && list_box_select(doc, el, data.name.as_str()).is_some() => {
+            css.push_str("display:block;");
+            if data.name == "option" {
+                css.push_str("white-space:pre;");
+                if lode_dom::forms::option_is_selected(doc, el) {
+                    css.push_str("background-color:#3390ff;color:#fff;");
+                }
+            }
+        }
         _ => {}
     }
     css
+}
+
+/// The list box `select` that owns the `option` / `optgroup` `el`, if any.
+fn list_box_select(
+    doc: &lode_dom::Document,
+    el: lode_dom::NodeId,
+    name: &str,
+) -> Option<lode_dom::NodeId> {
+    let select = match name {
+        "option" => lode_dom::forms::select_of(doc, el)?,
+        "optgroup" => {
+            let p = doc.node(el).parent()?;
+            doc.element(p)
+                .filter(|e| e.namespace == lode_dom::Namespace::Html && e.name == "select")
+                .map(|_| p)?
+        }
+        _ => return None,
+    };
+    let sd = doc.element(select)?;
+    (sd.namespace == lode_dom::Namespace::Html
+        && sd.name == "select"
+        && lode_dom::forms::select_is_list_box(sd))
+    .then_some(select)
 }
 
 /// The declarations of [`presentational_hint_css`].

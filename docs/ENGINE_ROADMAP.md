@@ -2328,14 +2328,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to the content box; a textarea shows its text, wrapped; an empty
   control keeps one line (a no-break space). Checkbox and radio are replaced boxes
   (`ReplacedContent::control`) painted with a check or dot from rounded rects and discs, accent blue
-  when checked, grey when disabled; a select draws a four-row arrow (`BoxExtra::Decor`). A select shows
-  the last `selected` option, else the first that is not disabled. Selectors: `:checked`, `:disabled`,
+  when checked, grey when disabled; a drop-down select draws a four-row arrow (`BoxExtra::Decor`).
+  A drop-down select shows the last `selected` option, else the first that is not disabled (list
+  boxes are part 6 below). Selectors: `:checked`, `:disabled`,
   `:enabled` (including a disabled `fieldset` except its first `legend`), `:placeholder-shown`,
   `:default`, `:indeterminate` (radio groups without a checked member, `progress` without `value`),
   `:read-only`, `:read-write` (also `contenteditable`), `:required`, `:optional`, all from the
   attributes. Hit testing reports the controls like any element. Caps: see "Form controls" in
-  SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
-  drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
+  SECURITY_MODEL.md. Not done: the drop-down pop-up, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
   borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
   `:valid` / `:invalid` / `:in-range`, `:user-valid`. `field-sizing: fixed | content` (CSS UI 4, not
   inherited) is parsed, computed and serialized: with `content` on `input`, `textarea` or
@@ -2390,6 +2390,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `change` events, visual-line caret movement in a wrapped
   textarea, caret blink, a pop-up for select, multiple selection (caret placement, selection and
   scrolling of fields: part 4, below).
+- Form controls, phase C part 6 (list boxes: `<select multiple>` and `<select size=N>` with N > 1;
+  `lode_dom::forms`, `lode-css` presentational hints, `box_gen`, `crates/lodestone/src/forms.rs`):
+  **Done** (partial). A list box (`select_is_list_box`) is `select_display_size` rows high (`size`
+  when positive, else 4 with `multiple`, capped at `MAX_SELECT_ROWS` 1000; `size` 1 without
+  `multiple` and `size` 0 or garbage are drop-downs): its `height` presentational hint is
+  `calc(<rows * 1.2>em + 2px)` (box-sizing border-box), with `line-height: 1.2`,
+  `padding: 0 4px` (no arrow room) and `white-space: normal` so white space between options
+  generates no line. Its `option` and `optgroup` children show as blocks below author rules
+  (`display: block`, `white-space: pre` on options: each option is one line, clipped by the UA
+  `overflow: hidden`), and selected options get `background-color: #3390ff; color: #fff`
+  (`presentational_hint_css`, also below author rules; a selection change logs a `selected`
+  attribute mutation, so the persistent highlight moves on the normal dirty-tracking restyle).
+  `control_text` returns none for a list box, so box generation lays the options out as blocks.
+  The selection state keeps an anchor and cursor per select: a click on an option selects only it,
+  Shift + click extends from the anchor on a `multiple` list box (a single-selection list box
+  selects only the clicked option), Ctrl or Meta + click toggles it on a `multiple` list box,
+  ArrowUp / ArrowDown move the selection (skipping disabled options) and Shift + arrows extend
+  the range on a `multiple` list box; disabled selects and options ignore clicks and keys; the
+  keys are consumed. A list box has no implicit first selection; a single-selection list box
+  still keeps only one selected option (`selected_options`, `set_control_selected`,
+  `toggle_control_selected`, `set_control_range_selected`, `step_control_selected`), and form
+  submission sends every selected non-disabled option of a `multiple` list box in tree order.
+  Not done: scrolling the list box (options past its rows are clipped, not scrolled), the
+  active-option outline and typeahead, Home / End / PageUp / PageDown, `<optgroup>` labels and
+  the drop-down pop-up. Tests: `lode-dom/src/forms.rs`, `lode-css/tests/form_states.rs`,
+  `lode-layout/src/tests/forms.rs`, `crates/lodestone/tests/select_list_box.rs`.
 - Form controls, phase C part 4 (caret from the pointer, selection in fields and field scrolling,
   `crates/lodestone/src/forms.rs`, `FormState` anchor in `lode_dom::forms`): **Done** (partial). A primary
   press in a focused text field or textarea puts the caret at the nearest grapheme cluster boundary of the

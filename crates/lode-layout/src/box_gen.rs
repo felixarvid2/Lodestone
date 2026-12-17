@@ -1262,7 +1262,16 @@ impl Builder<'_> {
             return;
         }
         self.counters.borrow_mut().enter_frame();
-        self.generated(parent, PseudoElement::Before, style, alpha, out);
+        // A list box `select` renders only its `option` and `optgroup` children (HTML
+        // §15.5.5): its text children and generated content paint nothing.
+        let list_box = self.doc.element(parent).is_some_and(|e| {
+            e.namespace == lode_dom::Namespace::Html
+                && e.name == "select"
+                && lode_dom::forms::select_is_list_box(e)
+        });
+        if !list_box {
+            self.generated(parent, PseudoElement::Before, style, alpha, out);
+        }
         let closed = self.closed_details(parent);
         // The styles of the text children, made for the first one: every text child of
         // `parent` gets the same ones, so they share one allocation.
@@ -1273,7 +1282,10 @@ impl Builder<'_> {
             .filter(|&c| closed.is_none_or(|s| s == Some(c)))
         {
             match self.doc.data(c) {
-                NodeData::Text(_) => self.push_text(c, parent, style, alpha, &mut text, out),
+                NodeData::Text(_) if !list_box => {
+                    self.push_text(c, parent, style, alpha, &mut text, out)
+                }
+                NodeData::Text(_) => {}
                 NodeData::Element(e) => {
                     let Some(cs) = self.styles.shared(c) else {
                         continue;
@@ -1286,7 +1298,9 @@ impl Builder<'_> {
                 _ => {}
             }
         }
-        self.generated(parent, PseudoElement::After, style, alpha, out);
+        if !list_box {
+            self.generated(parent, PseudoElement::After, style, alpha, out);
+        }
         self.counters.borrow_mut().exit_frame();
     }
 

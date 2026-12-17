@@ -1562,6 +1562,20 @@ arithmetic with no loop whose length depends on the input (a tiny `step` over a 
 but finite value, never a long computation); a range value is stored as text of at most about 330
 characters (inside the 2000-character `MAX_CONTROL_CHARS` budget). A slider drag reads one layout box
 per pointer move. File inputs have no filesystem access. Only the host can supply picker bytes.
+Part 6 (list boxes; `lode_dom::forms`, `lode-css` hints, `crates/lodestone/src/forms.rs`): the
+height hint is at most `MAX_SELECT_ROWS` (1000) rows and a row is one option box, so the box tree
+(and the layout's existing caps and budgets) bound the work; `select_is_list_box` and
+`select_display_size` parse one attribute. Option selection scans at most `MAX_SCAN_NODES` (512)
+options per query, so options beyond the cap are not selected, highlighted or submitted; the
+presentational hint of each option calls `option_is_selected` (one scan of at most 512 nodes), so
+style computation costs at most the node count times 512 (linear in the nodes, like the
+`:indeterminate` radio query); the `background-color` and `color` hints add no allocation. A
+click on a list box walks the layout tree's boxes under the select once (iterative, no recursion,
+finite point checked) and selects at most 512 options (`set_control_range_selected`); the anchor
+and cursor are two node ids per select in `FormState` (bounded by the node count). Disabled
+selects and options ignore clicks and arrow keys. The `selected` highlight depends only on the
+form state and adds no new cap; a selection change records the same `selected` attribute
+mutations as before.
 See "Host devices and pickers" for limits and multipart handling.
 
 ### Text selection (`lodestone`)
