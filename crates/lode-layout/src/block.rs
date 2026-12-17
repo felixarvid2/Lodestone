@@ -987,6 +987,12 @@ pub(crate) struct BlockLayout<'a, T> {
     /// The parent tracks of the subgrid boxes being laid out, innermost last
     /// ([`crate::grid::SubgridContext`]).
     pub subgrid: std::cell::RefCell<Vec<crate::grid::SubgridContext>>,
+    /// The height of the initial containing block: the inline size an auto-height vertical box
+    /// takes when its containing block has no definite height (see [`crate::vertical`]).
+    pub icb_height: f32,
+    /// Greater than 0 while the transposed copy of a vertical box is laid out: the block cache
+    /// is bypassed (its entries are keyed by boxes of the real tree).
+    pub vertical_depth: Cell<u32>,
     /// Inline box fragments this layout pass may still create
     /// ([`crate::inline::MAX_INLINE_BOX_FRAGMENTS`]).
     pub inline_box_budget: Cell<usize>,
@@ -1188,7 +1194,7 @@ pub(crate) fn horizontal_edges(style: &ComputedStyle, cbw: f32) -> f32 {
 
 /// CSS 2.1 §10.3.3 for a tentative `width` (`None` is `auto`): the used content
 /// width and the resolved left/right margins.
-fn solve_width(
+pub(crate) fn solve_width(
     cbw: f32,
     edges: f32,
     width: Option<f32>,
@@ -1470,12 +1476,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
+        if matches!(flow, Flow::Normal)
+            && b.style.writing_mode.is_vertical()
+            && let Some(result) = self.layout_vertical(b, cb, y, incoming)
+        {
+            return result;
+        }
         let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
             self.flow_content(b, &mut state, y);
             self.finish_and_position(b, state, y)
         };
+        let cacheable = self.vertical_depth.get() == 0;
         if matches!(flow, Flow::Normal)
+            && cacheable
             && let Some(leaf) = crate::block_cache::own_frame(self, b)
         {
             let local = || pass(0.0);
@@ -1496,6 +1510,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             };
         }
         if matches!(flow, Flow::Normal)
+            && cacheable
             && let Some(blocks) = self.cache.and_then(|cache| cache.blocks.as_ref())
             && crate::block_cache::container_root(self, b)
         {

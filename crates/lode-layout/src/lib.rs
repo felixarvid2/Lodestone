@@ -61,7 +61,7 @@
 //! Not supported in milestone 1: `clear` and float containment, //! `colspan` / `rowspan` and collapsed borders in tables,
 //! `list-style-position: inside`, list images, painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
-//! elements are ignored; `inline-block` boxes are painted), bidi and vertical writing modes. `min-*` / `max-*`
+//! elements are ignored; `inline-block` boxes are painted), bidi and vertical inline flow (the vertical block flow is in [`vertical`]). `min-*` / `max-*`
 //! sizes and `box-sizing` apply to block and inline-block boxes.
 
 mod aspect;
@@ -93,6 +93,7 @@ mod table_grid;
 mod text_system;
 mod text_transform;
 mod timing;
+mod vertical;
 mod whitespace;
 
 #[cfg(test)]
@@ -661,6 +662,8 @@ pub(crate) fn layout_images<T: TextSystem>(
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
             subgrid: Default::default(),
+            icb_height: viewport.height,
+            vertical_depth: std::cell::Cell::new(0),
         };
         // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the
         // initial containing block (the viewport at the canvas origin).

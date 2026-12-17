@@ -99,6 +99,7 @@ In place or being built:
     `MAX_FONT_SIZE` (10 000 px), and the synthetic float counts towards `MAX_FLOATS` (dropped
     when the list is full). A cap is created once per inline formatting context, never grows a
     block's height, and exists only in left-to-right text without bidi. **Implemented**
+  - Vertical writing modes: a vertical block container is laid out through a transposed copy of its subtree, made once per layout; a subtree of more than 10 000 boxes (`lode_layout::vertical::MAX_VERTICAL_BOXES`) or deeper than `MAX_DEPTH` is laid out horizontally instead.
   - Floats: at most 128 floats laid out per block formatting context (`lode_layout::block::MAX_FLOATS`); further
     ones are laid out in flow like a block. Each float is placed by scanning the floats laid out
     before it in that block, so one block spends at most 128 x 128 placement steps; a move down
