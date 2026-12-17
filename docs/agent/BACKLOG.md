@@ -2435,7 +2435,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   sandbox: only self and descendants, the view with `allow-top-navigation(-by-user-activation)`,
   a new view with `allow-popups` plus `allow-popups-to-escape-sandbox` (`frames::Sandbox`, `View::activate_frame_link`). Tests:
   `form_targets.rs`.
-- [ ] (claude session) Submit forms inside frame documents and `POST` into frames. Today a
+- [x] (claude session) Submit forms inside frame documents and `POST` into frames. Today a
   frame's submit buttons, implicit submission and `requestSubmit` do nothing, and a page `POST`
   whose target names a frame navigates the view. Needs: a frame navigation that carries a body
   and an `Origin` header through the frame loader (never stored for reload), the frame's own CSP
@@ -2444,6 +2444,26 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   links (self and descendants; the view only with `allow-top-navigation`; `_blank` refused
   without `allow-popups` and `allow-popups-to-escape-sandbox` and otherwise the current-view rule), and `<base target>` for forms and
   links. Tests through `lodestone`.
+  Done: a frame's submit button (click, Enter, Space), implicit submission and script
+  `requestSubmit()` / `submit()` submit under `allow-forms` (new `Sandbox::forms`, inherited),
+  the frame's own `form-action`, static validation and a cancelable `submit` in the frame's
+  context. Targets go through `View::frame_destination`, now shared with frame links; a script
+  submission has no user activation (the view only with plain `allow-top-navigation`, or from an
+  unsandboxed frame same-origin with the page). A `POST`
+  into a frame (page or frame) rides on the frame navigation (`frames::FrameForm`) with the
+  submitter's `Origin` and `form-action` on redirects, its body taken when the load starts; a
+  frame's submission to the view carries the frame's `Origin` and policy
+  (`HistoryEntry::form_source`). `<base target>` for links and forms of the page and frames.
+  Security review fixes: cookie site context of a frame navigation or unsafe-method request
+  also judges its initiator (cross-site or opaque: no cookies), a cross-site top-level `POST`
+  withholds Lax cookies (`SiteContext::CrossSiteUnsafeNavigation`), and a key on a frame
+  element a script focused is not a user activation (`Page::user_frame_focus`).
+  Tests: `form_frames.rs`, `form_targets.rs`. Remaining: editing, toggling, reset and labels
+  inside frame documents; file selections in frame forms; user activation for script
+  submissions in frames (#417's mechanism is not consulted: a click handler's `requestSubmit()`
+  is treated as unactivated, so `allow-top-navigation-by-user-activation` does not reach the
+  view from it); a script submission into an ancestor frame by name or `_parent` from a
+  cross-origin unsandboxed frame is allowed (as for links, HTML "familiar with").
 - [x] (claude session) Restrict named-frame targets of frame links to frames the source may
   navigate (HTML "choose a navigable" with "familiar with" and "allowed to navigate"): today an
   unsandboxed frame of any origin can navigate any `<iframe name>` of the page by name
@@ -2675,6 +2695,26 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   workers (each with its own origin and CSP check), and `Blob` request bodies for `fetch` and XHR.
   From the review of the frame work: the comment on `FrameSheets.base` goes stale when a
   frame's `<base>` changes, and image fetches can start again after `View::stop`.
+  Done (claude session): `Blob`/`File` request bodies were already in place (type default,
+  1 MiB cap, a non-safelisted type forces a preflight; `script_fetch.rs`
+  `binary_uploads_*` and `binary_request_limits_*`; a gap test for the untyped default, an XHR
+  preflight and the 1 MiB blob cap, which keeps every blob body under the request cap). Classic and module scripts (and
+  imports), stylesheets (and `@import`) and `@font-face` resolve `blob:` URLs in the
+  document's own store only (frames in theirs), under `script-src`/`style-src`/`font-src`
+  with an explicit `blob:` source, the embedder policy, the caps, the type rules and SRI;
+  the result is same-origin with the document. A link keeps a sheet whose URL is revoked
+  after it loaded; other new uses fail (`tests/blob_urls.rs`). The `FrameSheets.base` comment
+  now says it is the build-time base. Remaining: `blob:` frames (`frame-src`, the frame
+  document taking the blob's origin) and workers; `FontFace` objects with a `blob:` source
+  string; `blob:` scripts on a view without a transport (the script loaders exist only with
+  a fetcher, so they fail there while `blob:` sheets, fonts and images work). Image fetches after `View::stop`: not reproduced. A test now counts transport
+  starts across a stop with running and queued fetches (more images than the workers, and a
+  CSS background) in a page and in a frame, then pumps, paints, resizes and lets the late
+  answers in: nothing starts again (`http_images.rs`
+  `stop_never_restarts_running_or_queued_image_fetches_in_pages_or_frames`). A fetch after
+  a stop comes only from a new source (a script that sets a new `src`, timers keep running
+  by design, or a `srcset` choice on resize); whether a stop should refuse those too is a
+  policy decision still to make.
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`

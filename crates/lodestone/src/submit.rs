@@ -24,13 +24,35 @@
 //! override the form's `action`, `method` and `enctype`. The method is `get` (default and for
 //! every unknown value) or `post`; `dialog` is not supported (refused). The action is resolved
 //! against the document base URL; an empty or missing action is the document URL. The target is
-//! the submitter's `formtarget`, else the form's `target` (`<base target>` is not read): a `GET`
-//! whose target names an `<iframe name>` of the page (`View::named_frame`; the keywords never
-//! do) loads in that frame, after the CSP `form-action` check, through every check of a frame
-//! navigation (URL policy and mixed content, `frame-src`, `X-Frame-Options`, the embedder's
-//! policy, the caps); see the `frames` module. Every other submission (a `POST`, `_self`,
-//! `_parent`, `_top`, `_blank`, an unknown name) navigates this view, so a form never opens
-//! another view. Only `http`, `https`, `file` (when
+//! the submitter's `formtarget`, else the form's `target`, else the `target` of the document's
+//! first `<base target>`: a submission whose target names an `<iframe name>` of the page
+//! (`View::named_frame`; the keywords never do) loads in that frame, after the CSP `form-action`
+//! check, through every check of a frame navigation (URL policy and mixed content, `frame-src`,
+//! `X-Frame-Options`, the embedder's policy, the caps); see the `frames` module. A `POST` there
+//! carries its body and the page's `Origin` through the frame loader once (see below). Every
+//! other submission (`_self`, `_parent`, `_top`, `_blank`, an unknown name) navigates this view,
+//! so a form never opens another view.
+//!
+//! **Forms in frame documents.** A submit button of a frame's document submits on a click
+//! (press and release on it), on Enter or Space while it has focus, and Enter in a one-line
+//! field, checkbox or radio button there is implicit submission (the same default-button rule);
+//! a frame script's `form.submit()` and `requestSubmit()` are planned in the frame and carried
+//! out at the next pump. Reset buttons, labels and toggles of a frame do nothing. In order: the
+//! frame's sandbox must have `allow-forms` (else `FormSubmissionBlocked` with `Sandboxed`, and
+//! no validation or `submit` event), static validation (an invalid form does not submit; no
+//! `invalid` event, no message), the cancelable `submit` event in the frame's context (nothing
+//! is submitted while the frame's scripts have not run yet), the plan from the frame's document,
+//! base URL and Referrer Policy, then the frame's own CSP `form-action`. The target is resolved
+//! by the frame link rules (`View::frame_destination`): the frame itself and its descendants,
+//! by name an ancestor or a same-origin frame (a sandboxed frame only itself and its
+//! descendants), the view only with `allow-top-navigation` (or `-by-user-activation` for a click
+//! or key; a script's submission has no activation, so it reaches the view only with plain
+//! `allow-top-navigation`, or from an unsandboxed frame same-origin with the page), and `_blank` only with `allow-popups` and
+//! `allow-popups-to-escape-sandbox`, where it navigates the view under the `_top` rule. Anything
+//! else does nothing. A blocked submission is reported with the page's `<iframe>` (the
+//! outermost one on the way) as `form`. A `POST` sends the frame's `Origin` (`null` when
+//! opaque), into a frame or to the view, and its redirects are checked against the frame's
+//! `form-action`. Only `http`, `https`, `file` (when
 //! enabled for the view) and `about:blank` are navigated to; `javascript:` (never run),
 //! `mailto:`, `data:` and any other scheme are refused with
 //! [`ViewEvent::FormSubmissionBlocked`](crate::ViewEvent::FormSubmissionBlocked), and the page
@@ -61,6 +83,9 @@
 //!   anything is sent). Files are read under the same budget, so reading stops early.
 //! - **Redirects** after a `POST`: 301 and 302 become `GET`, 303 becomes `GET`, 307 and 308 keep
 //!   `POST` and the body (the redirect driver of `lode-net`); the body is dropped with the method.
+//! - **Into a frame**: the body rides on the frame's navigation and is taken out when the load
+//!   starts, so any later load of that frame is a `GET`; every redirect hop is checked against
+//!   the submitter's `form-action` too.
 //! - **History**: the body is never stored. The committed history entry holds the final URL, so
 //!   reload, back and forward re-request it with `GET` and **never re-submit** the form. (After
 //!   a `POST` that was not redirected this fetches the action URL with `GET`, which a server may
@@ -75,8 +100,8 @@
 //! without `for`, the first labelable descendant. A checkbox toggles and a radio is checked, a
 //! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
 //! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
-//! labeled elements; a `POST` into a frame; forms inside frame documents (they do not submit);
-//! `<input type=image>` coordinates; `dirname`; file names of file controls in
+//! labeled elements; editing, toggling, reset and labels inside frame documents (their forms
+//! submit what the attributes and scripts set); `<input type=image>` coordinates; `dirname`; file names of file controls in
 //! the urlencoded and `text/plain` encodings (left out there); charsets other than UTF-8.
 
 use lode_dom::forms::{self as f, FormEnctype, FormMethod};
@@ -84,6 +109,7 @@ use lode_dom::{Document, NodeId};
 use lode_js::dom::fetch::{FormFiles, FormFilesError, FormPart, MAX_FORM_PARTS, encode_form_data};
 use lode_net::form;
 use lode_net::limits::MAX_REQUEST_BODY_BYTES;
+use std::sync::Arc;
 
 use crate::{HistoryEntry, NavTarget, NavigationCause, NodeHandle, Source, Url, View, ViewEvent};
 
@@ -118,6 +144,8 @@ pub enum SubmissionBlocked {
     /// A file control of a `multipart/form-data` submission has a selection whose files can no
     /// longer be read (scripting ended for the page). Refused rather than sent without them.
     FilesUnavailable,
+    /// The form is in a sandboxed frame document without `allow-forms`.
+    Sandboxed,
 }
 
 impl std::fmt::Display for SubmissionBlocked {
@@ -144,6 +172,9 @@ impl std::fmt::Display for SubmissionBlocked {
             }
             SubmissionBlocked::FilesUnavailable => {
                 fm.write_str("the files selected in the form are no longer available")
+            }
+            SubmissionBlocked::Sandboxed => {
+                fm.write_str("the form is in a sandboxed frame without allow-forms")
             }
         }
     }
@@ -219,7 +250,7 @@ pub(crate) fn labeled_control(doc: &Document, label: NodeId) -> Option<NodeId> {
 pub(crate) enum Plan {
     /// The entry to navigate to and the submission's target (the submitter's `formtarget`,
     /// else the form's `target`), trimmed.
-    Navigate(HistoryEntry, Option<String>),
+    Navigate(Box<HistoryEntry>, Option<String>),
     Blocked(SubmissionBlocked),
 }
 
@@ -236,6 +267,7 @@ const _: () = assert!(lode_js::dom::fetch::MAX_REQUEST_BODY_BYTES == MAX_REQUEST
 pub(crate) fn plan(
     doc: &Document,
     document_url: &Url,
+    referrer_url: &Url,
     base: &Url,
     form_node: NodeId,
     submitter: Option<NodeId>,
@@ -325,11 +357,74 @@ pub(crate) fn plan(
             entry = HistoryEntry::new(url, Source::Url);
         }
     }
-    entry.referrer = crate::referrer::navigation_referrer(doc, form_node, document_url, policy);
+    entry.referrer = crate::referrer::navigation_referrer(doc, form_node, referrer_url, policy);
     let target = over("formtarget")
         .or_else(|| attr(form_node, "target"))
-        .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned());
-    Plan::Navigate(entry, target)
+        .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned())
+        .or_else(|| base_target(doc));
+    Plan::Navigate(Box::new(entry), target)
+}
+
+/// The `target` of the document's first `<base>` element that has one, trimmed (HTML
+/// "get an element's target"): the target of links and forms that have none of their own.
+pub(crate) fn base_target(doc: &Document) -> Option<String> {
+    let root = doc.document_element()?;
+    doc.descendants(root)
+        .take(f::MAX_SCAN_NODES)
+        .find_map(|n| {
+            let e = doc.element(n)?;
+            if e.namespace != lode_dom::Namespace::Html || e.name != "base" {
+                return None;
+            }
+            e.attr("target")
+        })
+        .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned())
+}
+
+/// What implicit submission (Enter in the field `node`) submits: the form and its default
+/// button, or no submitter for a form without one that has at most one field blocking implicit
+/// submission. `None` when nothing is submitted (no form owner, a disabled default button,
+/// several blocking fields).
+pub(crate) fn implicit_submission(
+    doc: &Document,
+    node: NodeId,
+) -> Option<(NodeId, Option<NodeId>)> {
+    let form_node = f::form_owner(doc, node)?;
+    let controls = f::form_controls(doc, form_node);
+    let default = controls
+        .iter()
+        .copied()
+        .find(|&c| button_kind(doc, c) == Some(ButtonKind::Submit));
+    if let Some(b) = default {
+        return (!f::is_disabled(doc, b)).then_some((form_node, Some(b)));
+    }
+    let blockers = controls
+        .iter()
+        .filter(|&&c| {
+            doc.element(c)
+                .and_then(f::input_type)
+                .is_some_and(|t| t.is_text_field())
+        })
+        .count();
+    (blockers <= 1).then_some((form_node, None))
+}
+
+/// Static validation of a frame document's form (HTML "statically validate the constraints"):
+/// whether it may be submitted. `novalidate` and `formnovalidate` skip it. A frame shows no
+/// validation message and fires no `invalid` event; the submission just does not happen.
+fn frame_form_valid(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> bool {
+    if doc
+        .element(form)
+        .is_some_and(|e| e.attr("novalidate").is_some())
+        || submitter
+            .and_then(|n| doc.element(n))
+            .is_some_and(|e| e.attr("formnovalidate").is_some())
+    {
+        return true;
+    }
+    f::form_controls(doc, form)
+        .into_iter()
+        .all(|id| !doc.will_validate(id) || doc.validity_flags(id) == 0)
 }
 
 /// The `multipart/form-data` body (HTML §4.10.21.8) of the entry list: the native list with the
@@ -507,6 +602,7 @@ impl View {
         let plan = plan(
             &page.document,
             &page.url,
+            &page.url,
             &page.base,
             form_node,
             submitter,
@@ -529,17 +625,25 @@ impl View {
                     });
                     return;
                 }
-                // A `GET` whose target names an iframe of the page loads in that frame, through
-                // every check of a frame navigation (URL policy and mixed content, `frame-src`,
-                // `X-Frame-Options`, the embedder's policy, the caps).
-                if entry.submission.is_none()
-                    && let Some(path) = target.as_deref().and_then(|t| self.named_frame(t))
+                // A target that names an iframe of the page loads in that frame (a `POST` with
+                // its body and the page's `Origin`), through every check of a frame navigation
+                // (URL policy and mixed content, `frame-src`, `X-Frame-Options`, the embedder's
+                // policy, the caps).
+                if let Some(path) = target.as_deref().and_then(|t| self.named_frame(t))
+                    && let Some(page) = &self.page
                 {
+                    let mut entry = *entry;
+                    let form = crate::frames::FrameForm {
+                        body: entry.submission.take(),
+                        origin: page.origin.clone(),
+                        csp: Arc::clone(&page.csp),
+                        url: page.url.clone(),
+                    };
                     let referrer = entry.referrer.map(|r| *r);
-                    self.navigate_frame(&path, entry.url, referrer, false);
+                    self.navigate_frame(&path, entry.url, referrer, false, Some(form));
                     return;
                 }
-                self.request(NavigationCause::FormSubmit, NavTarget::Push(entry));
+                self.request(NavigationCause::FormSubmit, NavTarget::Push(*entry));
             }
             Plan::Blocked(reason) => {
                 self.events.push_back(ViewEvent::FormSubmissionBlocked {
@@ -589,31 +693,150 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let doc = &page.document;
-        let Some(form_node) = f::form_owner(doc, node) else {
+        if let Some((form_node, submitter)) = implicit_submission(&page.document, node) {
+            self.submit_form(form_node, submitter);
+        }
+    }
+
+    /// A click (or Enter or Space) on the button `node` of the frame document at `path`: a
+    /// submit button submits its form (see the module documentation). Reset and plain buttons
+    /// do nothing in a frame. `activated`: the user's own action (a click, or a key on an
+    /// element the user focused); otherwise the rules of a script's submission apply.
+    pub(crate) fn activate_frame_button(&mut self, path: &[NodeId], node: NodeId, activated: bool) {
+        let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
             return;
         };
-        let controls = f::form_controls(doc, form_node);
-        let default = controls
-            .iter()
-            .copied()
-            .find(|&c| button_kind(doc, c) == Some(ButtonKind::Submit));
-        if let Some(b) = default {
-            if !f::is_disabled(doc, b) {
-                self.submit_form(form_node, Some(b));
-            }
+        let doc = frame.document();
+        if f::is_disabled(doc, node) {
             return;
         }
-        let blockers = controls
-            .iter()
-            .filter(|&&c| {
-                doc.element(c)
-                    .and_then(f::input_type)
-                    .is_some_and(|t| t.is_text_field())
-            })
-            .count();
-        if blockers <= 1 {
-            self.submit_form(form_node, None);
+        if let (Some(ButtonKind::Submit), Some(form_node)) =
+            (button_kind(doc, node), f::form_owner(doc, node))
+        {
+            self.submit_frame_form(path, form_node, Some(node), activated);
+        }
+    }
+
+    /// Enter in the field `node` of the frame document at `path`: implicit submission.
+    pub(crate) fn frame_implicit_submit(&mut self, path: &[NodeId], node: NodeId, activated: bool) {
+        let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
+            return;
+        };
+        if let Some((form_node, submitter)) = implicit_submission(frame.document(), node) {
+            self.submit_frame_form(path, form_node, submitter, activated);
+        }
+    }
+
+    /// Submits `form_node` of the frame document at `path`: the sandbox's `allow-forms` first
+    /// (no validation, no `submit` event without it), static validation, then the `submit`
+    /// event in the frame's own context (canceled, or the frame's scripts not run yet: nothing
+    /// is submitted), then the plan.
+    fn submit_frame_form(
+        &mut self,
+        path: &[NodeId],
+        form_node: NodeId,
+        submitter: Option<NodeId>,
+        activated: bool,
+    ) {
+        let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
+            return;
+        };
+        if !frame.sandbox().allows_forms() {
+            self.frame_form_blocked(path, SubmissionBlocked::Sandboxed);
+            return;
+        }
+        if !frame_form_valid(frame.document(), form_node, submitter) {
+            return;
+        }
+        use lode_js::dom::{HostEvent, HostTarget};
+        let event = HostEvent {
+            submitter,
+            ..HostEvent::new("submit", true, true)
+        };
+        if self.frame_dispatch_ready(path, HostTarget::Node(form_node), &event) != Some(true) {
+            return;
+        }
+        // A listener may have changed or removed the form.
+        let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
+            return;
+        };
+        if !frame.document().contains(form_node) {
+            return;
+        }
+        // File controls of a frame have no selection here; a selection the frame's realm
+        // holds is refused by `multipart` rather than sent empty.
+        let plan = frame.plan_submission(form_node, submitter, None, Ok(FormFiles::default()));
+        self.apply_frame_form_plan(path, plan, activated);
+    }
+
+    fn frame_form_blocked(&mut self, path: &[NodeId], reason: SubmissionBlocked) {
+        // The form is not a node of the page: the page's `<iframe>` it is in stands for it.
+        if let Some(&iframe) = path.first() {
+            self.events.push_back(ViewEvent::FormSubmissionBlocked {
+                form: NodeHandle::of(iframe),
+                reason,
+            });
+        }
+    }
+
+    /// Carries out a frame document's submission plan: `allow-forms`, the frame's CSP
+    /// `form-action`, then the target, chosen by the rules of the frame's links (see
+    /// `View::frame_destination`): the frame itself or one of its descendants, an ancestor or
+    /// a same-origin frame it may navigate, the view only with `allow-top-navigation` (or
+    /// `allow-top-navigation-by-user-activation` for a user's click or key, `activated`), and
+    /// `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where it navigates
+    /// the view under the same rule as `_top` (a form never opens another view). Anything
+    /// else does nothing.
+    pub(crate) fn apply_frame_form_plan(&mut self, path: &[NodeId], plan: Plan, activated: bool) {
+        let (mut entry, target) = match plan {
+            Plan::Navigate(entry, target) => (*entry, target),
+            Plan::Blocked(reason) => {
+                self.frame_form_blocked(path, reason);
+                return;
+            }
+        };
+        let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
+            return;
+        };
+        let sandbox = frame.sandbox();
+        if !sandbox.allows_forms() {
+            self.frame_form_blocked(path, SubmissionBlocked::Sandboxed);
+            return;
+        }
+        if !frame.allows_form_action(&entry.url) {
+            self.frame_form_blocked(path, SubmissionBlocked::ContentSecurityPolicy);
+            return;
+        }
+        let mut form = frame.form_source();
+        // Without user activation (a script's submission) a sandboxed frame reaches the view
+        // only with plain `allow-top-navigation`, an unsandboxed one only when it is
+        // same-origin with the page (no frame-busting by a cross-origin frame's script).
+        let top = if activated {
+            sandbox.allows_top_navigation()
+        } else if sandbox.active {
+            sandbox.allows_scripted_top_navigation()
+        } else {
+            self.page
+                .as_ref()
+                .is_some_and(|p| frame.origin().same_origin(&p.origin))
+        };
+        let dest = match self.frame_destination(path, target.as_deref(), false) {
+            Some(crate::pointer::FrameDest::Frame(dest)) => Some(dest),
+            Some(crate::pointer::FrameDest::View) if top => None,
+            Some(crate::pointer::FrameDest::NewView) if top => None,
+            _ => return,
+        };
+        form.body = entry.submission.take();
+        match dest {
+            Some(dest) => {
+                let referrer = entry.referrer.take().map(|r| *r);
+                self.navigate_frame(&dest, entry.url, referrer, false, Some(form));
+            }
+            None => {
+                entry.submission = form.body.take();
+                entry.form_source = Some(Box::new(form));
+                self.request(NavigationCause::FormSubmit, NavTarget::Push(entry));
+            }
         }
     }
 

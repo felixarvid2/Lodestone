@@ -1796,6 +1796,61 @@ fn binary_request_limits_and_policy_denials_precede_transport() {
 }
 
 #[test]
+fn blob_bodies_keep_the_size_type_default_and_preflight_rules_for_fetch_and_xhr() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/bin", 200, &[], b"ok")
+            .respond(API, 200, &[ORIGIN], b"");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const xhr=(url,body)=>new Promise(res=>{
+              const x=new XMLHttpRequest();x.open("POST",url);
+              x.onload=()=>res("load");x.onerror=()=>res("error");
+              try{x.send(body)}catch(e){res(e.name)}
+            });
+            const out=[];
+            // A blob itself holds at most 1 MiB: no blob body can pass the request body cap.
+            try{new Blob([new Uint8Array(1048576),"x"]);out.push("made")}catch(e){out.push(e.name)}
+            const untyped=new Blob(["u"]);
+            await fetch("/bin",{method:"POST",body:untyped});
+            out.push(await xhr("/bin",untyped));
+            out.push(await xhr("https://b.test/api",new Blob(["x"],{type:"application/json"})));
+            out.push(await xhr("https://b.test/api",new File(["y"],"f",{type:"text/plain"})));
+            console.log(out.join(" "));
+          })().catch(e=>console.log(e.name,e.message))
+        "#,
+        );
+        // The JSON blob forces a preflight the server does not answer: the request fails.
+        assert_eq!(result, ["QuotaExceededError load error load"]);
+        let calls = mock.calls();
+        let bin: Vec<_> = calls.iter().filter(|c| c.url.path() == "/bin").collect();
+        assert_eq!(
+            bin.len(),
+            2,
+            "the over-cap blob never reaches the transport"
+        );
+        for call in bin {
+            assert_eq!(call.body.as_deref(), Some(&b"u"[..]));
+            assert_eq!(call.content_type, None, "an untyped blob sends no type");
+        }
+        let api: Vec<_> = calls
+            .iter()
+            .filter(|c| c.url.as_str() == API)
+            .map(|c| (c.method, c.content_type.clone()))
+            .collect();
+        assert_eq!(
+            api,
+            [
+                (Method::Options, None),
+                (Method::Post, Some("text/plain".to_owned())),
+            ]
+        );
+    });
+}
+
+#[test]
 fn local_csp_reports_keep_policy_status_and_limited_samples_without_sending() {
     big_stack(|| {
         let mock = Arc::new(MockFetcher::new());

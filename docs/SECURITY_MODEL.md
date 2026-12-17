@@ -807,8 +807,9 @@ documents is not consulted, by design).
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
-  `blob:`, other `about:`) is blocked. The image loader alone resolves `blob:` URLs, in the
-  document's own store, without `check_request` (see `blob:` URLs below).
+  `blob:`, other `about:`) is blocked. The image, script and font loaders and the sheet
+  cache alone resolve `blob:` URLs, in the document's own store, without `check_request`
+  (see `blob:` URLs below).
 - Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
   count, so `http://host:25/` is blocked).
 - Non-canonical URLs: a URL whose serialization parses to a different URL (the `url` crate is
@@ -911,8 +912,12 @@ documents is not consulted, by design).
   the initiator when that is missing; no context at all counts as a top-level navigation).
   Sites are scheme plus full host (no public suffix list), so subdomains of one registrable
   domain count as different sites: this blocks more than a browser, never less. A top-level
-  navigation started from another site (`Request::initiator`) withholds `SameSite=Strict`
-  cookies. Redirect hops are evaluated one by one, so a cross-site hop of a subresource gets
+  navigation started from another site (`Request::initiator`, an opaque one included) withholds
+  `SameSite=Strict` cookies, and with an unsafe method (a form `POST`) also `Lax` ones (and
+  those without `SameSite`): only `SameSite=None` goes. A frame navigation (a frame's form
+  submission included) or any unsafe-method request whose initiator is of another site than
+  its URL, or opaque, is third-party whatever the top-level site, so a cross-site or sandboxed
+  frame's `POST` to the page's site carries no cookies. Redirect hops are evaluated one by one, so a cross-site hop of a subresource gets
   and sets nothing. `SameSite=None` is accepted only with `Secure` and is also blocked as a
   third-party cookie; a missing `SameSite` is `Lax`. A `Secure` cookie is neither set from nor
   sent over `http:`, and an `http:` response cannot overwrite one. **Public suffixes**: no list
@@ -1251,12 +1256,19 @@ allow a token. A named target of any frame link (sandboxed or not) is followed o
 the link's document is familiar with: the frame itself, an ancestor or descendant, or a frame
 whose current document is same-origin with the link's (opaque origins match only themselves); a
 name that finds any other frame does nothing, so a cross-origin frame (an ad) cannot replace
-another frame of the page by name. `allow-forms` needs nothing (a frame cannot submit forms), and the
-CSP `sandbox` directive is not honoured. A frame has no storage and
+another frame of the page by name. A sandboxed frame submits forms only with `allow-forms`
+(inherited like the other tokens; without it a click or key on a submit button validates
+nothing and fires no `submit` event, a script's `requestSubmit()` fires its own event in the
+frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`), and its submissions follow the link rules above
+for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame has no storage and
 no `document.cookie`. Its requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
-for are dropped (`javascript:` URLs throw).
+for are dropped (`javascript:` URLs throw), except form submissions (`form.submit()`,
+`requestSubmit()`), which the view carries out at the next pump under the frame's own rules, as a
+navigation without user activation: the view only from a sandboxed frame with plain
+`allow-top-navigation` or from an unsandboxed frame that is same-origin with the page (a
+cross-origin frame's script cannot navigate the view this way).
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. Caps: 16 frame documents per page run scripts (later ones
 render without); each frame context has the per-document limits of a page (1000 scripts, 4 MiB
@@ -1480,11 +1492,35 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   and `mailto:`, `data:`, `file:` (for POST) and every other scheme are refused with
   `ViewEvent::FormSubmissionBlocked`. A `GET` to `file:` is a normal `file:` navigation and needs
   `allow_file_urls`. A form cannot open another view: the target (the submitter's `formtarget`,
-  else the form's `target`) only routes a `GET` whose target names an `<iframe name>` of the page
-  into that frame, after the CSP `form-action` check, through every check of a frame navigation
-  (URL policy with mixed content blocking, `frame-src`, `X-Frame-Options`, the embedder's
-  policy, the caps); every other submission (`POST`, the keywords, `_blank`, unknown names)
-  navigates the view as before. Forms inside frame documents do not submit.
+  else the form's `target`, else the document's first `<base target>`) only routes a submission
+  whose target names an `<iframe name>` of the page into that frame, after the CSP `form-action`
+  check, through every check of a frame navigation (URL policy with mixed content blocking,
+  `frame-src`, `X-Frame-Options` and `frame-ancestors`, the embedder's policy, the caps); every
+  other submission of the page (the keywords, `_blank`, unknown names) navigates the view as
+  before.
+- A form inside a frame document (submit button click, Enter or Space on it, implicit submission,
+  `requestSubmit()` / `submit()` from the frame's script) submits only if the frame's sandbox has
+  `allow-forms` (every sandbox on the way), is checked against the frame's own CSP `form-action`
+  (never the page's), and reaches what the frame's links may reach (`View::frame_destination`,
+  shared by both): the frame itself and its descendants, an ancestor or a same-origin frame by
+  name (a sandboxed frame only itself and its descendants), the view only with
+  `allow-top-navigation` (or `-by-user-activation` for a click or key; a script's submission has
+  no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin),
+  and `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where
+  it navigates the view under the `_top` rule (no new view). Anything else does nothing. A frame
+  fires no `invalid` events (an invalid form just does not submit), and a `submit` while the
+  frame's scripts have not run yet does nothing (no listener could have seen it). File controls
+  of a frame have no selection; one its realm holds is refused (`FilesUnavailable`).
+- A `POST` into a frame (from the page or a frame) goes through the frame loader with its body
+  and the submitting document's `Origin` (`null` for an opaque, e.g. sandboxed, document), never
+  the embedder's. Its cookies follow the submitter's site (see the cookie rules: a
+  cross-site or opaque submitter gets none). A key on a frame's button or field counts as a user
+  activation only if the user focused that element (pointer press or Tab); after a frame
+  script's `focus()` the script rules apply. The body is taken out when the load starts, so a later load of that frame
+  (cancelled fetch, resynchronisation) is a `GET`; frame navigations have no history. Every
+  redirect hop of a submission into a frame is checked against the submitter's `form-action` as
+  well as `frame-src` and the embedder's policy. A frame's submission that navigates the view
+  sends the frame's `Origin` and is held to the frame's `form-action` on redirects.
 - The body of a `POST` is at most 1 MiB (`lode_net::limits::MAX_REQUEST_BODY_BYTES`, also checked by
   the redirect driver and `HttpFetcher`); a `GET` query is held to the same limit. The entry list is
   built with a running byte count and gives up at 1 MiB of names and values (before encoding, so the
@@ -1747,13 +1783,14 @@ Blob data stays in memory. There is no filesystem access or binary request
 upload path. The idle queue has 128 slots. Remaining frame
 time is rounded down to whole milliseconds.
 
-### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`)
+### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`, `lodestone::script_loader`, `lodestone::stylesheets`)
 
 `URL.createObjectURL` copies a blob's bytes into the `blob:` URL store of the calling
 document. Rules:
 
 - One store per document, owned by the document's script Fetch host and shared with its
-  image loader; it is dropped with the document (navigation, frame removal, view
+  image loader, its classic and module script loaders, its sheet cache and its font loader;
+  it is dropped with the document (navigation, frame removal, view
   teardown). Same-origin frames have separate stores and cannot resolve each other's URLs.
   A frame document's image loader uses the frame's own store (that of the frame's script
   Fetch host) with the frame's real origin, never the page's: the page's URLs fail in a
@@ -1791,9 +1828,40 @@ document. Rules:
   Every other image keeps the earlier rules (`data:` clean, `http(s)` clean only when
   CORS-same-origin, everything else tainted). Frame documents have no canvas image host, so
   drawing an `<img>` there throws `InvalidStateError` (fail closed).
-- Refused as unsupported: `<script src>`, module imports, stylesheets and `@import`,
-  `@font-face`, frames and navigation of any window to a `blob:` URL (`check_request`
-  refuses the scheme for those destinations; the navigation rule is "refused entirely").
+- Classic and module scripts (`<script src>`, `<script type=module src>`, static and dynamic
+  imports): resolved on the main thread, when the script is prepared (a module when its
+  fetch would start), in the document's own store with its origin; a URL of another document
+  or origin, or a revoked one, fails like a network error (`error` event). Before the lookup
+  the page's CSP (`script-src`/`script-src-elem`; URL matching needs an explicit `blob:`
+  scheme source, never `'self'` or `*`, while a matching nonce, matching integrity hashes and
+  `'strict-dynamic'` trust apply as for any script) and the embedder's
+  policy (`Destination::Script`) must allow the URL. The source cap of the network path
+  applies, and its type rules: a classic script may have no type, a module needs a
+  JavaScript type, any other type fails. `integrity` (SRI) is checked against the blob's
+  bytes. The script is same-origin with the document (not muted: errors are reported in
+  full); a module's `import.meta.url` and base are the `blob:` URL. The redirect hook still
+  refuses `blob:` (the network path's `valid_url` is unchanged), `modulepreload` hints stay
+  `http(s)` only, and a frame resolves only in its own store.
+- Stylesheets (`<link rel=stylesheet>` and `@import`): the sheet cache resolves `blob:` URLs
+  in the document's own store with its origin, after the page's CSP (`style-src`/
+  `style-src-elem`, `blob:` only by an explicit scheme source) and the embedder's policy
+  (`Destination::Style`); `text/css` or no type, at most the 2 MiB sheet cap and within the
+  page's subresource byte budget. The sheet is clean (same-origin): its `cssRules` are
+  readable. A new use needs the URL live: the cache keeps the sheets each `<link>` used at
+  the last collection, so the link that loaded a sheet keeps it after a revocation, while
+  another link, or the same link after it named another URL, gets nothing. A frame's sheets
+  resolve in the frame's own store (a frame collects its sheets at its build and again only
+  after a CSSOM mutation, so a link its scripts insert applies only then); the parent's URLs
+  fail there.
+- `@font-face`: the font loader resolves a `blob:` source in the document's own store with
+  its origin (a frame's in the frame's store), when the rule's source is tried, after the
+  page's CSP (`font-src`, `blob:` only by an explicit scheme source) and the embedder's
+  policy (`Destination::Font`), within the per-font and per-page font byte caps; a revoked
+  URL fails like a network error. A `FontFace` object with a `blob:` source string is not
+  supported.
+- Refused as unsupported: frames and workers with a `blob:` URL, and navigation of any
+  window to one (`check_request` refuses the scheme for those
+  destinations; the navigation rule is "refused entirely").
 
 ### Custom element registry
 
@@ -2484,8 +2552,8 @@ these facts:
 - **Module scripts.** The engine's module loader never fetches and never reads the
   filesystem; it only returns sources the host fetched. The host fetches a module graph with
   CORS, the strict JavaScript MIME check, the page's CSP and resource policy on every request
-  and redirect, and the root's nonce. Only HTTP(S) URLs resolve (no `data:`, `blob:` or
-  `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
+  and redirect, and the root's nonce. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
+  store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
   page's script byte budget, a 10 s timeout per fetch and a shared 10 s wait for deferred
   graphs. Import maps: 256 KiB and 4096 entries. Import jobs are ready when polled and count
   against the page's microtask limits. Module preload hints share the page's

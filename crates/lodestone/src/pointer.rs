@@ -37,7 +37,9 @@
 //! supported). Keyboard focus and activation are in the `keyboard` module; a pointer press focuses
 //! the nearest focusable element or clears focus. A link inside an `<iframe>`'s document is
 //! followed the same way (hover, cursor and click; the `frames` module has the `target` rules);
-//! a `target` on a link of the page that names an `<iframe>` navigates that frame. Not done:
+//! a `target` on a link of the page (else the document's `<base target>`) that names an
+//! `<iframe>` navigates that frame. A press and release on a submit button inside a frame's
+//! document submits its form (see the `submit` module). Not done:
 //! `target` names other than `_blank` and the names of the page's frames, `rel`, downloads,
 //! drag, touch. Presses on overlay scrollbars belong to the
 //! `scrollbar` module and never reach the content.
@@ -111,6 +113,17 @@ impl Target {
     }
 }
 
+/// What a navigation from a frame document reaches, see `View::frame_destination`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FrameDest {
+    /// The frame at this path (the iframes from the page down).
+    Frame(Vec<NodeId>),
+    /// The view.
+    View,
+    /// A new view (`_blank`, or a background open).
+    NewView,
+}
+
 /// The view's pointer bookkeeping.
 #[derive(Default)]
 pub(crate) struct PointerState {
@@ -139,6 +152,9 @@ pub(crate) struct PointerState {
     press_doc: Option<Option<Vec<NodeId>>>,
     /// The link inside a frame the press started on: the iframes down to its frame, and the `<a>`.
     frame_press: Option<(Vec<NodeId>, NodeId)>,
+    /// The button inside a frame a primary press started on: the iframes down to its frame, and
+    /// the button (see the `submit` module).
+    frame_button_press: Option<(Vec<NodeId>, NodeId)>,
     /// The checkbox or radio a primary press started on (see the `forms` module).
     pub(crate) control_press: Option<NodeId>,
     /// The `details` a primary press started on the summary of (see the `details` module).
@@ -386,6 +402,7 @@ impl View {
                 self.edit_place(x, y, false);
             }
             self.forms_press(target.as_ref().map(|t| t.element), x, y);
+            self.pointer.frame_button_press = self.frame_button_at(target.as_ref());
             self.details_press(x, y);
             self.pointer.image_press = target.as_ref().map(|t| t.element);
         }
@@ -439,8 +456,15 @@ impl View {
             self.pointer.down_element = None;
             self.set_active(None);
             self.set_frame_pointer(PointerKind::Active, None);
+            let frame_button = self.pointer.frame_button_press.take();
             if clicked {
                 self.forms_release(target.as_ref().map(|t| t.element));
+                // Pressed and released on the same button of a frame's document: a click.
+                if let Some((path, node)) = frame_button
+                    && self.frame_button_at(target.as_ref()) == Some((path.clone(), node))
+                {
+                    self.activate_frame_button(&path, node, true);
+                }
                 self.details_release(x, y);
                 let pressed = self.pointer.image_press.take();
                 if let Some(t) = &target {
@@ -476,6 +500,20 @@ impl View {
         }
     }
 
+    /// The button of a frame's document at the pointer target (the element or an ancestor,
+    /// as for the page's buttons), with the iframes down to its frame.
+    fn frame_button_at(&self, target: Option<&Target>) -> Option<(Vec<NodeId>, NodeId)> {
+        let point = target?.frame.as_ref()?;
+        let doc = self
+            .page
+            .as_ref()?
+            .subframes
+            .frame_at(&point.path)?
+            .document();
+        let node = crate::forms::click_target(doc, point.node)?;
+        crate::submit::button_kind(doc, node).map(|_| (point.path.clone(), node))
+    }
+
     /// Whether a `mousemove` or `mouseup` may go to the document at `path`: no press is in
     /// progress, or the press's `mousedown` went to that document.
     pub(crate) fn press_allows(&self, path: &[NodeId]) -> bool {
@@ -501,12 +539,13 @@ impl View {
             self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
             return;
         }
-        let target = self
-            .page
-            .as_ref()
-            .and_then(|p| p.document.element(node))
-            .and_then(|e| e.attr("target"))
-            .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned());
+        let target = self.page.as_ref().and_then(|p| {
+            p.document
+                .element(node)
+                .and_then(|e| e.attr("target"))
+                .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned())
+                .or_else(|| crate::submit::base_target(&p.document))
+        });
         let blank = target
             .as_deref()
             .is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
@@ -534,7 +573,7 @@ impl View {
                     page.referrer_policy,
                 )
                 .map(|b| *b);
-                self.navigate_frame(&path, url, referrer, false);
+                self.navigate_frame(&path, url, referrer, false, None);
                 return;
             }
         }
@@ -577,79 +616,86 @@ impl View {
             fragment_only,
             ..
         } = link;
-        let keyword = target.as_deref().map(str::to_ascii_lowercase);
-        let sandbox = self
-            .page
-            .as_ref()
-            .and_then(|p| p.subframes.frame_at(&path))
-            .map(|f| f.sandbox());
-        // A link of a frame that went away navigates nothing.
-        let Some(sandbox) = sandbox else {
-            return;
-        };
         let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
-        if background || keyword.as_deref() == Some("_blank") {
-            if !sandbox.allows_popups() {
-                return;
+        match self.frame_destination(&path, target.as_deref(), background) {
+            Some(FrameDest::NewView) => {
+                let disposition = if background {
+                    OpenDisposition::NewBackgroundView
+                } else {
+                    OpenDisposition::NewForegroundView
+                };
+                self.events
+                    .push_back(ViewEvent::OpenInNewViewRequested { url, disposition });
             }
-            let disposition = if background {
-                OpenDisposition::NewBackgroundView
-            } else {
-                OpenDisposition::NewForegroundView
-            };
-            self.events
-                .push_back(ViewEvent::OpenInNewViewRequested { url, disposition });
-            return;
+            Some(FrameDest::Frame(dest)) => {
+                let in_document = fragment_only && dest == path;
+                self.navigate_frame(&dest, url, referrer, in_document, None);
+            }
+            Some(FrameDest::View) => {
+                let mut entry = HistoryEntry::new(url, Source::Url);
+                entry.referrer = referrer.map(Box::new);
+                self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+            }
+            None => {}
+        }
+    }
+
+    /// What a navigation from the frame document at `path` with `target` reaches (HTML
+    /// "choose a navigable" with "allowed by sandboxing to navigate"); shared by its links and
+    /// forms. `new_view` (or `_blank`) asks for a new view, which a sandboxed frame gets only
+    /// with `allow-popups` and `allow-popups-to-escape-sandbox`. None, `_self`, an empty or an
+    /// unknown name is the frame itself; `_parent` the frame that holds it (the view for a
+    /// frame of the page); `_top` the view; another name the first `<iframe name>` of the page
+    /// if the document is familiar with it (the frame itself, an ancestor or a descendant, or
+    /// a same-origin frame), else nothing. A sandboxed frame reaches only itself and its
+    /// descendants, and the view only with `allow-top-navigation(-by-user-activation)`.
+    /// `None`: nothing navigates (refused, or the frame went away).
+    pub(crate) fn frame_destination(
+        &self,
+        path: &[NodeId],
+        target: Option<&str>,
+        new_view: bool,
+    ) -> Option<FrameDest> {
+        let page = self.page.as_ref()?;
+        let sandbox = page.subframes.frame_at(path)?.sandbox();
+        let keyword = target.map(str::to_ascii_lowercase);
+        if new_view || keyword.as_deref() == Some("_blank") {
+            return sandbox.allows_popups().then_some(FrameDest::NewView);
         }
         // `None`: the view itself.
         let dest: Option<Vec<NodeId>> = match keyword.as_deref() {
             Some("_top") => None,
             Some("_parent") if path.len() <= 1 => None,
             Some("_parent") => Some(path[..path.len() - 1].to_vec()),
-            Some("_self" | "") | None => Some(path.clone()),
+            Some("_self" | "") | None => Some(path.to_vec()),
             Some(_) => {
                 let mut found = Vec::new();
-                let named = target.as_deref().unwrap_or("");
-                let Some(page) = self.page.as_ref() else {
-                    return;
-                };
+                let named = target.unwrap_or("");
                 if !page.subframes.find_named(&page.document, named, &mut found) {
                     // An unknown name: the frame itself.
-                    Some(path.clone())
-                } else if found.starts_with(&path)
+                    Some(path.to_vec())
+                } else if found.starts_with(path)
                     || path.starts_with(&found)
                     || page
                         .subframes
-                        .frame_at(&path)
+                        .frame_at(path)
                         .zip(page.subframes.frame_at(&found))
                         .is_some_and(|(a, b)| a.origin().same_origin(b.origin()))
                 {
                     // HTML "familiar with": the frame itself, its ancestors and descendants,
-                    // and frames whose document is same-origin with the link's.
+                    // and frames whose document is same-origin with the source's.
                     Some(found)
                 } else {
                     // A frame of another origin elsewhere in the page: nothing happens.
-                    return;
+                    return None;
                 }
             }
         };
-        let allowed = match &dest {
-            None => sandbox.allows_top_navigation(),
-            // The sandboxed navigation flag: only the frame itself and its descendants.
-            Some(dest) => !sandbox.active || dest.starts_with(&path),
-        };
-        if !allowed {
-            return;
-        }
         match dest {
+            None => sandbox.allows_top_navigation().then_some(FrameDest::View),
+            // The sandboxed navigation flag: only the frame itself and its descendants.
             Some(dest) => {
-                let in_document = fragment_only && dest == path;
-                self.navigate_frame(&dest, url, referrer, in_document);
-            }
-            None => {
-                let mut entry = HistoryEntry::new(url, Source::Url);
-                entry.referrer = referrer.map(Box::new);
-                self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+                (!sandbox.active || dest.starts_with(path)).then_some(FrameDest::Frame(dest))
             }
         }
     }
@@ -672,18 +718,24 @@ impl View {
             .then_some(path)
     }
 
-    /// Navigates the iframe at `path` and schedules the rendering update that loads it.
+    /// Navigates the iframe at `path` and schedules the rendering update that loads it. `form`
+    /// is a form submission's request (its body for a `POST`, see `FrameSet::navigate`).
     pub(crate) fn navigate_frame(
         &mut self,
         path: &[NodeId],
         url: Url,
         referrer: Option<crate::referrer::NavReferrer>,
         in_document: bool,
+        form: Option<crate::frames::FrameForm>,
     ) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        if page.subframes.navigate(path, url, referrer, in_document) == FrameNavigation::Missing {
+        if page
+            .subframes
+            .navigate(path, url, referrer, in_document, form)
+            == FrameNavigation::Missing
+        {
             return;
         }
         // The frames are synchronised with the layout: ask for one.

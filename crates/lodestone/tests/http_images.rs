@@ -552,3 +552,59 @@ fn svg_is_an_inert_image_and_requires_its_declared_network_type() {
     assert_ne!(px(&frame, 5, 15), RED);
     assert_eq!(v.image_stats().failed, 1);
 }
+
+/// `View::stop` gives up the running and the queued image fetches (more images than the
+/// workers take at once, and a CSS background) of a page and of a frame document; pumping,
+/// painting, resizing (a relayout) and the late answers after it never start one again.
+#[test]
+fn stop_never_restarts_running_or_queued_image_fetches_in_pages_or_frames() {
+    for frame in [false, true] {
+        let gate = Gated::new(true);
+        let mut v = view_with(Some(gate.clone()), None);
+        let mut imgs: String = (0..10)
+            .map(|i| block_img(&format!("http://example.test/{i}.png")))
+            .collect();
+        imgs.push_str("<div style=\"width:10px;height:10px;background-image:url(http://example.test/bg.png)\"></div>");
+        let html = if frame {
+            img_page(&format!(
+                "<iframe style=\"width:90px;height:50px\" srcdoc='{}'></iframe>",
+                img_page(&imgs).replace('"', "&quot;")
+            ))
+        } else {
+            img_page(&imgs)
+        };
+        v.load_html(&html, u("http://example.test/"));
+        for _ in 0..50 {
+            v.pump(Instant::now());
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let before = gate.started.load(Ordering::SeqCst);
+        v.stop();
+        for i in 0..20 {
+            v.pump(Instant::now());
+            let _ = v.render();
+            if i == 5 {
+                v.resize(ViewConfig {
+                    width: 120,
+                    height: 80,
+                    scale_factor: 1.0,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        gate.open.store(true, Ordering::SeqCst);
+        for _ in 0..20 {
+            v.pump(Instant::now());
+            let _ = v.render();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(before > 0 && before < 11, "{before}");
+        assert_eq!(
+            gate.started.load(Ordering::SeqCst),
+            before,
+            "frame: {frame}"
+        );
+        assert_eq!(gate.seen.lock().unwrap().len(), before);
+        assert_eq!(v.pending_subresources(), 0);
+    }
+}

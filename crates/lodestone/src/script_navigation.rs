@@ -100,6 +100,7 @@ impl ScriptNavigation {
                         plan: submit::plan(
                             doc,
                             source,
+                            source,
                             &document_base(doc, source),
                             form,
                             submitter,
@@ -120,21 +121,66 @@ impl ScriptNavigation {
 }
 
 impl ScriptNavigation {
-    /// The model of a frame document at `url`: `location` and `history` read it, and the
-    /// navigations a frame script asks for are dropped (frames do not navigate by script yet;
-    /// `javascript:` URLs still throw).
-    pub(crate) fn inert(url: Url) -> Self {
+    /// The model of a frame document at `url`: as [`ScriptNavigation::inert`], except that a
+    /// form submission a frame script asks for (`form.submit()`, `requestSubmit()`) is queued
+    /// as a plan for the view (see `View::apply_frame_form_plan`); loads and traversals are
+    /// still dropped.
+    pub(crate) fn frame(url: Url, header_policy: lode_net::ReferrerPolicy) -> Self {
         let position = Position {
             index: 0,
             length: 1,
             state: None,
             manual: false,
         };
-        let model = Navigation::new(url, position, document_base, can_rewrite, |_, _, _| {});
+        let pending = Rc::new(RefCell::new(None));
+        let queue = Rc::clone(&pending);
+        let model = Navigation::new(
+            url,
+            position,
+            document_base,
+            can_rewrite,
+            move |doc, source, request| {
+                if let Request::Submit {
+                    form,
+                    submitter,
+                    entries,
+                    files,
+                } = request
+                {
+                    let policy = crate::referrer::document_policy(doc, header_policy);
+                    *queue.borrow_mut() = Some(Action::Submit {
+                        form,
+                        plan: submit::plan(
+                            doc,
+                            source,
+                            source,
+                            &document_base(doc, source),
+                            form,
+                            submitter,
+                            entries,
+                            files,
+                            policy,
+                        ),
+                    });
+                }
+            },
+        );
         Self {
             model: Rc::new(RefCell::new(model)),
-            pending: Rc::new(RefCell::new(None)),
+            pending,
             active: false,
+        }
+    }
+
+    /// The form submission a frame script queued, if any (see [`ScriptNavigation::frame`]).
+    pub(crate) fn take_submit(&self) -> Option<submit::Plan> {
+        let mut pending = self.pending.borrow_mut();
+        match pending.take() {
+            Some(Action::Submit { plan, .. }) => Some(plan),
+            other => {
+                *pending = other;
+                None
+            }
         }
     }
 }

@@ -27,8 +27,11 @@
 //! own frame only. A frame context has `console`, the DOM, events, timers, `fetch()` (for a
 //! tuple origin), classic and module scripts, and a `location` and `history` that read the
 //! frame's URL (the parent's for `srcdoc` and `about:blank`). A navigation a frame script asks
-//! for (`location.href = ...`, `history.back()`, `form.submit()`) is dropped; a `javascript:`
-//! URL throws. A frame has no storage or `document.cookie`, its requests carry the top-level
+//! for (`location.href = ...`, `history.back()`) is dropped; a `javascript:` URL throws. A form
+//! submission (`form.submit()`, `requestSubmit()`) is planned in the frame and carried out by
+//! the view at the next pump under the frame's `allow-forms`, CSP `form-action` and target
+//! rules, as without user activation (the view only with plain `allow-top-navigation`, or from
+//! an unsandboxed frame same-origin with the page; see the `submit` module). A frame has no storage or `document.cookie`, its requests carry the top-level
 //! page's URL (third-party cookies are blocked for them). Pointer and key input inside a frame is
 //! dispatched in the frame's own context, never the page's (see the `dom_events` module).
 //!
@@ -64,11 +67,16 @@ use crate::{
 };
 
 /// The sheet state of one frame document that its scripts may reach: its own sheet cache (kept
-/// from the build, never shared with the page or another frame), the base URL its links were
-/// resolved against and the document's real origin (opaque for a sandbox without
-/// `allow-same-origin`).
+/// from the build, never shared with the page or another frame), the base URL of the build and
+/// the document's real origin (opaque for a sandbox without `allow-same-origin`).
 pub(crate) struct FrameSheets {
     pub(crate) cache: SheetCache,
+    /// The document base URL when the frame was built (`frames::FrameDoc::base`), which its
+    /// links and author sheets resolve against for the life of the frame document. It is not
+    /// updated when a script later inserts or changes a `<base>`: the frame keeps resolving
+    /// `<link href>` (and the cache keys the CSSOM reads and replaces) against this URL, so a
+    /// changed `<base>` never makes a link name another sheet (and the frame fetches no network
+    /// sheet after its build either way).
     base: Url,
     origin: Origin,
     /// A CSSOM mutation gave a link sheet new text: the frame collects its author sheets again
@@ -300,6 +308,11 @@ pub(crate) struct FrameRun {
 }
 
 impl FrameScript {
+    /// The form submission the frame's scripts queued, if any.
+    pub(crate) fn take_submit(&self) -> Option<crate::submit::Plan> {
+        self.host.navigation.as_ref()?.take_submit()
+    }
+
     pub(crate) fn font_registry(&self) -> lode_js::dom::fonts::Registry {
         self.host.fonts.clone()
     }
@@ -328,10 +341,17 @@ impl FrameScript {
         (parsed, sheets): (Vec<NodeId>, Rc<RefCell<FrameSheets>>),
     ) -> Self {
         let mut host = ScriptHost::new(header_csp);
-        host.loader = Loader::new(net, origin.clone(), referrer);
-        host.modules = Some(Modules::new(net, origin.clone(), referrer));
-        host.fetch = Some(std::rc::Rc::new(ScriptFetch::new(net, origin, referrer)));
-        host.navigation = Some(ScriptNavigation::inert(url));
+        let fetch = std::rc::Rc::new(ScriptFetch::new(net, origin.clone(), referrer));
+        // `blob:` scripts resolve in the frame document's own store.
+        host.loader = Loader::new(net, origin.clone(), referrer).map(|mut loader| {
+            loader.set_blobs(fetch.blob_store());
+            loader
+        });
+        let mut modules = Modules::new(net, origin, referrer);
+        modules.set_blobs(fetch.blob_store());
+        host.modules = Some(modules);
+        host.fetch = Some(fetch);
+        host.navigation = Some(ScriptNavigation::frame(url, referrer));
         host.windows = windows;
         FrameScript {
             host,
