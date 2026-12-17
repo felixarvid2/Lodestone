@@ -48,6 +48,11 @@ pub(crate) const DEPTH: usize = 2;
 /// name of the native function it calls.
 pub(crate) const PATH: &str = "lodestone:base-frame";
 
+/// Whether a frame's source path is the base frame's own source.
+pub(crate) fn is_base(path: &boa_engine::vm::SourcePath) -> bool {
+    matches!(path, boa_engine::vm::SourcePath::Path(p) if p.as_ref() == Path::new(PATH))
+}
+
 type Job = Box<dyn FnOnce(&mut Context)>;
 
 /// The pending job, shared by the host and the native function.
