@@ -641,3 +641,89 @@ fn a_container_query_that_flips_during_a_transition_starts_the_childs() {
     assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
     assert_eq!(status.next_wakeup, None);
 }
+
+#[test]
+fn display_none_with_allow_discrete_waits_for_the_fade_out() {
+    for allow in [true, false] {
+        let behaviour = if allow { " allow-discrete" } else { "" };
+        let style = |rest: &str| {
+            format!(
+                "height:50px;background:rgb(255,0,0);\
+                 transition:opacity 1s linear, display 1s{behaviour};{rest}"
+            )
+        };
+        let mut v = load(
+            &format!(
+                "<body style='margin:0'><div id=a style='{}'></div><div style='height:50px;\
+                 background:rgb(0,0,255)'></div>",
+                style("")
+            ),
+            false,
+        );
+        let t0 = Instant::now();
+        v.pump(t0);
+        set_style(&mut v, "a", &style("display:none;opacity:0"));
+        let status = v.pump(t0);
+        if !allow {
+            // Hidden at once: the blue box moves up, nothing runs.
+            assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+            assert_eq!(status.next_wakeup, None);
+            continue;
+        }
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+        v.pump(t0 + ms(500));
+        // Half faded, still in the flow.
+        assert!(
+            near(px(&v.render(), 10, 10), [255, 128, 128, 255]),
+            "{:?}",
+            px(&v.render(), 10, 10)
+        );
+        assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]));
+        v.pump(t0 + ms(900));
+        assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]));
+        let status = v.pump(t0 + ms(1000));
+        assert!(
+            near(px(&v.render(), 10, 10), [0, 0, 255, 255]),
+            "gone at the end"
+        );
+        assert_eq!(status.next_wakeup, None);
+        // Shown again: no transition from the hidden state.
+        set_style(&mut v, "a", &style(""));
+        assert_eq!(v.pump(t0 + ms(1100)).next_wakeup, None);
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    }
+}
+
+#[test]
+fn showing_an_element_during_its_display_transition_reverses_to_shown() {
+    let style = |rest: &str| {
+        format!(
+            "height:50px;background:rgb(255,0,0);\
+             transition:opacity 1s linear, display 1s allow-discrete;{rest}"
+        )
+    };
+    let mut v = load(
+        &format!(
+            "<body style='margin:0'><div id=a style='{}'></div>",
+            style("")
+        ),
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "a", &style("display:none;opacity:0"));
+    v.pump(t0);
+    v.pump(t0 + ms(500));
+    set_style(&mut v, "a", &style(""));
+    v.pump(t0 + ms(500));
+    // The opacity goes back (shortened); the element never left the flow.
+    v.pump(t0 + ms(750));
+    assert!(
+        near(px(&v.render(), 10, 10), [255, 64, 64, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    assert_eq!(status.next_wakeup, None);
+}

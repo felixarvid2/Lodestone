@@ -48,8 +48,12 @@
 //! values of a listed property that cannot be interpolated (`auto` and a length, a `calc()` with
 //! `min()` / `max()`, ...), is discrete: it does not transition, unless
 //! `transition-behavior: allow-discrete` is set, which flips the value half way (only for the
-//! listed properties). Not supported: `display` / `content-visibility` with `allow-discrete`,
-//! `@starting-style`, pseudo-element transitions, `getAnimations()` and the Web Animations API.
+//! listed properties). `display` transitions only with `allow-discrete`: between `none` and
+//! another value the other value shows for the whole transition, so an element set to
+//! `display: none` stays rendered (its other transitions running) until its `display` transition
+//! ends. An element whose style was `display: none` has no before-change style. Not supported:
+//! `content-visibility`, `@starting-style` (so nothing transitions when an element is shown),
+//! pseudo-element transitions, `getAnimations()` and the Web Animations API.
 //!
 //! # Known deviations
 //!
@@ -749,7 +753,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 41;
+pub const ANIMATABLE_COUNT: usize = 42;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -792,6 +796,8 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Order,
     Prop::ZIndex,
     Prop::Visibility,
+    // Discrete: only with `allow-discrete` (see `Run::value`).
+    Prop::Display,
 ];
 // `transform` and `box-shadow` are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
@@ -844,6 +850,7 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::Order => "order",
         Prop::ZIndex => "z-index",
         Prop::Visibility => "visibility",
+        Prop::Display => "display",
         Prop::Transform => "transform",
         Prop::BoxShadow => "box-shadow",
         _ => "",
@@ -861,6 +868,7 @@ pub enum AnimValue {
     Lpa(LengthPercentageAuto),
     Lp(LengthPercentage),
     Visibility(Visibility),
+    Display(Display),
     Transform(Vec<TransformFunction>),
     Shadows(Vec<BoxShadow>),
 }
@@ -951,6 +959,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Order => V::Integer(s.order),
         Prop::ZIndex => V::ZIndex(s.z_index),
         Prop::Visibility => V::Visibility(s.visibility),
+        Prop::Display => V::Display(s.display),
         Prop::Transform => V::Transform(s.transform.clone()),
         Prop::BoxShadow => V::Shadows(
             s.box_shadow
@@ -1110,6 +1119,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::Order, V::Integer(n)) => s.order = *n,
         (Prop::ZIndex, V::ZIndex(z)) => s.z_index = *z,
         (Prop::Visibility, V::Visibility(v)) => s.visibility = *v,
+        (Prop::Display, V::Display(d)) => s.display = *d,
         (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
         (Prop::BoxShadow, V::Shadows(b)) => {
             s.box_shadow = b
@@ -1551,6 +1561,19 @@ impl Run {
 
     fn value(&self, now: Option<Instant>) -> AnimValue {
         let p = self.output(now);
+        if let (AnimValue::Display(a), AnimValue::Display(b)) = (&self.from, &self.to)
+            && (*a == Display::None) != (*b == Display::None)
+        {
+            // CSS Display 4 §2.9 (as Web Animations interpolates it): between `none` and
+            // another value, the other value shows for the whole transition.
+            return if p <= 0.0 {
+                self.from.clone()
+            } else if p >= 1.0 {
+                self.to.clone()
+            } else {
+                AnimValue::Display(if *a == Display::None { *b } else { *a })
+            };
+        }
         if self.discrete {
             return if p < 0.5 {
                 self.from.clone()
@@ -1782,7 +1805,17 @@ impl Transitions {
                 self.forget_gone(doc, &mut gone, now, &mut changed);
             }
             let style = if connected { styles.get(el) } else { None };
-            let Some(style) = style.filter(|s| s.display != Display::None) else {
+            // An element whose after-change `display` is `none` takes no part in transitions,
+            // unless it is hiding with a `display` transition (`allow-discrete`): it was shown at
+            // the last style change, or its `display` transition still runs.
+            let hidden = |s: &&ComputedStyle| {
+                let display = match styles.anim_base(el, Prop::Display) {
+                    Some(AnimValue::Display(d)) => *d,
+                    _ => s.display,
+                };
+                display == Display::None && !self.hiding(el, s)
+            };
+            let Some(style) = style.filter(|s| !hidden(s)) else {
                 if self.records.contains_key(&el) {
                     gone.push(el);
                 }
@@ -1802,7 +1835,11 @@ impl Transitions {
                 }
             }
             let base = |p: Prop| styles.anim_base(el, p).cloned().or_else(|| read(style, p));
-            let prev = previous.get(el).filter(|_| !back);
+            // A style with `display: none` (as shown, the animated values applied) is not a
+            // before-change style: the element was not rendered.
+            let prev = previous
+                .get(el)
+                .filter(|s| !back && s.display != Display::None);
             let rec = self.records.entry(el).or_default();
             let mut new_after = Vec::with_capacity(tracked.len());
             let mut touched = false;
@@ -1919,6 +1956,25 @@ impl Transitions {
         }
         self.events.truncate(MAX_QUEUED_EVENTS);
         changed
+    }
+
+    /// Whether `el`, whose after-change `display` is `none`, keeps its transitions while a
+    /// `display` transition with `allow-discrete` hides it (CSS Transitions 2 §3.1): it has one
+    /// running, or it was shown at the last style change and its style transitions `display`.
+    fn hiding(&self, el: NodeId, style: &ComputedStyle) -> bool {
+        let Some(rec) = self.records.get(&el) else {
+            return false;
+        };
+        rec.running.iter().any(|r| r.prop == Prop::Display)
+            || (style
+                .transition
+                .as_deref()
+                .and_then(|t| t.params(Prop::Display))
+                .is_some_and(|p| p.allow_discrete)
+                && rec
+                    .after
+                    .iter()
+                    .any(|(p, v)| *p == Prop::Display && *v != AnimValue::Display(Display::None)))
     }
 
     /// Drops the records of `gone` and cancels their running transitions.
