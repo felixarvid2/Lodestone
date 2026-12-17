@@ -325,7 +325,7 @@ impl HostHooks for Rejections {
         ctx: &mut Context,
     ) -> JsResult<()> {
         let Some(policy) = ctx.get_data::<Compilation>() else {
-            return Ok(());
+            return crate::dom::trusted::compilation(ctx, parameters, body);
         };
         if policy.handler.replace(false) {
             return Ok(());
@@ -336,7 +336,11 @@ impl HostHooks for Rejections {
                 .with_message("CSP blocks dynamic code compilation")
                 .into());
         }
-        let mut left = policy.limits.max_source_bytes;
+        let limits = policy.limits;
+        // Trusted Types only after 'unsafe-eval': a TrustedScript never lifts that refusal.
+        crate::dom::trusted::compilation(ctx, parameters, body)?;
+        let policy = limits;
+        let mut left = policy.max_source_bytes;
         for text in parameters.iter().chain(std::iter::once(body)) {
             if text.len() > left {
                 return Err(JsNativeError::eval()
@@ -345,11 +349,7 @@ impl HostHooks for Rejections {
             }
             let source = text.to_std_string_lossy();
             if source.len() > left
-                || !crate::check_nesting(
-                    &source,
-                    policy.limits.max_nesting,
-                    policy.limits.max_operator_run,
-                )
+                || !crate::check_nesting(&source, policy.max_nesting, policy.max_operator_run)
             {
                 return Err(JsNativeError::eval()
                     .with_message("dynamic source exceeds limits")
@@ -540,6 +540,18 @@ fn clamp_delay(delay: u64, level: u32) -> u64 {
 
 fn set_timer(args: &[JsValue], ctx: &mut Context, repeat: bool) -> JsResult<JsValue> {
     let st = state(ctx)?;
+    if let Some(handler) = args.first().filter(|h| !h.is_callable())
+        && !handler.is_undefined()
+    {
+        // A string handler is a Trusted Types script sink (checked and reported as one); it is
+        // then refused anyway, since string handlers are not compiled at all.
+        let sink = if repeat {
+            "Window setInterval"
+        } else {
+            "Window setTimeout"
+        };
+        crate::dom::trusted::compliant(ctx, handler, crate::dom::trusted::Kind::Script, sink)?;
+    }
     let callback = args.first().and_then(JsValue::as_callable).ok_or_else(|| {
         JsNativeError::typ()
             .with_message("timer handler must be a function (string handlers are not supported)")

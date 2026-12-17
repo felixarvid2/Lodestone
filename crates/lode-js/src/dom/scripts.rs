@@ -9,6 +9,7 @@ use lode_dom::{Document, NodeData, NodeId};
 
 use super::{
     Builder, Shared, accessor, arg_string, illegal, navigation, node, read, this_element, tree,
+    trusted,
 };
 
 const MAX_CREATED: usize = 1000;
@@ -161,6 +162,24 @@ macro_rules! reflect {
                 Ok(JsString::from(value).into())
             },
             |this, args, ctx| {
+                if $tag == "script" && $attr == "src" {
+                    resource(this, $tag)?;
+                    let value = args.first().cloned().unwrap_or_default();
+                    let checked = trusted::compliant(
+                        ctx,
+                        &value,
+                        trusted::Kind::ScriptUrl,
+                        "HTMLScriptElement src",
+                    )?;
+                    let value = match checked {
+                        Some(s) => s.to_std_string_lossy(),
+                        None => arg_string(args, 0, ctx)?,
+                    };
+                    // The default policy is page code: resolve the receiver again.
+                    let (id, shared) = resource(this, $tag)?;
+                    node::set_named_attribute(&shared, id, $attr, &value)?;
+                    return Ok(JsValue::undefined());
+                }
                 let (id, shared) = resource(this, $tag)?;
                 if $attr == "crossorigin" && args.first().is_some_and(JsValue::is_null) {
                     shared.doc_mut()?.remove_attribute(id, $attr);

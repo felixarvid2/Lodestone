@@ -461,6 +461,7 @@ impl ScriptHost {
         if let Some(el) = self.el.as_mut() {
             el.js_mut().set_eval_allowed(policy.allows_eval());
             crate::csp::compilation_reports(el.js_mut(), &policy);
+            crate::csp::trusted_types(el.js_mut(), &policy);
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
         }
         let source = match kind {
@@ -738,12 +739,42 @@ impl ScriptHost {
                 break;
             }
             for (id, force_async) in added {
+                if !self.trusted_insertion(doc, id) {
+                    continue;
+                }
                 self.prepare(doc, id, Some(force_async));
             }
         }
         if self.disabled {
             self.cancel_loads(doc);
         }
+    }
+
+    /// Trusted Types for a script-inserted `<script>` (`lode_js::JsContext::inserted_script_allowed`):
+    /// under an enforced `require-trusted-types-for 'script'` its URL or text must be a trusted
+    /// value the page made, whatever path put it there. Data blocks and module preload links
+    /// are not checked.
+    fn trusted_insertion(&mut self, doc: &Document, id: NodeId) -> bool {
+        if !doc.is_element(id, "script") || classify(doc, id) == Kind::Skip {
+            return true;
+        }
+        let Some(el) = doc.element(id) else {
+            return true;
+        };
+        let src = el.attr("src").map(str::to_owned);
+        let mut text = String::new();
+        if src.is_none() {
+            for c in doc.children(id) {
+                if let NodeData::Text(t) = doc.data(c) {
+                    text.push_str(t);
+                }
+            }
+        }
+        let Some(js) = self.el.as_mut() else {
+            return true;
+        };
+        // A refusal is reported to the page as a violation, like the sink checks.
+        js.js_mut().inserted_script_allowed(&text, src.as_deref())
     }
 
     /// Gives up every script and module fetch of the page.
@@ -985,6 +1016,7 @@ impl ScriptHost {
             el.js_mut()
                 .set_eval_allowed(self.observed_csp.allows_eval());
             crate::csp::compilation_reports(el.js_mut(), &self.observed_csp);
+            crate::csp::trusted_types(el.js_mut(), &self.observed_csp);
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
             el.js_mut().init_viewport(self.viewport);
             el.js_mut().set_document_ready_state(self.ready);
@@ -1178,6 +1210,7 @@ impl ScriptHost {
         if let Some(el) = self.el.as_mut() {
             el.js_mut().set_eval_allowed(policy.allows_eval());
             crate::csp::compilation_reports(el.js_mut(), &policy);
+            crate::csp::trusted_types(el.js_mut(), &policy);
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
         }
         if let Some(fetch) = &self.fetch {

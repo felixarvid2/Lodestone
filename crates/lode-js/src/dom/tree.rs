@@ -486,8 +486,28 @@ pub(super) fn set_text_content(
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
     let (id, shared) = this_wrapper(this)?;
-    super::read(&shared, id, |_| ())?;
-    let text = character::text_argument(&shared, args, ctx)?;
+    let script = super::read(&shared, id, |d| {
+        d.is_html_element(id) && d.is_element(id, "script")
+    })?;
+    // `textContent` (and `text`) of an HTML script is a Trusted Types script sink.
+    let checked = if script {
+        let value = match args.first() {
+            Some(v) if !v.is_null_or_undefined() => v.clone(),
+            _ => boa_engine::JsString::default().into(),
+        };
+        super::trusted::compliant(
+            ctx,
+            &value,
+            super::trusted::Kind::Script,
+            "HTMLScriptElement text",
+        )?
+    } else {
+        None
+    };
+    let text = match checked {
+        Some(s) => character::text_argument(&shared, &[s.into()], ctx)?,
+        None => character::text_argument(&shared, args, ctx)?,
+    };
     // A string conversion can transfer this node to a different document.
     let (id, shared) = this_wrapper(this)?;
     check_text_size(&shared, &text)?;

@@ -334,3 +334,38 @@ pub(crate) fn compilation_reports(js: &mut lode_js::JsContext, csp: &Csp) {
     };
     js.set_compilation_reporting(report(false), report(true));
 }
+
+/// The page's Trusted Types decisions for `lode-js`, answered by the CSP core (`lode_net::csp`).
+struct TrustedTypes(Csp);
+
+fn tt_reports(v: Vec<lode_net::TrustedTypesViolation>) -> Vec<lode_js::dom::TrustedTypesReport> {
+    v.into_iter()
+        .map(|v| lode_js::dom::TrustedTypesReport {
+            original: v.refusal.original_policy,
+            report_sample: v.refusal.report_sample,
+            report_only: v.report_only,
+        })
+        .collect()
+}
+
+impl lode_js::dom::TrustedTypesPolicy for TrustedTypes {
+    fn sink_violations(&self) -> Vec<lode_js::dom::TrustedTypesReport> {
+        tt_reports(self.0.trusted_types_sink_violations())
+    }
+    fn creation_violations(
+        &self,
+        name: &str,
+        created: bool,
+    ) -> Vec<lode_js::dom::TrustedTypesReport> {
+        tt_reports(self.0.trusted_types_policy_violations(name, created))
+    }
+}
+
+/// Hands the Trusted Types part of `csp` to the context (next to `set_eval_allowed`): sink checks
+/// and policy creation. Without a Trusted Types directive nothing is checked.
+pub(crate) fn trusted_types(js: &mut lode_js::JsContext, csp: &Csp) {
+    let policy: Option<std::rc::Rc<dyn lode_js::dom::TrustedTypesPolicy>> = csp
+        .has_trusted_types()
+        .then(|| std::rc::Rc::new(TrustedTypes(csp.clone())) as _);
+    js.set_trusted_types(policy);
+}

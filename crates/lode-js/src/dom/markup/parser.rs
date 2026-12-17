@@ -37,7 +37,7 @@ fn parse(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         return Err(type_error("parseFromString requires two arguments"));
     };
     let page = events::shared_of(ctx)?;
-    let input = super::markup(&page, input, false, ctx)?;
+    let input = super::markup(&page, input, false, Some("DOMParser parseFromString"), ctx)?;
     let mime = mime.to_string(ctx)?.to_std_string_escaped();
     if mime != "text/html" {
         return super::xml::parse(ctx, &input, &mime);

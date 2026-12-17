@@ -886,6 +886,11 @@ impl Csp {
         }
     }
 
+    /// Whether some policy (enforced or report-only) has a Trusted Types directive.
+    pub fn has_trusted_types(&self) -> bool {
+        !self.trusted_types.is_empty() || !self.trusted_types_report.is_empty()
+    }
+
     /// "Does sink type require trusted types?" for `'script'` and enforced policies only: plain
     /// strings are refused at the HTML, script and script URL sinks unless the default policy
     /// converts them.
@@ -1782,8 +1787,8 @@ fn reporting_obeys_first_directive_and_overflow_without_echoing_oversized_polici
 
 #[test]
 fn trusted_types_directives_parse_from_headers_and_meta() {
-    let none = Csp::default();
-    assert!(!none.requires_trusted_types());
+    let none = Csp::parse_headers(["img-src *"]);
+    assert!(!none.requires_trusted_types() && !none.has_trusted_types());
     assert!(none.trusted_types_policy_violations("x", false).is_empty());
     // A policy with only Trusted Types directives is kept for them (and empty for loads).
     let header = Csp::parse_headers(["require-trusted-types-for 'script'; trusted-types a b-c"]);

@@ -485,12 +485,21 @@ pub(crate) fn fetch_document(
     // A download is decided from the headers where possible, so its body is never read: the
     // response is dropped (the transport closes the connection) and the token stays untouched,
     // because cancelling it would also drop this result.
-    let csp = lode_net::Csp::parse_headers(
+    let mut csp = lode_net::Csp::parse_headers(
         response
             .response
             .headers
             .iter()
             .filter(|(n, _)| n.eq_ignore_ascii_case("content-security-policy"))
+            .map(|(_, v)| v.as_str()),
+    );
+    // Report-only policies: only their Trusted Types directives are read, and never refuse.
+    csp.add_report_only_headers(
+        response
+            .response
+            .headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("content-security-policy-report-only"))
             .map(|(_, v)| v.as_str()),
     );
     let download_of = |mime: Option<String>| DownloadMeta {
