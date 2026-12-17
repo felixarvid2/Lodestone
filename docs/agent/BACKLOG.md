@@ -4034,7 +4034,10 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   for any `transition` in such a sheet: it animates from the styles of the build at first paint.
   Remaining: treating a sheet that arrives before the first paint as part of the first styles
   (no before-change styles, records dropped); a generated box set to `display: none` is not
-  kept rendered by `allow-discrete`.
+  kept rendered by `allow-discrete`. Seen while testing (before these follow-ups too): a hide
+  with `display` and `allow-discrete` reversed half way by a viewport resize (a full restyle)
+  snaps to its end instead of reversing; a reversal with a sheet change reverses. Test it in
+  `transitions.rs` and find which before-change style the resize path loses.
 - [ ] `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size()` in sizing
   properties: transitions between a length and `auto`, `min-content`, `max-content` or
   `fit-content` when allowed, interpolating through `calc-size()`. Tests for the computed value,
