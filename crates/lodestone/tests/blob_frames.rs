@@ -100,7 +100,9 @@ fn wait(v: &mut View, lines: usize) -> Seen {
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut seen = Seen::default();
     seen.take(v.drain_events());
-    while seen.lines.len() < lines && Instant::now() < deadline {
+    // The lines, then the subresources in flight (a frame's image can arrive after its scripts
+    // ran, later on a loaded machine).
+    while (seen.lines.len() < lines || v.pending_subresources() > 0) && Instant::now() < deadline {
         v.pump(Instant::now());
         seen.take(v.drain_events());
         std::thread::sleep(Duration::from_millis(2));
