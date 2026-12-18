@@ -1096,6 +1096,35 @@ fn a_before_box_set_to_display_none_stays_until_its_display_transition_ends() {
 }
 
 #[test]
+fn a_sheet_edit_hides_a_before_box_with_a_display_transition() {
+    // The hiding rule, which alone declares the transitions, arrives in a full restyle.
+    let mut v = load(
+        "<style>body{margin:0}#a::before{content:'';display:block;height:50px;\
+         background:rgb(255,0,0)}</style><style id=s>.u{}</style>\
+         <div id=a></div><div style='height:50px;background:rgb(0,0,255)'></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    style_text(
+        &mut v,
+        "s",
+        "#a::before{display:none;opacity:0;transition:opacity 1s linear,\
+         display 1s allow-discrete}",
+    );
+    v.pump(t0);
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [255, 128, 128, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+    assert_eq!(status.next_wakeup, None);
+}
+
+#[test]
 fn a_hiding_before_box_ends_its_transitions_without_cancelling() {
     big_stack(|| {
         let mut v = load(

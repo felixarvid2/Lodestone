@@ -2020,6 +2020,7 @@ impl Transitions {
                         || styles.pseudo_has_transition(n)
                 })
                 .chain(self.records.keys().map(|k| k.0))
+                .chain(previous.hidden_pseudo.keys().map(|k| k.0))
                 .collect()
         } else {
             restyled

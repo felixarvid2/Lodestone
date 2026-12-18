@@ -2786,7 +2786,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `display: none` and such a transition (`StyledDocument::pseudo_hidden`, never in the styles
   layout reads) for `Transitions::after_style` to start the hide from (tests
   `a_before_box_set_to_display_none_stays_until_its_display_transition_ends`, with a reversal,
-  and `a_hiding_before_box_ends_its_transitions_without_cancelling`; such boxes in the restyle
+  `a_hiding_before_box_ends_its_transitions_without_cancelling` and, through a full restyle,
+  `a_sheet_edit_hides_a_before_box_with_a_display_transition`; such boxes in the restyle
   and relayout fuzzers). Same caps (generated-content bytes, runs per box and per document).
   Performance: an animating frame document is restyled and laid out in full on every tick (a
   frame only has full restyles), with no cap on that work per pump beyond the frame count; an
