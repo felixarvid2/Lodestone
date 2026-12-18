@@ -1410,18 +1410,21 @@ Caps (a frame over a cap stays empty; no request is made for it):
   view run at the same time (the others wait for a slot, counted in `pending_subresources`), each
   under the redirect driver's 120 s and 20-hop limits and the document size limit; a worker's
   answer is only applied to the frame and navigation it was started for (a unique fetch id), and a
-  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. The
-  sheets of a frame load on the embedder thread at its build only, under the 2 s budget; one
-  the budget does not reach, and every `http(s)` sheet the frame needs after its build (a link
-  its scripts insert or change), is fetched on the worker pool like the page's async sheets:
+  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. In
+  `LoadMode::Immediate` the `http(s)` sheets of a frame load on the embedder thread at its
+  build, under the 2 s budget; in `LoadMode::Deferred` (and for one the budget does not reach,
+  and every `http(s)` sheet the frame needs after its build: a link its scripts insert or
+  change) they are fetched on the worker pool like the page's async sheets, and count in
+  `pending_subresources` (`LoadFinished` waits for them). An Immediate-mode embedder gets the
+  sheets a frame needs after its build only through `pump()`. The pool fetches use
   the frame's own CSP in force and the embedder's policy for the URL and every redirect hop,
   mixed content, the frame's document URL as initiator, its Referrer Policy, the page as
   top-level site, at most `MAX_CONCURRENT_FETCHES_PER_VIEW` running per frame document, the
-  fetch cancelled when the frame goes away or by `View::stop`. So a link a frame script inserts
-  or changes in its own document never makes a pump wait. Known gaps: the inline fetches at a
-  frame's build check the budget only between redirect hops, so one slow response can hold the
-  build longer (the fetcher's own timeouts bound it), and a frame script reaches that build path
-  by inserting a nested frame (`srcdoc` with a `<link>`). The pool has 4 workers and a queue of
+  fetch cancelled when the frame goes away or by `View::stop`. So in `LoadMode::Deferred` no
+  frame sheet makes a pump wait, whether a script inserts a link or a whole (`srcdoc`) frame.
+  Known gaps: in `LoadMode::Immediate` the inline fetches at a frame's build check the budget
+  only between redirect hops, so one slow response can hold the build longer (the fetcher's own
+  timeouts bound it), and a script that inserts a frame reaches that path. The pool has 4 workers and a queue of
   16 jobs shared by the engine: hanging sheet (or image, font) fetches of one document delay the
   others' fetches, and a job the full queue refuses fails for good.
 - The nested display list is one offscreen translation group per frame, bounded by the existing

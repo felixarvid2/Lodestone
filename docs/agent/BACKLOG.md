@@ -2818,12 +2818,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   An `http(s)` sheet the frame needs after its build (and one its build budget did not reach)
   is fetched on the worker pool with the frame's fetcher, policy and top-level URL
   (`SheetNet::top_level`) and applied by `FrameSet::apply_sheet`, so a link a frame script
-  inserts or changes in its own document never blocks a pump. Tests in `tests/frame_sheets.rs`
-  (`LoadMode::Immediate` only). Left: the build still fetches a frame's sheets inline, that
-  budget is checked only between redirect hops, and a frame script reaches it by inserting a
-  nested `srcdoc` frame with a `<link>`; hanging fetches of one document can hold the engine's 4
-  pool workers, and a job the full pool queue refuses is cached as failed (images and fonts
-  too); pending frame sheets do not count in `pending_subresources`; a policy-blocked frame sheet queues
+  inserts or changes in its own document never blocks a pump. In `LoadMode::Deferred` a frame's
+  build fetches its `http(s)` sheets on the pool too (a script-inserted `srcdoc` frame never
+  makes a pump wait), and pending frame sheets count in `pending_subresources` and hold
+  `LoadFinished`; a result whose frame cache is in use is retried at the next pump
+  (`Page::held_sheets`, no test: no path holds the cache at a pump today). Tests in
+  `tests/frame_sheets.rs`. Left: in `LoadMode::Immediate` the build still fetches a frame's
+  sheets inline, that budget is checked only between redirect hops, and a script that inserts a
+  frame reaches it; hanging fetches of one document can hold the engine's 4 pool workers, and a
+  job the full pool queue refuses is cached as failed (images and fonts too); a policy-blocked frame sheet queues
   no `ResourceBlocked`; sheets have no SRI (page or frame). A mutation kind the dirty set does
   not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does

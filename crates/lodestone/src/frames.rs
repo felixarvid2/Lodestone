@@ -64,13 +64,15 @@
 //! [`crate::View::pending_subresources`] and `View::stop` gives them up (the frame keeps what it
 //! shows). A page that goes away cancels its fetches. At the build, the frame's own
 //! `<link rel=stylesheet>` sheets and `@import`s load on the embedder thread (`data:`, `file:`
-//! and, within the budget, `http(s)`) in both modes; an `http(s)` sheet the budget does not
-//! reach is fetched on the worker pool instead. After the build a `<style>`, `<link>` or
+//! and, in `LoadMode::Immediate` within the budget, `http(s)`); in `LoadMode::Deferred`, and for
+//! an `http(s)` sheet the budget does not reach, they are fetched on the worker pool. Pending
+//! frame sheets count in [`crate::View::pending_subresources`]. After the build a `<style>`, `<link>` or
 //! `<base>` inserted, removed or changed, or a CSSOM change, makes the frame collect its author
 //! sheets again at its next refresh, as the page does (see `FrameDoc::collect_sheets`), and an
 //! `http(s)` sheet it does not have yet is always fetched on the worker pool (with the frame's
 //! fetcher, policy and top-level URL): the frame collects its sheets again when the result
-//! arrives (`FrameSet::apply_sheet`), and `View::stop` or a frame that goes away cancels it. A
+//! arrives (`FrameSet::apply_sheet`), and `View::stop` or a frame that goes away cancels it. So
+//! an embedder in `LoadMode::Immediate` also gets those sheets only through `pump()`. A
 //! changed `<base>` also re-resolves the frame's links and images.
 //!
 //! Navigation (part 2): a click on an `<a href>` inside a frame (see [`FrameLink`], and
