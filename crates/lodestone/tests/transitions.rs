@@ -1160,6 +1160,46 @@ fn a_hiding_before_box_ends_its_transitions_without_cancelling() {
 }
 
 #[test]
+fn a_before_box_hiding_under_an_animating_element_keeps_its_inherited_transition() {
+    // The box inherits a colour its element animates: hidden half way, its after-change colour
+    // stays the element's after-change colour (no cancel, no second run).
+    big_stack(|| {
+        let mut v = load(
+            &format!(
+                "<style>#a{{color:rgb(255,0,0);transition:color 1s linear}}\
+                 #a.blue{{color:rgb(0,0,255)}}\
+                 #a::before{{content:'x';transition:color 1s linear,display 1s allow-discrete}}\
+                 #a.blue.hide::before{{display:none}}</style>\
+                 <div id=a></div><script>{LISTEN}\
+                 setTimeout(function () {{ a.className = 'blue'; }}, 100);\
+                 setTimeout(function () {{ a.className = 'blue hide'; }}, 600);</script>"
+            ),
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 100, 116, 600, 616, 1100, 1200, 1700, 2200] {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+        }
+        let before: Vec<&str> = log
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains("color") && l.ends_with("[::before]"))
+            .collect();
+        assert_eq!(
+            before,
+            [
+                "transitionrun color 0 [::before]",
+                "transitionstart color 0 [::before]",
+                "transitionend color 1 [::before]",
+            ],
+            "{log:?}"
+        );
+    });
+}
+
+#[test]
 fn a_before_box_in_a_frame_document_transitions() {
     let mut v = load(
         "<body style='margin:0'><iframe id=f style='width:100px;height:100px;border:0;display:block' \

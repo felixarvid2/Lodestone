@@ -4393,6 +4393,13 @@ impl<'a, 'o> Pass<'a, 'o> {
                     if let Some(prev) = pseudos_before.get(which) {
                         out.set_pseudo_before_change(el, which, prev.clone());
                     }
+                    // Its after-change style: what it inherits from an animated element is the
+                    // element's after-change value, not the animated one.
+                    inherit_after_change(
+                        &mut ps,
+                        &pc,
+                        extra.anim_inherit.as_deref().map(Vec::as_slice),
+                    );
                     out.set_pseudo_hidden(el, which, crate::SharedStyle::new(ps));
                     pseudo_noted = true;
                 }
