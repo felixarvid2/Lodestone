@@ -1447,8 +1447,8 @@ fn trim_inline_lines<T: TextSystem>(
         lode_css::TextBoxEdge::Edges { over, under } => {
             let over = match over {
                 lode_css::TextBoxOver::Text => m.ascent,
-                lode_css::TextBoxOver::Cap => m.cap_height,
-                lode_css::TextBoxOver::Ex => m.x_height,
+                lode_css::TextBoxOver::Cap => crate::inline::edge_metrics(text, style).1,
+                lode_css::TextBoxOver::Ex => crate::inline::edge_metrics(text, style).0,
             };
             let under = match under {
                 lode_css::TextBoxUnder::Text => m.descent,

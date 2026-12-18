@@ -601,12 +601,8 @@ pub(crate) struct ItemFont {
     pub(crate) descent: f32,
     /// Used `line-height` in px (the basis of `vertical-align` percentages).
     pub(crate) line_height: f32,
-    /// The x-height of the font in px (`ex`), for `vertical-align: middle` and
-    /// `text-box-edge: ex`.
+    /// The x-height of the font in px (`ex`), for `vertical-align: middle`.
     pub(crate) x_height: f32,
-    /// The cap height of the font in px, for `text-box-edge: cap` (measured by the text
-    /// system; 0.7 em when it cannot measure it).
-    pub(crate) cap_height: f32,
 }
 
 /// The used `line-height` of `style` in px (`normal`: the font's ascent + descent + line gap).
@@ -643,19 +639,30 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
         ascent,
         descent,
         line_height,
+        // A ratio, not a measured outline: this runs for every inline item, and measuring
+        // shapes and outlines a glyph each time (see `edge_metrics` for `text-box-edge`).
         x_height: finite(
-            text.x_height(font, size)
-                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 2.0 * size)
-                .unwrap_or_else(|| {
-                    size * lode_css::font_unit_ratios(style.font_family, style.font_weight).ex
-                }),
-        ),
-        cap_height: finite(
-            text.cap_height(font, size)
-                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 2.0 * size)
-                .unwrap_or(0.7 * size),
+            size * lode_css::font_unit_ratios(style.font_family, style.font_weight).ex,
         ),
     }
+}
+
+/// The measured x-height and cap height in px of the first available font of `style`, for
+/// `text-box-edge: ex | cap` (the text system measures the `x` and `H` outlines, or reads the
+/// font's `OS/2` cap height; a ratio of the em when it cannot). Called once per trimmed block,
+/// not per inline item: measuring shapes and outlines a glyph.
+pub(crate) fn edge_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> (f32, f32) {
+    let font = select_font(text, style);
+    let size = used_font_size(text, font, style);
+    let usable = |v: &f32| v.is_finite() && *v > 0.0 && *v <= 2.0 * size;
+    let x_height = text.x_height(font, size).filter(usable).unwrap_or_else(|| {
+        size * lode_css::font_unit_ratios(style.font_family, style.font_weight).ex
+    });
+    let cap_height = text
+        .cap_height(font, size)
+        .filter(usable)
+        .unwrap_or(0.7 * size);
+    (finite(x_height), finite(cap_height))
 }
 
 /// Widths of the start and end edges (padding + border + margin on that side) of an inline element
