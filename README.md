@@ -141,8 +141,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   the arrow keys change a select's option (no pop-up). A list box (`<select multiple>` or `size`
   above 1) is N rows high (4 by default with `multiple`, `size` overrides it), shows each option
   on its own line (white space preserved, clipped to its rows) and highlights the selected
-  options over their rows; clicking an option and Shift / Ctrl selection in a list box are not
-  supported. Forms submit: a submit button (click, Enter,
+  options over their rows; a click, Shift + click, Ctrl / Meta + click and the arrow keys
+  (Shift extends a range) select its options, skipping disabled ones, and form submission sends
+  every selected option (one without `multiple`). Forms submit: a submit button (click, Enter,
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
   (`application/x-www-form-urlencoded`, `text/plain` or `multipart/form-data` with the files chosen
   through the host picker, 1 MiB at most) through the view's `Fetcher`, with
@@ -156,7 +157,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `requestSubmit()`), under the frame's own `form-action`, `allow-forms` and the frame link rules
   for their target; `<base target>` also applies to links of the page and of frames. Not supported: IME, undo, spellcheck, a
   clipboard API (copy is an event, paste is `InputEvent::Text`), bidi-aware caret movement in
-  fields, click / Shift / Ctrl selection in list boxes, the select pop-up, built-in `date` / `time` /
+  fields, the select pop-up, built-in `date` / `time` /
   colour / file pickers (`date` and `time` are drawn as text, `color` as a swatch and `file` as a
   disabled-looking button; with scripting, a click on a file input and `showPicker()` ask the
   host through `WebRequest::Picker`, and without a host nothing happens), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and

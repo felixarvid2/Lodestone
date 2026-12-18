@@ -72,7 +72,11 @@ fn key(v: &mut View, k: Key) {
 }
 
 fn click(v: &mut View, x: f32, y: f32) {
-    let (button, modifiers) = (PointerButton::Primary, Modifiers::default());
+    click_with(v, x, y, Modifiers::default());
+}
+
+fn click_with(v: &mut View, x: f32, y: f32, modifiers: Modifiers) {
+    let button = PointerButton::Primary;
     v.send_input(InputEvent::PointerDown {
         x,
         y,
@@ -86,6 +90,13 @@ fn click(v: &mut View, x: f32, y: f32) {
         modifiers,
     });
 }
+
+/// A 10 px list box (12 px rows, 1 px border): row `row` centre at y = 7 + 12 * row.
+fn click_list_row(v: &mut View, row: f32, modifiers: Modifiers) {
+    click_with(v, 20.0, 7.0 + 12.0 * row, modifiers);
+}
+
+const LIST_BOX_STYLE: &str = "<style>select{font-size:10px;margin:0}</style>";
 
 fn centre(v: &View, h: NodeHandle) -> (f32, f32) {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, 0f32, 0f32);
@@ -164,6 +175,194 @@ fn get_submission_replaces_the_query_and_keeps_the_fragment() {
     assert!(seen[0].body.is_none());
     assert_eq!(v.url().unwrap().as_str(), want);
     assert_eq!(v.title().as_deref(), Some("R"));
+}
+
+#[test]
+fn list_box_submits_every_selected_option() {
+    // A `multiple` list box submits every selected option, in tree order, skipping disabled
+    // ones; a disabled row clicked over does not change the selection.
+    let (mut v, mock) = setup(&format!(
+        "{LIST_BOX_STYLE}<form action=/s>\
+         <select id=s name=s multiple size=4>\
+         <option id=a value=1>One<option id=d value=2 disabled>Two\
+         <option id=c value=3>Three<option id=e value=4>Four</select>\
+         <input type=hidden name=h value=x><button id=go>Go</button></form>"
+    ));
+    ok_page(&mock, "https://example.test/s?s=1&s=3&h=x", "S");
+    click_list_row(&mut v, 0.0, Modifiers::default());
+    click_list_row(&mut v, 1.0, Modifiers::default());
+    click_list_row(
+        &mut v,
+        2.0,
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    );
+    click_on(&mut v, "go");
+    let events = v.drain_events();
+    assert_eq!(
+        started(&events),
+        vec![u("https://example.test/s?s=1&s=3&h=x")]
+    );
+    assert_eq!(
+        calls(&mock)[0].url.as_str(),
+        "https://example.test/s?s=1&s=3&h=x"
+    );
+
+    // A Shift + click extends from the anchor, and the keyboard does the same.
+    let (mut v, mock) = setup(&format!(
+        "{LIST_BOX_STYLE}<form action=/s>\
+         <select id=s name=s multiple size=4>\
+         <option id=a value=1>One<option id=d value=2 disabled>Two\
+         <option id=c value=3>Three<option id=e value=4>Four</select>\
+         <button id=go>Go</button></form>"
+    ));
+    ok_page(&mock, "https://example.test/s?s=1&s=3&s=4", "S");
+    click_list_row(&mut v, 0.0, Modifiers::default());
+    click_list_row(
+        &mut v,
+        3.0,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    click_on(&mut v, "go");
+    let events = v.drain_events();
+    assert_eq!(
+        started(&events),
+        vec![u("https://example.test/s?s=1&s=3&s=4")]
+    );
+    assert_eq!(
+        calls(&mock)[0].url.as_str(),
+        "https://example.test/s?s=1&s=3&s=4"
+    );
+
+    let (mut v, mock) = setup(&format!(
+        "{LIST_BOX_STYLE}<form action=/k>\
+         <select id=s name=s multiple size=4>\
+         <option id=a value=1>One<option id=d value=2 disabled>Two\
+         <option id=c value=3>Three<option id=e value=4>Four</select>\
+         <button id=go>Go</button></form>"
+    ));
+    ok_page(&mock, "https://example.test/k?s=1&s=3", "K");
+    key(&mut v, Key::Tab);
+    for (key, shift) in [(Key::ArrowDown, false), (Key::ArrowDown, true)] {
+        for pressed in [true, false] {
+            v.send_input(InputEvent::Key {
+                key,
+                modifiers: Modifiers {
+                    shift,
+                    ..Modifiers::default()
+                },
+                pressed,
+            });
+        }
+    }
+    click_on(&mut v, "go");
+    let events = v.drain_events();
+    assert_eq!(started(&events), vec![u("https://example.test/k?s=1&s=3")]);
+    assert_eq!(
+        calls(&mock)[0].url.as_str(),
+        "https://example.test/k?s=1&s=3"
+    );
+}
+
+#[test]
+fn single_selection_list_box_submits_one_option_and_none_by_default() {
+    // A single-selection list box has no implicit first selection: without one nothing is
+    // submitted.
+    let (mut v, mock) = setup(&format!(
+        "{LIST_BOX_STYLE}<form action=/none>\
+         <select id=s name=s size=3>\
+         <option id=a value=1>One<option id=b value=2>Two<option id=c value=3>Three</select>\
+         <button id=go>Go</button></form>"
+    ));
+    ok_page(&mock, "https://example.test/none?", "None");
+    click_on(&mut v, "go");
+    let events = v.drain_events();
+    assert_eq!(started(&events), vec![u("https://example.test/none?")]);
+    assert_eq!(calls(&mock)[0].url.as_str(), "https://example.test/none?");
+
+    // A click selects one option; a second click, also with Shift or Ctrl, still leaves one.
+    let (mut v, mock) = setup(&format!(
+        "{LIST_BOX_STYLE}<form action=/one>\
+         <select id=s name=s size=3>\
+         <option id=a value=1>One<option id=b value=2>Two<option id=c value=3>Three</select>\
+         <button id=go>Go</button></form>"
+    ));
+    ok_page(&mock, "https://example.test/one?s=1", "One");
+    click_list_row(&mut v, 2.0, Modifiers::default());
+    click_list_row(
+        &mut v,
+        0.0,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    click_list_row(
+        &mut v,
+        2.0,
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    );
+    click_on(&mut v, "go");
+    let events = v.drain_events();
+    assert_eq!(started(&events), vec![u("https://example.test/one?s=3")]);
+    assert_eq!(calls(&mock)[0].url.as_str(), "https://example.test/one?s=3");
+}
+
+#[test]
+fn list_box_selected_attributes_and_post_submit_the_selection() {
+    // `selected` attributes supply the default: the last one for a single-selection list box,
+    // every enabled one for a `multiple` list box.
+    let (mut v, mock) = setup(
+        "<form action=/attrs method=post>\
+         <select name=s size=3>\
+         <option value=1 selected>One<option value=2 selected>Two</select>\
+         <select name=m multiple size=3>\
+         <option value=a selected>A<option value=b selected disabled>B\
+         <option value=c selected>C</select>\
+         <button id=go>Go</button></form>",
+    );
+    ok_page(&mock, "https://example.test/attrs", "P");
+    click_on(&mut v, "go");
+    let seen = calls(&mock);
+    assert_eq!(seen[0].method, Method::Post);
+    assert_eq!(
+        seen[0].body.as_deref(),
+        Some(&b"s=2&m=a&m=c"[..]),
+        "every selected option of the list box is submitted"
+    );
+
+    // Clicks change what a `POST` submits.
+    let (mut v, mock) = setup(&format!(
+        "{LIST_BOX_STYLE}<form action=/p method=post>\
+         <select id=s name=s multiple size=3>\
+         <option value=1 selected>One<option value=2>Two<option value=3 selected>Three</select>\
+         <button id=go>Go</button></form>"
+    ));
+    ok_page(&mock, "https://example.test/p", "P");
+    click_list_row(&mut v, 1.0, Modifiers::default());
+    click_list_row(
+        &mut v,
+        2.0,
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    );
+    click_on(&mut v, "go");
+    let seen = calls(&mock);
+    assert_eq!(
+        seen[0].content_type.as_deref(),
+        Some("application/x-www-form-urlencoded")
+    );
+    assert_eq!(seen[0].body.as_deref(), Some(&b"s=2&s=3"[..]));
 }
 
 #[test]

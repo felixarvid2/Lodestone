@@ -18,7 +18,10 @@
 //! `lode_dom::forms::form_owner`). The entry list is built by `lode_dom::forms::entry_list`
 //! from the current form state (what was typed or toggled), in tree order: successful controls
 //! only (enabled, named, checked or selected where that applies, only the submitter among the
-//! buttons), newlines as CRLF, UTF-8.
+//! buttons), newlines as CRLF, UTF-8. A `<select>` contributes one entry per selected, not
+//! disabled option: every selected option of a `multiple` list box, the one selected option of
+//! a single-selection list box (none when it has no selection, since a list box has no implicit
+//! first selection), or the selected option of a drop-down.
 //!
 //! **Method, action, enctype.** `formaction`, `formmethod` and `formenctype` of the submitter
 //! override the form's `action`, `method` and `enctype`. The method is `get` (default and for

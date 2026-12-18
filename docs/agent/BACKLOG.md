@@ -2373,8 +2373,13 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   and reset clear the anchor/cursor. `lodestone` maps pointer presses on a list-box row to
   the row under the pointer (shown options only) and consumes the arrows; unit and
   `form_editing` input tests.
-- [ ] `<select multiple>` and `<select size=N>` (N > 1) list-box form submission: every selected
+- [x] `<select multiple>` and `<select size=N>` (N > 1) list-box form submission: every selected
   option is submitted (one without `multiple`), with submission tests.
+  Done: `form_submission.rs` tests clicks, Ctrl/Meta+click, Shift+click and arrow keys selecting
+  list-box rows before GET and POST submission, a single-selection list box with no selection
+  (nothing submitted) and `selected` attributes (last for single, every enabled one for `multiple`,
+  disabled options skipped); `entry_list` sent every selected option already, and the module and
+  feature docs say so.
 - [x] (claimed: claude) Constraint validation for form submission: `required`, `pattern`,
   `min`/`max`/`step`, `minlength`/`maxlength` and `type=email|url` make a control invalid;
   `:valid`/`:invalid` (and `:user-valid`/`:user-invalid` after interaction) match; an implicit or

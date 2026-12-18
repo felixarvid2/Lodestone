@@ -2430,8 +2430,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   a field (implicit submission: the default button, else at most one text field) submits the
   form; disabled buttons do nothing. The entry list follows "constructing the entry list" (tree order,
   form owner by the `form` attribute or the nearest ancestor `<form>`, current state, checked
-  checkboxes and radios with default value `on`, selected options, only the submitter among the buttons,
-  disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`).
+  checkboxes and radios with default value `on`, every selected option of a list box (one without
+  `multiple`, none for a single-selection list box without a selection), only the submitter among the
+  buttons, disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`).
   `formaction` / `formmethod` / `formenctype` override the form. `GET` replaces the query of the
   action (default: the document URL) and keeps its fragment; `POST` sends
   `application/x-www-form-urlencoded` (or `text/plain`, or `multipart/form-data` with file parts
