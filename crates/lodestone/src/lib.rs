@@ -967,6 +967,9 @@ struct Page {
     /// The pointer or focus state of a frame's document changed: the next rendering update
     /// restyles and lays out that frame (see the `frames` module).
     frames_stale: bool,
+    /// Sheet results of a frame whose sheet cache was in use when they arrived: applied at the
+    /// next pump (`View::apply_sheet_results`).
+    held_sheets: Vec<stylesheets::SheetResult>,
     /// Changes since the last rendering update, from the document's mutation log.
     dirty: DirtySet,
     /// The title last reported (or loaded), to emit `TitleChanged` when a mutation changes it.
@@ -1012,6 +1015,8 @@ struct Page {
     style_reports: Option<csp::Reports>,
     /// The nested documents of the page's `<iframe>`s (see the `frames` module).
     subframes: frames::FrameSet,
+    /// The restyles of the frame documents so far (see `DebugCounters::frame_restyles`).
+    frame_counts: frames::RestyleCounts,
     /// The page's own `blob:` URL store (that of its script Fetch host), kept here from the
     /// build so that a frame synchronisation inside a script (when `script` is out on loan)
     /// still resolves the page's `<iframe src=blob:>`; `None` without scripting.
@@ -1106,6 +1111,8 @@ impl Page {
             cx.now = self.anim_now;
             set.sync(&self.layout, &self.document, &owner, &mut cx);
             laid_out = set.take_laid_out();
+            self.frame_counts.full += cx.counts.full;
+            self.frame_counts.incremental += cx.counts.incremental;
             for url in cx.blocked {
                 if self.frames_reported.insert(url.clone()) {
                     self.frames_blocked.push(url);
@@ -1506,6 +1513,12 @@ pub struct DebugCounters {
     /// Incremental restyles (see `lode_css::restyle`): only what the mutations can have changed
     /// was recomputed. A flush that falls back to a full restyle counts in `restyles` instead.
     pub incremental_restyles: u64,
+    /// Full restyles of frame documents (`<iframe>` documents at any depth) of the current
+    /// page: a load, a resize, a sheet change, or an incremental restyle that gave up.
+    pub frame_restyles: u64,
+    /// Incremental restyles of frame documents of the current page (a running transition's
+    /// tick, a script's mutation): only what changed was recomputed.
+    pub frame_incremental_restyles: u64,
     /// Updates that only rebuilt the display list from the existing layout: the restyle found
     /// nothing but a paint-only change (a block's `background-color`).
     pub paint_only_updates: u64,
@@ -2155,7 +2168,23 @@ impl View {
 
     /// How often the pipeline ran so far, see [`DebugCounters`].
     pub fn debug_counters(&self) -> DebugCounters {
-        self.counters
+        let mut c = self.counters;
+        if let Some(page) = &self.page {
+            c.frame_restyles = page.frame_counts.full;
+            c.frame_incremental_restyles = page.frame_counts.incremental;
+        }
+        c
+    }
+
+    /// The differential check of the frame documents' incremental updates, for tests: the
+    /// kept styles of every frame document (at any depth) must equal a full cascade (skipped
+    /// for a document with container queries) and its kept layout a layout from scratch. Call
+    /// it after a `pump()` or `render()`.
+    #[doc(hidden)]
+    pub fn debug_check_frames(&self) -> Result<(), String> {
+        self.page
+            .as_ref()
+            .map_or(Ok(()), |page| page.subframes.debug_check())
     }
 
     /// The differential check of incremental updates, for tests and fuzzing: the kept styles
@@ -2862,12 +2891,30 @@ impl View {
     /// next `flush_rendering` collect the author sheets again, which puts it at its document
     /// position. Results of an earlier page are ignored.
     fn apply_sheet_results(&mut self) {
+        let Some(page) = &mut self.page else {
+            while self.net.try_recv_sheet().is_some() {}
+            return;
+        };
+        let mut results = std::mem::take(&mut page.held_sheets);
         while let Some(result) = self.net.try_recv_sheet() {
-            if let Some(page) = &mut self.page
-                && page.sheet_cache.apply(result)
-            {
-                page.dirty.sheets_changed();
+            results.push(result);
+        }
+        for result in results {
+            if result.generation() == page.sheet_cache.generation() {
+                if page.sheet_cache.apply(result) {
+                    page.dirty.sheets_changed();
+                }
+            } else {
+                // A sheet of a frame's document, or of a page that is gone.
+                match page.subframes.apply_sheet(result) {
+                    Ok(changed) => page.frames_stale |= changed,
+                    Err(held) => page.held_sheets.push(*held),
+                }
             }
+        }
+        if !page.held_sheets.is_empty() {
+            // Retried at the next pump, which the wake asks for.
+            self.net.hub.wake();
         }
     }
 
@@ -3797,6 +3844,7 @@ impl View {
             policy: self.net.policy.clone(),
             image_net: self.net.image_net(),
             font_net: self.net.font_net(),
+            sheet_net: self.net.sheet_net(),
             allow_file: self.engine_config.allow_file_urls,
             max_document_bytes: self.engine_config.max_document_bytes,
             dpr: self.viewport.scale_factor,
@@ -3841,6 +3889,7 @@ impl View {
             offsets: Default::default(),
             pointer_rules,
             frames_stale: false,
+            held_sheets: Vec::new(),
             dirty: DirtySet::default(),
             title,
             origin,
@@ -3870,6 +3919,7 @@ impl View {
             style_reports,
             policy,
             subframes: frames::FrameSet::default(),
+            frame_counts: frames::RestyleCounts::default(),
             blobs: script
                 .as_ref()
                 .and_then(|h| h.fetch.as_ref())

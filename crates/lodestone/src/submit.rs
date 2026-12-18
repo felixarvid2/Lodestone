@@ -47,7 +47,7 @@
 //! is submitted while the frame's scripts have not run yet), the plan from the frame's document,
 //! base URL and Referrer Policy, then the frame's own CSP `form-action`. The target is resolved
 //! by the frame link rules (`View::frame_destination`): the frame itself and its descendants,
-//! by name an ancestor or a same-origin frame (a sandboxed frame only itself and its
+//! by name a same-origin ancestor or a same-origin frame (a sandboxed frame only itself and its
 //! descendants), the view only with `allow-top-navigation` (or `-by-user-activation` for a click
 //! or key; a script's submission has no activation, so it reaches the view only with plain
 //! `allow-top-navigation`, or from an unsandboxed frame same-origin with the page), and `_blank` only with `allow-popups` and
@@ -56,7 +56,8 @@
 //! outermost one on the way) as `form`. A `POST` sends the frame's `Origin` (`null` when
 //! opaque), into a frame or to the view, and its redirects are checked against the frame's
 //! `form-action`. Only `http`, `https`, `file` (when
-//! enabled for the view) and `about:blank` are navigated to; `javascript:` (never run),
+//! enabled for the view) and `about:blank` are navigated to, and `blob:` by a `GET` into a
+//! frame (the action URL as it is, no query; see the `frames` module); `javascript:` (never run),
 //! `mailto:`, `data:` and any other scheme are refused with
 //! [`ViewEvent::FormSubmissionBlocked`](crate::ViewEvent::FormSubmissionBlocked), and the page
 //! stays.
@@ -300,8 +301,9 @@ pub(crate) fn plan(
         }
     };
     let scheme = url.scheme().to_owned();
+    // A `blob:` action only navigates a frame (see `View::apply_form_plan`).
     let navigable = match scheme.as_str() {
-        "http" | "https" | "file" => true,
+        "http" | "https" | "file" | "blob" => true,
         "about" => url.path() == "blank",
         _ => false,
     };
@@ -356,7 +358,11 @@ pub(crate) fn plan(
             if query.len() > MAX_REQUEST_BODY_BYTES {
                 return Plan::Blocked(too_large);
             }
-            url.set_query(Some(&query));
+            // A `blob:` action is navigated to as it is (HTML "get action URL", as for
+            // `data:`): its store knows the URL without a query.
+            if scheme != "blob" {
+                url.set_query(Some(&query));
+            }
             entry = HistoryEntry::new(url, Source::Url);
         }
     }
@@ -643,7 +649,14 @@ impl View {
                         url: page.url.clone(),
                     };
                     let referrer = entry.referrer.map(|r| *r);
-                    self.navigate_frame(&path, entry.url, referrer, false, Some(form));
+                    self.navigate_frame((&[], &path), entry.url, referrer, false, Some(form));
+                    return;
+                }
+                if entry.url.scheme() == "blob" {
+                    self.events.push_back(ViewEvent::FormSubmissionBlocked {
+                        form: NodeHandle::of(form_node),
+                        reason: SubmissionBlocked::UnsupportedScheme("blob".into()),
+                    });
                     return;
                 }
                 self.request(NavigationCause::FormSubmit, NavTarget::Push(*entry));
@@ -829,11 +842,15 @@ impl View {
             Some(crate::pointer::FrameDest::NewView) if top => None,
             _ => return,
         };
+        if dest.is_none() && entry.url.scheme() == "blob" {
+            self.frame_form_blocked(path, SubmissionBlocked::UnsupportedScheme("blob".into()));
+            return;
+        }
         form.body = entry.submission.take();
         match dest {
             Some(dest) => {
                 let referrer = entry.referrer.take().map(|r| *r);
-                self.navigate_frame(&dest, entry.url, referrer, false, Some(form));
+                self.navigate_frame((path, &dest), entry.url, referrer, false, Some(form));
             }
             None => {
                 entry.submission = form.body.take();

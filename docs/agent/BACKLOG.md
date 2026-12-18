@@ -1400,7 +1400,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   per view, cancelled with their page or by `stop()`). Blocked frames emit `ResourceBlocked`
   with `Destination::Frame`, once per URL. Not done: frame history, forms, `<area>` links,
   downloads and keyboard activation inside frames; a frame's `<link>` sheets still load on the
-  embedder thread.
+  embedder thread at its build (later ones on the worker pool).
 - [x] `<iframe>` part 3 (split into parts 3a to 3i below).
 - [x] `<iframe>` part 3a: scroll containers and sticky boxes inside a frame: the frame's
   document keeps its own `overflow` scroll containers and offsets (wheel scrolling, clamped) and
@@ -1499,7 +1499,8 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   and waited for like the page's.
   Done (wave 42, I3): a frame's faces load on the worker pool through the frame's policy, base
   URL, CSP and referrer, in a font context linked to the page's, under the page's face caps. Not
-  done: a frame's own `<link>` style sheets on the worker pool, font and image stats per frame.
+  done: font and image stats per frame. A frame's `<link>` sheets go to the worker pool after
+  its build (see the frame sheet item below).
 - [x] `<iframe>` part 3g: `http(s)` images inside a frame (through the frame's policy,
   referrer and CSP; today `data:` and `file:` images load only).
   Done (wave 42, I3): `<img>`, `srcset` and `background-image` in a frame load through the page's
@@ -2698,14 +2699,37 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   inserts count lines and columns from the document's source (`lode_html::ScriptStart`,
   `JsContext::eval_at`, which pads the text since Boa has no start position; capped per
   context), in frames too; script-inserted ones count from their own start, as in browsers.
-  Remaining: inline modules count from their own start;
-  columns count characters, not UTF-16 units; `on*` content attributes (compiled with the
+  Parser-inserted inline modules too (`JsContext::eval_module_at`, `EventLoop::run_module_at`;
+  the root module only, with the same padding rules and budget; `function_origins.rs`,
+  `script_sources.rs`, `iframe_scripts.rs`).
+  Remaining: an inline module is reported under the document's base URL (its
+  `import.meta.url`), so with a `<base>` that is not the document's URL it counts from its
+  own start; browsers report the document's URL. Columns count
+  characters, not UTF-16 units; `on*` content attributes (compiled with the
   `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code
-  a muted script compiled shows its positions inside the string and its names). Giving `on*`
-  code the document URL needs the attribute's line from the tokenizer, a wrapper the body
-  cannot break out of (or a parse of the body first), and an origin no muted caller can give
-  it; muted frames keep function names and the built-ins they call; `//# sourceURL=` is not
-  supported.
+  a muted script compiled shows its positions inside the string and its names); muted frames
+  keep function names and the built-ins they call; `//# sourceURL=` is not supported.
+  For `on*` attributes (not done; findings): Boa 0.22 has a public
+  `Parser::parse_function_body` (full input), which `Function` itself uses after a leading
+  `\n`. A safe order: compile with the intrinsic `Function` under `compiling_handler` first
+  (keeps the CSP `script-src-attr` check before it, Trusted Types at `setAttribute`, and every
+  early error), and only if that succeeds compile the located copy, a `Script` with the
+  document's path holding the body behind padding inside
+  `({ anonymous: function (event) {` ... `\n}}).anonymous` (a function expression, not a
+  method, so `super` stays an error and no `anonymous` binding is in scope), falling back to
+  the validated function on any failure; evaluating it runs no page code. Only for a `Raw`
+  value whose stored origin is `Some` and not muted, with the path from that origin
+  (`path_for`), never from `origin::current` (compiling is lazy: a muted script's `click()`
+  may be what compiles it), charged to the same padding budget (reachable from
+  `event_handlers::compile`, which has only the `Context` and `Shared`). The attribute's
+  position needs the tokenizer to record the value's start per attribute (tokens carry
+  `(name, value)` pairs only), the document parser (not fragment parsing, `innerHTML` or
+  `document.write`, nor clones, adoption-agency copies or `merge_attrs`) to keep it in a side
+  table of the `Document` per node and attribute together with the value it saw, and
+  `materialize` to use it only while the attribute's value is still that one (attribute
+  edits all go through `lode-dom`'s setters, but a freed node's id can be reused). The
+  function's `toString` would show the column padding and differ from today's
+  `function anonymous(event\n) {`.
   From the review of the document positions: the padding is safe only while Boa's `annex-b`
   feature is off (HTML-like comments). With it on, an unpadded script starting with `-->` is a
   SyntaxError but the padded one reads it as a comment; pad differently or not at all then.
@@ -2792,10 +2816,48 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `a_hiding_before_box_ends_its_transitions_without_cancelling` and, through a full restyle,
   `a_sheet_edit_hides_a_before_box_with_a_display_transition`; such boxes in the restyle
   and relayout fuzzers). Same caps (generated-content bytes, runs per box and per document).
-  Performance: an animating frame document is restyled and laid out in full on every tick (a
-  frame only has full restyles), with no cap on that work per pump beyond the frame count; an
-  incremental restyle for frames, or a per-pump cap, would bound it. (Frame transition events
-  already go out under a per-pump budget.)
+  Performance: done (claude session): a frame document restyles incrementally, like the page,
+  for a transition tick and for its scripts' changes (`FrameDoc::restyle_dirty`: the restyle,
+  `transitions::settle`, then a layout or only the display list), and restyles in full where
+  the page would (a resize, a sheet change, `@container`, an overflowed log, an incremental
+  restyle that gives up). Tests `an_animating_frame_is_restyled_incrementally`,
+  `a_frame_hide_and_a_starting_style_show_end_incrementally`,
+  `a_frame_script_change_restyles_the_frame_incrementally` (new counters
+  `DebugCounters::frame_restyles` / `frame_incremental_restyles`, and
+  `View::debug_check_frames`, which compares each frame's kept styles and layout with a full
+  cascade and a layout from scratch). Left: a frame's layout still runs in full (its cache
+  shapes text only, no block reuse); `:hover`, `:active` and focus changes, images and fonts
+  still restyle a frame in full; and there is no cap
+  on frame restyle work per pump beyond the frame count. (Frame transition events already go
+  out under a per-pump budget.) The `frames` fuzz target (`lode-fuzz frames`) now runs
+  `View::debug_check_frames` after every pump of generated pages with srcdoc frames, frame
+  scripts and iframe edits; it found a paint-only `background` update that kept a layout a
+  fresh one no longer matched (fixed in `patch_background`).
+- [x] (claude session) A frame collects its author sheets again after its scripts change
+  them: a `<style>` inserted, removed or edited, a `<link rel=stylesheet>` inserted, removed or
+  with a changed `href`, `media` or `disabled`, a CSSOM edit of a `<style>` sheet and adopted
+  sheets (`FrameDoc::refresh` reads the dirty set's sheet bit, as `flush_page` does; before,
+  only a CSSOM link edit did). Same checks as the page: inline `<style>` under the build-time
+  CSP (nonces), links under the policy in force (a late `<meta>` included), the frame's
+  origin, `blob:` store, caps and own sheet cache. A changed `<base>` re-resolves the frame's
+  links, images and sheets (`FrameDoc::fallback_base`, `FrameSheets.base` now follows it).
+  An `http(s)` sheet the frame needs after its build (and one its build budget did not reach)
+  is fetched on the worker pool with the frame's fetcher, policy and top-level URL
+  (`SheetNet::top_level`) and applied by `FrameSet::apply_sheet`, so a link a frame script
+  inserts or changes in its own document never blocks a pump. In `LoadMode::Deferred` a frame's
+  build fetches its `http(s)` sheets on the pool too (a script-inserted `srcdoc` frame never
+  makes a pump wait), and pending frame sheets count in `pending_subresources` and hold
+  `LoadFinished`; a result whose frame cache is in use is retried at the next pump
+  (`Page::held_sheets`, no test: no path holds the cache at a pump today). Tests in
+  `tests/frame_sheets.rs`. Left: in `LoadMode::Immediate` the build still fetches a frame's
+  sheets inline, that budget is checked only between redirect hops, and a script that inserts a
+  frame reaches it; hanging fetches of one document can hold the engine's 4 pool workers, and a
+  job the full pool queue refuses is cached as failed (images and fonts too); a policy-blocked frame sheet queues
+  no `ResourceBlocked`; sheets have no SRI (page or frame). A mutation kind the dirty set does
+  not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
+  collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
+  not apply to the element already under the pointer until it moves. Setting `base.href` from a
+  script has no effect (only `setAttribute('href', ...)` does).
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
@@ -2811,8 +2873,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   document's own store only (frames in theirs), under `script-src`/`style-src`/`font-src`
   with an explicit `blob:` source, the embedder policy, the caps, the type rules and SRI;
   the result is same-origin with the document. A link keeps a sheet whose URL is revoked
-  after it loaded; other new uses fail (`tests/blob_urls.rs`). The `FrameSheets.base` comment
-  now says it is the build-time base. `<iframe src=blob:>` (claude session): the iframe's own
+  after it loaded; other new uses fail (`tests/blob_urls.rs`). `FrameSheets.base` now follows
+  the frame's `<base>` (see the frame sheet item above). `<iframe src=blob:>` (claude session): the iframe's own
   `src` resolves in the store of the document that holds the iframe (a frame's own for its
   nested frames), for its origin, when the frames are synchronised, under its CSP
   (`frame-src` -> `child-src` -> `default-src`, `blob:` only by an explicit scheme source),
@@ -2831,12 +2893,23 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   creator's own store only, take the creator's origin (opaque stays opaque) and inherit its
   CSP, be checked under `worker-src` -> `child-src` -> `script-src` -> `default-src` with
   `blob:` only by an explicit scheme source, and fire an error event (no run) for a revoked,
-  foreign or forged URL. Also remaining:
-  navigation of a frame to a `blob:` URL by a link or form of the
-  document that owns the blob (links and forms do not follow `blob:`, and a frame navigation
-  does not record the document that started it, so the frame loader takes `blob:` only from
-  the iframe's attribute; supporting it needs the initiator on the navigation and a check
-  that it is the embedding document). Image fetches after `View::stop`: not reproduced. A test now counts transport
+  foreign or forged URL. Frame navigation to `blob:` by a link or form (claude session):
+  done. A frame navigation records the document that started it (the page, or the frame
+  document whose link or form it is). A link with a frame `target`, a link inside the frame
+  and a `GET` form into a frame resolve the URL when the navigation starts, in that
+  document's own store for its origin, under its `frame-src` (`blob:` only by an explicit
+  source) and the embedder's policy; the embedding document's policy is checked again when
+  the frame loads. The frame document inherits from the starting document as
+  `<iframe src=blob:>` does (origin, opaque under a sandbox without `allow-same-origin`, CSP,
+  Referrer Policy, base). A `GET` form goes to the action URL as it is (no query); a `POST`
+  is refused. The view never goes to `blob:` (no target, `_top`, `_blank`, Ctrl or middle
+  click: nothing; a form: `UnsupportedScheme`). Tests: `blob_frame_navigation.rs`, and
+  `blob_frames.rs` `a_link_navigates_a_frame_to_a_blob_url_but_never_the_view` (it replaces
+  `links_never_navigate_a_frame_to_a_blob_url`, which pinned the old behaviour). Left:
+  `<a download href=blob:>` is not a download; hit tests and the context menu now report
+  `blob:` links (opening one in a new view fails like any top-level `blob:` load); a
+  navigation keeps the blob's bytes on the frame slot while it stays (after a revocation too,
+  outside the store's cap; bounded by the frame cap). Image fetches after `View::stop`: not reproduced. A test now counts transport
   starts across a stop with running and queued fetches (more images than the workers, and a
   CSS background) in a page and in a frame, then pumps, paints, resizes and lets the late
   answers in: nothing starts again (`http_images.rs`
@@ -2873,13 +2946,33 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `<meta>` is removed, in the page and in a frame document). Left: inline `<style>`, `style`
   attributes and `form-action` still follow the build-time policy. A `<meta>` inserted and
   removed in one task with no script check in between is never seen. The frame-document test
-  checks no sheet: a frame never requests a `<link>` added after its build (it asserts that).
+  checks sheets too, now that a frame loads a `<link>` its scripts add (see the frame sheet item).
   A `<meta>` applies to an image inserted earlier in the same task too (its load starts at the
   next rendering update). Fonts share the wrapper but have no test of their own.
+  Done (claude session): the image cache no longer shows an image already decoded for a new
+  `<img>` (or a background first looked up) once a late `<meta>` `img-src` refuses its URL;
+  the policy in force is asked as for a fetch, and the block is reported once per URL
+  (`csp_late_meta.rs` `a_late_meta_csp_blocks_a_cached_image_for_a_new_element`). An image
+  already shown stays, and so does a background URL looked up before (until a `<base>` change
+  makes the backgrounds be looked up again, which the new policy then blocks). From the
+  security review: the check uses the URL after a mixed-content upgrade (a second `<img>` of
+  an upgraded `http:` image under `img-src https:` was refused) and each redirect hop the
+  fetch followed; an `<img>` that joins a fetch in flight is checked when it joins and does
+  not get the image if refused; a new `<video poster>` goes through the same check (tests in
+  `csp_late_meta.rs`). Also from that review: a cross-origin frame could navigate the frame
+  that embeds it (`_parent` or by name). Now an ancestor frame is navigated only from a
+  same-origin document, as Chrome's `CanNavigate` (`iframes_navigation.rs`
+  `a_cross_origin_frame_cannot_navigate_its_parent_frame`).
   Seen while testing: `iframe_scripts.rs`
   `a_script_a_frame_inserts_cannot_reach_the_page_globals` failed about half the time on a
   loaded machine (one page timer raced the frame's); the page now looks on an interval and the
   test waits for a look after the frame's script.
+  From the review of the image reuse checks: an `<img>` that joins a fetch still in flight is
+  checked against its first URL only (the worker checks each redirect hop when it happens, so
+  only a hop that passed before a late `<meta>` slips through; recheck the joiners' hops in
+  `apply`); `PageImages::reuse_allowed` runs the embedder's `ResourcePolicy`, which may be slow,
+  on the main thread for every reuse; ancestor frame navigation is stricter than Chrome (a
+  frame same-origin with the page cannot navigate its cross-origin parent frame).
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`

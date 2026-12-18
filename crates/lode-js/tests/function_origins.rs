@@ -889,3 +889,120 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
         );
     });
 }
+
+#[test]
+fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
+    big_stack(|| {
+        let (_d, mut l, btn) = page();
+        let mut n = 0;
+        let mut at = |l: &mut EventLoop, muted: bool, src: &str, line: u32, column: u32| {
+            n += 1;
+            let key = format!("inline:{n}");
+            l.js_mut().add_module_source_at(&key, PAGE, src);
+            let r =
+                l.with_script_location(PAGE, muted, |l| l.run_module_at(&key, PAGE, line, column));
+            assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{src}: {r:?}");
+        };
+        // Line 7, column 12 of the document: the first line is moved right, later lines not.
+        at(
+            &mut l,
+            false,
+            "window.first = function () { return new Error('x').stack; };\n\
+             window.second = function () { return new Error('y').stack; };",
+            7,
+            12,
+        );
+        assert_eq!(
+            stack_of(&mut l, "first()"),
+            format!("    at <main> ({PAGE}:7:48)\n    at <main> (unknown at :1:6)\n")
+        );
+        assert_eq!(
+            stack_of(&mut l, "second()"),
+            format!("    at <main> ({PAGE}:8:38)\n    at <main> (unknown at :1:7)\n")
+        );
+        // Nothing else sees the padding.
+        assert_eq!(
+            stack_of(&mut l, "String(first)"),
+            "function () { return new Error('x').stack; }"
+        );
+        // A hashbang comment must stay first: such a module counts from its own start.
+        at(
+            &mut l,
+            false,
+            "#!/bin/x\nwindow.bang = function () { return new Error().stack; };",
+            3,
+            4,
+        );
+        assert_eq!(
+            stack_of(&mut l, "bang()"),
+            format!("    at <main> ({PAGE}:2:36)\n    at <main> (unknown at :1:5)\n")
+        );
+        // A muted module shows no position whatever its place.
+        at(
+            &mut l,
+            true,
+            "window.hidden = function () { return new Error().stack; };",
+            9,
+            9,
+        );
+        assert_eq!(
+            stack_of(&mut l, "hidden()"),
+            "    at <main> (cross-origin script)\n    at <main> (unknown at :1:7)\n"
+        );
+        // Past the context's padding budget, positions count from the module's start.
+        at(
+            &mut l,
+            false,
+            "window.far = function () { return new Error().stack; };",
+            u32::MAX,
+            1,
+        );
+        assert_eq!(
+            stack_of(&mut l, "far()"),
+            format!("    at <main> ({PAGE}:1:35)\n    at <main> (unknown at :1:4)\n")
+        );
+        // The budget is shared with classic scripts. 17 characters went to the first module;
+        // this one takes all but 5 of what is left, so a later script 9 lines down counts
+        // from its own start.
+        let line = u32::try_from(lode_js::MAX_START_PADDING - 17 - 5 + 1).unwrap();
+        at(
+            &mut l,
+            false,
+            "window.deep = function () { return new Error().stack; };",
+            line,
+            1,
+        );
+        assert_eq!(
+            stack_of(&mut l, "deep()"),
+            format!("    at <main> ({PAGE}:{line}:36)\n    at <main> (unknown at :1:5)\n")
+        );
+        let r = l.with_script_location(PAGE, false, |l| {
+            l.run_script_element_at(
+                "window.after = function () { return new Error().stack; };",
+                btn,
+                10,
+                1,
+            )
+        });
+        assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
+        assert_eq!(
+            stack_of(&mut l, "after()"),
+            format!("    at <main> ({PAGE}:1:37)\n    at <main> (unknown at :1:6)\n")
+        );
+    });
+}
+
+#[test]
+fn a_syntax_error_in_a_parsed_inline_module_has_the_document_position() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        l.js_mut()
+            .add_module_source_at("inline:1", PAGE, "let a = 1;\n  a = * 2;");
+        let r = l
+            .with_script_location(PAGE, false, |l| l.run_module_at("inline:1", PAGE, 5, 9))
+            .unwrap();
+        let message = r.result.unwrap_err().to_string();
+        // `*` is on the second line, column 7 of the document (the first line is moved right).
+        assert!(message.contains("line 6, col 7"), "{message}");
+    });
+}

@@ -1,7 +1,7 @@
 //! `<iframe src=blob:>`: the owner document's own `blob:` URLs as frame documents. The frame
 //! takes the creator's origin, CSP (as in force when the frame is created) and policy URL, and
 //! sends no `Referer`; `frame-src` (with its fallbacks) must list
-//! `blob:` explicitly; foreign, forged, revoked and navigated-to URLs leave the frame empty;
+//! `blob:` explicitly; foreign, forged and revoked URLs leave the frame empty;
 //! `sandbox` still forces an opaque origin.
 
 use std::{
@@ -436,39 +436,47 @@ fn a_sandboxed_document_cannot_frame_blob_urls() {
 }
 
 #[test]
-fn links_never_navigate_a_frame_to_a_blob_url() {
+fn a_link_navigates_a_frame_to_a_blob_url_but_never_the_view() {
     big_stack(|| {
-        // A link of the page that targets its blob frame, with the page's own live URL, does
-        // nothing (links do not follow `blob:`); the frame keeps its first document.
+        // Two links of the page to its own live URL: one without a `target` (the view: links
+        // do not take the view to `blob:`, nothing happens), then one that targets the blob
+        // frame (it navigates the frame). See `blob_frame_navigation.rs` for the rest.
         let html = with_csp(
             "",
             r#"const red=doc("<style>html,body{margin:0;background:red}</style>");
             const f=frame(doc(BLUE_DOC),{name:"t"});
-            const a=document.createElement("a");
-            a.setAttribute("href",red);a.setAttribute("target","t");
-            a.setAttribute("style","display:block;clear:both;height:50px");a.textContent="go";
-            document.body.append(a);
+            for(const [target,top] of [["",60],["t",120]]){
+                const a=document.createElement("a");
+                a.setAttribute("href",red);
+                if(target)a.setAttribute("target",target);
+                a.setAttribute("style",`position:absolute;left:0;top:${top}px;width:50px;height:20px`);
+                a.textContent="go";
+                document.body.append(a);
+            }
             f.onload=()=>console.log("loaded");"#,
         );
         let mut v = view(page(&html));
         assert_eq!(wait(&mut v, 1).lines, ["loaded"]);
-        let (x, y, button) = (10.0, 70.0, PointerButton::Primary);
         let modifiers = Modifiers::default();
-        v.send_input(InputEvent::PointerDown {
-            x,
-            y,
-            button,
-            modifiers,
-        });
-        v.send_input(InputEvent::PointerUp {
-            x,
-            y,
-            button,
-            modifiers,
-        });
-        wait(&mut v, 0);
-        assert_eq!(pixel(&mut v, 25, 25), BLUE);
-        assert_eq!(v.url().map(Url::as_str), Some(PAGE));
+        let button = PointerButton::Primary;
+        for (y, want) in [(65.0, BLUE), (125.0, [255, 0, 0, 255])] {
+            v.render();
+            v.send_input(InputEvent::PointerDown {
+                x: 10.0,
+                y,
+                button,
+                modifiers,
+            });
+            v.send_input(InputEvent::PointerUp {
+                x: 10.0,
+                y,
+                button,
+                modifiers,
+            });
+            wait(&mut v, 0);
+            assert_eq!(pixel(&mut v, 25, 25), want, "after the link at {y}");
+            assert_eq!(v.url().map(Url::as_str), Some(PAGE));
+        }
     })
 }
 

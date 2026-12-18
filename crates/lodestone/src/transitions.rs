@@ -29,9 +29,12 @@
 //!
 //! Each `<iframe>` document has its own `lode_css::Transitions` (in its `FrameDoc`), driven by
 //! the same pump: step 1 also advances the transitions of every frame document and dispatches
-//! their events in the frame's script context, and the frame's next restyle (always a full one)
-//! decides its transitions with the replaced styles as the before-change styles, at the pump's
-//! `now`. The transitions go away with the document (a navigation of the frame, its removal).
+//! their events in the frame's script context. The elements whose animated values changed are
+//! restyled incrementally at the frame's next refresh, as on the page (`lode_css::restyle`, then
+//! [`settle`], then a layout or, for a paint-only change, only the display list), falling back
+//! to a full restyle where the page does. A full restyle of a frame (a resize, a sheet change)
+//! decides its transitions with the replaced styles as the before-change styles. Both happen at
+//! the pump's `now`. The transitions go away with the document (a navigation of the frame, its removal).
 //! A pump with no animating frame does not walk the frames (`FrameSet::animating`). The frames'
 //! events go out under one budget per pump (`frames::EventBudget`: at most 256, and none past
 //! 16 ms once one went out); the rest wait for the next pump. A frame whose `<iframe>` left the

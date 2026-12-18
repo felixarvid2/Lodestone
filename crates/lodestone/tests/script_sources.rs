@@ -1222,3 +1222,89 @@ fn inline_script_positions_count_from_the_document_source() {
         );
     });
 }
+
+/// The frame a module body's `stack` ends with.
+const NATIVE: &str = "    at  (native)\n";
+
+#[test]
+fn inline_module_positions_count_from_the_document_source() {
+    big_stack(|| {
+        // An inline module the parser inserts counts lines and columns from the document's
+        // source like a classic script, in `stack`, `ErrorEvent` and a policy report; the
+        // modules it imports and a module another script inserts count from their own start.
+        // A module's body is called from a native frame.
+        let mock = setup(
+            concat!(
+                "<!doctype html>\r\n",
+                "<script>onerror = function (m, f, l, c) {\n",
+                "  console.log('error', m.includes('late'), f, l, c); return true; };\n",
+                "document.addEventListener('securitypolicyviolation',\n",
+                "  e => console.log('csp', e.lineNumber, e.columnNumber));</script>\n",
+                "<b>\u{e9}</b> <script type=module>console.log(new Error().stack)</script>\n",
+                "<script type=module>\n",
+                "  import { top } from './dep.js'; console.log(top());\n",
+                "  try { eval('1') } catch (e) { console.log(e.name) }\n",
+                "  throw new Error('late');\n",
+                "</script>\n",
+                "<script type=module>var s = document.createElement('script');\n",
+                "  s.type = 'module'; s.textContent = 'console.log(new Error().stack)';\n",
+                "  document.body.appendChild(s);</script>\n",
+            ),
+            "script-src 'unsafe-inline' 'self'",
+        );
+        mock.respond(
+            "https://a.test/dir/dep.js",
+            200,
+            &[JS],
+            b"\n  export function top() { return new Error().stack.split('\\n')[0]; }",
+        );
+        let mut v = view(mock, None);
+        let mut events = settle(&mut v);
+        // Policy reports are delivered in a later task.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while lines(&events).len() < 6 {
+            assert!(Instant::now() < deadline, "missing lines: {events:?}");
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (reports, rest): (Vec<&str>, Vec<&str>) = lines(&events)
+            .into_iter()
+            .partition(|l| l.starts_with("csp"));
+        assert_eq!(reports, ["csp 9 13"]);
+        assert_eq!(
+            rest,
+            [
+                format!("    at <main> ({PAGE}:6:42)\n{NATIVE}"),
+                "    at top (https://a.test/dir/dep.js:2:34)".to_owned(),
+                "EvalError".to_owned(),
+                format!("error true {PAGE} 10 9"),
+                format!("    at <main> ({PAGE}:1:13)\n{NATIVE}"),
+            ],
+        );
+    });
+}
+
+#[test]
+fn inline_modules_under_another_base_url_count_from_their_own_start() {
+    big_stack(|| {
+        // An inline module's code is reported under the document's base URL: with a `<base>`
+        // that is not the document's URL, the document's lines would name the wrong file.
+        let mock = setup(
+            concat!(
+                "<!doctype html>\n",
+                "<base href=\"https://a.test/other/\">\n",
+                "<script type=module>console.log(new Error().stack)</script>\n",
+            ),
+            "script-src 'unsafe-inline'",
+        );
+        let mut v = view(mock, None);
+        let events = settle(&mut v);
+        assert_eq!(
+            lines(&events),
+            [format!(
+                "    at <main> (https://a.test/other/:1:13)\n{NATIVE}"
+            )]
+        );
+    });
+}

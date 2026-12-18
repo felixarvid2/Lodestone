@@ -406,6 +406,43 @@ fn target_parent_navigates_the_enclosing_frame_and_top_the_view_from_nested_fram
 }
 
 #[test]
+fn a_cross_origin_frame_cannot_navigate_its_parent_frame() {
+    // page > outer (a.test, named "o") > inner (a link to /new by `_parent` or by name).
+    // From b.test nothing happens; from a.test the outer frame navigates.
+    for (inner, target, navigates) in [
+        ("https://b.test/inner", "_parent", false),
+        ("https://b.test/inner", "o", false),
+        ("https://a.test/inner", "_parent", true),
+        ("https://a.test/inner", "o", true),
+    ] {
+        let mock = mock_with(&[
+            (
+                "https://a.test/page",
+                doc(&iframe("src=/outer name=o", 100, 100)),
+            ),
+            (
+                "https://a.test/outer",
+                doc(&iframe(&format!("src={inner}"), 100, 100)),
+            ),
+            (
+                inner,
+                linked("red", &format!("href=https://a.test/new target={target}")),
+            ),
+            ("https://a.test/new", solid("blue")),
+        ]);
+        let mut v = open(&mock, "https://a.test/page");
+        settle(&mut v);
+        assert_px(&v.render(), 80, 80, RED);
+        click(&mut v, 10.0, 10.0);
+        settle(&mut v);
+        let want = if navigates { BLUE } else { RED };
+        let f = v.render();
+        assert_eq!(px(&f, 80, 80), want, "{inner} {target}");
+        assert_eq!(v.url().map(Url::as_str), Some("https://a.test/page"));
+    }
+}
+
+#[test]
 fn target_blank_and_modified_clicks_ask_for_a_new_view() {
     let mock = mock_with(&[
         ("https://a.test/page", doc(&iframe("src=/one", 100, 100))),

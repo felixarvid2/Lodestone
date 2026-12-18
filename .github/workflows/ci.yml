@@ -95,6 +95,8 @@ jobs:
         run: rustup show
       - name: Fuzz (stable driver)
         run: cargo run --release -p lode-fuzz -- all --iterations 20000 --seed "$GITHUB_RUN_NUMBER"
+      - name: Fuzz frame documents (stable driver)
+        run: cargo run --release -p lode-fuzz -- frames --iterations 300 --seed "$GITHUB_RUN_NUMBER"
       - name: Upload artifacts
         if: failure()
         uses: actions/upload-artifact@v4

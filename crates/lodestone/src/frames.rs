@@ -18,10 +18,12 @@
 //! - `file:` URLs (only from a `file:` page, and only when [`crate::EngineConfig`] allows files).
 //! - `http(s)` through the view's fetcher (redirects followed, the embedder's [`ResourcePolicy`]
 //!   asked for every hop with [`lode_net::Destination::Frame`]).
-//! - `blob:` URLs of the owner document's own store (see `load_blob`): only through the
-//!   iframe's own `src` (links and forms never follow `blob:`, and a navigation of the frame
-//!   never resolves one), resolved when the frame is synchronised, in the store of the
-//!   document that holds the iframe and for its origin. The document takes the creator's
+//! - `blob:` URLs (see `load_blob`): the iframe's own `src` resolves when the frame is
+//!   synchronised, in the store of the document that holds the iframe and for its origin. A
+//!   link or form that navigates the frame to a `blob:` URL resolves it when the navigation
+//!   starts, in the store of the document that started it (the page or a frame document) and
+//!   under that document's `frame-src` (see [`BlobNav`]); that document is then the creator.
+//!   The view itself never goes to `blob:`. The document takes the creator's
 //!   origin (unless the sandbox makes it opaque), CSP, Referrer Policy, policy URL (what its
 //!   scripts' `location` reports) and base URL, as `srcdoc` does; its reported URL
 //!   ([`FrameHit::url`]) and its referrer source are the `blob:` URL, so its requests and
@@ -60,9 +62,18 @@
 //! fetches of a view run at once (the rest wait for a free slot and start when one finishes),
 //! the fetch has the default 120 s limit and 20 hops, pending frames count in
 //! [`crate::View::pending_subresources`] and `View::stop` gives them up (the frame keeps what it
-//! shows). A page that goes away cancels its fetches. The frame's own `<link rel=stylesheet>`
-//! sheets and `@import`s load on the embedder thread (`data:`, `file:` and, within the budget,
-//! `http(s)`) in both modes.
+//! shows). A page that goes away cancels its fetches. At the build, the frame's own
+//! `<link rel=stylesheet>` sheets and `@import`s load on the embedder thread (`data:`, `file:`
+//! and, in `LoadMode::Immediate` within the budget, `http(s)`); in `LoadMode::Deferred`, and for
+//! an `http(s)` sheet the budget does not reach, they are fetched on the worker pool. Pending
+//! frame sheets count in [`crate::View::pending_subresources`]. After the build a `<style>`, `<link>` or
+//! `<base>` inserted, removed or changed, or a CSSOM change, makes the frame collect its author
+//! sheets again at its next refresh, as the page does (see `FrameDoc::collect_sheets`), and an
+//! `http(s)` sheet it does not have yet is always fetched on the worker pool (with the frame's
+//! fetcher, policy and top-level URL): the frame collects its sheets again when the result
+//! arrives (`FrameSet::apply_sheet`), and `View::stop` or a frame that goes away cancels it. So
+//! an embedder in `LoadMode::Immediate` also gets those sheets only through `pump()`. A
+//! changed `<base>` also re-resolves the frame's links and images.
 //!
 //! Navigation (part 2): a click on an `<a href>` inside a frame (see [`FrameLink`], and
 //! `View::activate_frame_link` for the rules) navigates by its `target`: none, `_self` or an
@@ -83,7 +94,10 @@
 //! a link that asks for anything else does nothing. A named target of a frame link is found
 //! only among frames the link's document may navigate (HTML "familiar with"): the frame itself,
 //! its ancestors and descendants, and frames whose document is same-origin with the link's;
-//! a name that finds another frame does nothing. Navigating a frame sets its
+//! a name that finds another frame does nothing. An ancestor frame (by `_parent` or by name;
+//! the view keeps its own rules) is navigated only from a document same-origin with it (stricter
+//! than Chrome, which also allows it when an ancestor of that frame is same-origin with the
+//! source), so a cross-origin frame cannot replace the frame that embeds it. Navigating a frame sets its
 //! source to the link's URL (fragment dropped) until the iframe's own `src`/`srcdoc` changes; the next
 //! synchronisation loads it exactly like a first load (every check above, the caps, the
 //! recursion guard; the referrer is the link's: its document's URL and `referrerpolicy`, none
@@ -94,7 +108,8 @@
 //! loading. Frame navigations do not touch the view's history or URL and do not ask the
 //! delegate: frame history is not supported (back and forward act on the page's entries
 //! only). `javascript:`, `data:` (except as the frame's own source), `about:` and `mailto:`
-//! links are not followable, as for the page: nothing happens.
+//! links are not followable, as for the page: nothing happens. A `blob:` link follows only into
+//! a frame (see `blob:` above); one that would reach the view or a new view does nothing.
 //!
 //! Scrolling (part 3a): the frame's document has its own scroll containers (`overflow` other
 //! than `visible` and `clip`), with the offsets of the `scroll` module kept in the frame, and
@@ -245,6 +260,9 @@ pub(crate) struct FrameEnv {
     pub image_net: images::ImageNet,
     /// What a frame's font loader fetches with (the frame sets its own policy).
     pub font_net: fonts::FontNet,
+    /// What a frame's sheet loader fetches with on the worker pool (the frame sets its own
+    /// fetcher, policy and top-level URL).
+    pub sheet_net: stylesheets::SheetNet,
     pub allow_file: bool,
     pub max_document_bytes: u64,
     /// Device pixels per CSS px, for the media queries of frames.
@@ -450,6 +468,16 @@ pub(crate) struct SyncCx<'a> {
     /// The time of the style changes this synchronisation sees (the pump's `now`; `None`
     /// outside a pump): the transitions they start start then (see the `transitions` module).
     pub now: Option<Instant>,
+    /// The frame documents restyled by this synchronisation.
+    pub counts: RestyleCounts,
+}
+
+/// How many times frame documents were restyled, in full or incrementally (see
+/// `DebugCounters::frame_restyles`).
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct RestyleCounts {
+    pub full: u64,
+    pub incremental: u64,
 }
 
 impl<'a> SyncCx<'a> {
@@ -462,6 +490,7 @@ impl<'a> SyncCx<'a> {
             deadline: Instant::now() + FETCH_BUDGET,
             scripted: 0,
             now: None,
+            counts: RestyleCounts::default(),
         }
     }
 
@@ -553,6 +582,9 @@ struct Nav {
     /// A form submission's request: the submitting document and, for a `POST`, the body
     /// (taken when the load starts, so a later load of the frame is a `GET`).
     form: Option<FrameForm>,
+    /// A navigation to a `blob:` URL: what the initiator's store and policy said (`None` for
+    /// every other URL; a `blob:` navigation without it fails).
+    blob: Option<BlobNav>,
 }
 
 /// A form submission that navigates a frame (see the `submit` module): what the request sends
@@ -566,6 +598,58 @@ pub(crate) struct FrameForm {
     /// The submitting document's CSP and URL: `form-action` is checked on every redirect hop.
     pub csp: Arc<Csp>,
     pub url: Url,
+}
+
+/// A navigation of a frame to a `blob:` URL by a link or form, settled when it started (see
+/// [`BlobNav::start`]): the URL was resolved in the store of the document that started it.
+pub(crate) enum BlobNav {
+    /// The initiator's policy (`frame-src` with its fallbacks, or the embedder's) refused it.
+    Blocked,
+    /// Not in the initiator's store for its origin: revoked, of another document, forged.
+    Failed,
+    /// The blob, and the document that made it, whose policies the frame document takes.
+    Doc(lode_net::blob::BlobEntry, Box<BlobCreator>),
+}
+
+/// What a `blob:` document a link or form navigated a frame to inherits from the document that
+/// started the navigation (and created the blob), as `<iframe src=blob:>` does from its owner.
+pub(crate) struct BlobCreator {
+    pub origin: lode_net::Origin,
+    /// The URL that stands for the creator in policy checks (see [`Owner::origin_url`]).
+    pub origin_url: Url,
+    pub base: Url,
+    /// The creator's CSP in force when the navigation started.
+    pub csp: Arc<Csp>,
+    pub referrer_policy: ReferrerPolicy,
+}
+
+impl BlobNav {
+    /// Resolves `url` for a navigation `creator` starts: its `policy` (the wrapped resource
+    /// policy: CSP `frame-src` -> `child-src` -> `default-src`, `blob:` only by an explicit
+    /// scheme source, and the embedder's) must allow it, then `blobs` (the creator's own
+    /// store) must hold it for the creator's origin. The entry is taken now, so a later
+    /// revocation does not undo the navigation.
+    pub(crate) fn start(
+        url: &Url,
+        creator: BlobCreator,
+        policy: Option<&Arc<dyn ResourcePolicy>>,
+        blobs: Option<&lode_net::blob::SharedBlobStore>,
+    ) -> BlobNav {
+        if !policy_allows(policy, &creator.origin_url, url, false) {
+            return BlobNav::Blocked;
+        }
+        match blobs.and_then(|store| store.lock().ok()?.resolve(url, &creator.origin)) {
+            Some(entry) => BlobNav::Doc(entry, Box::new(creator)),
+            None => BlobNav::Failed,
+        }
+    }
+
+    fn creator(&self) -> Option<&BlobCreator> {
+        match self {
+            BlobNav::Doc(_, creator) => Some(creator),
+            _ => None,
+        }
+    }
 }
 
 struct Pending {
@@ -631,7 +715,12 @@ pub(crate) struct FrameDoc {
     /// a synchronisation while its script runs still has it): its own `<iframe src=blob:>`
     /// resolve there. `None` without scripting.
     blobs: Option<lode_net::blob::SharedBlobStore>,
+    /// The document base URL now (`<base href>`, see `base_url`): kept up to date when a script
+    /// changes a `<base>`, as for the page.
     base: Url,
+    /// The base URL without a `<base>` (the document URL, or the creator's base for `srcdoc`,
+    /// `about:blank` and `blob:` documents at the build).
+    fallback_base: Url,
     /// The document's CSP at its build: its inline styles and `form-action` follow it.
     csp: Arc<Csp>,
     /// The policy in force now (see `csp::InForce`): what `policy` checks and the frames the
@@ -646,6 +735,9 @@ pub(crate) struct FrameDoc {
     /// and its origin: what the frame's scripts may read of its `<link>` sheets (see the
     /// `frame_script` module). Never shared with the page or another frame.
     sheets: std::rc::Rc<std::cell::RefCell<crate::frame_script::FrameSheets>>,
+    /// The generation of the sheet cache in `sheets` (fixed for its life): finds the frame a
+    /// worker's sheet result belongs to without borrowing the cache.
+    sheet_generation: u64,
     images: images::PageImages,
     /// The frame's own `@font-face` faces; its layout uses `fonts.ctx`.
     fonts: fonts::PageFonts,
@@ -687,9 +779,13 @@ pub(crate) struct FrameDoc {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the
     /// pointer's position stored in the document (and restyles the frame).
     pointer_rules: bool,
-    /// `:hover`, `:active` or focus changed: the next refresh styles and lays out the
-    /// document again.
+    /// `:hover`, `:active` or focus changed, or an image or a font arrived: the next refresh
+    /// styles and lays out the whole document again.
     restyle: bool,
+    /// What the next refresh may restyle incrementally (see `lode_css::restyle`): the elements
+    /// whose animated values a transition tick changed, and what the document's scripts
+    /// changed.
+    dirty: crate::dirty::DirtySet,
     /// Whether this frame's document shows its own overlay scrollbars (the view's
     /// `EngineConfig::show_scrollbars` at the build).
     show_scrollbars: bool,
@@ -748,8 +844,9 @@ pub struct FrameHit {
     /// The point is over text (the element is then the text's parent).
     pub text: bool,
     /// The nearest `<a href>` of the element, resolved against the frame's base URL, if it is a
-    /// link the engine follows (`http`, `https`, `file`). Clicking it navigates a frame or the
-    /// view by its `target` (see the module documentation).
+    /// link the engine follows (`http`, `https`, `file`, and `blob:`, which only navigates a
+    /// frame). Clicking it navigates a frame or the view by its `target` (see the module
+    /// documentation).
     pub link: Option<Url>,
     /// The frame's vertical scroll offset in CSS px.
     pub scroll_y: f32,
@@ -933,6 +1030,12 @@ impl FrameSet {
         } else {
             slot.doc.as_ref()?.frames.frame_at(rest)
         }
+    }
+
+    /// What the frame document at `path` says about a navigation it starts to the `blob:` URL
+    /// `url` (see [`BlobNav::start`]); `None` when the frame went away.
+    pub(crate) fn blob_navigation(&mut self, path: &[NodeId], url: &Url) -> Option<BlobNav> {
+        Some(self.frame_mut(path)?.blob_navigation(url))
     }
 
     /// [`FrameSet::frame_at`], mutably.
@@ -1340,9 +1443,7 @@ impl FrameSet {
                     p.source == desired && p.serial == serial && p.running.is_some()
                 });
                 if !waiting {
-                    let referrer = slot.nav.as_ref().map(|n| n.referrer.as_ref());
-                    let form = slot.nav.as_ref().and_then(|n| n.form.as_ref());
-                    let step = load(el, &desired, (referrer, form), owner, &path, cx);
+                    let step = load(el, &desired, slot.nav.as_ref(), owner, &path, cx);
                     if !matches!(step, Step::Wait)
                         && let Some(form) = slot.nav.as_mut().and_then(|n| n.form.as_mut())
                     {
@@ -1381,10 +1482,33 @@ impl FrameSet {
                 slot.doc = match o {
                     Outcome::Doc(loaded) => {
                         let sandbox = owner.sandbox.for_frame(el);
+                        // A `blob:` document a link or form navigated to inherits from the
+                        // document that started the navigation; the rest is the owner's.
+                        let creator = slot
+                            .nav
+                            .as_ref()
+                            .and_then(|n| n.blob.as_ref())
+                            .and_then(BlobNav::creator)
+                            .filter(|_| matches!(&desired, Source::Url(u) if u.scheme() == "blob"));
+                        let inherited;
+                        let from = match creator {
+                            Some(c) => {
+                                inherited = Owner {
+                                    origin: &c.origin,
+                                    origin_url: &c.origin_url,
+                                    base: &c.base,
+                                    csp: &c.csp,
+                                    referrer_policy: c.referrer_policy,
+                                    ..*owner
+                                };
+                                &inherited
+                            }
+                            None => owner,
+                        };
                         Some(Box::new(FrameDoc::build(
                             &desired,
                             *loaded,
-                            owner,
+                            from,
                             (path, sandbox),
                             size,
                             cx,
@@ -1414,6 +1538,18 @@ impl FrameSet {
         changed
     }
 
+    /// The differential check of the frame documents (at any depth), for tests: each one's
+    /// kept styles must equal a full cascade (skipped for a document with container queries)
+    /// and its kept layout a layout from scratch (see `View::debug_check_frames`).
+    pub(crate) fn debug_check(&self) -> Result<(), String> {
+        for d in self.slots.values().filter_map(|s| s.doc.as_deref()) {
+            d.debug_check()
+                .map_err(|e| format!("frame {}: {e}", d.url))?;
+            d.frames.debug_check()?;
+        }
+        Ok(())
+    }
+
     /// Whether a frame's document was styled and laid out since the last [`FrameSet::sync`]
     /// (taking the flag with it).
     pub(crate) fn take_laid_out(&mut self) -> bool {
@@ -1424,14 +1560,15 @@ impl FrameSet {
     /// [`Owner::path`]) to `url`: the next [`FrameSet::sync`] loads it through the same checks as
     /// the iframe's first load. A link to a fragment of the document the frame shows (or, with
     /// `in_document`, any fragment of an `about:` or `blob:` document, whose links resolve
-    /// against another document's base) only scrolls it.
+    /// against another document's base) only scrolls it. `blob` is what the initiator said
+    /// about a `blob:` URL (see [`BlobNav::start`]).
     pub(crate) fn navigate(
         &mut self,
         path: &[NodeId],
         url: Url,
         referrer: Option<NavReferrer>,
         in_document: bool,
-        form: Option<FrameForm>,
+        (form, blob): (Option<FrameForm>, Option<BlobNav>),
     ) -> FrameNavigation {
         let Some(slot) = self.slot_mut(path) else {
             return FrameNavigation::Missing;
@@ -1451,6 +1588,7 @@ impl FrameSet {
             referrer,
             serial: next_id(),
             form,
+            blob,
         });
         FrameNavigation::Started
     }
@@ -1500,7 +1638,10 @@ impl FrameSet {
             .map(|s| {
                 usize::from(s.pending.is_some() || s.arrived.is_some())
                     + s.doc.as_ref().map_or(0, |d| {
-                        d.frames.pending_count() + d.images.pending() + d.fonts.pending()
+                        d.frames.pending_count()
+                            + d.images.pending()
+                            + d.fonts.pending()
+                            + d.sheets.try_borrow().map_or(0, |s| s.cache.pending())
                     })
             })
             .sum()
@@ -1565,8 +1706,9 @@ impl FrameSet {
                 continue;
             }
             if d.transitions.running() > 0 || d.transitions.has_events() {
-                if !d.transitions.tick(now).is_empty() {
-                    d.restyle = true;
+                // The elements whose animated values changed are restyled incrementally.
+                for n in d.transitions.tick(now) {
+                    d.dirty.restyle_element(&d.document, n);
                     changed = true;
                 }
                 let mut events = d.transitions.take_events().into_iter();
@@ -1590,10 +1732,8 @@ impl FrameSet {
                         lode_js::dom::HostTarget::Node(e.node),
                         &event,
                     ) {
-                        if mutated {
-                            d.restyle = true;
-                            changed = true;
-                        }
+                        // The refresh restyles what the script changed (see `refresh`).
+                        changed |= mutated;
                         out.extend(events.into_iter().map(|ev| (d.url.clone(), ev)));
                     }
                 }
@@ -1650,10 +1790,8 @@ impl FrameSet {
                 {
                     window.iframe_loaded();
                 }
-                if one.mutated {
-                    d.restyle = true;
-                    run.mutated = true;
-                }
+                // The refresh restyles what the script changed (see `FrameDoc::refresh`).
+                run.mutated |= one.mutated;
                 if let Some(at) = one.next_wakeup {
                     run.next_wakeup = Some(run.next_wakeup.map_or(at, |w: Instant| w.min(at)));
                 }
@@ -1683,9 +1821,6 @@ impl FrameSet {
                     }
                     None => crate::frame_script::Delivery::Gone,
                 };
-                if let crate::frame_script::Delivery::Done { mutated: true, .. } = delivery {
-                    d.restyle = true;
-                }
                 return Some((delivery, d.url.clone()));
             }
             if let Some(found) = d.frames.deliver_to_window(window, target, event) {
@@ -1733,10 +1868,14 @@ impl FrameSet {
                 if let Some(script) = d.script.as_mut() {
                     script.cancel(&mut d.document);
                 }
-                if d.images.pending() > 0 || d.fonts.pending() > 0 {
-                    // The images stay broken and the faces unloaded.
+                let sheets = d.sheets.try_borrow().map_or(0, |s| s.cache.pending());
+                if d.images.pending() > 0 || d.fonts.pending() > 0 || sheets > 0 {
+                    // The images stay broken, the faces unloaded and the sheets failed.
                     d.images.cancel_pending();
                     d.fonts.cancel_pending();
+                    if let Ok(mut s) = d.sheets.try_borrow_mut() {
+                        s.dirty |= s.cache.cancel_pending();
+                    }
                     d.restyle = true;
                     any = true;
                 }
@@ -1772,6 +1911,25 @@ impl FrameSet {
         let changed = doc.images.apply(result);
         doc.restyle |= changed;
         changed
+    }
+
+    /// Applies a stylesheet result of a frame document, like [`FrameSet::apply_image`]: a sheet
+    /// that arrived (or failed) makes the frame collect its author sheets again. `Err` gives the
+    /// result back when the frame's cache is in use (the caller retries it at the next pump).
+    pub(crate) fn apply_sheet(
+        &mut self,
+        result: stylesheets::SheetResult,
+    ) -> Result<bool, Box<stylesheets::SheetResult>> {
+        let generation = result.generation();
+        let Some(doc) = self.find_doc(&|d| d.sheet_generation == generation) else {
+            return Ok(false);
+        };
+        let Ok(mut sheets) = doc.sheets.try_borrow_mut() else {
+            return Err(Box::new(result));
+        };
+        let changed = sheets.cache.apply(result);
+        sheets.dirty |= changed;
+        Ok(changed)
     }
 
     /// Applies a font result of a frame document, like [`FrameSet::apply_image`]: a registered
@@ -1872,9 +2030,6 @@ impl FrameSet {
             Some(script) => script.deliver(&mut d.document, &mut d.transitions, target, event),
             None => crate::frame_script::Delivery::Gone,
         };
-        if let crate::frame_script::Delivery::Done { mutated: true, .. } = delivery {
-            d.restyle = true;
-        }
         Some((delivery, d.url.clone()))
     }
 
@@ -2256,7 +2411,7 @@ impl EventBudget {
 fn load(
     el: &lode_dom::ElementData,
     source: &Source,
-    (referrer, form): (Option<Option<&NavReferrer>>, Option<&FrameForm>),
+    nav: Option<&Nav>,
     owner: &Owner<'_>,
     path: &[NodeId],
     cx: &SyncCx<'_>,
@@ -2273,7 +2428,22 @@ fn load(
     match source {
         Source::Blank => loaded(blank_url(), String::new()),
         Source::Srcdoc { text, .. } => loaded(srcdoc_url(), text.clone()),
-        Source::Url(url) => load_url(el, url, referrer, form, owner, path, cx),
+        Source::Url(url) if url.scheme() == "blob" => {
+            // A `POST` goes to `http(s)` only (the `submit` module refuses others; defence in
+            // depth).
+            if nav
+                .and_then(|n| n.form.as_ref())
+                .is_some_and(|f| f.body.is_some())
+            {
+                return Step::Done(Outcome::Blocked);
+            }
+            Step::Done(load_blob(url, nav.map(|n| n.blob.as_ref()), owner, cx))
+        }
+        Source::Url(url) => {
+            let referrer = nav.map(|n| n.referrer.as_ref());
+            let form = nav.and_then(|n| n.form.as_ref());
+            load_url(el, url, referrer, form, owner, path, cx)
+        }
     }
 }
 
@@ -2314,15 +2484,6 @@ fn load_url(
         return blocked;
     }
     let failed = Step::Done(Outcome::Failed);
-    if url.scheme() == "blob" {
-        // Refused by the URL policy for every destination: only the owner's own store.
-        return Step::Done(load_blob(
-            url,
-            referrer.is_none() && form.is_none(),
-            owner,
-            cx,
-        ));
-    }
     let url = match policy::check_request(
         url,
         Destination::Frame,
@@ -2415,33 +2576,44 @@ fn load_url(
     Step::Done(chain_checked(loaded, owner.chain))
 }
 
-/// The document of an `<iframe src=blob:>`, resolved now on this thread (no fetch, no worker,
-/// no fetch budget). Only the iframe's own `src` (`from_attrs`: set by the owner's markup or
-/// script, the only document that can reach the iframe element) may name a `blob:` URL: a
-/// navigation of the frame by a link or a form never resolves one (links and forms do not
-/// follow `blob:` anyway). The URL must pass the owner's CSP (`frame-src`, then `child-src`,
-/// then `default-src`; `blob:` matches only an explicit `blob:` scheme source, never `*` or
-/// `'self'`) and the embedder's policy (a refusal is a block), then resolve in the owner
-/// document's own store for the owner's origin (a revoked, foreign or forged URL, or an owner
-/// without a store or with an opaque origin, fails like a network error), within the document
-/// byte cap, as HTML, plain text or XHTML (the blob's type decides as a `Content-Type` would;
-/// an untyped blob is sniffed). The document inherits the owner's origin, policies and URL
-/// for policy checks (see [`FrameDoc::build`]).
-fn load_blob(url: &Url, from_attrs: bool, owner: &Owner<'_>, cx: &SyncCx<'_>) -> Outcome {
-    if !from_attrs {
-        return Outcome::Failed;
-    }
+/// The document of a frame's `blob:` URL, resolved now on this thread (no fetch, no worker,
+/// no fetch budget). `nav` is `None` for the iframe's own `src` (set by the owner's markup or
+/// script): the URL resolves in the owner document's own store for the owner's origin. A
+/// navigation by a link or a form (`Some`) carries what the document that started it said
+/// when it started (see [`BlobNav::start`]: its own policy and its own store); one without
+/// that fails. Either way the URL must also pass the owner's CSP (`frame-src`, then
+/// `child-src`, then `default-src`; `blob:` matches only an explicit `blob:` scheme source,
+/// never `*` or `'self'`) and the embedder's policy (a refusal is a block). A revoked, foreign
+/// or forged URL, or a document without a store or with an opaque origin, fails like a
+/// network error; so does a blob over the document byte cap. The blob is read as HTML, plain
+/// text or XHTML (its type decides as a `Content-Type` would; an untyped blob is sniffed).
+/// The document inherits the creator's origin, policies and URL for policy checks (see
+/// [`FrameDoc::build`]).
+fn load_blob(
+    url: &Url,
+    nav: Option<Option<&BlobNav>>,
+    owner: &Owner<'_>,
+    cx: &SyncCx<'_>,
+) -> Outcome {
     if owner.chain.contains(url) {
         return Outcome::Blocked;
     }
     if !policy_allows(owner.policy, owner.origin_url, url, false) {
         return Outcome::Blocked;
     }
-    let Some(entry) = owner
-        .blobs
-        .and_then(|store| store.lock().ok()?.resolve(url, owner.origin))
-    else {
-        return Outcome::Failed;
+    let (entry, referrer_policy) = match nav {
+        None => {
+            let Some(entry) = owner
+                .blobs
+                .and_then(|store| store.lock().ok()?.resolve(url, owner.origin))
+            else {
+                return Outcome::Failed;
+            };
+            (entry, owner.referrer_policy)
+        }
+        Some(Some(BlobNav::Doc(entry, creator))) => (entry.clone(), creator.referrer_policy),
+        Some(Some(BlobNav::Blocked)) => return Outcome::Blocked,
+        Some(Some(BlobNav::Failed) | None) => return Outcome::Failed,
     };
     if entry.bytes.len() as u64 > cx.env.max_document_bytes {
         return Outcome::Failed;
@@ -2456,7 +2628,7 @@ fn load_blob(url: &Url, from_attrs: bool, owner: &Owner<'_>, cx: &SyncCx<'_>) ->
         html,
         xml,
         csp: Csp::default(),
-        referrer_policy: owner.referrer_policy,
+        referrer_policy,
     }))
 }
 
@@ -2711,6 +2883,24 @@ impl FrameDoc {
     /// Whether this document's CSP `form-action` allows submitting to `url`.
     pub(crate) fn allows_form_action(&self, url: &Url) -> bool {
         self.csp.allows_form_action(url, &self.origin_url, false)
+    }
+
+    /// What this document says about a navigation it starts to the `blob:` URL `url` (see
+    /// [`BlobNav::start`]), under its policy in force now.
+    fn blob_navigation(&mut self, url: &Url) -> BlobNav {
+        let observed = self
+            .script
+            .as_ref()
+            .map(crate::frame_script::FrameScript::observed_csp);
+        let csp = Arc::clone(self.in_force.update(observed, &self.document));
+        let creator = BlobCreator {
+            origin: self.origin.clone(),
+            origin_url: self.origin_url.clone(),
+            base: self.base.clone(),
+            csp,
+            referrer_policy: self.referrer_policy,
+        };
+        BlobNav::start(url, creator, self.policy.as_ref(), self.blobs.as_ref())
     }
 
     /// The submitting side of a form navigation from this document (no body yet).
@@ -3253,8 +3443,9 @@ impl FrameDoc {
     ) -> FrameDoc {
         let env = cx.env;
         let inherits = !matches!(source, Source::Url(_));
-        // A `blob:` document (only ever resolved in the owner's own store, see `load_blob`)
-        // takes its creator's origin, CSP, Referrer Policy, policy URL (also what its scripts'
+        // A `blob:` document (only ever resolved in its creator's own store, see `load_blob`;
+        // for a link or form navigation `owner` carries the creator's fields) takes its
+        // creator's origin, CSP, Referrer Policy, policy URL (also what its scripts'
         // `location` reports) and base URL fallback, as `srcdoc` does: never an origin parsed
         // from the URL string, and no CSP of its own to escape the creator's. Only its
         // reported URL (`FrameHit::url`) is the `blob:` URL.
@@ -3364,7 +3555,22 @@ impl FrameDoc {
         let (policy, live_csp) = csp::wrap(&csp, env.policy.clone(), script.is_some());
         let in_force = csp::InForce::new(Arc::clone(&csp), live_csp);
         let referrer_policy = referrer::document_policy(&document, loaded.referrer_policy);
-        let mode = stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO));
+        // Sheets the build has no budget left for, and every sheet after the build, are
+        // fetched on the worker pool with the frame's fetcher, policy (its CSP in force) and
+        // top-level URL; `FrameSet::apply_sheet` takes the results.
+        let mut sheet_net = env.sheet_net.clone();
+        sheet_net.fetcher = fetcher.clone();
+        sheet_net.policy = policy.clone();
+        sheet_net.top_level = top_level.cloned();
+        sheet_state.borrow_mut().cache.set_net(sheet_net);
+        // In `LoadMode::Deferred` (frames fetched on the pool) every `http(s)` sheet goes to the
+        // pool, so building a frame never waits for one (a script can insert a frame at any
+        // time); in `LoadMode::Immediate` the build fetches them inline within the budget.
+        let mode = if env.net.is_some() {
+            stylesheets::FetchMode::Async
+        } else {
+            stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO))
+        };
         let author = stylesheets::author_sheets(
             &document,
             &stylesheets::SheetServices {
@@ -3431,6 +3637,7 @@ impl FrameDoc {
             (&mut layout_cache, &images.by_node),
             (&mut transitions, cx.now, lode_css::StyledDocument::new(0)),
         );
+        cx.counts.full += 1;
         images::load_backgrounds(&mut images, &layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let mut chain = owner.chain.to_vec();
@@ -3444,6 +3651,7 @@ impl FrameDoc {
             // Without scripts the document is loaded now (its iframe's `load` event).
             window.iframe_loaded();
         }
+        let sheet_generation = sheet_state.borrow().cache.generation();
         let mut frame = FrameDoc {
             url: loaded.url,
             origin_url,
@@ -3455,12 +3663,14 @@ impl FrameDoc {
             window,
             blobs,
             base,
+            fallback_base,
             csp,
             in_force,
             policy,
             referrer_policy,
             document,
             author,
+            sheet_generation,
             sheets: sheet_state,
             images,
             fonts,
@@ -3490,6 +3700,7 @@ impl FrameDoc {
             stale: true,
             pointer_rules,
             restyle: false,
+            dirty: crate::dirty::DirtySet::default(),
             show_scrollbars: env.show_scrollbars,
             bars: Vec::new(),
             selection: None,
@@ -3607,34 +3818,59 @@ impl FrameDoc {
             self.dpr = cx.env.dpr;
         }
         // A CSSOM mutation of a link sheet: the author sheets are collected again.
-        let sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
+        let mut sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
+        // The document's changes (by its scripts, and the pointer or focus state its log
+        // records) since the last refresh.
+        let mut batch = self
+            .script
+            .as_mut()
+            .map(crate::frame_script::FrameScript::take_log)
+            .unwrap_or_default();
+        if self.document.has_pending_mutations() {
+            let more = self.document.take_mutations();
+            self.transitions.note_mutations(&more);
+            batch.overflowed |= more.overflowed;
+            batch.records.extend(more.records);
+        }
+        let mutated = batch.overflowed || !batch.records.is_empty();
+        if mutated {
+            self.dirty.absorb(&self.document, &self.styles, &batch);
+            // A changed `<base>` re-resolves links, images and sheets (the `<base>` mutation
+            // itself dirtied the sheets), as on the page.
+            if base_url::affects(&batch) {
+                let base = base_url::document_base(&self.document, &self.fallback_base);
+                if base != self.base {
+                    self.images.set_base(&base);
+                    self.sheets.borrow_mut().base = base.clone();
+                    self.base = base;
+                }
+            }
+        }
+        // A `<style>` or `<link>` inserted, removed or changed, or adopted sheets changed
+        // (the dirty set's sheet bit, as for the page): the author sheets are collected again.
+        sheets_changed |= self.dirty.sheets_dirty();
         if sheets_changed {
             self.collect_sheets(cx.env);
         }
-        if resized || std::mem::take(&mut self.restyle) || sheets_changed {
-            // The text the page searches may have moved: it searches it again (see the `find`
-            // module).
-            self.laid_out = true;
-            // A script may have inserted an `<img>` or changed a source (a `blob:` URL can only
-            // exist once the frame's scripts ran).
+        let full = resized || std::mem::take(&mut self.restyle) || sheets_changed;
+        // As on the page: a script may have inserted an `<img>`, changed a source (a `blob:`
+        // URL can only exist once the frame's scripts ran) or set one on a detached image,
+        // and a detached image may have been collected. A full restyle syncs anyway.
+        if !full
+            && ((mutated && images::affects(&batch))
+                || self.images.lost_detached_image(&self.document))
+        {
+            let revision = self.images.inline_revision;
             self.images.sync(&self.document);
-            let viewport = viewport_of(self.size, self.dpr);
-            let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
-            sheets.extend(self.author.iter());
-            let old = std::mem::replace(&mut self.styles, lode_css::StyledDocument::new(0));
-            (self.styles, self.layout) = style_with_fonts(
-                &self.document,
-                &sheets,
-                &mut self.fonts,
-                (viewport, size),
-                (&mut self.layout_cache, &self.images.by_node),
-                (&mut self.transitions, cx.now, old),
-            );
-            images::load_backgrounds(&mut self.images, &self.layout);
-            self.refresh_scroll();
-            self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
-            self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
-            self.stale = true;
+            if revision != self.images.inline_revision {
+                self.dirty.relayout(&self.document);
+            }
+        }
+        if full {
+            self.dirty.clear();
+            self.restyle_all(cx);
+        } else if !self.dirty.is_clean() {
+            self.restyle_dirty(cx);
         }
         let mut frames = std::mem::take(&mut self.frames);
         let owner = Owner {
@@ -3663,9 +3899,200 @@ impl FrameDoc {
         true
     }
 
+    /// Styles and lays out the whole document again (a load, a resize, a sheet change, or what
+    /// an incremental restyle cannot handle), deciding its transitions with the replaced styles
+    /// as the before-change styles.
+    fn restyle_all(&mut self, cx: &mut SyncCx<'_>) {
+        // The text the page searches may have moved: it searches it again (see the `find`
+        // module).
+        self.laid_out = true;
+        // A script may have inserted an `<img>` or changed a source (a `blob:` URL can only
+        // exist once the frame's scripts ran).
+        self.images.sync(&self.document);
+        let viewport = viewport_of(self.size, self.dpr);
+        let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(self.author.iter());
+        let old = std::mem::replace(&mut self.styles, lode_css::StyledDocument::new(0));
+        (self.styles, self.layout) = style_with_fonts(
+            &self.document,
+            &sheets,
+            &mut self.fonts,
+            (viewport, self.size),
+            (&mut self.layout_cache, &self.images.by_node),
+            (&mut self.transitions, cx.now, old),
+        );
+        cx.counts.full += 1;
+        self.after_layout();
+    }
+
+    /// What follows every layout of the document: its background images, scroll containers
+    /// and clamped scroll offsets, and a display list to rebuild.
+    fn after_layout(&mut self) {
+        images::load_backgrounds(&mut self.images, &self.layout);
+        self.refresh_scroll();
+        self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
+        self.stale = true;
+    }
+
+    /// Restyles only what `dirty` records, as the page's rendering update does (see
+    /// `flush_page`): the incremental restyle, then the transitions its style changes start or
+    /// cancel (`transitions::settle`), then a layout, or only the display list for a paint-only
+    /// change. Falls back to [`FrameDoc::restyle_all`] where the page restyles in full.
+    fn restyle_dirty(&mut self, cx: &mut SyncCx<'_>) {
+        self.layout_cache.forget_nodes(&self.dirty.take_text());
+        let restyle = self.dirty.needs_restyle();
+        let everything = self.dirty.restyle_everything();
+        let layout_needed = self.dirty.needs_layout();
+        let roots = self.dirty.take_roots();
+        self.dirty.clear();
+        let viewport = viewport_of(self.size, self.dpr);
+        let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(self.author.iter());
+        let units = fonts::FontUnits::new(&self.fonts.ctx);
+        let mut outcome = if everything || roots.is_empty() {
+            None
+        } else {
+            lode_css::restyle_animated(
+                &self.document,
+                &sheets,
+                viewport,
+                &mut self.styles,
+                &roots,
+                &units,
+                self.transitions.overrides(),
+            )
+        };
+        if let Some(o) = &mut outcome {
+            let inputs = crate::transitions::RestyleInputs {
+                doc: &self.document,
+                sheets: &sheets,
+                viewport,
+                fonts: &units,
+            };
+            match crate::transitions::settle(
+                &inputs,
+                &mut self.styles,
+                &mut self.transitions,
+                cx.now,
+            ) {
+                crate::transitions::Settled::Unchanged => {}
+                crate::transitions::Settled::Restyled(t) => {
+                    o.kind = o.kind.max(t.kind);
+                    o.changes.extend(t.changes);
+                    o.recomputed += t.recomputed;
+                }
+                crate::transitions::Settled::RestyleAll => outcome = None,
+            }
+        }
+        let Some(o) = outcome else {
+            // As on the page: a restyle that gave up (or text edits alone, which may change a
+            // `dir=auto` direction) restyles everything; a document with container queries is
+            // never only laid out again.
+            if restyle
+                || !roots.is_empty()
+                || lode_css::needs_container_pass(&self.document, &sheets)
+            {
+                drop(sheets);
+                self.restyle_all(cx);
+            } else {
+                drop(sheets);
+                self.relayout();
+            }
+            return;
+        };
+        cx.counts.incremental += 1;
+        if !layout_needed && o.kind < lode_css::ChangeKind::Layout {
+            if o.kind == lode_css::ChangeKind::None {
+                return;
+            }
+            let nodes: HashSet<NodeId> = o.changes.iter().map(|(n, _)| *n).collect();
+            if lode_layout::patch_background(&mut self.layout, &self.document, &self.styles, &nodes)
+            {
+                self.stale = true;
+                return;
+            }
+        }
+        // A restyle may start using a family that has a declared `@font-face`: then the whole
+        // document is restyled and laid out with it.
+        if o.kind >= lode_css::ChangeKind::Layout
+            && self
+                .fonts
+                .update(&sheets, viewport, &self.styles.used_font_families())
+        {
+            drop(sheets);
+            self.layout_cache = lode_layout::LayoutCache::new();
+            self.restyle_all(cx);
+            return;
+        }
+        drop(sheets);
+        self.relayout();
+    }
+
+    /// See [`FrameSet::debug_check`].
+    fn debug_check(&self) -> Result<(), String> {
+        if !self.dirty.is_clean() {
+            return Err("changes are waiting for a refresh".into());
+        }
+        let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(self.author.iter());
+        if !lode_css::needs_container_pass(&self.document, &sheets) {
+            let full = lode_css::compute_styles_animated(
+                &self.document,
+                &sheets,
+                viewport_of(self.size, self.dpr),
+                &lode_css::ContainerSizes::new(),
+                &fonts::FontUnits::new(&self.fonts.ctx),
+                self.transitions.overrides(),
+            );
+            if let Some((node, what)) = self.styles.first_difference(&full, &self.document) {
+                let name = self.document.element(node).map_or("?", |e| e.name.as_str());
+                return Err(format!(
+                    "the kept {what} of <{name}> (node {}) differ from a full cascade",
+                    node.index()
+                ));
+            }
+        }
+        let expected = lode_layout::layout_with_images(
+            &self.document,
+            &self.styles,
+            &self.fonts.ctx,
+            self.size,
+            None,
+            &self.images.by_node,
+        )
+        .0;
+        if self.layout != expected {
+            return Err(format!(
+                "the kept layout differs from a layout from scratch: {}",
+                crate::first_debug_difference(&self.layout, &expected)
+            ));
+        }
+        Ok(())
+    }
+
+    /// Lays the document out again with its current styles.
+    fn relayout(&mut self) {
+        self.laid_out = true;
+        self.layout = lode_layout::layout_with_images(
+            &self.document,
+            &self.styles,
+            &self.fonts.ctx,
+            self.size,
+            Some(&self.layout_cache),
+            &self.images.by_node,
+        )
+        .0;
+        self.after_layout();
+    }
+
     /// Collects the author sheets again from the document and the frame's own sheet cache (the
-    /// CSSOM's replacement text included; links no longer in the document lose theirs). No
-    /// network fetch is started: a sheet not fetched at the build has no text.
+    /// CSSOM's replacement text included; links no longer in the document lose theirs), under
+    /// the same checks as at the build: the build-time CSP for `<style>` elements (as the page),
+    /// the policy in force (its `<meta>` cell, updated by `refresh`) for links, the frame's
+    /// origin, `blob:` store and caps. An `http(s)` sheet not in the cache is fetched on the
+    /// worker pool, never on this thread: it applies when it arrives
+    /// ([`FrameSet::apply_sheet`]).
     fn collect_sheets(&mut self, env: &FrameEnv) {
         let mut sheets = self.sheets.borrow_mut();
         self.author = stylesheets::author_sheets(
@@ -3681,7 +4108,7 @@ impl FrameDoc {
                 csp: &self.csp,
             },
             &mut sheets.cache,
-            stylesheets::FetchMode::Inline(Duration::ZERO),
+            stylesheets::FetchMode::Async,
         )
         .sheets;
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());
@@ -3890,7 +4317,8 @@ impl FrameDoc {
         })
     }
 
-    /// The nearest `<a href>` from `node` up and its followable URL.
+    /// The nearest `<a href>` from `node` up and its followable URL (a `blob:` URL only
+    /// navigates a frame, see `View::activate_frame_link`).
     fn link_node(&self, node: NodeId) -> Option<(NodeId, Url)> {
         let doc = &self.document;
         let mut cur = Some(node);
@@ -3900,7 +4328,7 @@ impl FrameDoc {
                 && let Some(href) = el.attr("href")
             {
                 return lode_net::join_url(&self.base, href.trim())
-                    .filter(|u| matches!(u.scheme(), "http" | "https" | "file"))
+                    .filter(|u| matches!(u.scheme(), "http" | "https" | "file" | "blob"))
                     .map(|u| (n, u));
             }
             cur = doc.node(n).parent();

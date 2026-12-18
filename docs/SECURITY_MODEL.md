@@ -810,8 +810,9 @@ documents is not consulted, by design).
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
   `blob:`, other `about:`) is blocked. The image, script and font loaders, the sheet cache
-  and the frame loader (an `<iframe>`'s own `src` only) alone resolve `blob:` URLs, in the
-  document's own store, without `check_request` (see `blob:` URLs below).
+  and the frame loader (an `<iframe>`'s own `src`, or a link or form that targets a frame)
+  alone resolve `blob:` URLs, in the document's own store, without `check_request` (see
+  `blob:` URLs below).
 - Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
   count, so `http://host:25/` is blocked).
 - Non-canonical URLs: a URL whose serialization parses to a different URL (the `url` crate is
@@ -1192,8 +1193,9 @@ that report-only policies never require or refuse.
 An `<iframe>` document is untrusted input like any page. It goes through the same URL policy as
 other loads (`check_request` with `Destination::Frame`: scheme allowlist, bad ports, `file:` only
 from a `file:` document, blockable mixed content, canonical URLs; `data:` and `about:blank` are
-allowed, `about:srcdoc`, `javascript:` and the rest are not; a `blob:` `src` skips it and
-resolves only in the embedding document's own store, see "`blob:` URLs"), then the page's CSP (`frame-src`,
+allowed, `about:srcdoc`, `javascript:` and the rest are not; a `blob:` URL skips it and
+resolves only in the store of the embedding document, or of the document whose link or form
+navigated the frame, see "`blob:` URLs"), then the page's CSP (`frame-src`,
 else `child-src`, else `default-src`, run by the wrapped `ResourcePolicy`, so it also covers every
 redirect hop) and the embedder's `ResourcePolicy` (asked with `Destination::Frame`). A blocked
 load makes no request. A `srcdoc` or `about:blank` frame keeps its parent's URL for policy checks,
@@ -1258,7 +1260,13 @@ removed in the same task with no script check in between is never seen). The par
 subresource loads (images, sheets, fonts) and `frame-src` checks use the same policy in force:
 its wrapped resource policy reads it from a shared cell that is swapped when a `<meta>` makes it
 stricter, so a check made after the swap uses it (a load the next rendering update starts, a
-queued load a worker checks late, a redirect hop; a request already sent is not stopped). Inline `<style>`, `style` attributes and `form-action` still
+queued load a worker checks late, a redirect hop; a request already sent is not stopped). An image
+already decoded, or being fetched, for the same URL is shown for a new use (an `<img>` that
+chooses it, a background first looked up, a new `<video poster>`) only if the policy in force
+still allows what the fetch was checked on: the URL after a mixed-content upgrade, then each
+redirect hop it followed (as a redirect). An `<img>` refused while the fetch is in flight does
+not get the image when it arrives; a revoked `blob:` URL gives a new use nothing. What is
+already shown stays. Inline `<style>`, `style` attributes and `form-action` still
 follow the build-time policy. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
 the flags. A link in a sandboxed frame (HTML "allowed by sandboxing to navigate") navigates only
 the frame itself or a descendant; `_top`, and `_parent` of a frame of the page, need
@@ -1271,7 +1279,9 @@ allow a token. A named target of any frame link (sandboxed or not) is followed o
 the link's document is familiar with: the frame itself, an ancestor or descendant, or a frame
 whose current document is same-origin with the link's (opaque origins match only themselves); a
 name that finds any other frame does nothing, so a cross-origin frame (an ad) cannot replace
-another frame of the page by name. A sandboxed frame submits forms only with `allow-forms`
+another frame of the page by name. An ancestor frame (by `_parent` or by name; the view keeps
+the `_top` rules above) is navigated only from a document same-origin with it (stricter than
+Chrome's `CanNavigate`, which also accepts a same-origin ancestor of that frame), so a cross-origin frame cannot replace the frame that embeds it either. A sandboxed frame submits forms only with `allow-forms`
 (inherited like the other tokens; without it a click or key on a submit button validates
 nothing and fires no `submit` event, a script's `requestSubmit()` fires its own event in the
 frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`), and its submissions follow the link rules above
@@ -1400,8 +1410,23 @@ Caps (a frame over a cap stays empty; no request is made for it):
   view run at the same time (the others wait for a slot, counted in `pending_subresources`), each
   under the redirect driver's 120 s and 20-hop limits and the document size limit; a worker's
   answer is only applied to the frame and navigation it was started for (a unique fetch id), and a
-  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. The frame
-  sub-sheets of a frame still load on the embedder thread under the 2 s budget.
+  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. In
+  `LoadMode::Immediate` the `http(s)` sheets of a frame load on the embedder thread at its
+  build, under the 2 s budget; in `LoadMode::Deferred` (and for one the budget does not reach,
+  and every `http(s)` sheet the frame needs after its build: a link its scripts insert or
+  change) they are fetched on the worker pool like the page's async sheets, and count in
+  `pending_subresources` (`LoadFinished` waits for them). An Immediate-mode embedder gets the
+  sheets a frame needs after its build only through `pump()`. The pool fetches use
+  the frame's own CSP in force and the embedder's policy for the URL and every redirect hop,
+  mixed content, the frame's document URL as initiator, its Referrer Policy, the page as
+  top-level site, at most `MAX_CONCURRENT_FETCHES_PER_VIEW` running per frame document, the
+  fetch cancelled when the frame goes away or by `View::stop`. So in `LoadMode::Deferred` no
+  frame sheet makes a pump wait, whether a script inserts a link or a whole (`srcdoc`) frame.
+  Known gaps: in `LoadMode::Immediate` the inline fetches at a frame's build check the budget
+  only between redirect hops, so one slow response can hold the build longer (the fetcher's own
+  timeouts bound it), and a script that inserts a frame reaches that path. The pool has 4 workers and a queue of
+  16 jobs shared by the engine: hanging sheet (or image, font) fetches of one document delay the
+  others' fetches, and a job the full queue refuses fails for good.
 - The nested display list is one offscreen translation group per frame, bounded by the existing
   `MAX_TRANSFORM_PIXELS` and `MAX_LAYER_DEPTH` of the rasterizer; a frame's viewport is its
   content box, so a huge frame is bounded by the layout's own coordinate caps.
@@ -1530,8 +1555,8 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   `requestSubmit()` / `submit()` from the frame's script) submits only if the frame's sandbox has
   `allow-forms` (every sandbox on the way), is checked against the frame's own CSP `form-action`
   (never the page's), and reaches what the frame's links may reach (`View::frame_destination`,
-  shared by both): the frame itself and its descendants, an ancestor or a same-origin frame by
-  name (a sandboxed frame only itself and its descendants), the view only with
+  shared by both): the frame itself and its descendants, a same-origin ancestor or a
+  same-origin frame by name (a sandboxed frame only itself and its descendants), the view only with
   `allow-top-navigation` (or `-by-user-activation` for a click or key; a script's submission has
   no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin),
   and `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where
@@ -1730,12 +1755,14 @@ are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` 
 `contentWindow.document` give nothing), and a `NodeId` is looked up only in the caller's
 document. Every other layout query of a frame (geometry, computed style, hit testing,
 scrolling, canvas images, font rules) still throws `InvalidStateError`. A frame link sheet is
-readable only when its URL (and CORS mode) was fetched for the frame at its build: a frame
-starts no sheet fetch afterwards, so a link a frame script inserts with a new URL has no text
-(`SecurityError`). Before each query the host drops the
+readable only when its URL (and CORS mode) was fetched for the frame. A link a frame script
+inserts is loaded on the worker pool once the frame's next refresh collects the author sheets again after any
+`<style>`, `<link>` or `<base>` change, a CSSOM edit or adopted sheets, as the page does: inline
+`<style>` under the build-time CSP, links under the policy in force, the frame's origin, store
+and caps; until it is loaded it has no text (`SecurityError`). The base these sheets resolve
+against follows the frame's `<base>`. Before each query the host drops the
 replacement text of links that left the document or name another sheet now, as the page's
-collection does. A mutation the host takes makes the frame collect its author sheets again
-from its cache, without network fetches. The caps below
+collection does. A mutation the host takes makes the frame collect its author sheets again. The caps below
 (per-sheet text, 256 links, 4 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
 the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
 is readable as above and caps the text at 256 KiB
@@ -1770,7 +1797,9 @@ to 10^7 s and `steps()` to 10^6 steps. Time comes only from `View::pump(now)`:
 while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
 `now` itself, so a page cannot make the embedder busy-loop with transitions.
 Each frame restyles only the elements with running transitions (and what
-inherits from them) and relayouts incrementally. In a rendering update only
+inherits from them) and relayouts incrementally. A frame document does the same
+for its own transitions and its scripts' changes (its layout runs in full, with
+its shaped text cached), and restyles in full where the page would. In a rendering update only
 the elements it restyled and those with running transitions are examined for new
 transitions, each with its generated boxes that have a transition style or a
 record (at most 65 536 elements noted between two updates; more fall back to one
@@ -1896,9 +1925,8 @@ document. Rules:
   readable. A new use needs the URL live: the cache keeps the sheets each `<link>` used at
   the last collection, so the link that loaded a sheet keeps it after a revocation, while
   another link, or the same link after it named another URL, gets nothing. A frame's sheets
-  resolve in the frame's own store (a frame collects its sheets at its build and again only
-  after a CSSOM mutation, so a link its scripts insert applies only then); the parent's URLs
-  fail there.
+  resolve in the frame's own store (also those of links its scripts insert, collected at the
+  frame's next refresh); the parent's URLs fail there.
 - `@font-face`: the font loader resolves a `blob:` source in the document's own store with
   its origin (a frame's in the frame's store), when the rule's source is tried, after the
   page's CSP (`font-src`, `blob:` only by an explicit scheme source) and the embedder's
@@ -1907,9 +1935,9 @@ document. Rules:
   takes the same path: the URL resolves when the source is tried (at `load()` or first use),
   not when the object is constructed, so one revoked in between fails, and so does a forged
   one.
-- Frames (`<iframe src=blob:...>`, `lodestone::frames::load_blob`): only the iframe's own
-  `src` attribute, which only the document holding the iframe can set (no document reaches
-  another's DOM), may name a `blob:` URL. It resolves when the frames are synchronised (the
+- Frames (`<iframe src=blob:...>`, `lodestone::frames::load_blob`): the iframe's own `src`
+  attribute, which only the document holding the iframe can set (no document reaches
+  another's DOM), may name a `blob:` URL (for links and forms see the next item). It resolves when the frames are synchronised (the
   rendering update after the attribute changed), synchronously on the embedder thread, in
   the store of the document that holds the iframe (the page's, or a frame document's own for
   its nested frames), for that document's origin, after its CSP (`frame-src`, else
@@ -1943,13 +1971,28 @@ document. Rules:
   `src`, of a revoked URL stays empty. The recursion guard sees the `blob:` URL. A
   `#fragment` link inside a `blob:` document only scrolls it (as in `srcdoc`), although it
   resolves against the creator's base.
-- Navigation: links and forms never follow `blob:` (`followable` allows `http(s)` and
-  `file:`, the form planner those and `about:blank`), and a navigation of a frame (a link's `target`, a form) never
-  resolves a `blob:` URL (the frame loader takes `blob:` only from the attribute), because a
-  frame navigation does not record the document that started it and resolving in the
-  embedding document's store would let a child's link reach its parent's URLs. Navigation of
-  the view to `blob:` is refused (`check_request` refuses the scheme for `Document`; the
-  navigation rule is "refused entirely"), and so are workers (not implemented).
+- Frame navigation to `blob:` by a link or form (`View::navigate_frame`,
+  `lodestone::frames::BlobNav`): a link (`<a target>` naming a frame, or a link inside the
+  frame) or a `GET` form whose target is a frame may name a `blob:` URL. The navigation
+  records the document that started it (the page or a frame document). When it starts, the
+  URL is checked against that document's CSP in force (`frame-src`, else `child-src`, else
+  `default-src`, `blob:` only by an explicit scheme source) and the embedder's policy, and
+  resolved in that document's own store for its origin; the entry is taken then, so a later
+  revocation does not undo it. When the frame loads, the embedding document's policy is
+  checked too. A refusal by either is a block; a revoked, foreign or forged URL empties the
+  frame like a network error. The new document inherits from the document that started the
+  navigation (origin, opaque under a sandbox without `allow-same-origin`, CSP, Referrer
+  Policy, policy URL, base), as `<iframe src=blob:>` does from its owner. A `GET` form goes
+  to its action URL as it is (no query is added, as for `data:`); a `POST` is refused. The
+  view itself never goes to `blob:`: a link without a frame target, `_blank`, Ctrl or a
+  middle click does nothing, and such a form is refused (`UnsupportedScheme`). Script
+  navigation of a frame (`location`) is not supported at all.
+- Navigation: links and forms follow `blob:` only into a frame (previous item). A frame
+  navigation records the document that started it, so the URL resolves in that document's
+  own store, never the embedding document's (a child's link cannot reach its parent's URLs).
+  Navigation of the view to `blob:` is refused (`check_request` refuses the scheme for
+  `Document`; the navigation rule is "refused entirely"), and so are workers (not
+  implemented).
 - A view without a transport has no `blob:` URLs: no document there has a tuple origin
   (`load_html` commits an opaque origin, `file:` origins are opaque, `http(s)` needs the
   fetcher), so `URL.createObjectURL` throws `SecurityError` and no loader has a URL to
@@ -2874,8 +2917,12 @@ these facts:
     counts lines and columns from where its text starts in the document's source (the tree
     builder records the place; `JsContext::eval_at` parses the text behind that many line feeds
     and spaces, never for a muted location, and at most 4 Mi characters of padding per context,
-    `lode_js::MAX_START_PADDING`, after which scripts count from their own start); a script
-    another script inserts counts from its own start. Nothing rewrites text into a URL,
+    `lode_js::MAX_START_PADDING`, after which scripts count from their own start). A
+    parser-inserted inline module does the same (`JsContext::eval_module_at`, the same padding
+    rules and budget, only for the root module, whose size and nesting limits, CSP hash and
+    import scan see its own text) when the document's base URL, which it is reported under,
+    is the document's URL; the modules it imports count from their own start. A script or
+    module another script inserts counts from its own start. Nothing rewrites text into a URL,
     so no function name and no `//# sourceURL=` comment (Boa ignores them; `eval` and
     `Function` frames show Boa's `eval at `/`unknown at ` with positions inside the string,
     also for code a muted script compiled, since Boa does not record who compiled it) can make

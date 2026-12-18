@@ -393,6 +393,7 @@ impl NetState {
             policy: self.policy.clone(),
             hub: Arc::clone(&self.hub),
             tx: self.sheet_tx.clone(),
+            top_level: None,
         }
     }
 
