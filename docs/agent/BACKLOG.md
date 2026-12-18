@@ -2769,10 +2769,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   to `::marker`; the per-element cap applies to each box and the document cap counts them;
   generated boxes in the restyle and relayout fuzzers.
   `@starting-style` and `content-visibility` with `allow-discrete`: done under the separate
-  `@starting-style` item. Remaining: a generated box set to
-  `display: none` is not kept rendered by a `display` transition with `allow-discrete` (it is
-  not generated, so its transitions are cancelled), and the `::first-line` style of a box is not
-  animated. (Elements inside a `display: none` subtree that is shown have no before-change
+  `@starting-style` item. Remaining: a `::marker` set to `display: none` is not kept
+  rendered by a `display` transition with `allow-discrete`, and the `::first-line` style of a
+  box is not animated. (Elements inside a `display: none` subtree that is shown have no before-change
   style and start from their starting styles: done under the `@starting-style` follow-ups.)
   Done (claude session, transitions follow-ups 2): a transition cancelled or reversed by a style
   change outside a frame (a resize, whose rendering update and full restyle run outside
@@ -2780,7 +2779,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   (`Transitions::last_frame`, the time of the running values) instead of at its start: a hide
   with `display` and `allow-discrete` reversed half way by a resize was shortened to nothing and
   snapped to its end (test `a_hide_reversed_half_way_with_a_resize_reverses_smoothly`: a
-  mutation, a mutation with a resize, a `@media` rule the resize matches).
+  mutation, a mutation with a resize, a `@media` rule the resize matches). A `::before` /
+  `::after` box set to `display: none` stays generated, with its other transitions, until its
+  `display` transition with `allow-discrete` ends, like an element: the cascade keeps a box
+  whose animated `display` is not `none`, and notes the style of a box it computed with
+  `display: none` and such a transition (`StyledDocument::pseudo_hidden`, never in the styles
+  layout reads) for `Transitions::after_style` to start the hide from (tests
+  `a_before_box_set_to_display_none_stays_until_its_display_transition_ends`, with a reversal,
+  and `a_hiding_before_box_ends_its_transitions_without_cancelling`; such boxes in the restyle
+  and relayout fuzzers). Same caps (generated-content bytes, runs per box and per document).
   Performance: an animating frame document is restyled and laid out in full on every tick (a
   frame only has full restyles), with no cap on that work per pump beyond the frame count; an
   incremental restyle for frames, or a per-pump cap, would bound it. (Frame transition events
@@ -4080,8 +4087,9 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   render-blocking sheets arrive, so they would fade it in from its starting style. The same goes
   for any `transition` in such a sheet: it animates from the styles of the build at first paint.
   Remaining: treating a sheet that arrives before the first paint as part of the first styles
-  (no before-change styles, records dropped); a generated box set to `display: none` is not
-  kept rendered by `allow-discrete`. Fixed (transitions follow-ups 2): a hide with `display`
+  (no before-change styles, records dropped). A `::before` / `::after` box set to
+  `display: none` is now kept rendered by `allow-discrete` (see the transitions item; not
+  `::marker`). Fixed (transitions follow-ups 2): a hide with `display`
   and `allow-discrete` reversed half way by a viewport resize snapped to its end. No
   before-change style was lost: the resize styles outside a pump (no `now`), where a reversed
   transition was measured as not started, so its shortened duration was zero; it is now

@@ -1027,6 +1027,110 @@ fn a_before_box_that_stops_being_generated_cancels_its_transitions() {
 }
 
 #[test]
+fn a_before_box_set_to_display_none_stays_until_its_display_transition_ends() {
+    // Hidden with `allow-discrete`: the box stays generated (and in the flow) while it fades;
+    // without it, it goes at once; shown again half way, it fades back (shortened).
+    for case in ["hide", "no allow-discrete", "reverse"] {
+        let behaviour = if case == "no allow-discrete" {
+            ""
+        } else {
+            " allow-discrete"
+        };
+        let mut v = load(
+            &format!(
+                "<style>body{{margin:0}}#a::before{{content:'';display:block;height:50px;\
+                 background:rgb(255,0,0);transition:opacity 1s linear, display 1s{behaviour}}}\
+                 #a.h::before{{display:none;opacity:0}}</style>\
+                 <div id=a></div><div style='height:50px;background:rgb(0,0,255)'></div>"
+            ),
+            false,
+        );
+        let t0 = Instant::now();
+        v.pump(t0);
+        set_class(&mut v, "a", "h");
+        let status = v.pump(t0);
+        if case == "no allow-discrete" {
+            assert!(
+                near(px(&v.render(), 10, 10), [0, 0, 255, 255]),
+                "gone at once"
+            );
+            assert_eq!(status.next_wakeup, None);
+            continue;
+        }
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]), "{case}");
+        v.pump(t0 + ms(500));
+        assert!(
+            near(px(&v.render(), 10, 10), [255, 128, 128, 255]),
+            "{case}: {:?}",
+            px(&v.render(), 10, 10)
+        );
+        assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]), "{case}");
+        if case == "reverse" {
+            set_class(&mut v, "a", "");
+            v.pump(t0 + ms(500));
+            v.pump(t0 + ms(750));
+            assert!(
+                near(px(&v.render(), 10, 10), [255, 64, 64, 255]),
+                "{:?}",
+                px(&v.render(), 10, 10)
+            );
+            let status = v.pump(t0 + ms(1000));
+            assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+            assert_eq!(status.next_wakeup, None);
+            continue;
+        }
+        v.pump(t0 + ms(900));
+        assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]));
+        let status = v.pump(t0 + ms(1000));
+        assert!(
+            near(px(&v.render(), 10, 10), [0, 0, 255, 255]),
+            "gone at the end: {:?}",
+            px(&v.render(), 10, 10)
+        );
+        assert_eq!(status.next_wakeup, None);
+        // Shown again: no transition from the hidden state.
+        set_class(&mut v, "a", "");
+        assert_eq!(v.pump(t0 + ms(1100)).next_wakeup, None);
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    }
+}
+
+#[test]
+fn a_hiding_before_box_ends_its_transitions_without_cancelling() {
+    big_stack(|| {
+        let mut v = load(
+            &format!(
+                "<style>#a::before{{content:'x';transition:opacity 1s linear,\
+                 display 1s allow-discrete}} #a.h::before{{display:none;opacity:0}}</style>\
+                 <div id=a></div><script>{LISTEN}\
+                 setTimeout(function () {{ a.className = 'h'; }}, 100);</script>"
+            ),
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 100, 116, 600, 1100, 1200] {
+            let status = v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+            if t == 1200 {
+                assert_eq!(status.next_wakeup, None);
+            }
+        }
+        assert_eq!(
+            log,
+            [
+                "transitionrun opacity 0 [::before]",
+                "transitionstart opacity 0 [::before]",
+                "transitionrun display 0 [::before]",
+                "transitionstart display 0 [::before]",
+                "transitionend opacity 1 [::before]",
+                "transitionend display 1 [::before]",
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_before_box_in_a_frame_document_transitions() {
     let mut v = load(
         "<body style='margin:0'><iframe id=f style='width:100px;height:100px;border:0;display:block' \

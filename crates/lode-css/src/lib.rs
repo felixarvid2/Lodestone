@@ -3447,6 +3447,12 @@ pub struct StyledDocument {
     starting: HashMap<NodeId, SharedStyle>,
     /// The same for generated boxes.
     pseudo_starting: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    /// The styles of the `::before` / `::after` boxes the cascade computed with
+    /// `display: none` and a `display` transition with `allow-discrete` (no box is generated,
+    /// `pseudo` has none), until `Transitions::after_style` takes them: a box that was
+    /// generated starts hiding with them, and stays generated while its `display` transition
+    /// runs (the cascade applies the animated `display`).
+    pseudo_hidden: HashMap<(NodeId, PseudoElement), SharedStyle>,
     /// Elements the cascade recomputed with a `transition-*` style before or after (on the
     /// element or one of its generated boxes), until
     /// `Transitions::after_style` takes them; `restyled_all` when every element must be
@@ -3616,6 +3622,7 @@ impl StyledDocument {
             prior_pseudo: HashMap::new(),
             starting: HashMap::new(),
             pseudo_starting: HashMap::new(),
+            pseudo_hidden: HashMap::new(),
             restyled: Vec::new(),
             restyled_all: true,
             shown: HashSet::new(),
@@ -3681,6 +3688,20 @@ impl StyledDocument {
             None => {}
         }
     }
+    /// Notes the style of a generated box computed with `display: none` that can hide with a
+    /// `display` transition (see [`StyledDocument::pseudo_hidden`]).
+    pub(crate) fn set_pseudo_hidden(&mut self, el: NodeId, which: PseudoElement, s: SharedStyle) {
+        self.pseudo_hidden.insert((el, which), s);
+    }
+    /// Forgets what [`StyledDocument::set_pseudo_hidden`] noted for the boxes of `el` (the
+    /// cascade computes them again).
+    pub(crate) fn clear_pseudo_hidden(&mut self, el: NodeId) {
+        if !self.pseudo_hidden.is_empty() {
+            for w in [PseudoElement::Before, PseudoElement::After] {
+                self.pseudo_hidden.remove(&(el, w));
+            }
+        }
+    }
     /// Records that the cascade recomputed `el`, which has or had a transition style.
     pub(crate) fn note_restyled(&mut self, el: NodeId) {
         if self.restyled_all {
@@ -3711,6 +3732,7 @@ impl StyledDocument {
                 std::mem::take(&mut self.starting),
                 std::mem::take(&mut self.pseudo_starting),
             ),
+            std::mem::take(&mut self.pseudo_hidden),
             std::mem::take(&mut self.shown),
         )
     }
@@ -4180,6 +4202,7 @@ impl StyledDocument {
         self.prior_pseudo.retain(|(id, _), _| live(id));
         self.starting.retain(|id, _| live(id));
         self.pseudo_starting.retain(|(id, _), _| live(id));
+        self.pseudo_hidden.retain(|(id, _), _| live(id));
         self.pseudo.retain(|(id, _), _| live(id));
         self.first_letter.retain(|id, _| live(id));
         self.first_line.retain(|id, _| live(id));
