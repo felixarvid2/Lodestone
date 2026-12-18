@@ -174,8 +174,21 @@ fn decoder<T>(this: &JsValue, f: impl FnOnce(&TextDecoder) -> JsResult<T>) -> Js
 
 fn decode(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     decoder(this, |_| Ok(()))?;
-    let bytes = bytes(args.first().unwrap_or(&JsValue::undefined()), ctx)?;
+    let empty = JsValue::undefined();
+    let input = args.first().unwrap_or(&empty);
+    // Web IDL checks the BufferSource before the options dictionary. The
+    // getter may mutate its bytes or reenter this decoder before the copy.
+    if !input.is_undefined() {
+        let o = input.as_object().ok_or_else(illegal)?;
+        if JsTypedArray::from_object(o.clone()).is_err()
+            && JsDataView::from_object(o.clone()).is_err()
+            && JsArrayBuffer::from_object(o).is_err()
+        {
+            return Err(illegal());
+        }
+    }
     let stream = option(args.get(1), "stream", ctx)?;
+    let bytes = bytes(input, ctx)?;
     decoder(this, |d| {
         let mut engine = d.stream.take().unwrap_or_else(|| {
             if d.ignore_bom {
