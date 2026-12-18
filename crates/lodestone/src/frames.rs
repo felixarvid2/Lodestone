@@ -3775,19 +3775,24 @@ impl FrameDoc {
         if mutated {
             self.dirty.absorb(&self.document, &self.styles, &batch);
         }
-        if resized || std::mem::take(&mut self.restyle) || sheets_changed {
+        let full = resized || std::mem::take(&mut self.restyle) || sheets_changed;
+        // As on the page: a script may have inserted an `<img>`, changed a source (a `blob:`
+        // URL can only exist once the frame's scripts ran) or set one on a detached image,
+        // and a detached image may have been collected. A full restyle syncs anyway.
+        if !full
+            && ((mutated && images::affects(&batch))
+                || self.images.lost_detached_image(&self.document))
+        {
+            let revision = self.images.inline_revision;
+            self.images.sync(&self.document);
+            if revision != self.images.inline_revision {
+                self.dirty.relayout(&self.document);
+            }
+        }
+        if full {
             self.dirty.clear();
             self.restyle_all(cx);
         } else if !self.dirty.is_clean() {
-            if mutated {
-                // A script may have inserted an `<img>` or changed a source (a `blob:` URL
-                // can only exist once the frame's scripts ran).
-                let revision = self.images.inline_revision;
-                self.images.sync(&self.document);
-                if revision != self.images.inline_revision {
-                    self.dirty.relayout(&self.document);
-                }
-            }
             self.restyle_dirty(cx);
         }
         let mut frames = std::mem::take(&mut self.frames);

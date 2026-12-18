@@ -860,3 +860,27 @@ fn a_frame_s_inline_scripts_count_positions_from_its_own_source() {
         );
     });
 }
+
+#[test]
+fn a_detached_image_a_frame_script_creates_is_fetched() {
+    // The script's only change is the `src` of an image outside the tree: the frame restyles
+    // nothing, but its images are synchronised and the request starts.
+    big_stack(|| {
+        let frame =
+            r#"<script>window.img = new Image(); img.src = 'https://a.test/pic.png';</script>"#;
+        let mock = page(&format!(r#"<iframe srcdoc="{}"></iframe>"#, srcdoc(frame)));
+        let (mut v, _) = run(mock.clone());
+        for _ in 0..5 {
+            v.pump(Instant::now());
+        }
+        let calls = mock.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.url.as_str() == "https://a.test/pic.png"
+                    && c.destination == Destination::Image),
+            "{:?}",
+            calls.iter().map(|c| c.url.as_str()).collect::<Vec<_>>()
+        );
+    });
+}
