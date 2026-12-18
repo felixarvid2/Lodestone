@@ -845,7 +845,18 @@ documents is not consulted, by design).
   `Access-Control-Allow-Origin`, `*` only without credentials, else the byte-equal origin; with credentials
   `include` also `Access-Control-Allow-Credentials: true`), otherwise the load fails. A cross-origin redirect
   from a cross-origin URL makes later hops send `Origin: null`; a redirect to a URL with credentials fails;
-  `same-origin` mode fails cross-origin URLs and hops; a `cors` request without an initiator fails. Credentials
+  `same-origin` mode fails cross-origin URLs and hops; a `cors` request without an initiator fails. The
+  initiator of a frame document's images, fonts, sheets and frames is the document's real origin, not
+  its URL's: a frame with an opaque origin (a `sandbox` without `allow-same-origin`, `data:`, or a
+  `srcdoc` / `about:blank` / `blob:` document that inherits an opaque origin) sends `Origin: null`, and
+  even a URL of the origin its URL has is cross-origin to it (`*` or `null` must answer, no cookies in
+  `same-origin` credentials mode, no `no-cors` image or sheet is origin-clean), and
+  `X-Frame-Options: SAMEORIGIN` refuses a frame such a document embeds. Unchanged on purpose: CSP
+  `'self'`, mixed content and the referrer still use the document URL (the policy's self-origin, as
+  browsers do for sandboxed documents); a script in an opaque document has no network client at all
+  (no `fetch()`, XHR, external scripts or modules: stricter than browsers, which would send
+  `Origin: null`); and an opaque document's canvas treats every non-`data:` image as tainted, even a
+  CORS-approved one (stricter). Credentials
   mode `omit` (and `same-origin` towards another origin) sends and stores no cookies, on top of the cookie
   jar's own third-party policy. The CORS origin and credentials checks cap each value at
   `lode_net::cors::MAX_CORS_VALUE_BYTES` (1024 bytes). Script Fetch also checks preflight
@@ -1083,7 +1094,9 @@ paragraph below); further URLs wait in a queue of
 Planned, for the phases that need them:
 
 - Enforce opaque origin checks for all remaining subresource types. A `load_html`
-  document has an opaque origin regardless of its base URL.
+  document has an opaque origin regardless of its base URL, but the top-level page's own
+  image, sheet, font and favicon requests still use its base URL's origin as initiator (its
+  frames already use their real origin; see CORS above).
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
 - Full private browsing support, including the embedder transport, HTTP cache and cookie jar.
 - Script isolation (phase 7)
@@ -1245,7 +1258,9 @@ never one derived from a document URL. Messages to a window that is gone (its fr
 its document replaced), that runs no scripts, or that fail the check are dropped. Caps: 256
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
-document has loaded.
+document has loaded. A frame document's own `load` event waits for its scripts and its pending
+`<link rel=stylesheet>` sheets (not yet for its images and fonts), so an `onload` handler never
+finds a sheet still on the worker pool.
 The frame's script services use the frame's own origin: the response URL's for `http(s)`, the
 owner's origin value (never one recomputed from a URL) for `srcdoc`, `about:blank` and `blob:`, a fresh
 opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `srcdoc` frame of a
@@ -1419,7 +1434,8 @@ Caps (a frame over a cap stays empty; no request is made for it):
   `pending_subresources` (`LoadFinished` waits for them). An Immediate-mode embedder gets the
   sheets a frame needs after its build only through `pump()`. The pool fetches use
   the frame's own CSP in force and the embedder's policy for the URL and every redirect hop,
-  mixed content, the frame's document URL as initiator, its Referrer Policy, the page as
+  mixed content, the frame document's URL for policy checks and its real origin as initiator
+  (opaque for a sandbox without `allow-same-origin`: `Origin: null`), its Referrer Policy, the page as
   top-level site, at most `MAX_CONCURRENT_FETCHES_PER_VIEW` running per frame document, the
   fetch cancelled when the frame goes away or by `View::stop`. So in `LoadMode::Deferred` no
   frame sheet makes a pump wait, whether a script inserts a link or a whole (`srcdoc`) frame.
@@ -1747,7 +1763,8 @@ Known remaining gaps (not fixed, by decision or scope):
 The sheet cache (`lodestone::stylesheets`) keeps, for every fetched sheet (links
 and imports), its text, its final URL after redirects and an origin-clean flag.
 A sheet is origin-clean when every URL of its redirect chain is same-origin with
-the document URL's origin in `no-cors` mode, or when it was fetched in `cors`
+the requesting document's origin (a frame's real origin; never for an opaque one)
+in `no-cors` mode, or when it was fetched in `cors`
 mode (`<link crossorigin>`), where the redirect driver CORS-checks every
 cross-origin response and fails the sheet otherwise. One cross-origin hop makes
 a `no-cors` sheet opaque even when a later hop returns to the document's origin.
@@ -2151,9 +2168,9 @@ Fetch's "get, decode, and split" (a comma inside a quoted string does not split)
 Timing's fixed 300 bytes instead of the real header length. A page with an opaque origin
 (`load_html`, error pages) still sends its base URL's origin as the initiator of image, sheet
 and font requests, so its entries are redacted entirely, whatever the check said. That
-redaction is at the top-level view's call site: frame loaders do not report entries yet, and
-whoever wires them up must pass the frame document's real origin (opaque for a sandboxed frame
-without `allow-same-origin`) instead of relying on the check alone.
+redaction is at the top-level view's call site. Frame loaders do not report entries yet; their
+requests already carry the frame document's real origin as initiator (opaque for a sandboxed
+frame without `allow-same-origin`), so the TAO check would see it.
 
 A view has 128 channel endpoints, up to 16 ports in a transfer and 1024 bytes per broadcast
 name. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured

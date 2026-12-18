@@ -2883,7 +2883,23 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `tests/web_fonts.rs` for a page font, a frame font, the deadline on the pump clock and stop).
   Not tested end to end: a nested frame's font, and a frame font reaching the deadline. A
   rule with several `http(s)` entries can wait one deadline per entry while the pool stays
-  full. A mutation kind
+  full. Done since too: a frame document's image, font and sheet requests (inline and on the
+  pool), the embedder policy's `ResourceRequest::initiator` for them and its frame navigations
+  carry the document's real origin instead of its URL's (`ImageNet::origin`,
+  `FontNet::origin`, `SheetCache::set_origin`, `FetchJob::owner_origin`): a sandboxed frame
+  without `allow-same-origin` (or one inheriting an opaque origin) sends `Origin: null`, a
+  font, `<img crossorigin>` or `<link crossorigin>` of its URL's origin needs
+  `Access-Control-Allow-Origin` `*` or `null`, no `no-cors` sheet or image is origin-clean
+  for it, and `X-Frame-Options: SAMEORIGIN` refuses its frames (tests in
+  `tests/iframes_resources.rs`, `tests/iframe_scripts.rs`, the `lode-net` `cors` unit tests).
+  Already right before: frame scripts, modules, `fetch()` and XHR (an opaque document has no
+  network client), CSSOM `cssRules` (an opaque document reads no link sheet). Left: the
+  top-level `load_html` / error page still uses its base URL's origin for its own images,
+  sheets, fonts and favicon (its frames do not); CSP `'self'` stays URL-based. Done since too:
+  a frame's `load` event waits for its pending link sheets (it raced the pool before, which made
+  `sandboxed_frames_read_link_sheets_only_with_allow_same_origin` flaky; test
+  `a_frames_load_event_waits_for_its_link_sheets`); it does not wait for its images and fonts
+  yet. A mutation kind
   the dirty set does not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a

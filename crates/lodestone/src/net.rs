@@ -521,6 +521,7 @@ impl NetState {
             tx: self.image_tx.clone(),
             top_url: None,
             blobs: None,
+            origin: None,
         }
     }
 
@@ -551,6 +552,7 @@ impl NetState {
             tx: self.font_tx.clone(),
             top_url: None,
             blobs: None,
+            origin: None,
         }
     }
 

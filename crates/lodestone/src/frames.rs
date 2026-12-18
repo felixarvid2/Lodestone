@@ -647,7 +647,7 @@ impl BlobNav {
         policy: Option<&Arc<dyn ResourcePolicy>>,
         blobs: Option<&lode_net::blob::SharedBlobStore>,
     ) -> BlobNav {
-        if !policy_allows(policy, &creator.origin_url, url, false) {
+        if !policy_allows(policy, (&creator.origin_url, &creator.origin), url, false) {
             return BlobNav::Blocked;
         }
         match blobs.and_then(|store| store.lock().ok()?.resolve(url, &creator.origin)) {
@@ -2543,9 +2543,11 @@ fn load(
 }
 
 /// Whether the page's policy lets a frame document load `url` (`redirected`: a redirect hop).
+/// `owner` is the embedding (or navigating) document's URL for policy checks and its real
+/// origin.
 fn policy_allows(
     policy: Option<&Arc<dyn ResourcePolicy>>,
-    owner_url: &Url,
+    (owner_url, owner_origin): (&Url, &lode_net::Origin),
     url: &Url,
     redirected: bool,
 ) -> bool {
@@ -2556,7 +2558,7 @@ fn policy_allows(
         url: url.clone(),
         destination: Destination::Frame,
         document_url: owner_url.clone(),
-        initiator: lode_net::Origin::of(owner_url),
+        initiator: owner_origin.clone(),
         redirected,
         mode: lode_net::RequestMode::NoCors,
     };
@@ -2592,7 +2594,7 @@ fn load_url(
         return blocked;
     }
     // The page's CSP (`frame-src`) and the embedder's policy.
-    if !policy_allows(owner.policy, owner.origin_url, &url, false) {
+    if !policy_allows(owner.policy, (owner.origin_url, owner.origin), &url, false) {
         return blocked;
     }
     let env = cx.env;
@@ -2646,6 +2648,7 @@ fn load_url(
             let job = FetchJob {
                 url,
                 owner_url: owner.origin_url.clone(),
+                owner_origin: owner.origin.clone(),
                 policy: owner.policy.cloned(),
                 top_url: owner.chain.first().cloned(),
                 referrer_source,
@@ -2693,7 +2696,7 @@ fn load_blob(
     if owner.chain.contains(url) {
         return Outcome::Blocked;
     }
-    if !policy_allows(owner.policy, owner.origin_url, url, false) {
+    if !policy_allows(owner.policy, (owner.origin_url, owner.origin), url, false) {
         return Outcome::Blocked;
     }
     let (entry, referrer_policy) = match nav {
@@ -2756,8 +2759,13 @@ fn document_text(kind: &DocumentType, body: &[u8]) -> Option<(String, bool)> {
 /// Everything a frame document fetch needs, owned so that it can run on a worker.
 struct FetchJob {
     url: Url,
-    /// The document that embeds the frame: initiator, policy context and `X-Frame-Options` origin.
+    /// The URL that stands for the document that embeds the frame: policy context and
+    /// referrer.
     owner_url: Url,
+    /// That document's real origin (opaque for a sandbox without `allow-same-origin`): the
+    /// initiator of the request (a cross-site one for cookies when opaque) and the origin
+    /// `X-Frame-Options: SAMEORIGIN` compares with (an opaque one matches nothing).
+    owner_origin: lode_net::Origin,
     policy: Option<Arc<dyn ResourcePolicy>>,
     top_url: Option<Url>,
     referrer_source: Url,
@@ -2843,7 +2851,7 @@ fn run_fetch(
     request.initiator = Some(match (post, &job.form) {
         // The `Origin` of a `POST` is the submitting document's, not the embedder's.
         (Some(_), Some(form)) => form.origin.clone(),
-        _ => lode_net::Origin::of(&job.owner_url),
+        _ => job.owner_origin.clone(),
     });
     request.top_level_url = job.top_url.clone();
     request.headers.push((
@@ -2865,7 +2873,12 @@ fn run_fetch(
             denied.set(true);
             return HopDecision::Deny;
         }
-        if policy_allows(job.policy.as_ref(), &job.owner_url, hop.to, true) {
+        if policy_allows(
+            job.policy.as_ref(),
+            (&job.owner_url, &job.owner_origin),
+            hop.to,
+            true,
+        ) {
             HopDecision::Follow
         } else {
             denied.set(true);
@@ -2911,7 +2924,7 @@ fn run_fetch(
         }
     } else if let Some(xfo) = response.response.header("x-frame-options") {
         let xfo = xfo.trim().to_ascii_lowercase();
-        let same = lode_net::Origin::of(&response.url) == lode_net::Origin::of(&job.owner_url);
+        let same = lode_net::Origin::of(&response.url) == job.owner_origin;
         if xfo == "deny" || (xfo == "sameorigin" && !same) {
             return Outcome::Blocked;
         }
@@ -3616,12 +3629,14 @@ impl FrameDoc {
         // A frame's requests are third-party unless same-site with the top-level page.
         let top_level = owner.chain.first();
         let base = base_url::document_base(&document, &fallback_base);
-        // The frame's own sheet cache, kept for its scripts' CSSOM (see `frame_script`).
-        let sheet_state = crate::frame_script::FrameSheets::shared(
-            stylesheets::SheetCache::new(&origin_url, None),
-            base.clone(),
-            origin.clone(),
-        );
+        // The frame's own sheet cache, kept for its scripts' CSSOM (see `frame_script`). Its
+        // requests (like those of the frame's images and fonts) carry the document's real
+        // origin, not that of `origin_url`: a sandboxed frame without `allow-same-origin` sends
+        // `Origin: null` and nothing it loads is same-origin with it.
+        let mut sheet_cache = stylesheets::SheetCache::new(&origin_url, None);
+        sheet_cache.set_origin(origin.clone());
+        let sheet_state =
+            crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone());
         let script = script_net.map(|net| {
             crate::frame_script::FrameScript::new(
                 window.as_ref().map(crate::windows::WindowHandle::context),
@@ -3688,6 +3703,7 @@ impl FrameDoc {
         image_net.fetcher = fetcher.clone();
         image_net.policy = policy.clone();
         image_net.top_url = top_url.clone();
+        image_net.origin = Some(origin.clone());
         // `blob:` images resolve in the frame document's own store (that of its script Fetch
         // host), never the page's or another frame's; none without scripting.
         image_net.blobs = script
@@ -3708,6 +3724,7 @@ impl FrameDoc {
         font_net.fetcher = fetcher.clone();
         font_net.policy = policy.clone();
         font_net.top_url = top_url;
+        font_net.origin = Some(origin.clone());
         // `blob:` fonts resolve in the frame document's own store, never the page's.
         font_net.blobs = script
             .as_ref()

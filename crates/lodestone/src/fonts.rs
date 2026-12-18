@@ -190,6 +190,10 @@ pub(crate) struct FontNet {
     /// The document's `blob:` URL store and its real origin, the requester of every lookup
     /// (see `lode_net::blob`); `None`: `blob:` fonts fail.
     pub(crate) blobs: Option<(lode_net::blob::SharedBlobStore, Origin)>,
+    /// The document's real origin, the initiator of its requests (`Origin: null` and CORS
+    /// checks against an opaque origin for a sandboxed frame without `allow-same-origin`);
+    /// `None`: the origin of the document URL.
+    pub(crate) origin: Option<Origin>,
 }
 
 /// A worker's answer for one `src` entry of one rule.
@@ -265,6 +269,9 @@ pub(crate) struct PageFonts {
     pub ctx: Arc<FontContext>,
     pub stats: FontStats,
     document_url: Url,
+    /// The document's real origin ([`FontNet::origin`], else the document URL's): the
+    /// initiator of every font request and of the embedder policy's [`ResourceRequest`]s.
+    initiator: Origin,
     /// The document's Referrer Policy; the referrer source of a font request is the document
     /// (not the stylesheet that declares the face).
     referrer_policy: ReferrerPolicy,
@@ -331,6 +338,10 @@ impl PageFonts {
             ctx,
             stats: FontStats::default(),
             document_url: document_url.clone(),
+            initiator: net
+                .as_ref()
+                .and_then(|n| n.origin.clone())
+                .unwrap_or_else(|| Origin::of(document_url)),
             referrer_policy,
             allow_file,
             net,
@@ -647,7 +658,12 @@ impl PageFonts {
             }
         }
         if let Some(policy) = self.net.as_ref().and_then(|n| n.policy.as_ref())
-            && !policy_allows(policy.as_ref(), &self.document_url, url, false)
+            && !policy_allows(
+                policy.as_ref(),
+                (&self.document_url, &self.initiator),
+                url,
+                false,
+            )
         {
             self.blocked.push(url.clone());
             return None;
@@ -765,7 +781,7 @@ impl PageFonts {
                 self.cancel.clone(),
                 self.generation,
                 (
-                    self.document_url.clone(),
+                    (self.document_url.clone(), self.initiator.clone()),
                     net.top_url.clone(),
                     next.fetch_url,
                     self.referrer_policy,
@@ -800,7 +816,7 @@ impl PageFonts {
 
 fn policy_allows(
     policy: &dyn ResourcePolicy,
-    document_url: &Url,
+    (document_url, initiator): (&Url, &Origin),
     url: &Url,
     redirected: bool,
 ) -> bool {
@@ -808,7 +824,7 @@ fn policy_allows(
         url: url.clone(),
         destination: Destination::Font,
         document_url: document_url.clone(),
-        initiator: Origin::of(document_url),
+        initiator: initiator.clone(),
         redirected,
         mode: lode_net::RequestMode::Cors,
     };
@@ -822,7 +838,12 @@ fn fetch_job(
     (hub, tx): (Arc<WakeHub>, Sender<FontResult>),
     cancel: CancelToken,
     generation: u64,
-    (document_url, top_url, fetch_url, referrer_policy): (Url, Option<Url>, Url, ReferrerPolicy),
+    ((document_url, initiator), top_url, fetch_url, referrer_policy): (
+        (Url, Origin),
+        Option<Url>,
+        Url,
+        ReferrerPolicy,
+    ),
     (rule, source): (usize, usize),
 ) -> Job {
     Box::new(move || {
@@ -831,7 +852,7 @@ fn fetch_job(
             fetch_font(
                 &*fetcher,
                 policy.as_deref(),
-                (&document_url, top_url.as_ref()),
+                (&document_url, &initiator, top_url.as_ref()),
                 &fetch_url,
                 referrer_policy,
                 &cancel,
@@ -858,22 +879,24 @@ fn fetch_job(
 /// Fetches `url` (redirects followed under the policy of every hop), reads the body under
 /// `MAX_FONT_BYTES` and parses it as a font. A non-2xx status, a read error and data that is
 /// not a valid font are failures; the format is by signature, the `Content-Type` is not trusted.
+/// `initiator` is the document's real origin: an opaque one (a sandboxed frame) sends
+/// `Origin: null` and is same-origin with no font URL, so every font needs a passing CORS check.
 fn fetch_font(
     fetcher: &dyn Fetcher,
     policy: Option<&dyn ResourcePolicy>,
-    (document_url, top_url): (&Url, Option<&Url>),
+    (document_url, initiator, top_url): (&Url, &Origin, Option<&Url>),
     url: &Url,
     referrer_policy: ReferrerPolicy,
     cancel: &CancelToken,
 ) -> (u64, FontOutcome) {
     if let Some(policy) = policy
-        && !policy_allows(policy, document_url, url, false)
+        && !policy_allows(policy, (document_url, initiator), url, false)
     {
         return (0, FontOutcome::Blocked);
     }
     let mut request = FetchRequest::new(url.clone(), Destination::Font);
     request.referrer_policy = referrer_policy;
-    request.initiator = Some(Origin::of(document_url));
+    request.initiator = Some(initiator.clone());
     // CSS Fonts 4 section 4.9: font loads are CORS-enabled, credentials `same-origin`. A
     // cross-origin font without a passing CORS check fails like any failed load (the next
     // `src` entry, else the fallback faces). `data:` and `file:` fonts never get here.
@@ -888,7 +911,7 @@ fn fetch_font(
     ctx.referrer_source = Some(document_url);
     let mut hop_blocked = false;
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| match policy {
-        Some(p) if !policy_allows(p, document_url, hop.to, true) => {
+        Some(p) if !policy_allows(p, (document_url, initiator), hop.to, true) => {
             hop_blocked = true;
             HopDecision::Deny
         }
@@ -980,6 +1003,7 @@ mod tests {
             tx,
             top_url: None,
             blobs: None,
+            origin: None,
         };
         let mut fonts = PageFonts::new(
             &FontContext::with_bundled_fonts(),
