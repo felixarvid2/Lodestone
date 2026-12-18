@@ -121,6 +121,25 @@ t.src="data:text/vtt,"+"a".repeat(65537);throws("QuotaExceededError",()=>t.track
     );
 }
 #[test]
+fn regression_cue_settings() {
+    check(
+        r###"
+const c=new VTTCue(0,1,"abc");
+ok(c.size===100&&c.align==="center"&&c.vertical==="","defaults");
+c.align="start";c.size=0;c.vertical="rl";
+throws("IndexSizeError",()=>c.size=101);
+throws("TypeError",()=>c.align="middle");
+ok(c.size===0&&c.align==="start"&&c.vertical==="rl","updates");
+const el=d.createElement("track");
+el.textContent="WEBVTT\n\n00:01.000 --> 00:02.000 size:42.5% align:end vertical:lr size:120%\nabc";
+el.track.mode="hidden";
+const parsed=el.track.cues[0];
+ok(parsed.size===42.5&&parsed.vertical==="lr"&&parsed.align==="end","parsed");
+"###,
+    );
+}
+
+#[test]
 fn html_interface_reflection_matrix() {
     check(
         r###"
