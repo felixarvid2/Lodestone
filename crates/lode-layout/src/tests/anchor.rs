@@ -6,7 +6,9 @@
 
 use std::sync::Arc;
 
-use lode_css::{AnchorFunction, AnchorScope, AnchorSide, Direction, WritingMode};
+use lode_css::{
+    AnchorFunction, AnchorScope, AnchorSide, AnchorSize, AnchorSizeFunction, Direction, WritingMode,
+};
 
 use super::*;
 use crate::Rect;
@@ -511,4 +513,271 @@ fn anchor_scope_names_only_limit_the_names_they_list() {
     assert_eq!(origin(&tree, a), (0.0, 20.0));
     // --b: only --a is scoped; the scope's --b child is at y = 20 (bottom 30).
     assert_eq!(origin(&tree, b), (0.0, 30.0));
+}
+
+// ---------- anchor-size() in the sizing and margin properties (CSS Anchor Positioning 1 §5.1) ----------
+
+fn anchor_size(name: Option<&str>, size: Option<AnchorSize>, fallback: Option<LPA>) -> LPA {
+    LPA::AnchorSize(Arc::new(AnchorSizeFunction {
+        name: name.map(Arc::from),
+        size,
+        fallback,
+    }))
+}
+
+/// The border box of an absolutely positioned box (left/top 0, the given size properties)
+/// in the 200 x 100 containing block with the anchor `#a` (40 x 20 at (20, 30)).
+fn sized_anchor_size(style: impl FnOnce(&mut ComputedStyle)) -> Rect {
+    let mut s = ComputedStyle {
+        position: Position::Absolute,
+        inset: Edges {
+            top: px(0.0),
+            right: AUTO,
+            bottom: AUTO,
+            left: px(0.0),
+        },
+        width: px(10.0),
+        height: px(10.0),
+        ..block()
+    };
+    style(&mut s);
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(body, "div", relative_cb());
+    d.el(c, "div", anchor_style());
+    let t = d.el(c, "div", s);
+    let tree = d.layout();
+    rect(&tree, t)
+}
+
+#[test]
+fn anchor_size_resolves_each_physical_axis() {
+    // Explicit physical keywords, including the other axis than the property.
+    let r =
+        sized_anchor_size(|s| s.width = anchor_size(Some("--a"), Some(AnchorSize::Width), None));
+    assert_eq!((r.width, r.height), (40.0, 10.0));
+    let r =
+        sized_anchor_size(|s| s.height = anchor_size(Some("--a"), Some(AnchorSize::Height), None));
+    assert_eq!((r.width, r.height), (10.0, 20.0));
+    let r =
+        sized_anchor_size(|s| s.width = anchor_size(Some("--a"), Some(AnchorSize::Height), None));
+    assert_eq!(r.width, 20.0);
+    let r =
+        sized_anchor_size(|s| s.height = anchor_size(Some("--a"), Some(AnchorSize::Width), None));
+    assert_eq!(r.height, 40.0);
+    // An omitted size keyword uses the axis of the property.
+    let r = sized_anchor_size(|s| s.width = anchor_size(Some("--a"), None, None));
+    assert_eq!(r.width, 40.0);
+    let r = sized_anchor_size(|s| s.height = anchor_size(Some("--a"), None, None));
+    assert_eq!(r.height, 20.0);
+    // An omitted name uses the default anchor (`position-anchor`).
+    let r = sized_anchor_size(|s| {
+        s.position_anchor = Some(Arc::from("--a"));
+        s.width = anchor_size(None, Some(AnchorSize::Width), None);
+    });
+    assert_eq!(r.width, 40.0);
+    // `position-anchor: auto` has no default anchor: the fallback applies.
+    let r = sized_anchor_size(|s| {
+        s.width = anchor_size(None, Some(AnchorSize::Width), Some(px(12.0)));
+    });
+    assert_eq!(r.width, 12.0);
+}
+
+#[test]
+fn anchor_size_logical_keywords_use_the_writing_modes() {
+    let run = |cb_wm: WritingMode, own_wm: WritingMode, size: AnchorSize| -> Rect {
+        let s = ComputedStyle {
+            position: Position::Absolute,
+            inset: Edges {
+                top: px(0.0),
+                right: AUTO,
+                bottom: AUTO,
+                left: px(0.0),
+            },
+            width: anchor_size(Some("--a"), Some(size), None),
+            height: px(10.0),
+            writing_mode: own_wm,
+            ..block()
+        };
+        let mut cb = relative_cb();
+        cb.writing_mode = cb_wm;
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", cb);
+        d.el(c, "div", anchor_style());
+        let t = d.el(c, "div", s);
+        let tree = d.layout();
+        rect(&tree, t)
+    };
+    // `block` / `inline` use the containing block's writing mode.
+    for (cb_wm, block_w, inline_w) in [
+        (WritingMode::HorizontalTb, 20.0, 40.0),
+        (WritingMode::VerticalRl, 40.0, 20.0),
+        (WritingMode::VerticalLr, 40.0, 20.0),
+    ] {
+        // Width is 40 when the keyword maps to the anchor's width, else 20.
+        let w = |size| run(cb_wm, WritingMode::HorizontalTb, size).width;
+        assert_eq!(w(AnchorSize::Block), block_w, "{cb_wm:?} block");
+        assert_eq!(w(AnchorSize::Inline), inline_w, "{cb_wm:?} inline");
+    }
+    // `self-block` / `self-inline` use the positioned box's own writing mode.
+    for (cb_wm, own_wm, self_block_w, self_inline_w) in [
+        (
+            WritingMode::HorizontalTb,
+            WritingMode::HorizontalTb,
+            20.0,
+            40.0,
+        ),
+        (
+            WritingMode::HorizontalTb,
+            WritingMode::VerticalRl,
+            40.0,
+            20.0,
+        ),
+        (
+            WritingMode::VerticalRl,
+            WritingMode::HorizontalTb,
+            20.0,
+            40.0,
+        ),
+        (WritingMode::VerticalRl, WritingMode::VerticalLr, 40.0, 20.0),
+    ] {
+        let w = |size| run(cb_wm, own_wm, size).width;
+        assert_eq!(
+            w(AnchorSize::SelfBlock),
+            self_block_w,
+            "{cb_wm:?} {own_wm:?} self-block"
+        );
+        assert_eq!(
+            w(AnchorSize::SelfInline),
+            self_inline_w,
+            "{cb_wm:?} {own_wm:?} self-inline"
+        );
+    }
+}
+
+#[test]
+fn anchor_size_works_in_margins() {
+    let r = sized_anchor_size(|s| {
+        s.margin.left = anchor_size(Some("--a"), Some(AnchorSize::Width), None);
+        s.margin.top = anchor_size(Some("--a"), Some(AnchorSize::Height), None);
+    });
+    assert_eq!((r.x, r.y), (40.0, 20.0));
+    let r = sized_anchor_size(|s| {
+        s.margin.right = anchor_size(Some("--a"), Some(AnchorSize::Width), None);
+        s.margin.bottom = anchor_size(Some("--a"), Some(AnchorSize::Height), None);
+    });
+    // With `left: 0` and an auto right margin, the box is at the left; the right margin
+    // takes the free space. `bottom` with an auto height does not move it.
+    assert_eq!((r.x, r.y), (0.0, 0.0));
+    // The omitted size keyword is the margin's axis.
+    let r = sized_anchor_size(|s| {
+        s.margin.left = anchor_size(Some("--a"), None, None);
+        s.margin.top = anchor_size(Some("--a"), None, None);
+    });
+    assert_eq!((r.x, r.y), (40.0, 20.0));
+    // A negative fallback is allowed in a margin.
+    let r = sized_anchor_size(|s| {
+        s.margin.left = anchor_size(Some("--nope"), Some(AnchorSize::Width), Some(px(-10.0)));
+    });
+    assert_eq!(r.x, -10.0);
+    // A percentage fallback is of the containing block width.
+    let r = sized_anchor_size(|s| {
+        s.margin.left = anchor_size(
+            Some("--nope"),
+            Some(AnchorSize::Width),
+            Some(LPA::Percent(25.0)),
+        );
+    });
+    assert_eq!(r.x, 50.0);
+}
+
+#[test]
+fn anchor_size_unresolvable_uses_the_fallback_or_initial() {
+    // A missing anchor: the fallback `<length-percentage>` is resolved against the
+    // containing block (width for width, height for height and the width for margins).
+    let r = sized_anchor_size(|s| {
+        s.width = anchor_size(Some("--nope"), Some(AnchorSize::Width), Some(px(12.0)));
+    });
+    assert_eq!(r.width, 12.0);
+    let r = sized_anchor_size(|s| {
+        s.height = anchor_size(
+            Some("--nope"),
+            Some(AnchorSize::Height),
+            Some(LPA::Percent(25.0)),
+        );
+    });
+    assert_eq!(r.height, 25.0);
+    // No fallback: the property's initial value (`auto` for sizes, `0` for margins).
+    let r = sized_anchor_size(|s| {
+        s.width = anchor_size(Some("--nope"), Some(AnchorSize::Width), None);
+    });
+    assert_eq!(r.width, 0.0);
+    let r = sized_anchor_size(|s| {
+        s.margin.left = anchor_size(Some("--nope"), Some(AnchorSize::Width), None);
+    });
+    assert_eq!(r.x, 0.0);
+    // `min-width` / `max-width` take the anchor's size, and without an anchor and
+    // without a fallback they are their initial `auto` (0 / none).
+    let r = sized_anchor_size(|s| {
+        s.width = px(10.0);
+        s.min_width = anchor_size(Some("--a"), Some(AnchorSize::Width), None);
+    });
+    assert_eq!(r.width, 40.0);
+    let r = sized_anchor_size(|s| {
+        s.width = px(50.0);
+        s.max_width = anchor_size(Some("--a"), Some(AnchorSize::Height), None);
+    });
+    assert_eq!(r.width, 20.0);
+    let r = sized_anchor_size(|s| {
+        s.width = px(50.0);
+        s.min_width = anchor_size(Some("--nope"), Some(AnchorSize::Width), None);
+        s.max_width = anchor_size(Some("--nope"), Some(AnchorSize::Height), None);
+    });
+    assert_eq!(r.width, 50.0);
+    // `box-sizing: border-box` applies to the anchor size like any length.
+    let r = sized_anchor_size(|s| {
+        s.width = anchor_size(Some("--a"), Some(AnchorSize::Width), None);
+        s.padding.left = lode_css::LengthPercentage::Px(5.0);
+        s.padding.right = lode_css::LengthPercentage::Px(5.0);
+        s.border_width.left = 2.0;
+        s.border_width.right = 2.0;
+        s.box_sizing = BoxSizing::BorderBox;
+    });
+    assert_eq!(r.width, 40.0);
+}
+
+#[test]
+fn anchor_size_respects_anchor_scope() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", ten_px_anchor(|_| {}));
+    let scope = d.el(
+        body,
+        "div",
+        ten_px_anchor(|s| {
+            s.anchor_name = vec![Arc::from("--a")];
+            s.anchor_scope = AnchorScope::Names(vec![Arc::from("--a")]);
+        }),
+    );
+    // The scoped anchor is a 10 px tall block at y = 10..20.
+    let scoped = ComputedStyle {
+        position: Position::Absolute,
+        inset: Edges {
+            top: px(0.0),
+            right: AUTO,
+            bottom: AUTO,
+            left: px(0.0),
+        },
+        width: anchor_size(Some("--a"), Some(AnchorSize::Height), Some(px(7.0))),
+        height: px(10.0),
+        ..block()
+    };
+    let in_scope = d.el(scope, "div", scoped.clone());
+    let outside = d.el(body, "div", scoped);
+    let tree = d.layout();
+    // Inside the scope the anchor is visible: width = anchor height = 10.
+    assert_eq!(rect(&tree, in_scope).width, 10.0);
+    // A sibling outside the scope cannot match it: the fallback 7 px applies.
+    assert_eq!(rect(&tree, outside).width, 7.0);
 }

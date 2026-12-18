@@ -301,17 +301,20 @@ In place or being built:
     or name makes the declaration invalid, so no names are stored. The token count is checked
     before splitting at commas (at most 31 tokens for a valid list), so the work is linear in
     the declaration and bounded by allocation for the names stored. `position-anchor` takes one
-    name (at most 256 bytes). `anchor()` in an inset property is resolved by layout only for an
-    absolutely or fixed positioned box; its fallback is a `<length-percentage>`. The anchor
-    index of a containing block is built only when such a box is resolved, indexes at most
-    `MAX_ANCHOR_BOXES` (16 384) element boxes and at most `MAX_ANCHOR_ENTRIES` (1 024) anchors,
-    and one layout pass spends at most `MAX_ANCHOR_WORK` (1 048 576) box and ancestor steps
-    across all anchor lookups; an exhausted budget makes the lookup use its fallback. The
-    ancestor walks of a lookup (the DOM parents of the anchor and positioned element, the
-    `anchor-scope` ancestors of both, and the containing-block chain) each stop after
-    `MAX_ANCHOR_DOM` (1 024) DOM steps or `MAX_ANCHOR_CHAIN` (256) chain boxes, and the
-    scope checks spend the same `MAX_ANCHOR_WORK` budget. Indices and chains are bounded by
-    allocation, so no anchor() lookup is quadratic in the document.
+    name (at most 256 bytes). `anchor()` (in an inset property) and `anchor-size()` (in a
+    sizing or margin property) are resolved by layout only for an absolutely or fixed
+    positioned box; each takes one optional name (at most 256 bytes) and a `<length-percentage>`
+    fallback. The anchor index of a containing block is built only when such a box is resolved,
+    indexes at most `MAX_ANCHOR_BOXES` (16 384) element boxes and at most `MAX_ANCHOR_ENTRIES`
+    (1 024) anchors, and one layout pass spends at most `MAX_ANCHOR_WORK` (1 048 576) box and
+    ancestor steps across all anchor lookups; an exhausted budget makes the lookup use its
+    fallback. Resolving an `anchor-size()` value copies the box's style once (it is not resolved
+    recursively) and shares the same index and budget. The ancestor walks of a lookup (the DOM
+    parents of the anchor and positioned element, the `anchor-scope` ancestors of both, and the
+    containing-block chain) each stop after `MAX_ANCHOR_DOM` (1 024) DOM steps or
+    `MAX_ANCHOR_CHAIN` (256) chain boxes, and the scope checks spend the same
+    `MAX_ANCHOR_WORK` budget. Indices and chains are bounded by allocation, so no anchor()
+    or anchor-size() lookup is quadratic in the document.
   - `@scope`: nesting shares the 16-level cap and is also capped at 8 `@scope` levels; 64 blocks
     per stylesheet (later ones dropped with a diagnostic) and 256 tracked per style computation
     (rules of the others never match). Per element and scope at most 8 scoping roots are

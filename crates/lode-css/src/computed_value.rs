@@ -234,6 +234,41 @@ fn anchor_text(a: &crate::AnchorFunction) -> String {
     out
 }
 
+fn anchor_size(k: crate::AnchorSize) -> &'static str {
+    match k {
+        crate::AnchorSize::Width => "width",
+        crate::AnchorSize::Height => "height",
+        crate::AnchorSize::Block => "block",
+        crate::AnchorSize::Inline => "inline",
+        crate::AnchorSize::SelfBlock => "self-block",
+        crate::AnchorSize::SelfInline => "self-inline",
+    }
+}
+
+fn anchor_size_text(a: &crate::AnchorSizeFunction) -> String {
+    let mut out = String::from("anchor-size(");
+    let mut first = true;
+    if let Some(name) = &a.name {
+        out.push_str(&ident(name));
+        first = false;
+    }
+    if let Some(size) = a.size {
+        if !first {
+            out.push(' ');
+        }
+        out.push_str(anchor_size(size));
+        first = false;
+    }
+    if let Some(f) = &a.fallback {
+        if !first {
+            out.push_str(", ");
+        }
+        out.push_str(&lpa(f.clone()));
+    }
+    out.push(')');
+    out
+}
+
 fn lpa(v: LengthPercentageAuto) -> String {
     match v {
         LengthPercentageAuto::Px(p) => px(p),
@@ -241,6 +276,7 @@ fn lpa(v: LengthPercentageAuto) -> String {
         LengthPercentageAuto::Calc(c) => calc_text(&c),
         LengthPercentageAuto::Auto => "auto".into(),
         LengthPercentageAuto::Anchor(a) => anchor_text(&a),
+        LengthPercentageAuto::AnchorSize(a) => anchor_size_text(&a),
     }
 }
 

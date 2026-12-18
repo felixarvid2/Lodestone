@@ -1137,6 +1137,17 @@ fn lpa_from_lp(v: LengthPercentage) -> LengthPercentageAuto {
     }
 }
 
+/// A specified `anchor-size()` as a computed value: its fallback is computed like any
+/// length-percentage, and the function is resolved by layout (CSS Anchor Positioning 1
+/// §5.1).
+fn resolve_anchor_size(a: &crate::properties::AnchorSizeSpec, ctx: &Ctx) -> LengthPercentageAuto {
+    LengthPercentageAuto::anchor_size(crate::AnchorSizeFunction {
+        name: a.name.clone(),
+        size: a.size,
+        fallback: a.fallback.as_ref().map(|f| lpa_from_lp(resolve_lp(f, ctx))),
+    })
+}
+
 fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
     match v {
         Lpa::Len(l) => LengthPercentageAuto::Px(clamp_length(l.resolve(ctx))),
@@ -1954,7 +1965,9 @@ fn compute_element_into(
         Act::Initial => FlexBasis::Auto,
         Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
         Act::Value(Value::FlexBasis(Some(v))) => match resolve_lpa(v, &ctx) {
-            LengthPercentageAuto::Auto | LengthPercentageAuto::Anchor(_) => FlexBasis::Auto,
+            LengthPercentageAuto::Auto
+            | LengthPercentageAuto::Anchor(_)
+            | LengthPercentageAuto::AnchorSize(_) => FlexBasis::Auto,
             LengthPercentageAuto::Px(px) => FlexBasis::Size(LengthPercentage::Px(px)),
             LengthPercentageAuto::Percent(p) => FlexBasis::Size(LengthPercentage::Percent(p)),
             LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
@@ -2362,6 +2375,7 @@ fn compute_element_into(
     (s.width, s.size_keywords.width) = match act(cascaded, Prop::Width) {
         Act::Inherit => (parent.width.clone(), parent.size_keywords.width.clone()),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
@@ -2369,6 +2383,7 @@ fn compute_element_into(
         Act::Inherit => (parent.height.clone(), parent.size_keywords.height.clone()),
         Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         // Every keyword is stored on the block axis; the block flow applies it once the
         // content's block size is known (see `lode_layout::block`).
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
@@ -2381,6 +2396,7 @@ fn compute_element_into(
             parent.size_keywords.min_width.clone(),
         ),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
@@ -2390,6 +2406,7 @@ fn compute_element_into(
             parent.size_keywords.max_width.clone(),
         ),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
@@ -2400,6 +2417,7 @@ fn compute_element_into(
         ),
         Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
@@ -2410,6 +2428,7 @@ fn compute_element_into(
         ),
         Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
@@ -2438,6 +2457,7 @@ fn compute_element_into(
             Act::Inherit => get(&parent.margin, side),
             Act::Initial => LengthPercentageAuto::Px(0.0),
             Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
+            Act::Value(Value::AnchorSize(a)) => resolve_anchor_size(a, &ctx),
             Act::Value(_) => LengthPercentageAuto::Px(0.0),
         };
         *pick(&mut s.padding, side) = match act(cascaded, Prop::padding(side)) {

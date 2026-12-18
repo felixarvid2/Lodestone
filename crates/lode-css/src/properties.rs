@@ -680,6 +680,11 @@ pub(crate) enum SpecSize {
 /// `min-height`, `max-height`), the only axis that accepts `stretch`; its keywords are stored
 /// and applied by layout. `-webkit-` / `-moz-` forms are invalid.
 fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
+    if let [Token::Function(name), ..] = toks
+        && name.eq_ignore_ascii_case("anchor-size")
+    {
+        return Some(Value::AnchorSize(parse_anchor_size(toks, false)?));
+    }
     if let [Token::Ident(i)] = toks {
         let k = i.to_ascii_lowercase();
         if k == "stretch" && block {
@@ -732,6 +737,18 @@ pub(crate) struct AnchorSpec {
     pub fallback: Option<Lp>,
 }
 
+/// A specified `anchor-size()` function in a sizing or margin property (CSS Anchor
+/// Positioning 1 §5.1).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AnchorSizeSpec {
+    /// `None` when omitted: the default anchor element (`position-anchor`).
+    pub name: Option<Arc<str>>,
+    /// `None` when omitted: the axis of the property the function is used in.
+    pub size: Option<crate::AnchorSize>,
+    /// The fallback `<length-percentage>` if given.
+    pub fallback: Option<Lp>,
+}
+
 /// A specified value for one longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
@@ -744,6 +761,9 @@ pub(crate) enum Value {
     Lpa(Lpa),
     /// An `anchor()` function in an inset property (CSS Anchor Positioning 1 §3.1).
     Anchor(AnchorSpec),
+    /// An `anchor-size()` function in a sizing or margin property (CSS Anchor Positioning
+    /// 1 §5.1).
+    AnchorSize(AnchorSizeSpec),
     /// `min-content`, `max-content`, `fit-content` or `fit-content(<length-percentage>)`.
     Size(SpecSize),
     Lp(Lp),
@@ -1115,6 +1135,112 @@ fn parse_inset(toks: &[Token], allow_negative: bool) -> Option<Value> {
         return parse_anchor_spec(toks).map(Value::Anchor);
     }
     parse_lpa(toks, allow_negative).map(Value::Lpa)
+}
+
+/// A margin property value: `auto`, a `<length-percentage>` or an `anchor-size()` function
+/// (CSS Anchor Positioning 1 §5.1). `anchor-size()` is valid only in the sizing and margin
+/// properties.
+fn parse_margin(toks: &[Token]) -> Option<Value> {
+    if let [Token::Function(name), ..] = toks
+        && name.eq_ignore_ascii_case("anchor-size")
+    {
+        return Some(Value::AnchorSize(parse_anchor_size(toks, true)?));
+    }
+    parse_lpa(toks, true).map(Value::Lpa)
+}
+
+/// One component of an `anchor-size()` function's first argument: a `<dashed-ident>`
+/// anchor name or an `<anchor-size>` keyword (`width`, `height`, `block`, `inline`,
+/// `self-block`, `self-inline`).
+fn parse_anchor_size_component(toks: &[Token]) -> Option<Result<Arc<str>, crate::AnchorSize>> {
+    let [tok] = toks else {
+        return None;
+    };
+    let kw = kw(tok)?;
+    Some(match kw.as_str() {
+        "width" => Err(crate::AnchorSize::Width),
+        "height" => Err(crate::AnchorSize::Height),
+        "block" => Err(crate::AnchorSize::Block),
+        "inline" => Err(crate::AnchorSize::Inline),
+        "self-block" => Err(crate::AnchorSize::SelfBlock),
+        "self-inline" => Err(crate::AnchorSize::SelfInline),
+        _ => Ok(Arc::from(dashed_ident(tok)?)),
+    })
+}
+
+/// The first argument of `anchor-size()`: an optional `<dashed-ident>` name and an optional
+/// `<anchor-size>` keyword, in either order. `None` when it is not such a pair.
+fn parse_anchor_size_first(
+    toks: &[Token],
+) -> Option<(Option<Arc<str>>, Option<crate::AnchorSize>)> {
+    let parts = components(toks)?;
+    match parts.as_slice() {
+        [a] => match parse_anchor_size_component(a)? {
+            Ok(name) => Some((Some(name), None)),
+            Err(size) => Some((None, Some(size))),
+        },
+        [a, b] => match (
+            parse_anchor_size_component(a)?,
+            parse_anchor_size_component(b)?,
+        ) {
+            (Ok(name), Err(size)) | (Err(size), Ok(name)) => Some((Some(name), Some(size))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// An `anchor-size()` function in a sizing or margin property: `anchor-size(
+/// [ <anchor-name> || <anchor-size> ]?, <length-percentage>? )` (CSS Anchor Positioning
+/// 1 §5.1). A lone `<length-percentage>` is the fallback (`anchor-size(10px)`); a lone
+/// `<dashed-ident>` is the anchor name with the size keyword omitted. Functions in the
+/// fallback (`anchor-size()` in `calc()` too) are not supported and make the declaration
+/// invalid.
+fn parse_anchor_size(toks: &[Token], allow_negative: bool) -> Option<AnchorSizeSpec> {
+    let [Token::Function(name), ..] = toks else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("anchor-size") || toks.last() != Some(&Token::RParen) {
+        return None;
+    }
+    let (end, closed) = skip_block(toks, 0);
+    if !closed || end != toks.len() {
+        return None;
+    }
+    let inner = &toks[1..toks.len() - 1];
+    if inner.is_empty() {
+        return Some(AnchorSizeSpec {
+            name: None,
+            size: None,
+            fallback: None,
+        });
+    }
+    let args = split_commas(inner);
+    if args.len() > 2 {
+        return None;
+    }
+    let first = args[0];
+    let fallback = match args.get(1) {
+        Some(f) => Some(parse_lp(f, allow_negative)?),
+        None => None,
+    };
+    let (name, size) = match parse_anchor_size_first(first) {
+        Some(v) => v,
+        None if args.len() == 1 => {
+            let f = parse_lp(first, allow_negative)?;
+            return Some(AnchorSizeSpec {
+                name: None,
+                size: None,
+                fallback: Some(f),
+            });
+        }
+        None => return None,
+    };
+    Some(AnchorSizeSpec {
+        name,
+        size,
+        fallback,
+    })
 }
 
 /// `anchor-scope`: `none | all | <dashed-ident>#` (CSS Anchor Positioning 1 §3.3).
@@ -4113,9 +4239,9 @@ fn parse_specified(
             );
         }
         "margin" => {
-            let v = box_values(toks, |t| parse_lpa(t, true))?;
+            let v = box_values(toks, parse_margin)?;
             for s in SIDES {
-                spec(out, Prop::margin(s), Value::Lpa(v[s as usize].clone()));
+                spec(out, Prop::margin(s), v[s as usize].clone());
             }
         }
         "inset" => {
@@ -4146,7 +4272,7 @@ fn parse_specified(
         }
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let p = longhands_of(name)?[0];
-            spec(out, p, Value::Lpa(parse_lpa(toks, true)?));
+            spec(out, p, parse_margin(toks)?);
         }
         "scroll-margin" => {
             let v = box_values(toks, scroll_margin_one)?;

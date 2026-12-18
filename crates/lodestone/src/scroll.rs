@@ -491,8 +491,11 @@ pub(crate) fn padding_px(v: LengthPercentageAuto, base: f32) -> f32 {
         LengthPercentageAuto::Px(px) => px,
         LengthPercentageAuto::Percent(p) => p / 100.0 * base,
         LengthPercentageAuto::Calc(c) => c.resolve(base),
-        // `scroll-padding` takes a length-percentage; `anchor()` cannot occur in it.
-        LengthPercentageAuto::Auto | LengthPercentageAuto::Anchor(_) => 0.0,
+        // `scroll-padding` takes a length-percentage; `anchor()` and `anchor-size()`
+        // cannot occur in it.
+        LengthPercentageAuto::Auto
+        | LengthPercentageAuto::Anchor(_)
+        | LengthPercentageAuto::AnchorSize(_) => 0.0,
     };
     if px.is_nan() { 0.0 } else { px.max(0.0) }
 }
