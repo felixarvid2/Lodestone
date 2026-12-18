@@ -242,6 +242,23 @@ ok(navigator.getGamepads().length===0,"no host");"###,
     );
 }
 #[test]
+fn regression_typed_list_iteration() {
+    check(
+        r###"
+const u=new CSSUnparsedValue(["1","px"]);
+ok(String(u)==="1/**/px","token boundary");
+const seen=[],receiver={};
+u.forEach(function(value,i,list){ok(this===receiver&&list===u,"callback");seen.push(i+value)},receiver);
+ok(seen.join()==="01,1px","order");
+throws("TypeError",()=>u.forEach(null));
+const t=new CSSTransformValue([new CSSScale(2,2)]);
+let member;t.forEach(x=>member=x);
+ok(member===t[0],"transform");
+"###,
+    );
+}
+
+#[test]
 fn xpath_expanded_names_attributes_functions_and_order() {
     check(
         r###"
