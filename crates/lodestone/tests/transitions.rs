@@ -1385,7 +1385,8 @@ fn an_incrementally_restyled_frame_shows_the_animated_values() {
         "#b{height:90px}",
         "<div id=b></div>",
     );
-    let (pixels, _) = animate_frame(&mut v, (10, 45));
+    let (pixels, (full, _)) = animate_frame(&mut v, (10, 45));
+    assert_eq!(full, 0, "no full restyle while it animates");
     // 10 + 80 * t: (10, 45) is inside from 500 ms on (50 px).
     assert!(near(pixels[3], [255, 255, 255, 255]), "{:?}", pixels[3]);
     assert!(near(pixels[4], [0, 0, 255, 255]), "{:?}", pixels[4]);
