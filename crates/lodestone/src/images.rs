@@ -232,6 +232,8 @@ pub(crate) struct PageImages {
     pub(crate) timings: Vec<lode_js::dom::ResourceTiming>,
     /// URLs the resource policy blocked since the last [`PageImages::take_blocked`].
     blocked: Vec<Url>,
+    /// Cached images a later policy refused for a new use, reported once each.
+    refused: HashSet<Key>,
     /// Whether the page was started with a seeded image (an image document).
     pub(crate) seeded: bool,
 }
@@ -316,6 +318,7 @@ pub(crate) fn load_with_policy(
         queue: VecDeque::new(),
         timings: Vec::new(),
         blocked: Vec::new(),
+        refused: HashSet::new(),
         seeded: false,
     };
     if let Some((url, image)) = seed {
@@ -793,6 +796,17 @@ impl PageImages {
             // A new use of a `blob:` URL needs the URL to be live now: a revoked one fails even
             // though an earlier use decoded it (images showing it already keep it).
             if url.scheme() == "blob" && self.blob_entry(url).is_none() {
+                return None;
+            }
+            // A new use is checked against the policy in force now, as a fetch would be: a
+            // stricter late `<meta>` CSP blocks it even though an earlier use decoded the image.
+            if known.is_some()
+                && let Some(policy) = self.net.as_ref().and_then(|n| n.policy.as_ref())
+                && !policy_allows(policy.as_ref(), &self.document_url, url, false, cors)
+            {
+                if self.refused.insert(key) {
+                    self.blocked.push(url.clone());
+                }
                 return None;
             }
             return known.clone();

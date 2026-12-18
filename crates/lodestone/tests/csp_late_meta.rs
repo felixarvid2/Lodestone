@@ -277,3 +277,63 @@ fn a_late_meta_csp_blocks_a_frame_documents_later_images_and_frames() {
         assert!(wrong.is_empty(), "{wrong:#?}");
     })
 }
+
+/// The image cache answers a new `<img>` for a URL already decoded only while the policy in
+/// force still allows it: before a late `img-src 'none'` the copy shows (and nothing is fetched
+/// again), after it a new element gets no image although the bytes are cached.
+#[test]
+fn a_late_meta_csp_blocks_a_cached_image_for_a_new_element() {
+    big_stack(|| {
+        let html = "<head><style>body{margin:0}img{display:block;width:20px;height:20px}</style>\
+             </head><body><img src=/before.png><script>\
+             let phase=0;\
+             const img=()=>{const i=document.createElement('img');\
+             i.setAttribute('src','/before.png');document.body.append(i);};\
+             document.addEventListener('keydown',()=>{\
+             if(phase++===0){img();console.log('copy');return;}\
+             const m=document.createElement('meta');\
+             m.setAttribute('http-equiv','Content-Security-Policy');\
+             m.setAttribute('content',\"img-src 'none'\");\
+             document.head.append(m);img();console.log('blocked');});\
+             </script>";
+        let mock = mock(html);
+        let e = Engine::new(EngineConfig {
+            scripting: true,
+            ..EngineConfig::default()
+        });
+        let mut v = e.create_view_with(
+            ViewConfig {
+                width: 200,
+                height: 200,
+                scale_factor: 1.0,
+            },
+            ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(mock.clone()),
+                policy: None,
+            },
+        );
+        v.set_load_mode(LoadMode::Deferred);
+        v.load_url(PAGE);
+        settle(&mut v, None);
+        assert_eq!(pixel(&mut v, 5, 5), BLUE, "the first image");
+        press(&mut v);
+        settle(&mut v, Some("copy"));
+        assert_eq!(
+            pixel(&mut v, 5, 25),
+            BLUE,
+            "the cached copy before the meta"
+        );
+        press(&mut v);
+        settle(&mut v, Some("blocked"));
+        assert_eq!(pixel(&mut v, 5, 5), BLUE, "the first image stays");
+        assert_eq!(pixel(&mut v, 5, 25), BLUE, "the copy stays");
+        assert_ne!(pixel(&mut v, 5, 45), BLUE, "a new element after the meta");
+        let fetched = mock
+            .calls()
+            .iter()
+            .filter(|r| r.url.path() == "/before.png")
+            .count();
+        assert_eq!(fetched, 1, "the image is fetched once");
+    })
+}
