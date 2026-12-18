@@ -2699,14 +2699,37 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   inserts count lines and columns from the document's source (`lode_html::ScriptStart`,
   `JsContext::eval_at`, which pads the text since Boa has no start position; capped per
   context), in frames too; script-inserted ones count from their own start, as in browsers.
-  Remaining: inline modules count from their own start;
-  columns count characters, not UTF-16 units; `on*` content attributes (compiled with the
+  Parser-inserted inline modules too (`JsContext::eval_module_at`, `EventLoop::run_module_at`;
+  the root module only, with the same padding rules and budget; `function_origins.rs`,
+  `script_sources.rs`, `iframe_scripts.rs`).
+  Remaining: an inline module is reported under the document's base URL (its
+  `import.meta.url`), so with a `<base>` that is not the document's URL it counts from its
+  own start; browsers report the document's URL. Columns count
+  characters, not UTF-16 units; `on*` content attributes (compiled with the
   `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code
-  a muted script compiled shows its positions inside the string and its names). Giving `on*`
-  code the document URL needs the attribute's line from the tokenizer, a wrapper the body
-  cannot break out of (or a parse of the body first), and an origin no muted caller can give
-  it; muted frames keep function names and the built-ins they call; `//# sourceURL=` is not
-  supported.
+  a muted script compiled shows its positions inside the string and its names); muted frames
+  keep function names and the built-ins they call; `//# sourceURL=` is not supported.
+  For `on*` attributes (not done; findings): Boa 0.22 has a public
+  `Parser::parse_function_body` (full input), which `Function` itself uses after a leading
+  `\n`. A safe order: compile with the intrinsic `Function` under `compiling_handler` first
+  (keeps the CSP `script-src-attr` check before it, Trusted Types at `setAttribute`, and every
+  early error), and only if that succeeds compile the located copy, a `Script` with the
+  document's path holding the body behind padding inside
+  `({ anonymous: function (event) {` ... `\n}}).anonymous` (a function expression, not a
+  method, so `super` stays an error and no `anonymous` binding is in scope), falling back to
+  the validated function on any failure; evaluating it runs no page code. Only for a `Raw`
+  value whose stored origin is `Some` and not muted, with the path from that origin
+  (`path_for`), never from `origin::current` (compiling is lazy: a muted script's `click()`
+  may be what compiles it), charged to the same padding budget (reachable from
+  `event_handlers::compile`, which has only the `Context` and `Shared`). The attribute's
+  position needs the tokenizer to record the value's start per attribute (tokens carry
+  `(name, value)` pairs only), the document parser (not fragment parsing, `innerHTML` or
+  `document.write`, nor clones, adoption-agency copies or `merge_attrs`) to keep it in a side
+  table of the `Document` per node and attribute together with the value it saw, and
+  `materialize` to use it only while the attribute's value is still that one (attribute
+  edits all go through `lode-dom`'s setters, but a freed node's id can be reused). The
+  function's `toString` would show the column padding and differ from today's
+  `function anonymous(event\n) {`.
   From the review of the document positions: the padding is safe only while Boa's `annex-b`
   feature is off (HTML-like comments). With it on, an unpadded script starting with `-->` is a
   SyntaxError but the padded one reads it as a comment; pad differently or not at all then.

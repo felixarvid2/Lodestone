@@ -1176,13 +1176,27 @@ impl EventLoop {
     /// [`EventLoop::run_script_now`] (`document.currentScript` is null for a module). See
     /// [`JsContext::eval_module`](crate::JsContext::eval_module).
     pub fn run_module_now(&mut self, key: &str, meta_url: &str) -> Result<TaskReport, QueueError> {
+        self.run_module_at(key, meta_url, 1, 1)
+    }
+
+    /// [`EventLoop::run_module_now`] for an inline module script whose text starts at `line`
+    /// and `column` of the document (see
+    /// [`JsContext::eval_module_at`](crate::JsContext::eval_module_at)): the parser's inline
+    /// modules.
+    pub fn run_module_at(
+        &mut self,
+        key: &str,
+        meta_url: &str,
+        line: u32,
+        column: u32,
+    ) -> Result<TaskReport, QueueError> {
         if self.js.is_poisoned() {
             return Err(QueueError::Poisoned);
         }
         self.state.nesting.set(0);
         let result = self
             .js
-            .eval_module(key, meta_url)
+            .eval_module_at(key, meta_url, line, column)
             .map(|()| Value::Undefined);
         let result = self.handle_exception(result);
         self.end_of_task();

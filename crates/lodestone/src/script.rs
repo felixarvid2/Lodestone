@@ -510,7 +510,7 @@ impl ScriptHost {
         let source = match kind {
             Kind::Inline(source) => source,
             Kind::Module(source) => {
-                return self.prepare_module(doc, script, source, &policy, inserted);
+                return self.prepare_module(doc, script, source, &policy, inserted, start);
             }
             Kind::ImportMap(text) => return self.import_map(doc, script, text, &policy),
             Kind::Skip => return,
@@ -584,7 +584,8 @@ impl ScriptHost {
     }
 
     /// Starts the graph of a module script. Parser-inserted ones without `async` are deferred;
-    /// the others run as soon as their graph is there.
+    /// the others run as soon as their graph is there. `start` is where the text of a
+    /// parser-inserted inline module starts in the document's source.
     fn prepare_module(
         &mut self,
         doc: &mut Document,
@@ -592,6 +593,7 @@ impl ScriptHost {
         source: Option<String>,
         policy: &Csp,
         inserted: Option<bool>,
+        start: Option<ScriptStart>,
     ) {
         let urls = self.document_urls(doc);
         let (Some(modules), Some((document, base))) = (&mut self.modules, urls) else {
@@ -627,7 +629,10 @@ impl ScriptHost {
                 let Some(modules) = &mut self.modules else {
                     return;
                 };
-                modules.start_inline(script, &source, &base, options, asynchronous);
+                // An inline module's code is reported under its base URL: positions of the
+                // document's source only make sense when that is the document's URL.
+                let start = start.filter(|_| base == document);
+                modules.start_inline(script, &source, &base, options, asynchronous, start);
             }
             None => {
                 if !modules.has_network() {
@@ -922,9 +927,10 @@ impl ScriptHost {
                 root,
                 meta,
                 sources,
+                start,
             } => {
                 let external = !root.starts_with("inline:");
-                self.execute_module(doc, &root, &meta, sources);
+                self.execute_module(doc, &root, &meta, sources, start);
                 if external {
                     self.script_event(doc, id, "load");
                 }
@@ -939,6 +945,7 @@ impl ScriptHost {
         root: &str,
         meta: &str,
         sources: Vec<(String, String, Rc<str>)>,
+        start: Option<ScriptStart>,
     ) {
         let base = self.document_urls(doc).map(|(_, base)| base);
         let resolver = self.modules.as_ref().map(Modules::resolver);
@@ -974,7 +981,10 @@ impl ScriptHost {
             {
                 js.set_module_resolver(base.as_str(), resolver);
             }
-            el.run_module_now(root, meta)
+            match start {
+                Some(at) => el.run_module_at(root, meta, at.line, at.column),
+                None => el.run_module_now(root, meta),
+            }
         });
     }
 

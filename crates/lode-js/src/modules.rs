@@ -394,12 +394,26 @@ impl WebModuleLoader {
         }
     }
 
+    /// The source added under `key` while it is not parsed yet (what
+    /// [`WebModuleLoader::module`] would parse next).
+    pub(crate) fn unparsed_source(&self, key: &str) -> Option<Rc<str>> {
+        let s = self.state.borrow();
+        if s.modules.contains_key(key) {
+            return None;
+        }
+        s.sources.get(key).cloned()
+    }
+
     /// The module stored under `key` (a URL, or the host's key for an inline module), parsing
     /// its source on first use. `meta_url` is its `import.meta.url` and the base of its imports.
+    /// `padded` is the source behind the padding that moves it to its place in the document
+    /// (see [`crate::JsContext::eval_module_at`]): parsed instead of the source, which alone
+    /// is checked against the limits. Only the root of an evaluation is ever padded.
     pub(crate) fn module(
         &self,
         key: &str,
         meta_url: &str,
+        padded: Option<&str>,
         context: &mut Context,
     ) -> JsResult<Module> {
         if let Some(m) = self.state.borrow().modules.get(key) {
@@ -432,7 +446,7 @@ impl WebModuleLoader {
         // Attributed to the module's own URL, or muted while a muted script's location is in
         // effect (see `crate::origin`).
         let path = crate::origin::module_path(context, meta_url);
-        let src = Source::from_bytes(source.as_bytes());
+        let src = Source::from_bytes(padded.unwrap_or(&source).as_bytes());
         let module = match &path {
             Some(p) => Module::parse(src.with_path(p), None, context)?,
             None => Module::parse(src, None, context)?,
@@ -458,7 +472,7 @@ impl WebModuleLoader {
             .resolve(&base, specifier)
             .map_err(|e| JsNativeError::typ().with_message(e))?;
         let meta = self.state.borrow().response_urls.get(&url).cloned();
-        self.module(&url, meta.as_deref().unwrap_or(&url), context)
+        self.module(&url, meta.as_deref().unwrap_or(&url), None, context)
     }
 }
 
