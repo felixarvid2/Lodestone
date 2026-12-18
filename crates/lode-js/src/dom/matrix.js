@@ -26,17 +26,25 @@
         const b=unit();for(i=0;i<6;i++)b[aliases[i]]=a[i];return b;
     }
     function init(o){
-        const a=unit();
-        for(let i=0;i<16;i++){
-            const raw=o?.[keys[i]],v=raw===undefined?undefined:+raw;
-            let j=0;while(j<6&&aliases[j]!==i)j++;
-            if(j<6){
-                const alias=o?.[letters[j]],x=alias===undefined?undefined:+alias;
-                if(v!==undefined&&x!==undefined&&x!==v&&!(v!==v&&x!==x))throw new T("Conflicting aliases");
-                if(v!==undefined||x!==undefined)a[i]=v===undefined?x:v;
-            }else if(v!==undefined&&v!==a[i]){a[i]=v;a[16]=1}
-        }
+        if(o!=null&&typeof o!=="object"&&typeof o!=="function")throw new T("Expected a matrix dictionary");
+        const a=unit(),values={__proto__:null};
+        const read=k=>{const v=o?.[k];if(v!==undefined)values[k]=+v};
+        // Convert DOMMatrix2DInit before the derived dictionary. Getters can
+        // change subsequent fields, even when aliases eventually conflict.
+        for(let i=0;i<6;i++)read(letters[i]);
+        for(let i=0;i<6;i++)read(keys[aliases[i]]);
         const planar=o?.is2D;
+        for(let i=0,j=0;i<16;i++){
+            if(j<6&&aliases[j]===i){j++;continue}
+            read(keys[i]);
+            const v=values[keys[i]];
+            if(v!==undefined&&v!==a[i]){a[i]=v;a[16]=1}
+        }
+        for(let j=0;j<6;j++){
+            const i=aliases[j],x=values[letters[j]],v=values[keys[i]];
+            if(v!==undefined&&x!==undefined&&x!==v&&!(v!==v&&x!==x))throw new T("Conflicting aliases");
+            if(v!==undefined||x!==undefined)a[i]=v===undefined?x:v;
+        }
         if(planar!==undefined&&!planar)a[16]=1;else if(planar&&a[16])throw new T("Expected a 2D matrix");
         return a;
     }
