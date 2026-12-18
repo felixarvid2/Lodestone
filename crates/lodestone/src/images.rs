@@ -147,8 +147,14 @@ impl ImageResult {
 }
 
 enum ImageOutcome {
-    /// The image, whether it is CORS-same-origin, and the Resource Timing of the fetch.
-    Decoded(DecodedImage, bool, Box<lode_net::timing::ResourceTiming>),
+    /// The image, whether it is CORS-same-origin, the Resource Timing of the fetch and the
+    /// redirect hops it followed (the URLs after the first).
+    Decoded(
+        DecodedImage,
+        bool,
+        Box<lode_net::timing::ResourceTiming>,
+        Vec<Url>,
+    ),
     Failed,
     /// The resource policy blocked the request or a redirect hop.
     Blocked,
@@ -234,6 +240,15 @@ pub(crate) struct PageImages {
     blocked: Vec<Url>,
     /// Cached images a later policy refused for a new use, reported once each.
     refused: HashSet<Key>,
+    /// `<img>` elements that chose a URL while its fetch was in flight and that the policy in
+    /// force then refused: the image that arrives is not theirs.
+    refused_nodes: HashSet<NodeId>,
+    /// The redirect hops each decoded network image followed (the URLs after the first),
+    /// checked again for a new use (see [`PageImages::reuse_allowed`]).
+    hops: HashMap<Key, Vec<Url>>,
+    /// The `<video poster>` images shown, by video: a poster keeps its image without a new
+    /// check while its URL stays.
+    posters: HashMap<NodeId, Key>,
     /// Whether the page was started with a seeded image (an image document).
     pub(crate) seeded: bool,
 }
@@ -319,6 +334,9 @@ pub(crate) fn load_with_policy(
         timings: Vec::new(),
         blocked: Vec::new(),
         refused: HashSet::new(),
+        refused_nodes: HashSet::new(),
+        hops: HashMap::new(),
+        posters: HashMap::new(),
         seeded: false,
     };
     if let Some((url, image)) = seed {
@@ -498,6 +516,16 @@ impl PageImages {
                 let private = (is_detached && network)
                     .then(|| (choice.url.clone(), choice.cors))
                     .filter(|key| !self.loading.contains(key));
+                let key = (choice.url.clone(), choice.cors);
+                self.refused_nodes.remove(&id);
+                // Joining a fetch already in flight is a new use too: the policy in force now
+                // decides, not the one the fetch was started under.
+                if self.loading.contains(&key) && !self.reuse_allowed(&key) {
+                    self.refused_nodes.insert(id);
+                    self.by_node.remove(&id);
+                    live.insert(id, choice);
+                    continue;
+                }
                 match self.image_of(
                     &choice.url,
                     choice.cors,
@@ -568,8 +596,11 @@ impl PageImages {
                 || (live.contains_key(n) && self.node_choice.get(n) == live.get(n))
         });
         self.invalid = invalid;
+        self.refused_nodes.retain(|n| live.contains_key(n));
         // Posters never cause a request. Only reuse a decoded resource under the same
-        // URL and CORS mode, without adding the video to script-visible image choices.
+        // URL and CORS mode, without adding the video to script-visible image choices. A new
+        // poster is a new use (see `reuse_allowed`); one already shown keeps its image.
+        let mut posters = HashMap::new();
         for n in document.descendants(document.root()) {
             let Some(e) = document
                 .element(n)
@@ -577,15 +608,18 @@ impl PageImages {
             else {
                 continue;
             };
-            if let Some(url) = e.attr("poster").and_then(|v| resolve(&self.base, v))
-                && let Some(Some(image)) = self
-                    .resources
-                    .get(&(url, CrossOrigin::from_attr(e.attr("crossorigin"))))
-            {
-                self.by_node
-                    .insert(n, lode_layout::ImageEntry::loaded(image.clone(), 1.));
+            if let Some(url) = e.attr("poster").and_then(|v| resolve(&self.base, v)) {
+                let key = (url, CrossOrigin::from_attr(e.attr("crossorigin")));
+                if let Some(Some(image)) = self.resources.get(&key).cloned()
+                    && (self.posters.get(&n) == Some(&key) || self.reuse_allowed(&key))
+                {
+                    self.by_node
+                        .insert(n, lode_layout::ImageEntry::loaded(image, 1.));
+                    posters.insert(n, key);
+                }
             }
         }
+        self.posters = posters;
         self.node_choice = live;
         self.refresh_counts();
     }
@@ -735,7 +769,7 @@ impl PageImages {
         let url = result.url;
         let mut image = None;
         match result.outcome {
-            ImageOutcome::Decoded(decoded, clean, timing) => {
+            ImageOutcome::Decoded(decoded, clean, timing, hops) => {
                 if self.timings.len() < 256 {
                     self.timings
                         .push(crate::net::timing_record(&url, "img", &timing))
@@ -750,6 +784,9 @@ impl PageImages {
                     if clean {
                         self.clean.insert(key.clone());
                     }
+                    if !hops.is_empty() {
+                        self.hops.insert(key.clone(), hops);
+                    }
                     image = Some(Arc::new(decoded));
                 }
             }
@@ -762,7 +799,7 @@ impl PageImages {
         self.resources.insert(key, image.clone());
         let same = |c: &Choice| c.url == url && c.cors == result.cors;
         for (node, choice) in &self.node_choice {
-            if same(choice) {
+            if same(choice) && !self.refused_nodes.contains(node) {
                 match &image {
                     Some(image) => {
                         self.by_node.insert(
@@ -792,24 +829,9 @@ impl PageImages {
         policy: ReferrerPolicy,
     ) -> Option<Arc<DecodedImage>> {
         let key = (url.clone(), cors);
-        if let Some(known) = self.resources.get(&key) {
-            // A new use of a `blob:` URL needs the URL to be live now: a revoked one fails even
-            // though an earlier use decoded it (images showing it already keep it).
-            if url.scheme() == "blob" && self.blob_entry(url).is_none() {
-                return None;
-            }
-            // A new use is checked against the policy in force now, as a fetch would be: a
-            // stricter late `<meta>` CSP blocks it even though an earlier use decoded the image.
-            if known.is_some()
-                && let Some(policy) = self.net.as_ref().and_then(|n| n.policy.as_ref())
-                && !policy_allows(policy.as_ref(), &self.document_url, url, false, cors)
-            {
-                if self.refused.insert(key) {
-                    self.blocked.push(url.clone());
-                }
-                return None;
-            }
-            return known.clone();
+        if let Some(known) = self.resources.get(&key).cloned() {
+            // A failure stays a failure; a decoded image is a new use (see `reuse_allowed`).
+            return known.filter(|_| self.reuse_allowed(&key));
         }
         if self.loading.contains(&key) {
             return None;
@@ -834,6 +856,44 @@ impl PageImages {
         }
         self.refresh_counts();
         loaded
+    }
+
+    /// Whether a new use of the image of `key` (decoded, or being fetched) is allowed now. A
+    /// `blob:` URL must still be live (images showing it already keep it). The policy in force
+    /// must allow what the fetch was checked on: the URL after a mixed-content upgrade, then
+    /// each redirect hop it followed, so a stricter late `<meta>` CSP blocks a new use even
+    /// though an earlier use decoded the image. A policy refusal is reported once per URL.
+    fn reuse_allowed(&mut self, key: &Key) -> bool {
+        let (url, cors) = (&key.0, key.1);
+        if url.scheme() == "blob" && self.blob_entry(url).is_none() {
+            return false;
+        }
+        let Some(policy) = self.net.as_ref().and_then(|n| n.policy.clone()) else {
+            return true;
+        };
+        let first = if matches!(url.scheme(), "http" | "https") {
+            match policy::check_request(
+                url,
+                Destination::Image,
+                Initiator::Document(&self.document_url),
+            ) {
+                Verdict::Allow => url.clone(),
+                Verdict::Upgrade(upgraded) => upgraded,
+                _ => return false,
+            }
+        } else {
+            url.clone()
+        };
+        let document_url = &self.document_url;
+        let allowed = policy_allows(policy.as_ref(), document_url, &first, false, cors)
+            && self.hops.get(key).is_none_or(|hops| {
+                hops.iter()
+                    .all(|hop| policy_allows(policy.as_ref(), document_url, hop, true, cors))
+            });
+        if !allowed && self.refused.insert(key.clone()) {
+            self.blocked.push(url.clone());
+        }
+        allowed
     }
 
     /// The origin the document's `blob:` lookups are made with (its real origin).
@@ -1152,7 +1212,11 @@ fn fetch_image(
                     .chain([&response.url])
                     .all(|u| origin.same_origin(&Origin::of(u)));
             let timing = Box::new(response.timing().clone());
-            (encoded, ImageOutcome::Decoded(image, clean, timing))
+            let hops = match response.chain.split_first() {
+                Some((_, rest)) => rest.iter().chain([&response.url]).cloned().collect(),
+                None => Vec::new(),
+            };
+            (encoded, ImageOutcome::Decoded(image, clean, timing, hops))
         }
         Err(_) => (encoded, ImageOutcome::Failed),
     }
