@@ -192,10 +192,12 @@ impl Page {
                 && let Some(href) = el.attr("href")
             {
                 // The nearest anchor decides, even when its URL cannot be followed. A `data:`
-                // URL can only be followed as a download (`<a download>`).
+                // URL can only be followed as a download (`<a download>`), a `blob:` URL only
+                // into a frame (see `View::activate_link`).
                 let download = el.attr("download").is_some();
-                let url = lode_net::join_url(&self.base, href.trim())
-                    .filter(|u| followable(u) || (download && u.scheme() == "data"))?;
+                let url = lode_net::join_url(&self.base, href.trim()).filter(|u| {
+                    followable(u) || (download && u.scheme() == "data") || u.scheme() == "blob"
+                })?;
                 return Some((n, url));
             }
             cur = doc.node(n).parent();
@@ -533,6 +535,9 @@ impl View {
         if button == PointerButton::Secondary {
             return;
         }
+        // A `blob:` link navigates only a frame its `target` names (see `navigate_frame`):
+        // never the view, a new view or a download.
+        let blob = url.scheme() == "blob";
         if let Some(hint) = self.download_hint(node, &url) {
             let mut entry = HistoryEntry::new(url, Source::Url);
             entry.download = Some(hint);
@@ -550,6 +555,9 @@ impl View {
             .as_deref()
             .is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
         let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
+        if (background || blank) && blob {
+            return;
+        }
         if background || blank {
             let disposition = if background {
                 OpenDisposition::NewBackgroundView
@@ -573,9 +581,12 @@ impl View {
                     page.referrer_policy,
                 )
                 .map(|b| *b);
-                self.navigate_frame(&path, url, referrer, false, None);
+                self.navigate_frame((&[], &path), url, referrer, false, None);
                 return;
             }
+        }
+        if blob {
+            return;
         }
         let mut entry = HistoryEntry::new(url, Source::Url);
         if let Some(page) = &self.page {
@@ -617,7 +628,12 @@ impl View {
             ..
         } = link;
         let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
-        match self.frame_destination(&path, target.as_deref(), background) {
+        let dest = self.frame_destination(&path, target.as_deref(), background);
+        // A `blob:` link navigates only a frame (see `navigate_frame`), never a view.
+        if url.scheme() == "blob" && !matches!(dest, Some(FrameDest::Frame(_))) {
+            return;
+        }
+        match dest {
             Some(FrameDest::NewView) => {
                 let disposition = if background {
                     OpenDisposition::NewBackgroundView
@@ -629,7 +645,7 @@ impl View {
             }
             Some(FrameDest::Frame(dest)) => {
                 let in_document = fragment_only && dest == path;
-                self.navigate_frame(&dest, url, referrer, in_document, None);
+                self.navigate_frame((&path, &dest), url, referrer, in_document, None);
             }
             Some(FrameDest::View) => {
                 let mut entry = HistoryEntry::new(url, Source::Url);
@@ -720,9 +736,13 @@ impl View {
 
     /// Navigates the iframe at `path` and schedules the rendering update that loads it. `form`
     /// is a form submission's request (its body for a `POST`, see `FrameSet::navigate`).
+    /// `source` is the document that started the navigation: the page (empty) or the frame
+    /// document at that path. A `blob:` URL is resolved now in that document's own store and
+    /// checked against its policy in force (see `frames::BlobNav::start`); the frame document
+    /// then inherits from it.
     pub(crate) fn navigate_frame(
         &mut self,
-        path: &[NodeId],
+        (source, path): (&[NodeId], &[NodeId]),
         url: Url,
         referrer: Option<crate::referrer::NavReferrer>,
         in_document: bool,
@@ -731,9 +751,32 @@ impl View {
         let Some(page) = self.page.as_mut() else {
             return;
         };
+        let blob = if url.scheme() != "blob" {
+            None
+        } else if source.is_empty() {
+            let creator = crate::frames::BlobCreator {
+                origin: page.origin.clone(),
+                origin_url: page.url.clone(),
+                base: page.base.clone(),
+                csp: page.csp_in_force(),
+                referrer_policy: page.referrer_policy,
+            };
+            Some(crate::frames::BlobNav::start(
+                &url,
+                creator,
+                page.policy.as_ref(),
+                page.blobs.as_ref(),
+            ))
+        } else {
+            // The frame that started it went away: nothing navigates.
+            let Some(blob) = page.subframes.blob_navigation(source, &url) else {
+                return;
+            };
+            Some(blob)
+        };
         if page
             .subframes
-            .navigate(path, url, referrer, in_document, form)
+            .navigate(path, url, referrer, in_document, (form, blob))
             == FrameNavigation::Missing
         {
             return;
