@@ -2851,10 +2851,10 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   checks no sheet: a frame never requests a `<link>` added after its build (it asserts that).
   A `<meta>` applies to an image inserted earlier in the same task too (its load starts at the
   next rendering update). Fonts share the wrapper but have no test of their own.
-  Seen while testing (also on `main`): `iframe_scripts.rs`
-  `a_script_a_frame_inserts_cannot_reach_the_page_globals` fails about half the time when the
-  machine is loaded (a 10 ms frame timer raced against a 300 ms page timer, and the test alone
-  takes about 390 ms in a debug build); it needs an ordering signal instead of the delays.
+  Seen while testing: `iframe_scripts.rs`
+  `a_script_a_frame_inserts_cannot_reach_the_page_globals` failed about half the time on a
+  loaded machine (one page timer raced the frame's); the page now looks on an interval and the
+  test waits for a look after the frame's script.
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`
