@@ -305,6 +305,26 @@ fn scrolling_columns_and_sizing() {
     );
 }
 #[test]
+fn anchor_properties_serialize() {
+    check(
+        "anchor-name:--a, --b; position-anchor:--b; anchor-scope:--a, --b",
+        &[
+            ("anchor-name", "--a, --b"),
+            ("position-anchor", "--b"),
+            ("anchor-scope", "--a, --b"),
+        ],
+    );
+    check(
+        "anchor-name:--A; anchor-name:none; position-anchor:--A; position-anchor:auto;
+        anchor-scope:all",
+        &[
+            ("anchor-name", "none"),
+            ("position-anchor", "auto"),
+            ("anchor-scope", "all"),
+        ],
+    );
+}
+#[test]
 fn layout_and_transition_shorthands() {
     check(
         "flex:2 3 20%; flex-flow:column wrap;gap:3px 8px;place-items:start end;place-self:center;

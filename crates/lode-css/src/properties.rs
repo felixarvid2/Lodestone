@@ -264,9 +264,12 @@ pub(crate) enum Prop {
     ScrollSnapType,
     ScrollSnapAlign,
     ScrollSnapStop,
+    AnchorName,
+    PositionAnchor,
+    AnchorScope,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ScrollSnapStop as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::AnchorScope as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -487,6 +490,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ScrollSnapType,
     Prop::ScrollSnapAlign,
     Prop::ScrollSnapStop,
+    Prop::AnchorName,
+    Prop::PositionAnchor,
+    Prop::AnchorScope,
 ];
 
 /// The `border-image` longhands.
@@ -766,6 +772,11 @@ pub(crate) enum Value {
     ScrollSnapType(crate::ScrollSnapType),
     ScrollSnapAlign(crate::ScrollSnapAlign),
     ScrollSnapStop(crate::ScrollSnapStop),
+    /// `anchor-name`: empty for `none`.
+    AnchorName(Vec<Arc<str>>),
+    /// `position-anchor`: `None` for `auto`.
+    PositionAnchor(Option<Arc<str>>),
+    AnchorScope(crate::AnchorScope),
     PointerEvents(PointerEvents),
     Cursor(Cursor),
     UserSelect(UserSelect),
@@ -951,6 +962,68 @@ fn parse_container_names(toks: &[Token]) -> Option<Vec<Arc<str>>> {
         names.push(Arc::from(n));
     }
     Some(names)
+}
+
+/// The most dashed idents kept by `anchor-name` and `anchor-scope`; a longer value is invalid.
+pub const MAX_ANCHOR_NAMES: usize = 16;
+/// Longest `<dashed-ident>` in bytes accepted by the anchor properties.
+pub const MAX_ANCHOR_NAME_BYTES: usize = 256;
+
+/// A `<dashed-ident>` (CSS Values 4 §3.2): a case-sensitive `<custom-ident>` starting with `--`
+/// and holding at least one more character, at most [`MAX_ANCHOR_NAME_BYTES`] bytes.
+fn dashed_ident(tok: &Token) -> Option<&str> {
+    let s = ident(tok)?;
+    (s.len() > 2 && s.starts_with("--") && s.len() <= MAX_ANCHOR_NAME_BYTES).then_some(s)
+}
+
+/// A comma-separated `<dashed-ident>#` list, at most [`MAX_ANCHOR_NAMES`] names.
+fn parse_dashed_ident_list(toks: &[Token]) -> Option<Vec<Arc<str>>> {
+    // Each name is one token and each comma one more: reject longer input before splitting it.
+    if toks.is_empty() || toks.len() > MAX_ANCHOR_NAMES * 2 - 1 {
+        return None;
+    }
+    let parts = crate::gradient::split_commas(toks);
+    if parts.len() > MAX_ANCHOR_NAMES {
+        return None;
+    }
+    let mut names = Vec::with_capacity(parts.len());
+    for part in parts {
+        let [t] = part else { return None };
+        names.push(Arc::from(dashed_ident(t)?));
+    }
+    Some(names)
+}
+
+/// `anchor-name`: `none | <dashed-ident>#` (CSS Anchor Positioning 1).
+fn parse_anchor_names(toks: &[Token]) -> Option<Vec<Arc<str>>> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(Vec::new());
+    }
+    parse_dashed_ident_list(toks)
+}
+
+/// `position-anchor`: `auto | <dashed-ident>` (CSS Anchor Positioning 1); `None` is `auto`.
+fn parse_position_anchor(tok: &Token) -> Option<Option<Arc<str>>> {
+    if kw(tok).as_deref() == Some("auto") {
+        return Some(None);
+    }
+    Some(Some(Arc::from(dashed_ident(tok)?)))
+}
+
+/// `anchor-scope`: `none | all | <dashed-ident>#` (CSS Anchor Positioning 1).
+fn parse_anchor_scope(toks: &[Token]) -> Option<crate::AnchorScope> {
+    if let [t] = toks
+        && let Some(k) = kw(t)
+    {
+        match k.as_str() {
+            "none" => return Some(crate::AnchorScope::None),
+            "all" => return Some(crate::AnchorScope::All),
+            _ => {}
+        }
+    }
+    parse_dashed_ident_list(toks).map(crate::AnchorScope::Names)
 }
 
 /// `container-type`: `normal | size | inline-size`. (`scroll-state` is not supported.)
@@ -1230,6 +1303,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "scroll-snap-type" => vec![Prop::ScrollSnapType],
         "scroll-snap-align" => vec![Prop::ScrollSnapAlign],
         "scroll-snap-stop" => vec![Prop::ScrollSnapStop],
+        "anchor-name" => vec![Prop::AnchorName],
+        "position-anchor" => vec![Prop::PositionAnchor],
+        "anchor-scope" => vec![Prop::AnchorScope],
         "padding" => all(Prop::padding),
         "padding-top" => vec![Prop::PaddingTop],
         "padding-right" => vec![Prop::PaddingRight],
@@ -4021,6 +4097,21 @@ fn parse_specified(
             };
             spec(out, Prop::ScrollSnapStop, Value::ScrollSnapStop(v));
         }
+        "anchor-name" => spec(
+            out,
+            Prop::AnchorName,
+            Value::AnchorName(parse_anchor_names(toks)?),
+        ),
+        "position-anchor" => spec(
+            out,
+            Prop::PositionAnchor,
+            Value::PositionAnchor(parse_position_anchor(one()?)?),
+        ),
+        "anchor-scope" => spec(
+            out,
+            Prop::AnchorScope,
+            Value::AnchorScope(parse_anchor_scope(toks)?),
+        ),
         "border-top-left-radius"
         | "border-top-right-radius"
         | "border-bottom-right-radius"

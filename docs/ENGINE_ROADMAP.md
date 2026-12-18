@@ -537,6 +537,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   intrinsic inline size of a contained flex or grid container all come from the empty-box
   intrinsic size, and a `size` container's `auto` height is 0 for flex and grid boxes too (tests
   in `crates/lodestone/tests/container_units.rs`).
+- `anchor-name`, `position-anchor` and `anchor-scope` (CSS Anchor Positioning Level 1):
+  **Partial**. `anchor-name: none | <dashed-ident>#`, `position-anchor: auto |
+  <dashed-ident>` (initial `auto`) and `anchor-scope: none | all | <dashed-ident>#` are
+  parsed, computed and serialized by `getComputedStyle`; none is inherited (explicit
+  `inherit` works). Dashed idents are case-sensitive, at most 16 names of at most 256 bytes
+  (a longer value is invalid), and lists are comma-separated. No layout effect yet:
+  `anchor()`, `anchor-size()`, `position-area`, `position-try-*` and `@position-try` are
+  not supported.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
   It resets the unset subproperties (including `font-variant-caps`, `font-variant-ligatures`,

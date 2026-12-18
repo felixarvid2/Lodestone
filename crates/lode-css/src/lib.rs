@@ -99,7 +99,10 @@ pub use font_features::{
     MAX_FONT_FEATURES, MAX_SIZE_ADJUST, NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
-pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
+pub use properties::{
+    Declaration, MAX_ANCHOR_NAME_BYTES, MAX_ANCHOR_NAMES, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES,
+    MAX_CONTENT_BYTES,
+};
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
@@ -843,6 +846,17 @@ pub enum ContainerType {
     Normal,
     InlineSize,
     Size,
+}
+
+/// `anchor-scope` (CSS Anchor Positioning Level 1): `none` (the initial value), `all`, or a
+/// comma-separated list of dashed idents, at most [`MAX_ANCHOR_NAMES`] names of at most
+/// [`MAX_ANCHOR_NAME_BYTES`] bytes. Not inherited; there is no layout effect yet.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum AnchorScope {
+    #[default]
+    None,
+    All,
+    Names(Vec<Arc<str>>),
 }
 
 /// The content-box sizes of the query containers, by element, as laid out by a previous pass
@@ -2991,6 +3005,15 @@ pub struct ComputedStyle {
     pub container_type: ContainerType,
     /// `container-name`: the names of the container; empty for `none` (not inherited).
     pub container_name: Vec<Arc<str>>,
+    /// `anchor-name` (CSS Anchor Positioning Level 1): the dashed idents this box supplies as
+    /// an anchor; empty for `none`, at most [`MAX_ANCHOR_NAMES`] names of at most
+    /// [`MAX_ANCHOR_NAME_BYTES`] bytes each (not inherited). No layout effect yet.
+    pub anchor_name: Vec<Arc<str>>,
+    /// `position-anchor` (CSS Anchor Positioning Level 1): the dashed ident of the default
+    /// anchor, `None` for `auto` (not inherited). No layout effect yet.
+    pub position_anchor: Option<Arc<str>>,
+    /// `anchor-scope` (CSS Anchor Positioning Level 1; not inherited). No layout effect yet.
+    pub anchor_scope: AnchorScope,
     /// `object-fit` (not inherited).
     pub object_fit: ObjectFit,
     /// `object-position` (not inherited): where the image sits in the content box, as
@@ -3232,6 +3255,9 @@ impl Default for ComputedStyle {
             isolate: false,
             container_type: ContainerType::Normal,
             container_name: Vec::new(),
+            anchor_name: Vec::new(),
+            position_anchor: None,
+            anchor_scope: AnchorScope::None,
             mask: Vec::new(),
             aspect_ratio: None,
             aspect_ratio_auto: false,

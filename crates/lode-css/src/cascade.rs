@@ -2614,6 +2614,21 @@ fn compute_element_into(
         Act::Value(Value::ContainerName(n)) => n.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
+    s.anchor_name = match act(cascaded, Prop::AnchorName) {
+        Act::Inherit => parent.anchor_name.clone(),
+        Act::Value(Value::AnchorName(n)) => n.clone(),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.position_anchor = match act(cascaded, Prop::PositionAnchor) {
+        Act::Inherit => parent.position_anchor.clone(),
+        Act::Value(Value::PositionAnchor(n)) => n.clone(),
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.anchor_scope = match act(cascaded, Prop::AnchorScope) {
+        Act::Inherit => parent.anchor_scope.clone(),
+        Act::Value(Value::AnchorScope(v)) => v.clone(),
+        Act::Initial | Act::Value(_) => crate::AnchorScope::None,
+    };
     (s.aspect_ratio, s.aspect_ratio_auto, s.aspect_ratio_terms) =
         match act(cascaded, Prop::AspectRatio) {
             Act::Inherit => (

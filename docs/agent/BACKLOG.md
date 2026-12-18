@@ -4223,11 +4223,17 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   fragmentation, vertical writing modes, `ideographic`/`ideographic-ink` or `line-fit-edge`; not
   in flex/grid/table contexts, flex items or table cells; an end trim is consumed by the last
   in-flow child that may contain a line.
-- [ ] (tag: anchor-1) Anchor positioning, step 1: parsing the anchor properties
+- [x] (tag: anchor-1) Anchor positioning, step 1: parsing the anchor properties
   `anchor-name` (`none` or a list of dashed idents), `position-anchor` (`auto` or a dashed ident)
   and `anchor-scope` (`none | all | <dashed-ident>#`), none inherited, with computed values and
   serialization. No layout effect yet (note it in `docs/features.toml`). Parsing and
   computed-value tests in `lode-css` and a robustness test.
+  Done: `anchor-name`, `position-anchor` and `anchor-scope` parse (comma-separated dashed
+  idents, at most 16 names of 256 bytes; `position-anchor` one), compute, serialize through
+  `getComputedStyle` and accept CSS-wide keywords and `var()`; none is inherited. There is no
+  layout effect yet (`docs/features.toml`, roadmap). Tests in
+  `crates/lode-css/tests/anchor.rs`, serialization in `computed_value/specified.rs`, and the
+  fuzz generator includes the properties.
 - [ ] (tag: anchor-2) (after: anchor-1) Anchor positioning, step 2: `anchor()` with a name
   The `anchor()` function in the inset properties (`top`, `right`, `bottom`, `left`, `inset-*`)
   of absolutely and fixed positioned boxes, with an explicit `--name`, the physical sides,

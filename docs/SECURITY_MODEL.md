@@ -295,6 +295,11 @@ In place or being built:
     ancestors (no container found: the viewport) and add no budget of their own. Style + layout
     runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a document without `@container`
     rules or `cq` units), so the work is at most four times that of one pass.
+  - Anchor properties (`anchor-name`, `position-anchor`, `anchor-scope`): `anchor-name` and
+    `anchor-scope` keep at most `lode_css::MAX_ANCHOR_NAMES` = 16 dashed idents of at most
+    `lode_css::MAX_ANCHOR_NAME_BYTES` = 256 bytes (`position-anchor` one); a longer list or
+    name drops the declaration before it is split, so parsing is linear in the declaration's
+    tokens. There is no layout effect yet, so no further caps are needed.
   - `@scope`: nesting shares the 16-level cap and is also capped at 8 `@scope` levels; 64 blocks
     per stylesheet (later ones dropped with a diagnostic) and 256 tracked per style computation
     (rules of the others never match). Per element and scope at most 8 scoping roots are

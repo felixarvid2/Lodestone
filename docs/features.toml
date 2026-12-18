@@ -221,6 +221,11 @@ note = "`container-type: inline-size | size`, `container-name`, `container`, `@c
 demo = "queries"
 
 [[category.feature]]
+name = "`anchor-name`, `position-anchor`, `anchor-scope`"
+status = "partial"
+note = "CSS Anchor Positioning Level 1: `anchor-name: none | <dashed-ident>#` and `anchor-scope: none | all | <dashed-ident>#` (at most 16 names of 256 bytes, case-sensitive; a longer value is invalid), `position-anchor: auto | <dashed-ident>` (initial `auto`); none inherited, CSS-wide keywords and `var()`; computed and serialized by `getComputedStyle`; no anchor layout effect yet, no `anchor()`, `anchor-size()`, `position-area`, `position-try-*` or `@position-try`"
+
+[[category.feature]]
 name = "`contain-intrinsic-size`"
 status = "partial"
 note = "`contain-intrinsic-size`, `-width`, `-height` and the logical `-inline-size` / `-block-size` (`auto? [none | <length>]`, non-negative, no percentage): the size of a box with size containment (`content-visibility: hidden`, `container-type: size`, the width also for `inline-size`) for an `auto` height and a shrink-to-fit width; `height` / `min-` / `max-height` and `aspect-ratio` win. `auto` is parsed but no last remembered size is kept, so the length is always used; flex / grid items, cells and out-of-flow boxes take only the width"

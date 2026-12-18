@@ -756,8 +756,13 @@ const PROPS: &[&str] = &[
     "accent-color",
     "caret-color",
     "appearance",
+    "anchor-name",
+    "position-anchor",
+    "anchor-scope",
 ];
 const VALUES: &[&str] = &[
+    "--a, --b",
+    "--a",
     "balance",
     "linear-gradient(#000,transparent)",
     "linear-gradient(to right,#fff 50%,#0000 50%),none",
