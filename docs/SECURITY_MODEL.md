@@ -1410,11 +1410,17 @@ Caps (a frame over a cap stays empty; no request is made for it):
   view run at the same time (the others wait for a slot, counted in `pending_subresources`), each
   under the redirect driver's 120 s and 20-hop limits and the document size limit; a worker's
   answer is only applied to the frame and navigation it was started for (a unique fetch id), and a
-  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. The frame
-  sub-sheets of a frame still load on the embedder thread under the 2 s budget, also those of
-  links a frame script inserts later (fetched at the frame's next synchronisation, within that
-  synchronisation's budget; with none left the sheet fails and stays failed). A frame script
-  can so make each synchronisation spend up to the 2 s budget on the embedder thread.
+  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. The
+  sheets of a frame load on the embedder thread at its build only, under the 2 s budget; one
+  the budget does not reach, and every `http(s)` sheet the frame needs after its build (a link
+  its scripts insert or change), is fetched on the worker pool like the page's async sheets:
+  the frame's own CSP in force and the embedder's policy for the URL and every redirect hop,
+  mixed content, the frame's document URL as initiator, its Referrer Policy, the page as
+  top-level site, at most `MAX_CONCURRENT_FETCHES_PER_VIEW` running per frame document, the
+  fetch cancelled when the frame goes away or by `View::stop`. A frame script therefore never
+  makes a pump wait for a sheet. Known gap: the inline fetches at the build check the budget
+  only between redirect hops, so one slow response can hold the build longer (the fetcher's own
+  timeouts bound it).
 - The nested display list is one offscreen translation group per frame, bounded by the existing
   `MAX_TRANSFORM_PIXELS` and `MAX_LAYER_DEPTH` of the rasterizer; a frame's viewport is its
   content box, so a huge frame is bounded by the layout's own coordinate caps.
@@ -1744,7 +1750,7 @@ are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` 
 document. Every other layout query of a frame (geometry, computed style, hit testing,
 scrolling, canvas images, font rules) still throws `InvalidStateError`. A frame link sheet is
 readable only when its URL (and CORS mode) was fetched for the frame. A link a frame script
-inserts is loaded at the frame's next refresh, which collects the author sheets again after any
+inserts is loaded on the worker pool once the frame's next refresh collects the author sheets again after any
 `<style>`, `<link>` or `<base>` change, a CSSOM edit or adopted sheets, as the page does: inline
 `<style>` under the build-time CSP, links under the policy in force, the frame's origin, store
 and caps; until it is loaded it has no text (`SecurityError`). The base these sheets resolve

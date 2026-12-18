@@ -1400,7 +1400,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   per view, cancelled with their page or by `stop()`). Blocked frames emit `ResourceBlocked`
   with `Destination::Frame`, once per URL. Not done: frame history, forms, `<area>` links,
   downloads and keyboard activation inside frames; a frame's `<link>` sheets still load on the
-  embedder thread.
+  embedder thread at its build (later ones on the worker pool).
 - [x] `<iframe>` part 3 (split into parts 3a to 3i below).
 - [x] `<iframe>` part 3a: scroll containers and sticky boxes inside a frame: the frame's
   document keeps its own `overflow` scroll containers and offsets (wheel scrolling, clamped) and
@@ -1499,7 +1499,8 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   and waited for like the page's.
   Done (wave 42, I3): a frame's faces load on the worker pool through the frame's policy, base
   URL, CSP and referrer, in a font context linked to the page's, under the page's face caps. Not
-  done: a frame's own `<link>` style sheets on the worker pool, font and image stats per frame.
+  done: font and image stats per frame. A frame's `<link>` sheets go to the worker pool after
+  its build (see the frame sheet item below).
 - [x] `<iframe>` part 3g: `http(s)` images inside a frame (through the frame's policy,
   referrer and CSP; today `data:` and `file:` images load only).
   Done (wave 42, I3): `<img>`, `srcset` and `background-image` in a frame load through the page's
@@ -2814,9 +2815,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   CSP (nonces), links under the policy in force (a late `<meta>` included), the frame's
   origin, `blob:` store, caps and own sheet cache. A changed `<base>` re-resolves the frame's
   links, images and sheets (`FrameDoc::fallback_base`, `FrameSheets.base` now follows it).
-  Tests in `tests/frame_sheets.rs`. Left: a frame's sheets have no worker path, so a link a
-  frame script inserts is fetched inline within what is left of the synchronisation's 2 s
-  budget (none left: it fails, and the failure is cached); a policy-blocked frame sheet queues
+  An `http(s)` sheet the frame needs after its build (and one its build budget did not reach)
+  is fetched on the worker pool with the frame's fetcher, policy and top-level URL
+  (`SheetNet::top_level`) and applied by `FrameSet::apply_sheet`, so a frame script never
+  blocks a pump on a sheet. Tests in `tests/frame_sheets.rs`. Left: the build still fetches a
+  frame's sheets inline, and that budget is checked only between redirect hops; pending frame
+  sheets do not count in `pending_subresources`; a policy-blocked frame sheet queues
   no `ResourceBlocked`; sheets have no SRI (page or frame). A mutation kind the dirty set does
   not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
