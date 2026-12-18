@@ -88,6 +88,22 @@ fn xpath_snapshot_iterator_and_predicates() {
     );
 }
 #[test]
+fn regression_pattern_inputs() {
+    check(
+        r###"
+let order="";
+const p=new URLPattern({pathname:"/:key"});
+const input={get pathname(){order+="p";return "/one"},get baseURL(){order+="b";return "https://a.test/"}};
+const hit=p.exec(input);
+ok(order==="bp"&&hit.inputs[0]!==input&&hit.inputs[0].pathname==="/one"&&order==="bp","snapshot "+order);
+throws("RangeError",()=>p.test({get hostname(){throw new RangeError()}}));
+throws("TypeError",()=>p.exec({pathname:Symbol()}));
+ok(!p.test("not an absolute URL"),"parse");
+"###,
+    );
+}
+
+#[test]
 fn intl_uses_fixed_locale_and_utf16_breaks() {
     check(
         r###"
