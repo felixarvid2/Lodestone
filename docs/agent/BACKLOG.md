@@ -2858,7 +2858,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   at the build or on a worker) queues one `ResourceBlocked` (destination `Style`, page form)
   per URL and frame document, and a sheet job (page or frame) the full pool queue refuses stays
   pending and is submitted again every 100 ms (`SheetCache::retry_refused`; a document's queued
-  sheets all fail together 10 s after a refusal if the pool has accepted none of its jobs since and its queue has not drained; the clock of the deadline is `Instant::now()`, not the pump's `now`) (tests in `tests/frame_sheets.rs` and the `stylesheets` unit tests). A mutation kind the dirty set does
+  sheets all fail together 10 s after a refusal if the pool has accepted none of its jobs since and its queue has not drained; the deadline starts at `Instant::now()` but is compared with the pump's `now`, so an embedder clock that differs moves it: open) (tests in `tests/frame_sheets.rs` and the `stylesheets` unit tests). A mutation kind the dirty set does
   not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a
