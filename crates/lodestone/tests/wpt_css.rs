@@ -127,18 +127,29 @@ fn diff(a: &Frame, b: &Frame) -> Option<(u32, u32)> {
     if (a.width, a.height) != (b.width, b.height) || a.rgba.len() != b.rgba.len() {
         return None;
     }
+    // Most renders match exactly, and a per-pixel loop over a debug build's 800x600 frames took
+    // longer than the renders: compare whole frames, then rows, as slices first.
+    if a.rgba == b.rgba {
+        return Some((0, 0));
+    }
+    let row = (a.width as usize * 4).max(4);
     let mut max = 0;
     let mut count = 0;
-    for (p, q) in a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)) {
-        let d = p
-            .iter()
-            .zip(q)
-            .map(|(x, y)| u32::from(x.abs_diff(*y)))
-            .max()
-            .unwrap_or(0);
-        if d > 0 {
-            count += 1;
-            max = max.max(d);
+    for (ra, rb) in a.rgba.chunks(row).zip(b.rgba.chunks(row)) {
+        if ra == rb {
+            continue;
+        }
+        for (p, q) in ra.chunks_exact(4).zip(rb.chunks_exact(4)) {
+            let d = p
+                .iter()
+                .zip(q)
+                .map(|(x, y)| u32::from(x.abs_diff(*y)))
+                .max()
+                .unwrap_or(0);
+            if d > 0 {
+                count += 1;
+                max = max.max(d);
+            }
         }
     }
     Some((max, count))
