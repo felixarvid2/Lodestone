@@ -152,32 +152,37 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   floats, inline-block in vertical content, text-decoration, text-emphasis, text-shadow,
   `text-overflow: ellipsis`, `line-clamp`, `::first-line`, `initial-letter`, bidi in vertical
   content, relative inline positioning, and more than 10 000 boxes, 20 000 inline items or
-  100 000 text bytes in one subtree. Selection and find highlights stay horizontal. Logical
-  properties still resolve as `horizontal-tb`. A vertical box in a horizontal parent is sized
-  with the fallback available size (CSS Writing Modes 4 §7.3.1: the containing block's height,
+  100 000 text bytes in one subtree. Selection and find highlights stay horizontal. A vertical
+  box in a horizontal parent is sized with the fallback available size (CSS Writing Modes 4
+  §7.3.1: the containing block's height,
   or the viewport's when that is indefinite; `auto` and percentages of its `height`, `min-height`
   and `max-height` resolve against it; ancestors' `max-height` is not consulted); a horizontal
   box inside a vertical one is not supported yet (backlog part 28).
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
-  `{,min-,max-}{inline,block}-size` and the `inset` shorthand. Writing mode is always
-  `horizontal-tb`: block-start/-end are top/bottom, `inline-size` is `width`, `overflow-inline`
-  and `overflow-block` are `overflow-x` and `overflow-y`, and those names are rewritten when
-  parsing. The inline axis depends on `direction` (inline-start is left under `ltr`, right under
-  `rtl`): the parser keeps both physical readings (`DeclKind::Logical`) and the cascade picks one
-  per element in cascade order, so a later physical declaration beats an earlier logical one and
-  vice versa, with origin, layer, specificity and `!important` as for any declaration. A corner
-  names its block side first and its inline side second (`border-start-start-radius` is the
-  top-left corner under `ltr` and the top-right under `rtl`), so only the inline side swaps; its
-  value is the corner's horizontal and vertical radius, which is physical either way.
-  `direction` is found first in the same declaration set (the winning `direction`, or the
-  parent's computed one if none; `initial` is `ltr`; `inherit`/`unset` are the parent's).
-  Limits: on `dir=auto` elements (and `<bdi>`) without a declared `direction` the inherited
-  direction is used, because their direction is resolved from the text after the cascade; a
-  `direction` set with `var()` counts as inherited; a two-value logical shorthand with `var()` is
-  split before substitution, so a `var()` holding two values is invalid at computed-value time.
-  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, vertical writing modes.
+  `{,min-,max-}{inline,block}-size`, `contain-intrinsic-{inline,block}-size` and the `inset`
+  shorthand. Both axes map through the element's computed `writing-mode` and `direction`: in
+  `horizontal-tb` block-start/-end are top/bottom and inline-start/-end are left/right under
+  `ltr` (reversed under `rtl`); in `vertical-rl` block-start/-end are right/left; in
+  `vertical-lr` they are left/right; in both vertical modes inline-start/-end are top/bottom
+  under `ltr` and bottom/top under `rtl`; `inline-size` / `block-size` and
+  `overflow-inline` / `overflow-block` map to the matching physical axes. The parser keeps one
+  physical reading per `(writing-mode, direction)` flow (`DeclKind::Logical`) and the cascade
+  picks one per element in cascade order, so a later physical declaration beats an earlier
+  logical one and vice versa, with origin, layer, specificity and `!important` as for any
+  declaration. A corner names its block side first and its inline side second
+  (`border-start-start-radius` is the top-left corner under `horizontal-tb` `ltr` and the
+  top-right under `rtl`, and maps through the writing mode too); its value is the corner's
+  horizontal and vertical radius, which is physical either way. `writing-mode` and `direction`
+  are each found first in the same declaration set (the winning declaration, or the parent's
+  computed one if none; `initial` is `horizontal-tb` / `ltr`; `inherit`/`unset` are the
+  parent's). Limits: on `dir=auto` elements (and `<bdi>`) without a declared `direction` the
+  inherited direction is used, because their direction is resolved from the text after the
+  cascade; a `direction` or `writing-mode` set with `var()` counts as inherited; a two-value
+  logical shorthand with `var()` is split before substitution, so a `var()` holding two values is
+  invalid at computed-value time. Not supported: logical `scroll-*`, `float`/`clear`/`text-align`
+  values.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
@@ -1758,8 +1763,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   width), there is no content-based minimum width, and no `min-height: auto` growth for out-of-flow boxes. Tables and table cells
   ignore the property.
 - `width` / `min-width` / `max-width` keywords `min-content`, `max-content`, `fit-content` and
-  `fit-content(<length-percentage>)` (CSS Box Sizing 3 §2.1, Box Sizing 4): **Implemented for block and
-  `inline-block` boxes**, and for flex items. `min-content` / `max-content` are the box's content-box
+  `fit-content(<length-percentage>)` (CSS Box Sizing 3 §2.1, Box Sizing 4): **Implemented for block,
+  `inline-block` and out-of-flow boxes**, and for flex items. `min-content` / `max-content` are the box's content-box
   min- / max-content widths (`crate::intrinsic`, memoized in `content_intrinsic`; padding and border come on
   top whatever `box-sizing` says); `fit-content` is `min(max-content, max(min-content, available))` with the
   space left by margins, padding and border; `fit-content(L)` clamps `L` (a `<length-percentage>`, resolved
@@ -1792,8 +1797,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   own layout algorithm decides the size). **Not
   supported:** `width`, `min-width`, `max-width` and `inline-size` (`stretch` and `stretch()`
   are invalid there; for a block in normal flow `auto` is already the stretch-fit inline size).
-  `stretch()` in an orthogonal (vertical) writing mode is not supported, as there is no vertical
-  writing mode.
+  `stretch()` in a vertical writing mode is not supported (a vertical box with a size keyword is
+  laid out horizontally).
 - `visibility: visible | hidden | collapse`: **Implemented** (flex items: not supported). Inherited;
   `collapse` computes to `collapse`, paints like `hidden` and, on table rows, row groups, columns
   and column groups, removes the track (CSS 2.1 §17.5.5): it is sized like the others, then takes

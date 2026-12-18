@@ -3154,7 +3154,7 @@ const MAX_ROLLBACK_STEPS: usize = 1 << 17;
 fn has_rollback(kind: &DeclKind) -> bool {
     match kind {
         DeclKind::Longhand(_, v) => matches!(v, DeclValue::Revert | DeclValue::RevertLayer),
-        DeclKind::Logical(pair) => has_rollback(&pair.0) || has_rollback(&pair.1),
+        DeclKind::Logical(flows) => flows.iter().any(has_rollback),
         _ => false,
     }
 }
@@ -3261,14 +3261,15 @@ fn cascade_declarations(
     applicable.sort_by_key(|a| a.0);
     let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
     let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
-    // Logical properties (`margin-inline-start`, ...) depend on the element's `direction`,
-    // which is itself a cascaded value. It is taken from the winning `direction` declaration of
-    // this same set of rules (no logical property sets `direction`, so there is no cycle) and
-    // otherwise inherited from the parent. A `direction` that is `inherit`/`unset` is the
-    // parent's; `initial` is `ltr`; one set with `var()` is not known yet and counts as the
-    // parent's. `dir=auto` is resolved from the text after the cascade, so on such an element
-    // logical properties see the direction the element would have without it.
-    let rtl = if applicable
+    // Logical properties (`margin-inline-start`, ...) depend on the element's `writing-mode`
+    // and `direction`, which are themselves cascaded values. Each is taken from its winning
+    // declaration of this same set of rules (no logical property sets either, so there is no
+    // cycle) and otherwise inherited from the parent. One that is `inherit`/`unset` is the
+    // parent's; `initial` is `horizontal-tb` / `ltr`; one set with `var()` is not known yet
+    // and counts as the parent's. `dir=auto` is resolved from the text after the cascade, so
+    // on such an element logical properties see the direction the element would have without
+    // it.
+    let flow = if applicable
         .iter()
         .any(|(_, d, _)| matches!(d.kind, DeclKind::Logical(_)))
     {
@@ -3285,9 +3286,22 @@ fn cascade_declarations(
                 _ => None,
             })
             .unwrap_or(env.parent.direction);
-        dir == Direction::Rtl
+        let mode = applicable
+            .iter()
+            .rev()
+            .find_map(|(_, d, _)| match &d.kind {
+                DeclKind::Longhand(Prop::WritingMode, v) => Some(match v {
+                    DeclValue::Specified(Value::WritingMode(m)) => *m,
+                    DeclValue::Initial => WritingMode::HorizontalTb,
+                    _ => env.parent.writing_mode,
+                }),
+                DeclKind::Pending(Prop::WritingMode, _) => Some(env.parent.writing_mode),
+                _ => None,
+            })
+            .unwrap_or(env.parent.writing_mode);
+        Some(crate::logical::flow_index(mode, dir))
     } else {
-        false
+        None
     };
     // `revert` / `revert-layer` need the declarations that lost, so a per-longhand history is
     // kept (in cascade order) only when some declaration uses them.
@@ -3303,13 +3317,10 @@ fn cascade_declarations(
     let mut hint_winners = [false; PROP_COUNT];
     for (key, d, lo) in &applicable {
         let kind = match &d.kind {
-            DeclKind::Logical(pair) => {
-                if rtl {
-                    &pair.1
-                } else {
-                    &pair.0
-                }
-            }
+            DeclKind::Logical(flows) => match flow {
+                Some(i) => &flows[i],
+                None => continue,
+            },
             k => k,
         };
         match kind {

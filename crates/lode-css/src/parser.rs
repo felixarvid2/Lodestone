@@ -238,7 +238,7 @@ pub(crate) fn parse_one_declaration(
         rest.truncate(rest.len() - 2);
     }
     match crate::logical::expand(&name, &rest) {
-        None => match physical_declarations(&name, &rest, important) {
+        None => match physical_declarations(&name, &rest, important, None) {
             Ok(decls) => out.extend(decls),
             Err(e) => diags.push(e),
         },
@@ -250,11 +250,13 @@ pub(crate) fn parse_one_declaration(
     }
 }
 
-/// The declarations of the physical (or shorthand) property `name`.
+/// The declarations of the physical (or shorthand) property `name`. `size_axis` is the
+/// logical axis for a logical size (see [`parse_property`]).
 fn physical_declarations(
     name: &str,
     rest: &[Token],
     important: bool,
+    size_axis: Option<bool>,
 ) -> Result<Vec<Declaration>, String> {
     if contains_var(rest) {
         // Valid at parse time if the property exists and the `var()` syntax is right; the
@@ -266,6 +268,7 @@ fn physical_declarations(
             Ok(Some(template)) => {
                 let pending = Arc::new(PendingValue {
                     property: name.into(),
+                    size_axis,
                     template,
                 });
                 Ok(props
@@ -281,7 +284,7 @@ fn physical_declarations(
         };
     }
     let mut longhands = Vec::new();
-    parse_property(name, rest, &mut longhands)?;
+    parse_property(name, rest, &mut longhands, size_axis)?;
     Ok(longhands
         .into_iter()
         .map(|(prop, value)| Declaration {
@@ -292,26 +295,47 @@ fn physical_declarations(
 }
 
 /// Declarations for the per-side parts of a logical declaration. A part whose physical name
-/// depends on `direction` becomes one [`DeclKind::Logical`] per longhand.
+/// depends on the writing mode or `direction` becomes one [`DeclKind::Logical`] per longhand.
 fn logical_declarations(
     subs: &[crate::logical::Sub],
     important: bool,
 ) -> Result<Vec<Declaration>, String> {
     let mut all = Vec::new();
     for sub in subs {
-        let ltr = physical_declarations(&sub.ltr, &sub.toks, important)?;
-        if sub.ltr == sub.rtl {
-            all.extend(ltr);
-            continue;
+        // Parse each distinct physical name once (block-axis names repeat across directions).
+        let mut parsed: [Option<Vec<DeclKind>>; crate::logical::FLOWS] =
+            std::array::from_fn(|_| None);
+        for (i, name) in sub.names.iter().enumerate() {
+            if let Some(j) = sub.names[..i].iter().position(|n| n == name) {
+                parsed[i] = parsed[j].clone();
+                continue;
+            }
+            let decls = physical_declarations(name, &sub.toks, important, sub.size_axis)?;
+            parsed[i] = Some(decls.into_iter().map(|d| d.kind).collect());
         }
-        let rtl = physical_declarations(&sub.rtl, &sub.toks, important)?;
-        if ltr.len() != rtl.len() {
+        let len = |p: &Option<Vec<DeclKind>>| p.as_ref().map_or(0, Vec::len);
+        let count = parsed.first().map_or(0, len);
+        if parsed.iter().any(|p| len(p) != count) {
             return Err("invalid value".into());
         }
-        all.extend(ltr.into_iter().zip(rtl).map(|(l, r)| Declaration {
-            kind: DeclKind::Logical(Box::new((l.kind, r.kind))),
-            important,
-        }));
+        for k in 0..count {
+            let mut kinds = Vec::with_capacity(crate::logical::FLOWS);
+            for p in &parsed {
+                let kind = p
+                    .as_ref()
+                    .and_then(|v| v.get(k))
+                    .cloned()
+                    .ok_or_else(|| "invalid value".to_string())?;
+                kinds.push(kind);
+            }
+            let Ok(kinds) = <[DeclKind; crate::logical::FLOWS]>::try_from(kinds) else {
+                return Err("invalid value".into());
+            };
+            all.push(Declaration {
+                kind: DeclKind::Logical(Box::new(kinds)),
+                important,
+            });
+        }
     }
     Ok(all)
 }

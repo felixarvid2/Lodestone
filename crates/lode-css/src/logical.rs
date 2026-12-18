@@ -1,11 +1,18 @@
 //! CSS Logical Properties 1: flow-relative names mapped to the physical longhands.
 //!
-//! Writing mode is always `horizontal-tb`, so the block axis is vertical (`block-start` is
-//! `top`, `block-end` is `bottom`) and `block-size` is `height`. Those names are rewritten to
-//! the physical property when the declaration is parsed. The inline axis follows the element's
-//! computed `direction`: `inline-start` is `left` under `ltr` and `right` under `rtl`. The
-//! parser keeps both readings of such a declaration ([`crate::properties::DeclKind::Logical`])
-//! and the cascade picks one in cascade order, see `cascade_declarations`.
+//! Both the block and the inline axis map through the element's computed `writing-mode` and
+//! `direction` (CSS Writing Modes 4 §7.2):
+//!
+//! - `horizontal-tb`: block-start/-end are top/bottom; inline-start/-end are left/right under
+//!   `ltr` and right/left under `rtl`.
+//! - `vertical-rl`: block-start/-end are right/left; inline-start/-end are top/bottom under
+//!   `ltr` and bottom/top under `rtl`.
+//! - `vertical-lr`: block-start/-end are left/right; inline-start/-end are top/bottom under
+//!   `ltr` and bottom/top under `rtl`.
+//!
+//! The parser keeps one physical reading per `(writing mode, direction)` flow
+//! ([`crate::properties::DeclKind::Logical`]) and the cascade picks one in cascade order
+//! against the element's computed values, see `cascade_declarations`.
 //!
 //! This module only rewrites a logical declaration into per-side physical declarations
 //! ([`Sub`]); the physical names are then parsed by the ordinary property parser, so value
@@ -14,43 +21,90 @@
 //! Handled: `margin-*`, `padding-*`, `inset-*`, `scroll-{margin,padding}-*`,
 //! `border-{inline,block}[-start|-end][-width|-style|-color]`,
 //! `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}` and
-//! `[min-|max-]{inline,block}-size` and `contain-intrinsic-{inline,block}-size`. A two-value shorthand (`margin-inline:
-//! 1px 2px`) is split into its components before `var()` substitution, so a `var()` that expands
-//! to two values inside such a shorthand is invalid at computed-value time.
+//! `[min-|max-]{inline,block}-size` and `contain-intrinsic-{inline,block}-size`. A two-value
+//! shorthand (`margin-inline: 1px 2px`) is split into its components before `var()`
+//! substitution, so a `var()` that expands to two values inside such a shorthand is invalid at
+//! computed-value time.
 //!
 //! A corner names one position on each axis (`border-start-start-radius` is the corner at the
-//! block-start and the inline-start side), so it is one physical `border-*-radius` per direction.
+//! block-start and the inline-start side), so it is one physical `border-*-radius` per flow.
 //! Its value (the horizontal and the vertical radius of the corner) is physical either way and is
 //! kept as written. `overflow-inline` / `overflow-block` name the axes, so they map to
-//! `overflow-x` / `overflow-y` under both directions.
+//! `overflow-x` / `overflow-y` under horizontal writing modes and the reverse under vertical
+//! ones.
 
 use crate::tokenizer::Token;
 use crate::values::components;
+use crate::{Direction, WritingMode};
 
-/// One physical declaration a logical declaration stands for: `ltr` is the property name used
-/// under `direction: ltr`, `rtl` the one under `direction: rtl`. They are equal for the
-/// block axis and for sizes.
-pub(crate) struct Sub {
-    pub ltr: String,
-    pub rtl: String,
-    pub toks: Vec<Token>,
+/// The number of `(writing mode, direction)` flows a logical declaration can resolve under.
+pub(crate) const FLOWS: usize = 6;
+
+/// The flows in [`flow_index`] order.
+const FLOW_ORDER: [(WritingMode, Direction); FLOWS] = [
+    (WritingMode::HorizontalTb, Direction::Ltr),
+    (WritingMode::HorizontalTb, Direction::Rtl),
+    (WritingMode::VerticalRl, Direction::Ltr),
+    (WritingMode::VerticalRl, Direction::Rtl),
+    (WritingMode::VerticalLr, Direction::Ltr),
+    (WritingMode::VerticalLr, Direction::Rtl),
+];
+
+/// Index of `(mode, dir)` in [`Sub::names`] and [`crate::properties::DeclKind::Logical`].
+pub(crate) fn flow_index(mode: WritingMode, dir: Direction) -> usize {
+    let m = match mode {
+        WritingMode::HorizontalTb => 0,
+        WritingMode::VerticalRl => 1,
+        WritingMode::VerticalLr => 2,
+    };
+    m * 2 + usize::from(dir == Direction::Rtl)
 }
 
-fn same(name: &str, toks: &[Token]) -> Sub {
+/// One physical declaration a logical declaration stands for: `names` holds the property name
+/// under each `(writing mode, direction)` flow, in [`flow_index`] order.
+pub(crate) struct Sub {
+    pub names: [String; FLOWS],
+    pub toks: Vec<Token>,
+    /// For a logical size: whether its value is on the block axis (`stretch` is valid only
+    /// there, whichever physical property it maps to).
+    pub size_axis: Option<bool>,
+}
+
+fn map<F: Fn(WritingMode, Direction) -> String>(
+    f: F,
+    toks: &[Token],
+    size_axis: Option<bool>,
+) -> Sub {
     Sub {
-        ltr: name.into(),
-        rtl: name.into(),
+        names: FLOW_ORDER.map(|(m, d)| f(m, d)),
         toks: toks.to_vec(),
+        size_axis,
     }
 }
 
-/// The physical side names of an axis position: `(under ltr, under rtl)`.
-fn sides(inline: bool, end: bool) -> (&'static str, &'static str) {
-    match (inline, end) {
-        (true, false) => ("left", "right"),
-        (true, true) => ("right", "left"),
-        (false, false) => ("top", "top"),
-        (false, true) => ("bottom", "bottom"),
+/// The physical side name of an inline (`inline`) or block (`!inline`) side, `end` for
+/// block-end / inline-end and `!end` for block-start / inline-start.
+fn side_name(mode: WritingMode, dir: Direction, inline: bool, end: bool) -> &'static str {
+    if inline {
+        match (mode.is_vertical(), dir == Direction::Rtl, end) {
+            (false, false, false) => "left",
+            (false, false, true) => "right",
+            (false, true, false) => "right",
+            (false, true, true) => "left",
+            (true, false, false) => "top",
+            (true, false, true) => "bottom",
+            (true, true, false) => "bottom",
+            (true, true, true) => "top",
+        }
+    } else {
+        match (mode, end) {
+            (WritingMode::HorizontalTb, false) => "top",
+            (WritingMode::HorizontalTb, true) => "bottom",
+            (WritingMode::VerticalRl, false) => "right",
+            (WritingMode::VerticalRl, true) => "left",
+            (WritingMode::VerticalLr, false) => "left",
+            (WritingMode::VerticalLr, true) => "right",
+        }
     }
 }
 
@@ -67,32 +121,57 @@ fn physical(base: &str, side: &str, suffix: &str) -> String {
 /// Expands a logical property declaration. `None`: `name` is not a logical property.
 /// `Some(Err)`: it is, but the value is malformed.
 pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, String>> {
+    // Sizes use the inline and block axes: `inline-size` is the width in a horizontal writing
+    // mode and the height in a vertical one; `block-size` is the reverse.
     let physical_size = match name {
-        "inline-size" => Some("width"),
-        "block-size" => Some("height"),
-        "contain-intrinsic-inline-size" => Some("contain-intrinsic-width"),
-        "contain-intrinsic-block-size" => Some("contain-intrinsic-height"),
-        "min-inline-size" => Some("min-width"),
-        "min-block-size" => Some("min-height"),
-        "max-inline-size" => Some("max-width"),
-        "max-block-size" => Some("max-height"),
+        "inline-size" => Some(("", true)),
+        "block-size" => Some(("", false)),
+        "contain-intrinsic-inline-size" => Some(("contain-intrinsic-", true)),
+        "contain-intrinsic-block-size" => Some(("contain-intrinsic-", false)),
+        "min-inline-size" => Some(("min-", true)),
+        "min-block-size" => Some(("min-", false)),
+        "max-inline-size" => Some(("max-", true)),
+        "max-block-size" => Some(("max-", false)),
         _ => None,
     };
-    if let Some(p) = physical_size {
-        return Some(Ok(vec![same(p, toks)]));
+    if let Some((prefix, inline)) = physical_size {
+        return Some(Ok(vec![map(
+            |mode, _| {
+                let axis = if inline != mode.is_vertical() {
+                    "width"
+                } else {
+                    "height"
+                };
+                format!("{prefix}{axis}")
+            },
+            toks,
+            Some(!inline),
+        )]));
     }
-    // `overflow-inline` / `overflow-block` name the axes, which do not depend on `direction`.
+    // `overflow-inline` / `overflow-block` name the axes: x/y under a horizontal writing mode
+    // and the reverse under a vertical one.
     let physical_overflow = match name {
-        "overflow-inline" => Some("overflow-x"),
-        "overflow-block" => Some("overflow-y"),
+        "overflow-inline" => Some(true),
+        "overflow-block" => Some(false),
         _ => None,
     };
-    if let Some(p) = physical_overflow {
-        return Some(Ok(vec![same(p, toks)]));
+    if let Some(inline) = physical_overflow {
+        return Some(Ok(vec![map(
+            |mode, _| {
+                let axis = if inline != mode.is_vertical() {
+                    "x"
+                } else {
+                    "y"
+                };
+                format!("overflow-{axis}")
+            },
+            toks,
+            None,
+        )]));
     }
     // A corner (`border-start-start-radius`, ...): the first keyword is the block side and the
     // second the inline side. The value is the corner's horizontal and vertical radius, which is
-    // physical under both directions.
+    // physical under every flow.
     let corner = match name {
         "border-start-start-radius" => Some((false, false)),
         "border-start-end-radius" => Some((false, true)),
@@ -101,13 +180,22 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
         _ => None,
     };
     if let Some((block_end, inline_end)) = corner {
-        let block = if block_end { "bottom" } else { "top" };
-        let (l, r) = sides(true, inline_end);
-        return Some(Ok(vec![Sub {
-            ltr: format!("border-{block}-{l}-radius"),
-            rtl: format!("border-{block}-{r}-radius"),
-            toks: toks.to_vec(),
-        }]));
+        return Some(Ok(vec![map(
+            |mode, dir| {
+                // The physical name is `border-<top|bottom>-<left|right>-radius`: the
+                // vertical side first and the horizontal side second.
+                let block = side_name(mode, dir, false, block_end);
+                let inline = side_name(mode, dir, true, inline_end);
+                let (vertical, horizontal) = if mode.is_vertical() {
+                    (inline, block)
+                } else {
+                    (block, inline)
+                };
+                format!("border-{vertical}-{horizontal}-radius")
+            },
+            toks,
+            None,
+        )]));
     }
     let (base, rest) = [
         "margin",
@@ -138,13 +226,15 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
         _ => return None,
     };
     let side_sub = |end: bool, toks: &[Token]| {
-        let (l, r) = sides(inline, end);
-        // The `border` shorthand (no suffix) is `border-left`, not `border-left-`.
-        Sub {
-            ltr: physical(base, l, suffix),
-            rtl: physical(base, r, suffix),
-            toks: toks.to_vec(),
-        }
+        map(
+            |mode, dir| {
+                let side = side_name(mode, dir, inline, end);
+                // The `border` shorthand (no suffix) is `border-left`, not `border-left-`.
+                physical(base, side, suffix)
+            },
+            toks,
+            None,
+        )
     };
     if let Some(end) = pos {
         return Some(Ok(vec![side_sub(end, toks)]));

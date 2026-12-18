@@ -2619,7 +2619,8 @@ pub struct ComputedStyle {
     pub direction: Direction,
     /// Not inherited.
     pub unicode_bidi: UnicodeBidi,
-    /// `writing-mode`; computed and inherited. Layout is still horizontal in every mode.
+    /// `writing-mode`; computed and inherited. Resolves logical properties and drives the
+    /// vertical layout of a block container (see `lode-layout`).
     pub writing_mode: WritingMode,
     /// `text-orientation`; computed and inherited.
     pub text_orientation: TextOrientation,

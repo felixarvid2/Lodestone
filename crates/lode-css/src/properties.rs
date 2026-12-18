@@ -1037,10 +1037,11 @@ pub(crate) enum DeclKind {
     Pending(Prop, Arc<PendingValue>),
     /// A custom property (`--name`, case-sensitive).
     Custom(Arc<str>, CustomValue),
-    /// A flow-relative property on the inline axis (`margin-inline-start`, ...): the longhand
-    /// (a `Longhand` or `Pending`) to apply under `direction: ltr` and the one under `rtl`.
-    /// The cascade picks one by the element's computed direction, in declaration order.
-    Logical(Box<(DeclKind, DeclKind)>),
+    /// A flow-relative property (`margin-inline-start`, ...): the longhand (a `Longhand` or
+    /// `Pending`) to apply under each `(writing mode, direction)` flow, in
+    /// `crate::logical::flow_index` order. The cascade picks one by the element's computed
+    /// writing mode and direction, in declaration order.
+    Logical(Box<[DeclKind; crate::logical::FLOWS]>),
 }
 
 type Out = Vec<(Prop, DeclValue)>;
@@ -3601,7 +3602,16 @@ fn wide_keyword(t: &Token) -> Option<DeclValue> {
     }
 }
 
-pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Result<(), String> {
+/// Parses the value of `name`. `size_axis` overrides which axis a logical size maps to
+/// (`inline-size` / `block-size`): the physical name it maps to (`width` / `height`) does not
+/// say whether `stretch` is valid, as it depends on the logical axis. `None` uses the physical
+/// property's axis.
+pub(crate) fn parse_property(
+    name: &str,
+    toks: &[Token],
+    out: &mut Out,
+    size_axis: Option<bool>,
+) -> Result<(), String> {
     if name == "all" {
         // Cascade 5 §3.2: `all` takes only a CSS-wide keyword and sets every longhand except
         // `direction` and `unicode-bidi` (and custom properties, which are not longhands here).
@@ -3634,7 +3644,7 @@ pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Resul
         }
     }
     let mut tmp: Out = Vec::new();
-    if parse_specified(name, toks, &mut tmp).is_none() {
+    if parse_specified(name, toks, &mut tmp, size_axis).is_none() {
         return Err(format!("invalid value for `{name}`"));
     }
     out.extend(tmp);
@@ -3716,7 +3726,12 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
     })
 }
 
-fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
+fn parse_specified(
+    name: &str,
+    toks: &[Token],
+    out: &mut Out,
+    size_axis: Option<bool>,
+) -> Option<()> {
     let one = || if let [t] = toks { Some(t) } else { None };
     let lp_one = |allow_negative: bool| parse_lp(toks, allow_negative);
     match name {
@@ -3894,8 +3909,8 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 [a, j] => (*a, *j),
                 _ => return None,
             };
-            parse_specified(align, a, out)?;
-            parse_specified(justify, j, out)?;
+            parse_specified(align, a, out, None)?;
+            parse_specified(justify, j, out, None)?;
         }
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let p = longhands_of(name)?[0];
@@ -4218,12 +4233,21 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::ColumnSpan, Value::ColumnSpan(v));
         }
-        "width" => spec(out, Prop::Width, parse_size(toks, false, false)?),
-        "height" => spec(out, Prop::Height, parse_size(toks, false, true)?),
-        "min-width" => spec(out, Prop::MinWidth, parse_size(toks, false, false)?),
-        "min-height" => spec(out, Prop::MinHeight, parse_size(toks, false, true)?),
-        "max-width" => spec(out, Prop::MaxWidth, parse_size(toks, true, false)?),
-        "max-height" => spec(out, Prop::MaxHeight, parse_size(toks, true, true)?),
+        "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" => {
+            let (prop, max, block) = match name {
+                "width" => (Prop::Width, false, false),
+                "height" => (Prop::Height, false, true),
+                "min-width" => (Prop::MinWidth, false, false),
+                "min-height" => (Prop::MinHeight, false, true),
+                "max-width" => (Prop::MaxWidth, true, false),
+                _ => (Prop::MaxHeight, true, true),
+            };
+            spec(
+                out,
+                prop,
+                parse_size(toks, max, size_axis.unwrap_or(block))?,
+            );
+        }
         "box-sizing" => {
             let b = match kw(one()?)?.as_str() {
                 "content-box" => BoxSizing::ContentBox,

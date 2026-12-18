@@ -755,6 +755,7 @@ css/css-sizing/aspect-ratio/percentage-resolution-002.html
 css/css-sizing/aspect-ratio/replaced-element-001.html
 css/css-sizing/aspect-ratio/replaced-element-012.html
 css/css-sizing/aspect-ratio/zero-or-infinity-003.html
+css/css-sizing/block-size-with-min-or-max-content-table-1a.html
 css/css-sizing/div-max-content-orthogonal-block-size.tentative.html
 css/css-sizing/div-min-content-block-size.tentative.html
 css/css-sizing/fit-content-length-percentage-001.html
