@@ -354,3 +354,31 @@ fn views_with_incremental_restyle_render_like_views_that_restyle_everything() {
     assert!(incremental_total > 100, "{incremental_total}");
     assert!(paint_total > 0, "no step took the paint-only path");
 }
+
+#[test]
+fn a_background_shorthand_edit_keeps_the_layout_of_a_fresh_one() {
+    // `background: <colour>` adds the one `none` image layer that keeps a paragraph's text from
+    // being laid out in place, whose rounding can differ from the general layout in the last
+    // bit (here with fractional margins): a paint-only update must not keep the old layout then.
+    // `background-color` changes no list and stays paint only.
+    for (style, paint_only) in [
+        ("background:rgb(255,0,0)", 0),
+        ("background-color:rgb(255,0,0)", 1),
+    ] {
+        let mut v = loaded(
+            &engine(),
+            "<style>p{margin:1.1px 0 -0.4px}</style><div>a<p>b</p></div>",
+        );
+        v.render();
+        v.debug_check_incremental_layout().unwrap();
+        let before = v.debug_counters();
+        v.mutate(|d| {
+            let p = d.elements_by_tag("p")[0];
+            d.set_attribute(p, "style", style);
+        });
+        v.pump(Instant::now());
+        v.debug_check_incremental_layout()
+            .unwrap_or_else(|e| panic!("{style}: {e}"));
+        assert_eq!(since(&v, before).3, paint_only, "{style}");
+    }
+}

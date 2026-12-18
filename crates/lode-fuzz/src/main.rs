@@ -1,7 +1,9 @@
 //! Stable-toolchain fuzz driver.
 //!
-//! `lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L]
+//! `lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|frames|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L]
 //! [--slow-ms MS] [--artifacts DIR]`
+//!
+//! `all` runs every target but `frames` (see `NOT_IN_ALL`).
 //!
 //! Runs generated and byte-mutated inputs; on a panic or a slow input it writes the input to
 //! `<artifacts>/<target>/` and exits non-zero.
@@ -47,6 +49,10 @@ const IMAGE_SEEDS: &[&str] = &[
     "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
     "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
 ];
+
+/// Targets `all` leaves out: `frames` builds a page with up to a dozen script contexts per input,
+/// far slower than the others, so it runs on its own with fewer iterations (CI's `fuzz-smoke`).
+const NOT_IN_ALL: &[&str] = &["frames"];
 
 struct Args {
     target: String,
@@ -164,8 +170,8 @@ fn corpus(target: &str) -> Vec<Vec<u8>> {
         "woff2" => (0..8)
             .map(|i| generate::woff2(&mut Rng::new(i), 4096))
             .collect(),
-        "sniff" | "redirects" | "url_policy" | "http_headers" | "csp" | "script" | "relayout" => (0
-            ..16)
+        "sniff" | "redirects" | "url_policy" | "http_headers" | "csp" | "script" | "relayout"
+        | "frames" => (0..16)
             .map(|i| generated(target, &mut Rng::new(0x5eed + i), 4096))
             .collect(),
         "style_attr" => STYLE_SNIPPETS
@@ -219,7 +225,7 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
         "http_headers" => generate::http_headers(rng),
         "csp" => generate::csp(rng),
         // The input only seeds the document and the edits (see `fuzz_relayout`).
-        "script" | "relayout" => {
+        "script" | "relayout" | "frames" => {
             let len = (1 + rng.below(24) as usize).min(max_len);
             (0..len).map(|_| rng.next_u32() as u8).collect()
         }
@@ -404,7 +410,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "error: {e}\nusage: lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
+                "error: {e}\nusage: lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|frames|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
             );
             return ExitCode::from(2);
         }
@@ -423,7 +429,11 @@ fn main() -> ExitCode {
         };
     }
     let names: Vec<&str> = if a.target == "all" {
-        lode_fuzz::TARGETS.iter().map(|(n, _)| *n).collect()
+        lode_fuzz::TARGETS
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| !NOT_IN_ALL.contains(n))
+            .collect()
     } else {
         vec![a.target.as_str()]
     };

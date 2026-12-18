@@ -2262,3 +2262,310 @@ fn relayout_bfc(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, dept
     }
     s.push_str(close);
 }
+
+// ---- frame documents ----
+
+/// Escapes `text` for a double-quoted attribute value: `&` first, then `"`. A nested `srcdoc`
+/// is escaped once per level, so the parser of each level gets back the text it was given.
+pub fn attr_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+/// `text` as a single-quoted JavaScript string literal that can sit in an inline `<script>`:
+/// quotes, backslashes and line breaks escaped, and `<` as `\x3c`, so that no `</script>`
+/// can end the element early.
+fn js_str(text: &str) -> String {
+    let mut s = String::from("'");
+    for c in text.chars() {
+        match c {
+            '\'' => s.push_str("\\'"),
+            '\\' => s.push_str("\\\\"),
+            '\n' => s.push_str("\\n"),
+            '\r' => s.push_str("\\r"),
+            '\t' => s.push_str("\\t"),
+            '<' => s.push_str("\\x3c"),
+            '\u{2028}' => s.push_str("\\u2028"),
+            '\u{2029}' => s.push_str("\\u2029"),
+            c => s.push(c),
+        }
+    }
+    s.push('\'');
+    s
+}
+
+/// The `style` values frame scripts set and the iframe-level edits choose from.
+pub const FRAME_STYLES: &[&str] = &[
+    "",
+    "width:31px;transition:all 35ms",
+    "opacity:.2;transition:opacity 40ms linear",
+    "margin-top:6px;letter-spacing:1px;transition:margin-top 30ms,letter-spacing 20ms 10ms",
+    "color:rgb(0,0,255);transition:color 30ms",
+    "background:rgb(255,0,0)",
+    "display:none",
+    "display:inline-block;padding:2px;border:1px solid",
+    "display:flex",
+    "float:left;width:20px",
+    "position:absolute;right:0",
+    "white-space:pre",
+    "font-size:13px",
+    "width:50%",
+    "overflow:auto;height:12px",
+    "column-count:2",
+];
+
+/// Rules of the frame sheets beyond [`RELAYOUT_CSS`]: media queries on the frame's own
+/// viewport (which iframe size edits flip), hover, and a background whose change is paint only.
+const FRAME_EXTRA_CSS: &[&str] = &[
+    "@media (min-width: 120px) { p { letter-spacing: 1px } .up { color: green } }",
+    "@media (max-width: 90px) { body { font-size: 11px } section { display: none } }",
+    "@media (min-height: 100px) { li { margin-bottom: 3px } }",
+    "p:hover, span:hover { color: red; padding-left: 2px } div:hover { background: yellow }",
+    ".bg { background: rgb(0,128,0) } .bg.op { background: rgb(0,0,128) }",
+    "body { background: white } html.dark body { background: rgb(40,40,40); color: white }",
+    "iframe { border: 1px solid; width: 60px; height: 40px } .wide iframe { width: 90px }",
+];
+
+/// Classes frame scripts set: those of [`RELAYOUT_CSS`] and the extra frame rules.
+fn frame_class(rng: &mut Rng) -> String {
+    if rng.chance(15) {
+        return (*rng.pick(&["bg", "bg op", "wide", "wide bg"])).to_owned();
+    }
+    relayout_class(rng)
+}
+
+/// One statement of a frame script, on the element `x` (any element of the frame's body, or
+/// `null`): class, style, attribute and text edits, insertions, moves and removals, edits of
+/// the frame's own `<style>` text and of a nested iframe. Each statement is wrapped in a
+/// `try` so that one that throws (a move into its own subtree) does not end the others.
+fn frame_statement(rng: &mut Rng, depth: u32) -> String {
+    let x = format!("var x=P({});", rng.below(64));
+    let body = match rng.below(14) {
+        0 | 1 => format!("x.className={};", js_str(&frame_class(rng))),
+        2 => format!(
+            "x.classList.toggle({});",
+            js_str(rng.pick(RELAYOUT_CLASSES))
+        ),
+        3 | 4 => format!("x.style.cssText={};", js_str(rng.pick(FRAME_STYLES))),
+        5 => "if(x!==document.body)x.remove();".to_owned(),
+        6 => {
+            let tag = *rng.pick(&["p", "span", "div", "li", "section"]);
+            let html = format!(
+                "<{tag} class=\"{}\">{}</{tag}>",
+                frame_class(rng),
+                relayout_text(rng, false)
+            );
+            let at = *rng.pick(&["beforeend", "afterbegin", "afterend", "beforebegin"]);
+            format!("x.insertAdjacentHTML('{at}',{});", js_str(&html))
+        }
+        7 => format!(
+            "if(x.firstChild&&x.firstChild.nodeType===3)x.firstChild.data={};else x.textContent={};",
+            js_str(&relayout_text(rng, false)),
+            js_str(&relayout_text(rng, false))
+        ),
+        8 => {
+            let (attr, value) = *rng.pick(&[
+                ("title", "t"),
+                ("title", "a longer title"),
+                ("id", "a"),
+                ("id", "b"),
+                ("data-k", "b"),
+                ("lang", "tr"),
+                ("dir", "rtl"),
+                ("hidden", ""),
+            ]);
+            if rng.chance(30) {
+                format!("x.removeAttribute('{attr}');")
+            } else {
+                format!("x.setAttribute('{attr}','{value}');")
+            }
+        }
+        9 => format!(
+            "var y=P({});if(y&&y!==x)y.insertBefore(x,y.firstChild);",
+            rng.below(64)
+        ),
+        10 => {
+            // The frame's own sheets: a rule appended to the `<style>` or a new `<style>`.
+            let rule = *rng.pick(&[
+                "p { margin-left: 3px }",
+                ".up { letter-spacing: 2px }",
+                "body { font-size: 15px }",
+                "li { color: purple }",
+                "* { transition: all 20ms }",
+            ]);
+            if rng.chance(50) {
+                format!(
+                    "var s=document.querySelector('style');if(s)s.textContent+={};",
+                    js_str(rule)
+                )
+            } else {
+                format!(
+                    "var s=document.createElement('style');s.textContent={};document.head.appendChild(s);",
+                    js_str(rule)
+                )
+            }
+        }
+        11 => format!(
+            "document.documentElement.className={};",
+            js_str(rng.pick(&["", "dark", "up", "dark cap"]))
+        ),
+        12 => {
+            // The nested iframe, as its parent's script sees it: size, `srcdoc`, removal.
+            let edit = match rng.below(4) {
+                0 => format!(
+                    "f.style.width='{}px';f.style.height='{}px';",
+                    20 + rng.below(140),
+                    20 + rng.below(100)
+                ),
+                1 if depth < 2 => {
+                    format!("f.srcdoc={};", js_str(&frame_doc(rng, depth + 1, false)))
+                }
+                2 => "f.style.display=f.style.display?'':'none';".to_owned(),
+                _ => "f.remove();".to_owned(),
+            };
+            format!("var f=document.querySelector('iframe');if(f){{{edit}}}")
+        }
+        _ => {
+            if depth < 2 && rng.chance(30) {
+                let doc = attr_escape(&frame_doc(rng, depth + 1, false));
+                format!(
+                    "x.insertAdjacentHTML('beforeend',{});",
+                    js_str(&format!("<iframe srcdoc=\"{doc}\"></iframe>"))
+                )
+            } else {
+                format!(
+                    "x.appendChild(document.createTextNode({}));",
+                    js_str(&relayout_text(rng, false))
+                )
+            }
+        }
+    };
+    format!("try{{{x}{body}}}catch(e){{}}")
+}
+
+/// A frame script: helpers, then a few batches of [`frame_statement`]s, each run at once, by a
+/// timer, an interval that stops itself, an animation frame or a `message` from the page.
+fn frame_script(rng: &mut Rng, depth: u32) -> String {
+    let mut s = String::from(
+        "<script>function P(i){var b=document.body;if(!b)return null;\
+         var l=b.getElementsByTagName('*');return l.length?l[i%l.length]:b}",
+    );
+    for _ in 0..1 + rng.below(4) {
+        let mut batch = String::new();
+        for _ in 0..1 + rng.below(4) {
+            batch.push_str(&frame_statement(rng, depth));
+        }
+        match rng.below(6) {
+            0 => s.push_str(&batch),
+            1 | 2 => s.push_str(&format!(
+                "setTimeout(function(){{{batch}}},{});",
+                rng.below(80)
+            )),
+            3 => s.push_str(&format!(
+                "(function(){{var n=0,h=setInterval(function(){{if(++n>{})clearInterval(h);{batch}}},{});}})();",
+                1 + rng.below(3),
+                5 + rng.below(30)
+            )),
+            4 => s.push_str(&format!("requestAnimationFrame(function(){{{batch}}});")),
+            _ => s.push_str(&format!(
+                "addEventListener('message',function(){{{batch}}});"
+            )),
+        }
+    }
+    s.push_str("</script>");
+    s
+}
+
+/// A small frame document at `depth` (1 for a frame of the page, at most 2): its own sheet
+/// (some of [`RELAYOUT_CSS`], transitions, media queries on its viewport), a few blocks, at
+/// depth 1 sometimes a nested `srcdoc` iframe, and with `scripting` sometimes a frame script
+/// that edits the frame's own document.
+pub fn frame_doc(rng: &mut Rng, depth: u32, scripting: bool) -> String {
+    let mut s = String::from("<!DOCTYPE html><style>");
+    s.push_str(RELAYOUT_CSS);
+    match rng.below(6) {
+        0 | 1 => s.push_str(RELAYOUT_TRANSITION_CSS),
+        2 => s.push_str(TRANSITION_ALL_CSS),
+        _ => {}
+    }
+    if rng.chance(30) {
+        s.push_str(RELAYOUT_COMBINATOR_CSS);
+    }
+    for _ in 0..rng.below(4) {
+        s.push_str(rng.pick(FRAME_EXTRA_CSS));
+    }
+    s.push_str("</style><body");
+    if rng.chance(30) {
+        s.push_str(&format!(" class=\"{}\"", frame_class(rng)));
+    }
+    s.push('>');
+    let langs: &[&str] = &["en", "tr", "de", ""];
+    for _ in 0..1 + rng.below(3) {
+        relayout_block(rng, &mut s, langs, false, 1);
+        if depth < 2 && rng.chance(20) {
+            s.push_str(&frame_iframe(rng, depth + 1, scripting));
+        }
+    }
+    if scripting && rng.chance(60) {
+        s.push_str(&frame_script(rng, depth));
+    }
+    s
+}
+
+/// An `<iframe srcdoc>` element holding a [`frame_doc`] at `depth`, with a size, sometimes a
+/// border, `display` or `sandbox` attribute.
+pub fn frame_iframe(rng: &mut Rng, depth: u32, scripting: bool) -> String {
+    let mut s = String::from("<iframe");
+    if rng.chance(70) {
+        s.push_str(&format!(
+            " style=\"width:{}px;height:{}px{}\"",
+            30 + rng.below(200),
+            20 + rng.below(120),
+            rng.pick(&["", ";border:0", ";display:block", ";border:3px solid"])
+        ));
+    }
+    if rng.chance(25) {
+        s.push_str(rng.pick(&[
+            " sandbox",
+            " sandbox=allow-scripts",
+            " sandbox=\"allow-scripts allow-same-origin\"",
+            " sandbox=allow-same-origin",
+        ]));
+    }
+    s.push_str(" srcdoc=\"");
+    s.push_str(&attr_escape(&frame_doc(rng, depth, scripting)));
+    s.push_str("\"></iframe>");
+    s
+}
+
+/// A page for the frames target: some paragraphs and one to three `srcdoc` iframes (see
+/// [`frame_iframe`]); with `scripting`, sometimes a page script that posts messages to the
+/// frames, which their `message` listeners answer with edits.
+pub fn frames_page(rng: &mut Rng, scripting: bool) -> String {
+    let mut s = String::from(
+        "<!DOCTYPE html><style>body{margin:2px} p{margin:1px} .row iframe{display:inline-block}</style>",
+    );
+    for _ in 0..1 + rng.below(3) {
+        if rng.chance(40) {
+            s.push_str("<p>");
+            s.push_str(&relayout_text(rng, false));
+            s.push_str("</p>");
+        }
+        if rng.chance(25) {
+            s.push_str("<div class=row>");
+            s.push_str(&frame_iframe(rng, 1, scripting));
+            s.push_str("</div>");
+        } else {
+            s.push_str(&frame_iframe(rng, 1, scripting));
+        }
+    }
+    if scripting && rng.chance(50) {
+        s.push_str(&format!(
+            "<script>var n=0,h=setInterval(function(){{var f=document.getElementsByTagName('iframe');\
+             for(var i=0;i<f.length;i++)if(f[i].contentWindow)f[i].contentWindow.postMessage('m','*');\
+             if(++n>{})clearInterval(h);}},{});</script>",
+            1 + rng.below(3),
+            10 + rng.below(40)
+        ));
+    }
+    s
+}

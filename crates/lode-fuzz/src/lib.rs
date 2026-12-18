@@ -29,6 +29,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("pipeline", fuzz_pipeline),
     ("restyle", fuzz_restyle),
     ("relayout", fuzz_relayout),
+    ("frames", fuzz_frames),
     ("decode", fuzz_decode),
     ("data_url", fuzz_data_url),
     ("image_decode", fuzz_image_decode),
@@ -957,6 +958,232 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
     )
 }
 
+/// Incremental restyle and layout of frame documents against full ones: a page of
+/// [`generate::frames_page`] (seeded by a hash of the input) with one to three `srcdoc`
+/// iframes, some nested one level deeper, some sandboxed, with their own sheets (transitions of
+/// a few frames, media queries on the frame viewport, `:hover`). About half the runs have
+/// scripting on: frame scripts then edit their own documents at once, from timers, intervals,
+/// animation frames and `message` listeners the page script posts to, as real frame scripts
+/// do. Between pumps the page edits the iframes through the embedder interface (size, `display`,
+/// `sandbox`, a new `srcdoc`, moves, removals, a new iframe), resizes the view or moves the
+/// pointer over it. After every pump the frame documents' kept styles and layouts must equal a
+/// full cascade and a layout from scratch ([`lodestone::View::debug_check_frames`]) and the
+/// rendered frame must have the viewport's size; a mismatch panics with the seed, the page and
+/// the edits so far. Bounded: 8 steps, each pumped at one time until no frame script is left
+/// over (the per-pump script budget is wall-clock time), then up to two later frames.
+pub fn fuzz_frames(data: &[u8]) {
+    let _ = frames_run(data);
+}
+
+/// [`fuzz_frames`]; returns the number of incremental and full frame restyles and of uncaught
+/// script errors, so that a test can check that the target exercises the incremental frame
+/// paths at all and that the generated scripts run.
+pub fn frames_run(data: &[u8]) -> (u64, u64, u64) {
+    let data = data.to_vec();
+    // The page and frame scripts run on Boa, which needs a large native stack in debug builds.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn_scoped(scope, move || frames_inner(&data))
+            .expect("frames thread")
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })
+}
+
+fn frames_inner(data: &[u8]) -> (u64, u64, u64) {
+    let seed = data.iter().fold(0x8422_2325_cbf2_9ce4u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mut rng = rng::Rng::new(seed);
+    let scripting = rng.chance(50);
+    let html = generate::frames_page(&mut rng, scripting);
+    let engine = Engine::new(EngineConfig {
+        scripting,
+        ..Default::default()
+    });
+    let (mut w, mut h) = (300u32, 150u32);
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: w,
+            height: h,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(&html, Url::parse("https://fuzz.test/").expect("static url"));
+    let _ = view.drain_events();
+    let mut log: Vec<String> = Vec::new();
+    let t0 = std::time::Instant::now();
+    let mut t = std::time::Duration::ZERO;
+    // Pumps at `t0 + t` until no work is left over for the same time (the frame scripts that the
+    // wall-clock budget of a pump did not reach run at the next one), renders and checks.
+    // Returns whether a later frame is wanted.
+    let mut script_errors = 0u64;
+    let mut step_check = |view: &mut lodestone::View, t: std::time::Duration, log: &[String]| {
+        let now = t0 + t;
+        let mut next = None;
+        for _ in 0..32 {
+            next = view.pump(now).next_wakeup;
+            if next.is_none_or(|n| n > now) {
+                break;
+            }
+        }
+        let frame = view.render();
+        // Every generated statement is wrapped in a `try`: an uncaught error is a script the
+        // generator got wrong (counted for a test) or a limit that stopped one.
+        script_errors += view
+            .drain_events()
+            .iter()
+            .filter(|e| matches!(e, lodestone::ViewEvent::ScriptError { .. }))
+            .count() as u64;
+        let fail = |what: String| -> ! {
+            panic!(
+                "frames: {what} at {} ms\nseed {seed:#x} scripting {scripting}\npage: {}\nedits:\n  {}",
+                t.as_millis(),
+                html.replace(generate::RELAYOUT_CSS, "<RELAYOUT_CSS>")
+                    .replace(
+                        &generate::attr_escape(generate::RELAYOUT_CSS),
+                        "<RELAYOUT_CSS>"
+                    ),
+                log.join("\n  ")
+            )
+        };
+        let vp = view.viewport();
+        let (vw, vh) = (vp.width, vp.height);
+        if (frame.width, frame.height) != (vw, vh) || frame.rgba.len() != (vw * vh * 4) as usize {
+            fail(format!(
+                "frame {}x{} ({} bytes) for a {vw}x{vh} viewport",
+                frame.width,
+                frame.height,
+                frame.rgba.len()
+            ));
+        }
+        if let Err(e) = view.debug_check_frames() {
+            fail(format!("frame mismatch: {e}"));
+        }
+        next.is_some()
+    };
+    step_check(&mut view, t, &log);
+    for step in 0..8 {
+        match rng.below(10) {
+            0 => {
+                (w, h) = (60 + rng.below(320), 40 + rng.below(220));
+                log.push(format!("{step}: resize {w}x{h}"));
+                view.resize(ViewConfig {
+                    width: w,
+                    height: h,
+                    scale_factor: 1.0,
+                });
+            }
+            1 => {
+                let (x, y) = (rng.below(w) as f32, rng.below(h) as f32);
+                log.push(format!("{step}: pointer at ({x}, {y})"));
+                view.send_input(InputEvent::PointerMove { x, y });
+                if rng.chance(30) {
+                    let d = rng.below(60) as f32 - 20.0;
+                    log.push(format!("{step}: wheel by {d}"));
+                    view.send_input(InputEvent::WheelAt {
+                        x,
+                        y,
+                        delta_x: 0.0,
+                        delta_y: d,
+                    });
+                }
+            }
+            2..=6 => {
+                let mut ops = Vec::new();
+                view.mutate(|d| {
+                    let frames = d.elements_by_tag("iframe");
+                    let Some(&f) = (!frames.is_empty()).then(|| rng.pick(&frames)) else {
+                        return;
+                    };
+                    let i = frames.iter().position(|&x| x == f).unwrap_or(0);
+                    match rng.below(8) {
+                        0 | 1 => {
+                            let style = format!(
+                                "width:{}px;height:{}px{}",
+                                20 + rng.below(260),
+                                15 + rng.below(160),
+                                rng.pick(&["", ";border:0", ";display:block", ";border:4px solid"])
+                            );
+                            ops.push(format!("iframe[{i}].style = {style:?}"));
+                            d.set_attribute(f, "style", &style);
+                        }
+                        2 => {
+                            ops.push(format!("iframe[{i}].style = display:none"));
+                            d.set_attribute(f, "style", "display:none");
+                        }
+                        3 => {
+                            if rng.chance(50) {
+                                let v = *rng.pick(&["", "allow-scripts", "allow-same-origin"]);
+                                ops.push(format!("iframe[{i}].sandbox = {v:?}"));
+                                d.set_attribute(f, "sandbox", v);
+                            } else {
+                                ops.push(format!("iframe[{i}]: remove sandbox"));
+                                d.remove_attribute(f, "sandbox");
+                            }
+                        }
+                        4 => {
+                            let doc = generate::frame_doc(&mut rng, 1, scripting);
+                            ops.push(format!("iframe[{i}].srcdoc = <{} bytes>", doc.len()));
+                            d.set_attribute(f, "srcdoc", &doc);
+                        }
+                        5 => {
+                            ops.push(format!("iframe[{i}]: remove"));
+                            d.detach(f);
+                        }
+                        6 => {
+                            // Moved to the end of the body (or into a `p`): the frame stays
+                            // connected, its slot is kept or rebuilt.
+                            let ps = d.elements_by_tag("p");
+                            let (to, name) = if !ps.is_empty() && rng.chance(50) {
+                                let k = rng.below(ps.len() as u32) as usize;
+                                (ps[k], format!("p[{k}]"))
+                            } else if let Some(&b) = d.elements_by_tag("body").first() {
+                                (b, "body".to_owned())
+                            } else {
+                                return;
+                            };
+                            ops.push(format!("iframe[{i}]: move to the end of {name}"));
+                            d.append_child(to, f);
+                        }
+                        _ => {
+                            let fresh = d.create_element("iframe");
+                            let doc = generate::frame_doc(&mut rng, 1, scripting);
+                            d.set_attribute(fresh, "srcdoc", &doc);
+                            d.set_attribute(fresh, "style", "width:80px;height:50px");
+                            if let Some(&b) = d.elements_by_tag("body").first() {
+                                ops.push(format!("new iframe with <{} bytes>", doc.len()));
+                                d.append_child(b, fresh);
+                            }
+                        }
+                    }
+                });
+                log.extend(ops.into_iter().map(|o| format!("{step}: {o}")));
+            }
+            _ => log.push(format!("{step}: no edit")),
+        }
+        t += std::time::Duration::from_millis(u64::from(rng.below(40)));
+        log.push(format!("{step}: pump at {} ms", t.as_millis()));
+        let mut wanted = step_check(&mut view, t, &log);
+        for frame in 0..rng.below(3) {
+            if !wanted {
+                break;
+            }
+            t += std::time::Duration::from_millis(u64::from(4 + rng.below(30)));
+            log.push(format!("{step}: frame {frame} at {} ms", t.as_millis()));
+            wanted = step_check(&mut view, t, &log);
+        }
+    }
+    let c = view.debug_counters();
+    (
+        c.frame_incremental_restyles,
+        c.frame_restyles,
+        script_errors,
+    )
+}
+
 /// SVG images have no resource loader, script runtime or external font lookup.
 pub fn fuzz_svg(data: &[u8]) {
     let limits = lode_image::ImageLimits {
@@ -980,11 +1207,18 @@ mod tests {
     use super::*;
     use crate::rng::Rng;
 
+    /// `n`, or fewer for the `frames` target, which builds a page with script contexts per
+    /// input (about half a second each in a debug build; `frames_exercise_incremental_frame_restyles`
+    /// runs it more).
+    fn runs_of(name: &str, n: u32) -> u32 {
+        if name == "frames" { 20 } else { n }
+    }
+
     #[test]
     fn targets_survive_generated_inputs() {
         for (name, f) in TARGETS {
             let mut rng = Rng::new(0x5eed);
-            for _ in 0..300 {
+            for _ in 0..runs_of(name, 300) {
                 let input = match *name {
                     "css" => generate::css(&mut rng, 2000),
                     "style_attr" => generate::declarations(&mut rng, 8),
@@ -1006,9 +1240,9 @@ mod tests {
 
     #[test]
     fn targets_survive_random_bytes() {
-        for (_, f) in TARGETS {
+        for (name, f) in TARGETS {
             let mut rng = Rng::new(7);
-            for _ in 0..200 {
+            for _ in 0..runs_of(name, 200) {
                 let len = rng.below(300) as usize;
                 let v: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
                 f(&v);
@@ -1095,6 +1329,68 @@ mod tests {
             view.debug_check_incremental_layout().unwrap();
             assert_eq!(view.debug_counters().restyles, before, "{extra}");
         }
+    }
+
+    /// The `srcdoc` values of the iframes of `html`, as the parser reads them back.
+    fn srcdocs(html: &str) -> Vec<String> {
+        let doc = lode_html::parse_document(html).document;
+        doc.descendants(doc.root())
+            .filter_map(|n| doc.element(n))
+            .filter(|e| e.name.as_str() == "iframe")
+            .filter_map(|e| e.attr("srcdoc").map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn frame_documents_survive_two_levels_of_attribute_escaping() {
+        // Escaping that loses a quote or an ampersand would test broken frame documents.
+        let inner = "<p title=\"a&amp;b\">x &lt; \"y\"</p>";
+        let middle = format!(
+            "<iframe srcdoc=\"{}\"></iframe>",
+            generate::attr_escape(inner)
+        );
+        let outer = format!(
+            "<iframe srcdoc=\"{}\"></iframe>",
+            generate::attr_escape(&middle)
+        );
+        assert_eq!(srcdocs(&outer), [middle.as_str()]);
+        assert_eq!(srcdocs(&middle), [inner]);
+        // Generated pages: every frame document (nested ones too) keeps its sheet whole.
+        let mut nested = 0;
+        for i in 0..40 {
+            let page = generate::frames_page(&mut Rng::new(i), true);
+            let mut level = srcdocs(&page);
+            assert!(!level.is_empty());
+            for depth in 1..=2 {
+                let mut next = Vec::new();
+                for doc in &level {
+                    assert!(doc.starts_with("<!DOCTYPE html><style>"), "{doc}");
+                    assert!(doc.contains(generate::RELAYOUT_CSS), "depth {depth}");
+                    next.extend(srcdocs(doc));
+                }
+                if depth == 2 {
+                    assert!(next.is_empty(), "frames nest at most two levels");
+                }
+                nested += next.len();
+                level = next;
+            }
+        }
+        assert!(nested > 0, "no nested frame documents");
+    }
+
+    #[test]
+    fn frames_exercise_incremental_frame_restyles() {
+        // The differential check proves nothing unless frame documents are restyled
+        // incrementally: by transitions, script edits and iframe size changes.
+        let runs: Vec<(u64, u64, u64)> = (0..24u8).map(|i| frames_run(&[i, 3])).collect();
+        let incremental: u64 = runs.iter().map(|r| r.0).sum();
+        assert!(
+            incremental > 50,
+            "only {incremental} incremental frame restyles"
+        );
+        // A generated script that does not parse would edit nothing.
+        let errors: u64 = runs.iter().map(|r| r.2).sum();
+        assert_eq!(errors, 0, "uncaught errors in generated scripts");
     }
 
     #[test]
