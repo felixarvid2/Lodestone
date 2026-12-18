@@ -806,8 +806,9 @@ pub struct FrameHit {
     /// The point is over text (the element is then the text's parent).
     pub text: bool,
     /// The nearest `<a href>` of the element, resolved against the frame's base URL, if it is a
-    /// link the engine follows (`http`, `https`, `file`). Clicking it navigates a frame or the
-    /// view by its `target` (see the module documentation).
+    /// link the engine follows (`http`, `https`, `file`, and `blob:`, which only navigates a
+    /// frame). Clicking it navigates a frame or the view by its `target` (see the module
+    /// documentation).
     pub link: Option<Url>,
     /// The frame's vertical scroll offset in CSS px.
     pub scroll_y: f32,
@@ -2361,6 +2362,14 @@ fn load(
         Source::Blank => loaded(blank_url(), String::new()),
         Source::Srcdoc { text, .. } => loaded(srcdoc_url(), text.clone()),
         Source::Url(url) if url.scheme() == "blob" => {
+            // A `POST` goes to `http(s)` only (the `submit` module refuses others; defence in
+            // depth).
+            if nav
+                .and_then(|n| n.form.as_ref())
+                .is_some_and(|f| f.body.is_some())
+            {
+                return Step::Done(Outcome::Blocked);
+            }
             Step::Done(load_blob(url, nav.map(|n| n.blob.as_ref()), owner, cx))
         }
         Source::Url(url) => {

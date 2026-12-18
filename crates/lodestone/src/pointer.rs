@@ -9,7 +9,8 @@
 //!   resolves to `Text` over text and `Default` elsewhere; the user-agent sheet gives links
 //!   `cursor: pointer`).
 //! - [`ViewEvent::HoveredLinkChanged`] with the resolved URL of the link under the pointer.
-//! - A primary press and release on the same followable link navigates with
+//! - A primary press and release on the same followable link (`http(s)`, `file:`; a `blob:`
+//!   link only into a frame its `target` names, see the `frames` module) navigates with
 //!   [`NavigationCause::LinkClick`] through the delegate's `navigation_request` (which may deny
 //!   it). Ctrl or Meta + click, a middle click and `target="_blank"` emit
 //!   [`ViewEvent::OpenInNewViewRequested`] instead. A press and release on different links, or a
