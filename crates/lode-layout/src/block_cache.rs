@@ -258,6 +258,15 @@ fn bounded(s: &ComputedStyle) -> bool {
         && other_lists_empty(s)
 }
 
+/// Whether styles `a` and `b` (which differ in their background at most) are alike for
+/// [`simple`] and [`bounded`], which choose whether a block, its text and its inline items are
+/// laid out in place: a paint-only background update must not change that, or the kept layout
+/// differs from a fresh one (`background: red` gives the one `none` image layer that makes a
+/// style not [`simple`], where `background-color: red` does not).
+pub(crate) fn same_in_place_lists(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    simple(a) == simple(b) && bounded(a) == bounded(b)
+}
+
 /// The lists of [`simple`] and [`bounded`] other than the text decorations and the image URLs.
 #[inline]
 fn other_lists_empty(s: &ComputedStyle) -> bool {
