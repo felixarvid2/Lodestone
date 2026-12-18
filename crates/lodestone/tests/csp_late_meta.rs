@@ -218,20 +218,26 @@ const CASES: [(&str, &str); 4] = [
 #[test]
 fn a_late_meta_csp_blocks_the_pages_later_images_sheets_and_frames() {
     big_stack(|| {
+        // Every case runs; the mismatches are reported together.
+        let mut wrong = Vec::new();
         for (meta, skip) in CASES {
             let (paths, mut v) = run(&doc("", meta), "");
-            assert_eq!(paths, expected("", skip), "{meta}");
+            if paths != expected("", skip) {
+                wrong.push(format!("{meta:?}: requested {paths:?}"));
+            }
             // The image loaded before the `<meta>` is still shown.
-            assert_eq!(pixel(&mut v, 5, 5), BLUE, "{meta}");
+            if pixel(&mut v, 5, 5) != BLUE {
+                wrong.push(format!("{meta:?}: the first image is gone"));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     })
 }
 
 #[test]
 fn a_late_meta_csp_blocks_a_frame_documents_later_images_and_frames() {
     big_stack(|| {
-        // A frame does not fetch a sheet linked after its build, policy or not: only images
-        // and frames are compared here.
+        let mut wrong = Vec::new();
         for (meta, skip) in CASES {
             let inner = doc("f/", meta).replace("</script>", "<\\/script>");
             let html = format!(
@@ -245,13 +251,29 @@ fn a_late_meta_csp_blocks_a_frame_documents_later_images_and_frames() {
                  </script>"
             );
             let (paths, mut v) = run(&html, "f/");
+            // A frame collects its sheets again only after a CSSOM change, and fetches no
+            // network sheet after its build (`frame_script::FrameSheets`): a `<link>` it adds
+            // later is never requested, policy or not, so sheets are left out here.
+            let sheets: Vec<_> = paths
+                .iter()
+                .filter(|p| p.ends_with(".css") && !p.contains("before"))
+                .collect();
+            assert!(
+                sheets.is_empty(),
+                "a frame fetched a later sheet: {sheets:?}"
+            );
             let paths: Vec<_> = paths.into_iter().filter(|p| !p.ends_with(".css")).collect();
             let want: Vec<_> = expected("f/", skip)
                 .into_iter()
                 .filter(|p| !p.ends_with(".css"))
                 .collect();
-            assert_eq!(paths, want, "{meta}");
-            assert_eq!(pixel(&mut v, 5, 5), BLUE, "{meta}");
+            if paths != want {
+                wrong.push(format!("{meta:?}: requested {paths:?}"));
+            }
+            if pixel(&mut v, 5, 5) != BLUE {
+                wrong.push(format!("{meta:?}: the first image is gone"));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     })
 }
