@@ -2800,7 +2800,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   transport: nothing to do, no document there has a tuple origin (`load_html` is opaque,
   `file:` origins are opaque, `http(s)` needs the fetcher), so no `blob:` URL can exist there
   (the old note that sheets, fonts and images work there was wrong); a test pins it.
-  Remaining: `blob:` workers; navigation of a frame to a `blob:` URL by a link or form of the
+  Remaining: `blob:` workers, blocked: the engine has no `Worker` (no dedicated, module or
+  shared workers, no `importScripts`, no `worker-src` in the CSP parser), so workers come
+  first as a feature of their own. When they exist, a `blob:` worker should resolve in the
+  creator's own store only, take the creator's origin (opaque stays opaque) and inherit its
+  CSP, be checked under `worker-src` -> `child-src` -> `script-src` -> `default-src` with
+  `blob:` only by an explicit scheme source, and fire an error event (no run) for a revoked,
+  foreign or forged URL. Also remaining:
+  navigation of a frame to a `blob:` URL by a link or form of the
   document that owns the blob (links and forms do not follow `blob:`, and a frame navigation
   does not record the document that started it, so the frame loader takes `blob:` only from
   the iframe's attribute; supporting it needs the initiator on the navigation and a check
