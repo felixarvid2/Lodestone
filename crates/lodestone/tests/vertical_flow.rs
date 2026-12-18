@@ -142,3 +142,20 @@ fn an_orthogonal_box_is_sized_by_the_fallback_available_size() {
     assert!(dark(&f, 110, 135) && dark(&f, 110, 235));
     assert!(!dark(&f, 95, 200) && !dark(&f, 125, 200));
 }
+
+#[test]
+fn a_horizontal_box_inside_a_vertical_container_paints_in_its_own_axes() {
+    for (mode, inside, outside) in [("vertical-lr", 20, 100), ("vertical-rl", 100, 20)] {
+        let f = render(&format!(
+            "<!DOCTYPE html><style>{BASE}\
+             div.v{{writing-mode:{mode};width:160px;height:120px}}\
+             div.h{{width:50%;height:40px;background:#000}}</style>\
+             <div class=v><div class=h></div></div>"
+        ));
+        // The horizontal child is 50% of the vertical parent's block size (160): 80 wide and
+        // 40 tall, at the left (vertical-lr) or right (vertical-rl) of the parent's 160px width.
+        assert!(dark(&f, inside, 20), "{mode}: ink inside the child");
+        assert!(!dark(&f, outside, 20), "{mode}: ink outside the child");
+        assert!(!dark(&f, inside, 60), "{mode}: child is only 40 tall");
+    }
+}

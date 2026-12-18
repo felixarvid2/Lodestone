@@ -125,6 +125,9 @@ pub(crate) enum BoxExtra {
     Replaced(ReplacedContent),
     /// A mark painted over a box that lays out normally (the arrow of a `select`).
     Decor(ControlMark),
+    /// A horizontal box inside a vertical subtree (see [`crate::vertical`]): laid out in the
+    /// horizontal axes and placed into the transposed flow by its physical size and margins.
+    Orthogonal,
 }
 
 impl BoxNode {

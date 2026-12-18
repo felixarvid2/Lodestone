@@ -1,6 +1,7 @@
 //! Vertical block and inline flow (CSS Writing Modes 4 §3, §5.1 and §7.3): a block container
 //! with `writing-mode: vertical-rl | vertical-lr` whose subtree is block boxes, with block-level
-//! children and inline content (text, inline elements and forced breaks).
+//! children (vertical ones or horizontal ones) and inline content (text, inline elements and
+//! forced breaks).
 //!
 //! The box is an *orthogonal flow root*. Its subtree is laid out by the ordinary block algorithm
 //! in logical axes (inline size = physical height, block size = physical width): a transposed
@@ -20,8 +21,20 @@
 //! the containing block's height when that is definite, the initial containing block's otherwise
 //! (the fallback available size of §7.3.1, simplified: the nearest scrollport is the viewport
 //! and the ancestors' `max-height` is not consulted); `auto` and percentages of its `height`,
-//! `min-height` and `max-height` resolve against that size. A horizontal box inside a vertical
-//! one (the reverse orthogonal flow) is not supported: the subtree is laid out horizontally.
+//! `min-height` and `max-height` resolve against that size.
+//!
+//! A horizontal box (`writing-mode: horizontal-tb`) inside a vertical one is an orthogonal flow
+//! root of its own: a horizontal copy of its subtree is laid out in the horizontal axes as a
+//! block formatting context (its own `height: auto` wraps its content and its lines stay
+//! horizontal), and the result is placed in the transposed flow by its physical size and
+//! margins. Its available inline size for `auto` and percentage `width` is the vertical
+//! parent's block content size when that is definite, the initial containing block's width
+//! otherwise (the fallback available size of §7.3.1, simplified as above). Its physical
+//! top/bottom margins are the inline-axis margins in the parent's flow (`auto` centres a box
+//! with a specified height) and its physical left/right margins are its block-axis margins;
+//! the parent's block flow stacks it and collapses its margins with its siblings'. A vertical
+//! box inside that horizontal one is handled recursively (at most [`MAX_ORTHOGONAL_DEPTH`]
+//! nested orthogonal flows; a deeper one is laid out horizontally).
 //!
 //! Inline content: line boxes are vertical columns stacked along the block axis; the horizontal
 //! inline algorithm runs on transposed styles, breaking lines along the physical height and
@@ -43,13 +56,18 @@
 //! subtree, a vertical box laid out as a flex or grid item, float or `inline-block`, a vertical
 //! `<html>` root, a vertical box beside floats, and more than [`MAX_VERTICAL_BOXES`] boxes,
 //! [`MAX_VERTICAL_ITEMS`] inline items or [`MAX_VERTICAL_TEXT`] bytes of text in one subtree.
-//! The shrink-to-fit width of a horizontal ancestor does not measure a vertical child (its
+//! A horizontal box inside a vertical one is itself supported only when it has no extra content
+//! (replaced boxes, list markers, collapsed table borders) and no out-of-flow boxes in its
+//! subtree (a horizontal box that has them is laid out horizontally with its parent). The
+//! shrink-to-fit width of a horizontal ancestor does not measure a vertical child (its
 //! intrinsic widths are the horizontal ones).
 
+use std::collections::HashMap;
+
 use lode_css::{
-    ComputedStyle, ContainerType, ContentVisibility, Direction, Display, Edges, Float,
-    InitialLetter, LengthPercentageAuto, Position, SharedStyle, SizeKeyword, TextEmphasisStyle,
-    TextOrientation, TextOverflow, UnicodeBidi, WritingMode,
+    BoxSizing, ComputedStyle, ContainerType, ContentVisibility, Direction, Display, Edges, Float,
+    InitialLetter, LengthPercentage, LengthPercentageAuto, Position, SharedStyle, SizeKeyword,
+    TextEmphasisStyle, TextOrientation, TextOverflow, UnicodeBidi, WritingMode,
 };
 use lode_dom::{Document, NodeData};
 use lode_text::ShapedGlyph;
@@ -58,9 +76,11 @@ use crate::block::{
     BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, resolve_margin, resolve_size,
     solve_width,
 };
-use crate::box_gen::{BoxContent, BoxNode, InlineItem, MAX_DEPTH, OpenItem};
+use crate::box_gen::{
+    AtomicItem, BoxContent, BoxExtra, BoxNode, FirstLine, InlineItem, MAX_DEPTH, OpenItem,
+};
 use crate::text_system::{TextSystem, finite, non_negative};
-use crate::{BoxKind, EdgeSizes, LayoutBox, LineBox, Point, Rect};
+use crate::{BoxKind, EdgeSizes, LayoutBox, LineBox, Point, Rect, translate};
 
 /// Most boxes in the subtree of one vertical box handled by this module (the subtree is copied
 /// once, and laid out once); a larger one is laid out horizontally (docs/SECURITY_MODEL.md).
@@ -188,7 +208,7 @@ fn eligible(
     .all(|k| **k == SizeKeyword::None);
     let plain = matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
         && s.display == Display::Block
-        && s.writing_mode == mode
+        && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
         && s.direction == Direction::Ltr
         && s.position == Position::Static
         && s.float == Float::None
@@ -210,12 +230,82 @@ fn eligible(
     if !plain {
         return false;
     }
+    // A horizontal box inside a vertical one is an orthogonal flow root of its own: its
+    // subtree is laid out in the horizontal axes and placed in the transposed flow by its
+    // physical size and margins.
+    if s.writing_mode == WritingMode::HorizontalTb {
+        return match &b.content {
+            BoxContent::Blocks(children) => children
+                .iter()
+                .all(|c| eligible_orthogonal(c, doc, budget, depth + 1)),
+            BoxContent::Inline(items) => items
+                .iter()
+                .all(|i| eligible_orthogonal_item(i, doc, budget, depth)),
+        };
+    }
     match &b.content {
         BoxContent::Blocks(children) => children
             .iter()
             .all(|c| eligible(c, mode, doc, budget, depth + 1)),
         BoxContent::Inline(items) => items.iter().all(|i| eligible_item(i, mode, doc, budget)),
     }
+}
+
+/// Whether the subtree of a horizontal box inside a vertical one can be cloned and laid out
+/// in the horizontal axes: no out-of-flow boxes (which borrow the box tree) and no extra
+/// content (replaced boxes, markers or collapsed borders).
+fn eligible_orthogonal(b: &BoxNode, doc: &Document, budget: &mut Budget, depth: usize) -> bool {
+    budget.boxes += 1;
+    if budget.boxes > MAX_VERTICAL_BOXES || depth > MAX_DEPTH {
+        return false;
+    }
+    if b.extra.is_some() || !b.abs.is_empty() {
+        return false;
+    }
+    match &b.content {
+        BoxContent::Blocks(children) => children
+            .iter()
+            .all(|c| eligible_orthogonal(c, doc, budget, depth + 1)),
+        BoxContent::Inline(items) => items
+            .iter()
+            .all(|i| eligible_orthogonal_item(i, doc, budget, depth)),
+    }
+}
+
+/// Whether one inline item of a horizontal box inside a vertical one can be cloned.
+fn eligible_orthogonal_item(
+    item: &InlineItem,
+    doc: &Document,
+    budget: &mut Budget,
+    depth: usize,
+) -> bool {
+    budget.items = budget.items.saturating_add(1);
+    if budget.items > MAX_VERTICAL_ITEMS {
+        return false;
+    }
+    match item {
+        InlineItem::Text {
+            node, generated, ..
+        } => {
+            let len = match generated.as_deref() {
+                Some(g) => g.len(),
+                None => match doc.data(*node) {
+                    NodeData::Text(t) => t.len(),
+                    _ => return false,
+                },
+            };
+            b_text(budget, len)
+        }
+        InlineItem::Open(o) => o.abs.is_none(),
+        InlineItem::Close | InlineItem::LineBreak => true,
+        InlineItem::Atomic(a) => eligible_orthogonal(&a.node, doc, budget, depth),
+    }
+}
+
+/// Charges `len` bytes to the text budget.
+fn b_text(budget: &mut Budget, len: usize) -> bool {
+    budget.text = budget.text.saturating_add(len);
+    budget.text <= MAX_VERTICAL_TEXT
 }
 
 /// The root's size properties resolved against its containing block (the parent's width, and its
@@ -306,6 +396,13 @@ fn transpose_item(item: &InlineItem, mode: WritingMode) -> Option<InlineItem> {
 
 /// The transposed copy of the subtree of `b` (checked by [`eligible`], so depth is bounded).
 fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<BoxNode> {
+    let orthogonal = b.style.writing_mode == WritingMode::HorizontalTb;
+    if orthogonal {
+        if root.is_some() {
+            return None;
+        }
+        return clone_physical(b, true);
+    }
     let content = match &b.content {
         BoxContent::Blocks(children) => {
             let mut out = Vec::with_capacity(children.len());
@@ -335,6 +432,79 @@ fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<
     })
 }
 
+/// The horizontal copy of the subtree of `b`, with its physical styles: `mark` marks the
+/// root as an orthogonal box in the transposed flow (checked by [`eligible_orthogonal`]).
+fn clone_physical(b: &BoxNode, mark: bool) -> Option<BoxNode> {
+    let content = match &b.content {
+        BoxContent::Blocks(children) => {
+            let mut out = Vec::with_capacity(children.len());
+            for c in children {
+                out.push(clone_physical(c, false)?);
+            }
+            BoxContent::Blocks(out)
+        }
+        BoxContent::Inline(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for i in items {
+                out.push(clone_physical_item(i)?);
+            }
+            BoxContent::Inline(out)
+        }
+    };
+    Some(BoxNode {
+        kind: b.kind,
+        node: b.node,
+        order: b.order,
+        style: b.style.clone(),
+        content,
+        extra: mark.then(|| Box::new(BoxExtra::Orthogonal)),
+        abs: Vec::new(),
+        inline_relative: b
+            .inline_relative
+            .as_ref()
+            .map(|e| e.to_vec().into_boxed_slice()),
+        first_line: b.first_line.as_ref().map(|f| {
+            Box::new(FirstLine {
+                node: f.node,
+                style: f.style.clone(),
+            })
+        }),
+    })
+}
+
+/// The horizontal copy of one inline item (checked by [`eligible_orthogonal_item`]).
+fn clone_physical_item(item: &InlineItem) -> Option<InlineItem> {
+    Some(match item {
+        InlineItem::Text {
+            node,
+            style,
+            generated,
+            first_line,
+            option_selected,
+        } => InlineItem::Text {
+            node: *node,
+            style: style.clone(),
+            generated: generated.clone(),
+            first_line: first_line.clone(),
+            option_selected: *option_selected,
+        },
+        InlineItem::Open(o) => InlineItem::Open(Box::new(OpenItem {
+            node: o.node,
+            style: o.style.clone(),
+            alpha: o.alpha,
+            first_line: o.first_line.clone(),
+            abs: o.abs,
+        })),
+        InlineItem::Close => InlineItem::Close,
+        InlineItem::LineBreak => InlineItem::LineBreak,
+        InlineItem::Atomic(a) => InlineItem::Atomic(Box::new(AtomicItem {
+            node: clone_physical(&a.node, false)?,
+            wrap: a.wrap,
+            intrinsic: std::cell::Cell::new(a.intrinsic.get()),
+        })),
+    })
+}
+
 /// Maps the logical layout of a transposed subtree to physical coordinates.
 struct Mapper {
     mode: WritingMode,
@@ -345,6 +515,8 @@ struct Mapper {
     /// The physical position of the root's border box.
     origin_x: f32,
     origin_y: f32,
+    /// The horizontal boxes' physical layouts, by the address of their transposed box.
+    orthogonal: HashMap<usize, LayoutBox>,
 }
 
 impl Mapper {
@@ -400,9 +572,33 @@ impl Mapper {
         true
     }
 
-    /// Maps `l` and its descendants in place, restoring the styles of `orig`. False when the
-    /// layout does not have the shape of the box tree.
-    fn map(&self, l: &mut LayoutBox, orig: &BoxNode) -> bool {
+    /// Places the horizontal box `tr` in physical coordinates, replacing its placeholder
+    /// `l` with the physical layout made in its own axes; `orig` is the box in the real tree.
+    fn map_orthogonal(&mut self, l: &mut LayoutBox, orig: &BoxNode, tr: &BoxNode) -> bool {
+        let key = std::ptr::from_ref(tr) as usize;
+        let Some(mut phys) = self.orthogonal.remove(&key) else {
+            return false;
+        };
+        let target = self.map_rect(l.dimensions.border_box());
+        let local = phys.dimensions.border_box();
+        translate(
+            &mut phys,
+            finite(target.x - local.x),
+            finite(target.y - local.y),
+        );
+        phys.dimensions.margin = to_physical(l.dimensions.margin, self.mode);
+        phys.style = orig.style.clone();
+        *l = phys;
+        true
+    }
+
+    /// Maps `l` and its descendants in place, restoring the styles of `orig`; `tr` is the
+    /// node of the transposed copy. False when the layout does not have the shape of the
+    /// box tree.
+    fn map(&mut self, l: &mut LayoutBox, orig: &BoxNode, tr: &BoxNode) -> bool {
+        if matches!(tr.extra.as_deref(), Some(BoxExtra::Orthogonal)) {
+            return self.map_orthogonal(l, orig, tr);
+        }
         if l.marker.is_some()
             || !l.lines.is_empty() && matches!(orig.content, BoxContent::Blocks(_))
         {
@@ -446,20 +642,140 @@ impl Mapper {
         d.margin = to_physical(d.margin, self.mode);
         match &orig.content {
             BoxContent::Blocks(children) => {
+                let BoxContent::Blocks(tchildren) = &tr.content else {
+                    return false;
+                };
                 l.children.len() == children.len()
+                    && children.len() == tchildren.len()
                     && l.children
                         .iter_mut()
                         .zip(children)
-                        .all(|(child, node)| self.map(child, node))
+                        .zip(tchildren)
+                        .all(|((child, node), tnode)| self.map(child, node, tnode))
             }
             BoxContent::Inline(_) => {
-                l.children.is_empty() && l.lines.iter_mut().all(|line| self.map_line(line))
+                matches!(tr.content, BoxContent::Inline(_))
+                    && l.children.is_empty()
+                    && l.lines.iter_mut().all(|line| self.map_line(line))
             }
         }
     }
 }
 
+/// Most nested orthogonal flows laid out in one another (each level transposes its subtree).
+pub(crate) const MAX_ORTHOGONAL_DEPTH: u32 = 8;
+
+/// Resolved physical edges (padding or border sizes) to the logical edges of a vertical box.
+fn sizes_to_logical(e: EdgeSizes, mode: WritingMode) -> Edges<f32> {
+    let (start, end) = if mode == WritingMode::VerticalRl {
+        (e.right, e.left)
+    } else {
+        (e.left, e.right)
+    };
+    Edges {
+        top: start,
+        bottom: end,
+        left: e.top,
+        right: e.bottom,
+    }
+}
+
 impl<T: TextSystem> BlockLayout<'_, T> {
+    /// Lays out the horizontal box `b` inside a vertical block container (see the module
+    /// comment): in its own horizontal axes as a formatting context, with the vertical
+    /// parent's block size (`cb.height`, or the initial containing block's width when that is
+    /// indefinite) as the available inline size, and places the result into the transposed
+    /// flow `cb` by its physical size and margins.
+    pub(crate) fn layout_orthogonal<'b>(
+        &self,
+        b: &'b BoxNode,
+        mode: WritingMode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+    ) -> Option<Box<BlockResult<'b>>> {
+        if self.vertical_depth.get() >= MAX_ORTHOGONAL_DEPTH {
+            return None;
+        }
+        let available = non_negative(cb.height.unwrap_or(self.icb_width));
+        let phys_cb = ContainingBlock {
+            x: 0.0,
+            width: available,
+            height: Some(non_negative(cb.width)),
+            rtl: false,
+        };
+        let previous = self.vertical_mode.replace(None);
+        let phys = self.layout_block(b, phys_cb, 0.0, CollapsedMargin::default(), Flow::Root);
+        self.vertical_mode.set(previous);
+        if !phys.abs.is_empty() {
+            return None;
+        }
+        let phys_layout = phys.layout;
+
+        // A leaf in the transposed flow with the physical box's size and edges.
+        let mut s = (*b.style).clone();
+        s.display = Display::Block;
+        s.writing_mode = WritingMode::HorizontalTb;
+        s.direction = Direction::Ltr;
+        s.position = Position::Static;
+        s.float = Float::None;
+        s.column_span = lode_css::ColumnSpan::None;
+        s.box_sizing = BoxSizing::ContentBox;
+        s.width = LengthPercentageAuto::Px(non_negative(phys_layout.dimensions.content.height));
+        s.height = LengthPercentageAuto::Px(non_negative(phys_layout.dimensions.content.width));
+        s.min_width = LengthPercentageAuto::Auto;
+        s.max_width = LengthPercentageAuto::Auto;
+        s.min_height = LengthPercentageAuto::Auto;
+        s.max_height = LengthPercentageAuto::Auto;
+        s.size_keywords = Default::default();
+        s.aspect_ratio = None;
+        s.line_clamp = None;
+        s.text_overflow = TextOverflow::Clip;
+        s.content_visibility = ContentVisibility::Visible;
+        s.container_type = ContainerType::Normal;
+        let padding = sizes_to_logical(phys_layout.dimensions.padding, mode);
+        s.padding = Edges {
+            top: LengthPercentage::Px(padding.top),
+            bottom: LengthPercentage::Px(padding.bottom),
+            left: LengthPercentage::Px(padding.left),
+            right: LengthPercentage::Px(padding.right),
+        };
+        let border = sizes_to_logical(phys_layout.dimensions.border, mode);
+        s.border_width = Edges {
+            top: non_negative(border.top),
+            bottom: non_negative(border.bottom),
+            left: non_negative(border.left),
+            right: non_negative(border.right),
+        };
+        s.margin = to_logical(&b.style.margin, mode);
+        let synthetic = BoxNode {
+            kind: b.kind,
+            node: b.node,
+            order: b.order,
+            style: SharedStyle::new(s),
+            content: BoxContent::Blocks(Vec::new()),
+            extra: None,
+            abs: Vec::new(),
+            inline_relative: None,
+            first_line: None,
+        };
+        let mut laid = *self.layout_block(&synthetic, cb, y, incoming, Flow::Root);
+        laid.layout.style = b.style.clone();
+        let key = std::ptr::from_ref(b) as usize;
+        let mut stack = self.vertical_orthogonal.borrow_mut();
+        let top = stack.last_mut()?;
+        top.insert(key, phys_layout);
+        drop(stack);
+        Some(Box::new(BlockResult {
+            layout: laid.layout,
+            baseline: laid.baseline,
+            margin_out: laid.margin_out,
+            collapsed_through: laid.collapsed_through,
+            first_baseline: laid.first_baseline,
+            abs: Vec::new(),
+        }))
+    }
+
     /// Lays out the vertical block container `b` (see the module comment) in normal flow of a
     /// horizontal parent whose content box is `cb`, after content ending at `y` with `incoming`
     /// margins. `None` when `b` is not supported here; the caller lays it out horizontally.
@@ -471,7 +787,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
     ) -> Option<Box<BlockResult<'b>>> {
         let mode = b.style.writing_mode;
-        if !self.floats.borrow().is_empty() {
+        if !self.floats.borrow().is_empty() || self.vertical_depth.get() >= MAX_ORTHOGONAL_DEPTH {
             return None;
         }
         let mut budget = Budget {
@@ -500,6 +816,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let depth = self.vertical_depth.replace(self.vertical_depth.get() + 1);
         let previous = self.vertical_mode.replace(Some(mode));
+        self.vertical_orthogonal.borrow_mut().push(HashMap::new());
         let laid_out = self.layout_block(
             &transposed,
             logical_cb,
@@ -507,6 +824,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             CollapsedMargin::default(),
             Flow::Root,
         );
+        let orthogonal = self
+            .vertical_orthogonal
+            .borrow_mut()
+            .pop()
+            .unwrap_or_default();
         self.vertical_mode.set(previous);
         self.vertical_depth.set(depth);
         let mut layout = laid_out.layout;
@@ -525,14 +847,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (l, r)
         };
         let border_y = finite(y + incoming.join(top).resolve());
-        let mapper = Mapper {
+        let mut mapper = Mapper {
             mode,
             root_x: root.x,
             width: block_extent,
             origin_x: finite(cb.x + left),
             origin_y: border_y,
+            orthogonal,
         };
-        if !mapper.map(&mut layout, b) {
+        if !mapper.map(&mut layout, b, &transposed) {
             return None;
         }
         layout.dimensions.margin = EdgeSizes {

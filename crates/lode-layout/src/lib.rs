@@ -693,8 +693,10 @@ pub(crate) fn layout_images<T: TextSystem>(
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
             subgrid: Default::default(),
             icb_height: viewport.height,
+            icb_width: viewport.width,
             vertical_depth: std::cell::Cell::new(0),
             vertical_mode: std::cell::Cell::new(None),
+            vertical_orthogonal: Default::default(),
         };
         // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the
         // initial containing block (the viewport at the canvas origin).
