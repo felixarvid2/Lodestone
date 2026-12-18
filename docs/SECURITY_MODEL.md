@@ -1095,8 +1095,10 @@ Planned, for the phases that need them:
 
 - Enforce opaque origin checks for all remaining subresource types. A `load_html`
   document has an opaque origin regardless of its base URL, but the top-level page's own
-  image, sheet, font and favicon requests still use its base URL's origin as initiator (its
-  frames already use their real origin; see CORS above).
+  image, sheet, font and favicon requests still use its base URL's origin as initiator. Its
+  `<iframe>` requests already carry its opaque origin: they are cross-site for cookies and
+  `X-Frame-Options: SAMEORIGIN` refuses them even from its base URL's origin; its frames'
+  subresources use their own real origin (see CORS above).
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
 - Full private browsing support, including the embedder transport, HTTP cache and cookie jar.
 - Script isolation (phase 7)

@@ -1260,8 +1260,13 @@ fn sandboxed_page(sandbox: &str, frame_doc: &str) -> String {
 
 /// Loads `https://a.test/page` (`page`) from `mock` and waits for every subresource.
 fn load_from(mock: &Arc<MockFetcher>, page: &str) -> View {
+    load_in(mock, page, LoadMode::Immediate)
+}
+
+/// [`load_from`] in `mode` (`Deferred`: the frame's sheets are fetched on the worker pool).
+fn load_in(mock: &Arc<MockFetcher>, page: &str, mode: LoadMode) -> View {
     page_in(mock, "https://a.test/page", &[], page);
-    let mut v = view_with(Some(mock.clone()), None, LoadMode::Immediate, (360, 140));
+    let mut v = view_with(Some(mock.clone()), None, mode, (360, 140));
     v.load_url("https://a.test/page");
     settle(&mut v);
     v
@@ -1324,21 +1329,26 @@ fn a_sandboxed_frames_crossorigin_images_and_sheets_are_cross_origin_to_it() {
          <img crossorigin src='{I}' style='display:block' width=20 height=20>\
          <img src='https://b.test/i.png' style='display:block' width=20 height=20>"
     );
-    for (sandbox, acao, loads, origin) in [
+    // `Immediate`: the sheet is fetched inline at the frame's build; `Deferred`: on the pool.
+    let cases = [
         ("", None, false, Some("null")),
         ("", Some("https://a.test"), false, Some("null")),
         ("", Some("*"), true, Some("null")),
         ("allow-same-origin", None, true, None),
-    ] {
+    ];
+    for ((sandbox, acao, loads, origin), mode) in cases
+        .into_iter()
+        .flat_map(|c| [(c, LoadMode::Immediate), (c, LoadMode::Deferred)])
+    {
         let mock = image_mock();
         let mut headers = vec![("Content-Type", "image/png")];
         headers.extend(acao.map(|a| ("Access-Control-Allow-Origin", a)));
         mock.respond(I, 200, &headers, &png(20, 20, RED));
         headers[0] = ("Content-Type", "text/css");
         mock.respond(S, 200, &headers, b"body{background:#00f}");
-        let mut v = load_from(&mock, &sandboxed_page(sandbox, &doc));
+        let mut v = load_in(&mock, &sandboxed_page(sandbox, &doc), mode);
         let f = v.render();
-        let case = format!("sandbox={sandbox:?} ACAO {acao:?}");
+        let case = format!("sandbox={sandbox:?} ACAO {acao:?} {mode:?}");
         let (image, canvas) = if loads { (RED, BLUE) } else { (WHITE, WHITE) };
         assert!(
             is(&f, 5, 5, image),
@@ -1387,4 +1397,21 @@ fn a_sandboxed_frames_own_frames_are_cross_origin_to_it() {
             .expect("an initiator");
         assert_eq!(initiator.is_opaque(), !shown, "sandbox={sandbox:?}");
     }
+    // The same holds for the frames of a page given with `load_html` (opaque whatever its base
+    // URL), although its own images, sheets and fonts still use its base URL's origin.
+    let mock = Arc::new(MockFetcher::new());
+    page_in(
+        &mock,
+        X,
+        &[("X-Frame-Options", "SAMEORIGIN")],
+        "<body style='background:red'>",
+    );
+    let mut v = view_with(Some(mock.clone()), None, LoadMode::Immediate, (360, 140));
+    v.load_html(
+        &doc(&iframe(&format!("src='{X}'"), 100, 60)),
+        u("https://a.test/page"),
+    );
+    settle(&mut v);
+    assert!(!is(&v.render(), 50, 30, RED));
+    assert_eq!(count(&mock, "/x"), 1);
 }

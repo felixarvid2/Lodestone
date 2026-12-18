@@ -2895,7 +2895,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Already right before: frame scripts, modules, `fetch()` and XHR (an opaque document has no
   network client), CSSOM `cssRules` (an opaque document reads no link sheet). Left: the
   top-level `load_html` / error page still uses its base URL's origin for its own images,
-  sheets, fonts and favicon (its frames do not); CSP `'self'` stays URL-based. Done since too:
+  sheets, fonts and favicon; its `<iframe>` requests do carry its opaque origin (cookies
+  cross-site, `X-Frame-Options: SAMEORIGIN` refuses them, a behaviour change of this step);
+  CSP `'self'` stays URL-based. Done since too:
   a frame's `load` event waits for its pending link sheets (it raced the pool before, which made
   `sandboxed_frames_read_link_sheets_only_with_allow_same_origin` flaky; test
   `a_frames_load_event_waits_for_its_link_sheets`); it does not wait for its images and fonts
