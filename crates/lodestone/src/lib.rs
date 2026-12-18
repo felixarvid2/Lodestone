@@ -4081,6 +4081,9 @@ impl FlushEnv {
 /// and before the layout (see [`transitions::settle`]): one restyle pass for their elements, one
 /// layout, one `FrameInvalidated`.
 fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
+    // A `<meta>` policy a script inserted applies to the loads this update starts (cached: a
+    // compare when the tree did not change).
+    page.csp_in_force();
     // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
     // rebuild the page's display list around it, even when the page's own tree is clean.
     if page.frames_stale {
@@ -4096,8 +4099,6 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
     if page.document.has_pending_mutations() {
         let batch = page.document.take_mutations();
-        // A `<meta>` policy a script inserted applies to the loads this update starts.
-        page.csp_in_force();
         if let Some(reports) = &page.style_reports {
             reports.changed_styles(&page.csp, &page.document, &batch);
         }
