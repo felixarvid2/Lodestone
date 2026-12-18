@@ -187,6 +187,9 @@ jobs:
             mkdir -p "$RUNNER_TEMP/agent-context/previous"
             cp "$d/change.patch" "$RUNNER_TEMP/agent-context/previous/"
             cp "$d/base" "$d/checks.md" "$RUNNER_TEMP/agent-context/previous/" 2>/dev/null || true
+            # Why its PR failed CI, when it did (publish.sh).
+            gh run download "$prev" --repo "$GITHUB_REPOSITORY" --name publish-out --dir "$d/publish" 2>/dev/null &&
+              cp "$d/publish/ci-failure.md" "$RUNNER_TEMP/agent-context/previous/" 2>/dev/null || true
             echo "$prev" >"$RUNNER_TEMP/agent-context/previous/run"
             echo "Continuing the change of run $prev, which took the same task." >>"$GITHUB_STEP_SUMMARY"
           fi
@@ -578,6 +581,14 @@ jobs:
             export REVIEW_VERDICT="$FIRST_VERDICT"
           fi
           GUARD="$RUNNER_TEMP/guard.sh" CHOOSE="$RUNNER_TEMP/choose.py" bash "$RUNNER_TEMP/publish.sh"
+      # The end of a failed CI log, for the next run that continues this change (agent.sh).
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: publish-out
+          path: ${{ runner.temp }}/publish-out
+          if-no-files-found: ignore
+          retention-days: 14
 
   next:
     # Keeps the agent busy around the clock without depending on GitHub's cron, which can start

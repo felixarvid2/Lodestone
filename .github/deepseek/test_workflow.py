@@ -309,6 +309,16 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("The session ran out of time.", prompts)
         self.assertNotIn("conflict markers (", prompts)
         self.assertIn("previous work", (self.out / "change.patch").read_text())
+        self.assertNotIn("full CI on its PR failed", prompts)
+
+    def test_a_previous_change_that_failed_ci_gets_the_ci_log(self):
+        self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+        (self.root / "previous" / "ci-failure.md").write_text("thread '<unknown>' has overflowed its stack\n")
+        self.record_prompt()
+        self.agent("passed")
+        prompts = (self.out / "prompts").read_text()
+        self.assertIn("full CI on its PR failed", prompts)
+        self.assertIn("has overflowed its stack", prompts)
 
     def test_a_previous_change_that_clashes_with_main_is_continued_with_markers(self):
         self.write("notes.md", "old line\n")

@@ -130,6 +130,16 @@ $clash
 What that run's checks reported (its PR and review, if it got that far, are in recent-failures.md):
 
 $(head -n 80 "$previous/checks.md" 2>/dev/null || echo "(nothing recorded)")"
+    if [ -s "$previous/ci-failure.md" ]; then
+      prompt="$prompt
+
+Its checks passed here, but the full CI on its PR failed. Find the cause and fix it; run the failing
+test the way CI does (\`cargo test --workspace\` in the debug profile). The end of the failed CI log:
+
+\`\`\`\`
+$(head -n 160 "$previous/ci-failure.md")
+\`\`\`\`"
+    fi
     echo "Continuing the change of the previous run ($(cat "$previous/run" 2>/dev/null))." >>"$AGENT_OUT/resume.txt"
   else
     echo "The previous run's change did not apply; starting over." >>"$AGENT_OUT/resume.txt"

@@ -37,7 +37,9 @@ When the lane's last run took the same task and did not merge (it ran out of tim
 with main, or failed CI or the review), the next run continues that run's change: the agent job
 applies its `agent-out` patch on top of the current main (with conflict markers where main moved,
 which the agent must resolve; `.github/deepseek/previous.py` picks the run) instead of starting
-over. A change that still carries conflict markers fails the checks.
+over. When its PR failed CI, publish.sh keeps the end of the failed CI log (artifact
+`publish-out`) and the next run gets it with the change. A change that still carries conflict
+markers fails the checks.
 
 1. **agent** job (read-only repository access):
    - `.github/deepseek/choose.py` decides who runs: DeepSeek by default, or **Claude** (Sonnet 5.5
