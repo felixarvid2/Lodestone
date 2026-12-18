@@ -2892,7 +2892,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   the policy in force is asked as for a fetch, and the block is reported once per URL
   (`csp_late_meta.rs` `a_late_meta_csp_blocks_a_cached_image_for_a_new_element`). An image
   already shown stays, and so does a background URL looked up before (until a `<base>` change
-  makes the backgrounds be looked up again, which the new policy then blocks).
+  makes the backgrounds be looked up again, which the new policy then blocks). From the
+  security review: the check uses the URL after a mixed-content upgrade (a second `<img>` of
+  an upgraded `http:` image under `img-src https:` was refused) and each redirect hop the
+  fetch followed; an `<img>` that joins a fetch in flight is checked when it joins and does
+  not get the image if refused; a new `<video poster>` goes through the same check (tests in
+  `csp_late_meta.rs`). Also from that review: a cross-origin frame could navigate the frame
+  that embeds it (`_parent` or by name). Now an ancestor frame is navigated only from a
+  same-origin document, as Chrome's `CanNavigate` (`iframes_navigation.rs`
+  `a_cross_origin_frame_cannot_navigate_its_parent_frame`).
   Seen while testing: `iframe_scripts.rs`
   `a_script_a_frame_inserts_cannot_reach_the_page_globals` failed about half the time on a
   loaded machine (one page timer raced the frame's); the page now looks on an interval and the

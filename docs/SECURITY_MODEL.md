@@ -1261,8 +1261,12 @@ subresource loads (images, sheets, fonts) and `frame-src` checks use the same po
 its wrapped resource policy reads it from a shared cell that is swapped when a `<meta>` makes it
 stricter, so a check made after the swap uses it (a load the next rendering update starts, a
 queued load a worker checks late, a redirect hop; a request already sent is not stopped). An image
-already decoded for the same URL is shown for a new `<img>` (or a background first looked up)
-only if the policy in force still allows it, as a fetch would be checked. Inline `<style>`, `style` attributes and `form-action` still
+already decoded, or being fetched, for the same URL is shown for a new use (an `<img>` that
+chooses it, a background first looked up, a new `<video poster>`) only if the policy in force
+still allows what the fetch was checked on: the URL after a mixed-content upgrade, then each
+redirect hop it followed (as a redirect). An `<img>` refused while the fetch is in flight does
+not get the image when it arrives; a revoked `blob:` URL gives a new use nothing. What is
+already shown stays. Inline `<style>`, `style` attributes and `form-action` still
 follow the build-time policy. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
 the flags. A link in a sandboxed frame (HTML "allowed by sandboxing to navigate") navigates only
 the frame itself or a descendant; `_top`, and `_parent` of a frame of the page, need
@@ -1275,7 +1279,9 @@ allow a token. A named target of any frame link (sandboxed or not) is followed o
 the link's document is familiar with: the frame itself, an ancestor or descendant, or a frame
 whose current document is same-origin with the link's (opaque origins match only themselves); a
 name that finds any other frame does nothing, so a cross-origin frame (an ad) cannot replace
-another frame of the page by name. A sandboxed frame submits forms only with `allow-forms`
+another frame of the page by name. An ancestor frame (by `_parent` or by name; the view keeps
+the `_top` rules above) is navigated only from a document same-origin with it, as Chrome's
+`CanNavigate` does, so a cross-origin frame cannot replace the frame that embeds it either. A sandboxed frame submits forms only with `allow-forms`
 (inherited like the other tokens; without it a click or key on a submit button validates
 nothing and fires no `submit` event, a script's `requestSubmit()` fires its own event in the
 frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`), and its submissions follow the link rules above
@@ -1534,8 +1540,8 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   `requestSubmit()` / `submit()` from the frame's script) submits only if the frame's sandbox has
   `allow-forms` (every sandbox on the way), is checked against the frame's own CSP `form-action`
   (never the page's), and reaches what the frame's links may reach (`View::frame_destination`,
-  shared by both): the frame itself and its descendants, an ancestor or a same-origin frame by
-  name (a sandboxed frame only itself and its descendants), the view only with
+  shared by both): the frame itself and its descendants, a same-origin ancestor or a
+  same-origin frame by name (a sandboxed frame only itself and its descendants), the view only with
   `allow-top-navigation` (or `-by-user-activation` for a click or key; a script's submission has
   no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin),
   and `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where
