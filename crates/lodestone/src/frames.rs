@@ -455,6 +455,16 @@ pub(crate) struct SyncCx<'a> {
     /// The time of the style changes this synchronisation sees (the pump's `now`; `None`
     /// outside a pump): the transitions they start start then (see the `transitions` module).
     pub now: Option<Instant>,
+    /// The frame documents restyled by this synchronisation.
+    pub counts: RestyleCounts,
+}
+
+/// How many times frame documents were restyled, in full or incrementally (see
+/// `DebugCounters::frame_restyles`).
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct RestyleCounts {
+    pub full: u64,
+    pub incremental: u64,
 }
 
 impl<'a> SyncCx<'a> {
@@ -467,6 +477,7 @@ impl<'a> SyncCx<'a> {
             deadline: Instant::now() + FETCH_BUDGET,
             scripted: 0,
             now: None,
+            counts: RestyleCounts::default(),
         }
     }
 
@@ -747,9 +758,12 @@ pub(crate) struct FrameDoc {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the
     /// pointer's position stored in the document (and restyles the frame).
     pointer_rules: bool,
-    /// `:hover`, `:active` or focus changed: the next refresh styles and lays out the
-    /// document again.
+    /// `:hover`, `:active` or focus changed, or an image, a font or a script's change arrived:
+    /// the next refresh styles and lays out the whole document again.
     restyle: bool,
+    /// What the next refresh may restyle incrementally (see `lode_css::restyle`): the elements
+    /// whose animated values a transition tick changed.
+    dirty: crate::dirty::DirtySet,
     /// Whether this frame's document shows its own overlay scrollbars (the view's
     /// `EngineConfig::show_scrollbars` at the build).
     show_scrollbars: bool,
@@ -1502,6 +1516,18 @@ impl FrameSet {
         changed
     }
 
+    /// The differential check of the frame documents (at any depth), for tests: each one's
+    /// kept styles must equal a full cascade (skipped for a document with container queries)
+    /// and its kept layout a layout from scratch (see `View::debug_check_frames`).
+    pub(crate) fn debug_check(&self) -> Result<(), String> {
+        for d in self.slots.values().filter_map(|s| s.doc.as_deref()) {
+            d.debug_check()
+                .map_err(|e| format!("frame {}: {e}", d.url))?;
+            d.frames.debug_check()?;
+        }
+        Ok(())
+    }
+
     /// Whether a frame's document was styled and laid out since the last [`FrameSet::sync`]
     /// (taking the flag with it).
     pub(crate) fn take_laid_out(&mut self) -> bool {
@@ -1655,8 +1681,9 @@ impl FrameSet {
                 continue;
             }
             if d.transitions.running() > 0 || d.transitions.has_events() {
-                if !d.transitions.tick(now).is_empty() {
-                    d.restyle = true;
+                // The elements whose animated values changed are restyled incrementally.
+                for n in d.transitions.tick(now) {
+                    d.dirty.restyle_element(&d.document, n);
                     changed = true;
                 }
                 let mut events = d.transitions.take_events().into_iter();
@@ -3557,6 +3584,7 @@ impl FrameDoc {
             (&mut layout_cache, &images.by_node),
             (&mut transitions, cx.now, lode_css::StyledDocument::new(0)),
         );
+        cx.counts.full += 1;
         images::load_backgrounds(&mut images, &layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let mut chain = owner.chain.to_vec();
@@ -3616,6 +3644,7 @@ impl FrameDoc {
             stale: true,
             pointer_rules,
             restyle: false,
+            dirty: crate::dirty::DirtySet::default(),
             show_scrollbars: env.show_scrollbars,
             bars: Vec::new(),
             selection: None,
@@ -3738,29 +3767,10 @@ impl FrameDoc {
             self.collect_sheets(cx.env);
         }
         if resized || std::mem::take(&mut self.restyle) || sheets_changed {
-            // The text the page searches may have moved: it searches it again (see the `find`
-            // module).
-            self.laid_out = true;
-            // A script may have inserted an `<img>` or changed a source (a `blob:` URL can only
-            // exist once the frame's scripts ran).
-            self.images.sync(&self.document);
-            let viewport = viewport_of(self.size, self.dpr);
-            let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
-            sheets.extend(self.author.iter());
-            let old = std::mem::replace(&mut self.styles, lode_css::StyledDocument::new(0));
-            (self.styles, self.layout) = style_with_fonts(
-                &self.document,
-                &sheets,
-                &mut self.fonts,
-                (viewport, size),
-                (&mut self.layout_cache, &self.images.by_node),
-                (&mut self.transitions, cx.now, old),
-            );
-            images::load_backgrounds(&mut self.images, &self.layout);
-            self.refresh_scroll();
-            self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
-            self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
-            self.stale = true;
+            self.dirty.clear();
+            self.restyle_all(cx);
+        } else if !self.dirty.is_clean() {
+            self.restyle_dirty(cx);
         }
         let mut frames = std::mem::take(&mut self.frames);
         let owner = Owner {
@@ -3787,6 +3797,190 @@ impl FrameDoc {
         }
         self.rebuild_paint();
         true
+    }
+
+    /// Styles and lays out the whole document again (a load, a resize, a sheet change, or what
+    /// an incremental restyle cannot handle), deciding its transitions with the replaced styles
+    /// as the before-change styles.
+    fn restyle_all(&mut self, cx: &mut SyncCx<'_>) {
+        // The text the page searches may have moved: it searches it again (see the `find`
+        // module).
+        self.laid_out = true;
+        // A script may have inserted an `<img>` or changed a source (a `blob:` URL can only
+        // exist once the frame's scripts ran).
+        self.images.sync(&self.document);
+        let viewport = viewport_of(self.size, self.dpr);
+        let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(self.author.iter());
+        let old = std::mem::replace(&mut self.styles, lode_css::StyledDocument::new(0));
+        (self.styles, self.layout) = style_with_fonts(
+            &self.document,
+            &sheets,
+            &mut self.fonts,
+            (viewport, self.size),
+            (&mut self.layout_cache, &self.images.by_node),
+            (&mut self.transitions, cx.now, old),
+        );
+        cx.counts.full += 1;
+        self.after_layout();
+    }
+
+    /// What follows every layout of the document: its background images, scroll containers
+    /// and clamped scroll offsets, and a display list to rebuild.
+    fn after_layout(&mut self) {
+        images::load_backgrounds(&mut self.images, &self.layout);
+        self.refresh_scroll();
+        self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
+        self.stale = true;
+    }
+
+    /// Restyles only what `dirty` records, as the page's rendering update does (see
+    /// `flush_page`): the incremental restyle, then the transitions its style changes start or
+    /// cancel (`transitions::settle`), then a layout, or only the display list for a paint-only
+    /// change. Falls back to [`FrameDoc::restyle_all`] where the page restyles in full.
+    fn restyle_dirty(&mut self, cx: &mut SyncCx<'_>) {
+        self.layout_cache.forget_nodes(&self.dirty.take_text());
+        let restyle = self.dirty.needs_restyle();
+        let everything = self.dirty.restyle_everything();
+        let layout_needed = self.dirty.needs_layout();
+        let roots = self.dirty.take_roots();
+        self.dirty.clear();
+        let viewport = viewport_of(self.size, self.dpr);
+        let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(self.author.iter());
+        let units = fonts::FontUnits::new(&self.fonts.ctx);
+        let mut outcome = if everything || roots.is_empty() {
+            None
+        } else {
+            lode_css::restyle_animated(
+                &self.document,
+                &sheets,
+                viewport,
+                &mut self.styles,
+                &roots,
+                &units,
+                self.transitions.overrides(),
+            )
+        };
+        if let Some(o) = &mut outcome {
+            let inputs = crate::transitions::RestyleInputs {
+                doc: &self.document,
+                sheets: &sheets,
+                viewport,
+                fonts: &units,
+            };
+            match crate::transitions::settle(
+                &inputs,
+                &mut self.styles,
+                &mut self.transitions,
+                cx.now,
+            ) {
+                crate::transitions::Settled::Unchanged => {}
+                crate::transitions::Settled::Restyled(t) => {
+                    o.kind = o.kind.max(t.kind);
+                    o.changes.extend(t.changes);
+                    o.recomputed += t.recomputed;
+                }
+                crate::transitions::Settled::RestyleAll => outcome = None,
+            }
+        }
+        let Some(o) = outcome else {
+            // As on the page: a restyle that gave up (or text edits alone, which may change a
+            // `dir=auto` direction) restyles everything; a document with container queries is
+            // never only laid out again.
+            if restyle
+                || !roots.is_empty()
+                || lode_css::needs_container_pass(&self.document, &sheets)
+            {
+                drop(sheets);
+                self.restyle_all(cx);
+            } else {
+                drop(sheets);
+                self.relayout();
+            }
+            return;
+        };
+        cx.counts.incremental += 1;
+        if !layout_needed && o.kind < lode_css::ChangeKind::Layout {
+            if o.kind == lode_css::ChangeKind::None {
+                return;
+            }
+            let nodes: HashSet<NodeId> = o.changes.iter().map(|(n, _)| *n).collect();
+            if lode_layout::patch_background(&mut self.layout, &self.document, &self.styles, &nodes)
+            {
+                self.stale = true;
+                return;
+            }
+        }
+        // A restyle may start using a family that has a declared `@font-face`: then the whole
+        // document is restyled and laid out with it.
+        if o.kind >= lode_css::ChangeKind::Layout
+            && self
+                .fonts
+                .update(&sheets, viewport, &self.styles.used_font_families())
+        {
+            drop(sheets);
+            self.layout_cache = lode_layout::LayoutCache::new();
+            self.restyle_all(cx);
+            return;
+        }
+        drop(sheets);
+        self.relayout();
+    }
+
+    /// See [`FrameSet::debug_check`].
+    fn debug_check(&self) -> Result<(), String> {
+        if !self.dirty.is_clean() {
+            return Err("changes are waiting for a refresh".into());
+        }
+        let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(self.author.iter());
+        if !lode_css::needs_container_pass(&self.document, &sheets) {
+            let full = lode_css::compute_styles_animated(
+                &self.document,
+                &sheets,
+                viewport_of(self.size, self.dpr),
+                &lode_css::ContainerSizes::new(),
+                &fonts::FontUnits::new(&self.fonts.ctx),
+                self.transitions.overrides(),
+            );
+            if let Some((node, what)) = self.styles.first_difference(&full, &self.document) {
+                let name = self.document.element(node).map_or("?", |e| e.name.as_str());
+                return Err(format!(
+                    "the kept {what} of <{name}> (node {}) differ from a full cascade",
+                    node.index()
+                ));
+            }
+        }
+        let expected = lode_layout::layout_with_images(
+            &self.document,
+            &self.styles,
+            &self.fonts.ctx,
+            self.size,
+            None,
+            &self.images.by_node,
+        )
+        .0;
+        if self.layout != expected {
+            return Err("the kept layout differs from a layout from scratch".into());
+        }
+        Ok(())
+    }
+
+    /// Lays the document out again with its current styles.
+    fn relayout(&mut self) {
+        self.laid_out = true;
+        self.layout = lode_layout::layout_with_images(
+            &self.document,
+            &self.styles,
+            &self.fonts.ctx,
+            self.size,
+            Some(&self.layout_cache),
+            &self.images.by_node,
+        )
+        .0;
+        self.after_layout();
     }
 
     /// Collects the author sheets again from the document and the frame's own sheet cache (the

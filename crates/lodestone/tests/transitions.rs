@@ -1298,3 +1298,121 @@ fn a_frame_dispatches_the_events_of_a_before_box_with_its_pseudo_element() {
         assert_eq!(v.pump(t0 + ms(1300)).next_wakeup, None);
     });
 }
+
+// ---- frame documents restyled incrementally ----
+
+/// A page with one iframe (100 px wide, 100 px tall) whose document is `body`; the frame's
+/// sheet `css` is followed by rules for `@media (min-width:150px)` given in `wide`.
+fn framed_with(css: &str, wide: &str, body: &str) -> View {
+    load(
+        &format!(
+            "<body style='margin:0'><iframe id=f style='width:100px;height:100px;border:0;display:block' \
+             srcdoc=\"<style>body{{margin:0}}{css}@media (min-width:150px){{{wide}}}</style>{body}\"></iframe>"
+        ),
+        false,
+    )
+}
+
+/// Widens the iframe of `v` at `t0` (its media query flips), then pumps every 100 ms up to
+/// 1200 ms, checking the frame's kept styles and layout after each pump. Returns the pixel at
+/// (`x`, `y`) after each pump from 100 ms on, and the frame restyles of the pumps after the
+/// widening (full, incremental).
+fn animate_frame(v: &mut View, (x, y): (u32, u32)) -> (Vec<[u8; 4]>, (u64, u64)) {
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(v, "f", "width:180px;height:100px;border:0;display:block");
+    assert!(v.pump(t0).next_wakeup.is_some(), "a transition runs");
+    v.render();
+    v.debug_check_frames().unwrap();
+    let start = v.debug_counters();
+    let mut pixels = Vec::new();
+    for t in (100..=1200).step_by(100) {
+        v.pump(t0 + ms(t));
+        pixels.push(px(&v.render(), x, y));
+        v.debug_check_frames()
+            .unwrap_or_else(|e| panic!("at {t} ms: {e}"));
+    }
+    let end = v.debug_counters();
+    (
+        pixels,
+        (
+            end.frame_restyles - start.frame_restyles,
+            end.frame_incremental_restyles - start.frame_incremental_restyles,
+        ),
+    )
+}
+
+#[test]
+fn an_animating_frame_is_restyled_incrementally() {
+    // A colour (paint only), a height (layout), an inherited colour with children, and a
+    // `::before` box: every tick restyles only the animated elements.
+    let cases = [
+        (
+            "#b{height:50px;background:rgb(255,0,0);transition:background-color 1s linear}",
+            "#b{background:rgb(0,0,255)}",
+            "<div id=b></div>",
+        ),
+        (
+            "#b{height:10px;background:rgb(0,0,255);transition:height 1s linear}",
+            "#b{height:90px}",
+            "<div id=b></div>",
+        ),
+        (
+            "#p{color:rgb(255,0,0);transition:color 1s linear}#p p{margin:0;font-size:40px}",
+            "#p{color:rgb(0,0,255)}",
+            "<div id=p><p>XX</p><p><span>XX</span></p></div>",
+        ),
+        (
+            "#b::before{content:'';display:block;height:50px;background:rgb(255,0,0);\
+             transition:background-color 1s linear}",
+            "#b::before{background:rgb(0,0,255)}",
+            "<div id=b></div>",
+        ),
+    ];
+    for (css, wide, body) in cases {
+        let mut v = framed_with(css, wide, body);
+        let (_, (full, incremental)) = animate_frame(&mut v, (10, 60));
+        assert_eq!(full, 0, "{css}: no full restyle while it animates");
+        assert!(incremental >= 9, "{css}: {incremental}");
+    }
+}
+
+#[test]
+fn an_incrementally_restyled_frame_shows_the_animated_values() {
+    // The height transition, half way and at its end.
+    let mut v = framed_with(
+        "#b{height:10px;background:rgb(0,0,255);transition:height 1s linear}",
+        "#b{height:90px}",
+        "<div id=b></div>",
+    );
+    let (pixels, _) = animate_frame(&mut v, (10, 45));
+    // 10 + 80 * t: (10, 45) is inside from 500 ms on (50 px).
+    assert!(near(pixels[3], [255, 255, 255, 255]), "{:?}", pixels[3]);
+    assert!(near(pixels[4], [0, 0, 255, 255]), "{:?}", pixels[4]);
+    assert!(near(pixels[11], [0, 0, 255, 255]), "{:?}", pixels[11]);
+}
+
+#[test]
+fn a_frame_hide_and_a_starting_style_show_end_incrementally() {
+    // `#h` hides with `display` and `allow-discrete`: it stays until the transition ends,
+    // then its box goes. `#s` shows from `display: none` with a starting style, and so does
+    // its child.
+    let mut v = framed_with(
+        "#h{height:20px;background:rgb(255,0,0);transition:opacity 1s linear,display 1s \
+         allow-discrete}#s{display:none;height:20px;background:rgb(0,0,255);\
+         transition:opacity 1s linear,display 1s allow-discrete}#c{height:10px;\
+         background:rgb(0,255,0);transition:opacity 1s linear}\
+         @starting-style{#s,#c{opacity:0}}",
+        "#h{display:none;opacity:0}#s{display:block}",
+        "<div id=h></div><div id=s><div id=c></div></div>",
+    );
+    let (pixels, (full, _)) = animate_frame(&mut v, (10, 25));
+    // Half way `#h` still holds the top 20 px, so `#c` is at 20..30: green at half opacity
+    // over the blue of `#s`, itself at half opacity over white. When the hide ends (1 s) `#h` is
+    // gone: `#s` holds the top 20 px and (10, 25) is below everything.
+    assert!(near(pixels[4], [128, 191, 191, 255]), "{:?}", pixels[4]);
+    assert!(near(pixels[8], [25, 232, 48, 255]), "{:?}", pixels[8]);
+    assert!(near(pixels[9], [255, 255, 255, 255]), "{:?}", pixels[9]);
+    assert!(near(pixels[11], [255, 255, 255, 255]), "{:?}", pixels[11]);
+    assert_eq!(full, 0);
+}
