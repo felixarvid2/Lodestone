@@ -519,9 +519,10 @@ fn compile_located(
         columns
     };
     let padding = lines.checked_add(spaces)?;
-    // The budget first: past it, no handler costs work in proportion to its place.
+    // The cheap checks first: past the budget, no handler costs work in proportion to its
+    // place. The budget is spent only on a body that is accepted.
     let path = crate::origin::handler_path(ctx, location)?;
-    if !crate::take_padding(ctx, padding) {
+    if !crate::padding_left(ctx, padding) {
         return None;
     }
     let mut text =
@@ -531,7 +532,7 @@ fn compile_located(
     text.extend(std::iter::repeat_n(' ', spaces));
     text.push_str(src);
     text.push_str(LOCATED_TAIL);
-    if !wraps_whole_body(&text) {
+    if !wraps_whole_body(&text) || !crate::take_padding(ctx, padding) {
         return None;
     }
     let source = boa_engine::Source::from_bytes(text.as_bytes()).with_path(&path);

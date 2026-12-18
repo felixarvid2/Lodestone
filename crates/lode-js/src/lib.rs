@@ -213,6 +213,12 @@ pub const MAX_START_PADDING: usize = 4 << 20;
 /// [`MAX_START_PADDING`]), kept in the context's host data so the event handler bindings reach it.
 struct PaddingLeft(std::cell::Cell<usize>);
 
+/// Whether `len` characters of the context's padding budget are left (nothing is taken).
+pub(crate) fn padding_left(ctx: &Context, len: usize) -> bool {
+    ctx.get_data::<PaddingLeft>()
+        .is_some_and(|left| len <= left.0.get())
+}
+
 /// Takes `len` characters of the context's padding budget; false, taking nothing, when less is
 /// left.
 pub(crate) fn take_padding(ctx: &Context, len: usize) -> bool {

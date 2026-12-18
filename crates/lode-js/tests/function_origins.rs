@@ -1337,9 +1337,18 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
 fn located_handlers_and_scripts_share_the_padding_budget() {
     big_stack(|| {
         let (doc, mut l) = parsed_page(concat!(
-            "<!doctype html>\n\n",
+            "<!doctype html>\n<button id=h0 onclick=\"return 0 } x(); {\"></button>\n",
             "<button id=h1 onclick=\"return 1\"></button><button id=h2 onclick=\"return 1\"></button>",
         ));
+        // A body the wrapper does not accept takes nothing of the budget.
+        assert_eq!(
+            stack_of(&mut l, "String(document.getElementById('h0').onclick)"),
+            UNLOCATED
+        );
+        assert_eq!(
+            stack_of(&mut l, "String(document.getElementById('h0').onclick())"),
+            "0"
+        );
         // `h1` takes 2 line feeds and 23 spaces.
         let first = stack_of(&mut l, "String(document.getElementById('h1').onclick)");
         assert!(first.starts_with("function (event) {"), "{first}");
@@ -1369,5 +1378,55 @@ fn located_handlers_and_scripts_share_the_padding_budget() {
             stack_of(&mut l, "String(document.getElementById('h2').onclick())"),
             "1"
         );
+    });
+}
+
+#[test]
+fn a_handler_compiled_from_a_closure_with_block_or_eval_sees_only_the_global_scope() {
+    big_stack(|| {
+        // Compiling is lazy, so the first read or dispatch may come from inside any scope; the
+        // handler still closes over the global scope only, located (`p*`) or not (`s*`).
+        let body = "return [typeof closureLocal, typeof withVar, typeof evalLocal, \
+                    typeof clickLocal, typeof event].join()";
+        let mut html = String::from("<!doctype html>\n<body>\n");
+        for i in 0..4 {
+            html.push_str(&format!("<button id=p{i} onclick=\"{body}\"></button>\n"));
+        }
+        html.push_str(
+            "<button id=p4 onclick=\"log.push(typeof clickLocal + typeof event)\"></button>\n",
+        );
+        let (_doc, mut l) = parsed_page(&html);
+        script(&mut l, PAGE, false, LOGGER);
+        let set = format!(
+            "for (var i = 0; i < 5; i++) {{ var s = document.createElement('button');\
+               s.id = 's' + i; document.body.appendChild(s);\
+               s.setAttribute('onclick', i < 4 ? {body:?} :\
+                 'log.push(typeof clickLocal + typeof event)'); }}"
+        );
+        script(&mut l, PAGE, false, &set);
+        for k in ["p", "s"] {
+            let run = format!(
+                "function el(n) {{ return document.getElementById('{k}' + n); }}\
+                 (function () {{ var closureLocal = 1; log.push(el(0).onclick()); }})();\
+                 with ({{ withVar: 2 }}) {{ log.push(el(1).onclick()); }}\
+                 (function () {{ var evalLocal = 3; eval('log.push(el(2).onclick())'); }})();\
+                 (function () {{ var clickLocal = 4;\
+                   el(3).addEventListener('click', function f(e) {{\
+                     log.push(this.onclick(e)); this.removeEventListener('click', f); }});\
+                   el(3).dispatchEvent(new Event('click')); el(4).click(); }})();"
+            );
+            script(&mut l, PAGE, false, &run);
+            let expected = "undefined,undefined,undefined,undefined,undefined|".repeat(3)
+                + "undefined,undefined,undefined,undefined,object|undefinedobject";
+            assert_eq!(log(&mut l), expected, "{k}");
+            clear(&mut l);
+        }
+        for i in 0..5 {
+            let located = stack_of(
+                &mut l,
+                &format!("String(document.getElementById('p{i}').onclick)"),
+            );
+            assert!(located.starts_with("function (event) {"), "{i}: {located}");
+        }
     });
 }
