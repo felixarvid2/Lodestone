@@ -178,9 +178,13 @@ finish="$prompt
 
 A session working on this task ran out of time. Its work is in the working tree (see \`git status\`
 and \`git diff\`). Do not start over and do not add scope: you have about ${finish_limit}.
-Finish what is there so that it builds, its tests pass and the checks pass. If the task is not
-complete, split it as step 2 of \"Your task this run\" says: tick the original task, explain the
-split below it, describe the part that is done as the completed first new task and add the rest
+Finish what is there so that it builds, its tests pass and the checks pass. Do not run
+\`cargo test --workspace\` or \`cargo clippy --workspace\` yourself: on this runner they take most of
+your time, and the checks run them right after this session anyway. Build with \`cargo check\` and
+run only the tests of the files you changed (\`cargo test -p CRATE --test integration FILE::\` or
+\`cargo test -p CRATE --lib MODULE::\`). Write TASK.txt, PR_TITLE.txt and PR_BODY.md as soon as the
+code is done, before any further testing. If the task is not complete, split it as step 2 of
+\"Your task this run\" says: tick the original task, explain the split below it, describe the part that is done as the completed first new task and add the rest
 as new unchecked tasks. Write TASK.txt, PR_TITLE.txt and PR_BODY.md for the work that is done."
 
 status=failed
