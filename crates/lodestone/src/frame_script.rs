@@ -229,13 +229,26 @@ pub(crate) enum Delivery {
     Gone,
 }
 
-/// Whether script changed `doc`; the frame is then styled and laid out from scratch (the log
-/// only says that it changed, and which subtrees were inserted: `transitions` notes those, see
-/// `lode_css::Transitions::note_mutations`).
-fn take_mutated(doc: &mut Document, transitions: &mut lode_css::Transitions) -> bool {
+/// Whether script changed `doc`. The changes are kept in `log` (see [`FrameScript::take_log`])
+/// for the frame's next refresh, which restyles what they can have changed (see
+/// `frames::FrameDoc::refresh`); the inserted subtrees are noted now (see
+/// `lode_css::Transitions::note_mutations`). `log` holds at most the document's mutation log cap
+/// of records; past it, it overflows like the document's own log (a full restyle).
+fn take_mutated(
+    doc: &mut Document,
+    transitions: &mut lode_css::Transitions,
+    log: &mut lode_dom::MutationBatch,
+) -> bool {
     let mutated = doc.has_pending_mutations();
     if mutated {
-        transitions.note_mutations(&doc.take_mutations());
+        let batch = doc.take_mutations();
+        transitions.note_mutations(&batch);
+        if batch.overflowed || log.records.len() + batch.records.len() > doc.mutation_log_cap() {
+            log.overflowed = true;
+            log.records.clear();
+        } else if !log.overflowed {
+            log.records.extend(batch.records);
+        }
     }
     mutated
 }
@@ -281,6 +294,8 @@ pub(crate) struct FrameScript {
     started: bool,
     /// The run (`FrameRun::turn`) this frame's scripts last ran in; 0 before the first.
     pub(crate) last_turn: u64,
+    /// The document's changes by script since the frame's last refresh (see [`take_mutated`]).
+    log: lode_dom::MutationBatch,
 }
 
 /// What one run of one frame's scripts came to.
@@ -335,6 +350,11 @@ impl FrameScript {
         (&self.host.observed_csp, self.host.observed_version)
     }
 
+    /// Takes the document's changes by script since the last call (see [`take_mutated`]).
+    pub(crate) fn take_log(&mut self) -> lode_dom::MutationBatch {
+        std::mem::take(&mut self.log)
+    }
+
     /// Whether a CSSOM mutation changed a link sheet since the frame last collected its sheets.
     fn sheets_dirty(&self) -> bool {
         self.sheets.try_borrow().is_ok_and(|s| s.dirty)
@@ -374,6 +394,7 @@ impl FrameScript {
             parsed,
             started: false,
             last_turn: 0,
+            log: lode_dom::MutationBatch::default(),
         }
     }
 
@@ -416,7 +437,7 @@ impl FrameScript {
         }));
         run.unwrap_or_else(|_| {
             self.host.poison_after_panic(doc);
-            take_mutated(doc, transitions);
+            take_mutated(doc, transitions, &mut self.log);
             OneRun {
                 mutated: true,
                 loaded: false,
@@ -481,7 +502,7 @@ impl FrameScript {
             self.host.schedule_inserted(doc);
         }
         drop(lease);
-        let mutated = take_mutated(doc, transitions) || self.sheets_dirty();
+        let mutated = take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty();
         // A load an inserted script started since the tick.
         let next_wakeup = match (tick.next_wakeup, self.host.load_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -528,7 +549,7 @@ impl FrameScript {
         });
         Delivery::Done {
             allowed: allowed.unwrap_or(true),
-            mutated: take_mutated(doc, transitions) || self.sheets_dirty(),
+            mutated: take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty(),
             events: self.host.take_events(),
         }
     }

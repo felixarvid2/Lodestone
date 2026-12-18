@@ -1780,7 +1780,9 @@ to 10^7 s and `steps()` to 10^6 steps. Time comes only from `View::pump(now)`:
 while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
 `now` itself, so a page cannot make the embedder busy-loop with transitions.
 Each frame restyles only the elements with running transitions (and what
-inherits from them) and relayouts incrementally. In a rendering update only
+inherits from them) and relayouts incrementally. A frame document does the same
+for its own transitions and its scripts' changes (its layout runs in full, with
+its shaped text cached), and restyles in full where the page would. In a rendering update only
 the elements it restyled and those with running transitions are examined for new
 transitions, each with its generated boxes that have a transition style or a
 record (at most 65 536 elements noted between two updates; more fall back to one

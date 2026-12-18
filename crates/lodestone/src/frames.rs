@@ -758,11 +758,12 @@ pub(crate) struct FrameDoc {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the
     /// pointer's position stored in the document (and restyles the frame).
     pointer_rules: bool,
-    /// `:hover`, `:active` or focus changed, or an image, a font or a script's change arrived:
-    /// the next refresh styles and lays out the whole document again.
+    /// `:hover`, `:active` or focus changed, or an image or a font arrived: the next refresh
+    /// styles and lays out the whole document again.
     restyle: bool,
     /// What the next refresh may restyle incrementally (see `lode_css::restyle`): the elements
-    /// whose animated values a transition tick changed.
+    /// whose animated values a transition tick changed, and what the document's scripts
+    /// changed.
     dirty: crate::dirty::DirtySet,
     /// Whether this frame's document shows its own overlay scrollbars (the view's
     /// `EngineConfig::show_scrollbars` at the build).
@@ -1707,10 +1708,8 @@ impl FrameSet {
                         lode_js::dom::HostTarget::Node(e.node),
                         &event,
                     ) {
-                        if mutated {
-                            d.restyle = true;
-                            changed = true;
-                        }
+                        // The refresh restyles what the script changed (see `refresh`).
+                        changed |= mutated;
                         out.extend(events.into_iter().map(|ev| (d.url.clone(), ev)));
                     }
                 }
@@ -1767,10 +1766,8 @@ impl FrameSet {
                 {
                     window.iframe_loaded();
                 }
-                if one.mutated {
-                    d.restyle = true;
-                    run.mutated = true;
-                }
+                // The refresh restyles what the script changed (see `FrameDoc::refresh`).
+                run.mutated |= one.mutated;
                 if let Some(at) = one.next_wakeup {
                     run.next_wakeup = Some(run.next_wakeup.map_or(at, |w: Instant| w.min(at)));
                 }
@@ -1800,9 +1797,6 @@ impl FrameSet {
                     }
                     None => crate::frame_script::Delivery::Gone,
                 };
-                if let crate::frame_script::Delivery::Done { mutated: true, .. } = delivery {
-                    d.restyle = true;
-                }
                 return Some((delivery, d.url.clone()));
             }
             if let Some(found) = d.frames.deliver_to_window(window, target, event) {
@@ -1989,9 +1983,6 @@ impl FrameSet {
             Some(script) => script.deliver(&mut d.document, &mut d.transitions, target, event),
             None => crate::frame_script::Delivery::Gone,
         };
-        if let crate::frame_script::Delivery::Done { mutated: true, .. } = delivery {
-            d.restyle = true;
-        }
         Some((delivery, d.url.clone()))
     }
 
@@ -3766,10 +3757,36 @@ impl FrameDoc {
         if sheets_changed {
             self.collect_sheets(cx.env);
         }
+        // The document's changes (by its scripts, and the pointer or focus state its log
+        // records) since the last refresh.
+        let mut batch = self
+            .script
+            .as_mut()
+            .map(crate::frame_script::FrameScript::take_log)
+            .unwrap_or_default();
+        if self.document.has_pending_mutations() {
+            let more = self.document.take_mutations();
+            self.transitions.note_mutations(&more);
+            batch.overflowed |= more.overflowed;
+            batch.records.extend(more.records);
+        }
+        let mutated = batch.overflowed || !batch.records.is_empty();
+        if mutated {
+            self.dirty.absorb(&self.document, &self.styles, &batch);
+        }
         if resized || std::mem::take(&mut self.restyle) || sheets_changed {
             self.dirty.clear();
             self.restyle_all(cx);
         } else if !self.dirty.is_clean() {
+            if mutated {
+                // A script may have inserted an `<img>` or changed a source (a `blob:` URL
+                // can only exist once the frame's scripts ran).
+                let revision = self.images.inline_revision;
+                self.images.sync(&self.document);
+                if revision != self.images.inline_revision {
+                    self.dirty.relayout(&self.document);
+                }
+            }
             self.restyle_dirty(cx);
         }
         let mut frames = std::mem::take(&mut self.frames);

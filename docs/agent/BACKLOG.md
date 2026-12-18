@@ -2792,10 +2792,20 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `a_hiding_before_box_ends_its_transitions_without_cancelling` and, through a full restyle,
   `a_sheet_edit_hides_a_before_box_with_a_display_transition`; such boxes in the restyle
   and relayout fuzzers). Same caps (generated-content bytes, runs per box and per document).
-  Performance: an animating frame document is restyled and laid out in full on every tick (a
-  frame only has full restyles), with no cap on that work per pump beyond the frame count; an
-  incremental restyle for frames, or a per-pump cap, would bound it. (Frame transition events
-  already go out under a per-pump budget.)
+  Performance: done (claude session): a frame document restyles incrementally, like the page,
+  for a transition tick and for its scripts' changes (`FrameDoc::restyle_dirty`: the restyle,
+  `transitions::settle`, then a layout or only the display list), and restyles in full where
+  the page would (a resize, a sheet change, `@container`, an overflowed log, an incremental
+  restyle that gives up). Tests `an_animating_frame_is_restyled_incrementally`,
+  `a_frame_hide_and_a_starting_style_show_end_incrementally`,
+  `a_frame_script_change_restyles_the_frame_incrementally` (new counters
+  `DebugCounters::frame_restyles` / `frame_incremental_restyles`, and
+  `View::debug_check_frames`, which compares each frame's kept styles and layout with a full
+  cascade and a layout from scratch). Left: a frame's layout still runs in full (its cache
+  shapes text only, no block reuse); `:hover`, `:active` and focus changes, images and fonts
+  still restyle a frame in full; the restyle fuzzers do not cover frames; and there is no cap
+  on frame restyle work per pump beyond the frame count. (Frame transition events already go
+  out under a per-pump budget.)
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
