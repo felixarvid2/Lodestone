@@ -1855,13 +1855,15 @@ impl View {
         self.run_script_request();
         self.apply_net_results();
         self.apply_image_results();
+        let image_retry = self.retry_refused_images(now);
         self.apply_sheet_results();
         let sheet_retry = self.retry_refused_sheets(now);
+        let font_retry = self.retry_refused_fonts(now);
         self.apply_font_results();
         self.apply_frame_results();
         self.run_pending_navigations();
         let mut next_wakeup = self.refresh_tick(now);
-        if let Some(wake) = sheet_retry {
+        for wake in [sheet_retry, image_retry, font_retry].into_iter().flatten() {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
         self.animate_scroll(now);
@@ -2935,6 +2937,45 @@ impl View {
         }
         let (settled, frames_at) = page.subframes.retry_refused_sheets(now);
         page.frames_stale |= settled;
+        match (page_at, frames_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Submits again the image fetches (the page's and its frames') that the engine's full
+    /// worker queue refused, so a burst of hanging fetches delays images instead of failing them
+    /// for good (see `PageImages::retry_refused`): images that waited too long fail, and the
+    /// documents are laid out again. Returns when to pump again while some wait.
+    fn retry_refused_images(&mut self, now: Instant) -> Option<Instant> {
+        let page = self.page.as_mut()?;
+        let (failed, page_at) = page.images.retry_refused(now);
+        if failed {
+            page.dirty.relayout(&page.document);
+        }
+        let (failed, frames_at) = page.subframes.retry_refused_images(now);
+        page.frames_stale |= failed;
+        match (page_at, frames_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Submits again the font fetches (the page's and its frames') that the engine's full
+    /// worker queue refused, so a burst of hanging fetches delays web fonts instead of failing
+    /// them for good (see `PageFonts::retry_refused`): sources that waited too long count as
+    /// failed loads and their rules move on to their next `src` entry. A face registered by
+    /// that (a `data:` or `file:` entry) lays the document out again, as an arriving face
+    /// does. Returns when to pump again while some wait.
+    fn retry_refused_fonts(&mut self, now: Instant) -> Option<Instant> {
+        let page = self.page.as_mut()?;
+        let (changed, page_at) = page.fonts.retry_refused(now);
+        if changed {
+            page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
+            page.dirty.restyle_all();
+        }
+        let (changed, frames_at) = page.subframes.retry_refused_fonts(now);
+        page.frames_stale |= changed;
         match (page_at, frames_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),

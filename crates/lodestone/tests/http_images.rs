@@ -608,3 +608,212 @@ fn stop_never_restarts_running_or_queued_image_fetches_in_pages_or_frames() {
         assert_eq!(v.pending_subresources(), 0);
     }
 }
+
+// ---- a full worker pool -----------------------------------------------------------------------
+
+/// Serves `mock`, but a request whose path starts with `/slow` hangs until `open` is set.
+struct SlowPaths {
+    mock: Arc<MockFetcher>,
+    open: AtomicBool,
+}
+
+impl Fetcher for SlowPaths {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        if req.url.path().starts_with("/slow") {
+            while !self.open.load(Ordering::SeqCst) {
+                if cancel.is_cancelled() {
+                    return Err(FetchError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.mock.fetch(req, cancel)
+    }
+}
+
+const BLUE_PNG: &str = "http://example.test/blue.png";
+
+/// An engine whose worker pool and queue are full of hanging image fetches (4 views of 6 images
+/// each: 24 jobs for 4 workers and 16 queue slots; the views are returned, they must live as
+/// long as the test needs the pool full), a fetcher for more views of it (`blue.png` answers
+/// at once) and the gate of the hanging fetches.
+fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
+    let mock = Arc::new(MockFetcher::new());
+    let red = png(2, 2, RED);
+    for f in 0..4 {
+        for i in 0..6 {
+            let url = format!("http://example.test/slow{f}-{i}.png");
+            mock.respond(&url, 200, &[("Content-Type", "image/png")], &red);
+        }
+    }
+    mock.respond(
+        BLUE_PNG,
+        200,
+        &[("Content-Type", "image/png")],
+        &png(2, 2, BLUE),
+    );
+    let slow = Arc::new(SlowPaths {
+        mock: mock.clone(),
+        open: AtomicBool::new(false),
+    });
+    let engine = Engine::new(EngineConfig::default());
+    let mut fillers: Vec<View> = (0..4)
+        .map(|f| {
+            let mut v = view_on(&engine, slow.clone());
+            let imgs: String = (0..6)
+                .map(|i| block_img(&format!("http://example.test/slow{f}-{i}.png")))
+                .collect();
+            v.load_html(&img_page(&imgs), u("http://example.test/"));
+            v
+        })
+        .collect();
+    // Jobs the queue refused before the workers took theirs are submitted again by the
+    // fillers' pumps until the queue is full.
+    let fill = Instant::now();
+    while fill.elapsed() < Duration::from_millis(400) {
+        for v in &mut fillers {
+            v.pump(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        fillers
+            .iter()
+            .map(View::pending_subresources)
+            .sum::<usize>(),
+        24
+    );
+    (engine, slow, mock, fillers)
+}
+
+fn view_on(engine: &Engine, fetcher: Arc<dyn Fetcher>) -> View {
+    engine.create_view_with(
+        ViewConfig {
+            width: 100,
+            height: 60,
+            scale_factor: 1.0,
+        },
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(fetcher),
+            policy: None,
+        },
+    )
+}
+
+/// Pumps `v` on the real clock for `ms` milliseconds, keeping its events.
+fn pump_for(v: &mut View, ms: u64, events: &mut Vec<ViewEvent>) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(ms) {
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A page image the engine's full worker queue refuses waits (pending, holding `LoadFinished`)
+/// instead of failing for good, and loads once the pool has room.
+#[test]
+fn a_page_image_the_full_pool_refuses_loads_once_the_pool_has_room() {
+    let (engine, slow, mock, _fillers) = full_engine();
+    let mut v = view_on(&engine, slow.clone());
+    v.load_html(&img_page(&block_img(BLUE_PNG)), u("http://example.test/"));
+    let mut events = v.drain_events();
+    pump_for(&mut v, 500, &mut events);
+    assert_eq!(requests_for(&mock, BLUE_PNG), 0);
+    assert_eq!(v.pending_subresources(), 1);
+    assert_eq!(v.image_stats().failed, 0);
+    assert_eq!(finished(&events), 0);
+    assert_px(&v.render(), WHITE);
+    // The burst ends: the refused image is submitted again and arrives.
+    slow.open.store(true, Ordering::SeqCst);
+    pump_until(&mut v, |v| v.pending_subresources() == 0);
+    events.extend(v.drain_events());
+    assert_eq!(finished(&events), 1);
+    assert_eq!(requests_for(&mock, BLUE_PNG), 1);
+    assert_eq!((v.image_stats().decoded, v.image_stats().failed), (1, 0));
+    assert_px(&v.render(), BLUE);
+}
+
+/// The images of a document that wait for the full pool fail together once the pump clock (the
+/// embedder's, here ahead of real time) passes the document's deadline, and the load finishes.
+#[test]
+fn a_page_image_fails_when_the_pool_stays_full_past_the_pump_clock_deadline() {
+    let (engine, slow, mock, _fillers) = full_engine();
+    let mut v = view_on(&engine, slow.clone());
+    let imgs = format!(
+        "{}{}",
+        block_img(BLUE_PNG),
+        block_img("http://example.test/b2.png")
+    );
+    v.load_html(&img_page(&imgs), u("http://example.test/"));
+    let t = Instant::now() + Duration::from_secs(3600);
+    let mut events = v.drain_events();
+    v.pump(t);
+    v.pump(t + Duration::from_secs(9));
+    events.extend(v.drain_events());
+    assert_eq!(v.pending_subresources(), 2);
+    assert_eq!(finished(&events), 0);
+    v.pump(t + Duration::from_secs(10));
+    events.extend(v.drain_events());
+    assert_eq!(v.pending_subresources(), 0);
+    assert_eq!(v.image_stats().failed, 2);
+    assert_eq!(finished(&events), 1);
+    assert_eq!(requests_for(&mock, BLUE_PNG), 0);
+    // Later room in the pool does not bring them back.
+    slow.open.store(true, Ordering::SeqCst);
+    pump_for(&mut v, 200, &mut events);
+    assert_eq!(requests_for(&mock, BLUE_PNG), 0);
+    assert_px(&v.render(), WHITE);
+}
+
+/// `View::stop` gives up an image that waits for the full pool: it stays broken and is never
+/// requested.
+#[test]
+fn stop_gives_up_an_image_waiting_for_the_full_pool() {
+    let (engine, slow, mock, _fillers) = full_engine();
+    let mut v = view_on(&engine, slow.clone());
+    v.load_html(&img_page(&block_img(BLUE_PNG)), u("http://example.test/"));
+    v.pump(Instant::now());
+    v.drain_events();
+    assert_eq!(v.pending_subresources(), 1);
+    v.stop();
+    assert_eq!(v.pending_subresources(), 0);
+    assert_eq!(finished(&v.drain_events()), 1);
+    slow.open.store(true, Ordering::SeqCst);
+    let mut events = Vec::new();
+    pump_for(&mut v, 300, &mut events);
+    assert_eq!(requests_for(&mock, BLUE_PNG), 0);
+    assert_eq!(v.image_stats().failed, 1);
+}
+
+/// A frame's image the full pool refuses waits like the page's (counted in
+/// `pending_subresources`) and loads once the pool has room.
+#[test]
+fn a_frames_image_the_full_pool_refuses_loads_once_the_pool_has_room() {
+    let (engine, slow, mock, _fillers) = full_engine();
+    let mut v = view_on(&engine, slow.clone());
+    let frame = format!(
+        "<style>body{{margin:0}}</style>{}",
+        block_img(BLUE_PNG).replace('"', "'")
+    );
+    v.load_html(
+        &img_page(&format!(
+            "<iframe srcdoc=\"{frame}\" style=\"border:0;width:50px;height:50px;display:block\">\
+             </iframe>"
+        )),
+        u("http://example.test/"),
+    );
+    let mut events = v.drain_events();
+    pump_for(&mut v, 500, &mut events);
+    assert_eq!(requests_for(&mock, BLUE_PNG), 0);
+    assert_eq!(v.pending_subresources(), 1);
+    assert_eq!(finished(&events), 0);
+    assert_px(&v.render(), WHITE);
+    slow.open.store(true, Ordering::SeqCst);
+    pump_until(&mut v, |v| v.pending_subresources() == 0);
+    events.extend(v.drain_events());
+    assert_eq!(finished(&events), 1);
+    assert_eq!(requests_for(&mock, BLUE_PNG), 1);
+    assert_px(&v.render(), BLUE);
+}

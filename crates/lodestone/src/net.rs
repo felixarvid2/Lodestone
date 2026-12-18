@@ -12,6 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::referrer::NavReferrer;
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
@@ -182,6 +183,117 @@ impl fmt::Display for SubmitError {
             SubmitError::Busy => "network busy: too many queued requests",
             SubmitError::Stopped => "network workers stopped",
         })
+    }
+}
+
+/// How long a fetch the full worker queue refused waits before it is submitted again (see
+/// [`PoolWait`]).
+pub(crate) const POOL_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// How long one document's queued fetches of one kind (sheets, images, fonts) may wait for the
+/// engine's full worker queue, from its first refusal with no job of theirs accepted since:
+/// then every one still queued fails at once (one bound per document and kind, whatever the
+/// number of its queued fetches or refusals).
+pub(crate) const MAX_POOL_WAIT: Duration = Duration::from_secs(10);
+
+/// What `PoolWait::poll` asks the loader to do.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PoolPoll {
+    /// Nothing waits for the pool.
+    Idle,
+    /// The deadline passed: fail every queued fetch (the wait is over).
+    Expired,
+    /// Submit the queue again (the next retry is already scheduled).
+    Retry,
+    /// Not yet.
+    Wait,
+}
+
+/// A document loader's wait for the engine's full worker queue (its sheets, its images, its
+/// fonts). The loader's `dispatch` reports each submission ([`PoolWait::accepted`],
+/// [`PoolWait::refused`]) and keeps refused fetches queued, in order; `View::pump` polls it
+/// with its `now`. Every time here is a pump's `now` (the embedder's clock): a refusal is
+/// stamped by the first poll that sees it (the first refusal wakes the hub so that poll comes,
+/// also when the refusal happens in a rendering update after the pump computed its wakeup),
+/// never by the real-time clock.
+#[derive(Debug, Default)]
+pub(crate) struct PoolWait {
+    /// A refusal came after the last accepted job and fetches stay queued.
+    waiting: bool,
+    /// The pump time of the first poll after that refusal: the deadline is this plus
+    /// [`MAX_POOL_WAIT`]. `None` until stamped (or after an accepted job, until the next poll).
+    since: Option<Instant>,
+    /// When to submit the queue again (`None` until stamped).
+    retry_at: Option<Instant>,
+}
+
+impl PoolWait {
+    /// The pool took a job: the deadline counts from the next refusal, so a slow but moving pool
+    /// does not fail the fetches still queued.
+    pub(crate) fn accepted(&mut self) {
+        self.since = None;
+    }
+
+    /// The full queue refused a job (the loader put it back at the front of its queue). The
+    /// first refusal of a wait wakes the hub, so a pump stamps it and returns the retry time;
+    /// a refusal outside the spaced retries neither moves nor shortens the deadline.
+    pub(crate) fn refused(&mut self, hub: &WakeHub) {
+        if !self.waiting {
+            self.waiting = true;
+            hub.wake();
+        }
+    }
+
+    /// The end of a dispatch: `refused_last` says whether its last submission was refused
+    /// (`None`: it tried none), `queue_empty` whether anything stays queued. What stays queued
+    /// after an accepted job waits for the document's own running fetches, not for the pool.
+    pub(crate) fn settle(&mut self, refused_last: Option<bool>, queue_empty: bool) {
+        if queue_empty || refused_last == Some(false) {
+            *self = PoolWait::default();
+        }
+    }
+
+    /// Forgets the wait (the queue was dropped).
+    pub(crate) fn clear(&mut self) {
+        *self = PoolWait::default();
+    }
+
+    /// Stamps a refusal not yet stamped with `now`.
+    fn stamp(&mut self, now: Instant) {
+        if self.waiting {
+            self.since.get_or_insert(now);
+            self.retry_at.get_or_insert(now + POOL_RETRY_DELAY);
+        }
+    }
+
+    /// What to do at the pump time `now`: retries are spaced by [`POOL_RETRY_DELAY`] from the
+    /// pump that made them, so they stay spaced even if pumps are not.
+    pub(crate) fn poll(&mut self, now: Instant) -> PoolPoll {
+        if !self.waiting {
+            return PoolPoll::Idle;
+        }
+        self.stamp(now);
+        if self.since.is_some_and(|since| now >= since + MAX_POOL_WAIT) {
+            self.clear();
+            return PoolPoll::Expired;
+        }
+        if self.retry_at.is_some_and(|at| now >= at) {
+            // Set first: a refusal by this retry asks for no extra pump, the wakeup covers it.
+            self.retry_at = Some(now + POOL_RETRY_DELAY);
+            return PoolPoll::Retry;
+        }
+        PoolPoll::Wait
+    }
+
+    /// When to poll again after a poll at `now` and the dispatch it led to (`None`: nothing
+    /// waits). A wait the dispatch started (a job accepted, the next refused) is stamped with
+    /// `now` too. While fetches stay queued the deadline is checked even if only the document's
+    /// own running fetches hold them back.
+    pub(crate) fn next(&mut self, now: Instant) -> Option<Instant> {
+        self.stamp(now);
+        let since = self.since.filter(|_| self.waiting)?;
+        let deadline = since + MAX_POOL_WAIT;
+        Some(self.retry_at.map_or(deadline, |at| at.min(deadline)))
     }
 }
 
@@ -827,5 +939,31 @@ pub(crate) fn opaque_page_record(
         encoded_body_size: 0,
         decoded_body_size: 0,
         ..record
+    }
+}
+
+/// An engine pool whose 4 workers and 16 queue slots all hold jobs that wait for `gate` (unit
+/// tests of the loaders' waits for a full pool).
+#[cfg(test)]
+pub(crate) fn full_pool(gate: &Arc<AtomicBool>) -> Arc<WorkerPool> {
+    let pool = Arc::new(WorkerPool::new());
+    let mut settled = false;
+    loop {
+        let gate = Arc::clone(gate);
+        let job: Job = Box::new(move || {
+            while !gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        match pool.try_submit(job) {
+            Ok(()) => {}
+            // Full once every worker has taken its job (they start on the first one).
+            Err(SubmitError::Busy) if settled => return pool,
+            Err(SubmitError::Busy) => {
+                std::thread::sleep(Duration::from_millis(50));
+                settled = true;
+            }
+            Err(e) => panic!("{e}"),
+        }
     }
 }
