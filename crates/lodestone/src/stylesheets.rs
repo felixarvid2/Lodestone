@@ -214,8 +214,12 @@ pub(crate) struct SheetCache {
     pub(crate) timings: Vec<lode_js::dom::ResourceTiming>,
     /// URLs the resource policy blocked and that [`author_sheets`] has not reported yet.
     blocked: Vec<Url>,
-    /// The document URL: the initiator of worker requests.
+    /// The document URL: what the policy checks (CSP, mixed content) and the referrer of
+    /// worker requests see.
     document_url: Url,
+    /// The document's real origin (see [`SheetCache::set_origin`]), the initiator of every
+    /// sheet request, inline or on a worker.
+    initiator: lode_net::Origin,
     net: Option<SheetNet>,
     /// Identifies this page's results among those of earlier pages of the view.
     generation: u64,
@@ -265,6 +269,7 @@ impl SheetCache {
             timings: Vec::new(),
             blocked: Vec::new(),
             document_url: document_url.clone(),
+            initiator: lode_net::Origin::of(document_url),
             net,
             generation: next_generation(),
             cancel: CancelToken::new(),
@@ -288,6 +293,14 @@ impl SheetCache {
     /// through the page's channel, see `frames::FrameSet::apply_sheet`).
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Makes `origin` (the document's real origin, opaque for a sandboxed frame without
+    /// `allow-same-origin`) the initiator of the sheet requests instead of the document URL's
+    /// origin: an opaque one sends `Origin: null` on `<link crossorigin>` requests, which must
+    /// then pass a CORS check, and no `no-cors` sheet is origin-clean for it.
+    pub(crate) fn set_origin(&mut self, origin: lode_net::Origin) {
+        self.initiator = origin;
     }
 
     /// Lets the cache fetch `http(s)` sheets on the worker pool (a frame document's, whose
@@ -430,7 +443,7 @@ impl SheetCache {
                 self.cancel.clone(),
                 (self.generation, net.top_level.clone()),
                 (
-                    self.document_url.clone(),
+                    (self.document_url.clone(), self.initiator.clone()),
                     (next.url.clone(), next.cors),
                     next.fetch_url,
                     next.referrer,
@@ -921,7 +934,8 @@ impl Loader<'_, '_> {
             return self.cache.start((url, cors), fetch_url, referrer);
         }
         let policy = self.services.policy.map(|p| &**p);
-        if !policy_allows(policy, doc, &fetch_url, false, cors) {
+        let initiator = self.cache.initiator.clone();
+        if !policy_allows(policy, (doc, &initiator), &fetch_url, false, cors) {
             return Fetched::Blocked;
         }
         let (bytes, final_url, clean, timing) = match fetch_url.scheme() {
@@ -949,7 +963,7 @@ impl Loader<'_, '_> {
                 match fetch_network_body(
                     fetcher.as_ref(),
                     policy,
-                    (doc, self.services.top_level_url.unwrap_or(doc)),
+                    (doc, &initiator, self.services.top_level_url.unwrap_or(doc)),
                     &fetch_url,
                     Some(remaining),
                     (CancelToken::new(), referrer, cors),
@@ -987,6 +1001,7 @@ impl Loader<'_, '_> {
         if url.as_str().len() > lode_js::dom::navigation::MAX_URL_BYTES {
             return Fetched::Failed;
         }
+        let doc = (doc, &self.cache.initiator);
         if !policy_allows(self.services.policy.map(|p| &**p), doc, url, false, cors) {
             return Fetched::Blocked;
         }
@@ -1018,7 +1033,7 @@ fn loaded(bytes: &[u8], mut final_url: Url, clean: bool) -> Fetched {
 /// Whether the embedder's resource policy lets the page load `url`.
 fn policy_allows(
     policy: Option<&dyn ResourcePolicy>,
-    document_url: &Url,
+    (document_url, initiator): (&Url, &lode_net::Origin),
     url: &Url,
     redirected: bool,
     cors: CrossOrigin,
@@ -1030,33 +1045,43 @@ fn policy_allows(
         url: url.clone(),
         destination: Destination::Style,
         document_url: document_url.clone(),
-        initiator: lode_net::Origin::of(document_url),
+        initiator: initiator.clone(),
         redirected,
         mode: cors.request_mode(),
     };
     policy.resource_request(&request) == ResourceDecision::Allow
 }
 
-/// The job that fetches one sheet on a worker. `urls` is the document URL, the URL the page
-/// looked up and the URL to fetch (upgraded for mixed content).
+/// The job that fetches one sheet on a worker. `urls` is the document URL with the document's
+/// real origin, the URL the page looked up and the URL to fetch (upgraded for mixed content).
 fn sheet_job(
     fetcher: Arc<dyn Fetcher>,
     policy: Option<Arc<dyn ResourcePolicy>>,
     (hub, tx): (Arc<WakeHub>, Sender<SheetResult>),
     cancel: CancelToken,
     (generation, top_level): (u64, Option<Url>),
-    (document_url, (url, cors), fetch_url, referrer): (Url, Key, Url, NavReferrer),
+    ((document_url, initiator), (url, cors), fetch_url, referrer): (
+        (Url, lode_net::Origin),
+        Key,
+        Url,
+        NavReferrer,
+    ),
 ) -> Job {
     Box::new(move || {
         // A panicking fetcher or policy must not kill the worker or leave the sheet pending.
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            if !policy_allows(policy.as_deref(), &document_url, &fetch_url, false, cors) {
+            let doc = (&document_url, &initiator);
+            if !policy_allows(policy.as_deref(), doc, &fetch_url, false, cors) {
                 return SheetOutcome::Blocked;
             }
             match fetch_network_body(
                 &*fetcher,
                 policy.as_deref(),
-                (&document_url, top_level.as_ref().unwrap_or(&document_url)),
+                (
+                    &document_url,
+                    &initiator,
+                    top_level.as_ref().unwrap_or(&document_url),
+                ),
                 &fetch_url,
                 None,
                 (cancel.clone(), &referrer, cors),
@@ -1082,7 +1107,8 @@ fn sheet_job(
     })
 }
 
-/// Fetches an `http(s)` sheet for the document at `doc.0` in the page at `doc.1` through
+/// Fetches an `http(s)` sheet for the document at `doc.0` with the real origin `doc.1` (the
+/// initiator: opaque for a sandboxed frame) in the page at `doc.2` through
 /// `fetcher` (redirects followed, `policy` asked for every hop). `timeout` replaces the default total timeout. `Err(true)` when the resource policy
 /// blocked a redirect hop, `Err(false)` for any other failure (status, type, size, network).
 /// On success: the body, the final URL, the origin-clean flag ([`LoadedSheet::clean`]) and
@@ -1090,7 +1116,7 @@ fn sheet_job(
 fn fetch_network_body(
     fetcher: &dyn Fetcher,
     policy: Option<&dyn ResourcePolicy>,
-    (doc, top_level): (&Url, &Url),
+    (doc, initiator, top_level): (&Url, &lode_net::Origin, &Url),
     url: &Url,
     timeout: Option<Duration>,
     (cancel, referrer, cors): (CancelToken, &NavReferrer, CrossOrigin),
@@ -1100,7 +1126,7 @@ fn fetch_network_body(
     }
     let mut request = FetchRequest::new(url.clone(), Destination::Style);
     request.referrer_policy = referrer.policy;
-    request.initiator = Some(lode_net::Origin::of(doc));
+    request.initiator = Some(initiator.clone());
     request.top_level_url = Some(top_level.clone());
     // `<link crossorigin>`: `cors` mode (after the initiator is set).
     let mut request = cors.apply(request);
@@ -1115,7 +1141,7 @@ fn fetch_network_body(
     ctx.referrer_source = Some(&referrer.source);
     let mut hop_blocked = false;
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| {
-        if policy_allows(policy, doc, hop.to, true, cors) {
+        if policy_allows(policy, (doc, initiator), hop.to, true, cors) {
             HopDecision::Follow
         } else {
             hop_blocked = true;
@@ -1136,14 +1162,14 @@ fn fetch_network_body(
     // In `cors` mode the driver CORS-checked every cross-origin response (redirects included)
     // and failed the fetch otherwise. In `no-cors` mode one cross-origin URL anywhere in the
     // chain makes the response opaque, even if a later hop returns to the document's origin.
-    let doc_origin = lode_net::Origin::of(doc);
-    let clean = !doc_origin.is_opaque()
+    // An opaque initiator (a sandboxed frame) gets no clean sheet at all.
+    let clean = !initiator.is_opaque()
         && (cors.is_cors()
             || response
                 .chain
                 .iter()
                 .chain([&response.url])
-                .all(|u| lode_net::Origin::of(u) == doc_origin));
+                .all(|u| lode_net::Origin::of(u) == *initiator));
     let body = response.read_body().map_err(|_| false)?;
     let timing = Box::new(response.timing().clone());
     Ok((body, response.url, clean, timing))

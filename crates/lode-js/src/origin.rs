@@ -207,6 +207,16 @@ pub(crate) fn script_path(ctx: &Context) -> Option<PathBuf> {
     origins(ctx)?.path_for(&location)
 }
 
+/// The source path for the code of an event handler content attribute whose value has the
+/// origin `location`: none for a muted one (it is not given a position at all, and asking
+/// would mark a muted script as having run).
+pub(crate) fn handler_path(ctx: &Context, location: &ScriptLocation) -> Option<PathBuf> {
+    if location.muted {
+        return None;
+    }
+    origins(ctx)?.path_for(location)
+}
+
 /// The source path for a module whose own URL (its `import.meta.url`) is `url`, parsed now:
 /// the muted path while a muted script's location is in effect (as for a classic script), else
 /// the module's URL, not muted. A module's source is fetched with CORS (or is inline in, or a

@@ -1103,7 +1103,7 @@ impl Page {
                 policy: self.policy.as_ref(),
                 referrer_policy: self.referrer_policy,
                 chain: &chain,
-                origins: &chain,
+                origins: std::slice::from_ref(&self.origin),
                 depth: 0,
                 path: &[],
                 window: self.window.as_ref().map(windows::WindowHandle::id),
@@ -1950,7 +1950,8 @@ impl View {
         run.hidden = self.hidden;
         run.max_touch = self.max_touch;
         run.online = self.online;
-        page.subframes.run_scripts(now, &mut run);
+        run.allow_file = page.frame_env.allow_file;
+        page.subframes.run_scripts(&page.document, now, &mut run);
         if run.skipped {
             run.next_wakeup = Some(now);
         }

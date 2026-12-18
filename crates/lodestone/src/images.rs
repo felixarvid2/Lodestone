@@ -134,6 +134,10 @@ pub(crate) struct ImageNet {
     /// of the document resolve in it, synchronously. `None`: `blob:` images fail.
     /// The store comes with the document's real origin, the requester of every lookup.
     pub(crate) blobs: Option<(lode_net::blob::SharedBlobStore, Origin)>,
+    /// The document's real origin, the initiator of its requests (`Origin: null` and CORS
+    /// checks against an opaque origin for a sandboxed frame without `allow-same-origin`);
+    /// `None`: the origin of the document URL.
+    pub(crate) origin: Option<Origin>,
 }
 
 /// A worker's answer for one image URL.
@@ -211,8 +215,11 @@ pub(crate) struct PageImages {
     pub backgrounds: lode_paint::BackgroundImages,
     /// The document's Referrer Policy (see the `referrer` module).
     referrer_policy: ReferrerPolicy,
-    /// The document URL: the initiator of the policy checks.
+    /// The document URL: what the policy checks (CSP, mixed content) and the referrer see.
     document_url: Url,
+    /// The document's real origin ([`ImageNet::origin`], else the document URL's): the
+    /// initiator of every request and of the embedder policy's [`ResourceRequest`]s.
+    initiator: Origin,
     /// The document base URL `src` values resolve against.
     base: Url,
     allow_file: bool,
@@ -326,6 +333,10 @@ pub(crate) fn load_with_policy(
         inline_revision: 0,
         stats: ImageStats::default(),
         document_url: document_url.clone(),
+        initiator: net
+            .as_ref()
+            .and_then(|n| n.origin.clone())
+            .unwrap_or_else(|| Origin::of(document_url)),
         base: base.clone(),
         allow_file,
         resources: HashMap::new(),
@@ -942,11 +953,11 @@ impl PageImages {
         } else {
             url.clone()
         };
-        let document_url = &self.document_url;
-        let allowed = policy_allows(policy.as_ref(), document_url, &first, false, cors)
+        let doc = (&self.document_url, &self.initiator);
+        let allowed = policy_allows(policy.as_ref(), doc, &first, false, cors)
             && self.hops.get(key).is_none_or(|hops| {
                 hops.iter()
-                    .all(|hop| policy_allows(policy.as_ref(), document_url, hop, true, cors))
+                    .all(|hop| policy_allows(policy.as_ref(), doc, hop, true, cors))
             });
         if !allowed && self.refused.insert(key.clone()) {
             self.blocked.push(url.clone());
@@ -987,7 +998,13 @@ impl PageImages {
         // The page's CSP (`img-src`, `blob:` only by an explicit scheme source) and the
         // embedder's policy.
         if let Some(policy) = self.net.as_ref().and_then(|n| n.policy.as_ref())
-            && !policy_allows(policy.as_ref(), &self.document_url, url, false, cors)
+            && !policy_allows(
+                policy.as_ref(),
+                (&self.document_url, &self.initiator),
+                url,
+                false,
+                cors,
+            )
         {
             self.blocked.push(url.clone());
             return None;
@@ -1092,7 +1109,7 @@ impl PageImages {
                 token.clone(),
                 (self.generation, request),
                 (
-                    self.document_url.clone(),
+                    (self.document_url.clone(), self.initiator.clone()),
                     net.top_url.clone(),
                     (next.url.clone(), next.cors),
                     next.fetch_url,
@@ -1142,7 +1159,7 @@ pub(crate) fn decode_limits(decoded_bytes: u64) -> ImageLimits {
 
 fn policy_allows(
     policy: &dyn ResourcePolicy,
-    document_url: &Url,
+    (document_url, initiator): (&Url, &Origin),
     url: &Url,
     redirected: bool,
     cors: CrossOrigin,
@@ -1151,23 +1168,24 @@ fn policy_allows(
         url: url.clone(),
         destination: Destination::Image,
         document_url: document_url.clone(),
-        initiator: Origin::of(document_url),
+        initiator: initiator.clone(),
         redirected,
         mode: cors.request_mode(),
     };
     policy.resource_request(&request) == ResourceDecision::Allow
 }
 
-/// The job that fetches and decodes one image on a worker. `urls` is the document URL, the URL
-/// the page looked up and the URL to fetch (upgraded for mixed content).
+/// The job that fetches and decodes one image on a worker. `urls` is the document URL with the
+/// document's real origin, the URL the page looked up and the URL to fetch (upgraded for mixed
+/// content).
 fn fetch_job(
     fetcher: Arc<dyn Fetcher>,
     policy: Option<Arc<dyn ResourcePolicy>>,
     (hub, tx): (Arc<WakeHub>, Sender<ImageResult>),
     cancel: CancelToken,
     (generation, request): (u64, u64),
-    (document_url, top_url, (url, cors), fetch_url, referrer_policy): (
-        Url,
+    ((document_url, initiator), top_url, (url, cors), fetch_url, referrer_policy): (
+        (Url, Origin),
         Option<Url>,
         Key,
         Url,
@@ -1181,7 +1199,7 @@ fn fetch_job(
             fetch_image(
                 &*fetcher,
                 policy.as_deref(),
-                (&document_url, top_url.as_ref()),
+                (&document_url, &initiator, top_url.as_ref()),
                 (&fetch_url, cors),
                 referrer_policy,
                 &cancel,
@@ -1216,24 +1234,25 @@ fn fetch_job(
 /// Fetches `url` (redirects followed under the policy of every hop), reads the body under
 /// `MAX_IMAGE_BYTES` and decodes it. A non-2xx status, a read error and an undecodable body
 /// (a non-image, a corrupt or oversized image) are failures; the type is by signature, the
-/// `Content-Type` is not trusted.
+/// `Content-Type` is not trusted. `initiator` is the document's real origin (opaque for a
+/// sandboxed frame: `Origin: null`, and no response is same-origin with it).
 fn fetch_image(
     fetcher: &dyn Fetcher,
     policy: Option<&dyn ResourcePolicy>,
-    (document_url, top_url): (&Url, Option<&Url>),
+    (document_url, initiator, top_url): (&Url, &Origin, Option<&Url>),
     (url, cors): (&Url, CrossOrigin),
     referrer_policy: ReferrerPolicy,
     cancel: &CancelToken,
     decode: &ImageLimits,
 ) -> (u64, ImageOutcome) {
     if let Some(policy) = policy
-        && !policy_allows(policy, document_url, url, false, cors)
+        && !policy_allows(policy, (document_url, initiator), url, false, cors)
     {
         return (0, ImageOutcome::Blocked);
     }
     let mut request = FetchRequest::new(url.clone(), Destination::Image);
     request.referrer_policy = referrer_policy;
-    request.initiator = Some(Origin::of(document_url));
+    request.initiator = Some(initiator.clone());
     // `<img crossorigin>`: `cors` mode (after the initiator is set).
     let mut request = cors.apply(request);
     request.top_level_url = Some(top_url.unwrap_or(document_url).clone());
@@ -1246,7 +1265,7 @@ fn fetch_image(
     ctx.referrer_source = Some(document_url);
     let mut hop_blocked = false;
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| match policy {
-        Some(p) if !policy_allows(p, document_url, hop.to, true, cors) => {
+        Some(p) if !policy_allows(p, (document_url, initiator), hop.to, true, cors) => {
             hop_blocked = true;
             HopDecision::Deny
         }
@@ -1280,13 +1299,13 @@ fn fetch_image(
         Ok(image) => {
             // A successful CORS request has already passed lode-net's checks.
             // For no-cors require the entire redirected chain to be same-origin.
-            let origin = Origin::of(document_url);
+            // An opaque initiator is same-origin with no URL.
             let clean = cors.is_cors()
                 || response
                     .chain
                     .iter()
                     .chain([&response.url])
-                    .all(|u| origin.same_origin(&Origin::of(u)));
+                    .all(|u| initiator.same_origin(&Origin::of(u)));
             let timing = Box::new(response.timing().clone());
             let hops = match response.chain.split_first() {
                 Some((_, rest)) => rest.iter().chain([&response.url]).cloned().collect(),
@@ -1571,6 +1590,7 @@ mod tests {
             tx,
             top_url: None,
             blobs: None,
+            origin: None,
         };
         let html: String = names.iter().map(|n| format!("<img src=\"{n}\">")).collect();
         let doc = lode_html::parse(&format!("<body>{html}"));

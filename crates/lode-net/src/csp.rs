@@ -29,6 +29,7 @@
 
 use url::Url;
 
+use crate::origin::Origin;
 use crate::request::Destination;
 
 /// Longest header or `<meta content>` value that is parsed; a longer one is a block-all policy.
@@ -987,18 +988,28 @@ impl Csp {
     }
 
     /// CSP 3 §6.4.2 "Does frame-ancestors allow navigation": whether every `frame-ancestors`
-    /// list allows every URL of `ancestors` (the embedding documents, the parent first or last,
-    /// the order does not matter) to embed `document`, the framed document's own URL (what
-    /// `'self'` and scheme-less sources are relative to). An ancestor is matched by its origin,
-    /// so the path of a source expression only matches an ancestor whose origin has that path
-    /// (never, for `http(s)`); an ancestor that is not `http(s)` (`data:`, `about:`) matches
-    /// only a `*` of the same scheme or an explicit scheme source. No list: always allowed.
-    /// Bounded by the caps: at most [`MAX_POLICIES`] + 1 lists of [`MAX_SOURCES`] sources.
-    pub fn allows_ancestors(&self, document: &Url, ancestors: &[Url]) -> bool {
+    /// list allows every origin of `ancestors` (the embedding documents' real origins, the
+    /// parent first or last, the order does not matter) to embed `document`, the framed
+    /// document's own URL (what `'self'` and scheme-less sources are relative to). The spec
+    /// parses the ancestor origin's ASCII serialization as a URL and matches that: a tuple
+    /// origin matches as its `scheme://host:port/` URL (so the path of a source expression never
+    /// matches), and an opaque origin (a sandboxed document without `allow-same-origin`, `data:`,
+    /// a `load_html` page) serializes as `null`, which is no URL and matches no source
+    /// expression, `'self'` and `*` included. No list: always allowed. Bounded by the caps: at
+    /// most [`MAX_POLICIES`] + 1 lists of [`MAX_SOURCES`] sources.
+    pub fn allows_ancestors(&self, document: &Url, ancestors: &[Origin]) -> bool {
+        let urls: Vec<Option<Url>> = ancestors
+            .iter()
+            .map(|o| {
+                (!o.is_opaque())
+                    .then(|| Url::parse(&o.ascii_serialization()).ok())
+                    .flatten()
+                    .map(|u| origin_of_url(&u))
+            })
+            .collect();
         self.ancestors.iter().all(|list| {
-            ancestors
-                .iter()
-                .all(|a| list.matches(&origin_of_url(a), document, false))
+            urls.iter()
+                .all(|a| a.as_ref().is_some_and(|a| list.matches(a, document, false)))
         })
     }
 
@@ -1576,7 +1587,7 @@ mod tests {
     }
 
     fn ancestors(c: &Csp, doc: &str, chain: &[&str]) -> bool {
-        let chain: Vec<Url> = chain.iter().map(|s| u(s)).collect();
+        let chain: Vec<Origin> = chain.iter().map(|s| Origin::of(&u(s))).collect();
         c.allows_ancestors(&u(doc), &chain)
     }
 
@@ -1626,16 +1637,26 @@ mod tests {
             doc,
             &[page]
         ));
-        // Opaque ancestors only match `data:` or nothing else.
-        assert!(!ancestors(
-            &csp("frame-ancestors *"),
-            doc,
-            &["data:text/html,x"]
-        ));
-        assert!(ancestors(
-            &csp("frame-ancestors data:"),
-            doc,
-            &["data:text/html,x"]
+        // An opaque ancestor (`data:`, a sandboxed document) serializes as `null`: it matches
+        // no source, not even `*`, a scheme source or `'self'` of the framed document's origin.
+        for list in ["*", "data:", "'self'", "https:", "https://a.test"] {
+            let c = csp(&format!("frame-ancestors {list}"));
+            assert!(!ancestors(&c, doc, &["data:text/html,x"]), "{list}");
+            assert!(
+                !c.allows_ancestors(&u("https://a.test/f"), &[Origin::opaque()]),
+                "{list}"
+            );
+            assert!(
+                !c.allows_ancestors(
+                    &u("https://a.test/f"),
+                    &[Origin::of(&u("https://a.test/")), Origin::opaque()]
+                ),
+                "{list}"
+            );
+        }
+        assert!(csp("frame-ancestors 'self'").allows_ancestors(
+            &u("https://a.test/f"),
+            &[Origin::of(&u("https://a.test/p"))]
         ));
         // Every policy must allow; the first duplicate directive counts.
         let c = Csp::parse_headers([

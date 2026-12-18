@@ -845,7 +845,18 @@ documents is not consulted, by design).
   `Access-Control-Allow-Origin`, `*` only without credentials, else the byte-equal origin; with credentials
   `include` also `Access-Control-Allow-Credentials: true`), otherwise the load fails. A cross-origin redirect
   from a cross-origin URL makes later hops send `Origin: null`; a redirect to a URL with credentials fails;
-  `same-origin` mode fails cross-origin URLs and hops; a `cors` request without an initiator fails. Credentials
+  `same-origin` mode fails cross-origin URLs and hops; a `cors` request without an initiator fails. The
+  initiator of a frame document's images, fonts, sheets and frames is the document's real origin, not
+  its URL's: a frame with an opaque origin (a `sandbox` without `allow-same-origin`, `data:`, or a
+  `srcdoc` / `about:blank` / `blob:` document that inherits an opaque origin) sends `Origin: null`, and
+  even a URL of the origin its URL has is cross-origin to it (`*` or `null` must answer, no cookies in
+  `same-origin` credentials mode, no `no-cors` image or sheet is origin-clean), and
+  `X-Frame-Options: SAMEORIGIN` refuses a frame such a document embeds. Unchanged on purpose: CSP
+  `'self'`, mixed content and the referrer still use the document URL (the policy's self-origin, as
+  browsers do for sandboxed documents); a script in an opaque document has no network client at all
+  (no `fetch()`, XHR, external scripts or modules: stricter than browsers, which would send
+  `Origin: null`); and an opaque document's canvas treats every non-`data:` image as tainted, even a
+  CORS-approved one (stricter). Credentials
   mode `omit` (and `same-origin` towards another origin) sends and stores no cookies, on top of the cookie
   jar's own third-party policy. The CORS origin and credentials checks cap each value at
   `lode_net::cors::MAX_CORS_VALUE_BYTES` (1024 bytes). Script Fetch also checks preflight
@@ -1083,7 +1094,11 @@ paragraph below); further URLs wait in a queue of
 Planned, for the phases that need them:
 
 - Enforce opaque origin checks for all remaining subresource types. A `load_html`
-  document has an opaque origin regardless of its base URL.
+  document has an opaque origin regardless of its base URL, but the top-level page's own
+  image, sheet, font and favicon requests still use its base URL's origin as initiator. Its
+  `<iframe>` requests already carry its opaque origin: they are cross-site for cookies and
+  `X-Frame-Options: SAMEORIGIN` refuses them even from its base URL's origin; its frames'
+  subresources use their own real origin (see CORS above).
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
 - Full private browsing support, including the embedder transport, HTTP cache and cookie jar.
 - Script isolation (phase 7)
@@ -1205,9 +1220,13 @@ its CSP and its Referrer Policy (it cannot widen them; its own `<meta>` policies
 honoured unless the response has a `frame-ancestors` directive, which then supersedes them (CSP 3
 section 6.4.2). `frame-ancestors` comes from `Content-Security-Policy` response headers only (a
 `<meta>` one is dropped by the parser) and must allow every embedding document, from the page
-down to the parent: each ancestor is matched by its origin (a `srcdoc` or `about:blank` ancestor
-stands for its parent's), `'self'` is the framed document's own origin, a source with a path
-never matches, and a `data:` ancestor matches only an explicit `data:` source. A blocked frame
+down to the parent: each ancestor is matched by its real origin (a `srcdoc` or `about:blank`
+ancestor has its parent's), `'self'` is the framed document's own origin, a source with a path
+never matches. An opaque ancestor (a `sandbox` without `allow-same-origin`, `data:`, a
+`load_html` page, or a document inheriting such an origin) serializes as `null`, which CSP 3
+parses as no URL: it matches no source at all, `'self'`, `*` and scheme sources included, so
+such an ancestor is always refused by a `frame-ancestors` list (as `X-Frame-Options:
+SAMEORIGIN` refuses it). A blocked frame
 makes its request (the policy is in the response) but is never parsed, and is reported with
 `ResourceBlocked`. A header over the size cap, a policy with too many directives and a directive
 with too many sources all fail closed (`'none'`), and the 17th and later policies of a response
@@ -1245,7 +1264,25 @@ never one derived from a document URL. Messages to a window that is gone (its fr
 its document replaced), that runs no scripts, or that fail the check are dropped. Caps: 256
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
-document has loaded.
+document has loaded (once, after the frame document's own `load`). A frame document's own
+`load` event waits for its scripts and for all its stylesheets: right before deciding it, after
+its scripts ran in that pump and outside any script run, the frame starts the fetches of the
+sheets its document refers to that its cache has not seen (`FrameDoc::start_sheets`: a `<link>`
+its scripts inserted or changed, the `@import`s of a sheet that arrived), under the policy in
+force (a `<meta>` CSP a script inserted) and the current `<base>`; nothing is applied or
+restyled there (the next `sync_frames` collects and restyles), and `load` fires only when none
+is pending (`FrameScript::fire_load`). It does not wait for its images and fonts. The page's own
+`load` and `LoadFinished` already waited for a link a parser-run script or a
+`DOMContentLoaded` listener inserts and for `@import`s, since its rendering update (which
+collects its sheets) runs before `pump` decides them. A page with nothing pending fires `load`
+at its commit, before a 0 ms timer runs (HTML allows this order), so a link such a timer inserts
+does not hold it. Not checked: a link a page idle callback (`requestIdleCallback`) inserts in
+the pump whose arrivals settle the page's last subresource (no rendering update runs between
+`idle_scripts` and the check). A pending sheet holds the frame's `load` event, and with it
+the page's `LoadFinished` (frame sheets count in `pending_subresources`), until it arrives,
+fails or is given up: at most the fetch's `lode_net::limits::TOTAL_TIMEOUT` (120 s) after it
+started, plus the pool-refusal deadline (10 s) if the full worker queue held it back first;
+`View::stop` gives it up at once.
 The frame's script services use the frame's own origin: the response URL's for `http(s)`, the
 owner's origin value (never one recomputed from a URL) for `srcdoc`, `about:blank` and `blob:`, a fresh
 opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `srcdoc` frame of a
@@ -1419,7 +1456,8 @@ Caps (a frame over a cap stays empty; no request is made for it):
   `pending_subresources` (`LoadFinished` waits for them). An Immediate-mode embedder gets the
   sheets a frame needs after its build only through `pump()`. The pool fetches use
   the frame's own CSP in force and the embedder's policy for the URL and every redirect hop,
-  mixed content, the frame's document URL as initiator, its Referrer Policy, the page as
+  mixed content, the frame document's URL for policy checks and its real origin as initiator
+  (opaque for a sandbox without `allow-same-origin`: `Origin: null`), its Referrer Policy, the page as
   top-level site, at most `MAX_CONCURRENT_FETCHES_PER_VIEW` running per frame document, the
   fetch cancelled when the frame goes away or by `View::stop`. So in `LoadMode::Deferred` no
   frame sheet makes a pump wait, whether a script inserts a link or a whole (`srcdoc`) frame.
@@ -1747,7 +1785,8 @@ Known remaining gaps (not fixed, by decision or scope):
 The sheet cache (`lodestone::stylesheets`) keeps, for every fetched sheet (links
 and imports), its text, its final URL after redirects and an origin-clean flag.
 A sheet is origin-clean when every URL of its redirect chain is same-origin with
-the document URL's origin in `no-cors` mode, or when it was fetched in `cors`
+the requesting document's origin (a frame's real origin; never for an opaque one)
+in `no-cors` mode, or when it was fetched in `cors`
 mode (`<link crossorigin>`), where the redirect driver CORS-checks every
 cross-origin response and fails the sheet otherwise. One cross-origin hop makes
 a `no-cors` sheet opaque even when a later hop returns to the document's origin.
@@ -2151,9 +2190,9 @@ Fetch's "get, decode, and split" (a comma inside a quoted string does not split)
 Timing's fixed 300 bytes instead of the real header length. A page with an opaque origin
 (`load_html`, error pages) still sends its base URL's origin as the initiator of image, sheet
 and font requests, so its entries are redacted entirely, whatever the check said. That
-redaction is at the top-level view's call site: frame loaders do not report entries yet, and
-whoever wires them up must pass the frame document's real origin (opaque for a sandboxed frame
-without `allow-same-origin`) instead of relying on the check alone.
+redaction is at the top-level view's call site. Frame loaders do not report entries yet; their
+requests already carry the frame document's real origin as initiator (opaque for a sandboxed
+frame without `allow-same-origin`), so the TAO check would see it.
 
 A view has 128 channel endpoints, up to 16 ports in a transfer and 1024 bytes per broadcast
 name. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
@@ -2943,7 +2982,28 @@ these facts:
     rules and budget, only for the root module, whose size and nesting limits, CSP hash and
     import scan see its own text) when the document's base URL, which it is reported under,
     is the document's URL; the modules it imports count from their own start. A script or
-    module another script inserts counts from its own start. Nothing rewrites text into a URL,
+    module another script inserts counts from its own start. An `on*` content attribute counts
+    from where its value starts in the document's source, under the document's URL, only when
+    the document parser created its element from the start tag's own attributes while parsing
+    a document the host displays (the tokenizer records the value's start, the tree builder
+    keeps it in a `Document` side table with the value it saw; not for fragments, `innerHTML`,
+    `DOMParser` documents, clones, adoption-agency copies or attributes merged into
+    `<html>`/`<body>`), the value is still that one (a write or removal forgets the
+    entry, freeing the element drops it, and ids carry a generation), and the value's stored
+    origin is known and not muted (never the location in effect when it is compiled, which is
+    lazy). It is compiled with `Function` first, exactly as before; only if that succeeds is a
+    located copy compiled: a script with the origin's source path holding the body behind
+    padding (the same budget) inside `({ anonymous: function (event) {` ... `\n}}).anonymous`.
+    Boa's `Function` stops a body at an unmatched `}` and drops the rest, so it does not prove
+    that the body cannot close the wrapper: the wrapped text is first parsed on its own and
+    accepted only as exactly that one expression statement with the function expression
+    spanning from the head's `function` to the tail's first `}`; anything else keeps the
+    `Function` result. Evaluating the statement runs no page code. The copy is a non-strict
+    function of the global scope named `anonymous` with `length` 1, like the `Function` one;
+    its `toString` shows the wrapper's source with the padding. Its code resolves to the
+    page's location like an inline script's (a muted script that registers it as its own
+    listener does not mute the page's markup), and a line-1 value left of column 33 (where the
+    wrapper's head ends) counts from its own start. Nothing rewrites text into a URL,
     so no function name and no `//# sourceURL=` comment (Boa ignores them; `eval` and
     `Function` frames show Boa's `eval at `/`unknown at ` with positions inside the string,
     also for code a muted script compiled, since Boa does not record who compiled it) can make
@@ -3015,7 +3075,8 @@ these facts:
     dispatch itself (for example `MAX_DISPATCH_DEPTH`) never stops the outer dispatch.
     Handler content attributes (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
     source size and nesting caps, and only when the page's CSP allows inline script (otherwise
-    one `ResourceBlocked` with `Destination::Script`). A listener that captures the detached node
+    one `ResourceBlocked` with `Destination::Script`); the located copy of a parsed attribute
+    (above) is made only after that succeeded and changes none of these checks. A listener that captures the detached node
     it is registered on forms a cycle the collector cannot see through the host-owned store: the
     node and its listeners stay until the context is dropped (bounded by the caps above).
 - Not bounded: the Boa heap, wrappers (bounded by the document size), and everything under

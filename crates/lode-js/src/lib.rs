@@ -199,15 +199,37 @@ pub struct JsContext {
     /// The frame every evaluation runs on, so an uncaught throw cannot leave values on Boa's
     /// stack (see the `base_frame` module).
     base: base_frame::BaseFrame,
-    /// Characters of padding [`JsContext::eval_at`] may still put in front of scripts.
-    padding_left: usize,
 }
 
 /// Characters of padding a context puts in front of all its scripts together to move them to
 /// their place in the document ([`JsContext::eval_at`]). Boa keeps every script's text (as
 /// UTF-16) while its functions live, so many scripts far down a long document would otherwise
 /// cost scripts times lines.
+/// Event handler content attributes the parser saw (positioned the same way, see
+/// `dom::event_handlers`) draw on the same budget.
 pub const MAX_START_PADDING: usize = 4 << 20;
+
+/// Characters of padding a context may still put in front of scripts and event handlers (see
+/// [`MAX_START_PADDING`]), kept in the context's host data so the event handler bindings reach it.
+struct PaddingLeft(std::cell::Cell<usize>);
+
+/// Whether `len` characters of the context's padding budget are left (nothing is taken).
+pub(crate) fn padding_left(ctx: &Context, len: usize) -> bool {
+    ctx.get_data::<PaddingLeft>()
+        .is_some_and(|left| len <= left.0.get())
+}
+
+/// Takes `len` characters of the context's padding budget; false, taking nothing, when less is
+/// left.
+pub(crate) fn take_padding(ctx: &Context, len: usize) -> bool {
+    ctx.get_data::<PaddingLeft>().is_some_and(|left| {
+        let rest = left.0.get().checked_sub(len);
+        if let Some(rest) = rest {
+            left.0.set(rest);
+        }
+        rest.is_some()
+    })
+}
 
 impl std::fmt::Debug for JsContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -261,6 +283,7 @@ impl JsContext {
         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
         origin::install(&mut ctx);
         let base = base_frame::BaseFrame::install(&mut ctx).expect("the base frame installs");
+        ctx.insert_data(PaddingLeft(std::cell::Cell::new(MAX_START_PADDING)));
         let rt = ctx.runtime_limits_mut();
         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
         rt.set_recursion_limit(limits.recursion_limit.saturating_add(base_frame::DEPTH));
@@ -277,7 +300,6 @@ impl JsContext {
             dom: None,
             modules,
             base,
-            padding_left: MAX_START_PADDING,
         }
     }
 
@@ -770,13 +792,12 @@ impl JsContext {
         let columns = usize::try_from(column.saturating_sub(1)).ok()?;
         let len = lines.checked_add(columns)?;
         if len == 0
-            || len > self.padding_left
             || source.starts_with("#!")
             || origin::current(&self.ctx).is_some_and(|l| l.muted)
+            || !take_padding(&self.ctx, len)
         {
             return None;
         }
-        self.padding_left -= len;
         let mut padded = String::with_capacity(len + source.len());
         padded.extend(std::iter::repeat_n('\n', lines));
         padded.extend(std::iter::repeat_n(' ', columns));

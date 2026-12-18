@@ -130,9 +130,17 @@ enum St {
 struct TagBuilder {
     name: String,
     attrs: Vec<(String, String)>,
+    /// Where the values of the kept `on*` attributes start (see
+    /// [`Tokenizer::record_attribute_starts`]): attribute name, line, column.
+    starts: Vec<AttributeStart>,
     is_end: bool,
     self_closing: bool,
 }
+
+/// Where the value of a start tag's attribute starts in the input: the attribute's name and the
+/// 1-based line and column (in characters) of the value's first character, as
+/// [`Tokenizer::position`] counts them.
+pub type AttributeStart = (String, u32, u32);
 
 #[derive(Default)]
 struct DoctypeBuilder {
@@ -166,6 +174,13 @@ pub struct Tokenizer {
     attr_name: String,
     attr_value: String,
     attr_active: bool,
+    /// Where the value of the attribute being read starts, when it is recorded.
+    attr_value_start: Option<(u32, u32)>,
+    /// Whether value starts of `on*` attributes are recorded.
+    record_starts: bool,
+    /// The recorded value starts of each start tag emitted, oldest first (one entry per start
+    /// tag while recording).
+    tag_starts: VecDeque<Vec<AttributeStart>>,
     comment: String,
     /// The "temporary buffer" of the script double-escape states.
     temp: String,
@@ -231,6 +246,9 @@ impl Tokenizer {
             attr_name: String::new(),
             attr_value: String::new(),
             attr_active: false,
+            attr_value_start: None,
+            record_starts: false,
+            tag_starts: VecDeque::new(),
             comment: String::new(),
             temp: String::new(),
             pi_target: String::new(),
@@ -265,6 +283,19 @@ impl Tokenizer {
         }
         self.counted = end;
         (self.line, self.column)
+    }
+
+    /// Records where the values of attributes whose name starts with `on` (event handler
+    /// content attributes) start, for [`Tokenizer::take_attribute_starts`].
+    pub fn record_attribute_starts(&mut self, record: bool) {
+        self.record_starts = record;
+    }
+
+    /// The value starts of the oldest start tag emitted and not asked about yet (see
+    /// [`Tokenizer::record_attribute_starts`]): call it once for each [`Token::StartTag`]
+    /// [`Tokenizer::next_token`] returns, in order. Empty when nothing was recorded.
+    pub fn take_attribute_starts(&mut self) -> Vec<AttributeStart> {
+        self.tag_starts.pop_front().unwrap_or_default()
     }
 
     /// Sets whether the adjusted current node is outside the HTML namespace
@@ -376,11 +407,23 @@ impl Tokenizer {
             ..TagBuilder::default()
         };
         self.attr_active = false;
+        self.attr_value_start = None;
     }
 
     fn begin_attr(&mut self) {
         self.finish_attr();
         self.attr_active = true;
+    }
+
+    /// The next character starts the value of the current attribute.
+    fn begin_attr_value(&mut self) {
+        if self.record_starts
+            && self.attr_active
+            && !self.tag.is_end
+            && self.attr_name.starts_with("on")
+        {
+            self.attr_value_start = Some(self.position());
+        }
     }
 
     fn finish_attr(&mut self) {
@@ -390,6 +433,7 @@ impl Tokenizer {
         self.attr_active = false;
         let name = std::mem::take(&mut self.attr_name);
         let value = std::mem::take(&mut self.attr_value);
+        let start = self.attr_value_start.take();
         if self.tag.is_end {
             return;
         }
@@ -398,6 +442,9 @@ impl Tokenizer {
         } else if self.tag.attrs.len() >= MAX_ATTRS {
             self.err("too-many-attributes");
         } else {
+            if let Some((line, column)) = start {
+                self.tag.starts.push((name.clone(), line, column));
+            }
             self.tag.attrs.push((name, value));
         }
     }
@@ -410,6 +457,9 @@ impl Tokenizer {
             self.emit_token(Token::EndTag { name: tag.name });
         } else {
             self.last_start_tag.clone_from(&tag.name);
+            if self.record_starts {
+                self.tag_starts.push_back(tag.starts);
+            }
             self.emit_token(Token::StartTag {
                 name: tag.name,
                 attrs: tag.attrs,
@@ -889,14 +939,21 @@ impl Tokenizer {
                 let c = self.next();
                 match c {
                     Some(ch) if is_ws(ch) => {}
-                    Some('"') => self.state = St::AttrValueDq,
-                    Some('\'') => self.state = St::AttrValueSq,
+                    Some('"') => {
+                        self.begin_attr_value();
+                        self.state = St::AttrValueDq;
+                    }
+                    Some('\'') => {
+                        self.begin_attr_value();
+                        self.state = St::AttrValueSq;
+                    }
                     Some('>') => {
                         self.err("missing-attribute-value");
                         self.emit_tag();
                     }
                     _ => {
                         self.back(c);
+                        self.begin_attr_value();
                         self.state = St::AttrValueUnq;
                     }
                 }

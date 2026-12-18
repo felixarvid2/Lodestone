@@ -2705,34 +2705,38 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Remaining: an inline module is reported under the document's base URL (its
   `import.meta.url`), so with a `<base>` that is not the document's URL it counts from its
   own start; browsers report the document's URL. Columns count
-  characters, not UTF-16 units; `on*` content attributes (compiled with the
-  `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code
+  characters, not UTF-16 units; `on*` content attributes set by script (or not located, see
+  below) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code
   a muted script compiled shows its positions inside the string and its names); muted frames
   keep function names and the built-ins they call; `//# sourceURL=` is not supported.
-  For `on*` attributes (not done; findings): Boa 0.22 has a public
-  `Parser::parse_function_body` (full input), which `Function` itself uses after a leading
-  `\n`. A safe order: compile with the intrinsic `Function` under `compiling_handler` first
-  (keeps the CSP `script-src-attr` check before it, Trusted Types at `setAttribute`, and every
-  early error), and only if that succeeds compile the located copy, a `Script` with the
-  document's path holding the body behind padding inside
-  `({ anonymous: function (event) {` ... `\n}}).anonymous` (a function expression, not a
-  method, so `super` stays an error and no `anonymous` binding is in scope), falling back to
-  the validated function on any failure; evaluating it runs no page code. Only for a `Raw`
-  value whose stored origin is `Some` and not muted, with the path from that origin
-  (`path_for`), never from `origin::current` (compiling is lazy: a muted script's `click()`
-  may be what compiles it), charged to the same padding budget (reachable from
-  `event_handlers::compile`, which has only the `Context` and `Shared`). The attribute's
-  position needs the tokenizer to record the value's start per attribute (tokens carry
-  `(name, value)` pairs only), the document parser (not fragment parsing, `innerHTML` or
-  `document.write`, nor clones, adoption-agency copies or `merge_attrs`) to keep it in a side
-  table of the `Document` per node and attribute together with the value it saw, and
-  `materialize` to use it only while the attribute's value is still that one (attribute
-  edits all go through `lode-dom`'s setters, but a freed node's id can be reused). The
-  function's `toString` would show the column padding and differ from today's
-  `function anonymous(event\n) {`.
+  `on*` attributes: done. The tokenizer records the value start of `on*`
+  attributes (`Tokenizer::record_attribute_starts`, only in the host's hooked document parse,
+  not fragments or `DOMParser`), the tree builder
+  keeps it for elements it creates from a start tag's own attributes in a `Document` side
+  table with the value (`Document::note_attribute_start`/`attribute_start`; writes, removals
+  and freeing forget entries, at most 65536), `materialize` puts it in `HandlerValue::Raw`, and
+  `event_handlers::compile_located` compiles, after the unchanged `Function` compile, a located
+  copy inside `({ anonymous: function (event) {` ... `\n}}).anonymous` for a known unmuted
+  origin (`origin::handler_path`), charged to the shared padding budget (now in the context's
+  host data). Finding: Boa 0.22's `Function` does *not* reject a body that closes the
+  function early (its full-input body parse stops at an unmatched `}` and drops the rest, so
+  `new Function("event", "}}); evil(); ({")` is an empty function), so the wrapped text is
+  parsed on its own first and accepted only as exactly that expression with the function
+  spanning the whole body (`wraps_whole_body`); breakout bodies keep the `Function` result.
+  Tests: `lode-html/tests/attribute_starts.rs`, `lode-js/tests/function_origins.rs`,
+  `lodestone/tests/script_sources.rs`, `dom_events.rs`, `iframe_scripts.rs`. Remaining:
+  columns after a character reference in the value are off by the reference's length (and a
+  `&#10;` shifts the lines after it); a
+  line-1 value left of column 33 is not located; `toString` of a located handler shows the
+  wrapper's text with the padding (was `function anonymous() { [native code] }`); `import()`
+  in a located handler resolves against the document base even when it was compiled from a
+  module frame (spec behaviour, was the module's URL); the Boa `Function` truncation itself
+  (handlers and page `Function` calls) is not fixed.
   From the review of the document positions: the padding is safe only while Boa's `annex-b`
   feature is off (HTML-like comments). With it on, an unpadded script starting with `-->` is a
   SyntaxError but the padded one reads it as a comment; pad differently or not at all then.
+  (A located handler is unaffected either way: `Function` parses its body after a line feed
+  too, and a line-1 body with only spaces in front fails and falls back.)
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
@@ -2883,7 +2887,40 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `tests/web_fonts.rs` for a page font, a frame font, the deadline on the pump clock and stop).
   Not tested end to end: a nested frame's font, and a frame font reaching the deadline. A
   rule with several `http(s)` entries can wait one deadline per entry while the pool stays
-  full. A mutation kind
+  full. Done since too: a frame document's image, font and sheet requests (inline and on the
+  pool), the embedder policy's `ResourceRequest::initiator` for them and its frame navigations
+  carry the document's real origin instead of its URL's (`ImageNet::origin`,
+  `FontNet::origin`, `SheetCache::set_origin`, `FetchJob::owner_origin`): a sandboxed frame
+  without `allow-same-origin` (or one inheriting an opaque origin) sends `Origin: null`, a
+  font, `<img crossorigin>` or `<link crossorigin>` of its URL's origin needs
+  `Access-Control-Allow-Origin` `*` or `null`, no `no-cors` sheet or image is origin-clean
+  for it, and `X-Frame-Options: SAMEORIGIN` refuses its frames (tests in
+  `tests/iframes_resources.rs`, `tests/iframe_scripts.rs`, the `lode-net` `cors` unit tests).
+  Already right before: frame scripts, modules, `fetch()` and XHR (an opaque document has no
+  network client), CSSOM `cssRules` (an opaque document reads no link sheet). Left: the
+  top-level `load_html` / error page still uses its base URL's origin for its own images,
+  sheets, fonts and favicon; its `<iframe>` requests do carry its opaque origin (cookies
+  cross-site, `X-Frame-Options: SAMEORIGIN` refuses them, a behaviour change of this step);
+  CSP `'self'` stays URL-based. Done since too:
+  a frame's `load` event waits for its pending link sheets (it raced the pool before, which made
+  `sandboxed_frames_read_link_sheets_only_with_allow_same_origin` flaky; test
+  `a_frames_load_event_waits_for_its_link_sheets`), and also for a `<link>` its scripts insert
+  and the `@import`s of its sheets: the frame starts the sheets its document refers to right
+  before deciding `load`, outside any script run, and the next `sync_frames` applies them (tests
+  `a_frames_load_event_waits_for_a_link_its_script_inserted`,
+  `a_frames_load_event_waits_for_the_imports_of_its_sheets`,
+  `a_frames_load_event_comes_when_stop_gives_its_sheets_up`; the page already waited, tests
+  `the_pages_load_event_waits_for_*`; a page with nothing pending fires `load` at its commit,
+  before a 0 ms timer runs). It does not wait for its images and fonts yet. Not checked: a link a
+  page idle callback inserts in the pump that settles the page's last subresource (no rendering
+  update runs between `idle_scripts` and the check). A frame whose `<iframe>` a page script
+  removed or re-pointed (`src` / `srcdoc`) earlier in the pump starts no sheets before its `load`
+  (as `tick_transitions` skips it); open: its scripts still run that pump, until the next sync
+  drops or replaces the document (no deterministic test for that window). A pending frame
+  sheet can hold the frame's `load` and the page's `LoadFinished` for up to the fetch's 120 s
+  `TOTAL_TIMEOUT`. Done since too: CSP `frame-ancestors` matches the ancestors' real origins
+  (`Owner::origins` holds `Origin`s); an opaque ancestor matches no source, `*` included (test
+  `a_sandboxed_frames_own_frames_are_cross_origin_to_it`, `lode-net` csp unit tests). A mutation kind
   the dirty set does not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a

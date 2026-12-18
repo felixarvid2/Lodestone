@@ -188,8 +188,9 @@
 //! whether the build checked it on the embedder thread or a worker did (see
 //! [`FrameSet::take_blocked`]).
 //!
-//! `frame-ancestors` (part 3h): the response's header policies are checked against the origin
-//! of every embedding document ([`Owner::origins`], the page first) with
+//! `frame-ancestors` (part 3h): the response's header policies are checked against the real
+//! origin of every embedding document ([`Owner::origins`], the page first; an opaque one, such
+//! as a sandboxed document's, matches no source) with
 //! `lode_net::Csp::allows_ancestors`; a frame that fails stays empty and is reported like any
 //! blocked frame. A header `frame-ancestors` makes `X-Frame-Options` ignored. `data:`, `file:` and
 //! `srcdoc` frames have no response headers, so nothing is checked for them.
@@ -440,9 +441,9 @@ pub(crate) struct Owner<'a> {
     pub referrer_policy: ReferrerPolicy,
     /// The URLs of the ancestors, the page first and the owner last (fragments removed).
     pub chain: &'a [Url],
-    /// The same ancestors by the URL that stands for their origin (`about:srcdoc` and
-    /// `about:blank` documents have their parent's), for CSP `frame-ancestors`.
-    pub origins: &'a [Url],
+    /// The real origins of the same ancestors (opaque for a sandbox without
+    /// `allow-same-origin`, `data:` or a `load_html` page), for CSP `frame-ancestors`.
+    pub origins: &'a [lode_net::Origin],
     /// 0 for the page, 1 for a frame of the page, ...
     pub depth: usize,
     /// The iframe elements from the page down to the owner: empty for the page; each element is
@@ -647,7 +648,7 @@ impl BlobNav {
         policy: Option<&Arc<dyn ResourcePolicy>>,
         blobs: Option<&lode_net::blob::SharedBlobStore>,
     ) -> BlobNav {
-        if !policy_allows(policy, &creator.origin_url, url, false) {
+        if !policy_allows(policy, (&creator.origin_url, &creator.origin), url, false) {
             return BlobNav::Blocked;
         }
         match blobs.and_then(|store| store.lock().ok()?.resolve(url, &creator.origin)) {
@@ -785,7 +786,7 @@ pub(crate) struct FrameDoc {
     hits: lode_paint::HitMap,
     frames: FrameSet,
     chain: Vec<Url>,
-    origins: Vec<Url>,
+    origins: Vec<lode_net::Origin>,
     depth: usize,
     /// The iframes from the page down to the one this document is in.
     path: Vec<NodeId>,
@@ -1667,9 +1668,15 @@ impl FrameSet {
     /// next synchronisation; `run.mutated` says whether there was one.
     /// Runs the frames' due scripts within `run`'s budget: first the frames that last ran in
     /// `run.oldest`, then the others (see [`FrameSet::oldest_script_turn`]).
-    pub(crate) fn run_scripts(&mut self, now: Instant, run: &mut crate::frame_script::FrameRun) {
-        self.run_scripts_pass(now, run, true);
-        self.run_scripts_pass(now, run, false);
+    /// `owner` is the document the set's `<iframe>`s are in.
+    pub(crate) fn run_scripts(
+        &mut self,
+        owner: &Document,
+        now: Instant,
+        run: &mut crate::frame_script::FrameRun,
+    ) {
+        self.run_scripts_pass(owner, now, run, true);
+        self.run_scripts_pass(owner, now, run, false);
     }
 
     /// Whether a frame document (at any depth) has running transitions or queued transition
@@ -1774,32 +1781,48 @@ impl FrameSet {
 
     fn run_scripts_pass(
         &mut self,
+        owner: &Document,
         now: Instant,
         run: &mut crate::frame_script::FrameRun,
         oldest: bool,
     ) {
-        for slot in self.slots.values_mut() {
+        for (&node, slot) in &mut self.slots {
             let Some(d) = slot.doc.as_deref_mut() else {
                 continue;
             };
+            // The `<iframe>` left `owner` or changed its `src` / `srcdoc` since the last
+            // synchronisation (a page script did, earlier in this pump): the next
+            // synchronisation drops or replaces this document, so it starts no sheets (as
+            // `tick_transitions` ticks no transitions for it).
+            let leaving = owner
+                .element(node)
+                .filter(|_| connected(owner, node))
+                .map(attrs_hash)
+                != Some(slot.attrs_hash);
             if let Some(script) = d.script.as_mut()
                 && (script.last_turn == run.oldest) == oldest
                 && script.last_turn != run.turn
             {
                 if run.ran_one && Instant::now() >= run.deadline {
                     run.skipped = true;
-                    d.frames.run_scripts_pass(now, run, oldest);
+                    d.frames.run_scripts_pass(&d.document, now, run, oldest);
                     continue;
                 }
                 run.ran_one = true;
                 script.last_turn = run.turn;
                 script.update_visibility(&mut d.document, run);
-                let one = script.run(
-                    &mut d.document,
-                    &mut d.transitions,
-                    now,
-                    viewport_of(d.size, d.dpr),
-                );
+                let viewport = viewport_of(d.size, d.dpr);
+                let mut one = script.run(&mut d.document, &mut d.transitions, now, viewport);
+                if script.load_due() {
+                    // The sheets a script inserted, and the imports of sheets that arrived,
+                    // are started before `load` is decided (see `FrameScript::fire_load`).
+                    if !leaving {
+                        d.start_sheets(run.allow_file);
+                    }
+                    if let Some(script) = d.script.as_mut() {
+                        script.fire_load(&mut d.document, &mut d.transitions, viewport, &mut one);
+                    }
+                }
                 if one.loaded
                     && let Some(window) = &d.window
                 {
@@ -1813,7 +1836,7 @@ impl FrameSet {
                 run.events
                     .extend(one.events.into_iter().map(|e| (d.url.clone(), e)));
             }
-            d.frames.run_scripts_pass(now, run, oldest);
+            d.frames.run_scripts_pass(&d.document, now, run, oldest);
         }
     }
 
@@ -2543,9 +2566,11 @@ fn load(
 }
 
 /// Whether the page's policy lets a frame document load `url` (`redirected`: a redirect hop).
+/// `owner` is the embedding (or navigating) document's URL for policy checks and its real
+/// origin.
 fn policy_allows(
     policy: Option<&Arc<dyn ResourcePolicy>>,
-    owner_url: &Url,
+    (owner_url, owner_origin): (&Url, &lode_net::Origin),
     url: &Url,
     redirected: bool,
 ) -> bool {
@@ -2556,7 +2581,7 @@ fn policy_allows(
         url: url.clone(),
         destination: Destination::Frame,
         document_url: owner_url.clone(),
-        initiator: lode_net::Origin::of(owner_url),
+        initiator: owner_origin.clone(),
         redirected,
         mode: lode_net::RequestMode::NoCors,
     };
@@ -2592,7 +2617,7 @@ fn load_url(
         return blocked;
     }
     // The page's CSP (`frame-src`) and the embedder's policy.
-    if !policy_allows(owner.policy, owner.origin_url, &url, false) {
+    if !policy_allows(owner.policy, (owner.origin_url, owner.origin), &url, false) {
         return blocked;
     }
     let env = cx.env;
@@ -2646,6 +2671,7 @@ fn load_url(
             let job = FetchJob {
                 url,
                 owner_url: owner.origin_url.clone(),
+                owner_origin: owner.origin.clone(),
                 policy: owner.policy.cloned(),
                 top_url: owner.chain.first().cloned(),
                 referrer_source,
@@ -2693,7 +2719,7 @@ fn load_blob(
     if owner.chain.contains(url) {
         return Outcome::Blocked;
     }
-    if !policy_allows(owner.policy, owner.origin_url, url, false) {
+    if !policy_allows(owner.policy, (owner.origin_url, owner.origin), url, false) {
         return Outcome::Blocked;
     }
     let (entry, referrer_policy) = match nav {
@@ -2756,15 +2782,20 @@ fn document_text(kind: &DocumentType, body: &[u8]) -> Option<(String, bool)> {
 /// Everything a frame document fetch needs, owned so that it can run on a worker.
 struct FetchJob {
     url: Url,
-    /// The document that embeds the frame: initiator, policy context and `X-Frame-Options` origin.
+    /// The URL that stands for the document that embeds the frame: policy context and
+    /// referrer.
     owner_url: Url,
+    /// That document's real origin (opaque for a sandbox without `allow-same-origin`): the
+    /// initiator of the request (a cross-site one for cookies when opaque) and the origin
+    /// `X-Frame-Options: SAMEORIGIN` compares with (an opaque one matches nothing).
+    owner_origin: lode_net::Origin,
     policy: Option<Arc<dyn ResourcePolicy>>,
     top_url: Option<Url>,
     referrer_source: Url,
     referrer_policy: ReferrerPolicy,
     max_bytes: u64,
-    /// The embedding documents' origins for `frame-ancestors`, the page first.
-    origins: Vec<Url>,
+    /// The embedding documents' real origins for `frame-ancestors`, the page first.
+    origins: Vec<lode_net::Origin>,
     /// A form submission: its body (for a `POST`), `Origin` and `form-action` policy.
     form: Option<FrameForm>,
 }
@@ -2843,7 +2874,7 @@ fn run_fetch(
     request.initiator = Some(match (post, &job.form) {
         // The `Origin` of a `POST` is the submitting document's, not the embedder's.
         (Some(_), Some(form)) => form.origin.clone(),
-        _ => lode_net::Origin::of(&job.owner_url),
+        _ => job.owner_origin.clone(),
     });
     request.top_level_url = job.top_url.clone();
     request.headers.push((
@@ -2865,7 +2896,12 @@ fn run_fetch(
             denied.set(true);
             return HopDecision::Deny;
         }
-        if policy_allows(job.policy.as_ref(), &job.owner_url, hop.to, true) {
+        if policy_allows(
+            job.policy.as_ref(),
+            (&job.owner_url, &job.owner_origin),
+            hop.to,
+            true,
+        ) {
             HopDecision::Follow
         } else {
             denied.set(true);
@@ -2911,7 +2947,7 @@ fn run_fetch(
         }
     } else if let Some(xfo) = response.response.header("x-frame-options") {
         let xfo = xfo.trim().to_ascii_lowercase();
-        let same = lode_net::Origin::of(&response.url) == lode_net::Origin::of(&job.owner_url);
+        let same = lode_net::Origin::of(&response.url) == job.owner_origin;
         if xfo == "deny" || (xfo == "sameorigin" && !same) {
             return Outcome::Blocked;
         }
@@ -3616,12 +3652,14 @@ impl FrameDoc {
         // A frame's requests are third-party unless same-site with the top-level page.
         let top_level = owner.chain.first();
         let base = base_url::document_base(&document, &fallback_base);
-        // The frame's own sheet cache, kept for its scripts' CSSOM (see `frame_script`).
-        let sheet_state = crate::frame_script::FrameSheets::shared(
-            stylesheets::SheetCache::new(&origin_url, None),
-            base.clone(),
-            origin.clone(),
-        );
+        // The frame's own sheet cache, kept for its scripts' CSSOM (see `frame_script`). Its
+        // requests (like those of the frame's images and fonts) carry the document's real
+        // origin, not that of `origin_url`: a sandboxed frame without `allow-same-origin` sends
+        // `Origin: null` and nothing it loads is same-origin with it.
+        let mut sheet_cache = stylesheets::SheetCache::new(&origin_url, None);
+        sheet_cache.set_origin(origin.clone());
+        let sheet_state =
+            crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone());
         let script = script_net.map(|net| {
             crate::frame_script::FrameScript::new(
                 window.as_ref().map(crate::windows::WindowHandle::context),
@@ -3688,6 +3726,7 @@ impl FrameDoc {
         image_net.fetcher = fetcher.clone();
         image_net.policy = policy.clone();
         image_net.top_url = top_url.clone();
+        image_net.origin = Some(origin.clone());
         // `blob:` images resolve in the frame document's own store (that of its script Fetch
         // host), never the page's or another frame's; none without scripting.
         image_net.blobs = script
@@ -3708,6 +3747,7 @@ impl FrameDoc {
         font_net.fetcher = fetcher.clone();
         font_net.policy = policy.clone();
         font_net.top_url = top_url;
+        font_net.origin = Some(origin.clone());
         // `blob:` fonts resolve in the frame document's own store, never the page's.
         font_net.blobs = script
             .as_ref()
@@ -3738,7 +3778,7 @@ impl FrameDoc {
         let mut chain = owner.chain.to_vec();
         chain.push(without_fragment(&loaded.url));
         let mut origins = owner.origins.to_vec();
-        origins.push(without_fragment(&origin_url));
+        origins.push(origin.clone());
         if script.is_some() {
             // From here on a script's change is recorded, so the frame is laid out again.
             document.enable_mutation_log();
@@ -4193,16 +4233,7 @@ impl FrameDoc {
         let mut sheets = self.sheets.borrow_mut();
         let collected = stylesheets::author_sheets(
             &self.document,
-            &stylesheets::SheetServices {
-                document_url: &self.origin_url,
-                top_level_url: self.chain.first(),
-                base_url: &self.base,
-                allow_file: env.allow_file,
-                fetcher: self.fetcher.as_ref(),
-                policy: self.policy.as_ref(),
-                referrer_policy: self.referrer_policy,
-                csp: &self.csp,
-            },
+            &self.sheet_services(&self.base, env.allow_file),
             &mut sheets.cache,
             stylesheets::FetchMode::Async,
         );
@@ -4210,6 +4241,61 @@ impl FrameDoc {
         self.blocked_sheets.extend(collected.newly_blocked);
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());
         self.layout_cache = lode_layout::LayoutCache::new();
+    }
+
+    /// What the document's sheets are loaded with, `base` the document base URL.
+    fn sheet_services<'a>(
+        &'a self,
+        base: &'a Url,
+        allow_file: bool,
+    ) -> stylesheets::SheetServices<'a> {
+        stylesheets::SheetServices {
+            document_url: &self.origin_url,
+            top_level_url: self.chain.first(),
+            base_url: base,
+            allow_file,
+            fetcher: self.fetcher.as_ref(),
+            policy: self.policy.as_ref(),
+            referrer_policy: self.referrer_policy,
+            csp: &self.csp,
+        }
+    }
+
+    /// Starts the fetches of the sheets the document refers to now and its sheet cache has not
+    /// seen: links its scripts inserted or changed since the last synchronisation, and the
+    /// `@import`s of sheets that arrived since. Called right before the frame's `load` event is
+    /// decided (see `FrameScript::fire_load`), outside any script run, so that those sheets are
+    /// pending then and hold the event. Nothing is applied or restyled here: the sheets are
+    /// collected again, and the document restyled, by the next [`FrameDoc::refresh`], which
+    /// finds them in the cache (or still pending). As at a refresh, the policy in force (a
+    /// `<meta>` CSP a script inserted) and the current `<base>` apply. Does nothing while a
+    /// sheet is pending (the event waits anyway) or the cache is in use.
+    fn start_sheets(&mut self, allow_file: bool) {
+        let observed = self
+            .script
+            .as_ref()
+            .map(crate::frame_script::FrameScript::observed_csp);
+        self.in_force.update(observed, &self.document);
+        let Ok(mut sheets) = self.sheets.try_borrow_mut() else {
+            return;
+        };
+        if sheets.cache.pending() > 0 {
+            return;
+        }
+        let base = base_url::document_base(&self.document, &self.fallback_base);
+        // What `onload` reads of a link resolves against the same base (the refresh sets it
+        // too, with the frame's own `base` and its images').
+        if sheets.base != base {
+            sheets.base = base.clone();
+        }
+        let collected = stylesheets::author_sheets(
+            &self.document,
+            &self.sheet_services(&base, allow_file),
+            &mut sheets.cache,
+            stylesheets::FetchMode::Async,
+        );
+        drop(sheets);
+        self.blocked_sheets.extend(collected.newly_blocked);
     }
 
     fn rebuild_paint(&mut self) {

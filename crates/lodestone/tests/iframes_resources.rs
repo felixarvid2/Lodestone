@@ -1245,3 +1245,185 @@ fn data_and_srcdoc_frames_have_no_ancestor_policy_to_check() {
     let mut v = ancestors_view(&mock, LoadMode::Immediate);
     assert_px(&v.render(), 50, 50, RED);
 }
+
+// ---- opaque origins: a sandboxed frame's requests ----------------------------------------------
+
+/// A page with one 360 x 70 `srcdoc` frame showing `frame_doc` under `sandbox`.
+fn sandboxed_page(sandbox: &str, frame_doc: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}</style>\
+         <iframe sandbox=\"{sandbox}\" srcdoc=\"{}\" \
+         style='border:0;width:360px;height:70px;display:block'></iframe>",
+        esc(frame_doc)
+    )
+}
+
+/// Loads `https://a.test/page` (`page`) from `mock` and waits for every subresource.
+fn load_from(mock: &Arc<MockFetcher>, page: &str) -> View {
+    load_in(mock, page, LoadMode::Immediate)
+}
+
+/// [`load_from`] in `mode` (`Deferred`: the frame's sheets are fetched on the worker pool).
+fn load_in(mock: &Arc<MockFetcher>, page: &str, mode: LoadMode) -> View {
+    page_in(mock, "https://a.test/page", &[], page);
+    let mut v = view_with(Some(mock.clone()), None, mode, (360, 140));
+    v.load_url("https://a.test/page");
+    settle(&mut v);
+    v
+}
+
+/// The `Origin` header of the request for `url` (`None`: requested without one).
+#[track_caller]
+fn origin_sent(mock: &MockFetcher, url: &str) -> Option<String> {
+    mock.calls()
+        .iter()
+        .find(|c| c.url.as_str() == url)
+        .unwrap_or_else(|| panic!("{url} was not requested"))
+        .origin_header()
+}
+
+#[test]
+fn a_sandboxed_frames_fonts_carry_origin_null_and_need_cors_even_from_its_urls_origin() {
+    // The frame's URL stands for `https://a.test/page`, but without `allow-same-origin` its
+    // origin is opaque: a font of `https://a.test` is cross-origin to it, needs a passing CORS
+    // check (`*` or `null`) and is requested with `Origin: null`.
+    const W: &str = "https://a.test/w.ttf";
+    let doc = font_doc(&face(W), "Webby, sans-serif");
+    for (sandbox, acao, loads, origin) in [
+        ("", None, false, Some("null")),
+        ("", Some("https://a.test"), false, Some("null")),
+        ("", Some("*"), true, Some("null")),
+        ("", Some("null"), true, Some("null")),
+        ("allow-same-origin", None, true, None),
+    ] {
+        let mock = Arc::new(MockFetcher::new());
+        let headers: Vec<(&str, &str)> = acao
+            .map(|a| vec![("Access-Control-Allow-Origin", a)])
+            .unwrap_or_default();
+        mock.respond(W, 200, &headers, SERIF);
+        let mut v = load_from(&mock, &sandboxed_page(sandbox, &doc));
+        let family = if loads { "serif" } else { "sans-serif" };
+        let want = render_plain(&sandboxed_page(sandbox, &font_doc("", family)));
+        assert!(
+            v.render().rgba == want.rgba,
+            "sandbox={sandbox:?} ACAO {acao:?}: the face should {}load",
+            if loads { "" } else { "not " }
+        );
+        assert_eq!(
+            origin_sent(&mock, W).as_deref(),
+            origin,
+            "sandbox={sandbox:?}"
+        );
+    }
+}
+
+#[test]
+fn a_sandboxed_frames_crossorigin_images_and_sheets_are_cross_origin_to_it() {
+    // `<img crossorigin>` and `<link rel=stylesheet crossorigin>` of the frame URL's own origin:
+    // from a sandbox without `allow-same-origin` they are CORS requests with `Origin: null`
+    // that fail without `Access-Control-Allow-Origin` (`*` passes). A `no-cors` image loads.
+    const I: &str = "https://a.test/i.png";
+    const S: &str = "https://a.test/s.css";
+    let doc = format!(
+        "<link rel=stylesheet crossorigin href='{S}'><body style='margin:0'>\
+         <img crossorigin src='{I}' style='display:block' width=20 height=20>\
+         <img src='https://b.test/i.png' style='display:block' width=20 height=20>"
+    );
+    // `Immediate`: the sheet is fetched inline at the frame's build; `Deferred`: on the pool.
+    let cases = [
+        ("", None, false, Some("null")),
+        ("", Some("https://a.test"), false, Some("null")),
+        ("", Some("*"), true, Some("null")),
+        ("allow-same-origin", None, true, None),
+    ];
+    for ((sandbox, acao, loads, origin), mode) in cases
+        .into_iter()
+        .flat_map(|c| [(c, LoadMode::Immediate), (c, LoadMode::Deferred)])
+    {
+        let mock = image_mock();
+        let mut headers = vec![("Content-Type", "image/png")];
+        headers.extend(acao.map(|a| ("Access-Control-Allow-Origin", a)));
+        mock.respond(I, 200, &headers, &png(20, 20, RED));
+        headers[0] = ("Content-Type", "text/css");
+        mock.respond(S, 200, &headers, b"body{background:#00f}");
+        let mut v = load_in(&mock, &sandboxed_page(sandbox, &doc), mode);
+        let f = v.render();
+        let case = format!("sandbox={sandbox:?} ACAO {acao:?} {mode:?}");
+        let (image, canvas) = if loads { (RED, BLUE) } else { (WHITE, WHITE) };
+        assert!(
+            is(&f, 5, 5, image),
+            "{case}: crossorigin image {:?}",
+            px(&f, 5, 5)
+        );
+        assert!(is(&f, 100, 5, canvas), "{case}: sheet {:?}", px(&f, 100, 5));
+        // The `no-cors` image of another origin loads either way.
+        assert!(
+            is(&f, 5, 25, RED),
+            "{case}: no-cors image {:?}",
+            px(&f, 5, 25)
+        );
+        assert_eq!(origin_sent(&mock, I).as_deref(), origin, "{case}");
+        assert_eq!(origin_sent(&mock, S).as_deref(), origin, "{case}");
+        assert_eq!(origin_sent(&mock, "https://b.test/i.png"), None, "{case}");
+    }
+}
+
+#[test]
+fn a_sandboxed_frames_own_frames_are_cross_origin_to_it() {
+    // A frame of `https://a.test/x` (`X-Frame-Options: SAMEORIGIN`, or CSP
+    // `frame-ancestors 'self'`, which supersedes it) inside a sandboxed `srcdoc` frame: the
+    // embedding document's origin is opaque, so the frame is refused, and its request carries
+    // an opaque initiator (a cross-site one for cookies). With `allow-same-origin` the embedder
+    // is `https://a.test` and it shows.
+    const X: &str = "https://a.test/x";
+    let policies: [&[(&str, &str)]; 3] = [
+        &[("X-Frame-Options", "SAMEORIGIN")],
+        &[("Content-Security-Policy", "frame-ancestors 'self'")],
+        // `frame-ancestors` wins over a `DENY`: the opaque ancestor must not slip through it.
+        &[
+            ("X-Frame-Options", "DENY"),
+            (
+                "Content-Security-Policy",
+                "frame-ancestors 'self' https://a.test *",
+            ),
+        ],
+    ];
+    for headers in policies {
+        for (sandbox, shown) in [("", false), ("allow-same-origin", true)] {
+            let case = format!("sandbox={sandbox:?} {headers:?}");
+            let mock = Arc::new(MockFetcher::new());
+            page_in(&mock, X, headers, "<body style='background:red'>");
+            let inner = format!(
+                "<body style='margin:0'>{}",
+                iframe(&format!("src='{X}'"), 100, 60)
+            );
+            let mut v = load_from(&mock, &sandboxed_page(sandbox, &inner));
+            assert_eq!(is(&v.render(), 50, 30, RED), shown, "{case}");
+            let initiator = mock
+                .calls()
+                .iter()
+                .find(|c| c.url.as_str() == X)
+                .and_then(|c| c.initiator.clone())
+                .expect("an initiator");
+            assert_eq!(initiator.is_opaque(), !shown, "{case}");
+        }
+        // The same holds for the frames of a page given with `load_html` (opaque whatever its
+        // base URL), although its own images, sheets and fonts still use its base URL's origin;
+        // a page loaded from that URL embeds it.
+        for loaded in [false, true] {
+            let mock = Arc::new(MockFetcher::new());
+            page_in(&mock, X, headers, "<body style='background:red'>");
+            let page = doc(&iframe(&format!("src='{X}'"), 100, 60));
+            let mut v = if loaded {
+                load_in(&mock, &page, LoadMode::Immediate)
+            } else {
+                let mut v = view_with(Some(mock.clone()), None, LoadMode::Immediate, (360, 140));
+                v.load_html(&page, u("https://a.test/page"));
+                settle(&mut v);
+                v
+            };
+            assert_eq!(is(&v.render(), 50, 30, RED), loaded, "{headers:?} {loaded}");
+            assert_eq!(count(&mock, "/x"), 1);
+        }
+    }
+}

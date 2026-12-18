@@ -1006,3 +1006,427 @@ fn a_syntax_error_in_a_parsed_inline_module_has_the_document_position() {
         assert!(message.contains("line 6, col 7"), "{message}");
     });
 }
+
+/// A page parsed from `html` by the document parser as the host parses one (with a script hook,
+/// so its `on*` attributes have positions),
+/// at the URL [`PAGE`].
+fn parsed_page(html: &str) -> (Rc<RefCell<Document>>, EventLoop) {
+    let options = lode_html::ParserOptions { scripting: true };
+    let parsed = lode_html::parse_document_with_script_hook(html, options, &mut |_, _| {});
+    let doc = Rc::new(RefCell::new(parsed.document));
+    let mut l = EventLoop::new(Limits::default(), LoopLimits::default());
+    let c = l.js_mut();
+    c.attach_document(doc.clone()).unwrap();
+    let position = lode_js::dom::navigation::Position {
+        index: 0,
+        length: 1,
+        state: None,
+        manual: false,
+    };
+    let nav = lode_js::dom::navigation::Navigation::new(
+        url::Url::parse(PAGE).unwrap(),
+        position,
+        |_, u| u.clone(),
+        |_, _| true,
+        |_, _, _| {},
+    );
+    c.attach_navigation(Rc::new(RefCell::new(nav))).unwrap();
+    (doc, l)
+}
+
+fn node(doc: &Rc<RefCell<Document>>, id: &str) -> lode_dom::NodeId {
+    let d = doc.borrow();
+    d.descendants(d.root())
+        .find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some(id))
+        .unwrap_or_else(|| panic!("no #{id}"))
+}
+
+fn click(l: &mut EventLoop, target: lode_dom::NodeId) {
+    l.js_mut()
+        .dispatch_event(
+            HostTarget::Node(target),
+            &HostEvent::new("click", true, true),
+        )
+        .unwrap();
+}
+
+/// What `Function.prototype.toString` gives for a handler `new Function` compiled (no
+/// position).
+const UNLOCATED: &str = "function anonymous() { [native code] }";
+
+#[test]
+fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
+    big_stack(|| {
+        let (doc, mut l) = parsed_page(concat!(
+            "<!doctype html>\n",
+            "<body>\n",
+            "<button id=a onclick=\"\n",
+            "  thrown = new Error('x'); throw thrown\">a</button>\n",
+            "<p>\u{e9}</p> <button id=b onclick=\"log.push(new Error().stack)\">b</button>\n",
+        ));
+        script(&mut l, PAGE, false, LOGGER);
+        click(&mut l, node(&doc, "a"));
+        // (The message ends with the position of the host's dispatching frame, as for listeners.)
+        assert_eq!(
+            log(&mut l),
+            format!(
+                "event:Error: x (unknown at :1:19),{PAGE},4,12,same|\
+                 onerror:Error: x (unknown at :1:19),{PAGE},same"
+            )
+        );
+        clear(&mut l);
+        click(&mut l, node(&doc, "b"));
+        let got = log(&mut l);
+        assert!(
+            got.starts_with(&format!("    at anonymous ({PAGE}:5:41)\n")),
+            "{got}"
+        );
+        clear(&mut l);
+        // The host's report has the position too.
+        script(&mut l, PAGE, false, "onerror = null;");
+        click(&mut l, node(&doc, "a"));
+        let r = l.js_mut().take_event_reports();
+        assert_eq!(r.errors.len(), 1, "{r:?}");
+        assert!(
+            r.errors[0].contains(&format!("at anonymous ({PAGE}:4:12)")),
+            "{r:?}"
+        );
+    });
+}
+
+#[test]
+fn a_located_handler_behaves_like_the_function_constructor_one() {
+    big_stack(|| {
+        // The same bodies, parsed (`p`, located) and set by script (`s`, `new Function`).
+        let bodies = [
+            "return [this === event.currentTarget, event.type, arguments.length, typeof anonymous,              typeof event, (function () { return this; })() === window].join()",
+            "'use strict'; return [this === event.currentTarget,              (function () { return this; })() === undefined].join()",
+            "var local = 1; return typeof local + typeof onclick + typeof id",
+            "return new.target === undefined",
+        ];
+        let mut html = String::from("<!doctype html>\n<body>\n");
+        for (i, body) in bodies.iter().enumerate() {
+            html.push_str(&format!("<button id=p{i} onclick=\"{body}\"></button>\n"));
+        }
+        let (_doc, mut l) = parsed_page(&html);
+        script(&mut l, PAGE, false, LOGGER);
+        for (i, body) in bodies.iter().enumerate() {
+            let set = format!(
+                "var s = document.createElement('button'); s.id = 's{i}'; \
+                 document.body.appendChild(s); s.setAttribute('onclick', {body:?});"
+            );
+            script(&mut l, PAGE, false, &set);
+            let check = format!(
+                "var p = document.getElementById('p{i}'), s = document.getElementById('s{i}');\
+                 function run(b) {{ var r; b.addEventListener('click', function f(e) {{\
+                   r = b.onclick.call(b, e); b.removeEventListener('click', f); }});\
+                   b.dispatchEvent(new Event('click')); return r; }}\
+                 log.push(run(p), run(s), String(p.onclick).startsWith('function (event) {{'),\
+                   String(s.onclick), p.onclick.name, s.onclick.name, p.onclick.length,\
+                   s.onclick.length, Object.getOwnPropertyNames(p.onclick).join(),\
+                   Object.getOwnPropertyNames(s.onclick).join(),\
+                   Object.getPrototypeOf(p.onclick) === Function.prototype,\
+                   typeof p.onclick.prototype, typeof s.onclick.prototype);"
+            );
+            script(&mut l, PAGE, false, &check);
+            let got = log(&mut l);
+            let parts: Vec<&str> = got.split('|').collect();
+            assert_eq!(parts.len(), 13, "{got}");
+            assert_eq!(parts[0], parts[1], "{i}: {got}");
+            assert_eq!(parts[2], "true", "{i}: {got}");
+            assert_eq!(parts[3], UNLOCATED, "{i}: {got}");
+            assert_eq!(
+                parts[4..],
+                [
+                    "anonymous",
+                    "anonymous",
+                    "1",
+                    "1",
+                    "length,name,prototype",
+                    "length,name,prototype",
+                    "true",
+                    "object",
+                    "object"
+                ]
+            );
+            clear(&mut l);
+        }
+        // The scope chain: the global scope in both (no element, form or document scope).
+        let got = stack_of(
+            &mut l,
+            "[document.getElementById('p0').onclick.call(document.body, new Event('click'))].join()",
+        );
+        assert_eq!(got, "false,click,1,undefined,object,true");
+        let got = stack_of(&mut l, "document.getElementById('p2').onclick.call(null)");
+        // `onclick` is `window.onclick` (null), `id` no element's.
+        assert_eq!(got, "numberobjectundefined");
+    });
+}
+
+#[test]
+fn a_handler_body_cannot_end_the_located_wrapper_early() {
+    big_stack(|| {
+        // Boa's `Function` stops a body at an unmatched `}` (and drops the rest), so these must
+        // not reach the located copy either: no extra code runs at compile or click time and
+        // each handler does what the same text set by script does.
+        let bodies = [
+            "}}); evil(1); ({a:function(){",
+            "}}).anonymous, evil(2), ({anonymous:function(event){",
+            "}, anonymous: function(event){ evil(3)",
+            "} + function(){ evil(4)",
+            "return 5 } evil(5); {",
+            "}}).anonymous; evil(6); //",
+            "log.push('comment') //",
+            "log.push('open') /*",
+            "`${",
+            "-->evil(10)",
+            "<!--evil(11)",
+        ];
+        let mut html = String::from("<!doctype html>\n<body>\n");
+        for (i, body) in bodies.iter().enumerate() {
+            html.push_str(&format!("<button id=p{i} onclick=\"{body}\"></button>\n"));
+        }
+        let (doc, mut l) = parsed_page(&html);
+        script(&mut l, PAGE, false, LOGGER);
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "var evils = []; function evil(n) { evils.push(n); }",
+        );
+        for (i, body) in bodies.iter().enumerate() {
+            assert_eq!(
+                doc.borrow()
+                    .element(node(&doc, &format!("p{i}")))
+                    .unwrap()
+                    .attr("onclick"),
+                Some(*body)
+            );
+            let set = format!(
+                "var s = document.createElement('button'); s.id = 's{i}'; \
+                 document.body.appendChild(s); s.setAttribute('onclick', {body:?});"
+            );
+            script(&mut l, PAGE, false, &set);
+            let check = format!(
+                "var p = document.getElementById('p{i}'), s = document.getElementById('s{i}');\
+                 function show(f) {{ return f === null ? 'null' : String(f); }}\
+                 function call(f) {{ try {{ return String(f && f()); }}\
+                   catch (e) {{ return e.name; }} }}\
+                 log.push(show(p.onclick), show(s.onclick), call(p.onclick), call(s.onclick),\
+                   evils.join());"
+            );
+            script(&mut l, PAGE, false, &check);
+            let got = log(&mut l);
+            let parts: Vec<&str> = got.split('|').collect();
+            // Script errors (SyntaxError at window) may come first.
+            let parts = &parts[parts.len() - 5..];
+            assert!(
+                parts[0] == parts[1] || parts[0].starts_with("function (event) {"),
+                "{i}: {got}"
+            );
+            assert_eq!(parts[2], parts[3], "{i}: {got}");
+            assert_eq!(parts[4], "", "{i}: {got}");
+            clear(&mut l);
+            click(&mut l, node(&doc, &format!("p{i}")));
+            let got = stack_of(&mut l, "evils.join()");
+            assert_eq!(got, "", "{i}");
+            clear(&mut l);
+        }
+        // The bodies with a comment at the end are located; the truncated ones are not.
+        assert!(
+            stack_of(&mut l, "String(document.getElementById('p6').onclick)")
+                .starts_with("function (event) {")
+        );
+        assert_eq!(
+            stack_of(&mut l, "String(document.getElementById('p4').onclick)"),
+            UNLOCATED
+        );
+    });
+}
+
+#[test]
+fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located() {
+    big_stack(|| {
+        let located = |l: &mut EventLoop, expr: &str| {
+            stack_of(l, &format!("String({expr})")).starts_with("function (event) {")
+        };
+        let (doc, mut l) = parsed_page(concat!(
+            "<a id=l1 onclick=\"return 1\"></a>",
+            "<p>.....</p><button id=l2 onclick=\"log.push(new Error().stack)\"></button>\n",
+            "<button id=same onclick=\"return 1\"></button>\n",
+            "<button id=changed onclick=\"return 1\"></button>\n",
+            "<button id=clone onclick=\"return 1\"></button>\n",
+            "<button id=m onclick=\"return 1\"></button>\n",
+            "<button id=k onfocus=\"0\" onclick=\"thrown = new Error('k'); throw thrown\"></button>\n",
+            "<button id=far onclick=\"return 1\"></button>\n",
+        ));
+        script(&mut l, PAGE, false, LOGGER);
+        // `<body>`'s `onfocus` is `window`'s.
+        let (_doc, mut w) = parsed_page("<!doctype html>\n<body onfocus=\"return 'w'\">");
+        assert!(located(&mut w, "onfocus"));
+        // On the first line the body must start right of where the wrapper ends.
+        assert_eq!(
+            stack_of(&mut l, "String(document.getElementById('l1').onclick)"),
+            UNLOCATED
+        );
+        click(&mut l, node(&doc, "l2"));
+        let got = log(&mut l);
+        assert!(
+            got.starts_with(&format!("    at anonymous ({PAGE}:1:77)\n")),
+            "{got}"
+        );
+        clear(&mut l);
+        // Script that sets the attribute, even to the same value, takes the position away, and
+        // copies and markup inserted by script never had one.
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "document.getElementById('same').setAttribute('onclick', 'return 1');\
+             document.getElementById('changed').setAttribute('onclick', 'return 2');\
+             var c = document.getElementById('clone').cloneNode(); c.id = 'copy';\
+             document.body.appendChild(c);\
+             document.body.insertAdjacentHTML('beforeend', '<button id=html onclick=\"return 1\"></button>');",
+        );
+        for id in ["same", "changed", "copy", "html"] {
+            let expr = format!("String(document.getElementById('{id}').onclick)");
+            assert_eq!(stack_of(&mut l, &expr), UNLOCATED, "{id}");
+        }
+        assert!(located(&mut l, "document.getElementById('clone').onclick"));
+        // An attribute first seen while a muted script runs has a muted origin: no position.
+        script(
+            &mut l,
+            CDN,
+            true,
+            "document.getElementById('m').dispatchEvent(new Event('click'));",
+        );
+        assert_eq!(
+            stack_of(&mut l, "String(document.getElementById('m').onclick)"),
+            UNLOCATED
+        );
+        // An attribute the page saw first keeps its origin and position when a muted script's
+        // `click()` is what compiles it.
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "document.getElementById('k').dispatchEvent(new Event('focus'));",
+        );
+        clear(&mut l);
+        let _ = task(&mut l, CDN, true, "document.getElementById('k').click();");
+        let got = log(&mut l);
+        assert!(got.starts_with("event:Error: k ("), "{got}");
+        assert!(got.contains(&format!(",{PAGE},6,44,same|")), "{got}");
+        clear(&mut l);
+        // Its code is the page's own markup: like any page function, it stays the page's when a
+        // muted script registers it (a `new Function` handler took the registration's origin).
+        script(
+            &mut l,
+            CDN,
+            true,
+            "addEventListener('x', document.getElementById('k').onclick);",
+        );
+        script(&mut l, PAGE, false, "dispatchEvent(new Event('x'));");
+        let got = log(&mut l);
+        assert!(got.contains(&format!(",{PAGE},6,44,same|")), "{got}");
+        clear(&mut l);
+    });
+}
+
+#[test]
+fn located_handlers_and_scripts_share_the_padding_budget() {
+    big_stack(|| {
+        let (doc, mut l) = parsed_page(concat!(
+            "<!doctype html>\n<button id=h0 onclick=\"return 0 } x(); {\"></button>\n",
+            "<button id=h1 onclick=\"return 1\"></button><button id=h2 onclick=\"return 1\"></button>",
+        ));
+        // A body the wrapper does not accept takes nothing of the budget.
+        assert_eq!(
+            stack_of(&mut l, "String(document.getElementById('h0').onclick)"),
+            UNLOCATED
+        );
+        assert_eq!(
+            stack_of(&mut l, "String(document.getElementById('h0').onclick())"),
+            "0"
+        );
+        // `h1` takes 2 line feeds and 23 spaces.
+        let first = stack_of(&mut l, "String(document.getElementById('h1').onclick)");
+        assert!(first.starts_with("function (event) {"), "{first}");
+        // A script takes all but one of the rest, so `h2` counts from its own start.
+        let line = u32::try_from(lode_js::MAX_START_PADDING - 25).unwrap();
+        let btn = node(&doc, "h1");
+        let r = l.with_script_location(PAGE, false, |l| {
+            l.run_script_element_at(
+                "window.deep = function () { return new Error().stack; };",
+                btn,
+                line,
+                1,
+            )
+        });
+        assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
+        let deep = stack_of(&mut l, "deep()");
+        assert!(
+            deep.starts_with(&format!("    at <main> ({PAGE}:{line}:36)")),
+            "{deep}"
+        );
+        assert_eq!(
+            stack_of(&mut l, "String(document.getElementById('h2').onclick)"),
+            UNLOCATED
+        );
+        // Still a working handler.
+        assert_eq!(
+            stack_of(&mut l, "String(document.getElementById('h2').onclick())"),
+            "1"
+        );
+    });
+}
+
+#[test]
+fn a_handler_compiled_from_a_closure_with_block_or_eval_sees_only_the_global_scope() {
+    big_stack(|| {
+        // Compiling is lazy, so the first read or dispatch may come from inside any scope; the
+        // handler still closes over the global scope only, located (`p*`) or not (`s*`).
+        let body = "return [typeof closureLocal, typeof withVar, typeof evalLocal, \
+                    typeof clickLocal, typeof event].join()";
+        let mut html = String::from("<!doctype html>\n<body>\n");
+        for i in 0..4 {
+            html.push_str(&format!("<button id=p{i} onclick=\"{body}\"></button>\n"));
+        }
+        html.push_str(
+            "<button id=p4 onclick=\"log.push(typeof clickLocal + typeof event)\"></button>\n",
+        );
+        let (_doc, mut l) = parsed_page(&html);
+        script(&mut l, PAGE, false, LOGGER);
+        let set = format!(
+            "for (var i = 0; i < 5; i++) {{ var s = document.createElement('button');\
+               s.id = 's' + i; document.body.appendChild(s);\
+               s.setAttribute('onclick', i < 4 ? {body:?} :\
+                 'log.push(typeof clickLocal + typeof event)'); }}"
+        );
+        script(&mut l, PAGE, false, &set);
+        for k in ["p", "s"] {
+            let run = format!(
+                "function el(n) {{ return document.getElementById('{k}' + n); }}\
+                 (function () {{ var closureLocal = 1; log.push(el(0).onclick()); }})();\
+                 with ({{ withVar: 2 }}) {{ log.push(el(1).onclick()); }}\
+                 (function () {{ var evalLocal = 3; eval('log.push(el(2).onclick())'); }})();\
+                 (function () {{ var clickLocal = 4;\
+                   el(3).addEventListener('click', function f(e) {{\
+                     log.push(this.onclick(e)); this.removeEventListener('click', f); }});\
+                   el(3).dispatchEvent(new Event('click')); el(4).click(); }})();"
+            );
+            script(&mut l, PAGE, false, &run);
+            let expected = "undefined,undefined,undefined,undefined,undefined|".repeat(3)
+                + "undefined,undefined,undefined,undefined,object|undefinedobject";
+            assert_eq!(log(&mut l), expected, "{k}");
+            clear(&mut l);
+        }
+        for i in 0..5 {
+            let located = stack_of(
+                &mut l,
+                &format!("String(document.getElementById('p{i}').onclick)"),
+            );
+            assert!(located.starts_with("function (event) {"), "{i}: {located}");
+        }
+    });
+}

@@ -176,15 +176,25 @@ pub(super) enum HandlerValue {
     Func(JsObject, Origin),
     /// A compiled content attribute: the host compiled it, so it keeps the attribute's origin.
     Compiled(JsObject, Origin),
-    /// An uncompiled content attribute.
-    Raw(String, Origin),
+    /// An uncompiled content attribute, with where its value starts in the document's source
+    /// when the parser put it there and it was not changed since ([`compile_located`]).
+    Raw(String, Origin, Option<Start>),
+}
+
+/// Where the value of an event handler content attribute starts in the document's source
+/// (`lode_dom::Document::attribute_start`): 1-based line and column, in characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Trace, Finalize)]
+#[boa_gc(unsafe_empty_trace)]
+pub(super) struct Start {
+    line: u32,
+    column: u32,
 }
 
 /// The origin of a handler's value (unknown for `null`).
 pub(super) fn origin(cell: &Gc<GcRefCell<HandlerValue>>) -> Origin {
     match &*cell.borrow() {
         HandlerValue::None => Origin::default(),
-        HandlerValue::Func(_, o) | HandlerValue::Compiled(_, o) | HandlerValue::Raw(_, o) => {
+        HandlerValue::Func(_, o) | HandlerValue::Compiled(_, o) | HandlerValue::Raw(_, o, _) => {
             o.clone()
         }
     }
@@ -262,8 +272,9 @@ fn owner(doc: &Document, node: NodeId, ty: &str) -> Tk {
 }
 
 /// The handler content attributes of `<body>` and of `node`, in attribute order, as
-/// `(type, source)`.
-fn attrs_of(doc: &Document, id: NodeId) -> Vec<(&'static str, String)> {
+/// `(type, source, start)`: `start` is where the parser saw the value start, while the value is
+/// still the one it saw.
+fn attrs_of(doc: &Document, id: NodeId) -> Vec<(&'static str, String, Option<Start>)> {
     let Some(e) = doc.element(id) else {
         return Vec::new();
     };
@@ -273,7 +284,13 @@ fn attrs_of(doc: &Document, id: NodeId) -> Vec<(&'static str, String)> {
     e.attrs
         .iter()
         .filter(|a| a.prefix.is_none())
-        .filter_map(|a| handler_type(&a.name).map(|t| (t, a.value.clone())))
+        .filter_map(|a| {
+            let start = || {
+                doc.attribute_start(id, &a.name)
+                    .map(|(line, column)| Start { line, column })
+            };
+            handler_type(&a.name).map(|t| (t, a.value.clone(), start()))
+        })
         .collect()
 }
 
@@ -281,19 +298,19 @@ fn attrs_of(doc: &Document, id: NodeId) -> Vec<(&'static str, String)> {
 /// seen yet, in attribute order. For `window` the attributes are the `<body>`'s. Creates no
 /// entry when there is nothing to add.
 pub(super) fn materialize(shared: &Rc<Shared>, k: Tk) {
-    let items: Vec<(&'static str, String)> = {
+    let items: Vec<(&'static str, String, Option<Start>)> = {
         let Ok(doc) = shared.doc() else { return };
         match k {
             Tk::Node(id) => attrs_of(&doc, id)
                 .into_iter()
-                .filter(|(t, _)| owner(&doc, id, t) == Tk::Node(id))
+                .filter(|(t, _, _)| owner(&doc, id, t) == Tk::Node(id))
                 .collect(),
             Tk::Window => doc
                 .body()
                 .map(|b| {
                     attrs_of(&doc, b)
                         .into_iter()
-                        .filter(|(t, _)| BODY_EVENTS.contains(t))
+                        .filter(|(t, _, _)| BODY_EVENTS.contains(t))
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -309,7 +326,7 @@ pub(super) fn materialize(shared: &Rc<Shared>, k: Tk) {
         let mut map = shared.events.store_map().borrow_mut();
         let total = shared.events.total();
         let entry = map.entry(k).or_default();
-        for (ty, src) in items {
+        for (ty, src, start) in items {
             if total + added >= MAX_LISTENERS_TOTAL
                 || entry.list.len() >= events::MAX_LISTENERS_PER_TARGET
             {
@@ -318,9 +335,10 @@ pub(super) fn materialize(shared: &Rc<Shared>, k: Tk) {
             if handler_cell(&entry.list, ty).is_some() {
                 continue;
             }
-            entry
-                .list
-                .push(new_handler(ty, HandlerValue::Raw(src, origin.clone())));
+            entry.list.push(new_handler(
+                ty,
+                HandlerValue::Raw(src, origin.clone(), start),
+            ));
             added += 1;
         }
         if entry.list.is_empty() {
@@ -392,8 +410,8 @@ pub(super) fn resolve_for_dispatch(
     match &value {
         HandlerValue::None => Ok(Ok(None)),
         HandlerValue::Func(f, _) | HandlerValue::Compiled(f, _) => Ok(Ok(Some(f.clone()))),
-        HandlerValue::Raw(src, origin) => {
-            let compiled = compile(shared, ctx, src);
+        HandlerValue::Raw(src, origin, start) => {
+            let compiled = compile(shared, ctx, src, origin, *start);
             *cell.borrow_mut() = match &compiled {
                 Ok(f) => HandlerValue::Compiled(f.clone(), origin.clone()),
                 Err(_) => HandlerValue::None,
@@ -409,8 +427,15 @@ pub(super) fn resolve_for_dispatch(
 
 /// `new Function("event", src)` under the page's policy and the context's source limits. A
 /// blocked handler is `Err(None)` (reported to the host as blocked), one that does not compile
-/// `Err(Some(error))`.
-fn compile(shared: &Rc<Shared>, ctx: &mut Context, src: &str) -> Result<JsObject, Option<JsValue>> {
+/// `Err(Some(error))`. When that compiled and the parser saw the value start at `start`, the
+/// handler is the located copy of [`compile_located`] if one can be made.
+fn compile(
+    shared: &Rc<Shared>,
+    ctx: &mut Context,
+    src: &str,
+    origin: &Origin,
+    start: Option<Start>,
+) -> Result<JsObject, Option<JsValue>> {
     if !shared.events.inline_allowed() {
         shared.events.report_blocked();
         super::reporting::handler_denied(ctx, src);
@@ -435,6 +460,11 @@ fn compile(shared: &Rc<Shared>, ctx: &mut Context, src: &str) -> Result<JsObject
     crate::event_loop::compiling_handler(ctx, true);
     let result = function.construct(&args, None, ctx);
     crate::event_loop::compiling_handler(ctx, false);
+    let result = result.map(|validated| {
+        start
+            .and_then(|start| compile_located(ctx, src, origin, start))
+            .unwrap_or(validated)
+    });
     result.map_err(|e| match e.clone().into_opaque(ctx) {
         Ok(v) => Some(v),
         // A limit, not a value: the host learns of it, nothing is dispatched.
@@ -445,6 +475,130 @@ fn compile(shared: &Rc<Shared>, ctx: &mut Context, src: &str) -> Result<JsObject
             None
         }
     })
+}
+
+/// The text in front of a located handler's body ([`compile_located`]). A function expression,
+/// not a method, so that `super` stays an early error and the body has no `anonymous` binding in
+/// scope; the property name gives the function the name `anonymous`, as `Function` does.
+const LOCATED_HEAD: &str = "({ anonymous: function (event) {";
+/// The text after a located handler's body. The line feed ends a `//` comment the body ends with.
+const LOCATED_TAIL: &str = "\n}}).anonymous";
+/// Where the function expression starts in [`LOCATED_HEAD`].
+const LOCATED_FUNCTION: &str = "({ anonymous: ";
+
+/// The handler of a content attribute whose value `src` starts at `start` of the document, so
+/// that its code counts lines and columns from there (in `stack`, `ErrorEvent`, policy reports)
+/// and is reported under the document's URL, as an inline script's is. Only called once
+/// `new Function("event", src)` compiled under the page's policy; `None` (the caller keeps that
+/// function) for a muted or unknown origin, when the padding budget is spent, a line-1 value
+/// that starts left of where the wrapper ends, or anything unexpected.
+///
+/// The body is parsed as part of a script, `LOCATED_HEAD`, padding, `src`, `LOCATED_TAIL`, so the
+/// body must not be able to end the function early and add code of its own. Boa's `Function`
+/// does not guarantee that (its body parse stops at the first unmatched `}` and drops the rest),
+/// so the script is first parsed on its own and accepted only when it is exactly one expression
+/// statement `({ anonymous: <function expression> }).anonymous` whose function expression spans
+/// from the head's `function` to the tail's first `}`: the whole body is then inside the function,
+/// which is otherwise an ordinary non-strict function of the global scope, like the one `Function`
+/// made. Evaluating that statement creates the function and runs no page code (an object
+/// literal's own data property). `toString` shows the wrapper's source (with the padding) rather
+/// than `Function`'s.
+fn compile_located(
+    ctx: &mut Context,
+    src: &str,
+    origin: &Origin,
+    start: Start,
+) -> Option<JsObject> {
+    let location = origin.0.as_ref().filter(|l| !l.muted)?;
+    let lines = usize::try_from(start.line.checked_sub(1)?).ok()?;
+    let columns = usize::try_from(start.column.checked_sub(1)?).ok()?;
+    // On the first line the head takes the first columns.
+    let spaces = if lines == 0 {
+        columns.checked_sub(LOCATED_HEAD.len())?
+    } else {
+        columns
+    };
+    let padding = lines.checked_add(spaces)?;
+    // The cheap checks first: past the budget, no handler costs work in proportion to its
+    // place. The budget is spent only on a body that is accepted.
+    let path = crate::origin::handler_path(ctx, location)?;
+    if !crate::padding_left(ctx, padding) {
+        return None;
+    }
+    let mut text =
+        String::with_capacity(LOCATED_HEAD.len() + padding + src.len() + LOCATED_TAIL.len());
+    text.push_str(LOCATED_HEAD);
+    text.extend(std::iter::repeat_n('\n', lines));
+    text.extend(std::iter::repeat_n(' ', spaces));
+    text.push_str(src);
+    text.push_str(LOCATED_TAIL);
+    if !wraps_whole_body(&text) || !crate::take_padding(ctx, padding) {
+        return None;
+    }
+    let source = boa_engine::Source::from_bytes(text.as_bytes()).with_path(&path);
+    let script = boa_engine::Script::parse(source, None, ctx).ok()?;
+    let f = script.evaluate(ctx).ok()?.as_object()?;
+    f.is::<boa_engine::builtins::function::OrdinaryFunction>()
+        .then_some(f)
+}
+
+/// Whether `text` (see [`compile_located`]) is exactly `({ anonymous: F }).anonymous` with `F`
+/// an anonymous function expression from the head's `function` to the tail's first `}`.
+fn wraps_whole_body(text: &str) -> bool {
+    use boa_engine::ast::expression::access::{PropertyAccess, PropertyAccessField};
+    use boa_engine::ast::expression::literal::PropertyDefinition;
+    use boa_engine::ast::property::PropertyName;
+    use boa_engine::ast::{Expression, Statement, StatementListItem};
+
+    let mut interner = boa_engine::interner::Interner::default();
+    let Ok(script) =
+        boa_engine::parser::Parser::new(boa_engine::Source::from_bytes(text.as_bytes()))
+            .parse_script(&boa_engine::ast::scope::Scope::new_global(), &mut interner)
+    else {
+        return false;
+    };
+    let is_anonymous = |sym: boa_engine::interner::Sym| {
+        interner
+            .resolve(sym)
+            .is_some_and(|s| s.to_string() == "anonymous")
+    };
+    let [StatementListItem::Statement(statement)] = script.statements().statements() else {
+        return false;
+    };
+    let Statement::Expression(Expression::PropertyAccess(PropertyAccess::Simple(access))) =
+        &**statement
+    else {
+        return false;
+    };
+    if !matches!(access.field(), PropertyAccessField::Const(id) if is_anonymous(id.sym())) {
+        return false;
+    }
+    let Expression::Parenthesized(inner) = access.target() else {
+        return false;
+    };
+    let Expression::ObjectLiteral(object) = inner.expression() else {
+        return false;
+    };
+    let [
+        PropertyDefinition::Property(
+            PropertyName::Literal(name),
+            Expression::FunctionExpression(f),
+        ),
+    ] = object.properties()
+    else {
+        return false;
+    };
+    // Boa counts linear positions in UTF-16 code units.
+    let len = |s: &str| s.encode_utf16().count();
+    let (begin, end) = (len(LOCATED_FUNCTION), len(text) - len(LOCATED_TAIL) + 2);
+    is_anonymous(name.sym())
+        // The parser names it after the property; no binding of that name is in scope.
+        && f.name().is_none_or(|n| is_anonymous(n.sym()))
+        && !f.has_binding_identifier()
+        && f.parameters().length() == 1
+        && f
+            .linear_span()
+            .is_some_and(|s| s.start().pos() == begin && s.end().pos() == end)
 }
 
 /// The `Recv` of the receiver of an IDL handler accessor for `ty` (an element, the document, or
@@ -630,7 +784,7 @@ pub(super) fn attribute_changed(shared: &Rc<Shared>, id: NodeId, name: &str, val
     let origin = content_origin(shared, false);
     let existing = events::read_list(shared, &recv, |l| handler_cell(l, ty));
     match (existing, value) {
-        (Some(c), Some(v)) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned(), origin),
+        (Some(c), Some(v)) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned(), origin, None),
         (Some(c), None) => *c.borrow_mut() = HandlerValue::None,
         (None, None) => {}
         (None, Some(v)) => {
@@ -638,12 +792,12 @@ pub(super) fn attribute_changed(shared: &Rc<Shared>, id: NodeId, name: &str, val
             ensure_for_dispatch(shared, &recv, ty);
             let existing = events::read_list(shared, &recv, |l| handler_cell(l, ty));
             match existing {
-                Some(c) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned(), origin),
+                Some(c) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned(), origin, None),
                 None => {
                     let _ = events::push_listener(
                         shared,
                         &recv,
-                        new_handler(ty, HandlerValue::Raw(v.to_owned(), origin)),
+                        new_handler(ty, HandlerValue::Raw(v.to_owned(), origin, None)),
                     );
                 }
             }

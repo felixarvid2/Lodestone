@@ -377,6 +377,36 @@ mod tests {
     }
 
     #[test]
+    fn an_opaque_initiator_is_cross_origin_with_every_url() {
+        // A sandboxed document's request for a URL of the origin its URL has: still a CORS
+        // request with `Origin: null`, no credentials in `same-origin` mode, and only `*` (without
+        // credentials) or `null` passes.
+        let mut r = FetchRequest::new(
+            Url::parse("https://a.test/f").unwrap(),
+            crate::Destination::Font,
+        );
+        r.initiator = Some(Origin::opaque());
+        let mut r = r.with_cors(CredentialsMode::SameOrigin);
+        prepare(&mut r).unwrap();
+        assert!(r.cors_tainting);
+        assert_eq!(r.origin_header().as_deref(), Some("null"));
+        assert!(!r.include_credentials());
+        assert!(check_response(&r, &[]).is_err());
+        let acao = |v: &str| h(&[("Access-Control-Allow-Origin", v)]);
+        assert!(check_response(&r, &acao(A)).is_err());
+        assert_eq!(check_response(&r, &acao("*")), Ok(()));
+        assert_eq!(check_response(&r, &acao("null")), Ok(()));
+        // `same-origin` mode fails outright.
+        let mut r = FetchRequest::new(
+            Url::parse("https://a.test/f").unwrap(),
+            crate::Destination::Font,
+        );
+        r.initiator = Some(Origin::opaque());
+        r.mode = RequestMode::SameOrigin;
+        assert_eq!(prepare(&mut r), Err(CorsError::NotSameOrigin));
+    }
+
+    #[test]
     fn a_cross_origin_redirect_taints_the_origin_after_a_cross_origin_url() {
         // a -> b (cross-origin, but the request came from a): origin kept.
         let mut r = req("https://b.test/f", "https://a.test/", RequestMode::Cors);

@@ -1308,3 +1308,57 @@ fn inline_modules_under_another_base_url_count_from_their_own_start() {
         );
     });
 }
+
+#[test]
+fn handler_attributes_count_positions_from_the_document_source() {
+    big_stack(|| {
+        // A parsed `on*` attribute counts lines and columns from the document's source in
+        // `stack`, `ErrorEvent` and a policy report, under the document's URL; markup inserted by
+        // script counts from the value's own start, and an attribute a cross-origin script
+        // first saw shows nothing.
+        let mock = setup(
+            concat!(
+                "<!doctype html>\r\n",
+                "<script>onerror = function (m, f, l, c) {\n",
+                "  console.log('error', m.includes('late'), f, l, c); return true; };\n",
+                "document.addEventListener('securitypolicyviolation',\n",
+                "  e => console.log('csp', e.lineNumber, e.columnNumber));</script>\n",
+                "<b>\u{e9}</b> <button id=a onclick=\"console.log(new Error().stack.split('\\n')[0])\"></button>\n",
+                "<button id=b onclick=\"\n",
+                "  try { eval('1') } catch (e) { console.log(e.name) }\n",
+                "  throw new Error('late')\"></button>\n",
+                "<button id=c onclick=\"console.log(new Error().stack.split('\\n')[0])\"></button>\n",
+                "<script>document.getElementById('a').click(); document.getElementById('b').click();\n",
+                "  document.body.insertAdjacentHTML('beforeend',\n",
+                "    '<button id=d onclick=\"console.log(new Error().stack.split(&quot;\\\\n&quot;)[0])\"></button>');\n",
+                "  document.getElementById('d').click()</script>\n",
+                "<script src=\"https://b.test/cdn\"></script>\n",
+            ),
+            "script-src 'unsafe-inline' https://b.test",
+        );
+        mock.respond(CDN, 200, &[JS], b"document.getElementById('c').click();");
+        let mut v = view(mock, None);
+        let mut events = settle(&mut v);
+        // Policy reports are delivered in a later task.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !lines(&events).iter().any(|l| l.starts_with("csp")) {
+            assert!(Instant::now() < deadline, "no report: {events:?}");
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            lines(&events),
+            [
+                format!("    at anonymous ({PAGE}:6:44)"),
+                "EvalError".to_owned(),
+                format!("error true {PAGE} 9 9"),
+                // `Function` code: positions inside its own text (after a line feed).
+                "    at anonymous (unknown at :2:13)".to_owned(),
+                "    at anonymous (unknown at :2:13)".to_owned(),
+                // As for the same text in an inline script.
+                "csp 8 13".to_owned(),
+            ],
+        );
+    });
+}

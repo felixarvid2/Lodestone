@@ -927,3 +927,83 @@ fn a_detached_image_a_frame_script_creates_is_fetched() {
         );
     });
 }
+
+#[test]
+fn a_sandboxed_frames_fetch_and_xhr_reach_nothing_even_with_cors_allowed() {
+    // The frame's URL stands for `https://a.test/page`, its origin is opaque. Stricter than
+    // browsers (which would send `Origin: null` and pass `Access-Control-Allow-Origin: *`): an
+    // opaque document's script network client does not exist, so neither the same-URL-origin
+    // `/data.txt` nor `/open.txt` (with `*`) is requested at all.
+    big_stack(|| {
+        let probe = srcdoc(
+            r#"<script>
+            fetch('/open.txt').then(() => console.log('fetch leak'), e => console.log('fetch', e.name));
+            const x = new XMLHttpRequest();
+            x.open('GET', '/data.txt');
+            x.onload = () => console.log('xhr leak');
+            x.onerror = () => console.log('xhr error');
+            x.send();
+            </script>"#,
+        );
+        let mock = page(&format!(
+            r#"<iframe sandbox="allow-scripts" srcdoc="{probe}"></iframe>"#
+        ));
+        mock.respond(
+            "https://a.test/open.txt",
+            200,
+            &[TEXT, ("Access-Control-Allow-Origin", "*")],
+            b"open",
+        );
+        let (mut v, mut events) = run(mock.clone());
+        let start = Instant::now();
+        while console(&events).len() < 2 && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert_eq!(
+            sorted(&events),
+            ["fetch TypeError", "xhr error"],
+            "{events:?}"
+        );
+        assert!(
+            !mock.calls().iter().any(|c| c.url.path().ends_with(".txt")),
+            "{:?}",
+            mock.calls()
+                .iter()
+                .map(|c| c.url.to_string())
+                .collect::<Vec<_>>()
+        );
+    });
+}
+
+#[test]
+fn a_handler_attribute_in_a_srcdoc_frame_counts_positions_from_the_frame_source() {
+    big_stack(|| {
+        let frame = "<!doctype html>\n\
+            <button id=b onclick=\"console.log(new Error().stack.split('\\n')[0])\">b</button>\n\
+            <script>document.getElementById('b').click();\n\
+            console.log(new Error().stack.split('\\n')[0])</script>";
+        let mock = page(&format!(
+            "<!doctype html>\n<iframe srcdoc=\"{}\"></iframe>",
+            srcdoc(frame)
+        ));
+        let (mut v, mut events) = run(mock);
+        let start = Instant::now();
+        while console(&events).len() < 2 && start.elapsed() < Duration::from_secs(2) {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(errors(&events).is_empty(), "{events:?}");
+        // Under the URL a `srcdoc` frame's scripts report (its parent's), with the frame
+        // document's own lines and columns.
+        assert_eq!(
+            console(&events),
+            [
+                "    at anonymous (https://a.test/page:2:35)",
+                "    at <main> (https://a.test/page:4:13)"
+            ]
+        );
+    });
+}

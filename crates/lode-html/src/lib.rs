@@ -79,7 +79,7 @@ mod xhtml;
 pub use encoding::{Encoding, decode};
 pub use lode_dom::Document;
 pub use serialize::{serialize_html5lib, serialize_html5lib_fragment};
-pub use tokenizer::{TextState, Token, Tokenizer};
+pub use tokenizer::{AttributeStart, TextState, Token, Tokenizer};
 pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_OPEN_ELEMENTS};
 pub use xhtml::{
     MAX_XML_DEPTH, MAX_XML_NODES, XmlError, decode_xml, is_xhtml_document, parse_xhtml,
@@ -162,6 +162,10 @@ pub fn parse_document_with_options(input: &str, options: ParserOptions) -> Parse
 /// pointers), so a hook must not [`Document::unpin`] a node it did not pin itself. The hook
 /// runs once per script element: a document with a million `<script>` elements calls it a
 /// million times, so the host bounds its own work.
+///
+/// Unlike [`parse_document`], the document also keeps where the values of event handler content
+/// attributes (`on*`) of the elements the parser creates from a start tag start in `input`
+/// ([`Document::attribute_start`]).
 pub fn parse_document_with_script_hook(
     input: &str,
     options: ParserOptions,
