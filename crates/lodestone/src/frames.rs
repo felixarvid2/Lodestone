@@ -64,9 +64,10 @@
 //! [`crate::View::pending_subresources`] and `View::stop` gives them up (the frame keeps what it
 //! shows). A page that goes away cancels its fetches. The frame's own `<link rel=stylesheet>`
 //! sheets and `@import`s load on the embedder thread (`data:`, `file:` and, within the budget,
-//! `http(s)`) in both modes, also those its scripts insert later: a `<style>` or `<link>`
-//! inserted, removed or changed, or a CSSOM change, makes the frame collect its author sheets
-//! again at its next refresh, as the page does (see `FrameDoc::collect_sheets`). Deviation from
+//! `http(s)`) in both modes, also those its scripts insert later: a `<style>`, `<link>` or
+//! `<base>` inserted, removed or changed, or a CSSOM change, makes the frame collect its author
+//! sheets again at its next refresh, as the page does (see `FrameDoc::collect_sheets`); a
+//! changed `<base>` also re-resolves the frame's links and images. Deviation from
 //! the page: there is no worker path for a frame's sheets, so an inserted `http(s)` link is
 //! fetched inline within what is left of that synchronisation's budget (none left: it fails).
 //!
@@ -707,7 +708,12 @@ pub(crate) struct FrameDoc {
     /// a synchronisation while its script runs still has it): its own `<iframe src=blob:>`
     /// resolve there. `None` without scripting.
     blobs: Option<lode_net::blob::SharedBlobStore>,
+    /// The document base URL now (`<base href>`, see `base_url`): kept up to date when a script
+    /// changes a `<base>`, as for the page.
     base: Url,
+    /// The base URL without a `<base>` (the document URL, or the creator's base for `srcdoc`,
+    /// `about:blank` and `blob:` documents at the build).
+    fallback_base: Url,
     /// The document's CSP at its build: its inline styles and `form-action` follow it.
     csp: Arc<Csp>,
     /// The policy in force now (see `csp::InForce`): what `policy` checks and the frames the
@@ -3605,6 +3611,7 @@ impl FrameDoc {
             window,
             blobs,
             base,
+            fallback_base,
             csp,
             in_force,
             policy,
@@ -3775,6 +3782,16 @@ impl FrameDoc {
         let mutated = batch.overflowed || !batch.records.is_empty();
         if mutated {
             self.dirty.absorb(&self.document, &self.styles, &batch);
+            // A changed `<base>` re-resolves links, images and sheets (the `<base>` mutation
+            // itself dirtied the sheets), as on the page.
+            if base_url::affects(&batch) {
+                let base = base_url::document_base(&self.document, &self.fallback_base);
+                if base != self.base {
+                    self.images.set_base(&base);
+                    self.sheets.borrow_mut().base = base.clone();
+                    self.base = base;
+                }
+            }
         }
         // A `<style>` or `<link>` inserted, removed or changed, or adopted sheets changed
         // (the dirty set's sheet bit, as for the page): the author sheets are collected again.

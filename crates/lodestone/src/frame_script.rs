@@ -69,16 +69,15 @@ use crate::{
 };
 
 /// The sheet state of one frame document that its scripts may reach: its own sheet cache (kept
-/// from the build, never shared with the page or another frame), the base URL of the build and
-/// the document's real origin (opaque for a sandbox without `allow-same-origin`).
+/// from the build, never shared with the page or another frame), the document base URL and the
+/// document's real origin (opaque for a sandbox without `allow-same-origin`).
 pub(crate) struct FrameSheets {
     pub(crate) cache: SheetCache,
-    /// The document base URL when the frame was built (`frames::FrameDoc::base`), which its
-    /// links and author sheets resolve against for the life of the frame document. It is not
-    /// updated when a script later inserts or changes a `<base>`: the frame keeps resolving
-    /// `<link href>` (and the cache keys the CSSOM reads and replaces) against this URL, so a
-    /// changed `<base>` never makes a link name another sheet.
-    base: Url,
+    /// The document base URL (`frames::FrameDoc::base`), which its links and author sheets
+    /// resolve against, and the cache keys the CSSOM reads and replaces: updated with it when a
+    /// script changes a `<base>` (as the page's), so a link's replacement text is dropped when
+    /// the link comes to name another sheet (`SheetCache::prune_overrides`).
+    pub(crate) base: Url,
     origin: Origin,
     /// A CSSOM mutation gave a link sheet new text: the frame collects its author sheets again
     /// (see `frames::FrameDoc::refresh`).

@@ -1,6 +1,6 @@
 //! A frame document collects its author sheets again when its scripts change them: an inserted,
 //! edited or removed `<style>`, an inserted `<link rel=stylesheet>` (loaded as at the build), a
-//! CSSOM edit of a `<style>` sheet, and adopted sheets, under the frame's own
+//! CSSOM edit of a `<style>` sheet, adopted sheets and a changed `<base>`, under the frame's own
 //! CSP (the build-time policy for inline `<style>`, the policy in force for links).
 
 use std::sync::Arc;
@@ -328,5 +328,35 @@ fn cssom_edits_of_a_style_sheet_and_adopted_sheets_apply() {
         );
         wait_done(&mut v);
         assert_eq!(boxes(&mut v), (BLUE, GREEN));
+    });
+}
+
+#[test]
+fn a_changed_base_resolves_links_against_it() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/one/x.css",
+            200,
+            &[CSS],
+            b"#a{background:rgb(0,0,255)}",
+        )
+        .respond(
+            "https://a.test/two/x.css",
+            200,
+            &[CSS],
+            b"#b{background:rgb(0,255,0)}",
+        );
+        let mut v = view(
+            &mock,
+            &[],
+            &frame(
+                "<base id=base href=/one/><link rel=stylesheet href=x.css>",
+                "document.getElementById('base').setAttribute('href','/two/')",
+            ),
+        );
+        wait_done(&mut v);
+        assert!(fetched(&mock, "https://a.test/two/x.css"));
+        assert_eq!(boxes(&mut v), (RED, GREEN));
     });
 }
