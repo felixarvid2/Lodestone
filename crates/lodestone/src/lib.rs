@@ -1003,8 +1003,12 @@ struct Page {
     refresh: Option<refresh::Scheduled>,
     /// The icon last reported (see the `favicon` module).
     favicon: Option<Url>,
-    /// The page's Content Security Policy (see the `csp` module).
+    /// The page's Content Security Policy at its build (see the `csp` module): its inline
+    /// styles and `form-action` follow it.
     csp: Arc<lode_net::Csp>,
+    /// The policy in force now (a `<meta>` a script inserted made it stricter): what `policy`
+    /// checks and the frames the page creates inherit.
+    in_force: csp::InForce,
     style_reports: Option<csp::Reports>,
     /// The nested documents of the page's `<iframe>`s (see the `frames` module).
     subframes: frames::FrameSet,
@@ -1031,8 +1035,8 @@ struct Page {
     /// sent.
     frames_reported: std::collections::HashSet<Url>,
     frames_blocked: Vec<Url>,
-    /// The embedder's resource policy behind the page's CSP: what this page's subresource loads
-    /// ask.
+    /// The embedder's resource policy behind the page's CSP in force: what this page's
+    /// subresource loads and `frame-src` checks ask.
     policy: Option<Arc<dyn ResourcePolicy>>,
     /// The page's script state (`None` unless [`EngineConfig::scripting`] was on at the build),
     /// kept for the life of the page: its context holds the timers, animation frame callbacks and
@@ -1062,6 +1066,16 @@ fn pick_favicon(page: &Page) -> Option<Url> {
 }
 
 impl Page {
+    /// The CSP in force now (see `csp::InForce`), which the page's later loads are checked
+    /// against and its new frames inherit.
+    fn csp_in_force(&mut self) -> Arc<lode_net::Csp> {
+        let observed = self
+            .script
+            .as_ref()
+            .map(|h| (&h.observed_csp, h.observed_version));
+        Arc::clone(self.in_force.update(observed, &self.document))
+    }
+
     /// Brings the nested documents of the `<iframe>`s in line with the layout (see the `frames`
     /// module). Returns whether a frame's document was laid out (its find matches must then be
     /// searched again).
@@ -1071,8 +1085,7 @@ impl Page {
         if !set.is_empty() || self.layout.root.is_some() {
             let chain = [frames::without_fragment(&self.url)];
             // A `<meta>` policy a script added after the build is inherited too.
-            let observed = self.script.as_ref().map(|h| &h.observed_csp);
-            let csp = csp::current(&self.csp, observed, &self.document);
+            let csp = self.csp_in_force();
             let owner = frames::Owner {
                 origin: &self.origin,
                 sandbox: frames::Sandbox::default(),
@@ -3668,7 +3681,9 @@ impl View {
             && (!csp.allows_inline(lode_net::InlineStyle::Attribute)
                 || !csp.allows_inline(lode_net::InlineStyle::Element { nonce: None })))
         .then(|| reports.clone());
-        let policy = csp::wrap_reporting(&csp, self.net.policy.clone(), reports);
+        // With scripts a `<meta>` can come later: the CSP the policy checks is then swapped.
+        let (policy, live_csp) =
+            csp::wrap_reporting(&csp, self.net.policy.clone(), reports, script.is_some());
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         // A script that read layout while parsing turned the log on early: what it recorded is
@@ -3850,6 +3865,7 @@ impl View {
             scroll_order: Vec::new(),
             refresh: None,
             favicon: None,
+            in_force: csp::InForce::new(Arc::clone(&csp), live_csp),
             csp,
             style_reports,
             policy,
@@ -4080,6 +4096,8 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
     if page.document.has_pending_mutations() {
         let batch = page.document.take_mutations();
+        // A `<meta>` policy a script inserted applies to the loads this update starts.
+        page.csp_in_force();
         if let Some(reports) = &page.style_reports {
             reports.changed_styles(&page.csp, &page.document, &batch);
         }

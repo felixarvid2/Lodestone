@@ -411,10 +411,10 @@ pub(crate) struct Owner<'a> {
     pub referrer_url: &'a Url,
     /// Relative `src` and `srcdoc` URLs resolve against this.
     pub base: &'a Url,
-    /// The owner's CSP in force now (`csp::current`), which `about:blank`, `srcdoc` and `blob:`
+    /// The owner's CSP in force now (`csp::InForce`), which `about:blank`, `srcdoc` and `blob:`
     /// documents inherit.
     pub csp: &'a Csp,
-    /// The embedder's policy behind the owner's build-time CSP (its `frame-src` check).
+    /// The embedder's policy behind the owner's CSP in force (its `frame-src` check).
     pub policy: Option<&'a Arc<dyn ResourcePolicy>>,
     pub referrer_policy: ReferrerPolicy,
     /// The URLs of the ancestors, the page first and the owner last (fragments removed).
@@ -632,7 +632,12 @@ pub(crate) struct FrameDoc {
     /// resolve there. `None` without scripting.
     blobs: Option<lode_net::blob::SharedBlobStore>,
     base: Url,
+    /// The document's CSP at its build: its inline styles and `form-action` follow it.
     csp: Arc<Csp>,
+    /// The policy in force now (see `csp::InForce`): what `policy` checks and the frames the
+    /// document creates inherit.
+    in_force: csp::InForce,
+    /// The embedder's policy behind the CSP in force (subresource loads, `frame-src`).
     policy: Option<Arc<dyn ResourcePolicy>>,
     referrer_policy: ReferrerPolicy,
     document: Document,
@@ -3355,7 +3360,9 @@ impl FrameDoc {
         sheet_state.borrow_mut().cache.blobs = blobs.clone().map(|store| (store, origin.clone()));
         let csp = Arc::new(csp::document_csp(&document, header_csp));
         csp::apply_to_document(&csp, &mut document);
-        let policy = csp::wrap(&csp, env.policy.clone());
+        // With scripts a `<meta>` can come later: the CSP the policy checks is then swapped.
+        let (policy, live_csp) = csp::wrap(&csp, env.policy.clone(), script.is_some());
+        let in_force = csp::InForce::new(Arc::clone(&csp), live_csp);
         let referrer_policy = referrer::document_policy(&document, loaded.referrer_policy);
         let mode = stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO));
         let author = stylesheets::author_sheets(
@@ -3449,6 +3456,7 @@ impl FrameDoc {
             blobs,
             base,
             csp,
+            in_force,
             policy,
             referrer_policy,
             document,
@@ -3586,6 +3594,13 @@ impl FrameDoc {
     }
 
     fn refresh(&mut self, size: Size, cx: &mut SyncCx<'_>) -> bool {
+        // A `<meta>` policy a script inserted applies to the loads below and is inherited by
+        // the frames created below.
+        let observed = self
+            .script
+            .as_ref()
+            .map(crate::frame_script::FrameScript::observed_csp);
+        let csp = Arc::clone(self.in_force.update(observed, &self.document));
         let resized = size != self.size || self.dpr != cx.env.dpr;
         if resized {
             self.size = size;
@@ -3622,12 +3637,6 @@ impl FrameDoc {
             self.stale = true;
         }
         let mut frames = std::mem::take(&mut self.frames);
-        // A `<meta>` policy a script added after the build is inherited too.
-        let observed = self
-            .script
-            .as_ref()
-            .map(crate::frame_script::FrameScript::observed_csp);
-        let csp = csp::current(&self.csp, observed, &self.document);
         let owner = Owner {
             origin: &self.origin,
             sandbox: self.sandbox,

@@ -8,10 +8,16 @@
 //! Inline `<style>` elements are filtered when the author sheets are collected, and `style`
 //! attributes by [`lode_dom::Document::set_inline_styles_blocked`].
 //!
+//! The wrapper reads the policy in force ([`InForce`]): a `<meta>` policy a script inserts later
+//! applies to the loads and `frame-src` checks the next rendering update starts, and stays when
+//! the `<meta>` is removed. Inline styles and `form-action` still follow the build-time policy.
+//!
 //! Deviation: a `<meta>` policy applies to the whole document, not only to what follows it in
-//! tree order (the page is parsed before anything is loaded, so there is no earlier load).
+//! tree order (the page is parsed before anything is loaded, so there is no earlier load). A
+//! script-inserted one also applies to an image inserted earlier in the same task (its load
+//! starts at the next rendering update).
 
-use std::{borrow::Cow, sync::Arc};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use lode_dom::{Document, NodeId};
 use lode_net::{Csp, InlineStyle};
@@ -67,33 +73,98 @@ pub(crate) fn csp_so_far(document: &Document, header: &Csp) -> Csp {
     csp
 }
 
-/// The policy `document` enforces now, which a frame it creates inherits (`about:blank`,
-/// `srcdoc` and `blob:` documents): `built`, its policy when it was built, plus what its scripts
-/// observed since (`observed`, see `ScriptHost::refresh_policy`) and the `<meta>` policies among
-/// the children of its `<head>` now (one a script inserted in the task that creates the frame).
-/// Never weaker than `built`; a policy whose `<meta>` was removed is kept once a script was
-/// checked under it, as the document itself keeps it. `observed` is `None` while the page's
-/// script host is leased out (a frame synchronised by a script's scroll): then only a removed
-/// `<meta>` policy is missed.
-pub(crate) fn current<'a>(
-    built: &'a Csp,
-    observed: Option<&Csp>,
-    document: &Document,
-) -> Cow<'a, Csp> {
-    let mut csp = Cow::Borrowed(built);
-    let metas = document.head().is_some_and(|head| {
-        document
-            .children(head)
-            .any(|n| meta_policy(document, n).is_some())
-    });
-    if metas {
-        csp.to_mut()
-            .retain_constraints(&csp_so_far(document, &Csp::default()));
+/// The policy a document enforces now: what it was built with, plus every `<meta>` policy seen
+/// among the children of its `<head>` since and what its scripts were checked under (`observed`,
+/// see `ScriptHost::refresh_policy`). It only gets stricter: a policy whose `<meta>` was removed
+/// stays. Frames it creates inherit it (`about:blank`, `srcdoc` and `blob:` documents), and its
+/// wrapped resource policy ([`wrap_reporting`]) checks its later subresource loads and `frame-src`
+/// against it.
+///
+/// Cached: the head is looked at again only when the document's tree revision changed, and its
+/// `<meta>` policies are parsed again only when their `content` changed; `observed` is folded in
+/// only when its version changed. `observed` is `None` while the script host is leased out (a
+/// frame synchronised by a script's scroll); it is folded in at the next update that has it.
+pub(crate) struct InForce {
+    csp: Arc<Csp>,
+    /// What the wrapped resource policy reads; `None` when the document has no wrapper.
+    live: Option<LiveCsp>,
+    revision: Option<u64>,
+    observed: Option<u64>,
+    /// The `content` of each `<meta>` policy among the head's children at the last look.
+    metas: Vec<String>,
+    /// How often the `<meta>` policies were parsed.
+    #[cfg(test)]
+    parses: usize,
+}
+
+impl InForce {
+    /// `built` is the document's policy at its build, `live` the cell its resource policy reads.
+    pub(crate) fn new(built: Arc<Csp>, live: Option<LiveCsp>) -> Self {
+        InForce {
+            csp: built,
+            live,
+            revision: None,
+            observed: None,
+            metas: Vec::new(),
+            #[cfg(test)]
+            parses: 0,
+        }
     }
-    if let Some(observed) = observed.filter(|o| !o.is_empty() || o.has_trusted_types()) {
-        csp.to_mut().retain_constraints(observed);
+
+    /// The policy in force now for `document`, `observed` the policy its scripts were checked
+    /// under and that policy's version (it changes whenever the policy does).
+    pub(crate) fn update(
+        &mut self,
+        observed: Option<(&Csp, u64)>,
+        document: &Document,
+    ) -> &Arc<Csp> {
+        let mut next: Option<Csp> = None;
+        let revision = document.tree_revision();
+        if self.revision != Some(revision) {
+            self.revision = Some(revision);
+            let head = document.head();
+            let mut now = head
+                .into_iter()
+                .flat_map(|h| document.children(h))
+                .filter_map(|n| meta_policy(document, n));
+            let mut seen = self.metas.iter();
+            let same =
+                now.by_ref().all(|c| seen.next().is_some_and(|m| m == c)) && seen.next().is_none();
+            if !same {
+                #[cfg(test)]
+                {
+                    self.parses += 1;
+                }
+                let metas = csp_so_far(document, &Csp::default());
+                next.get_or_insert_with(|| (*self.csp).clone())
+                    .retain_constraints(&metas);
+                self.metas = head
+                    .into_iter()
+                    .flat_map(|h| document.children(h))
+                    .filter_map(|n| meta_policy(document, n))
+                    .map(str::to_owned)
+                    .collect();
+            }
+        }
+        if let Some((observed, version)) = observed
+            && self.observed != Some(version)
+        {
+            self.observed = Some(version);
+            if !observed.is_empty() || observed.has_trusted_types() {
+                next.get_or_insert_with(|| (*self.csp).clone())
+                    .retain_constraints(observed);
+            }
+        }
+        if let Some(next) = next
+            && next != *self.csp
+        {
+            self.csp = Arc::new(next);
+            if let Some(live) = &self.live {
+                live.set(Arc::clone(&self.csp));
+            }
+        }
+        &self.csp
     }
-    csp
 }
 
 /// The `content` of `node` if it is a `<meta http-equiv="Content-Security-Policy">` element.
@@ -122,38 +193,60 @@ pub(crate) fn apply_to_document(csp: &Csp, document: &mut Document) {
     document.set_inline_styles_blocked(blocked);
 }
 
-/// The embedder's policy with the page's CSP in front of it. `None` (no CSP, no embedder policy)
-/// stays `None`; without a CSP the embedder's policy is returned unchanged.
+/// The CSP a document's wrapped resource policy checks against, swapped when a later `<meta>`
+/// makes it stricter (see [`InForce`]). Every clone of the wrapper (the image, font and sheet
+/// loaders, the pool workers) sees the swap.
+#[derive(Clone)]
+pub(crate) struct LiveCsp(Arc<RwLock<Arc<Csp>>>);
+
+impl LiveCsp {
+    fn get(&self) -> Arc<Csp> {
+        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn set(&self, csp: Arc<Csp>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = csp;
+    }
+}
+
+/// The embedder's policy with the page's CSP in front of it, and the cell that CSP is read from.
+/// Without a CSP and unless `live` (the document can run scripts, so a `<meta>` can come later)
+/// the embedder's policy is returned unchanged (`None` stays `None`) and there is no cell.
 pub(crate) fn wrap(
     csp: &Arc<Csp>,
     inner: Option<Arc<dyn ResourcePolicy>>,
-) -> Option<Arc<dyn ResourcePolicy>> {
-    wrap_reporting(csp, inner, Reports::default())
+    live: bool,
+) -> (Option<Arc<dyn ResourcePolicy>>, Option<LiveCsp>) {
+    wrap_reporting(csp, inner, Reports::default(), live)
 }
 pub(crate) fn wrap_reporting(
     csp: &Arc<Csp>,
     inner: Option<Arc<dyn ResourcePolicy>>,
     reports: Reports,
-) -> Option<Arc<dyn ResourcePolicy>> {
-    if csp.is_empty() {
-        return inner;
+    live: bool,
+) -> (Option<Arc<dyn ResourcePolicy>>, Option<LiveCsp>) {
+    if csp.is_empty() && !live {
+        return (inner, None);
     }
-    Some(Arc::new(CspPolicy {
+    let cell = LiveCsp(Arc::new(RwLock::new(Arc::clone(csp))));
+    let policy: Arc<dyn ResourcePolicy> = Arc::new(CspPolicy {
         reports,
-        csp: Arc::clone(csp),
+        csp: cell.clone(),
         inner,
-    }))
+    });
+    (Some(policy), Some(cell))
 }
 
 struct CspPolicy {
     reports: Reports,
-    csp: Arc<Csp>,
+    csp: LiveCsp,
     inner: Option<Arc<dyn ResourcePolicy>>,
 }
 
 impl ResourcePolicy for CspPolicy {
     fn resource_request(&self, request: &ResourceRequest) -> ResourceDecision {
-        if !self.csp.allows_url(
+        let csp = self.csp.get();
+        if !csp.allows_url(
             request.destination,
             &request.url,
             &request.document_url,
@@ -164,7 +257,7 @@ impl ResourcePolicy for CspPolicy {
                 &request.url,
                 &request.document_url,
                 request.redirected,
-                self.csp.refused_url(
+                csp.refused_url(
                     request.destination,
                     &request.url,
                     &request.document_url,
@@ -397,4 +490,62 @@ pub(crate) fn trusted_types(js: &mut lode_js::JsContext, csp: &Csp) {
         .has_trusted_types()
         .then(|| std::rc::Rc::new(TrustedTypes(csp.clone())) as _);
     js.set_trusted_types(policy);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lode_net::Destination;
+    use url::Url;
+
+    fn image_allowed(csp: &Csp) -> bool {
+        let doc = Url::parse("https://a.test/").unwrap();
+        let img = Url::parse("https://a.test/i.png").unwrap();
+        csp.allows_url(Destination::Image, &img, &doc, false)
+    }
+
+    #[test]
+    fn the_policy_in_force_is_cached_and_never_gets_weaker() {
+        let mut doc = lode_html::parse("<head><title>t</title></head><body><p>x</p>");
+        doc.enable_mutation_log();
+        let built = Arc::new(Csp::default());
+        let (policy, live) = wrap(&built, None, true);
+        assert!(policy.is_some());
+        let live = live.expect("a scripted document has a cell");
+        let mut in_force = InForce::new(built, Some(live.clone()));
+        assert!(image_allowed(in_force.update(None, &doc)));
+        let parses = in_force.parses;
+        // Repaints with no change to the tree look at nothing again.
+        for _ in 0..3 {
+            in_force.update(Some((&Csp::default(), 0)), &doc);
+        }
+        assert_eq!(in_force.parses, parses);
+        // A change elsewhere in the tree does not parse the head's policies again.
+        let body = doc.body().unwrap();
+        let p = doc.create_element("p", Vec::new());
+        doc.append_child(body, p).unwrap();
+        in_force.update(None, &doc);
+        assert_eq!(in_force.parses, parses);
+        // A `<meta>` in the head is parsed once and swapped into the resource policy.
+        let head = doc.head().unwrap();
+        let meta = doc.create_element("meta", Vec::new());
+        doc.set_attribute(meta, "http-equiv", "Content-Security-Policy");
+        doc.set_attribute(meta, "content", "img-src 'none'");
+        doc.append_child(head, meta).unwrap();
+        assert!(!image_allowed(in_force.update(None, &doc)));
+        assert!(!image_allowed(&live.get()));
+        assert_eq!(in_force.parses, parses + 1);
+        in_force.update(None, &doc);
+        assert_eq!(in_force.parses, parses + 1);
+        // Removed, it stays in force.
+        doc.detach(meta);
+        assert!(!image_allowed(in_force.update(None, &doc)));
+        assert!(!image_allowed(&live.get()));
+    }
+
+    #[test]
+    fn a_document_without_scripts_or_policy_keeps_the_embedders_policy() {
+        let (policy, live) = wrap(&Arc::new(Csp::default()), None, false);
+        assert!(policy.is_none() && live.is_none());
+    }
 }

@@ -327,8 +327,8 @@ impl FrameScript {
     }
 
     /// The policy the frame's scripts observed so far (see `ScriptHost::refresh_policy`).
-    pub(crate) fn observed_csp(&self) -> &Csp {
-        &self.host.observed_csp
+    pub(crate) fn observed_csp(&self) -> (&Csp, u64) {
+        (&self.host.observed_csp, self.host.observed_version)
     }
 
     /// Whether a CSSOM mutation changed a link sheet since the frame last collected its sheets.

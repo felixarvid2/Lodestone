@@ -229,6 +229,8 @@ pub(crate) struct ScriptHost {
     /// trusted source under Trusted Types (`ScriptHost::trusted_parsed`).
     parsed_sources: std::collections::HashMap<NodeId, ScriptSource>,
     pub(crate) observed_csp: Csp,
+    /// Changes whenever `observed_csp` does (see `csp::InForce`).
+    pub(crate) observed_version: u64,
     scripts: usize,
     bytes: usize,
     spent: Duration,
@@ -405,6 +407,7 @@ impl ScriptHost {
             reported_scroll: Default::default(),
             layout: Rc::new(RefCell::new(None)),
             observed_csp: Csp::default(),
+            observed_version: 0,
             header_csp,
             parsed_sources: Default::default(),
             scripts: 0,
@@ -792,7 +795,10 @@ impl ScriptHost {
     fn refresh_policy(&mut self, doc: &Document) -> Csp {
         let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
         policy.retain_constraints(&self.observed_csp);
-        self.observed_csp = policy.clone();
+        if policy != self.observed_csp {
+            self.observed_csp = policy.clone();
+            self.observed_version += 1;
+        }
         self.inline_ok = policy.allows_inline_handler();
         if let Some(el) = self.el.as_mut() {
             el.js_mut().set_eval_allowed(policy.allows_eval());
