@@ -527,8 +527,13 @@ fn sandboxed_frames_read_link_sheets_only_with_allow_same_origin() {
     })
 }
 
-/// A fetcher that holds back `https://a.test/same.css` until `open` is set (10 s at most).
-struct Gated(Arc<MockFetcher>, Arc<std::sync::atomic::AtomicBool>);
+/// A fetcher that holds back the URL `.2` until `open` (`.1`) is set or the request is
+/// cancelled (10 s at most).
+struct Gated(
+    Arc<MockFetcher>,
+    Arc<std::sync::atomic::AtomicBool>,
+    &'static str,
+);
 
 impl lodestone::Fetcher for Gated {
     fn fetch(
@@ -536,9 +541,12 @@ impl lodestone::Fetcher for Gated {
         req: &lodestone::FetchRequest,
         cancel: &lodestone::CancelToken,
     ) -> Result<lodestone::FetchResponse, lodestone::FetchError> {
-        if req.url.as_str() == "https://a.test/same.css" {
+        if req.url.as_str() == self.2 {
             let end = Instant::now() + Duration::from_secs(10);
-            while !self.1.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < end {
+            while !self.1.load(std::sync::atomic::Ordering::SeqCst)
+                && !cancel.is_cancelled()
+                && Instant::now() < end
+            {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
@@ -578,7 +586,11 @@ fn a_frames_load_event_waits_for_its_link_sheets() {
             ViewConfig::default(),
             ViewServices {
                 delegate: Box::new(AllowAll),
-                fetcher: Some(Arc::new(Gated(mock.clone(), open.clone()))),
+                fetcher: Some(Arc::new(Gated(
+                    mock.clone(),
+                    open.clone(),
+                    "https://a.test/same.css",
+                ))),
                 policy: None,
             },
         );
@@ -598,6 +610,212 @@ fn a_frames_load_event_waits_for_its_link_sheets() {
             sorted(wait(&mut v, 2)),
             ["opaque SecurityError", "same-origin 2"]
         );
+    })
+}
+
+/// A view in `LoadMode::Deferred` of a page with `html` whose fetcher holds back `held` until
+/// the returned flag is set.
+fn gated_page(
+    html: &str,
+    mock: &Arc<MockFetcher>,
+    held: &'static str,
+) -> (View, Arc<std::sync::atomic::AtomicBool>) {
+    mock.respond(PAGE, 200, &[HTML], html.as_bytes());
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = engine.create_view_with(
+        ViewConfig::default(),
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(Arc::new(Gated(mock.clone(), open.clone(), held))),
+            policy: None,
+        },
+    );
+    v.set_load_mode(LoadMode::Deferred);
+    v.load_url(PAGE);
+    (v, open)
+}
+
+/// Pumps for `ms` milliseconds: the console lines and whether `LoadFinished` came.
+fn pump_for(v: &mut View, ms: u64) -> (Vec<String>, bool) {
+    let end = Instant::now() + Duration::from_millis(ms);
+    let (mut lines, mut finished) = (Vec::new(), false);
+    loop {
+        for e in v.drain_events() {
+            match e {
+                ViewEvent::Console { message, .. } => lines.push(message),
+                ViewEvent::ScriptError { message } => panic!("script failed: {message}"),
+                ViewEvent::LoadFinished { .. } => finished = true,
+                _ => {}
+            }
+        }
+        if Instant::now() >= end {
+            return (lines, finished);
+        }
+        v.pump(Instant::now());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Pumps until `n` console lines arrived (8 s at most), then 300 ms more.
+fn pump_until(v: &mut View, n: usize) -> (Vec<String>, bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let (mut lines, mut finished) = (Vec::new(), false);
+    while lines.len() < n && Instant::now() < deadline {
+        let (more, done) = pump_for(v, 5);
+        lines.extend(more);
+        finished |= done;
+    }
+    let (more, done) = pump_for(v, 300);
+    lines.extend(more);
+    (lines, finished | done)
+}
+
+const LATE: &str = "https://a.test/late.css";
+
+/// A frame document whose script inserts `<link id=l href=late.css>` and logs, at its `load`,
+/// what it reads of the sheet; the parent logs its iframe's `load`.
+const INSERTING_FRAME: &str = r#"<iframe id=f srcdoc="<script>
+    const l=document.createElement('link');
+    l.id='l'; l.rel='stylesheet'; l.href='https://a.test/late.css';
+    document.head.appendChild(l);
+    onload=()=>{try{console.log('frame load', l.sheet.cssRules.length)}
+        catch(e){console.log('frame load', e.name)}};
+    </script>"></iframe>
+    <script>document.getElementById('f').addEventListener('load', ()=>console.log('iframe load'))</script>"#;
+
+#[test]
+fn a_frames_load_event_waits_for_a_link_its_script_inserted() {
+    // HTML: a script-inserted `<link rel=stylesheet>` delays its document's `load` event. The
+    // frame's scripts run in a pump before its sheets are collected again; its `load` must not
+    // be decided before the inserted link's fetch has started and settled.
+    big_stack(|| {
+        let mock = frame_sheets();
+        mock.respond(LATE, 200, &[CSS], b"p{color:red}i{}");
+        let (mut v, open) = gated_page(INSERTING_FRAME, &mock, LATE);
+        let (early, finished) = pump_for(&mut v, 300);
+        assert!(early.is_empty(), "{early:?}");
+        assert!(
+            !finished,
+            "the page's LoadFinished waits for its frame's sheet"
+        );
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        // The frame's own `load` first, then (once) the iframe's `load` in the parent.
+        let (lines, finished) = pump_until(&mut v, 2);
+        assert_eq!(lines, ["frame load 2", "iframe load"]);
+        assert!(finished);
+        let (more, _) = pump_for(&mut v, 100);
+        assert!(more.is_empty(), "{more:?}");
+    })
+}
+
+#[test]
+fn a_frames_load_event_waits_for_the_imports_of_its_sheets() {
+    // The outer sheet answers at once; what it imports is held back. The import is only known
+    // once the outer sheet arrived, and must still hold the frame's `load` event.
+    big_stack(|| {
+        let mock = frame_sheets();
+        mock.respond(
+            "https://a.test/outer.css",
+            200,
+            &[CSS],
+            br#"@import url("https://a.test/late.css"); b{color:red}"#,
+        )
+        .respond(LATE, 200, &[CSS], b"p{color:red}i{}");
+        let html = r#"<iframe id=f srcdoc="<link id=l rel=stylesheet href='https://a.test/outer.css'>
+            <script>onload=()=>{try{console.log('frame load', document.getElementById('l').sheet.cssRules.length)}
+                catch(e){console.log('frame load', e.name)}};</script>"></iframe>
+            <script>document.getElementById('f').addEventListener('load', ()=>console.log('iframe load'))</script>"#;
+        let (mut v, open) = gated_page(html, &mock, LATE);
+        let (early, finished) = pump_for(&mut v, 300);
+        assert!(early.is_empty(), "{early:?}");
+        assert!(!finished);
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (lines, finished) = pump_until(&mut v, 2);
+        assert_eq!(lines, ["frame load 2", "iframe load"]);
+        assert!(finished);
+    })
+}
+
+#[test]
+fn a_frames_load_event_comes_when_stop_gives_its_sheets_up() {
+    // `View::stop` gives up the pending sheets (they count as failed): the frame's `load` then
+    // fires, as for a sheet that failed.
+    big_stack(|| {
+        let mock = frame_sheets();
+        mock.respond(LATE, 200, &[CSS], b"p{color:red}i{}");
+        let (mut v, _open) = gated_page(INSERTING_FRAME, &mock, LATE);
+        let (early, _) = pump_for(&mut v, 300);
+        assert!(early.is_empty(), "{early:?}");
+        v.stop();
+        let (lines, _) = pump_until(&mut v, 2);
+        assert_eq!(lines, ["frame load SecurityError", "iframe load"]);
+    })
+}
+
+#[test]
+fn the_pages_load_event_waits_for_a_link_its_script_inserted() {
+    // The page's own `load` (and `LoadFinished`) waits for a link a script inserted while the
+    // document was parsed, and for one a `DOMContentLoaded` listener inserted.
+    for (tag, insert) in [
+        ("parser", "add();"),
+        ("ready", "addEventListener('DOMContentLoaded', add);"),
+    ] {
+        let mock = sheets();
+        mock.respond(LATE, 200, &[CSS], b"p{color:red}i{}");
+        let html = format!(
+            r#"<script>
+            function add(){{const l=document.createElement('link');
+                l.id='l'; l.rel='stylesheet'; l.href='{LATE}'; document.head.appendChild(l);}}
+            {insert}
+            onload=()=>{{try{{console.log('{tag}', document.getElementById('l').sheet.cssRules.length)}}
+                catch(e){{console.log('{tag}', e.name)}}}};
+            </script>"#
+        );
+        let lines = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                let (mut v, open) = gated_page(&html, &mock, LATE);
+                let (early, finished) = pump_for(&mut v, 300);
+                assert!(early.is_empty(), "{early:?}");
+                assert!(!finished);
+                open.store(true, std::sync::atomic::Ordering::SeqCst);
+                let (lines, finished) = pump_until(&mut v, 1);
+                assert!(finished);
+                lines
+            })
+            .expect("script thread")
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e));
+        assert_eq!(lines, [format!("{tag} 2")]);
+    }
+}
+
+#[test]
+fn the_pages_load_event_waits_for_the_imports_of_its_sheets() {
+    big_stack(|| {
+        let mock = sheets();
+        mock.respond(
+            "https://a.test/outer.css",
+            200,
+            &[CSS],
+            br#"@import url("https://a.test/late.css"); b{color:red}"#,
+        )
+        .respond(LATE, 200, &[CSS], b"p{color:red}i{}");
+        let html = r#"<link id=l rel=stylesheet href="/outer.css"><script>
+            onload=()=>{try{console.log('page', document.getElementById('l').sheet.cssRules.length)}
+                catch(e){console.log('page', e.name)}};</script>"#;
+        let (mut v, open) = gated_page(html, &mock, LATE);
+        let (early, finished) = pump_for(&mut v, 300);
+        assert!(early.is_empty(), "{early:?}");
+        assert!(!finished);
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (lines, finished) = pump_until(&mut v, 1);
+        assert_eq!(lines, ["page 2"]);
+        assert!(finished);
     })
 }
 

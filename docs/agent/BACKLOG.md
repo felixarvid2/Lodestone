@@ -2904,9 +2904,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   CSP `'self'` stays URL-based. Done since too:
   a frame's `load` event waits for its pending link sheets (it raced the pool before, which made
   `sandboxed_frames_read_link_sheets_only_with_allow_same_origin` flaky; test
-  `a_frames_load_event_waits_for_its_link_sheets`); it does not wait for its images and fonts
-  yet, nor for a `<link>` its scripts insert or an `@import`, which start only at the next
-  `sync_frames` (open: collect the frame's sheets before deciding its `load`). A pending frame
+  `a_frames_load_event_waits_for_its_link_sheets`), and also for a `<link>` its scripts insert
+  and the `@import`s of its sheets: the frame starts the sheets its document refers to right
+  before deciding `load`, outside any script run, and the next `sync_frames` applies them (tests
+  `a_frames_load_event_waits_for_a_link_its_script_inserted`,
+  `a_frames_load_event_waits_for_the_imports_of_its_sheets`,
+  `a_frames_load_event_comes_when_stop_gives_its_sheets_up`; the page already waited, tests
+  `the_pages_load_event_waits_for_*`; a page with nothing pending fires `load` at its commit,
+  before a 0 ms timer runs). It does not wait for its images and fonts yet. Not checked: a link a
+  page idle callback inserts in the pump that settles the page's last subresource (no rendering
+  update runs between `idle_scripts` and the check). A pending frame
   sheet can hold the frame's `load` and the page's `LoadFinished` for up to the fetch's 120 s
   `TOTAL_TIMEOUT`. Done since too: CSP `frame-ancestors` matches the ancestors' real origins
   (`Owner::origins` holds `Origin`s); an opaque ancestor matches no source, `*` included (test

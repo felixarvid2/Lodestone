@@ -14,9 +14,11 @@
 //! parser only records its `script` elements. The first [`crate::View::pump`] after the build
 //! runs them in document order, each as if the parser had just reached it (parser-blocking
 //! external scripts are waited for, `defer` scripts and modules run after them), then dispatches
-//! `DOMContentLoaded` and, once its script loads are done, `load` at the frame's `window`. A
-//! frame script therefore sees the whole frame document, not the part parsed before it. Later
-//! pumps run the frame's timers and animation frames. Scripts these (or a delivered event)
+//! `DOMContentLoaded` and, once its script loads are done and none of its stylesheets is
+//! pending (the frame starts the sheets its scripts inserted, and the `@import`s of sheets that
+//! arrived, right before it decides: see [`FrameScript::fire_load`]), `load` at the frame's
+//! `window`. A frame script therefore sees the whole frame document, not the part parsed before
+//! it. Later pumps run the frame's timers and animation frames. Scripts these (or a delivered event)
 //! insert are prepared right after, as the page prepares its own
 //! (`ScriptHost::schedule_inserted`). One pump spends about 16 ms on frame
 //! scripts; the frames it does not reach run at the next pump, which comes at once.
@@ -273,6 +275,7 @@ impl FrameRun {
             skipped: false,
             mutated: false,
             next_wakeup: None,
+            allow_file: false,
             events: Vec::new(),
         }
     }
@@ -323,6 +326,9 @@ pub(crate) struct FrameRun {
     /// The document may have changed: the frame must be styled and laid out again.
     pub mutated: bool,
     pub next_wakeup: Option<Instant>,
+    /// `file:` sheets may load (`FrameEnv::allow_file`), for the sheets a frame starts before
+    /// its `load` event (see [`FrameScript::fire_load`]).
+    pub allow_file: bool,
     /// Each frame's events with the frame document's URL (for a blocked inline script).
     pub events: Vec<(Url, ScriptEvent)>,
 }
@@ -482,20 +488,61 @@ impl FrameScript {
         // Scripts a timer, a listener or a promise job inserted: prepared as the page prepares
         // its own after each run (`View::run_in_page`), under the frame's own policy.
         self.host.schedule_inserted(doc);
-        let mut loaded = false;
-        // HTML: the document's `<link rel=stylesheet>` sheets delay its `load` event, as its
-        // scripts do. Without this a frame's `onload` could run before a sheet the pool is
-        // still fetching arrived and find it pending (`cssRules` throws `SecurityError`), or
-        // find it there, by a race with the worker. A cache in use counts as pending.
-        let sheets_pending = self.sheets.try_borrow().map_or(1, |s| s.cache.pending());
-        if !self.host.load_fired
+        drop(lease);
+        let mutated = take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty();
+        // A load an inserted script started since the tick.
+        let next_wakeup = match (tick.next_wakeup, self.host.load_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        OneRun {
+            mutated,
+            loaded: false,
+            next_wakeup: if self.host.disabled {
+                None
+            } else {
+                next_wakeup
+            },
+            events: self.host.take_events(),
+        }
+    }
+
+    /// Whether only the document's sheets stand between it and its `load` event: its scripts
+    /// ran and their loads are done, and `load` has not fired. The caller then brings the
+    /// sheets up to date (`frames::FrameDoc::start_sheets`) and calls [`FrameScript::fire_load`].
+    pub(crate) fn load_due(&self) -> bool {
+        self.started
+            && !self.host.load_fired
             && !self.host.disabled
             && self.host.pending_loads() == 0
-            && sheets_pending == 0
-        {
+    }
+
+    /// Dispatches `load` and `pageshow` at the frame's `window` if it is due
+    /// ([`FrameScript::load_due`]) and no sheet of the document is pending, and adds what that
+    /// came to to `one` (from the [`FrameScript::run`] of the same pump).
+    ///
+    /// HTML: the document's stylesheets (`<link rel=stylesheet>`, script-inserted ones
+    /// included, and what they `@import`) delay its `load` event, as its scripts do. The caller
+    /// starts the sheets the document refers to before this decides, outside any script run, so
+    /// that a link a script inserted or an import of a sheet that arrived is already pending.
+    /// Without this a frame's `onload` could find a sheet pending (`cssRules` throws
+    /// `SecurityError`) or not started at all. A cache in use counts as pending.
+    pub(crate) fn fire_load(
+        &mut self,
+        doc: &mut Document,
+        transitions: &mut lode_css::Transitions,
+        viewport: lode_css::Viewport,
+        one: &mut OneRun,
+    ) {
+        let sheets_pending = self.sheets.try_borrow().map_or(1, |s| s.cache.pending());
+        if !self.load_due() || sheets_pending != 0 {
+            return;
+        }
+        let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.host.set_viewport(viewport);
+            let lease = Lease::new(self.host.layout_slot(), &self.sheets);
             self.host.load_fired = true;
             self.host.set_ready(doc, lode_js::dom::ReadyState::Complete);
-            loaded = true;
             self.host.dispatch(
                 doc,
                 HostTarget::Window,
@@ -507,24 +554,24 @@ impl FrameScript {
                 &HostEvent::new("pageshow", false, false),
             );
             self.host.schedule_inserted(doc);
+            drop(lease);
+        }));
+        if fired.is_err() {
+            self.host.poison_after_panic(doc);
         }
-        drop(lease);
-        let mutated = take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty();
-        // A load an inserted script started since the tick.
-        let next_wakeup = match (tick.next_wakeup, self.host.load_deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        one.loaded = true;
+        one.mutated |=
+            fired.is_err() || take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty();
+        one.next_wakeup = if self.host.disabled {
+            None
+        } else {
+            // A load an inserted script started.
+            match (one.next_wakeup, self.host.load_deadline()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
         };
-        OneRun {
-            mutated,
-            loaded,
-            next_wakeup: if self.host.disabled {
-                None
-            } else {
-                next_wakeup
-            },
-            events: self.host.take_events(),
-        }
+        one.events.extend(self.host.take_events());
     }
 
     /// Dispatches a host event (a `message`, an iframe's `load`) in the frame's context.

@@ -1950,6 +1950,7 @@ impl View {
         run.hidden = self.hidden;
         run.max_touch = self.max_touch;
         run.online = self.online;
+        run.allow_file = page.frame_env.allow_file;
         page.subframes.run_scripts(now, &mut run);
         if run.skipped {
             run.next_wakeup = Some(now);

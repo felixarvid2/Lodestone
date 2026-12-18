@@ -1264,13 +1264,21 @@ never one derived from a document URL. Messages to a window that is gone (its fr
 its document replaced), that runs no scripts, or that fail the check are dropped. Caps: 256
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
-document has loaded. A frame document's own `load` event waits for its scripts and for the
-`<link rel=stylesheet>` sheets already started (pending in its sheet cache) when its scripts
-run: those its build collected (the parsed `<link>`s). It does not wait for its images and
-fonts, nor for a sheet not started yet at that point: a `<link>` its scripts insert and the
-`@import`s of an arrived sheet are only started at the frame's next collection (the next
-`sync_frames`, after the frame scripts ran), so `onload` can still find such a sheet missing
-(`cssRules` throws `SecurityError`). A pending sheet holds the frame's `load` event, and with it
+document has loaded (once, after the frame document's own `load`). A frame document's own
+`load` event waits for its scripts and for all its stylesheets: right before deciding it, after
+its scripts ran in that pump and outside any script run, the frame starts the fetches of the
+sheets its document refers to that its cache has not seen (`FrameDoc::start_sheets`: a `<link>`
+its scripts inserted or changed, the `@import`s of a sheet that arrived), under the policy in
+force (a `<meta>` CSP a script inserted) and the current `<base>`; nothing is applied or
+restyled there (the next `sync_frames` collects and restyles), and `load` fires only when none
+is pending (`FrameScript::fire_load`). It does not wait for its images and fonts. The page's own
+`load` and `LoadFinished` already waited for a link a parser-run script or a
+`DOMContentLoaded` listener inserts and for `@import`s, since its rendering update (which
+collects its sheets) runs before `pump` decides them. A page with nothing pending fires `load`
+at its commit, before a 0 ms timer runs (HTML allows this order), so a link such a timer inserts
+does not hold it. Not checked: a link a page idle callback (`requestIdleCallback`) inserts in
+the pump whose arrivals settle the page's last subresource (no rendering update runs between
+`idle_scripts` and the check). A pending sheet holds the frame's `load` event, and with it
 the page's `LoadFinished` (frame sheets count in `pending_subresources`), until it arrives,
 fails or is given up: at most the fetch's `lode_net::limits::TOTAL_TIMEOUT` (120 s) after it
 started, plus the pool-refusal deadline (10 s) if the full worker queue held it back first;

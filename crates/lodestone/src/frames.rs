@@ -1795,12 +1795,16 @@ impl FrameSet {
                 run.ran_one = true;
                 script.last_turn = run.turn;
                 script.update_visibility(&mut d.document, run);
-                let one = script.run(
-                    &mut d.document,
-                    &mut d.transitions,
-                    now,
-                    viewport_of(d.size, d.dpr),
-                );
+                let viewport = viewport_of(d.size, d.dpr);
+                let mut one = script.run(&mut d.document, &mut d.transitions, now, viewport);
+                if script.load_due() {
+                    // The sheets a script inserted, and the imports of sheets that arrived,
+                    // are started before `load` is decided (see `FrameScript::fire_load`).
+                    d.start_sheets(run.allow_file);
+                    if let Some(script) = d.script.as_mut() {
+                        script.fire_load(&mut d.document, &mut d.transitions, viewport, &mut one);
+                    }
+                }
                 if one.loaded
                     && let Some(window) = &d.window
                 {
@@ -4211,16 +4215,7 @@ impl FrameDoc {
         let mut sheets = self.sheets.borrow_mut();
         let collected = stylesheets::author_sheets(
             &self.document,
-            &stylesheets::SheetServices {
-                document_url: &self.origin_url,
-                top_level_url: self.chain.first(),
-                base_url: &self.base,
-                allow_file: env.allow_file,
-                fetcher: self.fetcher.as_ref(),
-                policy: self.policy.as_ref(),
-                referrer_policy: self.referrer_policy,
-                csp: &self.csp,
-            },
+            &self.sheet_services(&self.base, env.allow_file),
             &mut sheets.cache,
             stylesheets::FetchMode::Async,
         );
@@ -4228,6 +4223,61 @@ impl FrameDoc {
         self.blocked_sheets.extend(collected.newly_blocked);
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());
         self.layout_cache = lode_layout::LayoutCache::new();
+    }
+
+    /// What the document's sheets are loaded with, `base` the document base URL.
+    fn sheet_services<'a>(
+        &'a self,
+        base: &'a Url,
+        allow_file: bool,
+    ) -> stylesheets::SheetServices<'a> {
+        stylesheets::SheetServices {
+            document_url: &self.origin_url,
+            top_level_url: self.chain.first(),
+            base_url: base,
+            allow_file,
+            fetcher: self.fetcher.as_ref(),
+            policy: self.policy.as_ref(),
+            referrer_policy: self.referrer_policy,
+            csp: &self.csp,
+        }
+    }
+
+    /// Starts the fetches of the sheets the document refers to now and its sheet cache has not
+    /// seen: links its scripts inserted or changed since the last synchronisation, and the
+    /// `@import`s of sheets that arrived since. Called right before the frame's `load` event is
+    /// decided (see `FrameScript::fire_load`), outside any script run, so that those sheets are
+    /// pending then and hold the event. Nothing is applied or restyled here: the sheets are
+    /// collected again, and the document restyled, by the next [`FrameDoc::refresh`], which
+    /// finds them in the cache (or still pending). As at a refresh, the policy in force (a
+    /// `<meta>` CSP a script inserted) and the current `<base>` apply. Does nothing while a
+    /// sheet is pending (the event waits anyway) or the cache is in use.
+    fn start_sheets(&mut self, allow_file: bool) {
+        let observed = self
+            .script
+            .as_ref()
+            .map(crate::frame_script::FrameScript::observed_csp);
+        self.in_force.update(observed, &self.document);
+        let Ok(mut sheets) = self.sheets.try_borrow_mut() else {
+            return;
+        };
+        if sheets.cache.pending() > 0 {
+            return;
+        }
+        let base = base_url::document_base(&self.document, &self.fallback_base);
+        // What `onload` reads of a link resolves against the same base (the refresh sets it
+        // too, with the frame's own `base` and its images').
+        if sheets.base != base {
+            sheets.base = base.clone();
+        }
+        let collected = stylesheets::author_sheets(
+            &self.document,
+            &self.sheet_services(&base, allow_file),
+            &mut sheets.cache,
+            stylesheets::FetchMode::Async,
+        );
+        drop(sheets);
+        self.blocked_sheets.extend(collected.newly_blocked);
     }
 
     fn rebuild_paint(&mut self) {
