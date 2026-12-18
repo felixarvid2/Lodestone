@@ -192,7 +192,8 @@
 //! origin of every embedding document ([`Owner::origins`], the page first; an opaque one, such
 //! as a sandboxed document's, matches no source) with
 //! `lode_net::Csp::allows_ancestors`; a frame that fails stays empty and is reported like any
-//! blocked frame. A header `frame-ancestors` makes `X-Frame-Options` ignored. `data:`, `file:` and
+//! blocked frame. A header `frame-ancestors` supersedes `X-Frame-Options`. Otherwise
+//! `SAMEORIGIN` rejects an opaque ancestor at any depth. `data:`, `file:` and
 //! `srcdoc` frames have no response headers, so nothing is checked for them.
 //!
 //! Find (part 3e-2): the page's find searches a frame's document too (see the `find`
@@ -442,7 +443,7 @@ pub(crate) struct Owner<'a> {
     /// The URLs of the ancestors, the page first and the owner last (fragments removed).
     pub chain: &'a [Url],
     /// The real origins of the same ancestors (opaque for a sandbox without
-    /// `allow-same-origin`, `data:` or a `load_html` page), for CSP `frame-ancestors`.
+    /// `allow-same-origin`, `data:` or a `load_html` page), for CSP and X-Frame-Options.
     pub origins: &'a [lode_net::Origin],
     /// 0 for the page, 1 for a frame of the page, ...
     pub depth: usize,
@@ -2819,7 +2820,7 @@ struct FetchJob {
     referrer_source: Url,
     referrer_policy: ReferrerPolicy,
     max_bytes: u64,
-    /// The embedding documents' real origins for `frame-ancestors`, the page first.
+    /// The embedding documents' real origins for `frame-ancestors` and XFO, the page first.
     origins: Vec<lode_net::Origin>,
     /// A form submission: its body (for a `POST`), `Origin` and `form-action` policy.
     form: Option<FrameForm>,
@@ -2972,8 +2973,14 @@ fn run_fetch(
         }
     } else if let Some(xfo) = response.response.header("x-frame-options") {
         let xfo = xfo.trim().to_ascii_lowercase();
-        let same = lode_net::Origin::of(&response.url) == job.owner_origin;
-        if xfo == "deny" || (xfo == "sameorigin" && !same) {
+        // An opaque ancestor cannot share an HTTP(S) response's origin, even
+        // when an intervening network document has the same origin as the
+        // response. Its base URL cannot stand in for its origin.
+        if xfo == "deny"
+            || (xfo == "sameorigin"
+                && (lode_net::Origin::of(&final_url) != job.owner_origin
+                    || job.origins.iter().any(lode_net::Origin::is_opaque)))
+        {
             return Outcome::Blocked;
         }
     }

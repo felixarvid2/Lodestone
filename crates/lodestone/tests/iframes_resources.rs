@@ -1369,6 +1369,82 @@ fn a_sandboxed_frames_crossorigin_images_and_sheets_are_cross_origin_to_it() {
 }
 
 #[test]
+fn an_opaque_ancestor_above_a_same_origin_parent_still_counts() {
+    // The top document alone changes origin. Its base URL, the immediate parent
+    // and the leaf all stay on a.test. Compare Chromium's opaque about:blank
+    // outer document with a network-loaded outer document.
+    const OUTER: &str = "https://a.test/page";
+    const PARENT: &str = "https://a.test/mid";
+    const CHILD: &str = "https://a.test/leaf";
+    const SAME: (&str, &str) = ("X-Frame-Options", "SAMEORIGIN");
+    const DENY: (&str, &str) = ("X-Frame-Options", "DENY");
+    const STAR: (&str, &str) = ("Content-Security-Policy", "frame-ancestors *");
+    let cases: &[(&[_], bool, bool)] = &[
+        // Headers, shown with an opaque outer document, shown with a tuple outer document.
+        (&[], true, true),
+        (&[SAME], false, true),
+        (&[DENY], false, false),
+        (&[STAR], false, true),
+        (&[STAR, DENY], false, true),
+        (&csp_header("frame-ancestors 'self'"), false, true),
+        (&csp_header("frame-ancestors https:"), false, true),
+        (&csp_header("frame-ancestors https://a.test"), false, true),
+        (&csp_header("frame-ancestors 'none'"), false, false),
+        // Keep LEAF's inline background visible while testing default-src.
+        (
+            &csp_header("default-src *; style-src 'unsafe-inline'"),
+            true,
+            true,
+        ),
+        (
+            &[
+                ("Content-Security-Policy-Report-Only", "frame-ancestors *"),
+                SAME,
+            ],
+            false,
+            true,
+        ),
+    ];
+    for mode in [LoadMode::Immediate, LoadMode::Deferred] {
+        for &(headers, opaque, tuple) in cases {
+            for (from_html, shown) in [(true, opaque), (false, tuple)] {
+                let case = format!("{mode:?}, load_html={from_html}, {headers:?}");
+                let mock = Arc::new(MockFetcher::new());
+                let page = iframe(&format!("src='{PARENT}'"), 100, 100);
+                page_in(
+                    &mock,
+                    PARENT,
+                    &[],
+                    &iframe(&format!("src='{CHILD}'"), 100, 100),
+                );
+                page_in(&mock, CHILD, headers, LEAF);
+                let mut v = if from_html {
+                    let mut v = view_with(Some(mock.clone()), None, mode, (360, 140));
+                    v.load_html(&doc(&page), u(OUTER));
+                    settle(&mut v);
+                    v
+                } else {
+                    load_in(&mock, &page, mode)
+                };
+                assert_eq!(count(&mock, "/leaf"), 1, "{case}");
+                // The fetch still uses the immediate parent's origin.
+                let calls = mock.calls();
+                let child = calls.iter().find(|c| c.url.as_str() == CHILD).unwrap();
+                assert_eq!(
+                    child.initiator,
+                    Some(lode_net::Origin::of(&u(PARENT))),
+                    "{case}"
+                );
+                assert_eq!(is(&v.render(), 50, 50, RED), shown, "{case}");
+                let refused = blocked(&v.drain_events(), Destination::Frame);
+                let expected: &[&str] = if shown { &[] } else { &[CHILD] };
+                assert_eq!(refused, expected, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_sandboxed_frames_own_frames_are_cross_origin_to_it() {
     // A frame of `https://a.test/x` (`X-Frame-Options: SAMEORIGIN`, or CSP
     // `frame-ancestors 'self'`, which supersedes it) inside a sandboxed `srcdoc` frame: the

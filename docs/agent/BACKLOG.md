@@ -2918,11 +2918,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a
   script has no effect (only `setAttribute('href', ...)` does).
-- [ ] (claude session) Review the Chrome compatibility difference for CSP
-  `frame-ancestors` with opaque ancestors. Compare a sandboxed parent and a mixed
-  ancestor chain for `*`, `'self'`, scheme and host sources, with and without XFO.
-  Record the security decision before relaxing any refusal. Current coverage includes
-  a bare wildcard without XFO in `a_sandboxed_frames_own_frames_are_cross_origin_to_it`.
+- [x] (claude session) Compare opaque ancestors with Chromium. Chromium 156 rejects
+  `frame-ancestors *`, `'self'`, scheme and host sources for opaque ancestors. Keep that
+  decision. Fixed the difference for `X-Frame-Options: SAMEORIGIN` when an opaque
+  ancestor sits above a same-origin parent. See `an_opaque_ancestor_above_a_same_origin_parent_still_counts`
+  and `a_sandboxed_frames_own_frames_are_cross_origin_to_it` in `iframes_resources.rs`,
+  the CSP fuzz target and `docs/SECURITY_MODEL.md`.
+- [ ] (claude session) Review `X-Frame-Options: SAMEORIGIN` for chains of HTTP(S)
+  documents with different tuple origins. With A embedding B embedding B, Chromium 156
+  refuses the innermost B. Lodestone currently checks the immediate parent's origin and
+  rejects opaque ancestors at any depth. Keep enforced `frame-ancestors` precedence.
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
