@@ -434,6 +434,261 @@ fn a_deeply_nested_vertical_tree_does_not_overflow_the_stack() {
     assert!(approx(rect(&t, last).width, 1.0));
 }
 
+// ---------------------------------------------------------------- horizontal child (step 4)
+
+/// A horizontal box child of a vertical parent.
+fn horizontal_child(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    let mut s = block();
+    s.writing_mode = WritingMode::HorizontalTb;
+    f(&mut s);
+    s
+}
+
+#[test]
+fn a_horizontal_child_is_laid_out_in_its_own_axes_and_stacked_by_the_parent() {
+    for (mode, ax, bx) in [
+        (WritingMode::VerticalLr, 0.0, 160.0),
+        (WritingMode::VerticalRl, 150.0, 50.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(300.0);
+                s.height = LPA::Px(200.0);
+            }),
+        );
+        let a = d.el(
+            c,
+            "div",
+            horizontal_child(|s| {
+                s.width = LPA::Percent(50.0);
+                s.height = LPA::Px(40.0);
+            }),
+        );
+        let b = d.el(
+            c,
+            "div",
+            horizontal_child(|s| {
+                s.width = LPA::Px(100.0);
+                s.height = LPA::Px(30.0);
+                s.margin.left = LPA::Px(10.0);
+            }),
+        );
+        let t = d.layout();
+        // The parent's block size (its width, 300) is the available inline size of the
+        // horizontal children: 50% is 150.
+        assert_rect(&t, a, ax, 0.0, 150.0, 40.0);
+        assert_rect(&t, b, bx, 0.0, 100.0, 30.0);
+    }
+}
+
+#[test]
+fn an_auto_width_horizontal_child_fills_the_vertical_parent_block_size() {
+    let mode = WritingMode::VerticalLr;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(300.0);
+            s.height = LPA::Px(100.0);
+        }),
+    );
+    let a = d.el(
+        c,
+        "div",
+        horizontal_child(|s| {
+            s.height = LPA::Px(20.0);
+            s.margin.left = LPA::Px(10.0);
+            s.margin.right = LPA::Px(20.0);
+        }),
+    );
+    let t = d.layout();
+    // 300 - 10 - 20 margins; the left margin (10) is before it in `vertical-lr`.
+    assert_rect(&t, a, 10.0, 0.0, 270.0, 20.0);
+}
+
+#[test]
+fn a_percentage_width_of_a_horizontal_child_resolves_against_the_fallback_available_size() {
+    let mode = WritingMode::VerticalLr;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Auto;
+            s.height = LPA::Px(100.0);
+        }),
+    );
+    let a = d.el(
+        c,
+        "div",
+        horizontal_child(|s| {
+            s.width = LPA::Percent(50.0);
+            s.height = LPA::Px(20.0);
+        }),
+    );
+    let t = d.layout();
+    // The parent's width is auto (indefinite): 50% of the viewport width (800), CSS
+    // Writing Modes 4 section 7.3.1. The parent's own width wraps the child.
+    assert_rect(&t, c, 0.0, 0.0, 400.0, 100.0);
+    assert_rect(&t, a, 0.0, 0.0, 400.0, 20.0);
+}
+
+#[test]
+fn deeply_nested_alternating_writing_modes_do_not_overflow_the_stack() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut parent = body;
+    let mut last = parent;
+    for i in 0..30 {
+        let s = if i % 2 == 0 {
+            vertical(WritingMode::VerticalRl, |s| {
+                s.width = LPA::Px(10.0);
+                s.height = LPA::Px(10.0);
+            })
+        } else {
+            horizontal_child(|s| {
+                s.width = LPA::Px(10.0);
+                s.height = LPA::Px(10.0);
+            })
+        };
+        last = d.el(parent, "div", s);
+        parent = last;
+    }
+    let t = d.layout();
+    assert_rect(&t, last, 0.0, 0.0, 10.0, 10.0);
+}
+
+#[test]
+fn the_physical_margins_of_a_horizontal_child_place_it_in_the_transposed_flow() {
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(300.0);
+                s.height = LPA::Px(200.0);
+            }),
+        );
+        let a = d.el(
+            c,
+            "div",
+            horizontal_child(|s| {
+                s.width = LPA::Px(100.0);
+                s.height = LPA::Px(50.0);
+                s.margin.top = LPA::Auto;
+                s.margin.bottom = LPA::Auto;
+                s.margin.left = LPA::Px(10.0);
+                s.margin.right = LPA::Px(20.0);
+            }),
+        );
+        let t = d.layout();
+        let (x, w) = if mode == WritingMode::VerticalLr {
+            // Block-start margin 10 on the left.
+            (10.0, 100.0)
+        } else {
+            // Block-start is the right: 300 - 20 (right margin) - 100.
+            (180.0, 100.0)
+        };
+        // The auto top and bottom margins centre it in the parent's inline size (200):
+        // (200 - 50) / 2 = 75.
+        assert_rect(&t, a, x, 75.0, w, 50.0);
+        let dims = get_any(&t, a).dimensions;
+        assert!(
+            approx(dims.margin.top, 75.0)
+                && approx(dims.margin.bottom, 75.0)
+                && approx(dims.margin.left, 10.0)
+                && approx(dims.margin.right, 20.0)
+        );
+    }
+}
+
+#[test]
+fn a_vertical_box_inside_a_horizontal_child_inside_a_vertical_parent_nests() {
+    let mode = WritingMode::VerticalLr;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(300.0);
+            s.height = LPA::Px(200.0);
+        }),
+    );
+    let h = d.el(
+        c,
+        "div",
+        horizontal_child(|s| {
+            s.width = LPA::Px(120.0);
+            s.height = LPA::Px(80.0);
+            s.margin.top = LPA::Px(20.0);
+        }),
+    );
+    let v = d.el(
+        h,
+        "div",
+        child(WritingMode::VerticalRl, |s| {
+            s.width = LPA::Px(30.0);
+            s.height = LPA::Px(40.0);
+            s.margin.left = LPA::Px(5.0);
+        }),
+    );
+    let w = d.el(
+        v,
+        "div",
+        horizontal_child(|s| {
+            s.width = LPA::Percent(50.0);
+            s.height = LPA::Px(10.0);
+        }),
+    );
+    let t = d.layout();
+    assert_rect(&t, h, 0.0, 20.0, 120.0, 80.0);
+    assert_rect(&t, v, 5.0, 20.0, 30.0, 40.0);
+    // `v` is vertical-rl in `h`: its horizontal child is 15 wide at the right edge of `v`.
+    assert_rect(&t, w, 20.0, 20.0, 15.0, 10.0);
+}
+
+#[test]
+fn a_horizontal_child_with_inline_content_lays_out_horizontally() {
+    let mode = WritingMode::VerticalRl;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(300.0);
+            s.height = LPA::Px(200.0);
+            s.font_size = 16.0;
+        }),
+    );
+    let h = d.el(
+        c,
+        "div",
+        horizontal_child(|s| {
+            s.width = LPA::Px(150.0);
+            s.height = LPA::Px(50.0);
+            s.font_size = 16.0;
+        }),
+    );
+    d.text(h, "hello world");
+    let t = d.layout();
+    let b = get_any(&t, h);
+    assert_rect(&t, h, 150.0, 0.0, 150.0, 50.0);
+    assert_eq!(b.lines.len(), 1);
+    assert!(!b.lines[0].vertical);
+    assert!(b.lines[0].fragments[0].vertical.is_none());
+}
+
 // ---------------------------------------------------------------- inline flow (step 2)
 
 fn paragraph(

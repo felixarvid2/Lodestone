@@ -3992,12 +3992,21 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   height as the fallback available size when that is indefinite (before, percentages became
   `auto`); layout tests in `tests/vertical.rs`, pixel test in `lodestone/tests/vertical_flow.rs`.
   Deviation: the ancestors' `max-height` is not consulted for the fallback.
-- [ ] Orthogonal flows, step 4: a horizontal box inside a vertical block container (the reverse
+- [x] Orthogonal flows, step 4: a horizontal box inside a vertical block container (the reverse
   orthogonal flow, `vertical::eligible` rejects it today): lay the horizontal child out as its own
   formatting context with the vertical parent's block size (its width) as the fallback available
   size for `auto` and percentage `width`, and place it in the transposed flow by its physical size
   and margins. Layout tests for both modes, nested orthogonal boxes and a pixel test; update
   `docs/features.toml` and the roadmap.
+  Done: a horizontal child of a vertical block container is laid out in a horizontal copy of its
+  subtree in its own axes as a formatting context (its own `height: auto` wraps content, its lines
+  stay horizontal), with the parent's block content size as the available inline size for `auto`
+  and percentage `width` (the viewport width when the parent's width is indefinite), and placed in
+  the transposed flow by its physical size and margins (its top/bottom margins centre it in the
+  parent's inline axis); nested orthogonal boxes alternate up to `MAX_ORTHOGONAL_DEPTH` (8) deep.
+  Layout tests in `tests/vertical.rs`, pixel test in `lodestone/tests/vertical_flow.rs`. A
+  horizontal child with replaced boxes, list markers, collapsed table borders or out-of-flow boxes
+  in its subtree is not supported (layout falls back to horizontal).
 - [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as

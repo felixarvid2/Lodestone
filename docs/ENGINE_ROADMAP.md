@@ -145,19 +145,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   placed by its horizontal parent. Text is painted rotated 90° clockwise (`sideways`, and
   `mixed` for characters without an upright orientation) or upright per character (`upright`,
   and `mixed` for upright characters using a small Unicode Vertical_Orientation table); glyphs
-  advance by horizontal advances and upright glyphs are centred in the column. Not supported
-  (laid out horizontally as before): floats, tables, flex, grid, multicol, list items,
-  replaced, out-of-flow, positioned or transformed boxes, size keywords, `direction: rtl`, a
-  vertical `<html>`, a vertical box as a flex/grid item, float or `inline-block` or beside
-  floats, inline-block in vertical content, text-decoration, text-emphasis, text-shadow,
-  `text-overflow: ellipsis`, `line-clamp`, `::first-line`, `initial-letter`, bidi in vertical
-  content, relative inline positioning, and more than 10 000 boxes, 20 000 inline items or
-  100 000 text bytes in one subtree. Selection and find highlights stay horizontal. A vertical
-  box in a horizontal parent is sized with the fallback available size (CSS Writing Modes 4
-  §7.3.1: the containing block's height,
-  or the viewport's when that is indefinite; `auto` and percentages of its `height`, `min-height`
-  and `max-height` resolve against it; ancestors' `max-height` is not consulted); a horizontal
-  box inside a vertical one is not supported yet (backlog part 28).
+  advance by horizontal advances and upright glyphs are centred in the column. A horizontal
+  box inside a vertical one (the reverse orthogonal flow) is laid out in a horizontal copy of
+  its subtree in its own axes, with the vertical parent's block content size (or the viewport
+  width when indefinite) as the available inline size for `auto` and percentage `width`, and
+  placed in the transposed flow by its physical size and margins; nested orthogonal boxes
+  alternate up to 8 deep. Not supported (laid out horizontally as before): floats, tables,
+  flex, grid, multicol, list items, replaced, out-of-flow, positioned or transformed boxes,
+  size keywords, `direction: rtl`, a vertical `<html>`, a vertical box as a flex/grid item,
+  float or `inline-block` or beside floats, inline-block in vertical content, text-decoration,
+  text-emphasis, text-shadow, `text-overflow: ellipsis`, `line-clamp`, `::first-line`,
+  `initial-letter`, bidi in vertical content, relative inline positioning, a horizontal child
+  with replaced boxes, list markers, collapsed table borders or out-of-flow boxes in its
+  subtree, and more than 10 000 boxes, 20 000 inline items or 100 000 text bytes in one
+  subtree. Selection and find highlights stay horizontal. A vertical box in a horizontal
+  parent is sized with the fallback available size (CSS Writing Modes 4 §7.3.1: the containing
+  block's height, or the viewport's when that is indefinite; `auto` and percentages of its
+  `height`, `min-height` and `max-height` resolve against it; ancestors' `max-height` is not
+  consulted).
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,

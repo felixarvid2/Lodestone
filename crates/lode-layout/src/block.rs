@@ -65,7 +65,7 @@ use lode_css::{
 };
 use lode_dom::Document;
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
 use crate::flex::FlexArea;
@@ -990,12 +990,19 @@ pub(crate) struct BlockLayout<'a, T> {
     /// The height of the initial containing block: the inline size an auto-height vertical box
     /// takes when its containing block has no definite height (see [`crate::vertical`]).
     pub icb_height: f32,
+    /// The width of the initial containing block: the fallback available inline size of a
+    /// horizontal box inside a vertical one whose containing block's width is indefinite
+    /// (see [`crate::vertical`]).
+    pub icb_width: f32,
     /// Greater than 0 while the transposed copy of a vertical box is laid out: the block cache
     /// is bypassed (its entries are keyed by boxes of the real tree).
     pub vertical_depth: Cell<u32>,
     /// The writing mode of the vertical block whose transposed subtree is being laid out
     /// (`None` outside one): inline layout turns text into vertical columns per fragment.
     pub vertical_mode: Cell<Option<WritingMode>>,
+    /// The horizontal boxes of the transposed subtrees being laid out, each with its physical
+    /// layout keyed by the address of its transposed box (see [`crate::vertical`]).
+    pub vertical_orthogonal: std::cell::RefCell<Vec<HashMap<usize, LayoutBox>>>,
     /// Inline box fragments this layout pass may still create
     /// ([`crate::inline::MAX_INLINE_BOX_FRAGMENTS`]).
     pub inline_box_budget: Cell<usize>,
@@ -1479,6 +1486,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
+        if matches!(flow, Flow::Normal)
+            && let Some(mode) = self.vertical_mode.get()
+            && matches!(b.extra.as_deref(), Some(BoxExtra::Orthogonal))
+            && let Some(result) = self.layout_orthogonal(b, mode, cb, y, incoming)
+        {
+            return result;
+        }
         if matches!(flow, Flow::Normal)
             && b.style.writing_mode.is_vertical()
             && let Some(result) = self.layout_vertical(b, cb, y, incoming)
