@@ -2804,9 +2804,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `View::debug_check_frames`, which compares each frame's kept styles and layout with a full
   cascade and a layout from scratch). Left: a frame's layout still runs in full (its cache
   shapes text only, no block reuse); `:hover`, `:active` and focus changes, images and fonts
-  still restyle a frame in full; the restyle fuzzers do not cover frames; and there is no cap
+  still restyle a frame in full; and there is no cap
   on frame restyle work per pump beyond the frame count. (Frame transition events already go
-  out under a per-pump budget.)
+  out under a per-pump budget.) The `frames` fuzz target (`lode-fuzz frames`) now runs
+  `View::debug_check_frames` after every pump of generated pages with srcdoc frames, frame
+  scripts and iframe edits; it found a paint-only `background` update that kept a layout a
+  fresh one no longer matched (fixed in `patch_background`).
 - [x] (claude session) A frame collects its author sheets again after its scripts change
   them: a `<style>` inserted, removed or edited, a `<link rel=stylesheet>` inserted, removed or
   with a changed `href`, `media` or `disabled`, a CSSOM edit of a `<style>` sheet and adopted

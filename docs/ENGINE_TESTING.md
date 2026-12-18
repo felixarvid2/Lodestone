@@ -170,6 +170,21 @@ two frames without edits after each step; every frame must equal a full cascade 
 `relayout_exercises_the_layout_cache` and `restyle_exercises_transitions` check that frames
 with running transitions are compared at all.
 
+The `frames` fuzz target does the same for iframe documents: a page of one to three `srcdoc`
+iframes (some nested one level deeper, some sandboxed) whose documents have their own sheets
+(transitions, media queries on the frame viewport, `:hover`). In half the runs scripting is on
+and frame scripts edit their own documents (classes, `style`, attributes, text, insertions,
+moves, removals, `<style>` text, the nested iframe) at once, from timers, intervals, animation
+frames and `message` listeners the page script posts to. Between pumps the page edits the
+iframes through `View::mutate` (size, `display`, `sandbox`, a new `srcdoc`, moves, removals, a
+new iframe), resizes the view or moves the pointer. After every pump (repeated at one time while
+the wall-clock frame script budget leaves work over, so runs reproduce) the frame documents must
+pass `View::debug_check_frames` and the render must have the viewport's size.
+`frames_exercise_incremental_frame_restyles` checks that frame documents are restyled
+incrementally at all and that the generated scripts throw nothing uncaught. It is slow (a page
+with script contexts per input), so `all` leaves it out and CI runs it on its own:
+`cargo run --release -p lode-fuzz -- frames --iterations 300 --seed 1`.
+
 `measure_one_style_edit_in_a_page_with_transitions` (release, `--ignored`) changes the style of
 one plain element on a page with 800 links and buttons that have a `transition`; the measured
 function is `measured_relayout_update` (one `pump`), so the callgrind command above selects it.
@@ -243,7 +258,7 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 
 - Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
   `tests/reftests`; catches panics; flags inputs slower than 2 s):
-  `cargo run --release -p lode-fuzz -- <html|xhtml|css|style_attr|pipeline|restyle|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> --iterations 20000 --seed 1`
+  `cargo run --release -p lode-fuzz -- <html|xhtml|css|style_attr|pipeline|restyle|relayout|frames|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> --iterations 20000 --seed 1`
   (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
   `fuzz/artifacts/<target>/` and the exit code is non-zero. `--replay FILE` (repeatable) runs saved
   inputs once each and prints the time per input, which separates a real slow input from a
