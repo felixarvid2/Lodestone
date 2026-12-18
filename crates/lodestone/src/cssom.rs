@@ -627,19 +627,21 @@ impl Snapshot<'_> {
 /// start side wins, the end side is its negation).
 fn relative_inset(style: &ComputedStyle, width: f32, height: f32) -> [f32; 4] {
     use lode_css::LengthPercentageAuto as L;
+    let fallback = |f: &Option<L>, base: f32| match f.as_ref()? {
+        L::Px(p) => Some(*p),
+        L::Percent(p) => Some(p / 100.0 * base),
+        L::Calc(c) => Some(c.resolve(base)),
+        _ => None,
+    };
     let resolve = |v: L, base: f32| match v {
         L::Auto => None,
         L::Px(p) => Some(p),
         L::Percent(p) => Some(p / 100.0 * base),
         L::Calc(c) => Some(c.resolve(base)),
-        // A relatively positioned box is not absolutely positioned: `anchor()` uses its
-        // fallback, or is `auto`.
-        L::Anchor(a) => match a.fallback.as_ref()? {
-            L::Px(p) => Some(*p),
-            L::Percent(p) => Some(p / 100.0 * base),
-            L::Calc(c) => Some(c.resolve(base)),
-            _ => None,
-        },
+        // A relatively positioned box is not absolutely positioned: `anchor()` and
+        // `anchor-size()` use their fallback, or are `auto`.
+        L::Anchor(a) => fallback(&a.fallback, base),
+        L::AnchorSize(a) => fallback(&a.fallback, base),
     };
     let pair = |start: L, end: L, base: f32| match (resolve(start, base), resolve(end, base)) {
         (Some(s), _) => (s, -s),

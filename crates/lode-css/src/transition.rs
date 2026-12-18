@@ -1106,6 +1106,8 @@ fn fin_lpa(l: &LengthPercentageAuto) -> LengthPercentageAuto {
         LengthPercentageAuto::Auto => LengthPercentageAuto::Auto,
         // An `anchor()` is resolved by layout; its fallback is already a computed value.
         LengthPercentageAuto::Anchor(a) => LengthPercentageAuto::Anchor(a.clone()),
+        // An `anchor-size()` is resolved by layout too.
+        LengthPercentageAuto::AnchorSize(a) => LengthPercentageAuto::AnchorSize(a.clone()),
     }
 }
 
@@ -1280,7 +1282,9 @@ fn linear_of_lpa(l: &LengthPercentageAuto) -> Option<(Linear, bool)> {
             true,
         )),
         LengthPercentageAuto::Calc(c) => plain_calc(c),
-        LengthPercentageAuto::Auto | LengthPercentageAuto::Anchor(_) => None,
+        LengthPercentageAuto::Auto
+        | LengthPercentageAuto::Anchor(_)
+        | LengthPercentageAuto::AnchorSize(_) => None,
     }
 }
 

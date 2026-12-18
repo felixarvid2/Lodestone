@@ -211,3 +211,30 @@ fn a_tooltip_uses_its_position_anchor_and_logical_sides() {
     assert_eq!(px(&f, 25, 49), BLUE);
     assert_eq!(px(&f, 25, 60), WHITE);
 }
+
+#[test]
+fn anchor_size_sizes_and_places_a_tooltip() {
+    let mut v = view(
+        "<!DOCTYPE html><style>body{margin:0}\
+         #a{anchor-name:--a;margin-left:20px;margin-top:30px;width:40px;height:20px;background:blue}\
+         #t{position:absolute;left:anchor(--a right);top:anchor(--a bottom);\
+            width:anchor-size(--a width);height:anchor-size(--a height);background:red}\
+         #f{position:absolute;left:0;top:0;margin-left:anchor-size(--nope width, 15px);\
+            width:10px;height:10px;background:red}</style>\
+         <div id=a></div><div id=t></div><div id=f></div>",
+        200,
+        100,
+    );
+    let f = v.render();
+    // The anchor covers x 20..60, y 30..50. #t is 40 x 20 at its bottom-right corner:
+    // x 60..100, y 50..70. #f falls back to a 15px left margin: x 15..25, y 0..10.
+    assert_eq!(px(&f, 65, 55), RED);
+    assert_eq!(px(&f, 99, 69), RED);
+    assert_eq!(px(&f, 59, 55), WHITE);
+    assert_eq!(px(&f, 65, 49), WHITE);
+    assert_eq!(px(&f, 100, 55), WHITE);
+    assert_eq!(px(&f, 65, 70), WHITE);
+    assert_eq!(px(&f, 20, 5), RED);
+    assert_eq!(px(&f, 14, 5), WHITE);
+    assert_eq!(px(&f, 25, 5), WHITE);
+}

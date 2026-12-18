@@ -1372,6 +1372,40 @@ fn has_anchor_inset(style: &ComputedStyle) -> bool {
         || matches!(&style.inset.left, LengthPercentageAuto::Anchor(_))
 }
 
+/// Whether a sizing or margin property of `style` is an `anchor-size()` function.
+fn has_anchor_size(style: &ComputedStyle) -> bool {
+    let is = |v: &LengthPercentageAuto| matches!(v, LengthPercentageAuto::AnchorSize(_));
+    is(&style.width)
+        || is(&style.height)
+        || is(&style.min_width)
+        || is(&style.max_width)
+        || is(&style.min_height)
+        || is(&style.max_height)
+        || is(&style.margin.top)
+        || is(&style.margin.right)
+        || is(&style.margin.bottom)
+        || is(&style.margin.left)
+}
+
+/// The physical axis of an `anchor-size()` function whose size keyword is omitted: the
+/// axis of the property it is used in (CSS Anchor Positioning 1 §5.1).
+#[derive(Copy, Clone, PartialEq)]
+enum AnchorAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// The physical anchor axis of the logical size keyword `inline` (or `block`) in `mode`
+/// (CSS Anchor Positioning 1 §5.1): the inline axis is horizontal under `horizontal-tb`
+/// and vertical under `vertical-rl` and `vertical-lr`, and the block axis the reverse.
+fn logical_axis(mode: WritingMode, inline: bool) -> AnchorAxis {
+    if inline != mode.is_vertical() {
+        AnchorAxis::Horizontal
+    } else {
+        AnchorAxis::Vertical
+    }
+}
+
 /// The inset property an `anchor()` function is used in.
 #[derive(Copy, Clone, PartialEq)]
 enum InsetSide {
@@ -1539,17 +1573,28 @@ pub(crate) fn resolve_margin(v: &LengthPercentageAuto, base: f32) -> Option<f32>
             .fallback
             .as_ref()
             .and_then(|f| resolve_fallback(f, Some(base))),
+        // An `anchor-size()` outside an absolutely positioned box's layout is unresolvable:
+        // its fallback applies, else the initial `0` (CSS Anchor Positioning 1 §5.1.1).
+        LengthPercentageAuto::AnchorSize(ref a) => Some(
+            a.fallback
+                .as_ref()
+                .and_then(|f| resolve_fallback(f, Some(base)))
+                .unwrap_or(0.0),
+        ),
         LengthPercentageAuto::Auto => None,
     }
 }
 
-/// The fallback of an `anchor()` value (a `<length-percentage>`, never another anchor).
+/// The fallback of an `anchor()` or `anchor-size()` value (a `<length-percentage>`, never
+/// another anchor function).
 fn resolve_fallback(v: &LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
     match *v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
         LengthPercentageAuto::Calc(ref c) => base.map(|b| finite(c.resolve(b))),
-        LengthPercentageAuto::Auto | LengthPercentageAuto::Anchor(_) => None,
+        LengthPercentageAuto::Auto
+        | LengthPercentageAuto::Anchor(_)
+        | LengthPercentageAuto::AnchorSize(_) => None,
     }
 }
 
@@ -1559,7 +1604,12 @@ pub(crate) fn resolve_size(v: &LengthPercentageAuto, base: Option<f32>) -> Optio
         LengthPercentageAuto::Percent(p) => base.map(|b| non_negative(p / 100.0 * b)),
         // Like a percentage, a calc() with one is `auto` when the basis is unknown.
         LengthPercentageAuto::Calc(ref c) => base.map(|b| non_negative(c.resolve(b))),
+        // Unresolvable outside an absolutely positioned box's layout: the fallback applies,
+        // else the initial value (`auto`; CSS Anchor Positioning 1 §5.1.1).
         LengthPercentageAuto::Anchor(ref a) => {
+            a.fallback.as_ref().and_then(|f| resolve_fallback(f, base))
+        }
+        LengthPercentageAuto::AnchorSize(ref a) => {
             a.fallback.as_ref().and_then(|f| resolve_fallback(f, base))
         }
         LengthPercentageAuto::Auto => None,
@@ -3289,8 +3339,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     height: finite(b.unwrap_or(cb.y + cb.height) - top),
                 }
             };
-            // The anchor index is built only when a box with `anchor()` is resolved.
-            if has_anchor_inset(&p.node.style)
+            // The anchor index is built only when a box with `anchor()` or `anchor-size()`
+            // is resolved.
+            if (has_anchor_inset(&p.node.style) || has_anchor_size(&p.node.style))
                 && index.is_none()
                 && let ClaimTarget::Box(root) = &target
             {
@@ -3448,6 +3499,127 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         Some(finite(value))
     }
 
+    /// Resolves one `anchor-size()` function (CSS Anchor Positioning 1 §5.1): the size of
+    /// the target anchor element's border box along the requested axis (the physical axis, or
+    /// the logical keyword mapped through the containing block's or the positioned box's
+    /// writing mode), or `None` when there is no acceptable anchor (the caller applies the
+    /// fallback, else the property's initial value). There is no axis match restriction:
+    /// `width: anchor-size(--foo height)` is valid.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_anchor_size(
+        &self,
+        a: &lode_css::AnchorSizeFunction,
+        axis: AnchorAxis,
+        owner: Option<NodeId>,
+        anchors: Option<&AnchorIndex>,
+        pos_node: Option<NodeId>,
+        pos_order: u32,
+        pos_style: &ComputedStyle,
+    ) -> Option<f32> {
+        let index = anchors?;
+        if index.owner != owner {
+            return None;
+        }
+        let cb_mode = owner
+            .and_then(|n| self.styles.get(n))
+            .map_or(WritingMode::HorizontalTb, |s| s.writing_mode);
+        let own_mode = pos_style.writing_mode;
+        let axis = match a.size {
+            Some(lode_css::AnchorSize::Width) => AnchorAxis::Horizontal,
+            Some(lode_css::AnchorSize::Height) => AnchorAxis::Vertical,
+            Some(lode_css::AnchorSize::Block) => logical_axis(cb_mode, false),
+            Some(lode_css::AnchorSize::Inline) => logical_axis(cb_mode, true),
+            Some(lode_css::AnchorSize::SelfBlock) => logical_axis(own_mode, false),
+            Some(lode_css::AnchorSize::SelfInline) => logical_axis(own_mode, true),
+            // The omitted keyword is the axis of the property it is used in.
+            None => axis,
+        };
+        // An omitted name uses the default anchor element (`position-anchor`); `auto`
+        // has none (the engine has no implicit anchor elements).
+        let name = match &a.name {
+            Some(name) => name,
+            None => pos_style.position_anchor.as_ref()?,
+        };
+        let rect = index.find(
+            name,
+            pos_node,
+            pos_order,
+            self.doc,
+            self.styles,
+            &self.anchor_work,
+        )?;
+        Some(finite(match axis {
+            AnchorAxis::Horizontal => rect.width,
+            AnchorAxis::Vertical => rect.height,
+        }))
+    }
+
+    /// Resolves the `anchor-size()` functions in the sizing and margin properties of `style`
+    /// against the anchors of this containing block (CSS Anchor Positioning 1 §5.1), returning
+    /// a copy with each replaced by its length, its fallback, or the property's initial value
+    /// (`auto` for sizes, `0` for margins) when it has no fallback. `None` when `style` has
+    /// no `anchor-size()`.
+    fn resolved_anchor_sizes(
+        &self,
+        style: &ComputedStyle,
+        owner: Option<NodeId>,
+        anchors: Option<&AnchorIndex>,
+        pos_node: Option<NodeId>,
+        pos_order: u32,
+    ) -> Option<ComputedStyle> {
+        if !has_anchor_size(style) {
+            return None;
+        }
+        let mut s = style.clone();
+        let resolve =
+            |v: &LengthPercentageAuto, axis: AnchorAxis, initial| -> LengthPercentageAuto {
+                let LengthPercentageAuto::AnchorSize(a) = v else {
+                    return v.clone();
+                };
+                match self.resolve_anchor_size(a, axis, owner, anchors, pos_node, pos_order, style)
+                {
+                    Some(px) => LengthPercentageAuto::Px(px),
+                    None => a.fallback.clone().unwrap_or(initial),
+                }
+            };
+        let zero = || LengthPercentageAuto::Px(0.0);
+        s.margin.top = resolve(&style.margin.top, AnchorAxis::Vertical, zero());
+        s.margin.right = resolve(&style.margin.right, AnchorAxis::Horizontal, zero());
+        s.margin.bottom = resolve(&style.margin.bottom, AnchorAxis::Vertical, zero());
+        s.margin.left = resolve(&style.margin.left, AnchorAxis::Horizontal, zero());
+        s.width = resolve(
+            &style.width,
+            AnchorAxis::Horizontal,
+            LengthPercentageAuto::Auto,
+        );
+        s.height = resolve(
+            &style.height,
+            AnchorAxis::Vertical,
+            LengthPercentageAuto::Auto,
+        );
+        s.min_width = resolve(
+            &style.min_width,
+            AnchorAxis::Horizontal,
+            LengthPercentageAuto::Auto,
+        );
+        s.max_width = resolve(
+            &style.max_width,
+            AnchorAxis::Horizontal,
+            LengthPercentageAuto::Auto,
+        );
+        s.min_height = resolve(
+            &style.min_height,
+            AnchorAxis::Vertical,
+            LengthPercentageAuto::Auto,
+        );
+        s.max_height = resolve(
+            &style.max_height,
+            AnchorAxis::Vertical,
+            LengthPercentageAuto::Auto,
+        );
+        Some(s)
+    }
+
     /// The used horizontal geometry, the known top (if any) and the vertical placement of the
     /// out-of-flow box `p` in the containing block `cb` (see [`Self::resolve_abs`]).
     #[inline(never)]
@@ -3459,7 +3631,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         anchors: Option<&AnchorIndex>,
     ) -> (Flow, ContainingBlock, Option<f32>, AbsVertical) {
         let node = p.node;
-        let style = &node.style;
+        let pos_node = p.node.node;
+        let pos_order = p.node.order;
+        let resolved = self.resolved_anchor_sizes(&node.style, owner, anchors, pos_node, pos_order);
+        let style: &ComputedStyle = match &resolved {
+            Some(s) => s,
+            None => &node.style,
+        };
         let (cbw, cbh) = (non_negative(cb.width), non_negative(cb.height));
         let pl = resolve_lp(&style.padding.left, cbw);
         let pr = resolve_lp(&style.padding.right, cbw);
@@ -3472,8 +3650,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mr = resolve_margin(&style.margin.right, cbw);
         let mt = resolve_margin(&style.margin.top, cbw);
         let mb = resolve_margin(&style.margin.bottom, cbw);
-        let pos_node = p.node.node;
-        let pos_order = p.node.order;
         let resolve_in = |v: &LengthPercentageAuto, side: InsetSide, base: f32| -> Option<f32> {
             match v {
                 LengthPercentageAuto::Anchor(a) => self.resolve_anchor(
@@ -3729,6 +3905,9 @@ pub(crate) fn resolve_inset(v: &LengthPercentageAuto, base: Option<f32>) -> Opti
         // positioned), `anchor()` is unresolvable: its fallback applies, else it is `auto`
         // (CSS Anchor Positioning 1 §3.2.1).
         LengthPercentageAuto::Anchor(ref a) => {
+            a.fallback.as_ref().and_then(|f| resolve_fallback(f, base))
+        }
+        LengthPercentageAuto::AnchorSize(ref a) => {
             a.fallback.as_ref().and_then(|f| resolve_fallback(f, base))
         }
         LengthPercentageAuto::Auto => None,

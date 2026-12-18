@@ -234,9 +234,11 @@ impl BorderRadius {
     };
 }
 
-/// Like [`LengthPercentage`], 16 bytes with the `calc()` and `anchor()` values out of
-/// line. [`LengthPercentageAuto::Anchor`] only occurs in the inset properties (`top`,
-/// `right`, `bottom` and `left`; CSS Anchor Positioning 1 §3.1).
+/// Like [`LengthPercentage`], 16 bytes with the `calc()`, `anchor()` and `anchor-size()`
+/// values out of line. [`LengthPercentageAuto::Anchor`] only occurs in the inset properties
+/// (`top`, `right`, `bottom` and `left`; CSS Anchor Positioning 1 §3.1), and
+/// [`LengthPercentageAuto::AnchorSize`] in the sizing and margin properties (CSS Anchor
+/// Positioning 1 §5.1).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LengthPercentageAuto {
     Px(f32),
@@ -247,6 +249,9 @@ pub enum LengthPercentageAuto {
     /// An `anchor()` function (CSS Anchor Positioning 1 §3.1), resolved by layout against
     /// the anchor box and the positioned box's containing block.
     Anchor(Arc<AnchorFunction>),
+    /// An `anchor-size()` function (CSS Anchor Positioning 1 §5.1), resolved by layout to
+    /// the anchor box's size in the property's axis.
+    AnchorSize(Arc<AnchorSizeFunction>),
 }
 
 impl LengthPercentageAuto {
@@ -258,6 +263,11 @@ impl LengthPercentageAuto {
     /// An `anchor()` value.
     pub fn anchor(a: AnchorFunction) -> Self {
         LengthPercentageAuto::Anchor(Arc::new(a))
+    }
+
+    /// An `anchor-size()` value.
+    pub fn anchor_size(a: AnchorSizeFunction) -> Self {
+        LengthPercentageAuto::AnchorSize(Arc::new(a))
     }
 }
 
@@ -295,6 +305,32 @@ pub enum AnchorSide {
 pub struct AnchorFunction {
     pub name: Option<Arc<str>>,
     pub side: AnchorSide,
+    pub fallback: Option<LengthPercentageAuto>,
+}
+
+/// The size of an anchor box that `anchor-size()` measures (CSS Anchor Positioning 1 §5.1).
+/// `width` and `height` are the anchor's physical axes; `block`/`inline` resolve in the
+/// writing mode of the positioned box's containing block and `self-block`/`self-inline` in
+/// the positioned box's own.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum AnchorSize {
+    Width,
+    Height,
+    Block,
+    Inline,
+    SelfBlock,
+    SelfInline,
+}
+
+/// A computed `anchor-size()` function (CSS Anchor Positioning 1 §5.1): the anchor name
+/// (`None` when omitted: the positioned box's default anchor element from `position-anchor`),
+/// the size keyword (`None` when omitted: the physical axis of the property it is used in),
+/// and the fallback value (a `<length-percentage>`, resolved against the containing block
+/// when the anchor is not acceptable).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnchorSizeFunction {
+    pub name: Option<Arc<str>>,
+    pub size: Option<AnchorSize>,
     pub fallback: Option<LengthPercentageAuto>,
 }
 

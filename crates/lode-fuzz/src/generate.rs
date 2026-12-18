@@ -1010,6 +1010,10 @@ const VALUES: &[&str] = &[
     "--a, --b",
     "--a",
     "all",
+    "anchor-size(--a width)",
+    "anchor-size(--a width, 10px)",
+    "anchor-size(--a)",
+    "anchor-size()",
 ];
 
 fn declarations_str(rng: &mut Rng, n: u32) -> String {

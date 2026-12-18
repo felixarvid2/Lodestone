@@ -4264,9 +4264,20 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   `crates/lode-layout/src/tests/anchor.rs`, CSS tests in `crates/lode-css/tests/anchor.rs` and
   a pixel test of a tooltip under its anchor in
   `crates/lodestone/tests/anchor_position.rs`.
-- [ ] (tag: anchor-4) (after: anchor-3) Anchor positioning, step 4: `anchor-size()`
+- [x] (tag: anchor-4) (after: anchor-3) Anchor positioning, step 4: `anchor-size()`
   `anchor-size()` (`width`, `height`, `block`, `inline`, `self-*`, with a fallback) in the sizing
   properties and margins of positioned boxes. Layout tests for each axis and the fallback.
+  Done: `anchor-size()` parses in `width`/`height`/`min-*`/`max-*` and the margin properties
+  (logical ones through the logical mapping), with an optional `<dashed-ident>` name, an
+  optional size keyword (omitted uses the axis of the property) and a `<length-percentage>`
+  fallback; layout resolves it in positioned boxes against the anchor border box's width or
+  height, mapping `block`/`inline` through the containing block's writing mode and
+  `self-block`/`self-inline` through the positioned box's, with no axis restriction, using
+  the fallback (else the initial value: `auto` for sizes, `0` for margins) when the anchor is
+  missing or out of scope. Tests in `crates/lode-css/tests/anchor.rs`,
+  `crates/lode-layout/src/tests/anchor.rs` and `crates/lodestone/tests/anchor_position.rs`;
+  `anchor-size()` in inset properties, inside `calc()`/`min()` and as a fallback is not
+  supported, and inline anchors are not indexed.
 - [ ] (tag: anchor-5) (after: anchor-4) Anchor positioning, step 5: `position-area`
   The 3x3 grid keywords, spans and logical forms of `position-area`, which set the containing
   block of a positioned box from its anchor. Layout tests for each keyword family.
