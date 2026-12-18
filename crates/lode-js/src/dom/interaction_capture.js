@@ -8,13 +8,12 @@
     const body=getter(Document.prototype,"body"),includes=bind(Array.prototype.includes);
     const transfers=["copy","cut","clipboardPaste","dragstart","drag","drop","dragend"];
     return function(transfer,device,ranges){
-        let editor,click;
+        let editor;
         const copy=()=>transfer()("copy",active(doc)??body(doc)??doc);
         function deliver(){
             const a=take();if(!a)return;
             const cmd=a[0],el=a[1],n=a[2],data=a[3],x=a[4],y=a[5];
             if(cmd==="notice"||cmd==="picker")return device(cmd,el,x,data);
-            if(cmd==="accesskey"){click(el);return true}
             if(cmd==="externalDrop")return transfer()(cmd,el,n,data,x,y,a[7]);
             if(!includes(transfers,cmd))return editor().input(cmd,el,n,data,x,a[6]);
             const result=transfer()(cmd,el,n,data,x,y);
@@ -31,7 +30,7 @@
         return Object.freeze({__proto__:null,ranges,html,active,body,InputEvent,UIEvent,
             navigator,copy,includes,construct:Reflect.construct,local:getter(Element.prototype,"localName"),
             edit:(name,value)=>editor().edit(name,value),
-            connect:ensure=>{editor=ensure},connectClick:()=>{click=bind(html.click)},
+            connect:ensure=>{editor=ensure},
             connected:getter(Node.prototype,"isConnected"),text:bind(Blob.prototype.text),
             resolve:Promise.resolve.bind(Promise),remove:bind(Element.prototype.removeAttribute),
             pop:bind(Array.prototype.pop),find:bind(Array.prototype.find),index:bind(Array.prototype.indexOf)

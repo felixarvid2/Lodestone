@@ -862,7 +862,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     let editing = interaction::install(ctx, &lazy, &ranges)?;
     permissions::install(ctx, &lazy, &protos.element, editing.clone(), ranges)?;
     layers::install(ctx, &lazy, &protos)?;
-    interaction::connect_click(ctx, &editing)?;
     capture::install(ctx, &lazy, &protos.element)?;
     timeline::install(ctx, &lazy, &protos.event_target)?;
     xpath::install(ctx, &lazy, &protos, nodes)?;

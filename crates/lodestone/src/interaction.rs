@@ -6,7 +6,10 @@ use crate::{
 };
 use lode_dom::{Document, NodeData, NodeId};
 use lode_js::{Value, dom::interaction::Action};
+use lode_net::Url;
 use lode_paint::DisplayItem;
+
+use crate::PointerButton;
 
 fn text(doc: &Document, n: NodeId) -> Option<&str> {
     if let NodeData::Text(s) = doc.get(n)?.data() {
@@ -364,38 +367,89 @@ impl View {
     }
 }
 
-impl View {
-    pub(crate) fn access_key(&mut self, c: char) -> bool {
-        let Some(p) = self.page.as_ref() else {
+/// Whether the `accesskey` attribute value `value` has `key` as a single-character token
+/// (ASCII whitespace separated, case-insensitive).
+fn accesskey_match(value: &str, key: char) -> bool {
+    value.split_ascii_whitespace().any(|token| {
+        let mut chars = token.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
             return false;
         };
-        let d = &p.document;
-        let key = c.to_string();
+        c == key || c.to_lowercase().eq(key.to_lowercase())
+    })
+}
+
+/// What an access key activates on its element (the element's click activation behavior).
+enum AccessAction {
+    Label(NodeId),
+    Button(NodeId),
+    Toggle(NodeId),
+    Details(NodeId),
+    Link(NodeId, Url),
+}
+
+impl View {
+    /// The first element in document order whose `accesskey` attribute contains `c` (not inert)
+    /// takes focus if it is focusable, then a synthetic primary `click` runs its activation
+    /// behavior (a link follows, a label or control activates, a summary toggles its details).
+    pub(crate) fn access_key(&mut self, c: char, modifiers: Modifiers) -> bool {
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
+        let d = &page.document;
         let Some(n) = d.descendants(d.root()).find(|&n| {
             !d.inert(n)
+                && !d.in_template_contents(n)
                 && d.element(n)
                     .and_then(|e| e.attr("accesskey"))
-                    .is_some_and(|s| {
-                        s.split_ascii_whitespace()
-                            .any(|k| k.eq_ignore_ascii_case(&key))
-                    })
+                    .is_some_and(|s| accesskey_match(s, c))
         }) else {
             return false;
         };
         if crate::keyboard::focusable(d, n) {
-            self.set_focus(Some(n), true)
+            self.set_focus(Some(n), true);
         }
-        if self
-            .script_action(Action {
-                kind: "accesskey",
-                target: Some(n),
-                ..Default::default()
-            })
-            .is_none()
-        {
-            self.forms_key(Key::Space, Modifiers::default());
-        }
+        self.activate_access_key(n, modifiers);
         true
+    }
+
+    /// A synthetic primary click on `node` for an access key: listeners see `click` first (a
+    /// canceled click stops the activation), then the element's default activation runs.
+    fn activate_access_key(&mut self, node: NodeId, modifiers: Modifiers) {
+        if !self.dom_mouse("click", node, (0.0, 0.0), PointerButton::Primary, modifiers) {
+            return;
+        }
+        let action = {
+            let Some(page) = self.page.as_ref() else {
+                return;
+            };
+            let doc = &page.document;
+            if let Some(t) = crate::forms::click_target(doc, node) {
+                if doc.is_element(t, "label") {
+                    AccessAction::Label(t)
+                } else if crate::submit::button_kind(doc, t).is_some() {
+                    AccessAction::Button(t)
+                } else {
+                    AccessAction::Toggle(t)
+                }
+            } else if let Some((link, url)) = page.link_of(node) {
+                AccessAction::Link(link, url)
+            } else if let Some(details) = crate::details::summary_details(doc, node) {
+                AccessAction::Details(details)
+            } else {
+                return;
+            }
+        };
+        match action {
+            AccessAction::Label(label) => self.activate_label(label),
+            AccessAction::Button(button) => self.activate_button(button),
+            AccessAction::Toggle(control) => self.activate_toggle(control),
+            AccessAction::Details(details) => self.toggle_details(details),
+            // The access key modifier (Ctrl+Option on macOS) is not a Ctrl-click on the link.
+            AccessAction::Link(link, url) => {
+                self.activate_link(link, url, PointerButton::Primary, Modifiers::default())
+            }
+        }
     }
     fn ime_target(&self) -> Option<NodeId> {
         let d = &self.page.as_ref()?.document;

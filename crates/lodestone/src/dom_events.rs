@@ -661,6 +661,7 @@ impl View {
             && !std::mem::replace(&mut page.autofocused, true)
             && page.document.focus().is_none()
             && page.focused_frame.is_none()
+            && !page.subframes.has_focus()
         {
             let d = &page.document;
             let candidates: Vec<_> = d

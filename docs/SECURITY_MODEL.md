@@ -2310,8 +2310,10 @@ missing answer permits navigation. Only an explicit Cancel keeps the page.
 ### View input and autofocus
 
 Autofocus considers up to 10,000 eligible elements once per document, using one
-layout lookup for the whole candidate set. Change detection retains the initial
-bounded value of one text field until commit, script assignment or reset.
+layout lookup for the whole candidate set. `accesskey` scans the page document once
+per key press in tree order (bounded by the document node limit) and runs one
+synthetic click; frame documents are not searched. Change detection retains the
+initial bounded value of one text field until commit, script assignment or reset.
 Mouse boundary paths keep the existing limit of 128 elements per side.
 
 ### Form events, details and restoration
