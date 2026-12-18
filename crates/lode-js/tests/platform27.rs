@@ -291,6 +291,20 @@ fn xpath_xml_whitespace_infinities_and_attribute_context_axes() {
 }
 
 #[test]
+fn regression_speech_event_init() {
+    check(
+        r###"
+const u=new SpeechSynthesisUtterance("hi"), E=SpeechSynthesisEvent, F=SpeechSynthesisErrorEvent;
+const e=new F("error",{utterance:u,error:"network",charIndex:-1,name:null});
+ok(e instanceof E&&e.utterance===u&&e.error==="network"&&e.name==="null"&&e.charIndex===4294967295,"fields");
+throws("TypeError",()=>new E("start",{utterance:{}}));
+throws("TypeError",()=>new E("start",{utterance:u,elapsedTime:NaN}));
+throws("TypeError",()=>new F("error",{utterance:u,error:"unknown"}));
+"###,
+    );
+}
+
+#[test]
 fn xpath_result_kinds_and_resolver_callbacks() {
     check(
         r###"
