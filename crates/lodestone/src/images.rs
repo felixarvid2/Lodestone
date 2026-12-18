@@ -36,10 +36,18 @@
 //! waits on that URL gets it, the page is laid out again and a frame is invalidated. One fetch
 //! per URL however many elements (or `background-image` layers) use it. At most
 //! `MAX_CONCURRENT_FETCHES_PER_VIEW` image fetches are submitted at a time; the rest wait in
-//! a queue owned by the page (a new navigation drops it). Each page has a cancel token and a
-//! generation: dropping the page (a new document committed) cancels its running fetches and a
-//! late result is ignored by generation. `View::stop` cancels them too and leaves the images
-//! broken.
+//! a queue owned by the page (a new navigation drops it). The engine's worker queue is shared
+//! by every view: a job it refuses because it is full stays queued, in order, and pending (it
+//! counts in `View::pending_subresources` and holds `LoadFinished`); the first refusal wakes the
+//! view's hub and `View::pump` submits the queue again every `net::POOL_RETRY_DELAY` of its own
+//! clock ([`PageImages::retry_refused`]), each time as a new job, so every check that runs for a
+//! fetch (mixed content, the document's CSP and the embedder's policy for the URL and every hop,
+//! the referrer) runs again for the same document. A document's queued images share one bound,
+//! `net::MAX_POOL_WAIT` from the first pump after a refusal with none of its jobs accepted since:
+//! then all of them fail at once (broken images, `error` events). Each page has a cancel token
+//! and a generation: dropping the page (a new document committed) cancels its running fetches
+//! and a late result is ignored by generation. `View::stop` cancels them too, drops the queued
+//! ones (also those waiting for the pool) and leaves the images broken.
 //!
 //! The limits table of `docs/design/PHASE6_NETWORK_INPUT.md` section 4 bounds a page: at most
 //! `MAX_SUBRESOURCE_REQUESTS` distinct URLs (pending ones count), `MAX_SUBRESOURCE_TOTAL_BYTES`
@@ -76,6 +84,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 use lode_dom::{Document, NodeId};
 use lode_image::{DecodedImage, ImageLimits};
@@ -88,7 +97,7 @@ use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, Referrer
 use crate::crossorigin::CrossOrigin;
 use url::Url;
 
-use crate::net::{Job, WakeHub, WorkerPool};
+use crate::net::{Job, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
 use crate::responsive;
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
@@ -160,7 +169,8 @@ enum ImageOutcome {
     Blocked,
 }
 
-/// A fetch waiting for a free slot.
+/// A fetch waiting for a free slot (or for room in the engine's full worker queue).
+#[derive(Clone)]
 struct QueuedFetch {
     url: Url,
     cors: CrossOrigin,
@@ -234,6 +244,9 @@ pub(crate) struct PageImages {
     /// URLs queued or running (not yet in `resources`).
     loading: HashSet<Key>,
     queue: VecDeque<QueuedFetch>,
+    /// The wait of `queue` for the engine's full worker queue (see
+    /// [`PageImages::retry_refused`]).
+    wait: PoolWait,
     /// Resource Timing records of decoded images, until the page's timeline takes them.
     pub(crate) timings: Vec<lode_js::dom::ResourceTiming>,
     /// URLs the resource policy blocked since the last [`PageImages::take_blocked`].
@@ -331,6 +344,7 @@ pub(crate) fn load_with_policy(
         abandoned: 0,
         loading: HashSet::new(),
         queue: VecDeque::new(),
+        wait: PoolWait::default(),
         timings: Vec::new(),
         blocked: Vec::new(),
         refused: HashSet::new(),
@@ -722,6 +736,9 @@ impl PageImages {
         }
         self.queue
             .retain(|q| !obsolete.contains(&(q.url.clone(), q.cors)));
+        if self.queue.is_empty() {
+            self.wait.clear();
+        }
         for key in obsolete {
             if self.loading.remove(key) {
                 self.abandoned += 1
@@ -737,16 +754,57 @@ impl PageImages {
         }
         self.exclusive.clear();
         self.queue.clear();
+        self.wait.clear();
         for key in std::mem::take(&mut self.loading) {
-            for (node, choice) in &self.node_choice {
-                if (&choice.url, choice.cors) == (&key.0, key.1) {
-                    self.by_node.remove(node);
-                }
-            }
-            self.resources.insert(key, None);
-            self.stats.failed += 1;
+            self.fail_pending(key);
         }
         self.refresh_counts();
+    }
+
+    /// Records the failure of a URL that was pending (no longer in `loading`): every `<img>`
+    /// that chose it is a broken image.
+    fn fail_pending(&mut self, key: Key) {
+        for (node, choice) in &self.node_choice {
+            if (&choice.url, choice.cors) == (&key.0, key.1) {
+                self.by_node.remove(node);
+            }
+        }
+        self.resources.insert(key, None);
+        self.stats.failed += 1;
+    }
+
+    /// Submits again the fetches the engine's full worker queue refused, once
+    /// [`crate::net::POOL_RETRY_DELAY`] has passed since the last spaced retry, each as a new
+    /// job (every policy check runs again on the worker for this document), and fails every
+    /// queued image at once when the queue has waited [`crate::net::MAX_POOL_WAIT`] since the
+    /// first refusal with none of its jobs accepted since. `now` is the pump's: the wait is
+    /// measured on the embedder's clock only (see [`PoolWait`]). Returns whether an image
+    /// failed (the document must be laid out again: a broken image may show its alt text) and
+    /// when to call again (`None`: nothing waits for the pool).
+    pub(crate) fn retry_refused(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        match self.wait.poll(now) {
+            PoolPoll::Idle => (false, None),
+            PoolPoll::Expired => {
+                // The pool stayed full too long for this document: its queued images fail
+                // together (running ones still arrive).
+                let mut failed = false;
+                for q in std::mem::take(&mut self.queue) {
+                    let key = (q.url, q.cors);
+                    if self.loading.remove(&key) {
+                        self.exclusive.remove(&key);
+                        self.fail_pending(key);
+                        failed = true;
+                    }
+                }
+                self.refresh_counts();
+                (failed, None)
+            }
+            PoolPoll::Retry => {
+                self.dispatch();
+                (false, self.wait.next(now))
+            }
+            PoolPoll::Wait => (false, self.wait.next(now)),
+        }
     }
 
     /// Applies a worker's result. Returns whether an `<img>` is affected (the page must be laid out
@@ -1006,8 +1064,11 @@ impl PageImages {
         true
     }
 
-    /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run.
+    /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run. A full
+    /// worker queue leaves the rest queued (and pending) for [`PageImages::retry_refused`]:
+    /// other documents' hanging fetches must not make this document's images fail for good.
     fn dispatch(&mut self) {
+        let mut refused_last = None;
         while self.active.len() < limits::MAX_CONCURRENT_FETCHES_PER_VIEW {
             let Some(net) = &self.net else {
                 break;
@@ -1018,8 +1079,12 @@ impl PageImages {
             let Some(next) = self.queue.pop_front() else {
                 break;
             };
+            let retry = next.clone();
             let request = next_generation();
             let token = CancelToken::new();
+            // A new job for every submission: the policy checks (mixed content, the document's
+            // CSP and the embedder's policy for the URL and every hop) run again on the worker,
+            // and the decode limits are those left now.
             let job = fetch_job(
                 fetcher,
                 net.policy.clone(),
@@ -1035,12 +1100,22 @@ impl PageImages {
                 ),
                 decode_limits(self.stats.decoded_bytes),
             );
-            match net.pool.submit(job) {
+            match net.pool.try_submit(job) {
                 Ok(()) => {
                     self.active.insert(request, ((next.url, next.cors), token));
+                    self.wait.accepted();
+                    refused_last = Some(false);
+                }
+                Err(SubmitError::Busy) => {
+                    // Every worker is busy and the queue is full: try again later, in order,
+                    // within the document's one deadline.
+                    self.queue.push_front(retry);
+                    self.wait.refused(&net.hub);
+                    refused_last = Some(true);
+                    break;
                 }
                 Err(_) => {
-                    // The pool is full or gone: the image stays broken.
+                    // The pool is gone: the image stays broken.
                     self.loading.remove(&(next.url.clone(), next.cors));
                     self.exclusive.remove(&(next.url.clone(), next.cors));
                     self.resources.insert((next.url, next.cors), None);
@@ -1048,6 +1123,7 @@ impl PageImages {
                 }
             }
         }
+        self.wait.settle(refused_last, self.queue.is_empty());
         self.refresh_counts();
     }
 }
@@ -1454,5 +1530,186 @@ mod tests {
         assert_eq!(imgs.stats.failed, 5);
         assert_eq!(imgs.by_node.len(), limits::MAX_SUBRESOURCE_REQUESTS);
         assert_eq!(imgs.stats.elements, total);
+    }
+
+    /// The PNG bytes of [`tiny`].
+    fn tiny_png(r: u8, g: u8, b: u8) -> Vec<u8> {
+        let url = Url::parse(&tiny(r, g, b)).unwrap();
+        lode_net::data_url::decode_data_url(&url, limits::MAX_IMAGE_BYTES)
+            .unwrap()
+            .body
+    }
+
+    /// An embedder policy that blocks every request once `block` is set.
+    struct Switch(Arc<std::sync::atomic::AtomicBool>);
+
+    impl ResourcePolicy for Switch {
+        fn resource_request(&self, _: &ResourceRequest) -> ResourceDecision {
+            if self.0.load(Ordering::SeqCst) {
+                ResourceDecision::Block
+            } else {
+                ResourceDecision::Allow
+            }
+        }
+    }
+
+    /// The images of a page whose `<img>` elements load the `https://a.test/` URLs `names`, in
+    /// order, on `pool` (fetching through `mock`, under `policy`).
+    fn images_on(
+        pool: Arc<WorkerPool>,
+        mock: Arc<lode_net::MockFetcher>,
+        policy: Option<Arc<dyn ResourcePolicy>>,
+        names: &[&str],
+    ) -> (PageImages, Document, std::sync::mpsc::Receiver<ImageResult>) {
+        let doc_url = Url::parse("https://a.test/").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let net = ImageNet {
+            pool,
+            fetcher: Some(mock as Arc<dyn Fetcher>),
+            policy,
+            hub: Arc::new(WakeHub::new()),
+            tx,
+            top_url: None,
+            blobs: None,
+        };
+        let html: String = names.iter().map(|n| format!("<img src=\"{n}\">")).collect();
+        let doc = lode_html::parse(&format!("<body>{html}"));
+        let imgs = load(
+            &doc,
+            &doc_url,
+            &doc_url,
+            false,
+            lode_css::Viewport::default(),
+            Some(net),
+            None,
+        );
+        (imgs, doc, rx)
+    }
+
+    /// Applies results and retries every `POOL_RETRY_DELAY` of the pump clock from `start`
+    /// until nothing is pending; returns the last pump time.
+    fn pump_until_settled(
+        imgs: &mut PageImages,
+        rx: &std::sync::mpsc::Receiver<ImageResult>,
+        start: Instant,
+    ) -> Instant {
+        let mut later = start;
+        while imgs.pending() > 0 {
+            while let Ok(r) = rx.try_recv() {
+                imgs.apply(r);
+            }
+            assert!(later < start + Duration::from_secs(5), "never submitted");
+            later += crate::net::POOL_RETRY_DELAY;
+            imgs.retry_refused(later);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        later
+    }
+
+    use crate::net::{MAX_POOL_WAIT, POOL_RETRY_DELAY, full_pool};
+    use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
+    use std::time::Duration;
+
+    #[test]
+    fn images_the_full_pool_refuses_are_retried_and_load() {
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mock = Arc::new(lode_net::MockFetcher::new());
+        for (u, c) in [("https://a.test/a.png", 1), ("https://a.test/b.png", 2)] {
+            mock.respond(u, 200, &[("Content-Type", "image/png")], &tiny_png(c, 0, 0));
+        }
+        let (mut imgs, doc, rx) = images_on(full_pool(&gate), mock, None, &["a.png", "b.png"]);
+        // Refused, still pending (pending images, not broken ones), not retried before the
+        // delay, and no failure.
+        assert_eq!(imgs.pending(), 2);
+        assert_eq!(imgs.stats.failed, 0);
+        assert_eq!(imgs.by_node.len(), 2);
+        assert!(imgs.take_events(&doc).is_empty());
+        let now = Instant::now();
+        let (failed, at) = imgs.retry_refused(now);
+        assert!(!failed);
+        assert_eq!(at, Some(now + POOL_RETRY_DELAY));
+        assert_eq!(
+            imgs.retry_refused(now + POOL_RETRY_DELAY / 2).1,
+            Some(at.unwrap())
+        );
+        // The burst ends: the next retry submits them and the results apply.
+        gate.store(true, Ordering::SeqCst);
+        let later = pump_until_settled(&mut imgs, &rx, now);
+        assert_eq!((imgs.stats.decoded, imgs.stats.failed), (2, 0));
+        for n in img_ids(&doc) {
+            assert!(imgs.by_node[&n].image.is_some());
+        }
+        let events = imgs.take_events(&doc);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|(_, loaded)| *loaded));
+        assert_eq!(imgs.retry_refused(later + MAX_POOL_WAIT), (false, None));
+    }
+
+    #[test]
+    fn a_retried_image_is_checked_by_the_policy_in_force() {
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let block = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mock = Arc::new(lode_net::MockFetcher::new());
+        mock.respond(
+            "https://a.test/a.png",
+            200,
+            &[("Content-Type", "image/png")],
+            &tiny_png(1, 2, 3),
+        );
+        let policy: Arc<dyn ResourcePolicy> = Arc::new(Switch(Arc::clone(&block)));
+        let (mut imgs, _doc, rx) = images_on(full_pool(&gate), mock, Some(policy), &["a.png"]);
+        assert_eq!(imgs.pending(), 1);
+        // The policy changes while the image waits for the pool: the job submitted later is a
+        // new one, checked by the policy in force then.
+        block.store(true, Ordering::SeqCst);
+        gate.store(true, Ordering::SeqCst);
+        pump_until_settled(&mut imgs, &rx, Instant::now());
+        assert_eq!((imgs.stats.decoded, imgs.stats.failed), (0, 1));
+        assert_eq!(
+            imgs.take_blocked(),
+            vec![Url::parse("https://a.test/a.png").unwrap()]
+        );
+    }
+
+    #[test]
+    fn a_documents_queued_images_fail_together_when_the_pool_stays_full() {
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mut imgs, doc, _rx) = images_on(
+            full_pool(&gate),
+            Arc::new(lode_net::MockFetcher::new()),
+            None,
+            &["a.png", "b.png", "c.png"],
+        );
+        assert_eq!(imgs.pending(), 3);
+        // The pump clock is the embedder's: here an hour ahead of real time. The first pump
+        // after the refusals stamps them, so the deadline is one `MAX_POOL_WAIT` from it.
+        let begin = Instant::now() + Duration::from_secs(3600);
+        assert_eq!(
+            imgs.retry_refused(begin),
+            (false, Some(begin + POOL_RETRY_DELAY))
+        );
+        let mut now = begin;
+        while now + POOL_RETRY_DELAY < begin + MAX_POOL_WAIT - Duration::from_millis(50) {
+            now += POOL_RETRY_DELAY;
+            let (failed, at) = imgs.retry_refused(now);
+            assert!(!failed);
+            assert!(
+                at.is_some_and(|at| at > now && at <= now + POOL_RETRY_DELAY),
+                "{at:?}"
+            );
+            assert_eq!(imgs.pending(), 3);
+            assert_eq!(imgs.stats.failed, 0);
+        }
+        // At the deadline all of them fail at once (broken images, error events), and nothing
+        // waits any more.
+        assert_eq!(imgs.retry_refused(begin + MAX_POOL_WAIT), (true, None));
+        assert_eq!(imgs.pending(), 0);
+        assert_eq!(imgs.stats.failed, 3);
+        assert!(imgs.by_node.is_empty());
+        let events = imgs.take_events(&doc);
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|(_, loaded)| !*loaded));
+        assert_eq!(imgs.retry_refused(begin + MAX_POOL_WAIT * 2), (false, None));
+        gate.store(true, Ordering::SeqCst);
     }
 }

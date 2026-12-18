@@ -1964,7 +1964,7 @@ impl FrameSet {
                 found.push((changed, at));
             } else {
                 // In use: tried again after the retry delay, so a waiting sheet is not lost.
-                found.push((false, Some(now + stylesheets::POOL_RETRY_DELAY)));
+                found.push((false, Some(now + crate::net::POOL_RETRY_DELAY)));
             }
             found.push(doc.frames.retry_refused_sheets(now));
             for (changed, at) in found {
@@ -1975,6 +1975,49 @@ impl FrameSet {
             }
         }
         (settled, next)
+    }
+
+    /// [`images::PageImages::retry_refused`] for every frame document (nested frames included):
+    /// returns whether an image failed (that frame is laid out again; the owner invalidates)
+    /// and the earliest time to call again.
+    pub(crate) fn retry_refused_images(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let (mut failed, mut next) = (false, None::<Instant>);
+        for slot in self.slots.values_mut() {
+            let Some(doc) = slot.doc.as_mut() else {
+                continue;
+            };
+            let (changed, at) = doc.images.retry_refused(now);
+            doc.restyle |= changed;
+            let (nested, nested_at) = doc.frames.retry_refused_images(now);
+            failed |= changed | nested;
+            for at in [at, nested_at].into_iter().flatten() {
+                next = Some(next.map_or(at, |n| n.min(at)));
+            }
+        }
+        (failed, next)
+    }
+
+    /// [`fonts::PageFonts::retry_refused`] for every frame document (nested frames included):
+    /// returns whether a face was registered (that frame restyles and is laid out again, as in
+    /// [`FrameSet::apply_font`]; the owner invalidates) and the earliest time to call again.
+    pub(crate) fn retry_refused_fonts(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let (mut changed, mut next) = (false, None::<Instant>);
+        for slot in self.slots.values_mut() {
+            let Some(doc) = slot.doc.as_mut() else {
+                continue;
+            };
+            let (registered, at) = doc.fonts.retry_refused(now);
+            if registered {
+                doc.layout_cache = lode_layout::LayoutCache::new();
+                doc.restyle = true;
+            }
+            let (nested, nested_at) = doc.frames.retry_refused_fonts(now);
+            changed |= registered | nested;
+            for at in [at, nested_at].into_iter().flatten() {
+                next = Some(next.map_or(at, |n| n.min(at)));
+            }
+        }
+        (changed, next)
     }
 
     /// Applies a font result of a frame document, like [`FrameSet::apply_image`]: a registered

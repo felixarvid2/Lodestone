@@ -599,3 +599,240 @@ fn the_declared_face_cap_holds() {
     assert_eq!(v.font_stats().declared, 256);
     assert_eq!(v.font_stats().loaded, 0);
 }
+
+// ---- a full worker pool -----------------------------------------------------------------------
+
+/// Serves `mock`, but a request whose path starts with `/slow` hangs until `open` is set.
+struct SlowPaths {
+    mock: Arc<MockFetcher>,
+    open: AtomicBool,
+}
+
+impl Fetcher for SlowPaths {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        if req.url.path().starts_with("/slow") {
+            while !self.open.load(Ordering::SeqCst) {
+                if cancel.is_cancelled() {
+                    return Err(FetchError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.mock.fetch(req, cancel)
+    }
+}
+
+const W_TTF: &str = "http://example.test/w.ttf";
+
+/// An engine whose worker pool and queue are full of hanging image fetches (4 views of 6 images
+/// each: 24 jobs for 4 workers and 16 queue slots; the views are returned, they must live as
+/// long as the test needs the pool full), a fetcher for more views of it (`w.ttf` answers at
+/// once, with `Access-Control-Allow-Origin: *`) and the gate of the hanging fetches.
+fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
+    let mock = Arc::new(MockFetcher::new());
+    for f in 0..4 {
+        for i in 0..6 {
+            let url = format!("http://example.test/slow{f}-{i}.png");
+            mock.respond(&url, 404, &[], b"");
+        }
+    }
+    mock.respond(W_TTF, 200, &[("Access-Control-Allow-Origin", "*")], SERIF);
+    let slow = Arc::new(SlowPaths {
+        mock: mock.clone(),
+        open: AtomicBool::new(false),
+    });
+    let engine = Engine::new(EngineConfig::default());
+    let mut fillers: Vec<View> = (0..4)
+        .map(|f| {
+            let mut v = view(&engine, Some(slow.clone()), None);
+            let imgs: String = (0..6)
+                .map(|i| {
+                    format!(
+                        "<img src=\"http://example.test/slow{f}-{i}.png\" \
+                         style=\"display:block;width:2px;height:2px\">"
+                    )
+                })
+                .collect();
+            v.load_html(&format!("<body>{imgs}"), u("http://example.test/"));
+            v
+        })
+        .collect();
+    // Jobs the queue refused before the workers took theirs are submitted again by the
+    // fillers' pumps until the queue is full.
+    let fill = Instant::now();
+    while fill.elapsed() < Duration::from_millis(400) {
+        for v in &mut fillers {
+            v.pump(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        fillers
+            .iter()
+            .map(View::pending_subresources)
+            .sum::<usize>(),
+        24
+    );
+    (engine, slow, mock, fillers)
+}
+
+fn requests_for(mock: &MockFetcher, url: &str) -> usize {
+    mock.calls()
+        .iter()
+        .filter(|r| r.url.as_str() == url)
+        .count()
+}
+
+fn finished(events: &[ViewEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+        .count()
+}
+
+/// Pumps `v` on the real clock for `ms` milliseconds, keeping its events; every pump asks to
+/// be pumped again within the retry delay while something waits for the pool.
+fn pump_for(v: &mut View, ms: u64, events: &mut Vec<ViewEvent>) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(ms) {
+        let now = Instant::now();
+        let status = v.pump(now);
+        if v.pending_subresources() > 0 {
+            assert!(
+                status
+                    .next_wakeup
+                    .is_some_and(|at| at <= now + Duration::from_millis(100)),
+                "{:?}",
+                status.next_wakeup
+            );
+        }
+        events.extend(v.drain_events());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A one-source `@font-face` whose fetch the engine's full worker queue refuses waits (pending,
+/// holding `LoadFinished`, the text on the fallback faces) instead of failing for good, and
+/// loads once the pool has room.
+#[test]
+fn a_page_font_the_full_pool_refuses_loads_once_the_pool_has_room() {
+    let (engine, slow, mock, _fillers) = full_engine();
+    let mut v = view(&engine, Some(slow.clone()), None);
+    v.load_html(
+        &page(&face(W_TTF, ""), "Webby, sans-serif", TEXT),
+        u("http://example.test/"),
+    );
+    let mut events = v.drain_events();
+    pump_for(&mut v, 500, &mut events);
+    assert_eq!(requests_for(&mock, W_TTF), 0);
+    assert_eq!(v.pending_subresources(), 1);
+    assert_eq!(v.font_stats().pending, 1);
+    assert_eq!(v.font_stats().failed, 0);
+    assert_eq!(finished(&events), 0);
+    assert_eq!(v.render().rgba, reference("sans-serif", TEXT).rgba);
+    // The burst ends: the refused source is submitted again and the face arrives.
+    slow.open.store(true, Ordering::SeqCst);
+    pump_until(&mut v, |v| v.pending_subresources() == 0);
+    events.extend(v.drain_events());
+    assert_eq!(finished(&events), 1);
+    assert_eq!(requests_for(&mock, W_TTF), 1);
+    assert_eq!((v.font_stats().loaded, v.font_stats().failed), (1, 0));
+    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+}
+
+/// A rule's sources that wait for the full pool count as failed loads together once the pump
+/// clock (the embedder's, here ahead of real time) passes the document's deadline: the rule
+/// moves on to its next `src` entry (here a `data:` one, which loads), and the load finishes.
+#[test]
+fn a_page_font_moves_to_its_next_source_when_the_pool_stays_full_past_the_deadline() {
+    let (engine, slow, mock, _fillers) = full_engine();
+    let mut v = view(&engine, Some(slow.clone()), None);
+    let css = format!(
+        "@font-face{{font-family:Webby;src:url({W_TTF}),url({})}}",
+        data_url(SERIF)
+    );
+    v.load_html(
+        &page(&css, "Webby, sans-serif", TEXT),
+        u("http://example.test/"),
+    );
+    let t = Instant::now() + Duration::from_secs(3600);
+    let mut events = v.drain_events();
+    v.pump(t);
+    v.pump(t + Duration::from_secs(9));
+    events.extend(v.drain_events());
+    assert_eq!(v.pending_subresources(), 1);
+    assert_eq!(finished(&events), 0);
+    assert_eq!(v.render().rgba, reference("sans-serif", TEXT).rgba);
+    v.pump(t + Duration::from_secs(10));
+    events.extend(v.drain_events());
+    assert_eq!(v.pending_subresources(), 0);
+    assert_eq!((v.font_stats().loaded, v.font_stats().failed), (1, 0));
+    assert_eq!(finished(&events), 1);
+    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    // Later room in the pool does not bring the given-up source back.
+    slow.open.store(true, Ordering::SeqCst);
+    pump_for(&mut v, 200, &mut events);
+    assert_eq!(requests_for(&mock, W_TTF), 0);
+}
+
+/// `View::stop` gives up a font source that waits for the full pool: the rule fails and the
+/// source is never requested.
+#[test]
+fn stop_gives_up_a_font_waiting_for_the_full_pool() {
+    let (engine, slow, mock, _fillers) = full_engine();
+    let mut v = view(&engine, Some(slow.clone()), None);
+    v.load_html(
+        &page(&face(W_TTF, ""), "Webby, sans-serif", TEXT),
+        u("http://example.test/"),
+    );
+    v.pump(Instant::now());
+    v.drain_events();
+    assert_eq!(v.pending_subresources(), 1);
+    v.stop();
+    assert_eq!(v.pending_subresources(), 0);
+    assert_eq!(finished(&v.drain_events()), 1);
+    slow.open.store(true, Ordering::SeqCst);
+    let mut events = Vec::new();
+    pump_for(&mut v, 300, &mut events);
+    assert_eq!(requests_for(&mock, W_TTF), 0);
+    assert_eq!(v.font_stats().failed, 1);
+}
+
+/// A page whose 360 x 70 frame (srcdoc) shows the text in `family`, under `face_css`.
+fn frame_page(face_css: &str, family: &str) -> String {
+    let doc = page(face_css, family, TEXT).replace('"', "&quot;");
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}</style>\
+         <iframe srcdoc=\"{doc}\" style='border:0;width:360px;height:70px;display:block'>\
+         </iframe>"
+    )
+}
+
+/// A frame's one-source `@font-face` the full pool refuses waits like the page's (counted in
+/// `pending_subresources`, holding `LoadFinished`) and loads once the pool has room.
+#[test]
+fn a_frames_font_the_full_pool_refuses_loads_once_the_pool_has_room() {
+    let base = u("http://example.test/");
+    let render = |family: &str| {
+        let mut v = plain_view();
+        v.load_html(&frame_page("", family), base.clone());
+        v.render()
+    };
+    let (serif, sans) = (render("serif"), render("sans-serif"));
+    assert_ne!(serif.rgba, sans.rgba);
+    let (engine, slow, mock, _fillers) = full_engine();
+    let mut v = view(&engine, Some(slow.clone()), None);
+    v.load_html(&frame_page(&face(W_TTF, ""), "Webby, sans-serif"), base);
+    let mut events = v.drain_events();
+    pump_for(&mut v, 500, &mut events);
+    assert_eq!(requests_for(&mock, W_TTF), 0);
+    assert_eq!(v.pending_subresources(), 1);
+    assert_eq!(finished(&events), 0);
+    assert_eq!(v.render().rgba, sans.rgba);
+    slow.open.store(true, Ordering::SeqCst);
+    pump_until(&mut v, |v| v.pending_subresources() == 0);
+    events.extend(v.drain_events());
+    assert_eq!(finished(&events), 1);
+    assert_eq!(requests_for(&mock, W_TTF), 1);
+    assert_eq!(v.render().rgba, serif.rgba);
+}
