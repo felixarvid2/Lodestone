@@ -204,12 +204,34 @@ fn lp(v: LengthPercentage) -> String {
     }
 }
 
+fn anchor_side(s: crate::AnchorSide) -> String {
+    match s {
+        crate::AnchorSide::Top => "top".into(),
+        crate::AnchorSide::Right => "right".into(),
+        crate::AnchorSide::Bottom => "bottom".into(),
+        crate::AnchorSide::Left => "left".into(),
+        crate::AnchorSide::Center => "center".into(),
+        crate::AnchorSide::Percent(p) => percent(p),
+    }
+}
+
+fn anchor_text(a: &crate::AnchorFunction) -> String {
+    let mut out = format!("anchor({} {}", ident(&a.name), anchor_side(a.side));
+    if let Some(f) = &a.fallback {
+        out.push_str(", ");
+        out.push_str(&lpa(f.clone()));
+    }
+    out.push(')');
+    out
+}
+
 fn lpa(v: LengthPercentageAuto) -> String {
     match v {
         LengthPercentageAuto::Px(p) => px(p),
         LengthPercentageAuto::Percent(p) => percent(p),
         LengthPercentageAuto::Calc(c) => calc_text(&c),
         LengthPercentageAuto::Auto => "auto".into(),
+        LengthPercentageAuto::Anchor(a) => anchor_text(&a),
     }
 }
 
