@@ -4048,11 +4048,21 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   Layout tests in `tests/vertical.rs`, pixel test in `lodestone/tests/vertical_flow.rs`. A
   horizontal child with replaced boxes, list markers, collapsed table borders or out-of-flow boxes
   in its subtree is not supported (layout falls back to horizontal).
-- [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
+- [x] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as
   CSS Inline 3 says, using the font's metrics. Tests for the trimmed block height with each edge
   and a pixel test of a trimmed button label.
+  Done: `text-box-trim`, `text-box-edge` (inherited) and the `text-box` shorthand are parsed,
+  computed and serialized; block containers trim their first/last formatted lines to the `text`,
+  `cap`, `ex` and `alphabetic` metrics using the block container's font (and `::first-line` style
+  for the first line), reducing the line box and block height and shifting the line contents
+  (top/bottom aligned boxes follow the line edges). Trimming propagates through first/last in-flow
+  block children across margins but not across non-zero padding or borders. Limits: no trimming of
+  inline boxes, multi-column columns, fragmentation, `ideographic`/`ideographic-ink`, or
+  `line-fit-edge` (`auto` resolves as `text`); vertical-align on inline elements shifts with the
+  baseline. Tests in `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` and the pixel test in
+  `lodestone/tests/text_box_trim.rs`.
 - [ ] Anchor positioning, part 1: `anchor-name`, `position-anchor` and the `anchor()` function in the
   inset properties of absolutely and fixed positioned boxes (`top`, `left`, `inset-*`, with
   `anchor(--name side)`, the implicit anchor, percentages and a fallback value), the

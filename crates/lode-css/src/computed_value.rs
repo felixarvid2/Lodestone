@@ -1229,6 +1229,37 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("text-box-edge", |s, _| {
+        use crate::{TextBoxEdge, TextBoxOver, TextBoxUnder};
+        match s.text_box_edge {
+            TextBoxEdge::Auto => "auto".into(),
+            TextBoxEdge::Edges { over, under } => {
+                if matches!(over, TextBoxOver::Text) && matches!(under, TextBoxUnder::Text) {
+                    "text".into()
+                } else {
+                    let over = match over {
+                        TextBoxOver::Text => "text",
+                        TextBoxOver::Cap => "cap",
+                        TextBoxOver::Ex => "ex",
+                    };
+                    let under = match under {
+                        TextBoxUnder::Text => "text",
+                        TextBoxUnder::Alphabetic => "alphabetic",
+                    };
+                    format!("{over} {under}")
+                }
+            }
+        }
+    }),
+    ("text-box-trim", |s, _| {
+        match s.text_box_trim {
+            crate::TextBoxTrim::None => "none",
+            crate::TextBoxTrim::TrimStart => "trim-start",
+            crate::TextBoxTrim::TrimEnd => "trim-end",
+            crate::TextBoxTrim::TrimBoth => "trim-both",
+        }
+        .into()
+    }),
     ("text-decoration-color", |s, _| {
         color(s.text_decoration_color)
     }),
@@ -1703,6 +1734,8 @@ mod tests {
             ("scrollbar-color", "auto"),
             ("scrollbar-width", "auto"),
             ("text-align-last", "auto"),
+            ("text-box-edge", "auto"),
+            ("text-box-trim", "none"),
             ("text-decoration-thickness", "auto"),
             ("text-emphasis-color", "rgb(0, 0, 0)"),
             ("text-emphasis-position", "over right"),

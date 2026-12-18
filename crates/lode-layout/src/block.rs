@@ -69,11 +69,13 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
 use crate::flex::FlexArea;
-use crate::inline::{layout_inline, vertical_metrics};
+use crate::inline::{InlineStatics, layout_inline, vertical_metrics};
 use crate::intrinsic::Intrinsic;
 use crate::list::place_marker;
 use crate::table::{TableArea, TableMetrics};
-use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
+use crate::text_system::{
+    MAX_COORD, TextSystem, finite, non_negative, select_font, used_font_size,
+};
 use crate::{Dimensions, EdgeSizes, LayoutBox, LineBox, ListMarker, Rect, translate};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
@@ -119,6 +121,12 @@ pub(crate) struct ContainingBlock {
     pub width: f32,
     pub height: Option<f32>,
     pub rtl: bool,
+    /// An ancestor block container trims this box's first formatted line (CSS Inline
+    /// Layout 3 §6.2), unless the box itself has block-start padding or border.
+    pub trim_start: bool,
+    /// An ancestor trims this box's last formatted line, unless it has block-end padding or
+    /// border.
+    pub trim_end: bool,
 }
 
 /// Most out-of-flow boxes laid out per document; further ones generate no box. Each box is laid
@@ -563,6 +571,11 @@ struct Geometry {
     /// A transformed or filtered box is also the containing block of `fixed` descendants
     /// (CSS Transforms 1 §3, Filter Effects 1 §2).
     takes_fixed: bool,
+    /// The box trims its first formatted line (`text-box-trim`, or an ancestor's trim that
+    /// reached it through in-flow block children).
+    trim_start: bool,
+    /// The box trims its last formatted line.
+    trim_end: bool,
 }
 
 impl Geometry {
@@ -751,6 +764,8 @@ fn geometry(
         bfc: false,
         claims: false,
         takes_fixed: false,
+        trim_start: false,
+        trim_end: false,
     };
     g.table_height = match flow {
         Flow::Flex { height, .. } => height,
@@ -1574,6 +1589,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if let Some(nat) = replaced {
             self.replaced_height(&b.style, nat, cb, flow, &mut g);
         }
+        // `text-box-trim` applies to block containers, not to flex, grid, table or multicol
+        // formatting contexts (CSS Inline Layout 3 §6.2). An ancestor's request reaches this
+        // box through `cb` (see `flow_blocks_range`).
+        let trimmable = !g.is_flex
+            && !g.is_grid
+            && !g.is_table
+            && !b.style.is_multicol()
+            && !matches!(
+                flow,
+                Flow::Flex { .. } | Flow::Cell { .. } | Flow::Table { .. }
+            );
+        g.trim_start = trimmable && (cb.trim_start || b.style.text_box_trim.trims_start());
+        g.trim_end = trimmable && (cb.trim_end || b.style.text_box_trim.trims_end());
         let top_set = incoming.join(g.mt);
         let st = Flowed::new(&g, y, top_set);
         // A block formatting context has floats of its own (and contains those of its content).
@@ -1866,6 +1894,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         );
         let mut one = g.clone();
         one.h.width = columns.width;
+        // Trimming each column of a multi-column container is not supported: leave the
+        // columns untrimmed rather than trimming only the first and last line.
+        one.trim_start = false;
+        one.trim_end = false;
         if let BoxContent::Blocks(boxes) = &b.content
             && boxes.iter().any(is_spanner)
         {
@@ -2002,15 +2034,27 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // One box per child: growing the vector would move the (large) boxes again and again.
         st.children
             .reserve(range.end.min(boxes.len()).saturating_sub(range.start));
-        let child_cb = ContainingBlock {
+        let mut child_cb = ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
             height: g.specified_height,
             rtl: b.style.direction == lode_css::Direction::Rtl,
+            trim_start: false,
+            trim_end: false,
         };
+        // The first and last in-flow block-level children hold the block container's first
+        // and last formatted lines; floats are out of flow.
+        let first_in_flow = boxes.iter().position(|c| !is_float(c));
+        let last_in_flow = boxes.iter().rposition(|c| !is_float(c));
         // A float laid out ahead of its turn, with the index of its box.
         let mut ready: Option<(usize, Box<BlockResult<'b>>)> = None;
         for (i, child) in boxes.iter().enumerate().take(range.end).skip(range.start) {
+            child_cb.trim_start = g.trim_start
+                && first_in_flow == Some(i)
+                && !Self::trim_blocked(child, true, child_cb.width);
+            child_cb.trim_end = g.trim_end
+                && last_in_flow == Some(i)
+                && !Self::trim_blocked(child, false, child_cb.width);
             st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
             let floated = is_float(child) && self.floats.borrow().len() < MAX_FLOATS;
             // `clear` moves the box below the floats it clears (CSS 2.1 §9.5.2). Its
@@ -2251,6 +2295,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     width: room + tl + tr,
                     height: cb.height,
                     rtl: cb.rtl,
+                    trim_start: cb.trim_start,
+                    trim_end: cb.trim_end,
                 };
                 return (narrowed, finite(y - edge));
             }
@@ -2361,7 +2407,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
             && (style.overflow_x != lode_css::Overflow::Visible
                 || b.kind == crate::BoxKind::AnonymousBlock);
-        let (lines, statics) = layout_inline(
+        let (lines, mut statics) = layout_inline(
             items,
             style,
             b.first_line.as_deref(),
@@ -2371,6 +2417,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             g.specified_height,
         );
         st.lines = lines;
+        if g.trim_start || g.trim_end {
+            trim_inline_lines(
+                self.text,
+                style,
+                b.first_line.as_deref(),
+                &mut st.lines,
+                &mut statics,
+                (g.trim_start, g.trim_end),
+            );
+        }
         let text_work: usize = st
             .lines
             .iter()
@@ -2388,6 +2444,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             st.has_content = true;
         }
         self.place_inline_abs(b, g, st, start, statics);
+    }
+
+    /// Whether an ancestor's `text-box-trim` cannot reach `child`'s content on `start`
+    /// (true) or end (false): non-zero block-axis padding or border of the child intervenes.
+    fn trim_blocked(child: &BoxNode, start: bool, cbw: f32) -> bool {
+        if child.kind == crate::BoxKind::AnonymousBlock {
+            return false;
+        }
+        let s = &child.style;
+        let (padding, border) = if start {
+            (s.padding.top.clone(), s.border_width.top)
+        } else {
+            (s.padding.bottom.clone(), s.border_width.bottom)
+        };
+        non_negative(resolve_lp(&padding, cbw)) > 0.0 || non_negative(border) > 0.0
     }
 
     /// Records the out-of-flow boxes of the inline content of `b` (see [`crate::inline`]): a box
@@ -2891,6 +2962,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: Some(cbh),
             rtl: false,
+            trim_start: false,
+            trim_end: false,
         };
         (flow, cbk, known_y, vertical)
     }
@@ -2996,6 +3069,128 @@ pub(crate) fn apply_relative(b: &mut LayoutBox, cb: ContainingBlock) {
         let (dx, dy) = relative_offset(&b.style, cb);
         if dx != 0.0 || dy != 0.0 {
             translate(b, dx, dy);
+        }
+    }
+}
+
+/// The distances of `style`'s over and under text-box edges above and below the baseline,
+/// in px (CSS Inline Layout 3 §6.3). `auto` uses the `text` edge on both sides; `cap` and
+/// `ex` fall back to 0.7 em and 0.5 em when the face has no such metric.
+fn text_box_edge_heights<T: TextSystem>(text: &T, style: &ComputedStyle) -> (f32, f32) {
+    use lode_css::{TextBoxEdge, TextBoxOver, TextBoxUnder};
+    let font = select_font(text, style);
+    let size = used_font_size(text, font, style);
+    let m = text.metrics(font, size);
+    let ascent = non_negative(finite(m.ascent));
+    let descent = non_negative(finite(m.descent));
+    let (over, under) = match style.text_box_edge {
+        TextBoxEdge::Auto => (TextBoxOver::Text, TextBoxUnder::Text),
+        TextBoxEdge::Edges { over, under } => (over, under),
+    };
+    let over = match over {
+        TextBoxOver::Text => ascent,
+        TextBoxOver::Cap => non_negative(
+            text.cap_height(font, size)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.7 * size),
+        ),
+        TextBoxOver::Ex => non_negative(
+            text.x_height(font, size)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.5 * size),
+        ),
+    };
+    let under = match under {
+        TextBoxUnder::Text => descent,
+        TextBoxUnder::Alphabetic => 0.0,
+    };
+    (finite(over), finite(under))
+}
+
+/// Trims the first and/or last line of a block container's inline content to its
+/// `text-box-edge` metrics (CSS Inline Layout 3 §6.2): the first line's block-start edge and
+/// the last line's block-end edge move to the metric of the line's root inline box (the
+/// block container's own style, or its `::first-line` style for the first line). The space
+/// removed shrinks the line boxes and the block's content height; the line's contents keep
+/// their baseline (except top/bottom aligned boxes, which follow the line box's edges).
+fn trim_inline_lines<T: TextSystem>(
+    text: &T,
+    block_style: &ComputedStyle,
+    first_line: Option<&crate::box_gen::FirstLine>,
+    lines: &mut [LineBox],
+    statics: &mut InlineStatics,
+    (trim_start, trim_end): (bool, bool),
+) {
+    let Some(first) = lines.first() else {
+        return;
+    };
+    let last = lines.len() - 1;
+    let first_style = first_line.map_or(block_style, |f| &f.style);
+    let last_style = if lines.len() == 1 {
+        first_style
+    } else {
+        block_style
+    };
+    let ts = if trim_start {
+        let (over, _) = text_box_edge_heights(text, first_style);
+        let above = finite(first.baseline - first.rect.y);
+        non_negative(finite(above - over))
+    } else {
+        0.0
+    };
+    let te = if trim_end {
+        let (_, under) = text_box_edge_heights(text, last_style);
+        let l = &lines[last];
+        let below = finite(l.rect.y + l.rect.height - l.baseline);
+        non_negative(finite(below - under))
+    } else {
+        0.0
+    };
+    if ts == 0.0 && te == 0.0 {
+        return;
+    }
+    let original: Vec<(f32, f32)> = lines.iter().map(|l| (l.rect.y, l.rect.height)).collect();
+    for (i, line) in lines.iter_mut().enumerate() {
+        let is_first = i == 0;
+        let is_last = i == last;
+        let line_dy = if is_first || !trim_start { 0.0 } else { -ts };
+        let baseline_dy = -ts;
+        let cut = (if is_first { ts } else { 0.0 }) + (if is_last { te } else { 0.0 });
+        for f in &mut line.fragments {
+            crate::coords::shift_fragment(f, 0.0, baseline_dy);
+        }
+        for ib in &mut line.inline_boxes {
+            ib.rect.y = finite(ib.rect.y + baseline_dy);
+        }
+        for a in &mut line.atomics {
+            let dy = match &a.layout.style.vertical_align {
+                lode_css::VerticalAlign::Top => line_dy,
+                // A bottom-aligned box follows the line box's bottom edge, which moves up
+                // by the whole trim (`-ts - te` on a single line).
+                lode_css::VerticalAlign::Bottom => finite(-ts - if is_last { te } else { 0.0 }),
+                _ => baseline_dy,
+            };
+            translate(&mut a.layout, 0.0, dy);
+        }
+        line.rect.y = finite(line.rect.y + line_dy);
+        line.rect.height = non_negative(finite(line.rect.height - cut));
+        line.baseline = finite(line.baseline + baseline_dy);
+    }
+    // The static positions of out-of-flow boxes on the lines follow the trimmed lines
+    // (their markers recorded the line's top and height).
+    for p in &mut statics.positions {
+        // Lines are stacked top to bottom, so binary-search the first candidate and scan only
+        // the few lines that share its top (keeps this O((lines + positions) log lines)).
+        let start = original.partition_point(|&(y, _)| y < p.y - 1e-3);
+        let found = original[start..]
+            .iter()
+            .take_while(|&&(y, _)| y <= p.y + 1e-3)
+            .take(64)
+            .position(|&(_, h)| (p.height - h).abs() <= 1e-2)
+            .map(|k| start + k);
+        if let Some(i) = found {
+            p.y = lines[i].rect.y;
+            p.height = lines[i].rect.height;
         }
     }
 }

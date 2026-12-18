@@ -44,6 +44,13 @@ pub(crate) trait TextSystem {
         let _ = (font, size_px);
         None
     }
+    /// The cap height of `font` at `size_px`, in px, for `text-box-edge: cap` (CSS
+    /// Inline Layout 3 §6.3). The default cannot measure it (test text systems without
+    /// outlines), so `cap` falls back to 0.7 em.
+    fn cap_height(&self, font: FontId, size_px: f32) -> Option<f32> {
+        let _ = (font, size_px);
+        None
+    }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     /// The ink box of `glyph_id` at `size_px` in px, relative to the glyph's pen position on
     /// the baseline (x right, y down): the bounds of its outline, used to interrupt
@@ -113,6 +120,9 @@ impl TextSystem for FontContext {
     }
     fn x_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         Some(FontContext::x_height(self, font, size_px))
+    }
+    fn cap_height(&self, font: FontId, size_px: f32) -> Option<f32> {
+        Some(FontContext::cap_height(self, font, size_px))
     }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
         FontContext::decoration_metrics(self, font, size_px)

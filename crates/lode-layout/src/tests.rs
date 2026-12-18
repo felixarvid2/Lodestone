@@ -10187,6 +10187,243 @@ mod empty_inline {
     }
 }
 
+// ---------- text-box-trim / text-box-edge (fake metrics: ascent 0.8, descent 0.2,
+// x-height 0.5, cap height 0.7 of the font size) ----------
+
+struct TrimText;
+
+impl TextSystem for TrimText {
+    fn select(&self, q: &FontQuery) -> FontId {
+        FakeText.select(q)
+    }
+    fn metrics(&self, font: FontId, size: f32) -> FontMetrics {
+        FakeText.metrics(font, size)
+    }
+    fn x_height(&self, _font: FontId, size: f32) -> Option<f32> {
+        Some(0.5 * size)
+    }
+    fn cap_height(&self, _font: FontId, size: f32) -> Option<f32> {
+        Some(0.7 * size)
+    }
+    fn decoration_metrics(&self, font: FontId, size: f32) -> DecorationMetrics {
+        FakeText.decoration_metrics(font, size)
+    }
+    fn shape(&self, font: FontId, size: f32, text: &str) -> ShapedRun {
+        FakeText.shape(font, size, text)
+    }
+    fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
+        FakeText.break_opportunities(text)
+    }
+}
+
+fn text_box(trim: lode_css::TextBoxTrim, edge: lode_css::TextBoxEdge) -> ComputedStyle {
+    text_block(30.0, |s| {
+        s.font_size = 20.0;
+        s.line_height = LineHeight::Px(40.0);
+        s.text_box_trim = trim;
+        s.text_box_edge = edge;
+    })
+}
+
+fn tb_edge(over: lode_css::TextBoxOver, under: lode_css::TextBoxUnder) -> lode_css::TextBoxEdge {
+    lode_css::TextBoxEdge::Edges { over, under }
+}
+
+fn trim_content_height(style: ComputedStyle, text: &str) -> f32 {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", style);
+    d.text(p, text);
+    let t = d.layout_with_trim();
+    get(&t, p).dimensions.content.height
+}
+
+impl Doc {
+    fn layout_with_trim(&self) -> LayoutTree {
+        layout_with(&self.doc, &self.styles, &TrimText, VIEWPORT, None)
+    }
+}
+
+#[test]
+fn text_box_trim_trims_each_edge() {
+    use lode_css::{TextBoxOver as O, TextBoxTrim as T, TextBoxUnder as U};
+    // At 20px in a 40px line box: content 20, half-leading 10; baseline at 26.
+    let both = |over, under| trim_content_height(text_box(T::TrimBoth, tb_edge(over, under)), "ab");
+    // `text` / `text` (auto): 40 - 10 - 10 = 20 px.
+    assert_eq!(
+        trim_content_height(text_box(T::TrimBoth, lode_css::TextBoxEdge::Auto), "ab"),
+        20.0
+    );
+    assert_eq!(both(O::Text, U::Text), 20.0);
+    // Cap (14) above and alphabetic below: 14 px.
+    assert_eq!(both(O::Cap, U::Alphabetic), 14.0);
+    // Ex (10) above and alphabetic below: 10 px.
+    assert_eq!(both(O::Ex, U::Alphabetic), 10.0);
+    // Text above and alphabetic below: 16 px (the ascent).
+    assert_eq!(both(O::Text, U::Alphabetic), 16.0);
+    // Text above and descent below: 20 px; cap above and descent below: 18 px.
+    assert_eq!(both(O::Cap, U::Text), 18.0);
+    assert_eq!(both(O::Ex, U::Text), 14.0);
+    // trim-start only: 40 - (26 - metric).
+    assert_eq!(
+        trim_content_height(text_box(T::TrimStart, lode_css::TextBoxEdge::Auto), "ab"),
+        30.0
+    );
+    assert_eq!(
+        trim_content_height(text_box(T::TrimStart, tb_edge(O::Cap, U::Alphabetic)), "ab"),
+        28.0
+    );
+    assert_eq!(
+        trim_content_height(text_box(T::TrimStart, tb_edge(O::Ex, U::Alphabetic)), "ab"),
+        24.0
+    );
+    // trim-end only: 40 - (14 - under metric).
+    assert_eq!(
+        trim_content_height(text_box(T::TrimEnd, lode_css::TextBoxEdge::Auto), "ab"),
+        30.0
+    );
+    assert_eq!(
+        trim_content_height(text_box(T::TrimEnd, tb_edge(O::Text, U::Alphabetic)), "ab"),
+        26.0
+    );
+    // `text-box-trim: none` does nothing.
+    assert_eq!(
+        trim_content_height(text_box(T::None, tb_edge(O::Ex, U::Alphabetic)), "ab"),
+        40.0
+    );
+}
+
+#[test]
+fn text_box_trim_affects_the_first_and_last_lines() {
+    use lode_css::{TextBoxOver as O, TextBoxTrim as T, TextBoxUnder as U};
+    // Width 30px at 10px per character: "aa" and "bb" on two lines of 40px.
+    let lines = |trim: T, edge: lode_css::TextBoxEdge| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", text_box(trim, edge));
+        d.text(p, "aa bb");
+        let t = d.layout_with_trim();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["aa", "bb"]);
+        pb.clone()
+    };
+    let cut = tb_edge(O::Text, U::Text);
+    let start = lines(T::TrimStart, cut);
+    assert_eq!(start.dimensions.content.height, 70.0);
+    assert_eq!(
+        (start.lines[0].rect.y, start.lines[0].rect.height),
+        (0.0, 30.0)
+    );
+    assert_eq!(
+        (start.lines[1].rect.y, start.lines[1].rect.height),
+        (30.0, 40.0)
+    );
+    assert_eq!(start.lines[0].baseline, 16.0);
+    assert_eq!(start.lines[1].baseline, 56.0);
+    let end = lines(T::TrimEnd, cut);
+    assert_eq!(end.dimensions.content.height, 70.0);
+    assert_eq!((end.lines[0].rect.y, end.lines[0].rect.height), (0.0, 40.0));
+    assert_eq!(
+        (end.lines[1].rect.y, end.lines[1].rect.height),
+        (40.0, 30.0)
+    );
+    assert_eq!(end.lines[0].baseline, 26.0);
+    assert_eq!(end.lines[1].baseline, 66.0);
+    let both = lines(T::TrimBoth, cut);
+    assert_eq!(both.dimensions.content.height, 60.0);
+    assert_eq!(
+        (both.lines[0].rect.y, both.lines[0].rect.height),
+        (0.0, 30.0)
+    );
+    assert_eq!(
+        (both.lines[1].rect.y, both.lines[1].rect.height),
+        (30.0, 30.0)
+    );
+    assert_eq!(both.lines[0].baseline, 16.0);
+    assert_eq!(both.lines[1].baseline, 56.0);
+    assert_eq!(both.lines[0].fragments[0].origin.y, 16.0);
+    assert_eq!(both.lines[1].fragments[0].origin.y, 56.0);
+}
+
+#[test]
+fn text_box_trim_keeps_a_bottom_aligned_box_at_the_line_bottom() {
+    use lode_css::{TextBoxTrim as T, VerticalAlign};
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_box(T::TrimBoth, lode_css::TextBoxEdge::Auto),
+    );
+    let b = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            width: LPA::Px(0.0),
+            height: LPA::Px(50.0),
+            vertical_align: VerticalAlign::Bottom,
+            ..ComputedStyle::default()
+        },
+    );
+    d.text(p, "x");
+    let t = d.layout_with_trim();
+    let pb = get(&t, p);
+    assert_eq!(pb.dimensions.content.height, 20.0);
+    let ib = get_any(&t, b).dimensions;
+    // Original line box 50px high with the box at 0..50; trimmed to 20px at the top and
+    // the box stays bottom aligned (bottom 20, so top -30).
+    assert_eq!(ib.content.y, -30.0);
+    assert_eq!(ib.content.height, 50.0);
+}
+
+#[test]
+fn text_box_trim_propagates_through_margins_but_not_padding() {
+    use lode_css::TextBoxTrim as T;
+    let height = |parent: &str, child: &str| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let outer = d.el(
+            body,
+            "div",
+            text_block(200.0, |s| {
+                s.font_size = 20.0;
+                s.line_height = LineHeight::Px(40.0);
+                s.text_box_trim = T::TrimBoth;
+                s.text_box_edge = lode_css::TextBoxEdge::Auto;
+                if !parent.is_empty() {
+                    s.padding = Edges::all(LP::Px(10.0));
+                }
+            }),
+        );
+        let mut inner_style = ComputedStyle {
+            font_size: 20.0,
+            line_height: LineHeight::Px(40.0),
+            ..block()
+        };
+        if child == "padding" {
+            inner_style.padding = Edges::all(LP::Px(10.0));
+            inner_style.margin = Edges::all(LPA::Px(-10.0));
+        } else if child == "margin" {
+            inner_style.margin = Edges::all(LPA::Px(-10.0));
+        }
+        let inner = d.el(outer, "div", inner_style);
+        d.text(inner, "ab");
+        let t = d.layout_with_trim();
+        let inner_box = get(&t, inner).dimensions.content.height;
+        (inner_box, get(&t, outer).dimensions.content.height)
+    };
+    // The child's first and last line are trimmed to 20px.
+    let (inner, _) = height("", "");
+    assert_eq!(inner, 20.0);
+    // Non-zero padding on the child blocks the ancestor's trim.
+    let (inner, _) = height("", "padding");
+    assert_eq!(inner, 40.0);
+    // The parent's own padding does not block it; negative child margin is transparent.
+    let (inner, _) = height("padding", "margin");
+    assert_eq!(inner, 20.0);
+}
+
 // ---------- hanging-punctuation (fake metrics at 16px: 8px per character) ----------
 
 fn hang_block(width: f32, hp: lode_css::HangingPunctuation) -> ComputedStyle {

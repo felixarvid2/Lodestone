@@ -259,6 +259,21 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
     ("text-emphasis", |s, _| {
         parts(s, &["text-emphasis-style", "text-emphasis-color"])
     }),
+    ("text-box", |s, _| {
+        let trim = get(s, "text-box-trim");
+        let edge = get(s, "text-box-edge");
+        if trim == "none" && edge == "auto" {
+            "normal".into()
+        } else if trim == "trim-both" && edge == "auto" {
+            "auto".into()
+        } else if trim == "trim-both" {
+            edge
+        } else if edge == "auto" {
+            trim
+        } else {
+            format!("{trim} {edge}")
+        }
+    }),
     ("text-decoration", |s, _| {
         parts(
             s,

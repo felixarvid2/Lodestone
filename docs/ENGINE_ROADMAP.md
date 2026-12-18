@@ -1640,6 +1640,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   character's width (so `allow-end` is rarely used); `first` / `last` apply to the first / last
   line of the block, not of each inline element; right-to-left and bidi lines and a character
   next to an inline element's padding or border hang nothing.
+- `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | [text |
+  cap | ex] [text | alphabetic]?` (a single keyword implies `text` for the under edge) and the `text-box` shorthand (CSS Inline Layout 3 §6):
+  **Partial**. `text-box-trim` is not inherited and `text-box-edge` is inherited; the shorthand
+  sets an omitted trim to `trim-both`, an omitted edge to `auto`, and `normal` to both initial
+  values. A block container trims the block-start edge of its first formatted line and the
+  block-end edge of its last line to the font's `text` (ascent / descent), `cap` `sCapHeight` or
+  `ex` x-height metrics (`auto` is `text` on both sides; `alphabetic` is the baseline), using the
+  block container's font (and its `::first-line` style for the first line). The trim reduces the
+  line box and block content height, moves the line contents with their baseline, and keeps
+  top/bottom aligned boxes aligned to the line edges. A trim propagates to the first/last
+  in-flow block child through margins, but non-zero block-start/end padding or border on a child
+  blocks it. Deviations: inline boxes (including `text-box` on them), multi-column columns,
+  fragmentation, `ideographic`/`ideographic-ink` edges and `line-fit-edge` are not supported
+  (`auto` is `text`); vertical-align on inline elements follows the baseline shift; a
+  block-level `text-box-trim` on flex, grid, table or multi-column containers does nothing, and
+  neither does it on flex items or table cells whose own layout mode is flex/table-cell (it
+  only applies to ordinary block containers); a propagated trim is consumed by the first
+  in-flow child even when that child is empty and holds no line, so it does not reach a later
+  sibling.
 - `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
   decoration uses the value of the element that declared it. A line is cut into segments
   between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:

@@ -7688,6 +7688,238 @@ fn hanging_punctuation_parses_and_inherits() {
     assert!(!s.get(own).unwrap().hanging_punctuation.first);
 }
 
+// ---------- text-box-trim, text-box-edge, text-box ----------
+
+#[test]
+fn text_box_parses_and_inherits() {
+    use lode_css::{TextBoxEdge as E, TextBoxOver as O, TextBoxTrim as T, TextBoxUnder as U};
+    let edge = |v: &str| one(&format!("text-box-edge: {v}")).text_box_edge;
+    let trim = |v: &str| one(&format!("text-box-trim: {v}")).text_box_trim;
+    assert_eq!(one("color: red").text_box_trim, T::None);
+    assert_eq!(one("color: red").text_box_edge, E::Auto);
+    assert_eq!(trim("none"), T::None);
+    assert_eq!(trim("trim-start"), T::TrimStart);
+    assert_eq!(trim("trim-end"), T::TrimEnd);
+    assert_eq!(trim("TRIM-BOTH"), T::TrimBoth);
+    assert_eq!(edge("auto"), E::Auto);
+    assert_eq!(
+        edge("text"),
+        E::Edges {
+            over: O::Text,
+            under: U::Text
+        }
+    );
+    assert_eq!(
+        edge("cap alphabetic"),
+        E::Edges {
+            over: O::Cap,
+            under: U::Alphabetic
+        }
+    );
+    assert_eq!(
+        edge("ex text"),
+        E::Edges {
+            over: O::Ex,
+            under: U::Text
+        }
+    );
+    assert_eq!(
+        edge("text alphabetic"),
+        E::Edges {
+            over: O::Text,
+            under: U::Alphabetic
+        }
+    );
+    // One keyword: the under edge is `text`.
+    assert_eq!(
+        edge("cap"),
+        E::Edges {
+            over: O::Cap,
+            under: U::Text
+        }
+    );
+    assert_eq!(
+        edge("ex"),
+        E::Edges {
+            over: O::Ex,
+            under: U::Text
+        }
+    );
+    // Invalid values leave the previous value.
+    for v in [
+        "",
+        "alphabetic",
+        "cap cap",
+        "text text text",
+        "auto text",
+        "text auto",
+        "trim-start",
+        "1px",
+        "cap, alphabetic",
+    ] {
+        let s = one(&format!(
+            "text-box-edge: cap alphabetic; text-box-edge: {v}"
+        ));
+        assert_eq!(
+            s.text_box_edge,
+            E::Edges {
+                over: O::Cap,
+                under: U::Alphabetic
+            },
+            "{v:?}"
+        );
+        let s = one(&format!("text-box-trim: trim-start; text-box-trim: {v}"));
+        assert_eq!(s.text_box_trim, T::TrimStart, "{v:?}");
+    }
+    // The shorthand: `normal` is both initial values; otherwise an omitted trim is
+    // `trim-both` and an omitted edge is `auto`.
+    let both = |v: &str| {
+        let s = one(&format!("text-box: {v}"));
+        (s.text_box_trim, s.text_box_edge)
+    };
+    assert_eq!(both("normal"), (T::None, E::Auto));
+    assert_eq!(both("none"), (T::None, E::Auto));
+    assert_eq!(both("trim-start"), (T::TrimStart, E::Auto));
+    assert_eq!(both("auto"), (T::TrimBoth, E::Auto));
+    assert_eq!(
+        both("cap alphabetic"),
+        (
+            T::TrimBoth,
+            E::Edges {
+                over: O::Cap,
+                under: U::Alphabetic
+            }
+        )
+    );
+    assert_eq!(
+        both("trim-both cap alphabetic"),
+        (
+            T::TrimBoth,
+            E::Edges {
+                over: O::Cap,
+                under: U::Alphabetic
+            }
+        )
+    );
+    assert_eq!(
+        both("cap alphabetic trim-start"),
+        (
+            T::TrimStart,
+            E::Edges {
+                over: O::Cap,
+                under: U::Alphabetic
+            }
+        )
+    );
+    assert_eq!(
+        both("trim-end text"),
+        (
+            T::TrimEnd,
+            E::Edges {
+                over: O::Text,
+                under: U::Text
+            }
+        )
+    );
+    assert_eq!(
+        both("cap"),
+        (
+            T::TrimBoth,
+            E::Edges {
+                over: O::Cap,
+                under: U::Text
+            }
+        )
+    );
+    for v in [
+        "",
+        "normal trim-start",
+        "trim-start trim-end",
+        "trim-both trim-both",
+        "cap cap",
+        "trim-start cap alphabetic trim-end",
+    ] {
+        let s = one(&format!(
+            "text-box: trim-end; text-box-edge: ex alphabetic; text-box: {v}"
+        ));
+        assert_eq!(s.text_box_trim, T::TrimEnd, "{v:?}");
+        assert_eq!(
+            s.text_box_edge,
+            E::Edges {
+                over: O::Ex,
+                under: U::Alphabetic
+            },
+            "{v:?}"
+        );
+    }
+    // `text-box-edge` inherits; `text-box-trim` does not (but explicit `inherit` works).
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-box: trim-both cap alphabetic")],
+    );
+    let inner = el(&mut d, outer, "span", &[("style", "color: red")]);
+    let own = el(
+        &mut d,
+        outer,
+        "b",
+        &[("style", "text-box-trim: none; text-box-edge: auto")],
+    );
+    let inherited = el(
+        &mut d,
+        outer,
+        "i",
+        &[("style", "text-box-trim: inherit; text-box-edge: inherit")],
+    );
+    let s = styled_only_style(&d);
+    let si = s.get(inner).unwrap();
+    assert_eq!(si.text_box_trim, T::None);
+    assert_eq!(
+        si.text_box_edge,
+        E::Edges {
+            over: O::Cap,
+            under: U::Alphabetic
+        }
+    );
+    let so = s.get(own).unwrap();
+    assert_eq!(so.text_box_trim, T::None);
+    assert_eq!(so.text_box_edge, E::Auto);
+    let sh = s.get(inherited).unwrap();
+    assert_eq!(sh.text_box_trim, T::TrimBoth);
+    assert_eq!(
+        sh.text_box_edge,
+        E::Edges {
+            over: O::Cap,
+            under: U::Alphabetic
+        }
+    );
+    // Computed values serialize.
+    for (decl, name, want) in [
+        ("text-box-trim: trim-start", "text-box-trim", "trim-start"),
+        (
+            "text-box-edge: cap alphabetic",
+            "text-box-edge",
+            "cap alphabetic",
+        ),
+        ("text-box-edge: text", "text-box-edge", "text"),
+        ("text-box-edge: auto", "text-box-edge", "auto"),
+        ("text-box-edge: ex text", "text-box-edge", "ex text"),
+        ("text-box: normal", "text-box", "normal"),
+        ("text-box: trim-start", "text-box", "trim-start"),
+        ("text-box: cap alphabetic", "text-box", "cap alphabetic"),
+        ("text-box: trim-both auto", "text-box", "auto"),
+    ] {
+        let s = one(decl);
+        assert_eq!(
+            lode_css::computed_property_value(&s, name, None).unwrap(),
+            want,
+            "{decl}"
+        );
+    }
+}
+
 // ---------- initial-letter ----------
 
 #[test]

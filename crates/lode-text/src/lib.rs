@@ -926,17 +926,16 @@ impl FontContext {
         }
     }
 
-    /// The x-height at `size_px`, in px: the height of the lowercase `x` outline above the
-    /// baseline (the bundled faces carry no usable `OS/2` `sxHeight`). Falls back to 0.5 em
-    /// when the face has no such glyph.
-    pub fn x_height(&self, font: FontId, size_px: f32) -> f32 {
+    /// The outline height of the first glyph of `text` above the baseline at `size_px`, in
+    /// px; `None` if the face has no such glyph or its outline is empty.
+    fn outline_height(&self, font: FontId, size_px: f32, text: &str) -> Option<f32> {
         let size = sanitize_size(size_px);
-        // The unemboldened face: `ex` does not change with a synthetic bold.
+        // The unemboldened face: `ex` and cap height do not change with a synthetic bold.
         let font = self
             .synthetic_base(font)
             .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
         let top = self
-            .shape(font, size, "x")
+            .shape(font, size, text)
             .glyphs
             .first()
             .and_then(|g| self.glyph_outline(font, g.glyph_id, size))
@@ -953,10 +952,36 @@ impl FontContext {
                     .flatten()
                     .reduce(f32::min)
             });
-        match top {
-            Some(y) if y.is_finite() && y < 0.0 => -y,
-            _ => 0.5 * size,
+        top.filter(|y| y.is_finite() && *y < 0.0).map(|y| -y)
+    }
+
+    /// The x-height at `size_px`, in px: the height of the lowercase `x` outline above the
+    /// baseline (the bundled faces carry no usable `OS/2` `sxHeight`). Falls back to 0.5 em
+    /// when the face has no such glyph.
+    pub fn x_height(&self, font: FontId, size_px: f32) -> f32 {
+        let size = sanitize_size(size_px);
+        self.outline_height(font, size, "x").unwrap_or(0.5 * size)
+    }
+
+    /// The cap height at `size_px`, in px: `OS/2` `sCapHeight` when the face has a usable
+    /// one, else the height of the uppercase `H` outline above the baseline. Falls back to
+    /// 0.7 em when the face has no such glyph.
+    pub fn cap_height(&self, font: FontId, size_px: f32) -> f32 {
+        let size = sanitize_size(size_px);
+        let base = self
+            .synthetic_base(font)
+            .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
+        if let Some(face) = self.face(base) {
+            let m = face.font.metrics().scaled_f32(size);
+            if let Some(cap) = m.cap_height()
+                && cap.is_finite()
+                && cap > 0.0
+                && cap <= 2.0 * size
+            {
+                return cap;
+            }
         }
+        self.outline_height(font, size, "H").unwrap_or(0.7 * size)
     }
 
     /// Advance of the character "0" at `size_px`, in px (the CSS `ch` unit).
@@ -1545,6 +1570,12 @@ mod tests {
             assert!((ctx.x_height(f, 20.48) - x / 100.0).abs() < 0.01);
             assert_eq!(ctx.x_height(f, f32::NAN), 0.0);
             assert_eq!(ctx.zero_advance(f, -1.0), 0.0);
+            // The bundled faces have no `OS/2` `sCapHeight`; the `H` outline bounds it
+            // between 0.6 and 0.8 em, and it scales linearly.
+            let cap = ctx.cap_height(f, 2048.0);
+            assert!(cap > 0.6 * 2048.0 && cap < 0.8 * 2048.0, "face {id}: {cap}");
+            assert!((ctx.cap_height(f, 20.48) - cap / 100.0).abs() < 0.01);
+            assert_eq!(ctx.cap_height(f, f32::NAN), 0.0);
         }
     }
 

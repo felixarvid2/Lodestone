@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-17"
+updated = "2026-12-18"
 
 [[category]]
 name = "HTML parsing"
@@ -525,6 +525,11 @@ note = "Parsed, inherited and serialized (`horizontal-tb`, `vertical-rl`, `verti
 name = "`hanging-punctuation`"
 status = "partial"
 note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quote, a closing one, and a stop or comma outside the line box (not counted in alignment or justification); line breaking still counts the hanging character; first and last line of the block only; none in right-to-left or bidi lines"
+
+[[category.feature]]
+name = "`text-box-trim`, `text-box-edge`, `text-box`"
+status = "partial"
+note = "trim the first/last formatted line of a block container to the font's text (ascent/descent), cap or ex and alphabetic metrics (`auto` = text; `text-box-edge` inherited, `text-box-trim` not; shorthand `normal` or an omitted trim = `trim-both` and an omitted edge = `auto`); propagation through first/last in-flow block children across margins, blocked by child padding/border; no inline boxes, multi-column columns, fragmentation, ideographic edges or `line-fit-edge`"
 
 [[category.feature]]
 name = "`initial-letter` drop caps (`::first-letter`)"
