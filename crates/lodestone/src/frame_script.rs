@@ -14,9 +14,7 @@
 //! parser only records its `script` elements. The first [`crate::View::pump`] after the build
 //! runs them in document order, each as if the parser had just reached it (parser-blocking
 //! external scripts are waited for, `defer` scripts and modules run after them), then dispatches
-//! `DOMContentLoaded` and, once its script loads are done and none of its stylesheets is
-//! pending (the frame starts the sheets its scripts inserted, and the `@import`s of sheets that
-//! arrived, right before it decides: see [`FrameScript::fire_load`]), `load` at the frame's
+//! `DOMContentLoaded` and, once its scripts, sheets, images and fonts settle, `load` at the frame's
 //! `window`. A frame script therefore sees the whole frame document, not the part parsed before
 //! it. Later pumps run the frame's timers and animation frames. Scripts these (or a delivered event)
 //! insert are prepared right after, as the page prepares its own
@@ -275,7 +273,6 @@ impl FrameRun {
             skipped: false,
             mutated: false,
             next_wakeup: None,
-            allow_file: false,
             events: Vec::new(),
         }
     }
@@ -300,10 +297,9 @@ pub(crate) struct FrameScript {
 }
 
 /// What one run of one frame's scripts came to.
+#[derive(Default)]
 pub(crate) struct OneRun {
     pub mutated: bool,
-    /// The frame's `load` event fired in this run.
-    pub loaded: bool,
     pub next_wakeup: Option<Instant>,
     pub events: Vec<ScriptEvent>,
 }
@@ -326,9 +322,6 @@ pub(crate) struct FrameRun {
     /// The document may have changed: the frame must be styled and laid out again.
     pub mutated: bool,
     pub next_wakeup: Option<Instant>,
-    /// `file:` sheets may load (`FrameEnv::allow_file`), for the sheets a frame starts before
-    /// its `load` event (see [`FrameScript::fire_load`]).
-    pub allow_file: bool,
     /// Each frame's events with the frame document's URL (for a blocked inline script).
     pub events: Vec<(Url, ScriptEvent)>,
 }
@@ -444,7 +437,6 @@ impl FrameScript {
             take_mutated(doc, transitions, &mut self.log);
             OneRun {
                 mutated: true,
-                loaded: false,
                 next_wakeup: None,
                 events: self.host.take_events(),
             }
@@ -497,7 +489,6 @@ impl FrameScript {
         };
         OneRun {
             mutated,
-            loaded: false,
             next_wakeup: if self.host.disabled {
                 None
             } else {
@@ -507,26 +498,18 @@ impl FrameScript {
         }
     }
 
-    /// Whether only the document's sheets stand between it and its `load` event: its scripts
-    /// ran and their loads are done, and `load` has not fired. The caller then brings the
-    /// sheets up to date (`frames::FrameDoc::start_sheets`) and calls [`FrameScript::fire_load`].
+    /// Scripts have finished. The caller also checks resources after rendering changes.
     pub(crate) fn load_due(&self) -> bool {
         self.started
             && !self.host.load_fired
             && !self.host.disabled
             && self.host.pending_loads() == 0
+            && !self.log.overflowed
+            && self.log.records.is_empty()
+            && !self.sheets_dirty()
     }
 
-    /// Dispatches `load` and `pageshow` at the frame's `window` if it is due
-    /// ([`FrameScript::load_due`]) and no sheet of the document is pending, and adds what that
-    /// came to to `one` (from the [`FrameScript::run`] of the same pump).
-    ///
-    /// HTML: the document's stylesheets (`<link rel=stylesheet>`, script-inserted ones
-    /// included, and what they `@import`) delay its `load` event, as its scripts do. The caller
-    /// starts the sheets the document refers to before this decides, outside any script run, so
-    /// that a link a script inserted or an import of a sheet that arrived is already pending.
-    /// Without this a frame's `onload` could find a sheet pending (`cssRules` throws
-    /// `SecurityError`) or not started at all. A cache in use counts as pending.
+    /// Dispatches `load` and `pageshow` once the frame and its resources are ready.
     pub(crate) fn fire_load(
         &mut self,
         doc: &mut Document,
@@ -534,10 +517,7 @@ impl FrameScript {
         viewport: lode_css::Viewport,
         one: &mut OneRun,
     ) {
-        let sheets_pending = self.sheets.try_borrow().map_or(1, |s| s.cache.pending());
-        if !self.load_due() || sheets_pending != 0 {
-            return;
-        }
+        debug_assert!(self.load_due());
         let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.host.set_viewport(viewport);
             let lease = Lease::new(self.host.layout_slot(), &self.sheets);
@@ -559,7 +539,6 @@ impl FrameScript {
         if fired.is_err() {
             self.host.poison_after_panic(doc);
         }
-        one.loaded = true;
         one.mutated |=
             fired.is_err() || take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty();
         one.next_wakeup = if self.host.disabled {

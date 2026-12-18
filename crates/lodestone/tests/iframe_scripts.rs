@@ -480,6 +480,34 @@ impl Fetcher for Hang {
 }
 
 #[test]
+fn a_frame_removed_or_retargeted_in_the_page_turn_skips_its_due_timers() {
+    big_stack(|| {
+        let child = "<script>onmessage=()=>console.log('old message');setTimeout(()=>console.log('old'),10000)</script>";
+        let subtree = format!(r#"{child}<iframe srcdoc="{child}"></iframe>"#);
+        for action in ["f.remove()", "f.setAttribute('srcdoc', '<p>new</p>')"] {
+            let mock = page(&format!(
+                r#"<iframe id=f srcdoc="{}"></iframe>
+                <iframe srcdoc="<script>setTimeout(()=>console.log('live'),10000)</script>"></iframe>
+                <script>let f=document.getElementById('f');
+                    setTimeout(()=>{{ f.contentWindow.postMessage('queued','*');
+                        {action}; console.log('changed') }},10000)</script>"#,
+                srcdoc(&subtree)
+            ));
+            let (mut v, mut events) = run(mock);
+            assert!(console(&events).is_empty());
+            // The page and all three frame timers are due on the very same pump.
+            let now = Instant::now() + Duration::from_secs(12);
+            for _ in 0..5 {
+                v.pump(now);
+                events.extend(v.drain_events());
+            }
+            assert!(errors(&events).is_empty(), "{:?}", errors(&events));
+            assert_eq!(console(&events), ["changed", "live"], "{action}");
+        }
+    });
+}
+
+#[test]
 fn removing_a_frame_cancels_its_script_loads() {
     big_stack(|| {
         let mock = page(&format!(
