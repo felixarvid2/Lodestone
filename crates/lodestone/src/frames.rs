@@ -182,8 +182,11 @@
 //! image loader (`images::PageImages`) with the frame's CSP and embedder policy, referrer
 //! policy and URL; `http(s)` ones are fetched on the pool (the top-level URL of the request is
 //! the page's) and the frame is laid out again on arrival; results are routed to the frame that
-//! asked by loader generation. Blocked images and fonts of frames are reported with
-//! `ViewEvent::ResourceBlocked`.
+//! asked by loader generation. Blocked images, fonts and stylesheets of frames are reported
+//! with `ViewEvent::ResourceBlocked` in the page's form (the page's navigation, the resource
+//! URL and its destination; no frame is named): a sheet once per URL and frame document,
+//! whether the build checked it on the embedder thread or a worker did (see
+//! [`FrameSet::take_blocked`]).
 //!
 //! `frame-ancestors` (part 3h): the response's header policies are checked against the origin
 //! of every embedding document ([`Owner::origins`], the page first) with
@@ -524,6 +527,15 @@ struct Loaded {
     referrer_policy: ReferrerPolicy,
 }
 
+/// Subresource URLs the resource policy blocked in frame documents, by destination (see
+/// [`FrameSet::take_blocked`]).
+#[derive(Default)]
+pub(crate) struct BlockedUrls {
+    pub images: Vec<Url>,
+    pub fonts: Vec<Url>,
+    pub sheets: Vec<Url>,
+}
+
 /// The nested documents of the iframes of one document, by iframe element.
 #[derive(Default)]
 pub(crate) struct FrameSet {
@@ -738,6 +750,9 @@ pub(crate) struct FrameDoc {
     /// The generation of the sheet cache in `sheets` (fixed for its life): finds the frame a
     /// worker's sheet result belongs to without borrowing the cache.
     sheet_generation: u64,
+    /// Sheet URLs the resource policy blocked (its CSP included) that the owner has not
+    /// reported yet (see [`FrameSet::take_blocked`]).
+    blocked_sheets: Vec<Url>,
     images: images::PageImages,
     /// The frame's own `@font-face` faces; its layout uses `fonts.ctx`.
     fonts: fonts::PageFonts,
@@ -1932,6 +1947,36 @@ impl FrameSet {
         Ok(changed)
     }
 
+    /// [`stylesheets::SheetCache::retry_refused`] for every frame document (nested frames
+    /// included): returns whether a sheet settled (the frame collects its sheets again; the
+    /// owner invalidates) and the earliest time to call again. A cache in use is tried again
+    /// after `POOL_RETRY_DELAY`.
+    pub(crate) fn retry_refused_sheets(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let (mut settled, mut next) = (false, None::<Instant>);
+        for slot in self.slots.values_mut() {
+            let Some(doc) = slot.doc.as_mut() else {
+                continue;
+            };
+            let mut found = Vec::with_capacity(2);
+            if let Ok(mut sheets) = doc.sheets.try_borrow_mut() {
+                let (changed, at) = sheets.cache.retry_refused(now);
+                sheets.dirty |= changed;
+                found.push((changed, at));
+            } else {
+                // In use: tried again after the retry delay, so a waiting sheet is not lost.
+                found.push((false, Some(now + stylesheets::POOL_RETRY_DELAY)));
+            }
+            found.push(doc.frames.retry_refused_sheets(now));
+            for (changed, at) in found {
+                settled |= changed;
+                if let Some(at) = at {
+                    next = Some(next.map_or(at, |n| n.min(at)));
+                }
+            }
+        }
+        (settled, next)
+    }
+
     /// Applies a font result of a frame document, like [`FrameSet::apply_image`]: a registered
     /// face makes the frame restyle and lay out again with it.
     pub(crate) fn apply_font(&mut self, result: fonts::FontResult) -> bool {
@@ -1947,14 +1992,21 @@ impl FrameSet {
         changed
     }
 
-    /// The image and font URLs the resource policy blocked in the frames' documents since the
-    /// last call (nested frames included).
-    pub(crate) fn take_blocked(&mut self, images: &mut Vec<Url>, fonts: &mut Vec<Url>) {
+    /// The image, font and stylesheet URLs the resource policy (a frame's CSP included)
+    /// blocked in the frames' documents since the last call (nested frames included), each
+    /// block once: a sheet blocked at a collection (inline, or a worker's result already
+    /// applied) and one a worker reported that no collection has seen yet. A sheet cache in
+    /// use is read at the next call.
+    pub(crate) fn take_blocked(&mut self, blocked: &mut BlockedUrls) {
         for slot in self.slots.values_mut() {
             if let Some(doc) = slot.doc.as_mut() {
-                images.extend(doc.images.take_blocked());
-                fonts.extend(doc.fonts.take_blocked());
-                doc.frames.take_blocked(images, fonts);
+                blocked.images.extend(doc.images.take_blocked());
+                blocked.fonts.extend(doc.fonts.take_blocked());
+                blocked.sheets.append(&mut doc.blocked_sheets);
+                if let Ok(mut sheets) = doc.sheets.try_borrow_mut() {
+                    blocked.sheets.extend(sheets.cache.take_blocked());
+                }
+                doc.frames.take_blocked(blocked);
             }
         }
     }
@@ -3571,7 +3623,7 @@ impl FrameDoc {
         } else {
             stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO))
         };
-        let author = stylesheets::author_sheets(
+        let collected = stylesheets::author_sheets(
             &document,
             &stylesheets::SheetServices {
                 document_url: &origin_url,
@@ -3585,8 +3637,8 @@ impl FrameDoc {
             },
             &mut sheet_state.borrow_mut().cache,
             mode,
-        )
-        .sheets;
+        );
+        let (author, blocked_sheets) = (collected.sheets, collected.newly_blocked);
         let viewport = viewport_of(size, env.dpr);
         let top_url = owner.chain.first().cloned();
         let mut image_net = env.image_net.clone();
@@ -3671,6 +3723,7 @@ impl FrameDoc {
             document,
             author,
             sheet_generation,
+            blocked_sheets,
             sheets: sheet_state,
             images,
             fonts,
@@ -4095,7 +4148,7 @@ impl FrameDoc {
     /// ([`FrameSet::apply_sheet`]).
     fn collect_sheets(&mut self, env: &FrameEnv) {
         let mut sheets = self.sheets.borrow_mut();
-        self.author = stylesheets::author_sheets(
+        let collected = stylesheets::author_sheets(
             &self.document,
             &stylesheets::SheetServices {
                 document_url: &self.origin_url,
@@ -4109,8 +4162,9 @@ impl FrameDoc {
             },
             &mut sheets.cache,
             stylesheets::FetchMode::Async,
-        )
-        .sheets;
+        );
+        self.author = collected.sheets;
+        self.blocked_sheets.extend(collected.newly_blocked);
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());
         self.layout_cache = lode_layout::LayoutCache::new();
     }
