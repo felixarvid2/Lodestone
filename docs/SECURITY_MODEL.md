@@ -317,7 +317,9 @@ In place or being built:
   - `revert` / `revert-layer`: the cascade of one element keeps a per-longhand history only when
     a declaration uses them, and each rollback scans it backwards; all rollbacks of one element
     together look at most 131072 entries (`MAX_ROLLBACK_STEPS`), later ones resolve as `unset`.
-    `all` expands to the 184 longhands at parse time (no new cap). `color()` and the gamut
+    `all` expands to the 184 longhands at parse time (no new cap). A logical property
+    declaration holds a fixed six readings (`logical::FLOWS`, one per writing-mode and
+    direction pair), so it costs constant work per declaration. `color()` and the gamut
     mapping are constant work per colour (a binary search of at most ~1100 steps even for a 1e308 chroma; non-finite
     components are handled). `@import supports()` shares the `@supports` condition caps.
   - `@layer`: nesting shares the 16-level cap; 1024 layers per stylesheet and, merged over the

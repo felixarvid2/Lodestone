@@ -2693,8 +2693,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
         // Horizontal (§10.3.7, with the §10.4 min/max re-runs).
         let wsz = |v| content_size(v, Some(cbw), hedges, style.box_sizing);
-        let intrinsic: Option<Intrinsic> = (wsz(&style.width).is_none()
-            && !(left.is_some() && right.is_some()))
+        let k = &style.size_keywords;
+        let intrinsic: Option<Intrinsic> = (k.width.is_intrinsic()
+            || k.min_width.is_intrinsic()
+            || k.max_width.is_intrinsic()
+            || (wsz(&style.width).is_none() && !(left.is_some() && right.is_some())))
         .then(|| self.box_intrinsic(node));
         // Static left edge, relative to the containing block.
         let static_left = finite(p.x - cb.x);
@@ -2712,6 +2715,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 2.0 * mid.min(cbw - mid)
             }
         });
+        // The room a `fit-content` size keyword may take: what the offsets leave.
+        let keyword_avail = || {
+            let rest = ml.unwrap_or(0.0) + mr.unwrap_or(0.0) + hedges;
+            non_negative(match (left, right) {
+                (Some(l), Some(r)) => cbw - l - r - rest,
+                (Some(l), None) => cbw - l - rest,
+                (None, Some(r)) => cbw - r - rest,
+                (None, None) => static_room.unwrap_or(cbw - static_left) - rest,
+            })
+        };
+        let keyword = |kw: &SizeKeyword| {
+            intrinsic.and_then(|c| {
+                keyword_width(
+                    kw,
+                    c,
+                    Some(keyword_avail()),
+                    Some(cbw),
+                    hedges,
+                    style.box_sizing,
+                )
+            })
+        };
+        let width_value = wsz(&style.width).or_else(|| keyword(&k.width));
         let shrink = |available: f32| {
             let a = non_negative(available);
             intrinsic.map_or(a, |c| c.min.max(a).min(c.max))
@@ -2751,7 +2777,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 (Some(l), Some(w), Some(_)) => (l, w, ml, mr),
             }
         };
-        let ratio_width = if wsz(&style.width).is_none() && !(left.is_some() && right.is_some()) {
+        let ratio_width = if width_value.is_none() && !(left.is_some() && right.is_some()) {
             crate::aspect::abs_width_from_height(style, hedges, vedges, cbh)
         } else {
             None
@@ -2769,13 +2795,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .as_ref()
                 .map(|_| crate::replaced::used_size(style, r.natural(), Some(cbw), Some(cbh)).0)
         });
-        let mut solved = solve_h(replaced_width.or(ratio_width).or(wsz(&style.width)));
-        if let Some(max) = wsz(&style.max_width)
+        let mut solved = solve_h(replaced_width.or(ratio_width).or(width_value));
+        if let Some(max) = wsz(&style.max_width).or_else(|| keyword(&k.max_width))
             && solved.1 > max
         {
             solved = solve_h(Some(max));
         }
-        let min = wsz(&style.min_width).unwrap_or(0.0);
+        let min = wsz(&style.min_width)
+            .or_else(|| keyword(&k.min_width))
+            .unwrap_or(0.0);
         if solved.1 < min {
             solved = solve_h(Some(min));
         }

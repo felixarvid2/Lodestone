@@ -160,6 +160,9 @@ pub(crate) enum CustomValue {
 pub(crate) struct PendingValue {
     /// The property as written (lower-case), longhand or shorthand.
     pub(crate) property: Box<str>,
+    /// For a logical size whose physical name does not say which axis it maps to (a
+    /// `vertical-rl` `block-size` maps to `width`): whether the value is on the block axis.
+    pub(crate) size_axis: Option<bool>,
     pub(crate) template: VarTemplate,
 }
 
@@ -890,7 +893,7 @@ fn substitute_and_parse(
     }
     out.retain(|t| *t != Token::Whitespace);
     let mut longhands = Vec::new();
-    parse_property(&pending.property, &out, &mut longhands).ok()?;
+    parse_property(&pending.property, &out, &mut longhands, pending.size_axis).ok()?;
     Some(longhands)
 }
 

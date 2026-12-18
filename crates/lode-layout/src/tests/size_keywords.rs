@@ -854,3 +854,108 @@ fn grid_min_content_width_counts_a_definite_item_width() {
     let t = d.layout();
     assert_eq!(get(&t, grid).dimensions.content.width, 100.0);
 }
+
+// ---------- `min-content`, `max-content` and `fit-content` on absolute widths ----------
+
+/// A box with `inner` px content width and `f` applied, absolutely positioned across a
+/// relative wrapper of `outer` px width (its containing block), so that `left: 0; right: 0`
+/// would stretch it; its content width.
+fn abs_width_in(outer: f32, inner: f32, f: impl FnOnce(&mut ComputedStyle)) -> f32 {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            position: Position::Relative,
+            width: LPA::Px(outer),
+            height: LPA::Px(100.0),
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.position = Position::Absolute;
+    s.inset = Edges {
+        top: LPA::Px(0.0),
+        right: LPA::Px(0.0),
+        bottom: LPA::Px(0.0),
+        left: LPA::Px(0.0),
+    };
+    f(&mut s);
+    let div = d.el(wrap, "div", s);
+    d.el(
+        div,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(inner),
+            height: LPA::Px(1.0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    get(&t, div).dimensions.content.width
+}
+
+#[test]
+fn absolute_width_keywords_are_the_content_inline_size() {
+    // `width: <keyword>` is the content's inline size, not the stretch-fit size between
+    // the two offsets.
+    let kws = [
+        K::MinContent,
+        K::MaxContent,
+        K::FitContent,
+        K::FitContentLp(LP::Px(10.0)),
+    ];
+    for kw in kws {
+        let f = |s: &mut ComputedStyle| s.size_keywords.width = kw.clone();
+        assert_eq!(abs_width_in(300.0, 80.0, f), 80.0, "{kw:?}");
+        // `max-width: <keyword>` caps a wider box at the content's inline size.
+        let g = |s: &mut ComputedStyle| {
+            s.width = LPA::Px(120.0);
+            s.size_keywords.max_width = kw.clone();
+        };
+        assert_eq!(abs_width_in(300.0, 80.0, g), 80.0, "{kw:?}");
+        // `min-width: <keyword>` floors a narrower one.
+        let h = |s: &mut ComputedStyle| {
+            s.width = LPA::Px(20.0);
+            s.size_keywords.min_width = kw.clone();
+        };
+        assert_eq!(abs_width_in(300.0, 80.0, h), 80.0, "{kw:?}");
+    }
+    // `fit-content` is clamped to the room the offsets leave and `fit-content(L)` to `L`.
+    let f = |s: &mut ComputedStyle| s.size_keywords.width = K::FitContent;
+    assert_eq!(abs_text_width(50.0, SHORT, f), 50.0);
+    assert_eq!(abs_text_width(20.0, SHORT, f), 32.0);
+    assert_eq!(abs_text_width(200.0, SHORT, f), 72.0);
+    let g = |s: &mut ComputedStyle| s.size_keywords.width = K::FitContentLp(LP::Px(40.0));
+    assert_eq!(abs_text_width(200.0, SHORT, g), 40.0);
+}
+
+/// An absolutely positioned box holding `text` across a wrapper of `outer` px width.
+fn abs_text_width(outer: f32, text: &str, f: impl FnOnce(&mut ComputedStyle)) -> f32 {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            position: Position::Relative,
+            width: LPA::Px(outer),
+            height: LPA::Px(100.0),
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.position = Position::Absolute;
+    s.inset = Edges {
+        top: LPA::Px(0.0),
+        right: LPA::Px(0.0),
+        bottom: LPA::Px(0.0),
+        left: LPA::Px(0.0),
+    };
+    f(&mut s);
+    let div = d.el(wrap, "div", s);
+    d.text(div, text);
+    let t = d.layout();
+    get(&t, div).dimensions.content.width
+}

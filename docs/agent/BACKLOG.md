@@ -3933,12 +3933,17 @@ JavaScript or public API break. The rules of part 16 apply: parsing and computed
 path, bounded work on adversarial input, an entry in `docs/features.toml`, and a plain note of what
 is not supported instead of a stub. Split a task that grows past about 1500 changed lines.
 
-- [ ] `writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`, and the SVG aliases mapped as
+- [x] `writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`, and the SVG aliases mapped as
   the spec says) and `text-orientation` (`mixed`, `upright`, `sideways`): parse, inherit and
   serialize them, and resolve the logical properties (`inline-size`, `margin-block-start`,
   `inset-inline-end` and the rest) against the element's writing mode instead of always
   horizontal. Layout stays horizontal in this task (documented). Tests for computed values and the
   logical-to-physical mapping in all three modes and both directions.
+  Done: the parser keeps six physical readings per logical declaration (`logical::FLOWS`, one per
+  `(writing-mode, direction)` pair) and the cascade picks one from the winning `writing-mode` and
+  `direction` in cascade order; `stretch` parses on the logical block axis in vertical modes
+  (and not on the inline axis); tests in `crates/lode-css/tests/writing_mode.rs` and
+  `crates/lode-css/tests/logical.rs`.
 - [x] Vertical block layout for `writing-mode: vertical-rl | vertical-lr`: block boxes stack along
   the horizontal axis, line boxes are vertical columns, text is drawn rotated 90 degrees
   (`sideways`) or upright per character (`upright`, and `mixed` for scripts the bundled fonts mark

@@ -667,3 +667,401 @@ fn ua_lists_pad_the_inline_start_in_rtl() {
         (lp(0.0), lp(40.0))
     );
 }
+
+// ---- logical properties in vertical writing modes ----
+
+#[test]
+fn block_and_inline_sides_in_every_writing_mode_and_direction() {
+    // (prefix, top, right, bottom, left) for
+    // `margin-block-start: 1px; margin-block-end: 2px; margin-inline-start: 3px;
+    //  margin-inline-end: 4px`.
+    let cases = [
+        ("", px(1.0), px(4.0), px(2.0), px(3.0)),
+        ("direction: rtl; ", px(1.0), px(3.0), px(2.0), px(4.0)),
+        (
+            "writing-mode: vertical-rl; ",
+            px(3.0),
+            px(1.0),
+            px(4.0),
+            px(2.0),
+        ),
+        (
+            "writing-mode: vertical-rl; direction: rtl; ",
+            px(4.0),
+            px(1.0),
+            px(3.0),
+            px(2.0),
+        ),
+        (
+            "writing-mode: vertical-lr; ",
+            px(3.0),
+            px(2.0),
+            px(4.0),
+            px(1.0),
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl; ",
+            px(4.0),
+            px(2.0),
+            px(3.0),
+            px(1.0),
+        ),
+    ];
+    for (prefix, top, right, bottom, left) in cases {
+        let s = one(&format!(
+            "{prefix}margin-block-start: 1px; margin-block-end: 2px; \
+             margin-inline-start: 3px; margin-inline-end: 4px"
+        ));
+        assert_eq!(
+            s.margin,
+            Edges {
+                top: top.clone(),
+                right: right.clone(),
+                bottom: bottom.clone(),
+                left: left.clone()
+            },
+            "{prefix}"
+        );
+        // The two-value shorthands take (start, end).
+        let s = one(&format!(
+            "{prefix}margin-block: 1px 2px; margin-inline: 3px 4px"
+        ));
+        assert_eq!(
+            s.margin,
+            Edges {
+                top,
+                right,
+                bottom,
+                left
+            },
+            "{prefix}"
+        );
+    }
+}
+
+#[test]
+fn inset_and_padding_follow_the_writing_mode() {
+    let s = one(
+        "writing-mode: vertical-rl; inset-block-start: 1px; inset-block-end: 2px; \
+         inset-inline-start: 3px; inset-inline-end: 4px",
+    );
+    assert_eq!(
+        s.inset,
+        Edges {
+            top: px(3.0),
+            right: px(1.0),
+            bottom: px(4.0),
+            left: px(2.0)
+        }
+    );
+    let s = one(
+        "writing-mode: vertical-lr; direction: rtl; padding-block: 1px 2px; \
+         padding-inline: 3px 4px",
+    );
+    assert_eq!(
+        s.padding,
+        Edges {
+            top: lp(4.0),
+            right: lp(2.0),
+            bottom: lp(3.0),
+            left: lp(1.0)
+        }
+    );
+}
+
+#[test]
+fn sizes_follow_the_writing_mode() {
+    let s = one("inline-size: 10px; block-size: 20px");
+    assert_eq!((s.width, s.height), (px(10.0), px(20.0)));
+    for (prefix, w, h) in [
+        ("writing-mode: vertical-rl; ", 20.0, 10.0),
+        ("writing-mode: vertical-lr; ", 20.0, 10.0),
+        ("writing-mode: vertical-rl; direction: rtl; ", 20.0, 10.0),
+    ] {
+        let s = one(&format!(
+            "{prefix}inline-size: 10px; block-size: 20px; min-inline-size: 3px; \
+             min-block-size: 4px; max-inline-size: 5px; max-block-size: 6px"
+        ));
+        assert_eq!(
+            (s.width.clone(), s.height.clone()),
+            (px(w), px(h)),
+            "{prefix}"
+        );
+        assert_eq!(
+            (s.min_width.clone(), s.min_height.clone()),
+            (px(4.0), px(3.0))
+        );
+        assert_eq!(
+            (s.max_width.clone(), s.max_height.clone()),
+            (px(6.0), px(5.0))
+        );
+        let s = one(&format!(
+            "{prefix}contain-intrinsic-inline-size: 8px; contain-intrinsic-block-size: 9px"
+        ));
+        let len = |v: f32| ContainIntrinsic {
+            auto: false,
+            length: Some(v),
+        };
+        assert_eq!(s.contain_intrinsic_width, len(9.0), "{prefix}");
+        assert_eq!(s.contain_intrinsic_height, len(8.0), "{prefix}");
+    }
+}
+
+#[test]
+fn overflow_axes_follow_the_writing_mode() {
+    for prefix in ["", "direction: rtl; "] {
+        let s = one(&format!(
+            "{prefix}overflow-inline: hidden; overflow-block: scroll"
+        ));
+        assert_eq!(
+            (s.overflow_x, s.overflow_y),
+            (Overflow::Hidden, Overflow::Scroll)
+        );
+    }
+    for prefix in [
+        "writing-mode: vertical-rl; ",
+        "writing-mode: vertical-lr; ",
+        "writing-mode: vertical-rl; direction: rtl; ",
+    ] {
+        let s = one(&format!(
+            "{prefix}overflow-inline: hidden; overflow-block: scroll"
+        ));
+        assert_eq!(
+            (s.overflow_x, s.overflow_y),
+            (Overflow::Scroll, Overflow::Hidden),
+            "{prefix}"
+        );
+    }
+}
+
+#[test]
+fn corners_follow_the_writing_mode() {
+    // (prefix, top-left, top-right, bottom-left, bottom-right) for
+    // `border-start-start-radius: 1px; border-start-end-radius: 2px;
+    //  border-end-start-radius: 3px; border-end-end-radius: 4px`.
+    let c = |v: f32| corner(v, v);
+    let cases = [
+        ("", c(1.0), c(2.0), c(3.0), c(4.0)),
+        ("direction: rtl; ", c(2.0), c(1.0), c(4.0), c(3.0)),
+        (
+            "writing-mode: vertical-rl; ",
+            c(3.0),
+            c(1.0),
+            c(4.0),
+            c(2.0),
+        ),
+        (
+            "writing-mode: vertical-rl; direction: rtl; ",
+            c(4.0),
+            c(2.0),
+            c(3.0),
+            c(1.0),
+        ),
+        (
+            "writing-mode: vertical-lr; ",
+            c(1.0),
+            c(3.0),
+            c(2.0),
+            c(4.0),
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl; ",
+            c(2.0),
+            c(4.0),
+            c(1.0),
+            c(3.0),
+        ),
+    ];
+    for (prefix, tl, tr, bl, br) in cases {
+        let s = one(&format!(
+            "{prefix}border-start-start-radius: 1px; border-start-end-radius: 2px; \
+             border-end-start-radius: 3px; border-end-end-radius: 4px"
+        ));
+        assert_eq!(
+            s.border_radius,
+            BorderRadius {
+                top_left: tl,
+                top_right: tr,
+                bottom_left: bl,
+                bottom_right: br
+            },
+            "{prefix}"
+        );
+    }
+}
+
+#[test]
+fn stretch_is_a_block_axis_value_in_vertical_modes() {
+    let s = one("writing-mode: vertical-rl; block-size: stretch(50px)");
+    assert_eq!(
+        s.size_keywords.width,
+        SizeKeyword::StretchLp(LengthPercentage::Px(50.0))
+    );
+    let s = one("writing-mode: vertical-lr; min-block-size: stretch");
+    assert_eq!(s.size_keywords.min_width, SizeKeyword::Stretch);
+    let s = one("writing-mode: vertical-rl; max-block-size: stretch(10%)");
+    assert_eq!(
+        s.size_keywords.max_width,
+        SizeKeyword::StretchLp(LengthPercentage::Percent(10.0))
+    );
+    // The inline axis still rejects `stretch`, even where it maps to `height`.
+    for prefix in [
+        "writing-mode: vertical-rl; ",
+        "writing-mode: vertical-lr; ",
+        "writing-mode: vertical-rl; direction: rtl; ",
+    ] {
+        let s = one(&format!(
+            "{prefix}height: 7px; inline-size: stretch; min-inline-size: stretch(2px)"
+        ));
+        assert_eq!(s.height, px(7.0), "{prefix}");
+        assert_eq!(s.size_keywords.height, SizeKeyword::None, "{prefix}");
+        assert_eq!(s.min_height, AUTO, "{prefix}");
+        assert_eq!(s.size_keywords.min_height, SizeKeyword::None, "{prefix}");
+    }
+}
+
+#[test]
+fn writing_mode_through_another_rule_and_inheritance() {
+    let (mut d, body) = page();
+    let a = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "writing-mode: vertical-rl")],
+    );
+    let b = el(&mut d, a, "div", &[]);
+    let c = el(&mut d, a, "div", &[("style", "writing-mode: initial")]);
+    let e = el(&mut d, a, "div", &[("style", "writing-mode: inherit")]);
+    let st = styles(
+        &d,
+        "div { margin-block-start: 5px; margin-inline-start: 6px }",
+    );
+    let g = |n| st.get(n).unwrap().margin.clone();
+    assert_eq!(
+        g(b),
+        Edges {
+            top: px(6.0),
+            right: px(5.0),
+            bottom: px(0.0),
+            left: px(0.0)
+        }
+    );
+    assert_eq!(
+        g(c),
+        Edges {
+            top: px(5.0),
+            right: px(0.0),
+            bottom: px(0.0),
+            left: px(6.0)
+        }
+    );
+    assert_eq!(g(e), g(b));
+    // A writing mode set by another rule applies to logical declarations.
+    let (mut d, body) = page();
+    let n = el(&mut d, body, "div", &[("class", "x")]);
+    let st = styles(
+        &d,
+        "div { margin-inline-start: 8px } .x { writing-mode: vertical-lr }",
+    );
+    let s = st.get(n).unwrap();
+    assert_eq!(
+        s.margin,
+        Edges {
+            top: px(8.0),
+            right: px(0.0),
+            bottom: px(0.0),
+            left: px(0.0)
+        }
+    );
+}
+
+#[test]
+fn physical_and_logical_cascade_in_vertical_modes() {
+    // `margin-inline-start` is `top` in vertical-rl ltr, so it competes with `margin-top`.
+    let s = one("writing-mode: vertical-rl; margin-inline-start: 5px; margin-top: 9px");
+    assert_eq!((s.margin.top, s.margin.right), (px(9.0), px(0.0)));
+    let s = one("writing-mode: vertical-rl; margin-top: 9px; margin-inline-start: 5px");
+    assert_eq!((s.margin.top, s.margin.right), (px(5.0), px(0.0)));
+    // In vertical-lr rtl, inline-start is `bottom`.
+    let s = one(
+        "writing-mode: vertical-lr; direction: rtl; margin-bottom: 2px; margin-inline-start: 5px",
+    );
+    assert_eq!(s.margin.bottom, px(5.0));
+    // A physical shorthand overrides an earlier logical side and vice versa.
+    let s = one("writing-mode: vertical-rl; margin: 1px; margin-block-start: 4px");
+    assert_eq!(
+        s.margin,
+        Edges {
+            top: px(1.0),
+            right: px(4.0),
+            bottom: px(1.0),
+            left: px(1.0)
+        }
+    );
+}
+
+#[test]
+fn logical_css_wide_keywords_in_vertical_modes() {
+    let (mut d, body) = page();
+    let a = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "writing-mode: vertical-rl; margin-top: 9px; margin-right: 7px",
+        )],
+    );
+    // In vertical-rl, `margin-block-start` is `margin-right` and `margin-inline-start` is
+    // `margin-top`, so each inherits that physical side of the parent.
+    let b = el(
+        &mut d,
+        a,
+        "div",
+        &[(
+            "style",
+            "margin-block-start: inherit; margin-inline-start: inherit",
+        )],
+    );
+    let c = el(
+        &mut d,
+        a,
+        "div",
+        &[(
+            "style",
+            "margin-block-start: initial; margin-inline-start: initial",
+        )],
+    );
+    let st = styles(&d, "");
+    assert_eq!(
+        st.get(b).unwrap().margin,
+        Edges {
+            top: px(9.0),
+            right: px(7.0),
+            bottom: px(0.0),
+            left: px(0.0)
+        }
+    );
+    assert_eq!(st.get(c).unwrap().margin, Edges::all(px(0.0)));
+}
+
+#[test]
+fn logical_with_var_in_vertical_modes() {
+    let s = one(
+        "writing-mode: vertical-rl; --m: 5px; margin-block-start: var(--m); \
+         margin-inline-end: calc(1px + var(--m))",
+    );
+    assert_eq!((s.margin.right, s.margin.bottom), (px(5.0), px(6.0)));
+    let s = one("writing-mode: vertical-rl; --s: stretch(50px); block-size: var(--s)");
+    assert_eq!(
+        s.size_keywords.width,
+        SizeKeyword::StretchLp(LengthPercentage::Px(50.0))
+    );
+    let s = one("writing-mode: vertical-rl; --s: stretch; inline-size: var(--s)");
+    assert_eq!(s.height, AUTO);
+    assert_eq!(s.size_keywords.height, SizeKeyword::None);
+    // `direction` and `writing-mode` set through `var()` count as the parent's.
+    let s = one("--wm: vertical-rl; writing-mode: var(--wm); margin-block-start: 5px");
+    assert_eq!(s.margin.top, px(5.0));
+    assert_eq!(s.margin.right, px(0.0));
+}
