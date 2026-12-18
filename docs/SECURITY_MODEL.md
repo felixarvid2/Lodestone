@@ -2870,7 +2870,12 @@ these facts:
     what script sees as a frame's file. A script that is not muted has its own URL as its path
     (an inline script the document's URL; a module its own response URL, its
     `import.meta.url`, also when imported): `stack`, `ErrorEvent.message` and the embedder's
-    error text show it with line and column, as browsers do. Nothing rewrites text into a URL,
+    error text show it with line and column, as browsers do. A parser-inserted inline script
+    counts lines and columns from where its text starts in the document's source (the tree
+    builder records the place; `JsContext::eval_at` parses the text behind that many line feeds
+    and spaces, never for a muted location, and at most 4 Mi characters of padding per context,
+    `lode_js::MAX_START_PADDING`, after which scripts count from their own start); a script
+    another script inserts counts from its own start. Nothing rewrites text into a URL,
     so no function name and no `//# sourceURL=` comment (Boa ignores them; `eval` and
     `Function` frames show Boa's `eval at `/`unknown at ` with positions inside the string,
     also for code a muted script compiled, since Boa does not record who compiled it) can make

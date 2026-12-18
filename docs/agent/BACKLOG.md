@@ -2694,11 +2694,18 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `(cross-origin script)` without line or column; the function name stays. Empty, overlong or
   `lodestone:` URLs keep an opaque path (`unknown at `). `lode-js` `origin.rs`,
   `base_frame.rs`; tests in `function_origins.rs` and `lodestone/tests/script_sources.rs`
-  (redirects both ways), `docs/SECURITY_MODEL.md` (Events). Remaining: inline script lines
-  count from the script's start, not the document's; `on*` content attributes (compiled with
-  the `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code a muted script compiled
-  shows its positions inside the string and its names); muted frames keep function names and
-  the built-ins they call; `//# sourceURL=` is not supported.
+  (redirects both ways), `docs/SECURITY_MODEL.md` (Events). Inline scripts the parser
+  inserts count lines and columns from the document's source (`lode_html::ScriptStart`,
+  `JsContext::eval_at`, which pads the text since Boa has no start position; capped per
+  context), in frames too; script-inserted ones count from their own start, as in browsers.
+  Remaining: inline modules count from their own start;
+  columns count characters, not UTF-16 units; `on*` content attributes (compiled with the
+  `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code
+  a muted script compiled shows its positions inside the string and its names). Giving `on*`
+  code the document URL needs the attribute's line from the tokenizer, a wrapper the body
+  cannot break out of (or a parse of the body first), and an origin no muted caller can give
+  it; muted frames keep function names and the built-ins they call; `//# sourceURL=` is not
+  supported.
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.

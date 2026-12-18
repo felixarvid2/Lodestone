@@ -837,3 +837,26 @@ fn a_script_a_frame_inserts_cannot_reach_the_page_globals() {
         );
     });
 }
+
+#[test]
+fn a_frame_s_inline_scripts_count_positions_from_its_own_source() {
+    big_stack(|| {
+        // Lines and columns of the frame document's source, not of the page's.
+        let frame = "<p>frame</p>\n\n<b>x</b><script>console.log(new Error().stack.split(':').slice(-2).join(':'))</script>";
+        let mock = page(&format!(
+            "<p>page</p>\n<iframe srcdoc=\"{}\"></iframe>",
+            srcdoc(frame)
+        ));
+        let (_v, events) = run(mock);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        // Line 3, where the code starts at column 17 (`new` at 29).
+        assert_eq!(
+            console(&events)
+                .iter()
+                .map(|l| l.trim_end())
+                .collect::<Vec<_>>(),
+            ["3:29)"],
+            "{events:?}"
+        );
+    });
+}
