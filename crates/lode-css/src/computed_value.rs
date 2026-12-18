@@ -577,6 +577,32 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("align-self", |s, _| {
         s.align_self.map_or("auto", align_items).into()
     }),
+    ("anchor-name", |s, _| {
+        if s.anchor_name.is_empty() {
+            "none".into()
+        } else {
+            s.anchor_name
+                .iter()
+                .map(|n| ident(n))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    }),
+    ("anchor-scope", |s, _| match &s.anchor_scope {
+        crate::AnchorScope::None => "none".into(),
+        crate::AnchorScope::All => "all".into(),
+        crate::AnchorScope::Names(names) => {
+            if names.is_empty() {
+                "none".into()
+            } else {
+                names
+                    .iter()
+                    .map(|n| ident(n))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+    }),
     ("appearance", |s, _| {
         match s.appearance {
             crate::Appearance::None => "none",
@@ -1130,6 +1156,11 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("position-anchor", |s, _| {
+        s.position_anchor
+            .as_ref()
+            .map_or_else(|| "auto".into(), |n| ident(n))
+    }),
     ("quotes", |s, _| text::quotes(s)),
     ("right", |s, u| inset(s, u, 1)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
@@ -1640,6 +1671,8 @@ mod tests {
         let s = ComputedStyle::default();
         for (name, want) in [
             ("accent-color", "auto"),
+            ("anchor-name", "none"),
+            ("anchor-scope", "none"),
             ("appearance", "none"),
             ("aspect-ratio", "auto"),
             ("background-attachment", "scroll"),
@@ -1712,6 +1745,7 @@ mod tests {
             ("mask-size", "auto"),
             ("object-position", "50% 50%"),
             ("overflow-clip-margin", "0px"),
+            ("position-anchor", "auto"),
             ("quotes", "auto"),
             ("scroll-margin-bottom", "0px"),
             ("scroll-margin-left", "0px"),
