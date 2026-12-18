@@ -41,6 +41,7 @@ fn layout_images<T: TextSystem>(
     crate::layout_images(doc, styles, text, viewport, cache, images).into_absolute()
 }
 
+mod anchor;
 mod aspect;
 mod bfc;
 mod block_reuse;

@@ -189,3 +189,25 @@ fn many_anchors_do_not_hang() {
     // Fallbacks are used for the missing side; only that this terminates and paints.
     assert_eq!(f.width, 50);
 }
+
+#[test]
+fn a_tooltip_uses_its_position_anchor_and_logical_sides() {
+    let mut v = view(
+        "<!DOCTYPE html><style>body{margin:0}\
+         #a{anchor-name:--tip;margin-left:20px;margin-top:30px;width:40px;height:20px;background:blue}\
+         #t{position:absolute;position-anchor:--tip;left:anchor(start);top:anchor(bottom);\
+            width:10px;height:10px;background:red}</style>\
+         <div id=a></div><div id=t></div>",
+        200,
+        100,
+    );
+    let f = v.render();
+    // The tooltip hangs just under the anchor, aligned with its left edge:
+    // x 20..30, y 50..60.
+    assert_eq!(px(&f, 25, 55), RED);
+    assert_eq!(px(&f, 25, 40), BLUE);
+    assert_eq!(px(&f, 19, 40), WHITE);
+    assert_eq!(px(&f, 30, 55), WHITE);
+    assert_eq!(px(&f, 25, 49), BLUE);
+    assert_eq!(px(&f, 25, 60), WHITE);
+}

@@ -359,11 +359,21 @@ fn anchor_parsers_are_bounded() {
 
 // ---------- anchor() in the inset properties (CSS Anchor Positioning 1 §3.1) ----------
 
-fn anchor_of(v: &LengthPercentageAuto) -> (String, AnchorSide, Option<LengthPercentageAuto>) {
+fn anchor_of(
+    v: &LengthPercentageAuto,
+) -> (Option<String>, AnchorSide, Option<LengthPercentageAuto>) {
     match v {
-        LengthPercentageAuto::Anchor(a) => (a.name.to_string(), a.side, a.fallback.clone()),
+        LengthPercentageAuto::Anchor(a) => (
+            a.name.as_ref().map(|n| n.to_string()),
+            a.side,
+            a.fallback.clone(),
+        ),
         other => panic!("expected an anchor(), got {other:?}"),
     }
+}
+
+fn name_of(v: &LengthPercentageAuto) -> Option<String> {
+    anchor_of(v).0
 }
 
 #[test]
@@ -371,9 +381,27 @@ fn anchor_function_parses_the_sides_and_fallback() {
     let top = |css: &str| anchor_of(&one(&format!("top: {css}")).inset.top);
     let (name, side, fallback) = top("anchor(--a bottom)");
     assert_eq!(
-        (name.as_str(), side, fallback),
-        ("--a", AnchorSide::Bottom, None)
+        (name.as_deref(), side, fallback),
+        (Some("--a"), AnchorSide::Bottom, None)
     );
+    // Omitted name: the default anchor element (`position-anchor`) is used.
+    let (name, side, _) = top("anchor(bottom)");
+    assert_eq!((name, side), (None, AnchorSide::Bottom));
+    let (name, side, _) = top("anchor(30%)");
+    assert_eq!((name, side), (None, AnchorSide::Percent(30.0)));
+    // The logical sides, `inside` and `outside`.
+    for (kw, side) in [
+        ("inside", AnchorSide::Inside),
+        ("outside", AnchorSide::Outside),
+        ("start", AnchorSide::Start),
+        ("end", AnchorSide::End),
+        ("self-start", AnchorSide::SelfStart),
+        ("self-end", AnchorSide::SelfEnd),
+    ] {
+        assert_eq!(top(&format!("anchor(--a {kw})")).1, side);
+        assert_eq!(top(&format!("anchor({kw} --a)")).1, side);
+        assert_eq!(top(&format!("anchor({kw})")).1, side);
+    }
     // Either order of the two components, and the physical sides.
     for (kw, side) in [
         ("top", AnchorSide::Top),
@@ -387,7 +415,7 @@ fn anchor_function_parses_the_sides_and_fallback() {
     }
     // Case-insensitive function name and keywords; dashed idents stay case-sensitive.
     let (name, side, _) = top("ANCHOR(--A LEFT)");
-    assert_eq!((name.as_str(), side), ("--A", AnchorSide::Left));
+    assert_eq!((name.as_deref(), side), (Some("--A"), AnchorSide::Left));
     // A percentage between the start and end sides.
     let (_, side, _) = top("anchor(--a 30%)");
     assert_eq!(side, AnchorSide::Percent(30.0));
@@ -405,7 +433,7 @@ fn anchor_function_parses_the_sides_and_fallback() {
     assert_eq!(fallback, Some(LengthPercentageAuto::Px(-10.0)));
     // Escaped name.
     let (name, _, _) = top("anchor(--a\\ b top)");
-    assert_eq!(name, "--a b");
+    assert_eq!(name.as_deref(), Some("--a b"));
 }
 
 #[test]
@@ -418,9 +446,9 @@ fn anchor_function_works_in_all_inset_properties_and_inset() {
     assert_eq!(anchor_of(&s.inset.left).1, AnchorSide::Right);
     // The `inset` shorthand expands to the four sides.
     let s = one("inset: anchor(--a top) 5px anchor(--b bottom)");
-    assert_eq!(anchor_of(&s.inset.top).0, "--a");
+    assert_eq!(name_of(&s.inset.top).as_deref(), Some("--a"));
     assert_eq!(s.inset.right, LengthPercentageAuto::Px(5.0));
-    assert_eq!(anchor_of(&s.inset.bottom).0, "--b");
+    assert_eq!(name_of(&s.inset.bottom).as_deref(), Some("--b"));
     assert_eq!(s.inset.left, LengthPercentageAuto::Px(5.0));
     let s = one("inset: anchor(--a 40%, 2px)");
     assert_eq!(anchor_of(&s.inset.top).1, AnchorSide::Percent(40.0));
@@ -433,9 +461,7 @@ fn anchor_function_invalid_values_are_ignored() {
         "",
         "anchor()",
         "anchor(--a)",
-        "anchor(top)",
-        "anchor(center)",
-        "anchor(50%)",
+        "anchor(--a --b)",
         "anchor(--a top left)",
         "anchor(--a top, )",
         "anchor(, 10px)",
@@ -451,8 +477,7 @@ fn anchor_function_invalid_values_are_ignored() {
         "anchor(--a top) extra",
         "anchor(--a top extra)",
         "anchor(--a 10% 20%)",
-        "anchor(inside)",
-        "anchor(--a start)",
+        "anchor(block-start)",
         "anchor(--a top, 10px",
     ] {
         let s = one(&format!("top: 3px; top: {bad}"));
@@ -471,7 +496,7 @@ fn anchor_function_invalid_values_are_ignored() {
         let s = one(&format!("{decl}; top: anchor(--b bottom)"));
         // The inset declaration itself still parses (the invalid one is ignored, or
         // computes to its initial value).
-        assert_eq!(anchor_of(&s.inset.top).0, "--b", "{decl}");
+        assert_eq!(name_of(&s.inset.top).as_deref(), Some("--b"), "{decl}");
     }
     assert_eq!(
         one("width: anchor(--a top)").width,
@@ -511,6 +536,20 @@ fn anchor_function_computes_and_serializes() {
         computed_property_value(&s, "top", None).as_deref(),
         Some("anchor(--a\\ b center)")
     );
+    // An omitted name and the logical sides serialize as written.
+    let s = one("top: anchor(inside, 10px); left: anchor(start); bottom: anchor(20%)");
+    assert_eq!(
+        computed_property_value(&s, "top", None).as_deref(),
+        Some("anchor(inside, 10px)")
+    );
+    assert_eq!(
+        computed_property_value(&s, "left", None).as_deref(),
+        Some("anchor(start)")
+    );
+    assert_eq!(
+        computed_property_value(&s, "bottom", None).as_deref(),
+        Some("anchor(20%)")
+    );
     let s = one("");
     assert_eq!(
         computed_property_value(&s, "top", None).as_deref(),
@@ -522,7 +561,7 @@ fn anchor_function_computes_and_serializes() {
 fn anchor_function_is_kept_in_transitions_and_var_substitution() {
     let s = one("--t: anchor(--a bottom, 10px); top: var(--t)");
     let (name, side, fallback) = anchor_of(&s.inset.top);
-    assert_eq!((name.as_str(), side), ("--a", AnchorSide::Bottom));
+    assert_eq!((name.as_deref(), side), (Some("--a"), AnchorSide::Bottom));
     assert_eq!(fallback, Some(LengthPercentageAuto::Px(10.0)));
     // Invalid after substitution is invalid at computed-value time: initial value.
     let s = one("--bad: anchor(--a); top: 3px; top: var(--bad)");

@@ -725,7 +725,8 @@ fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
 /// A specified `anchor()` function in an inset property (CSS Anchor Positioning 1 §3.1).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AnchorSpec {
-    pub name: Arc<str>,
+    /// `None` when omitted: the default anchor element (`position-anchor`).
+    pub name: Option<Arc<str>>,
     pub side: crate::AnchorSide,
     /// The fallback `<length-percentage>` if given.
     pub fallback: Option<Lp>,
@@ -1027,8 +1028,8 @@ fn parse_position_anchor(toks: &[Token]) -> Option<Option<Arc<str>>> {
 }
 
 /// One component of an `anchor()` function's first argument: a `<dashed-ident>` anchor
-/// name, or an `<anchor-side>` (`top`, `right`, `bottom`, `left`, `center` or a
-/// `<percentage>`). The logical sides are not supported yet.
+/// name, or an `<anchor-side>` (`top`, `right`, `bottom`, `left`, `center`, `inside`,
+/// `outside`, `start`, `end`, `self-start`, `self-end` or a `<percentage>`).
 fn parse_anchor_component(toks: &[Token]) -> Option<Result<Arc<str>, crate::AnchorSide>> {
     let [tok] = toks else {
         return None;
@@ -1043,6 +1044,12 @@ fn parse_anchor_component(toks: &[Token]) -> Option<Result<Arc<str>, crate::Anch
         "bottom" => Err(crate::AnchorSide::Bottom),
         "left" => Err(crate::AnchorSide::Left),
         "center" => Err(crate::AnchorSide::Center),
+        "inside" => Err(crate::AnchorSide::Inside),
+        "outside" => Err(crate::AnchorSide::Outside),
+        "start" => Err(crate::AnchorSide::Start),
+        "end" => Err(crate::AnchorSide::End),
+        "self-start" => Err(crate::AnchorSide::SelfStart),
+        "self-end" => Err(crate::AnchorSide::SelfEnd),
         _ => {
             let n = dashed_ident(tok)?;
             Ok(Arc::from(n))
@@ -1050,11 +1057,12 @@ fn parse_anchor_component(toks: &[Token]) -> Option<Result<Arc<str>, crate::Anch
     })
 }
 
-/// An `anchor()` function in an inset property: `anchor( <anchor-name> && <anchor-side>,
-/// <length-percentage>? )` (CSS Anchor Positioning 1 §3.1). Step 2 supports an explicit
-/// `<dashed-ident>` name, the physical sides, `center`, a `<percentage>` side and a
-/// `<length-percentage>` fallback; an omitted name, the logical sides and functions in the
-/// fallback are not supported and make the declaration invalid.
+/// An `anchor()` function in an inset property: `anchor( <anchor-name>? && <anchor-side>,
+/// <length-percentage>? )` (CSS Anchor Positioning 1 §3.1, §3.2). Supports an explicit
+/// `<dashed-ident>` name or an omitted one (the default anchor from `position-anchor`),
+/// the physical and logical sides, `center`, a `<percentage>` side and a
+/// `<length-percentage>` fallback; functions in the fallback are not supported and make the
+/// declaration invalid.
 fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
     let [Token::Function(name), ..] = toks else {
         return None;
@@ -1076,8 +1084,13 @@ fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
     let parts = components(first)?;
     let (name, side) = match parts.as_slice() {
         [a, b] => match (parse_anchor_component(a)?, parse_anchor_component(b)?) {
-            (Ok(name), Err(side)) | (Err(side), Ok(name)) => (name, side),
+            (Ok(name), Err(side)) | (Err(side), Ok(name)) => (Some(name), side),
             _ => return None,
+        },
+        // An omitted `<anchor-name>`: only an `<anchor-side>` remains.
+        [a] => match parse_anchor_component(a)? {
+            Err(side) => (None, side),
+            Ok(_) => return None,
         },
         _ => return None,
     };
