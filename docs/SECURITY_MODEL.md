@@ -1417,10 +1417,13 @@ Caps (a frame over a cap stays empty; no request is made for it):
   the frame's own CSP in force and the embedder's policy for the URL and every redirect hop,
   mixed content, the frame's document URL as initiator, its Referrer Policy, the page as
   top-level site, at most `MAX_CONCURRENT_FETCHES_PER_VIEW` running per frame document, the
-  fetch cancelled when the frame goes away or by `View::stop`. A frame script therefore never
-  makes a pump wait for a sheet. Known gap: the inline fetches at the build check the budget
-  only between redirect hops, so one slow response can hold the build longer (the fetcher's own
-  timeouts bound it).
+  fetch cancelled when the frame goes away or by `View::stop`. So a link a frame script inserts
+  or changes in its own document never makes a pump wait. Known gaps: the inline fetches at a
+  frame's build check the budget only between redirect hops, so one slow response can hold the
+  build longer (the fetcher's own timeouts bound it), and a frame script reaches that build path
+  by inserting a nested frame (`srcdoc` with a `<link>`). The pool has 4 workers and a queue of
+  16 jobs shared by the engine: hanging sheet (or image, font) fetches of one document delay the
+  others' fetches, and a job the full queue refuses fails for good.
 - The nested display list is one offscreen translation group per frame, bounded by the existing
   `MAX_TRANSFORM_PIXELS` and `MAX_LAYER_DEPTH` of the rasterizer; a frame's viewport is its
   content box, so a huge frame is bounded by the layout's own coordinate caps.

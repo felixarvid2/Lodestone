@@ -2817,10 +2817,13 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   links, images and sheets (`FrameDoc::fallback_base`, `FrameSheets.base` now follows it).
   An `http(s)` sheet the frame needs after its build (and one its build budget did not reach)
   is fetched on the worker pool with the frame's fetcher, policy and top-level URL
-  (`SheetNet::top_level`) and applied by `FrameSet::apply_sheet`, so a frame script never
-  blocks a pump on a sheet. Tests in `tests/frame_sheets.rs`. Left: the build still fetches a
-  frame's sheets inline, and that budget is checked only between redirect hops; pending frame
-  sheets do not count in `pending_subresources`; a policy-blocked frame sheet queues
+  (`SheetNet::top_level`) and applied by `FrameSet::apply_sheet`, so a link a frame script
+  inserts or changes in its own document never blocks a pump. Tests in `tests/frame_sheets.rs`
+  (`LoadMode::Immediate` only). Left: the build still fetches a frame's sheets inline, that
+  budget is checked only between redirect hops, and a frame script reaches it by inserting a
+  nested `srcdoc` frame with a `<link>`; hanging fetches of one document can hold the engine's 4
+  pool workers, and a job the full pool queue refuses is cached as failed (images and fonts
+  too); pending frame sheets do not count in `pending_subresources`; a policy-blocked frame sheet queues
   no `ResourceBlocked`; sheets have no SRI (page or frame). A mutation kind the dirty set does
   not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does

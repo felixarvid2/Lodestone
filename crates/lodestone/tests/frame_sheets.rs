@@ -438,17 +438,22 @@ fn a_slow_inserted_link_never_blocks_a_pump_and_applies_when_it_arrives() {
         let begin = Instant::now();
         let mut longest = Duration::ZERO;
         let mut seen = Vec::new();
-        while boxes(&mut v).0 != BLUE && begin.elapsed() < Duration::from_secs(10) {
+        loop {
+            // A pump and a render (which synchronises the frames) together.
             let t = Instant::now();
             v.pump(Instant::now());
+            let shown = boxes(&mut v).0;
             longest = longest.max(t.elapsed());
             seen.extend(messages(&mut v));
+            if shown == BLUE || begin.elapsed() > Duration::from_secs(10) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(seen.iter().any(|m| m == "done"), "{seen:?}");
         assert!(
             longest < Duration::from_millis(500),
-            "a pump took {longest:?}"
+            "a pump and render took {longest:?}"
         );
         // The sheet applied on a later pump, after its fetch.
         assert!(begin.elapsed() >= Duration::from_millis(1000));
