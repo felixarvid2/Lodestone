@@ -47,7 +47,7 @@
 //! is submitted while the frame's scripts have not run yet), the plan from the frame's document,
 //! base URL and Referrer Policy, then the frame's own CSP `form-action`. The target is resolved
 //! by the frame link rules (`View::frame_destination`): the frame itself and its descendants,
-//! by name an ancestor or a same-origin frame (a sandboxed frame only itself and its
+//! by name a same-origin ancestor or a same-origin frame (a sandboxed frame only itself and its
 //! descendants), the view only with `allow-top-navigation` (or `-by-user-activation` for a click
 //! or key; a script's submission has no activation, so it reaches the view only with plain
 //! `allow-top-navigation`, or from an unsandboxed frame same-origin with the page), and `_blank` only with `allow-popups` and

@@ -664,7 +664,8 @@ impl View {
     /// unknown name is the frame itself; `_parent` the frame that holds it (the view for a
     /// frame of the page); `_top` the view; another name the first `<iframe name>` of the page
     /// if the document is familiar with it (the frame itself, an ancestor or a descendant, or
-    /// a same-origin frame), else nothing. A sandboxed frame reaches only itself and its
+    /// a same-origin frame), else nothing. An ancestor frame (by `_parent` or by name, not the
+    /// view) is reached only when its document is same-origin with the source's. A sandboxed frame reaches only itself and its
     /// descendants, and the view only with `allow-top-navigation(-by-user-activation)`.
     /// `None`: nothing navigates (refused, or the frame went away).
     pub(crate) fn frame_destination(
@@ -708,6 +709,20 @@ impl View {
                 }
             }
         };
+        // An ancestor frame (not the view) only when its document is same-origin with the
+        // source's (Chrome's `CanNavigate`): a cross-origin frame cannot navigate the frame
+        // that embeds it, by `_parent` or by name.
+        if let Some(dest) = &dest
+            && path.starts_with(dest)
+            && dest.as_slice() != path
+            && !page
+                .subframes
+                .frame_at(path)
+                .zip(page.subframes.frame_at(dest))
+                .is_some_and(|(a, b)| a.origin().same_origin(b.origin()))
+        {
+            return None;
+        }
         match dest {
             None => sandbox.allows_top_navigation().then_some(FrameDest::View),
             // The sandboxed navigation flag: only the frame itself and its descendants.
