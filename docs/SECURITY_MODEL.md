@@ -1411,7 +1411,10 @@ Caps (a frame over a cap stays empty; no request is made for it):
   under the redirect driver's 120 s and 20-hop limits and the document size limit; a worker's
   answer is only applied to the frame and navigation it was started for (a unique fetch id), and a
   page that goes away, a frame that navigates again or `View::stop` cancels the fetch. The frame
-  sub-sheets of a frame still load on the embedder thread under the 2 s budget.
+  sub-sheets of a frame still load on the embedder thread under the 2 s budget, also those of
+  links a frame script inserts later (fetched at the frame's next synchronisation, within that
+  synchronisation's budget; with none left the sheet fails and stays failed). A frame script
+  can so make each synchronisation spend up to the 2 s budget on the embedder thread.
 - The nested display list is one offscreen translation group per frame, bounded by the existing
   `MAX_TRANSFORM_PIXELS` and `MAX_LAYER_DEPTH` of the rasterizer; a frame's viewport is its
   content box, so a huge frame is bounded by the layout's own coordinate caps.
@@ -1740,12 +1743,14 @@ are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` 
 `contentWindow.document` give nothing), and a `NodeId` is looked up only in the caller's
 document. Every other layout query of a frame (geometry, computed style, hit testing,
 scrolling, canvas images, font rules) still throws `InvalidStateError`. A frame link sheet is
-readable only when its URL (and CORS mode) was fetched for the frame at its build: a frame
-starts no sheet fetch afterwards, so a link a frame script inserts with a new URL has no text
-(`SecurityError`). Before each query the host drops the
+readable only when its URL (and CORS mode) was fetched for the frame. A link a frame script
+inserts is loaded at the frame's next refresh, which collects the author sheets again after any
+`<style>`, `<link>` or `<base>` change, a CSSOM edit or adopted sheets, as the page does: inline
+`<style>` under the build-time CSP, links under the policy in force, the frame's origin, store
+and caps; until it is loaded it has no text (`SecurityError`). The base these sheets resolve
+against follows the frame's `<base>`. Before each query the host drops the
 replacement text of links that left the document or name another sheet now, as the page's
-collection does. A mutation the host takes makes the frame collect its author sheets again
-from its cache, without network fetches. The caps below
+collection does. A mutation the host takes makes the frame collect its author sheets again. The caps below
 (per-sheet text, 256 links, 4 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
 the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
 is readable as above and caps the text at 256 KiB
@@ -1908,9 +1913,8 @@ document. Rules:
   readable. A new use needs the URL live: the cache keeps the sheets each `<link>` used at
   the last collection, so the link that loaded a sheet keeps it after a revocation, while
   another link, or the same link after it named another URL, gets nothing. A frame's sheets
-  resolve in the frame's own store (a frame collects its sheets at its build and again only
-  after a CSSOM mutation, so a link its scripts insert applies only then); the parent's URLs
-  fail there.
+  resolve in the frame's own store (also those of links its scripts insert, collected at the
+  frame's next refresh); the parent's URLs fail there.
 - `@font-face`: the font loader resolves a `blob:` source in the document's own store with
   its origin (a frame's in the frame's store), when the rule's source is tried, after the
   page's CSP (`font-src`, `blob:` only by an explicit scheme source) and the embedder's

@@ -2806,6 +2806,22 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   still restyle a frame in full; the restyle fuzzers do not cover frames; and there is no cap
   on frame restyle work per pump beyond the frame count. (Frame transition events already go
   out under a per-pump budget.)
+- [x] (claude session) A frame collects its author sheets again after its scripts change
+  them: a `<style>` inserted, removed or edited, a `<link rel=stylesheet>` inserted, removed or
+  with a changed `href`, `media` or `disabled`, a CSSOM edit of a `<style>` sheet and adopted
+  sheets (`FrameDoc::refresh` reads the dirty set's sheet bit, as `flush_page` does; before,
+  only a CSSOM link edit did). Same checks as the page: inline `<style>` under the build-time
+  CSP (nonces), links under the policy in force (a late `<meta>` included), the frame's
+  origin, `blob:` store, caps and own sheet cache. A changed `<base>` re-resolves the frame's
+  links, images and sheets (`FrameDoc::fallback_base`, `FrameSheets.base` now follows it).
+  Tests in `tests/frame_sheets.rs`. Left: a frame's sheets have no worker path, so a link a
+  frame script inserts is fetched inline within what is left of the synchronisation's 2 s
+  budget (none left: it fails, and the failure is cached); a policy-blocked frame sheet queues
+  no `ResourceBlocked`; sheets have no SRI (page or frame). A mutation kind the dirty set does
+  not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
+  collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
+  not apply to the element already under the pointer until it moves. Setting `base.href` from a
+  script has no effect (only `setAttribute('href', ...)` does).
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
@@ -2821,8 +2837,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   document's own store only (frames in theirs), under `script-src`/`style-src`/`font-src`
   with an explicit `blob:` source, the embedder policy, the caps, the type rules and SRI;
   the result is same-origin with the document. A link keeps a sheet whose URL is revoked
-  after it loaded; other new uses fail (`tests/blob_urls.rs`). The `FrameSheets.base` comment
-  now says it is the build-time base. `<iframe src=blob:>` (claude session): the iframe's own
+  after it loaded; other new uses fail (`tests/blob_urls.rs`). `FrameSheets.base` now follows
+  the frame's `<base>` (see the frame sheet item above). `<iframe src=blob:>` (claude session): the iframe's own
   `src` resolves in the store of the document that holds the iframe (a frame's own for its
   nested frames), for its origin, when the frames are synchronised, under its CSP
   (`frame-src` -> `child-src` -> `default-src`, `blob:` only by an explicit scheme source),
@@ -2894,7 +2910,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `<meta>` is removed, in the page and in a frame document). Left: inline `<style>`, `style`
   attributes and `form-action` still follow the build-time policy. A `<meta>` inserted and
   removed in one task with no script check in between is never seen. The frame-document test
-  checks no sheet: a frame never requests a `<link>` added after its build (it asserts that).
+  checks sheets too, now that a frame loads a `<link>` its scripts add (see the frame sheet item).
   A `<meta>` applies to an image inserted earlier in the same task too (its load starts at the
   next rendering update). Fonts share the wrapper but have no test of their own.
   Done (claude session): the image cache no longer shows an image already decoded for a new
