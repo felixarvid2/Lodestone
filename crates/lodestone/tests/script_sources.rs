@@ -1128,25 +1128,25 @@ fn stacks_show_the_urls_of_page_scripts_and_nothing_of_cross_origin_ones() {
         let events = settle(&mut v);
         let got = lines(&events);
         assert_eq!(got.len(), 5, "{got:?}");
-        // Inline scripts show the document's URL (lines count from the script's start).
+        // Inline scripts show the document's URL, with lines and columns in the document.
         assert_eq!(
             got[0],
-            format!("    at <main> ({PAGE}:1:38)\n    at <main> ({PAGE}:2:33)\n")
+            format!("    at <main> ({PAGE}:1:46)\n    at <main> ({PAGE}:8:33)\n")
         );
         assert_eq!(
             got[1],
-            format!("    at <main> ({SOURCE}:1:35)\n    at <main> ({PAGE}:3:30)\n")
+            format!("    at <main> ({SOURCE}:1:35)\n    at <main> ({PAGE}:9:30)\n")
         );
         assert_eq!(
             got[2],
-            format!("    at <main> ({CDN}?cors:1:38)\n    at <main> ({PAGE}:4:33)\n")
+            format!("    at <main> ({CDN}?cors:1:38)\n    at <main> ({PAGE}:10:33)\n")
         );
         // The muted frame shows no URL and no position, and is the same for all three.
         assert_eq!(
             got[3],
             format!(
-                "    at <main> (cross-origin script)\n    at <main> ({PAGE}:5:74)\n    \
-                 at map (native)\n    at <main> ({PAGE}:5:50)\n"
+                "    at <main> (cross-origin script)\n    at <main> ({PAGE}:11:74)\n    \
+                 at map (native)\n    at <main> ({PAGE}:11:50)\n"
             )
         );
         assert_eq!(got[4], "true");
@@ -1163,5 +1163,62 @@ fn stacks_show_the_urls_of_page_scripts_and_nothing_of_cross_origin_ones() {
                 assert!(!line.contains(hidden), "{hidden} in {line}");
             }
         }
+    });
+}
+
+#[test]
+fn inline_script_positions_count_from_the_document_source() {
+    big_stack(|| {
+        // Positions in an inline script are lines and columns of the document (the first line
+        // starts after `<script>`): in `stack`, `ErrorEvent` and a policy report. Columns count
+        // characters, not bytes. A script another script inserts counts
+        // from its own start, as in browsers, and a cross-origin script shows no position at all.
+        let mock = setup(
+            concat!(
+                "<!doctype html>\r\n",
+                "<p>\u{e9}</p><script>onerror = function (m, f, l, c) {\n",
+                "  console.log('error', m.includes('late'), f, l, c); return true; };\n",
+                "document.addEventListener('securitypolicyviolation',\n",
+                "  e => console.log('csp', e.lineNumber, e.columnNumber));</script>\n",
+                "<b>\u{e9}</b> <script>console.log(new Error().stack)</script>\n",
+                "<script>\n",
+                "  try { eval('1') } catch (e) { console.log(e.name) }\n",
+                "  throw new Error('late');\n",
+                "</script>\n",
+                "<script>var s = document.createElement('script');\n",
+                "  s.textContent = 'console.log(new Error().stack)';\n",
+                "  document.body.appendChild(s);</script>\n",
+                "<script src=\"https://b.test/cdn\"></script>\n",
+            ),
+            "script-src 'unsafe-inline' https://b.test",
+        );
+        mock.respond(
+            CDN,
+            200,
+            &[JS],
+            b"\n\n  console.log(new Error().stack); throw 1;",
+        );
+        let mut v = view(mock, None);
+        let mut events = settle(&mut v);
+        // Policy reports are delivered in a later task.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !lines(&events).iter().any(|l| l.starts_with("csp")) {
+            assert!(Instant::now() < deadline, "no report: {events:?}");
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            lines(&events),
+            [
+                format!("    at <main> ({PAGE}:6:30)\n"),
+                "EvalError".to_owned(),
+                format!("error true {PAGE} 9 9"),
+                format!("    at <main> ({PAGE}:1:13)\n"),
+                "    at <main> (cross-origin script)\n".to_owned(),
+                "error false  0 0".to_owned(),
+                "csp 8 13".to_owned(),
+            ],
+        );
     });
 }

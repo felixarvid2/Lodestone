@@ -297,7 +297,7 @@ fn modulepreload_notifications_are_opt_in_and_follow_source_order() {
         <script>one</script><link rel=modulepreload href=b.js>"#;
     assert_eq!(run(html).0.len(), 1);
     let mut seen = Vec::new();
-    lode_html::parse_document_with_script_and_preload_hook(html, ON, &mut |doc, node| {
+    lode_html::parse_document_with_script_and_preload_hook(html, ON, &mut |doc, node, _| {
         seen.push(
             doc.element(node)
                 .unwrap()
@@ -307,4 +307,29 @@ fn modulepreload_notifications_are_opt_in_and_follow_source_order() {
         );
     });
     assert_eq!(seen, ["a.js", "script", "b.js"]);
+}
+
+#[test]
+fn the_hook_gets_where_each_script_text_starts() {
+    let starts = |html: &str| {
+        let mut seen = Vec::new();
+        lode_html::parse_document_with_script_and_preload_hook(html, ON, &mut |doc, node, at| {
+            seen.push((doc.text_content(node), at.map(|s| (s.line, s.column))));
+        });
+        seen
+    };
+    // Lines split at LF, CR LF and lone CR; columns count characters, not bytes. The text
+    // starts right after the start tag's `>`, attributes and all.
+    let html = "<p>\u{e9}\u{e9}</p><script>a</script>\r\n<b>x</b>\r<script type=\"\n\">\nb</script>\n\
+                <template><script>t</script></template><link rel=modulepreload href=m.js>\
+                <svg><script>s</script></svg><script\n>c</script>";
+    assert_eq!(
+        starts(html),
+        [
+            ("a".to_owned(), Some((1, 18))),
+            ("\nb".to_owned(), Some((4, 3))),
+            (String::new(), None),
+            ("c".to_owned(), Some((7, 2))),
+        ]
+    );
 }

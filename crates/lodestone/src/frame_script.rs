@@ -267,13 +267,17 @@ impl FrameRun {
     }
 }
 
+/// A parser-inserted `script` element and where its text starts in the document's source.
+pub(crate) type ParsedScript = (NodeId, Option<lode_html::ScriptStart>);
+
 /// The script side of one frame document.
 pub(crate) struct FrameScript {
     host: ScriptHost,
     /// The frame document's sheets, for its layout host (see the module documentation).
     sheets: Rc<RefCell<FrameSheets>>,
-    /// The parser-inserted `script` elements in document order, until the first run.
-    parsed: Vec<NodeId>,
+    /// The parser-inserted `script` elements in document order, with where their text starts,
+    /// until the first run.
+    parsed: Vec<ParsedScript>,
     started: bool,
     /// The run (`FrameRun::turn`) this frame's scripts last ran in; 0 before the first.
     pub(crate) last_turn: u64,
@@ -348,7 +352,7 @@ impl FrameScript {
         (url, referrer_url): (Url, Url),
         header_csp: Csp,
         referrer: ReferrerPolicy,
-        (parsed, sheets): (Vec<NodeId>, Rc<RefCell<FrameSheets>>),
+        (parsed, sheets): (Vec<ParsedScript>, Rc<RefCell<FrameSheets>>),
     ) -> Self {
         let mut host = ScriptHost::new(header_csp);
         let fetch = std::rc::Rc::new(ScriptFetch::new(net, origin.clone(), referrer));
@@ -434,14 +438,14 @@ impl FrameScript {
         if !self.started {
             self.started = true;
             // What the parser made of each script, before the first of them runs.
-            for &id in &self.parsed {
-                self.host.note_parsed(doc, id);
+            for &(id, start) in &self.parsed {
+                self.host.note_parsed(doc, id, start);
             }
-            for id in std::mem::take(&mut self.parsed) {
+            for (id, start) in std::mem::take(&mut self.parsed) {
                 if self.host.disabled {
                     break;
                 }
-                self.host.script_ended(doc, id);
+                self.host.script_ended(doc, id, start);
             }
             self.host.finish(doc);
             // `finish` empties the slot (it ends the parse's host): fill it again.

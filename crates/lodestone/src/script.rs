@@ -66,6 +66,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use lode_dom::{Document, NodeData, NodeId};
+use lode_html::ScriptStart;
 use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
 use lode_js::dom::{HostEvent, HostTarget};
 use lode_js::{
@@ -227,7 +228,8 @@ pub(crate) struct ScriptHost {
     /// The text and `src` of each parser-inserted `<script>` as the parser finished it (the
     /// spec's script text slot), until it is prepared: a script that changed since needs a
     /// trusted source under Trusted Types (`ScriptHost::trusted_parsed`).
-    parsed_sources: std::collections::HashMap<NodeId, ScriptSource>,
+    /// With it, where the parser saw the script's text start in the document's source.
+    parsed_sources: std::collections::HashMap<NodeId, (ScriptSource, Option<ScriptStart>)>,
     pub(crate) observed_csp: Csp,
     /// Changes whenever `observed_csp` does (see `csp::InForce`).
     pub(crate) observed_version: u64,
@@ -441,7 +443,7 @@ impl ScriptHost {
         if self.disabled {
             return false;
         }
-        self.run(doc, source, false, None, None);
+        self.run(doc, source, false, None, None, None);
         true
     }
 
@@ -451,9 +453,14 @@ impl ScriptHost {
     }
 
     /// The parser finished a script element or inserted a module preload link.
-    pub(crate) fn script_ended(&mut self, doc: &mut Document, script: NodeId) {
+    pub(crate) fn script_ended(
+        &mut self,
+        doc: &mut Document,
+        script: NodeId,
+        start: Option<ScriptStart>,
+    ) {
         // Before any other script can run (an async one, below): what the parser made.
-        self.note_parsed(doc, script);
+        self.note_parsed(doc, script, start);
         self.run_async(doc, Duration::from_millis(4));
         self.prepare(doc, script, None);
         self.schedule_inserted(doc);
@@ -494,9 +501,12 @@ impl ScriptHost {
             return;
         }
         let policy = self.refresh_policy(doc);
-        if !self.trusted_parsed(doc, script, parsed) {
+        let (parsed, start) = parsed.map_or((None, None), |(s, at)| (Some(s), at));
+        let Some(unchanged) = self.trusted_parsed(doc, script, parsed) else {
             return;
-        }
+        };
+        // Positions count from the document's source only for the text the parser saw there.
+        let start = start.filter(|_| unchanged);
         let source = match kind {
             Kind::Inline(source) => source,
             Kind::Module(source) => {
@@ -531,7 +541,7 @@ impl ScriptHost {
         if !self.inline_allowed(&policy, doc, script, &source) {
             return;
         }
-        self.execute(doc, script, &source, false, None);
+        self.execute(doc, script, &source, false, None, start);
     }
 
     /// The CSP check of an inline script, module or import map; reports the first block.
@@ -708,6 +718,7 @@ impl ScriptHost {
         source: &str,
         muted: bool,
         url: Option<&str>,
+        start: Option<ScriptStart>,
     ) {
         if self.scripts >= MAX_SCRIPTS_PER_PAGE
             || self.bytes.saturating_add(source.len()) > MAX_SCRIPT_BYTES_PER_PAGE
@@ -722,7 +733,7 @@ impl ScriptHost {
         }
         self.scripts += 1;
         self.bytes += source.len();
-        self.run(doc, source, muted, Some(id), url);
+        self.run(doc, source, muted, Some(id), url, start);
     }
 
     fn script_event(&mut self, doc: &mut Document, id: NodeId, ty: &str) {
@@ -753,7 +764,7 @@ impl ScriptHost {
                     let record = crate::net::timing_record(&request, "script", &timing);
                     el.js_mut().record_resource(record);
                 }
-                self.execute(doc, id, &source, muted, Some(url.as_str()));
+                self.execute(doc, id, &source, muted, Some(url.as_str()), None);
                 "load"
             }
             Outcome::Blocked(url) => {
@@ -815,30 +826,38 @@ impl ScriptHost {
 
     /// Records what the parser made of the `<script>` `id` (once: a frame records its scripts
     /// before any of them runs, and `script_ended` again).
-    pub(crate) fn note_parsed(&mut self, doc: &Document, id: NodeId) {
+    pub(crate) fn note_parsed(&mut self, doc: &Document, id: NodeId, start: Option<ScriptStart>) {
         if doc.is_element(id, "script") {
             self.parsed_sources
                 .entry(id)
-                .or_insert_with(|| script_source(doc, id));
+                .or_insert_with(|| (script_source(doc, id), start));
         }
     }
 
     /// Trusted Types for a parser-inserted `<script>` about to be prepared: if another script
     /// changed its text or `src` since the parser finished it, the new source must be trusted
-    /// (`lode_js::JsContext::inserted_script_allowed`), as for a script-inserted one.
-    fn trusted_parsed(&mut self, doc: &Document, id: NodeId, seen: Option<ScriptSource>) -> bool {
+    /// (`lode_js::JsContext::inserted_script_allowed`), as for a script-inserted one. `None`
+    /// when it may not run, else whether it is what the parser saw (`false` for a script the
+    /// parser did not make).
+    fn trusted_parsed(
+        &mut self,
+        doc: &Document,
+        id: NodeId,
+        seen: Option<ScriptSource>,
+    ) -> Option<bool> {
         let Some(seen) = seen else {
-            return true;
+            return Some(false);
         };
         let now = script_source(doc, id);
         if now == seen {
-            return true;
+            return Some(true);
         }
         let Some(el) = self.el.as_mut() else {
-            return true;
+            return Some(false);
         };
         el.js_mut()
             .inserted_script_allowed(&now.0, now.1.as_deref())
+            .then_some(false)
     }
 
     /// Trusted Types for a script-inserted `<script>` (`lode_js::JsContext::inserted_script_allowed`):
@@ -1119,14 +1138,16 @@ impl ScriptHost {
         muted: bool,
         script: Option<NodeId>,
         url: Option<&str>,
+        start: Option<ScriptStart>,
     ) {
         let document = self.url();
         let filename = url
             .or_else(|| document.as_ref().map(|u| u.as_str()))
             .unwrap_or_default();
-        self.run_task(doc, muted, filename, |el| match script {
-            Some(id) => el.run_script_element_now(source, id),
-            None => el.run_script_now(source),
+        self.run_task(doc, muted, filename, |el| match (script, start) {
+            (Some(id), Some(at)) => el.run_script_element_at(source, id, at.line, at.column),
+            (Some(id), None) => el.run_script_element_now(source, id),
+            (None, _) => el.run_script_now(source),
         });
     }
 
@@ -1557,7 +1578,7 @@ mod tests {
             .unwrap();
         let t = doc.create_text(src);
         doc.append_child(s, t).unwrap();
-        host.script_ended(doc, s);
+        host.script_ended(doc, s, None);
     }
 
     #[test]

@@ -3307,7 +3307,7 @@ impl FrameDoc {
                 lode_html::parse_document_with_script_and_preload_hook(
                     &loaded.html,
                     lode_html::ParserOptions { scripting: true },
-                    &mut |_, node| parsed_scripts.push(node),
+                    &mut |_, node, start| parsed_scripts.push((node, start)),
                 )
                 .document
             }

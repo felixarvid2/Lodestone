@@ -3649,8 +3649,8 @@ impl View {
                 let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
                     &html,
                     lode_html::ParserOptions { scripting: true },
-                    &mut |doc, node| {
-                        host.guarded(doc, |host, doc| host.script_ended(doc, node));
+                    &mut |doc, node, start| {
+                        host.guarded(doc, |host, doc| host.script_ended(doc, node, start));
                     },
                 );
                 host.guarded(&mut parsed.document, |host, doc| host.finish(doc));
