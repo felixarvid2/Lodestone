@@ -2705,34 +2705,36 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Remaining: an inline module is reported under the document's base URL (its
   `import.meta.url`), so with a `<base>` that is not the document's URL it counts from its
   own start; browsers report the document's URL. Columns count
-  characters, not UTF-16 units; `on*` content attributes (compiled with the
-  `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code
+  characters, not UTF-16 units; `on*` content attributes set by script (or not located, see
+  below) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code
   a muted script compiled shows its positions inside the string and its names); muted frames
   keep function names and the built-ins they call; `//# sourceURL=` is not supported.
-  For `on*` attributes (not done; findings): Boa 0.22 has a public
-  `Parser::parse_function_body` (full input), which `Function` itself uses after a leading
-  `\n`. A safe order: compile with the intrinsic `Function` under `compiling_handler` first
-  (keeps the CSP `script-src-attr` check before it, Trusted Types at `setAttribute`, and every
-  early error), and only if that succeeds compile the located copy, a `Script` with the
-  document's path holding the body behind padding inside
-  `({ anonymous: function (event) {` ... `\n}}).anonymous` (a function expression, not a
-  method, so `super` stays an error and no `anonymous` binding is in scope), falling back to
-  the validated function on any failure; evaluating it runs no page code. Only for a `Raw`
-  value whose stored origin is `Some` and not muted, with the path from that origin
-  (`path_for`), never from `origin::current` (compiling is lazy: a muted script's `click()`
-  may be what compiles it), charged to the same padding budget (reachable from
-  `event_handlers::compile`, which has only the `Context` and `Shared`). The attribute's
-  position needs the tokenizer to record the value's start per attribute (tokens carry
-  `(name, value)` pairs only), the document parser (not fragment parsing, `innerHTML` or
-  `document.write`, nor clones, adoption-agency copies or `merge_attrs`) to keep it in a side
-  table of the `Document` per node and attribute together with the value it saw, and
-  `materialize` to use it only while the attribute's value is still that one (attribute
-  edits all go through `lode-dom`'s setters, but a freed node's id can be reused). The
-  function's `toString` would show the column padding and differ from today's
-  `function anonymous(event\n) {`.
+  `on*` attributes: done. The tokenizer records the value start of `on*`
+  attributes (`Tokenizer::record_attribute_starts`, document parsing only), the tree builder
+  keeps it for elements it creates from a start tag's own attributes in a `Document` side
+  table with the value (`Document::note_attribute_start`/`attribute_start`; writes, removals
+  and freeing forget entries, at most 65536), `materialize` puts it in `HandlerValue::Raw`, and
+  `event_handlers::compile_located` compiles, after the unchanged `Function` compile, a located
+  copy inside `({ anonymous: function (event) {` ... `\n}}).anonymous` for a known unmuted
+  origin (`origin::handler_path`), charged to the shared padding budget (now in the context's
+  host data). Finding: Boa 0.22's `Function` does *not* reject a body that closes the
+  function early (its full-input body parse stops at an unmatched `}` and drops the rest, so
+  `new Function("event", "}}); evil(); ({")` is an empty function), so the wrapped text is
+  parsed on its own first and accepted only as exactly that expression with the function
+  spanning the whole body (`wraps_whole_body`); breakout bodies keep the `Function` result.
+  Tests: `lode-html/tests/attribute_starts.rs`, `lode-js/tests/function_origins.rs`,
+  `lodestone/tests/script_sources.rs`, `dom_events.rs`, `iframe_scripts.rs`. Remaining:
+  columns after a character reference in the value are off by the reference's length; a
+  line-1 value left of column 33 is not located; `toString` of a located handler shows the
+  wrapper's text with the padding (was `function anonymous() { [native code] }`); `import()`
+  in a located handler resolves against the document base even when it was compiled from a
+  module frame (spec behaviour, was the module's URL); the Boa `Function` truncation itself
+  (handlers and page `Function` calls) is not fixed.
   From the review of the document positions: the padding is safe only while Boa's `annex-b`
   feature is off (HTML-like comments). With it on, an unpadded script starting with `-->` is a
   SyntaxError but the padded one reads it as a comment; pad differently or not at all then.
+  (A located handler is unaffected either way: `Function` parses its body after a line feed
+  too, and a line-1 body with only spaces in front fails and falls back.)
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.

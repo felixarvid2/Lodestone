@@ -2974,7 +2974,27 @@ these facts:
     rules and budget, only for the root module, whose size and nesting limits, CSP hash and
     import scan see its own text) when the document's base URL, which it is reported under,
     is the document's URL; the modules it imports count from their own start. A script or
-    module another script inserts counts from its own start. Nothing rewrites text into a URL,
+    module another script inserts counts from its own start. An `on*` content attribute counts
+    from where its value starts in the document's source, under the document's URL, only when
+    the document parser created its element from the start tag's own attributes (the tokenizer
+    records the value's start, the tree builder keeps it in a `Document` side table with the
+    value it saw; not for fragments, `innerHTML`, clones, adoption-agency copies or attributes
+    merged into `<html>`/`<body>`), the value is still that one (a write or removal forgets the
+    entry, freeing the element drops it, and ids carry a generation), and the value's stored
+    origin is known and not muted (never the location in effect when it is compiled, which is
+    lazy). It is compiled with `Function` first, exactly as before; only if that succeeds is a
+    located copy compiled: a script with the origin's source path holding the body behind
+    padding (the same budget) inside `({ anonymous: function (event) {` ... `\n}}).anonymous`.
+    Boa's `Function` stops a body at an unmatched `}` and drops the rest, so it does not prove
+    that the body cannot close the wrapper: the wrapped text is first parsed on its own and
+    accepted only as exactly that one expression statement with the function expression
+    spanning from the head's `function` to the tail's first `}`; anything else keeps the
+    `Function` result. Evaluating the statement runs no page code. The copy is a non-strict
+    function of the global scope named `anonymous` with `length` 1, like the `Function` one;
+    its `toString` shows the wrapper's source with the padding. Its code resolves to the
+    page's location like an inline script's (a muted script that registers it as its own
+    listener does not mute the page's markup), and a line-1 value left of column 33 (where the
+    wrapper's head ends) counts from its own start. Nothing rewrites text into a URL,
     so no function name and no `//# sourceURL=` comment (Boa ignores them; `eval` and
     `Function` frames show Boa's `eval at `/`unknown at ` with positions inside the string,
     also for code a muted script compiled, since Boa does not record who compiled it) can make
@@ -3046,7 +3066,8 @@ these facts:
     dispatch itself (for example `MAX_DISPATCH_DEPTH`) never stops the outer dispatch.
     Handler content attributes (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
     source size and nesting caps, and only when the page's CSP allows inline script (otherwise
-    one `ResourceBlocked` with `Destination::Script`). A listener that captures the detached node
+    one `ResourceBlocked` with `Destination::Script`); the located copy of a parsed attribute
+    (above) is made only after that succeeded and changes none of these checks. A listener that captures the detached node
     it is registered on forms a cycle the collector cannot see through the host-owned store: the
     node and its listeners stay until the context is dropped (bounded by the caps above).
 - Not bounded: the Boa heap, wrappers (bounded by the document size), and everything under

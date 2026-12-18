@@ -976,3 +976,34 @@ fn a_sandboxed_frames_fetch_and_xhr_reach_nothing_even_with_cors_allowed() {
         );
     });
 }
+
+#[test]
+fn a_handler_attribute_in_a_srcdoc_frame_counts_positions_from_the_frame_source() {
+    big_stack(|| {
+        let frame = "<!doctype html>\n\
+            <button id=b onclick=\"console.log(new Error().stack.split('\\n')[0])\">b</button>\n\
+            <script>document.getElementById('b').click();\n\
+            console.log(new Error().stack.split('\\n')[0])</script>";
+        let mock = page(&format!(
+            "<!doctype html>\n<iframe srcdoc=\"{}\"></iframe>",
+            srcdoc(frame)
+        ));
+        let (mut v, mut events) = run(mock);
+        let start = Instant::now();
+        while console(&events).len() < 2 && start.elapsed() < Duration::from_secs(2) {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(errors(&events).is_empty(), "{events:?}");
+        // Under the URL a `srcdoc` frame's scripts report (its parent's), with the frame
+        // document's own lines and columns.
+        assert_eq!(
+            console(&events),
+            [
+                "    at anonymous (https://a.test/page:2:35)",
+                "    at <main> (https://a.test/page:4:13)"
+            ]
+        );
+    });
+}
