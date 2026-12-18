@@ -2009,8 +2009,9 @@ fn reports_of_a_muted_function_the_page_calls_directly_carry_no_position_or_samp
                     "require-trusted-types-for trusted-types-sink - - 0 0".to_owned(),
                     "script-src eval - - 0 0".to_owned(),
                     "script-src eval - - 0 0".to_owned(),
-                    // The page's own eval keeps its file, position and (if asked) sample.
-                    format!("script-src eval {own} https://a.test/dir/page?q=1 3 27"),
+                    // The page's own eval keeps its file, position in the document and (if
+                    // asked) sample.
+                    format!("script-src eval {own} https://a.test/dir/page?q=1 7 27"),
                 ],
                 "{sample}"
             );

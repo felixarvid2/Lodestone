@@ -391,6 +391,12 @@ impl TransitionStyle {
         })
     }
 
+    /// Whether `display` transitions with `allow-discrete`: a box set to `display: none` can
+    /// stay rendered while it hides.
+    pub(crate) fn hides_discretely(&self) -> bool {
+        self.params(Prop::Display).is_some_and(|p| p.allow_discrete)
+    }
+
     /// The animatable properties some item names.
     fn tracked(&self, out: &mut Vec<Prop>) {
         if self.property.contains(&TransitionTarget::All) {
@@ -1601,6 +1607,14 @@ impl Overrides {
         }
         self.pseudo.get(&(el, which)).map(|v| v.as_slice())
     }
+    /// Whether the generated box `which` of `el` is hiding with a `display` transition: its
+    /// animated `display` is not `none` (it stays generated with that value).
+    pub(crate) fn shows_pseudo(&self, el: NodeId, which: PseudoElement) -> bool {
+        self.get_pseudo(el, which).is_some_and(|v| {
+            v.iter()
+                .any(|(p, v)| *p == Prop::Display && *v != AnimValue::Display(Display::None))
+        })
+    }
     fn set(&mut self, t: Target, values: Option<Vec<(Prop, AnimValue)>>) {
         match (t.1, values) {
             (None, Some(v)) => {
@@ -1736,6 +1750,9 @@ pub(crate) struct BeforeChange {
     prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
     starting: HashMap<NodeId, crate::SharedStyle>,
     starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    /// The generated boxes computed with `display: none` that can hide with a `display`
+    /// transition (not generated, so not in the styles).
+    hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
     /// The elements an incremental restyle showed from `display: none`.
     shown: HashSet<NodeId>,
 }
@@ -1756,6 +1773,7 @@ impl BeforeChange {
         (noted, noted_pseudo): NotedStyles,
         (prior, prior_pseudo): PriorStyles,
         (starting, starting_pseudo): NotedStyles,
+        hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
         shown: HashSet<NodeId>,
     ) -> Self {
         BeforeChange {
@@ -1765,8 +1783,19 @@ impl BeforeChange {
             prior_pseudo,
             starting,
             starting_pseudo,
+            hidden_pseudo,
             shown,
         }
+    }
+
+    /// The style of the generated box `t` when the cascade computed it with `display: none`
+    /// and a `display` transition with `allow-discrete` (see `StyledDocument::pseudo_hidden`).
+    fn hidden_box(&self, t: Target) -> Option<&ComputedStyle> {
+        let w = t.1?;
+        if self.hidden_pseudo.is_empty() {
+            return None;
+        }
+        self.hidden_pseudo.get(&(t.0, w)).map(|s| &**s)
     }
 
     /// Whether no element can have been shown from `display: none` (see
@@ -1836,6 +1865,10 @@ pub struct Transitions {
     /// Insertions happened that were not noted (an overflowed mutation log): every element is
     /// treated as inserted at the next `after_style`.
     inserted_unknown: bool,
+    /// The time of the last frame (the last [`Transitions::tick`], or `after_style` in a
+    /// frame): the time of the running transitions' current values. A style change outside a
+    /// frame measures how far a transition it cancels or reverses got at that time.
+    last_frame: Option<Instant>,
 }
 
 impl Transitions {
@@ -1956,6 +1989,9 @@ impl Transitions {
         now: Option<Instant>,
     ) -> Vec<NodeId> {
         let mut changed: Vec<Target> = Vec::new();
+        if now.is_some() {
+            self.last_frame = now;
+        }
         if !self.needs_scan(styles) {
             self.clear_inserted();
             return Vec::new();
@@ -1984,6 +2020,7 @@ impl Transitions {
                         || styles.pseudo_has_transition(n)
                 })
                 .chain(self.records.keys().map(|k| k.0))
+                .chain(previous.hidden_pseudo.keys().map(|k| k.0))
                 .collect()
         } else {
             restyled
@@ -2009,6 +2046,7 @@ impl Transitions {
             for (slot, w) in targets[1..].iter_mut().zip(TRANSITION_PSEUDOS) {
                 if self.records.contains_key(&(el, Some(w)))
                     || pseudo_style(styles, el, w).is_some_and(|s| s.transition.is_some())
+                    || previous.hidden_box((el, Some(w))).is_some()
                 {
                     *slot = Some((el, Some(w)));
                 }
@@ -2056,6 +2094,9 @@ impl Transitions {
         (gone, changed): (&mut Vec<Target>, &mut Vec<Target>),
     ) {
         let (el, which) = key;
+        // How far running transitions got: at `now`, or, outside a frame (a transition started
+        // there starts at the next frame), at the last frame, where their current values are.
+        let at = now.or(self.last_frame);
         // Inserted since the last style change: no before-change style, and what ran before
         // it left its old place is cancelled (it gets a fresh record below). After an
         // overflowed log, elements with running transitions keep them (most were not moved).
@@ -2071,14 +2112,15 @@ impl Transitions {
         }
         // A generated box takes part while its element is rendered (as shown: an element
         // hiding with a `display` transition still is) and the box is generated (`content`
-        // other than `none`, `display` other than `none`).
+        // other than `none`, `display` other than `none`), or set to `display: none` with a
+        // `display` transition that may keep it generated (it then hides like an element).
         let style = match which {
             _ if !connected => None,
             None => styles.get(el),
             Some(w) => styles
                 .get(el)
                 .filter(|s| s.display != Display::None)
-                .and_then(|_| pseudo_style(styles, el, w)),
+                .and_then(|_| pseudo_style(styles, el, w).or_else(|| previous.hidden_box(key))),
         };
         let anim_base = |p: Prop| match which {
             None => styles.anim_base(el, p),
@@ -2177,7 +2219,7 @@ impl Transitions {
                         pseudo: which,
                         kind: TransitionEventKind::Cancel,
                         property: prop_name(p),
-                        elapsed: old.cancel_elapsed(now),
+                        elapsed: old.cancel_elapsed(at),
                     });
                     let current = old.current.clone();
                     if current == after {
@@ -2190,7 +2232,7 @@ impl Transitions {
                     };
                     let run = if old.reversing_start == after {
                         // Reversing (§3.1 step 4.3): shortened by how far the old one got.
-                        let factor = (old.output(now) * old.factor + 1.0 - old.factor)
+                        let factor = (old.output(at) * old.factor + 1.0 - old.factor)
                             .abs()
                             .clamp(0.0, 1.0);
                         let mut adj = params.clone();
@@ -2228,7 +2270,7 @@ impl Transitions {
                     pseudo: which,
                     kind: TransitionEventKind::Cancel,
                     property: prop_name(r.prop),
-                    elapsed: r.cancel_elapsed(now),
+                    elapsed: r.cancel_elapsed(at),
                 });
             }
             keep
@@ -2282,6 +2324,7 @@ impl Transitions {
         now: Option<Instant>,
         changed: &mut Vec<Target>,
     ) {
+        let at = now.or(self.last_frame);
         for key in gone.drain(..) {
             if let Some(rec) = self.records.remove(&key) {
                 self.running -= rec.running.len();
@@ -2293,7 +2336,7 @@ impl Transitions {
                                 pseudo: key.1,
                                 kind: TransitionEventKind::Cancel,
                                 property: prop_name(r.prop),
-                                elapsed: r.cancel_elapsed(now),
+                                elapsed: r.cancel_elapsed(at),
                             });
                         }
                     }
@@ -2307,6 +2350,7 @@ impl Transitions {
     /// and updates the animated values. Returns the elements whose values, or whose generated
     /// boxes' values, changed.
     pub fn tick(&mut self, now: Instant) -> Vec<NodeId> {
+        self.last_frame = Some(now);
         let mut changed = Vec::new();
         let mut finished = 0;
         // In tree-arena order, an element before its generated boxes, so that events of

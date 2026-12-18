@@ -586,7 +586,8 @@ pub fn restyle_run(data: &[u8]) -> u64 {
 
 /// The transitions of some [`fuzz_restyle`] runs: durations of a few frames, some delays
 /// negative, on the properties the run's `style` values and classes change, and
-/// `@starting-style` rules (top level and nested) that new and shown elements transition from.
+/// `@starting-style` rules (top level and nested) that new and shown elements transition from,
+/// and a generated box hiding with a `display` transition (`allow-discrete`).
 const RESTYLE_TRANSITION_CSS: &str = "
 div, p, span, .a { transition: color 30ms linear, width 25ms 5ms, opacity 40ms -10ms, \
 letter-spacing 20ms steps(3), visibility 30ms, margin-left 15ms ease-in }
@@ -595,6 +596,7 @@ div::before, p::after, li::marker { content: 'x'; transition: color 30ms linear,
 letter-spacing 20ms steps(3), opacity 25ms 5ms, width 20ms }
 .a::before, .a::after, .a::marker { color: blue; letter-spacing: 2px; opacity: .5 }
 .b::before, .b::marker { content: none } .c::after { display: none } #a::before { width: 9px }
+.c.a::after { opacity: 0; transition: display 30ms allow-discrete, opacity 25ms }
 @starting-style { div, p { color: red; opacity: .1 } div::before, li::marker { letter-spacing: \
 4px } }
 .a { @starting-style { width: 5px; margin-left: 1px } }

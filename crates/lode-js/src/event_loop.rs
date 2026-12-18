@@ -1059,11 +1059,20 @@ impl EventLoop {
     /// not move: a timer set with a delay of 0 is due at the current time and runs at the next
     /// `run_next_task`. Errors with [`QueueError::Poisoned`] if the context is poisoned.
     pub fn run_script_now(&mut self, source: &str) -> Result<TaskReport, QueueError> {
+        self.run_script_at(source, 1, 1)
+    }
+
+    fn run_script_at(
+        &mut self,
+        source: &str,
+        line: u32,
+        column: u32,
+    ) -> Result<TaskReport, QueueError> {
         if self.js.is_poisoned() {
             return Err(QueueError::Poisoned);
         }
         self.state.nesting.set(0);
-        let result = self.js.eval(source);
+        let result = self.js.eval_at(source, line, column);
         let result = self.handle_exception(result);
         self.end_of_task();
         Ok(TaskReport {
@@ -1143,8 +1152,24 @@ impl EventLoop {
         if self.js.is_poisoned() {
             return Err(QueueError::Poisoned);
         }
+        self.run_script_element_at(source, id, 1, 1)
+    }
+
+    /// [`EventLoop::run_script_element_now`] for a script whose text starts at `line` and
+    /// `column` of the document (see [`JsContext::eval_at`](crate::JsContext::eval_at)): the
+    /// parser's inline scripts.
+    pub fn run_script_element_at(
+        &mut self,
+        source: &str,
+        id: lode_dom::NodeId,
+        line: u32,
+        column: u32,
+    ) -> Result<TaskReport, QueueError> {
+        if self.js.is_poisoned() {
+            return Err(QueueError::Poisoned);
+        }
         self.js.set_current_script(Some(id));
-        self.run_script_now(source)
+        self.run_script_at(source, line, column)
     }
 
     /// Evaluates the module graph whose root source was added under `key` **now**, like

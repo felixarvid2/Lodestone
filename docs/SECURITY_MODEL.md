@@ -1250,13 +1250,16 @@ page loaded with `load_html` (opaque) is therefore opaque too. An opaque origin 
 `fetch()`, no external classic scripts and no modules. Scripts, `fetch()` and modules follow the
 frame's own CSP (header and `<meta>`, or the parent's for `srcdoc`, `about:blank` and `blob:`), and the
 embedder's `ResourcePolicy`. The parent's policy is the one in force when the frame is created
-(`csp::current`): its policy when it was built, plus the `<meta>` policies among the children of
-its `<head>` now (one a script inserted after the build, even in the same task) and what its
-scripts were checked under since (a `<meta>` policy a script inserted and removed again is kept
-once a script was checked under it, as the parent itself keeps it). Never weaker than the
-build-time policy. Deviation: the parent's own subresource and `frame-src` checks keep the
-build-time policy (`Page::policy` and a frame's `policy` wrap it); only its scripts, `fetch()`
-and the frames it creates see a later `<meta>` policy. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
+(`csp::InForce`): its policy when it was built, plus every `<meta>` policy seen among the
+children of its `<head>` since (one a script inserted after the build, even in the same task)
+and what its scripts were checked under. It only gets stricter: a `<meta>` policy that was
+removed again is kept once a rendering update or a script check saw it (one inserted and
+removed in the same task with no script check in between is never seen). The parent's own
+subresource loads (images, sheets, fonts) and `frame-src` checks use the same policy in force:
+its wrapped resource policy reads it from a shared cell that is swapped when a `<meta>` makes it
+stricter, so a check made after the swap uses it (a load the next rendering update starts, a
+queued load a worker checks late, a redirect hop; a request already sent is not stopped). Inline `<style>`, `style` attributes and `form-action` still
+follow the build-time policy. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
 the flags. A link in a sandboxed frame (HTML "allowed by sandboxing to navigate") navigates only
 the frame itself or a descendant; `_top`, and `_parent` of a frame of the page, need
 `allow-top-navigation` or `allow-top-navigation-by-user-activation` (a click is a user
@@ -2867,7 +2870,12 @@ these facts:
     what script sees as a frame's file. A script that is not muted has its own URL as its path
     (an inline script the document's URL; a module its own response URL, its
     `import.meta.url`, also when imported): `stack`, `ErrorEvent.message` and the embedder's
-    error text show it with line and column, as browsers do. Nothing rewrites text into a URL,
+    error text show it with line and column, as browsers do. A parser-inserted inline script
+    counts lines and columns from where its text starts in the document's source (the tree
+    builder records the place; `JsContext::eval_at` parses the text behind that many line feeds
+    and spaces, never for a muted location, and at most 4 Mi characters of padding per context,
+    `lode_js::MAX_START_PADDING`, after which scripts count from their own start); a script
+    another script inserts counts from its own start. Nothing rewrites text into a URL,
     so no function name and no `//# sourceURL=` comment (Boa ignores them; `eval` and
     `Function` frames show Boa's `eval at `/`unknown at ` with positions inside the string,
     also for code a muted script compiled, since Boa does not record who compiled it) can make

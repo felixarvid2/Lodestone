@@ -4325,6 +4325,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         // Generated boxes: `::before` and `::after` inherit from this element's style. Their
         // after-change values are recorded again below, when they are animated.
         out.clear_pseudo_anim_bases(el);
+        out.clear_pseudo_hidden(el);
         for which in [
             PseudoElement::Before,
             PseudoElement::After,
@@ -4374,9 +4375,34 @@ impl<'a, 'o> Pass<'a, 'o> {
             if generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES {
                 *capped = true;
             }
-            if ps.display == Display::None
-                || generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES
-            {
+            // A box set to `display: none` stays generated while a `display` transition with
+            // `allow-discrete` hides it: its animated `display` (the shown value) applies below.
+            let hidden =
+                ps.display == Display::None && !anim.is_some_and(|a| a.shows_pseudo(el, which));
+            if hidden || generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES {
+                // Without a box: its style is noted for `Transitions::after_style` when it can
+                // start hiding with a `display` transition (with the box it had before).
+                if hidden
+                    && generated_bytes.saturating_add(cost) <= MAX_GENERATED_BYTES
+                    && ps
+                        .transition
+                        .as_deref()
+                        .is_some_and(|t| t.hides_discretely())
+                {
+                    out.note_transitions();
+                    if let Some(prev) = pseudos_before.get(which) {
+                        out.set_pseudo_before_change(el, which, prev.clone());
+                    }
+                    // Its after-change style: what it inherits from an animated element is the
+                    // element's after-change value, not the animated one.
+                    inherit_after_change(
+                        &mut ps,
+                        &pc,
+                        extra.anim_inherit.as_deref().map(Vec::as_slice),
+                    );
+                    out.set_pseudo_hidden(el, which, crate::SharedStyle::new(ps));
+                    pseudo_noted = true;
+                }
                 spare.give(pc);
                 continue;
             }

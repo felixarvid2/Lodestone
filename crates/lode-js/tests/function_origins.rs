@@ -818,3 +818,74 @@ fn an_event_handler_property_a_muted_function_sets_follows_the_callers_code() {
         );
     });
 }
+
+#[test]
+fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
+    big_stack(|| {
+        let (_d, mut l, btn) = page();
+        let at = |l: &mut EventLoop, muted: bool, src: &str, line: u32, column: u32| {
+            let r = l.with_script_location(PAGE, muted, |l| {
+                l.run_script_element_at(src, btn, line, column)
+            });
+            assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{src}: {r:?}");
+        };
+        // Line 7, column 12 of the document: the first line is moved right, later lines not.
+        at(
+            &mut l,
+            false,
+            "window.first = function () { return new Error('x').stack; };\n\
+             window.second = function () { return new Error('y').stack; };",
+            7,
+            12,
+        );
+        assert_eq!(
+            stack_of(&mut l, "first()"),
+            format!("    at <main> ({PAGE}:7:48)\n    at <main> (unknown at :1:6)\n")
+        );
+        assert_eq!(
+            stack_of(&mut l, "second()"),
+            format!("    at <main> ({PAGE}:8:38)\n    at <main> (unknown at :1:7)\n")
+        );
+        // Nothing else sees the padding.
+        assert_eq!(
+            stack_of(&mut l, "String(first)"),
+            "function () { return new Error('x').stack; }"
+        );
+        // A hashbang comment must stay first: such a script counts from its own start.
+        at(
+            &mut l,
+            false,
+            "#!/bin/x\nwindow.bang = function () { return new Error().stack; };",
+            3,
+            4,
+        );
+        assert_eq!(
+            stack_of(&mut l, "bang()"),
+            format!("    at <main> ({PAGE}:2:36)\n    at <main> (unknown at :1:5)\n")
+        );
+        // A muted script shows no position whatever its place.
+        at(
+            &mut l,
+            true,
+            "window.hidden = function () { return new Error().stack; };",
+            9,
+            9,
+        );
+        assert_eq!(
+            stack_of(&mut l, "hidden()"),
+            "    at <main> (cross-origin script)\n    at <main> (unknown at :1:7)\n"
+        );
+        // Past the context's padding budget, positions count from the script's start.
+        at(
+            &mut l,
+            false,
+            "window.far = function () { return new Error().stack; };",
+            u32::MAX,
+            1,
+        );
+        assert_eq!(
+            stack_of(&mut l, "far()"),
+            format!("    at <main> ({PAGE}:1:35)\n    at <main> (unknown at :1:4)\n")
+        );
+    });
+}
