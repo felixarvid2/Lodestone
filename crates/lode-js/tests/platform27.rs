@@ -179,6 +179,22 @@ ok(metrics instanceof TextMetrics&&metrics.actualBoundingBoxAscent>0&&metrics.fo
     );
 }
 #[test]
+fn regression_screen_receivers() {
+    check(
+        r###"
+throws("TypeError",()=>new Screen());
+throws("TypeError",()=>new ScreenOrientation());
+throws("TypeError",()=>Object.create(Screen.prototype).width);
+const o=screen.orientation;
+ok(o===screen.orientation&&screen instanceof Screen,"singleton");
+throws("TypeError",()=>o.unlock.call({}));
+ok(await o.lock("sideways").catch(e=>e.name)==="TypeError","enum");
+ok(await o.lock("natural").catch(e=>e.name)==="NotSupportedError","host");
+"###,
+    );
+}
+
+#[test]
 fn sanitizer_cleans_before_import_and_after_html_recovery() {
     check(
         r###"
