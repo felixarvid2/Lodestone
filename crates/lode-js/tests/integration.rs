@@ -1,0 +1,85 @@
+//! Every integration test of `lode-js` in one test binary: one link instead of one per file.
+//! Each `tests/*.rs` file is a module here (the files are not moved, so their history and paths
+//! stay put). Run one file's tests with `cargo test -p lode-js --test integration <file>::`.
+//! `every_test_file_is_a_module` fails when a new `tests/*.rs` file is not listed below.
+
+#[path = "call_time_builtins.rs"]
+mod call_time_builtins;
+#[path = "dom_core.rs"]
+mod dom_core;
+#[path = "dom_cssom.rs"]
+mod dom_cssom;
+#[path = "dom_events.rs"]
+mod dom_events;
+#[path = "dom_wrappers.rs"]
+mod dom_wrappers;
+#[path = "event_loop.rs"]
+mod event_loop;
+#[path = "file_inputs.rs"]
+mod file_inputs;
+#[path = "frames.rs"]
+mod frames;
+#[path = "function_origins.rs"]
+mod function_origins;
+#[path = "inherited_traps.rs"]
+mod inherited_traps;
+#[path = "inline_style.rs"]
+mod inline_style;
+#[path = "lazy_bindings.rs"]
+mod lazy_bindings;
+#[path = "listener_errors.rs"]
+mod listener_errors;
+#[path = "markup.rs"]
+mod markup;
+#[path = "media.rs"]
+mod media;
+#[path = "observers.rs"]
+mod observers;
+#[path = "platform.rs"]
+mod platform;
+#[path = "platform25.rs"]
+mod platform25;
+#[path = "platform26.rs"]
+mod platform26;
+#[path = "platform27.rs"]
+mod platform27;
+#[path = "reflection.rs"]
+mod reflection;
+#[path = "traversal.rs"]
+mod traversal;
+#[path = "trusted_types.rs"]
+mod trusted_types;
+#[path = "web_globals.rs"]
+mod web_globals;
+#[path = "web_platform24.rs"]
+mod web_platform24;
+
+/// Files in `tests/` that are helpers of other test files, not test modules of their own.
+const NOT_TEST_MODULES: &[&str] = &[];
+
+/// A test file nobody adds to this list would silently never run: fail instead.
+#[test]
+fn every_test_file_is_a_module() {
+    // Without carriage returns, so a CRLF checkout matches too.
+    let this = include_str!("integration.rs").replace('\r', "");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("tests directory") {
+        let name = entry.expect("tests entry").file_name();
+        let name = name.to_string_lossy();
+        let Some(stem) = name.strip_suffix(".rs") else {
+            continue;
+        };
+        if name == "integration.rs" || NOT_TEST_MODULES.contains(&name.as_ref()) {
+            continue;
+        }
+        if !this.contains(&format!("#[path = \"{name}\"]\nmod {stem};")) {
+            missing.push(name.into_owned());
+        }
+    }
+    missing.sort();
+    assert!(
+        missing.is_empty(),
+        "add these files to tests/integration.rs as `#[path = \"<file>\"] mod <file>;`: {missing:?}"
+    );
+}

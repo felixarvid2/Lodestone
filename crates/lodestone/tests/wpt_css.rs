@@ -283,7 +283,7 @@ fn wpt_css_reftests() {
     if std::env::var_os("LODE_WPT_UPDATE").is_some_and(|v| v == "1") {
         let mut out = String::from(
             "# WPT CSS reftests that pass (see crates/lodestone/tests/wpt_css.rs). Regenerate with\n\
-             # LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture\n",
+             # LODE_WPT_UPDATE=1 cargo test -p lodestone --test integration wpt_css:: -- --nocapture\n",
         );
         for t in &passed {
             out.push_str(t);

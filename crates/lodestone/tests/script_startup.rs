@@ -2,7 +2,7 @@
 //! (each its own context), every document with a trivial script. Ignored; run in release:
 //!
 //! ```text
-//! cargo test --release -p lodestone --test script_startup -- --ignored --nocapture
+//! cargo test --release -p lodestone --test integration script_startup:: -- --ignored --nocapture
 //! ```
 //!
 //! Under callgrind, `--toggle-collect='*measured_startup*'` selects the measured loads (see

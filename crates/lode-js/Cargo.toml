@@ -6,6 +6,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# All files in tests/ are modules of one test binary (tests/integration.rs): one link, not one per
+# file. A guard test there fails when a tests/*.rs file is not listed.
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [lints]
 workspace = true

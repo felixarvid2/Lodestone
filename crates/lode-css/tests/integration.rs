@@ -1,0 +1,133 @@
+//! Every integration test of `lode-css` in one test binary: one link instead of one per file.
+//! Each `tests/*.rs` file is a module here (the files are not moved, so their history and paths
+//! stay put). Run one file's tests with `cargo test -p lode-css --test integration <file>::`.
+//! `every_test_file_is_a_module` fails when a new `tests/*.rs` file is not listed below.
+
+#[path = "appearance.rs"]
+mod appearance;
+#[path = "background_layers.rs"]
+mod background_layers;
+#[path = "bidi.rs"]
+mod bidi;
+#[path = "border_image.rs"]
+mod border_image;
+#[path = "box_decoration_break.rs"]
+mod box_decoration_break;
+#[path = "calc.rs"]
+mod calc;
+#[path = "clear.rs"]
+mod clear;
+#[path = "color_scheme.rs"]
+mod color_scheme;
+#[path = "contain_intrinsic.rs"]
+mod contain_intrinsic;
+#[path = "container.rs"]
+mod container;
+#[path = "container_units.rs"]
+mod container_units;
+#[path = "counter_style.rs"]
+mod counter_style;
+#[path = "counters.rs"]
+mod counters;
+#[path = "css.rs"]
+mod css;
+#[path = "custom_properties.rs"]
+mod custom_properties;
+#[path = "details.rs"]
+mod details;
+#[path = "emphasis.rs"]
+mod emphasis;
+#[path = "first_line.rs"]
+mod first_line;
+#[path = "float.rs"]
+mod float;
+#[path = "font_family_names.rs"]
+mod font_family_names;
+#[path = "font_features.rs"]
+mod font_features;
+#[path = "font_size_adjust.rs"]
+mod font_size_adjust;
+#[path = "form_states.rs"]
+mod form_states;
+#[path = "grid_lanes.rs"]
+mod grid_lanes;
+#[path = "has.rs"]
+mod has;
+#[path = "image_orientation.rs"]
+mod image_orientation;
+#[path = "image_set.rs"]
+mod image_set;
+#[path = "img_hints.rs"]
+mod img_hints;
+#[path = "lang.rs"]
+mod lang;
+#[path = "layer.rs"]
+mod layer;
+#[path = "logical.rs"]
+mod logical;
+#[path = "marker.rs"]
+mod marker;
+#[path = "multicol.rs"]
+mod multicol;
+#[path = "nesting.rs"]
+mod nesting;
+#[path = "node_ids.rs"]
+mod node_ids;
+#[path = "overflow_clip_margin.rs"]
+mod overflow_clip_margin;
+#[path = "page_and_palette.rs"]
+mod page_and_palette;
+#[path = "pointer.rs"]
+mod pointer;
+#[path = "property_rule.rs"]
+mod property_rule;
+#[path = "pseudo.rs"]
+mod pseudo;
+#[path = "restyle_diff.rs"]
+mod restyle_diff;
+#[path = "scope.rs"]
+mod scope;
+#[path = "scroll_margin.rs"]
+mod scroll_margin;
+#[path = "scroll_snap.rs"]
+mod scroll_snap;
+#[path = "sheet_base_url.rs"]
+mod sheet_base_url;
+#[path = "template_contents.rs"]
+mod template_contents;
+#[path = "text_box.rs"]
+mod text_box;
+#[path = "text_wrap.rs"]
+mod text_wrap;
+#[path = "writing_mode.rs"]
+mod writing_mode;
+
+/// Files in `tests/` that are helpers of other test files, not test modules of their own.
+const NOT_TEST_MODULES: &[&str] = &[];
+
+/// A test file nobody adds to this list would silently never run: fail instead.
+#[test]
+fn every_test_file_is_a_module() {
+    // Without carriage returns, so a CRLF checkout matches too.
+    let this = include_str!("integration.rs").replace('\r', "");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("tests directory") {
+        let name = entry.expect("tests entry").file_name();
+        let name = name.to_string_lossy();
+        let Some(stem) = name.strip_suffix(".rs") else {
+            continue;
+        };
+        if name == "integration.rs" || NOT_TEST_MODULES.contains(&name.as_ref()) {
+            continue;
+        }
+        if !this.contains(&format!("#[path = \"{name}\"]\nmod {stem};")) {
+            missing.push(name.into_owned());
+        }
+    }
+    missing.sort();
+    assert!(
+        missing.is_empty(),
+        "add these files to tests/integration.rs as `#[path = \"<file>\"] mod <file>;`: {missing:?}"
+    );
+}
