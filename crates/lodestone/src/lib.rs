@@ -2889,10 +2889,15 @@ impl View {
     /// position. Results of an earlier page are ignored.
     fn apply_sheet_results(&mut self) {
         while let Some(result) = self.net.try_recv_sheet() {
-            if let Some(page) = &mut self.page
-                && page.sheet_cache.apply(result)
-            {
-                page.dirty.sheets_changed();
+            if let Some(page) = &mut self.page {
+                if result.generation() == page.sheet_cache.generation() {
+                    if page.sheet_cache.apply(result) {
+                        page.dirty.sheets_changed();
+                    }
+                } else {
+                    // A sheet of a frame's document, or of a page that is gone.
+                    page.frames_stale |= page.subframes.apply_sheet(result);
+                }
             }
         }
     }
@@ -3823,6 +3828,7 @@ impl View {
             policy: self.net.policy.clone(),
             image_net: self.net.image_net(),
             font_net: self.net.font_net(),
+            sheet_net: self.net.sheet_net(),
             allow_file: self.engine_config.allow_file_urls,
             max_document_bytes: self.engine_config.max_document_bytes,
             dpr: self.viewport.scale_factor,

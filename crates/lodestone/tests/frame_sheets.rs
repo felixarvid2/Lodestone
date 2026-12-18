@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lode_net::MockFetcher;
+use lode_net::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, MockFetcher};
 use lodestone::{AllowAll, Engine, EngineConfig, View, ViewConfig, ViewEvent, ViewServices};
 
 const PAGE: &str = "https://a.test/page";
@@ -44,13 +44,23 @@ fn view(mock: &Arc<MockFetcher>, headers: &[(&str, &str)], frame: &str) -> View 
     let mut frame_headers = vec![HTML];
     frame_headers.extend_from_slice(headers);
     mock.respond(FRAME, 200, &frame_headers, frame.as_bytes());
+    start(mock, mock.clone(), &[FRAME])
+}
+
+/// A page with a 100x100 frame for each of `frames`, one below the other, fetched through
+/// `fetcher` (`mock` serves the page).
+fn start(mock: &Arc<MockFetcher>, fetcher: Arc<dyn Fetcher>, frames: &[&str]) -> View {
+    let iframes: String = frames
+        .iter()
+        .map(|f| format!("<iframe src={f}></iframe>"))
+        .collect();
     mock.respond(
         PAGE,
         200,
         &[HTML],
         format!(
             "<style>body{{margin:0}}iframe{{border:0;width:100px;height:100px;display:block}}\
-             </style><iframe src={FRAME}></iframe>"
+             </style>{iframes}"
         )
         .as_bytes(),
     );
@@ -62,7 +72,7 @@ fn view(mock: &Arc<MockFetcher>, headers: &[(&str, &str)], frame: &str) -> View 
         ViewConfig::default(),
         ViewServices {
             delegate: Box::new(AllowAll),
-            fetcher: Some(mock.clone()),
+            fetcher: Some(fetcher),
             policy: None,
         },
     );
@@ -84,10 +94,12 @@ fn wait_done(v: &mut View) {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(out.iter().any(|m| m == "done"), "{out:?}");
-    for _ in 0..20 {
+    // Sheets a script inserted arrive from the worker pool on a later pump.
+    let tail = Instant::now();
+    while tail.elapsed() < Duration::from_millis(300) {
         v.pump(Instant::now());
         messages(v);
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -188,6 +200,13 @@ fn an_inserted_link_loads_and_applies() {
         wait_done(&mut v);
         assert!(fetched(&mock, "https://a.test/blue.css"));
         assert_eq!(boxes(&mut v), (RED, BLUE));
+        // Fetched for the frame, with the page as the top-level site (cookies).
+        let call = mock
+            .calls()
+            .into_iter()
+            .find(|r| r.url.as_str() == "https://a.test/blue.css")
+            .unwrap();
+        assert_eq!(call.top_level_url.unwrap().as_str(), PAGE);
     });
 }
 
@@ -358,5 +377,121 @@ fn a_changed_base_resolves_links_against_it() {
         wait_done(&mut v);
         assert!(fetched(&mock, "https://a.test/two/x.css"));
         assert_eq!(boxes(&mut v), (RED, GREEN));
+    });
+}
+
+/// Holds every `/slow*.css` for `delay` (or until the fetch is cancelled), then answers as
+/// `mock` does.
+struct Slow {
+    mock: Arc<MockFetcher>,
+    delay: Duration,
+}
+
+impl Fetcher for Slow {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        if req.url.path().starts_with("/slow") {
+            let start = Instant::now();
+            while start.elapsed() < self.delay {
+                if cancel.is_cancelled() {
+                    return Err(FetchError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.mock.fetch(req, cancel)
+    }
+}
+
+/// A frame document at `url` whose script inserts a `<link>` to `href` (and logs `done`).
+fn inserting(mock: &MockFetcher, url: &str, href: &str) {
+    mock.respond(
+        url,
+        200,
+        &[HTML],
+        frame(
+            "",
+            &format!(
+                "const l=document.createElement('link');l.rel='stylesheet';l.href='{href}';\
+                 document.head.appendChild(l)"
+            ),
+        )
+        .as_bytes(),
+    );
+}
+
+#[test]
+fn a_slow_inserted_link_never_blocks_a_pump_and_applies_when_it_arrives() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/slow.css",
+            200,
+            &[CSS],
+            b"#a{background:rgb(0,0,255)}",
+        );
+        inserting(&mock, FRAME, "/slow.css");
+        let slow = Arc::new(Slow {
+            mock: mock.clone(),
+            delay: Duration::from_millis(1500),
+        });
+        let mut v = start(&mock, slow, &[FRAME]);
+        let begin = Instant::now();
+        let mut longest = Duration::ZERO;
+        let mut seen = Vec::new();
+        while boxes(&mut v).0 != BLUE && begin.elapsed() < Duration::from_secs(10) {
+            let t = Instant::now();
+            v.pump(Instant::now());
+            longest = longest.max(t.elapsed());
+            seen.extend(messages(&mut v));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(seen.iter().any(|m| m == "done"), "{seen:?}");
+        assert!(
+            longest < Duration::from_millis(500),
+            "a pump took {longest:?}"
+        );
+        // The sheet applied on a later pump, after its fetch.
+        assert!(begin.elapsed() >= Duration::from_millis(1000));
+        assert_eq!(boxes(&mut v), (BLUE, RED));
+    });
+}
+
+#[test]
+fn a_frames_link_loads_while_a_sibling_frames_link_hangs() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/slow.css",
+            200,
+            &[CSS],
+            b"#a{background:rgb(0,255,0)}",
+        )
+        .respond(
+            "https://a.test/blue.css",
+            200,
+            &[CSS],
+            b"#a{background:rgb(0,0,255)}",
+        );
+        inserting(&mock, FRAME, "/slow.css");
+        inserting(&mock, "https://a.test/frame2", "/blue.css");
+        let slow = Arc::new(Slow {
+            mock: mock.clone(),
+            delay: Duration::from_secs(30),
+        });
+        let mut v = start(&mock, slow, &[FRAME, "https://a.test/frame2"]);
+        let begin = Instant::now();
+        while pixel(&mut v, 10, 110) != BLUE && begin.elapsed() < Duration::from_secs(8) {
+            v.pump(Instant::now());
+            messages(&mut v);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The second frame's `#a` is blue; the first frame's is still red.
+        assert_eq!(pixel(&mut v, 10, 110), BLUE);
+        assert_eq!(pixel(&mut v, 10, 10), RED);
+        assert!(
+            begin.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            begin.elapsed()
+        );
     });
 }
