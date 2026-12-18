@@ -2792,10 +2792,20 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `a_hiding_before_box_ends_its_transitions_without_cancelling` and, through a full restyle,
   `a_sheet_edit_hides_a_before_box_with_a_display_transition`; such boxes in the restyle
   and relayout fuzzers). Same caps (generated-content bytes, runs per box and per document).
-  Performance: an animating frame document is restyled and laid out in full on every tick (a
-  frame only has full restyles), with no cap on that work per pump beyond the frame count; an
-  incremental restyle for frames, or a per-pump cap, would bound it. (Frame transition events
-  already go out under a per-pump budget.)
+  Performance: done (claude session): a frame document restyles incrementally, like the page,
+  for a transition tick and for its scripts' changes (`FrameDoc::restyle_dirty`: the restyle,
+  `transitions::settle`, then a layout or only the display list), and restyles in full where
+  the page would (a resize, a sheet change, `@container`, an overflowed log, an incremental
+  restyle that gives up). Tests `an_animating_frame_is_restyled_incrementally`,
+  `a_frame_hide_and_a_starting_style_show_end_incrementally`,
+  `a_frame_script_change_restyles_the_frame_incrementally` (new counters
+  `DebugCounters::frame_restyles` / `frame_incremental_restyles`, and
+  `View::debug_check_frames`, which compares each frame's kept styles and layout with a full
+  cascade and a layout from scratch). Left: a frame's layout still runs in full (its cache
+  shapes text only, no block reuse); `:hover`, `:active` and focus changes, images and fonts
+  still restyle a frame in full; the restyle fuzzers do not cover frames; and there is no cap
+  on frame restyle work per pump beyond the frame count. (Frame transition events already go
+  out under a per-pump budget.)
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
@@ -2831,12 +2841,23 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   creator's own store only, take the creator's origin (opaque stays opaque) and inherit its
   CSP, be checked under `worker-src` -> `child-src` -> `script-src` -> `default-src` with
   `blob:` only by an explicit scheme source, and fire an error event (no run) for a revoked,
-  foreign or forged URL. Also remaining:
-  navigation of a frame to a `blob:` URL by a link or form of the
-  document that owns the blob (links and forms do not follow `blob:`, and a frame navigation
-  does not record the document that started it, so the frame loader takes `blob:` only from
-  the iframe's attribute; supporting it needs the initiator on the navigation and a check
-  that it is the embedding document). Image fetches after `View::stop`: not reproduced. A test now counts transport
+  foreign or forged URL. Frame navigation to `blob:` by a link or form (claude session):
+  done. A frame navigation records the document that started it (the page, or the frame
+  document whose link or form it is). A link with a frame `target`, a link inside the frame
+  and a `GET` form into a frame resolve the URL when the navigation starts, in that
+  document's own store for its origin, under its `frame-src` (`blob:` only by an explicit
+  source) and the embedder's policy; the embedding document's policy is checked again when
+  the frame loads. The frame document inherits from the starting document as
+  `<iframe src=blob:>` does (origin, opaque under a sandbox without `allow-same-origin`, CSP,
+  Referrer Policy, base). A `GET` form goes to the action URL as it is (no query); a `POST`
+  is refused. The view never goes to `blob:` (no target, `_top`, `_blank`, Ctrl or middle
+  click: nothing; a form: `UnsupportedScheme`). Tests: `blob_frame_navigation.rs`, and
+  `blob_frames.rs` `a_link_navigates_a_frame_to_a_blob_url_but_never_the_view` (it replaces
+  `links_never_navigate_a_frame_to_a_blob_url`, which pinned the old behaviour). Left:
+  `<a download href=blob:>` is not a download; hit tests and the context menu now report
+  `blob:` links (opening one in a new view fails like any top-level `blob:` load); a
+  navigation keeps the blob's bytes on the frame slot while it stays (after a revocation too,
+  outside the store's cap; bounded by the frame cap). Image fetches after `View::stop`: not reproduced. A test now counts transport
   starts across a stop with running and queued fetches (more images than the workers, and a
   CSS background) in a page and in a frame, then pumps, paints, resizes and lets the late
   answers in: nothing starts again (`http_images.rs`
@@ -2876,10 +2897,30 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   checks no sheet: a frame never requests a `<link>` added after its build (it asserts that).
   A `<meta>` applies to an image inserted earlier in the same task too (its load starts at the
   next rendering update). Fonts share the wrapper but have no test of their own.
+  Done (claude session): the image cache no longer shows an image already decoded for a new
+  `<img>` (or a background first looked up) once a late `<meta>` `img-src` refuses its URL;
+  the policy in force is asked as for a fetch, and the block is reported once per URL
+  (`csp_late_meta.rs` `a_late_meta_csp_blocks_a_cached_image_for_a_new_element`). An image
+  already shown stays, and so does a background URL looked up before (until a `<base>` change
+  makes the backgrounds be looked up again, which the new policy then blocks). From the
+  security review: the check uses the URL after a mixed-content upgrade (a second `<img>` of
+  an upgraded `http:` image under `img-src https:` was refused) and each redirect hop the
+  fetch followed; an `<img>` that joins a fetch in flight is checked when it joins and does
+  not get the image if refused; a new `<video poster>` goes through the same check (tests in
+  `csp_late_meta.rs`). Also from that review: a cross-origin frame could navigate the frame
+  that embeds it (`_parent` or by name). Now an ancestor frame is navigated only from a
+  same-origin document, as Chrome's `CanNavigate` (`iframes_navigation.rs`
+  `a_cross_origin_frame_cannot_navigate_its_parent_frame`).
   Seen while testing: `iframe_scripts.rs`
   `a_script_a_frame_inserts_cannot_reach_the_page_globals` failed about half the time on a
   loaded machine (one page timer raced the frame's); the page now looks on an interval and the
   test waits for a look after the frame's script.
+  From the review of the image reuse checks: an `<img>` that joins a fetch still in flight is
+  checked against its first URL only (the worker checks each redirect hop when it happens, so
+  only a hop that passed before a late `<meta>` slips through; recheck the joiners' hops in
+  `apply`); `PageImages::reuse_allowed` runs the embedder's `ResourcePolicy`, which may be slow,
+  on the main thread for every reuse; ancestor frame navigation is stricter than Chrome (a
+  frame same-origin with the page cannot navigate its cross-origin parent frame).
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`
