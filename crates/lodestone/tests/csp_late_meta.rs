@@ -425,8 +425,12 @@ fn a_cached_upgraded_image_is_checked_as_it_was_fetched() {
             PAGE,
             200,
             &[HTML, ("Content-Security-Policy", "img-src https:")],
-            stepped("", "<img src=http://a.test/u.png>", &["img('http://a.test/u.png')"])
-                .as_bytes(),
+            stepped(
+                "",
+                "<img src=http://a.test/u.png>",
+                &["img('http://a.test/u.png')"],
+            )
+            .as_bytes(),
         );
         blue_png(&mock, "https://a.test/u.png");
         let mut v = stepped_view(mock);
@@ -488,8 +492,16 @@ fn a_late_meta_csp_refuses_a_new_element_joining_a_fetch_in_flight() {
         assert_eq!(v.pending_subresources(), 1, "still in flight");
         held.open.store(true, Ordering::SeqCst);
         settle(&mut v, None);
-        assert_eq!(pixel(&mut v, 5, 5), BLUE, "the element that started the fetch");
-        assert_ne!(pixel(&mut v, 5, 25), BLUE, "the element that joined after the meta");
+        assert_eq!(
+            pixel(&mut v, 5, 5),
+            BLUE,
+            "the element that started the fetch"
+        );
+        assert_ne!(
+            pixel(&mut v, 5, 25),
+            BLUE,
+            "the element that joined after the meta"
+        );
     })
 }
 
@@ -520,7 +532,11 @@ fn a_late_meta_csp_refuses_a_new_poster_but_keeps_one_shown() {
         press(&mut v);
         settle(&mut v, Some("step 2"));
         let got = blocks(&mut v, 3);
-        assert_eq!(got[..2], [BLUE, BLUE], "the image and the first poster stay");
+        assert_eq!(
+            got[..2],
+            [BLUE, BLUE],
+            "the image and the first poster stay"
+        );
         assert_ne!(got[2], BLUE, "a poster after the meta");
     })
 }
