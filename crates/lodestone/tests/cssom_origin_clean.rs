@@ -527,6 +527,80 @@ fn sandboxed_frames_read_link_sheets_only_with_allow_same_origin() {
     })
 }
 
+/// A fetcher that holds back `https://a.test/same.css` until `open` is set (10 s at most).
+struct Gated(Arc<MockFetcher>, Arc<std::sync::atomic::AtomicBool>);
+
+impl lodestone::Fetcher for Gated {
+    fn fetch(
+        &self,
+        req: &lodestone::FetchRequest,
+        cancel: &lodestone::CancelToken,
+    ) -> Result<lodestone::FetchResponse, lodestone::FetchError> {
+        if req.url.as_str() == "https://a.test/same.css" {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !self.1.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        lodestone::Fetcher::fetch(&*self.0, req, cancel)
+    }
+}
+
+#[test]
+fn a_frames_load_event_waits_for_its_link_sheets() {
+    // The race behind a flaky `sandboxed_frames_read_link_sheets_only_with_allow_same_origin`:
+    // the frame's `onload` ran while its sheet was still on the worker pool and found it
+    // pending. A sheet held back by the server now holds back the frame's `load` event, for
+    // the same-origin frame (which then reads it) and the opaque one (which never does).
+    big_stack(|| {
+        let mock = frame_sheets();
+        let frame = |tag: &str| {
+            format!(
+                r#"<link id=l rel=stylesheet href='https://a.test/same.css'><script>
+                onload=()=>{{try{{console.log('{tag}', document.getElementById('l').sheet.cssRules.length)}}
+                catch(e){{console.log('{tag}', e.name)}}}};
+                </script>"#
+            )
+        };
+        let html = format!(
+            r#"<iframe sandbox="allow-scripts allow-same-origin" srcdoc="{}"></iframe>
+            <iframe sandbox="allow-scripts" srcdoc="{}"></iframe>"#,
+            frame("same-origin"),
+            frame("opaque")
+        );
+        mock.respond(PAGE, 200, &[("Content-Type", "text/html")], html.as_bytes());
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view_with(
+            ViewConfig::default(),
+            ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(Arc::new(Gated(mock.clone(), open.clone()))),
+                policy: None,
+            },
+        );
+        v.set_load_mode(LoadMode::Deferred);
+        v.load_url(PAGE);
+        // The frames run their scripts while the sheets hang: no `load` yet.
+        let held = Instant::now() + Duration::from_millis(300);
+        let mut early = messages(&mut v);
+        while Instant::now() < held {
+            v.pump(Instant::now());
+            early.extend(messages(&mut v));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(early.is_empty(), "{early:?}");
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            sorted(wait(&mut v, 2)),
+            ["opaque SecurityError", "same-origin 2"]
+        );
+    })
+}
+
 fn sorted(mut lines: Vec<String>) -> Vec<String> {
     lines.sort_unstable();
     lines

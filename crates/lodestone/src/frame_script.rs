@@ -483,7 +483,16 @@ impl FrameScript {
         // its own after each run (`View::run_in_page`), under the frame's own policy.
         self.host.schedule_inserted(doc);
         let mut loaded = false;
-        if !self.host.load_fired && !self.host.disabled && self.host.pending_loads() == 0 {
+        // HTML: the document's `<link rel=stylesheet>` sheets delay its `load` event, as its
+        // scripts do. Without this a frame's `onload` could run before a sheet the pool is
+        // still fetching arrived and find it pending (`cssRules` throws `SecurityError`), or
+        // find it there, by a race with the worker. A cache in use counts as pending.
+        let sheets_pending = self.sheets.try_borrow().map_or(1, |s| s.cache.pending());
+        if !self.host.load_fired
+            && !self.host.disabled
+            && self.host.pending_loads() == 0
+            && sheets_pending == 0
+        {
             self.host.load_fired = true;
             self.host.set_ready(doc, lode_js::dom::ReadyState::Complete);
             loaded = true;
