@@ -884,6 +884,27 @@ fn a_frame_s_inline_modules_count_positions_from_its_own_source() {
 }
 
 #[test]
+fn a_srcdoc_frame_s_inline_modules_count_positions_from_its_own_source() {
+    big_stack(|| {
+        let frame = "<p>frame</p>\n\n<b>x</b><script type=module>console.log(new Error().stack.split('\\n')[0].split(':').slice(-2).join(':'))</script>";
+        let mock = page(&format!(
+            "<p>page</p>\n<iframe srcdoc=\"{}\"></iframe>",
+            srcdoc(frame)
+        ));
+        let (_v, events) = run(mock);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events)
+                .iter()
+                .map(|l| l.trim_end())
+                .collect::<Vec<_>>(),
+            ["3:41)"],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
 fn a_detached_image_a_frame_script_creates_is_fetched() {
     // The script's only change is the `src` of an image outside the tree: the frame restyles
     // nothing, but its images are synchronised and the request starts.

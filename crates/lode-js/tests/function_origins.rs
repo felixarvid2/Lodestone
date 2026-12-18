@@ -991,3 +991,18 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
         );
     });
 }
+
+#[test]
+fn a_syntax_error_in_a_parsed_inline_module_has_the_document_position() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        l.js_mut()
+            .add_module_source_at("inline:1", PAGE, "let a = 1;\n  a = * 2;");
+        let r = l
+            .with_script_location(PAGE, false, |l| l.run_module_at("inline:1", PAGE, 5, 9))
+            .unwrap();
+        let message = r.result.unwrap_err().to_string();
+        // `*` is on the second line, column 7 of the document (the first line is moved right).
+        assert!(message.contains("line 6, col 7"), "{message}");
+    });
+}
