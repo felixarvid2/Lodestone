@@ -151,13 +151,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   vertical `<html>`, a vertical box as a flex/grid item, float or `inline-block` or beside
   floats, inline-block in vertical content, text-decoration, text-emphasis, text-shadow,
   `text-overflow: ellipsis`, `line-clamp`, `::first-line`, `initial-letter`, bidi in vertical
-  content, relative inline positioning, and more than 10 000 boxes, 20 000 inline items or
-  100 000 text bytes in one subtree. Selection and find highlights stay horizontal. A vertical
-  box in a horizontal parent is sized with the fallback available size (CSS Writing Modes 4
-  §7.3.1: the containing block's height,
-  or the viewport's when that is indefinite; `auto` and percentages of its `height`, `min-height`
-  and `max-height` resolve against it; ancestors' `max-height` is not consulted); a horizontal
-  box inside a vertical one is not supported yet (backlog part 28).
+  content, relative inline positioning, more than 16 alternating orthogonal levels, and more than
+  10 000 boxes, 20 000 inline items or 100 000 text bytes in one subtree. Selection and find
+  highlights stay horizontal. A vertical box in a horizontal parent is sized with the fallback
+  available size (CSS Writing Modes 4 §7.3.1: the containing block's height, or the viewport's
+  when that is indefinite; `auto` and percentages of its `height`, `min-height` and `max-height`
+  resolve against it; ancestors' `max-height` is not consulted). A horizontal block box inside a
+  vertical block container is laid out as its own horizontal formatting context with the vertical
+  parent's block size (its content width, or the viewport width when indefinite) as the available
+  inline size for `auto` and percentage `width`, its physical size and margins placed in the
+  transposed flow, and nested vertical boxes inside it laid out by the vertical path again.
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,

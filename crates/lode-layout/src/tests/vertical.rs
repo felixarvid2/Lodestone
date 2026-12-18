@@ -611,3 +611,279 @@ fn too_much_vertical_text_falls_back_to_horizontal_layout() {
     // The subtree is over the text budget: the container is laid out horizontally.
     assert!(approx(rect(&t, c).width, 800.0));
 }
+
+// ------------------------------------------------- reverse orthogonal flow (step 4)
+
+fn horizontal_child(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    let mut s = block();
+    s.writing_mode = WritingMode::HorizontalTb;
+    f(&mut s);
+    s
+}
+
+#[test]
+fn a_horizontal_child_is_stacked_by_the_vertical_parent_in_both_modes() {
+    for (mode, x) in [
+        (WritingMode::VerticalLr, 0.0),
+        (WritingMode::VerticalRl, 70.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(120.0);
+                s.height = LPA::Px(100.0);
+            }),
+        );
+        let h = d.el(
+            c,
+            "div",
+            horizontal_child(|s| {
+                s.width = LPA::Px(50.0);
+                s.height = LPA::Px(20.0);
+            }),
+        );
+        let t = d.layout();
+        assert_rect(&t, c, 0.0, 0.0, 120.0, 100.0);
+        // The child's physical width is its block size in the vertical flow, and its
+        // physical height is its own block size (content height).
+        assert_rect(&t, h, x, 0.0, 50.0, 20.0);
+        assert_eq!(get_any(&t, h).style.writing_mode, WritingMode::HorizontalTb);
+    }
+}
+
+#[test]
+fn the_width_of_a_horizontal_child_resolves_against_the_vertical_parent_width() {
+    for (mode, pct_x, auto_x) in [
+        (WritingMode::VerticalLr, 0.0, 100.0),
+        (WritingMode::VerticalRl, 100.0, -100.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(200.0);
+                s.height = LPA::Px(100.0);
+            }),
+        );
+        let pct = d.el(
+            c,
+            "div",
+            horizontal_child(|s| {
+                s.width = LPA::Percent(50.0);
+                s.height = LPA::Px(20.0);
+            }),
+        );
+        let auto = d.el(c, "div", horizontal_child(|s| s.height = LPA::Px(20.0)));
+        let t = d.layout();
+        // 50% of the parent's 200px block size: 100, at the block-start edge.
+        assert_rect(&t, pct, pct_x, 0.0, 100.0, 20.0);
+        // An auto width fills the 200px block size; the second child starts after the first
+        // and overflows the parent.
+        assert_rect(&t, auto, auto_x, 0.0, 200.0, 20.0);
+    }
+}
+
+#[test]
+fn a_horizontal_child_falls_back_to_the_viewport_width_when_the_parent_width_is_indefinite() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(body, "div", vertical(WritingMode::VerticalLr, |_| {}));
+    let h = d.el(
+        c,
+        "div",
+        horizontal_child(|s| {
+            s.width = LPA::Percent(50.0);
+            s.height = LPA::Px(20.0);
+        }),
+    );
+    let t = d.layout();
+    // The parent's width is auto (indefinite): 50% of the 800px viewport width, CSS
+    // Writing Modes 4 section 7.3.1. The parent's auto height fills the viewport height.
+    assert_rect(&t, h, 0.0, 0.0, 400.0, 20.0);
+    assert_rect(&t, c, 0.0, 0.0, 400.0, 600.0);
+}
+
+#[test]
+fn nested_orthogonal_boxes_nest_in_physical_coordinates() {
+    for (mode, outer_x) in [
+        (WritingMode::VerticalLr, 0.0),
+        (WritingMode::VerticalRl, 100.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(200.0);
+                s.height = LPA::Px(150.0);
+            }),
+        );
+        let h = d.el(c, "div", horizontal_child(|s| s.width = LPA::Px(100.0)));
+        let e = d.el(
+            h,
+            "div",
+            vertical(WritingMode::VerticalLr, |s| {
+                s.width = LPA::Px(30.0);
+                s.height = LPA::Px(40.0);
+            }),
+        );
+        let t = d.layout();
+        assert_rect(&t, c, 0.0, 0.0, 200.0, 150.0);
+        // The horizontal box is 100 wide (its block size in the vertical parent) and 40 tall
+        // (the vertical child's physical height).
+        assert_rect(&t, h, outer_x, 0.0, 100.0, 40.0);
+        assert_rect(&t, e, outer_x, 0.0, 30.0, 40.0);
+        assert_eq!(get_any(&t, e).style.writing_mode, WritingMode::VerticalLr);
+    }
+}
+
+#[test]
+fn margins_and_padding_of_a_horizontal_child_map_through_the_vertical_mode() {
+    for (mode, x) in [
+        (WritingMode::VerticalLr, 10.0),
+        (WritingMode::VerticalRl, 127.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(200.0);
+                s.height = LPA::Px(100.0);
+            }),
+        );
+        let h = d.el(
+            c,
+            "div",
+            horizontal_child(|s| {
+                s.width = LPA::Px(50.0);
+                s.height = LPA::Px(20.0);
+                s.margin.left = LPA::Px(10.0);
+                s.margin.right = LPA::Px(20.0);
+                s.margin.top = LPA::Px(5.0);
+                s.margin.bottom = LPA::Px(15.0);
+                s.padding.top = lode_css::LengthPercentage::Px(7.0);
+                s.padding.left = lode_css::LengthPercentage::Px(3.0);
+            }),
+        );
+        let t = d.layout();
+        // 50 x 20 content, plus the 3 and 7 padding; 10 and 20 to the sides, 5 and 15
+        // above and below (physical axes of the horizontal child).
+        assert_rect(&t, h, x, 5.0, 53.0, 27.0);
+        let dims = get_any(&t, h).dimensions;
+        assert!(approx(dims.content.x, x + 3.0) && approx(dims.content.y, 12.0));
+        assert!(approx(dims.content.width, 50.0) && approx(dims.content.height, 20.0));
+        assert!(approx(dims.margin.left, 10.0) && approx(dims.margin.right, 20.0));
+        // The parent's inline axis is physical y: the extra inline space fills the
+        // inline-end (bottom) margin (CSS 2.1 section 10.3.3): 100 - 5 - 27.
+        assert!(approx(dims.margin.top, 5.0) && approx(dims.margin.bottom, 68.0));
+        assert!(approx(dims.padding.top, 7.0) && approx(dims.padding.left, 3.0));
+    }
+}
+
+#[test]
+fn the_block_axis_margins_of_horizontal_children_collapse() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(100.0);
+        }),
+    );
+    let a = d.el(
+        c,
+        "div",
+        horizontal_child(|s| {
+            s.width = LPA::Px(50.0);
+            s.height = LPA::Px(20.0);
+            s.margin.right = LPA::Px(10.0);
+        }),
+    );
+    let b = d.el(
+        c,
+        "div",
+        horizontal_child(|s| {
+            s.width = LPA::Px(30.0);
+            s.height = LPA::Px(20.0);
+            s.margin.left = LPA::Px(25.0);
+        }),
+    );
+    let t = d.layout();
+    // The margins between the siblings (10 and 25) collapse to 25: the second starts at
+    // 50 + 25 = 75; the parent keeps its specified 200px width.
+    assert_rect(&t, c, 0.0, 0.0, 200.0, 100.0);
+    assert_rect(&t, a, 0.0, 0.0, 50.0, 20.0);
+    assert_rect(&t, b, 75.0, 0.0, 30.0, 20.0);
+}
+
+#[test]
+fn horizontal_inline_content_in_a_vertical_parent_lays_out_horizontally() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(WritingMode::VerticalRl, |s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(100.0);
+            s.font_size = 16.0;
+        }),
+    );
+    let h = d.el(
+        c,
+        "div",
+        horizontal_child(|s| {
+            s.width = LPA::Px(100.0);
+            s.font_size = 16.0;
+        }),
+    );
+    d.text(h, "aa");
+    let t = d.layout();
+    let hb = get_any(&t, h);
+    assert!(!hb.lines.is_empty());
+    assert!(hb.lines.iter().all(|l| !l.vertical));
+    assert!(hb.lines[0].fragments.iter().all(|f| f.vertical.is_none()));
+    // The horizontal box sits at the block-start (right) edge, 16px tall (one line).
+    let r = hb.dimensions.border_box();
+    assert!(approx(r.x, 100.0) && approx(r.y, 0.0));
+    assert!(approx(r.width, 100.0) && approx(r.height, 19.2));
+}
+
+#[test]
+fn a_horizontal_child_too_deep_in_alternating_modes_falls_back_to_horizontal_layout() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", vertical(WritingMode::VerticalLr, |_| {}));
+    let mut parent = outer;
+    let mut mode = WritingMode::HorizontalTb;
+    // One more alternating change than the limit.
+    for _ in 0..=crate::vertical::MAX_VERTICAL_DEPTH {
+        let style = if mode.is_vertical() {
+            vertical(mode, |s| s.width = LPA::Px(10.0))
+        } else {
+            horizontal_child(|s| {
+                s.width = LPA::Px(10.0);
+                s.height = LPA::Px(10.0);
+            })
+        };
+        parent = d.el(parent, "div", style);
+        mode = if mode.is_vertical() {
+            WritingMode::HorizontalTb
+        } else {
+            WritingMode::VerticalLr
+        };
+    }
+    let t = d.layout();
+    // The outer vertical box is laid out horizontally (as wide as the viewport).
+    assert!(approx(rect(&t, outer).width, 800.0));
+}

@@ -142,3 +142,22 @@ fn an_orthogonal_box_is_sized_by_the_fallback_available_size() {
     assert!(dark(&f, 110, 135) && dark(&f, 110, 235));
     assert!(!dark(&f, 95, 200) && !dark(&f, 125, 200));
 }
+
+#[test]
+fn a_horizontal_box_inside_a_vertical_container_paints_at_the_block_start() {
+    for (mode, x, out_x) in [
+        ("vertical-lr", 25u32, 70u32),
+        ("vertical-rl", 125u32, 60u32),
+    ] {
+        let f = render(&format!(
+            "<!DOCTYPE html><style>{BASE} #p{{writing-mode:{mode};width:150px;height:80px}}\
+             #c{{width:50px;height:20px;background:#000}}</style>\
+             <div id=p><div id=c></div></div>"
+        ));
+        // The 50x20 horizontal child sits at the block-start edge (left for vertical-lr,
+        // right for vertical-rl) and 0..20 tall.
+        assert!(dark(&f, x, 10), "{mode}: expected ink at {x},10");
+        assert!(!dark(&f, out_x, 10), "{mode}: unexpected ink at {out_x},10");
+        assert!(!dark(&f, x, 40), "{mode}: unexpected ink at {x},40");
+    }
+}

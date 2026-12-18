@@ -990,6 +990,9 @@ pub(crate) struct BlockLayout<'a, T> {
     /// The height of the initial containing block: the inline size an auto-height vertical box
     /// takes when its containing block has no definite height (see [`crate::vertical`]).
     pub icb_height: f32,
+    /// The width of the initial containing block: the fallback available inline size of a
+    /// horizontal box inside a vertical container whose block size is indefinite.
+    pub icb_width: f32,
     /// Greater than 0 while the transposed copy of a vertical box is laid out: the block cache
     /// is bypassed (its entries are keyed by boxes of the real tree).
     pub vertical_depth: Cell<u32>,
@@ -1057,12 +1060,12 @@ pub(crate) fn resolve_size(v: &LengthPercentageAuto, base: Option<f32>) -> Optio
 /// Horizontal box model (CSS 2.1 §10.3.3): returns content x, width and the
 /// horizontal edges (padding, border, margin) as (left, right) pairs.
 #[derive(Clone, Copy)]
-struct Horizontal {
-    content_x: f32,
-    width: f32,
-    padding: (f32, f32),
-    border: (f32, f32),
-    margin: (f32, f32),
+pub(crate) struct Horizontal {
+    pub(crate) content_x: f32,
+    pub(crate) width: f32,
+    pub(crate) padding: (f32, f32),
+    pub(crate) border: (f32, f32),
+    pub(crate) margin: (f32, f32),
 }
 
 /// A `width`/`height`-like value as a content-box size: `border-box` sizes lose the
@@ -1255,7 +1258,7 @@ pub(crate) fn solve_width(
 /// width is computed as if unconstrained; when it exceeds `max-width` the algorithm
 /// runs again with `width: max-width`, and when the result is below `min-width` again
 /// with `width: min-width` (so `min-width` wins over `max-width`).
-fn horizontal(
+pub(crate) fn horizontal(
     style: &ComputedStyle,
     cb: ContainingBlock,
     flow: Flow,

@@ -3992,12 +3992,18 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   height as the fallback available size when that is indefinite (before, percentages became
   `auto`); layout tests in `tests/vertical.rs`, pixel test in `lodestone/tests/vertical_flow.rs`.
   Deviation: the ancestors' `max-height` is not consulted for the fallback.
-- [ ] Orthogonal flows, step 4: a horizontal box inside a vertical block container (the reverse
+- [x] Orthogonal flows, step 4: a horizontal box inside a vertical block container (the reverse
   orthogonal flow, `vertical::eligible` rejects it today): lay the horizontal child out as its own
   formatting context with the vertical parent's block size (its width) as the fallback available
   size for `auto` and percentage `width`, and place it in the transposed flow by its physical size
   and margins. Layout tests for both modes, nested orthogonal boxes and a pixel test; update
   `docs/features.toml` and the roadmap.
+  Done: a horizontal block child inside a vertical block container is laid out in physical
+  coordinates with the parent's block size (the viewport width when indefinite) as its available
+  inline size, its edges mapped through the parent's mode, and placed in the transposed flow;
+  nested vertical boxes inside it use the vertical path again. Caps: at most 16 alternating
+  orthogonal levels (`MAX_VERTICAL_DEPTH`). Tests: `tests/vertical.rs`, pixel test in
+  `lodestone/tests/vertical_flow.rs`.
 - [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as
