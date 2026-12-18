@@ -34,6 +34,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use boa_engine::object::{FunctionObjectBuilder, builtins::JsWeakMap};
 use boa_engine::property::{Attribute, PropertyDescriptor};
 use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string};
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
@@ -41,6 +42,65 @@ use lode_dom::{Document, Namespace, NodeData, NodeId};
 
 use super::events::{self, Cb, Listener, MAX_LISTENERS_TOTAL, Origin, Recv, Tk};
 use super::{Builder, Shared, illegal, read};
+
+/// Only compiled content attributes have a host-provided source. The key is the
+/// function itself, so a saved handler keeps its text across attribute changes
+/// and a discarded one stays collectible. Allocate the map on first compilation.
+struct HandlerSources(JsWeakMap);
+
+/// Install before page code can save or change the intrinsic. No own property
+/// on the handler, and both String(handler) and a borrowed toString work.
+pub(super) fn install_to_string(ctx: &mut Context) -> JsResult<()> {
+    let proto = ctx.intrinsics().constructors().function().prototype();
+    let original = proto
+        .get(js_string!("toString"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?;
+    let method = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_copy_closure_with_captures(
+            |this, args, original: &JsObject, ctx| {
+                if let Some(key) = this.as_object()
+                    && let Some(map) = ctx.get_data::<HandlerSources>().map(|s| s.0.clone())
+                {
+                    let source = map.get(&key, ctx)?;
+                    if !source.is_undefined() {
+                        return Ok(source);
+                    }
+                }
+                original.call(this, args, ctx)
+            },
+            original,
+        ),
+    )
+    .name(js_string!("toString"))
+    .length(0)
+    .build();
+    proto.define_property_or_throw(
+        js_string!("toString"),
+        PropertyDescriptor::builder()
+            .value(method)
+            .writable(true)
+            .enumerable(false)
+            .configurable(true),
+        ctx,
+    )?;
+    Ok(())
+}
+
+fn remember_source(ctx: &mut Context, function: &JsObject, ty: &str, body: &str) -> JsResult<()> {
+    let sources = match ctx.get_data::<HandlerSources>() {
+        Some(sources) => sources.0.clone(),
+        None => {
+            let map = JsWeakMap::new(ctx);
+            ctx.insert_data(HandlerSources(map.clone()));
+            map
+        }
+    };
+    let text = JsString::from(format!("function on{ty}(event) {{\n{body}\n}}"));
+    sources.set(function, text.into(), ctx)?;
+    Ok(())
+}
 
 /// The events that have `on*` handlers here (the ones the host dispatches).
 pub const HANDLER_EVENTS: &[&str] = &[
@@ -375,12 +435,13 @@ pub(super) fn ensure_for_dispatch(shared: &Rc<Shared>, recv: &Recv, ty: &str) {
 /// when the handler is `null` or could not be compiled.
 /// Outside a dispatch (the IDL getter) a compile error goes to the host only, muted when the
 /// attribute's origin is not the page's: there is no driver here to dispatch the `ErrorEvent`.
-pub(super) fn resolve(
+fn resolve(
     shared: &Rc<Shared>,
     ctx: &mut Context,
     cell: &Gc<GcRefCell<HandlerValue>>,
+    ty: &str,
 ) -> JsResult<Option<JsObject>> {
-    match resolve_for_dispatch(shared, ctx, cell)? {
+    match resolve_for_dispatch(shared, ctx, cell, ty)? {
         Ok(f) => Ok(f),
         Err((error, origin)) => {
             let message = if origin.0.as_ref().is_some_and(|l| !l.muted) {
@@ -405,6 +466,7 @@ pub(super) fn resolve_for_dispatch(
     shared: &Rc<Shared>,
     ctx: &mut Context,
     cell: &Gc<GcRefCell<HandlerValue>>,
+    ty: &str,
 ) -> JsResult<Result<Option<JsObject>, (JsValue, Origin)>> {
     let value = cell.borrow().clone();
     match &value {
@@ -417,7 +479,10 @@ pub(super) fn resolve_for_dispatch(
                 Err(_) => HandlerValue::None,
             };
             Ok(match compiled {
-                Ok(f) => Ok(Some(f)),
+                Ok(f) => {
+                    remember_source(ctx, &f, ty, src)?;
+                    Ok(Some(f))
+                }
                 Err(None) => Ok(None),
                 Err(Some(error)) => Err((error, origin.clone())),
             })
@@ -501,8 +566,7 @@ const LOCATED_FUNCTION: &str = "({ anonymous: ";
 /// from the head's `function` to the tail's first `}`: the whole body is then inside the function,
 /// which is otherwise an ordinary non-strict function of the global scope, like the one `Function`
 /// made. Evaluating that statement creates the function and runs no page code (an object
-/// literal's own data property). `toString` shows the wrapper's source (with the padding) rather
-/// than `Function`'s.
+/// literal's own data property). [`remember_source`] hides the wrapper and padding.
 fn compile_located(
     ctx: &mut Context,
     src: &str,
@@ -688,7 +752,7 @@ fn read_handler(
     let cell = events::read_list(shared, recv, |l| handler_cell(l, ty));
     match cell {
         None => Ok(JsValue::null()),
-        Some(c) => Ok(resolve(shared, ctx, &c)?.map_or_else(JsValue::null, JsValue::from)),
+        Some(c) => Ok(resolve(shared, ctx, &c, ty)?.map_or_else(JsValue::null, JsValue::from)),
     }
 }
 
