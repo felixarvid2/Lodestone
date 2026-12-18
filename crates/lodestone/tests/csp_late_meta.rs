@@ -238,7 +238,7 @@ fn a_late_meta_csp_blocks_the_pages_later_images_sheets_and_frames() {
 }
 
 #[test]
-fn a_late_meta_csp_blocks_a_frame_documents_later_images_and_frames() {
+fn a_late_meta_csp_blocks_a_frame_documents_later_images_sheets_and_frames() {
     big_stack(|| {
         let mut wrong = Vec::new();
         for (meta, skip) in CASES {
@@ -254,23 +254,9 @@ fn a_late_meta_csp_blocks_a_frame_documents_later_images_and_frames() {
                  </script>"
             );
             let (paths, mut v) = run(&html, "f/");
-            // A frame collects its sheets again only after a CSSOM change, and fetches no
-            // network sheet after its build (`frame_script::FrameSheets`): a `<link>` it adds
-            // later is never requested, policy or not, so sheets are left out here.
-            let sheets: Vec<_> = paths
-                .iter()
-                .filter(|p| p.ends_with(".css") && !p.contains("before"))
-                .collect();
-            assert!(
-                sheets.is_empty(),
-                "a frame fetched a later sheet: {sheets:?}"
-            );
-            let paths: Vec<_> = paths.into_iter().filter(|p| !p.ends_with(".css")).collect();
-            let want: Vec<_> = expected("f/", skip)
-                .into_iter()
-                .filter(|p| !p.ends_with(".css"))
-                .collect();
-            if paths != want {
+            // A frame collects its sheets again after its scripts change them, as the page
+            // does: the later sheets follow the policy in force too.
+            if paths != expected("f/", skip) {
                 wrong.push(format!("{meta:?}: requested {paths:?}"));
             }
             if pixel(&mut v, 5, 5) != BLUE {

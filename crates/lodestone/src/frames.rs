@@ -64,7 +64,11 @@
 //! [`crate::View::pending_subresources`] and `View::stop` gives them up (the frame keeps what it
 //! shows). A page that goes away cancels its fetches. The frame's own `<link rel=stylesheet>`
 //! sheets and `@import`s load on the embedder thread (`data:`, `file:` and, within the budget,
-//! `http(s)`) in both modes.
+//! `http(s)`) in both modes, also those its scripts insert later: a `<style>` or `<link>`
+//! inserted, removed or changed, or a CSSOM change, makes the frame collect its author sheets
+//! again at its next refresh, as the page does (see `FrameDoc::collect_sheets`). Deviation from
+//! the page: there is no worker path for a frame's sheets, so an inserted `http(s)` link is
+//! fetched inline within what is left of that synchronisation's budget (none left: it fails).
 //!
 //! Navigation (part 2): a click on an `<a href>` inside a frame (see [`FrameLink`], and
 //! `View::activate_frame_link` for the rules) navigates by its `target`: none, `_self` or an
@@ -3754,10 +3758,7 @@ impl FrameDoc {
             self.dpr = cx.env.dpr;
         }
         // A CSSOM mutation of a link sheet: the author sheets are collected again.
-        let sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
-        if sheets_changed {
-            self.collect_sheets(cx.env);
-        }
+        let mut sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
         // The document's changes (by its scripts, and the pointer or focus state its log
         // records) since the last refresh.
         let mut batch = self
@@ -3774,6 +3775,12 @@ impl FrameDoc {
         let mutated = batch.overflowed || !batch.records.is_empty();
         if mutated {
             self.dirty.absorb(&self.document, &self.styles, &batch);
+        }
+        // A `<style>` or `<link>` inserted, removed or changed, or adopted sheets changed
+        // (the dirty set's sheet bit, as for the page): the author sheets are collected again.
+        sheets_changed |= self.dirty.sheets_dirty();
+        if sheets_changed {
+            self.collect_sheets(cx);
         }
         let full = resized || std::mem::take(&mut self.restyle) || sheets_changed;
         // As on the page: a script may have inserted an `<img>`, changed a source (a `blob:`
@@ -4007,9 +4014,13 @@ impl FrameDoc {
     }
 
     /// Collects the author sheets again from the document and the frame's own sheet cache (the
-    /// CSSOM's replacement text included; links no longer in the document lose theirs). No
-    /// network fetch is started: a sheet not fetched at the build has no text.
-    fn collect_sheets(&mut self, env: &FrameEnv) {
+    /// CSSOM's replacement text included; links no longer in the document lose theirs), under
+    /// the same checks as at the build: the build-time CSP for `<style>` elements (as the page),
+    /// the policy in force (its `<meta>` cell, updated by `refresh`) for links, the frame's
+    /// origin, `blob:` store and caps. A sheet not in the cache loads as at the build: inline,
+    /// within what is left of the synchronisation's [`FETCH_BUDGET`] (none left: it fails).
+    fn collect_sheets(&mut self, cx: &SyncCx<'_>) {
+        let env = cx.env;
         let mut sheets = self.sheets.borrow_mut();
         self.author = stylesheets::author_sheets(
             &self.document,
@@ -4024,7 +4035,7 @@ impl FrameDoc {
                 csp: &self.csp,
             },
             &mut sheets.cache,
-            stylesheets::FetchMode::Inline(Duration::ZERO),
+            stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO)),
         )
         .sheets;
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());

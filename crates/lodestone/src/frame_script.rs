@@ -77,8 +77,7 @@ pub(crate) struct FrameSheets {
     /// links and author sheets resolve against for the life of the frame document. It is not
     /// updated when a script later inserts or changes a `<base>`: the frame keeps resolving
     /// `<link href>` (and the cache keys the CSSOM reads and replaces) against this URL, so a
-    /// changed `<base>` never makes a link name another sheet (and the frame fetches no network
-    /// sheet after its build either way).
+    /// changed `<base>` never makes a link name another sheet.
     base: Url,
     origin: Origin,
     /// A CSSOM mutation gave a link sheet new text: the frame collects its author sheets again
