@@ -4063,7 +4063,10 @@ impl FrameDoc {
         )
         .0;
         if self.layout != expected {
-            return Err("the kept layout differs from a layout from scratch".into());
+            return Err(format!(
+                "the kept layout differs from a layout from scratch: {}",
+                crate::first_debug_difference(&self.layout, &expected)
+            ));
         }
         Ok(())
     }
