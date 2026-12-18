@@ -1911,9 +1911,9 @@ document. Rules:
   takes the same path: the URL resolves when the source is tried (at `load()` or first use),
   not when the object is constructed, so one revoked in between fails, and so does a forged
   one.
-- Frames (`<iframe src=blob:...>`, `lodestone::frames::load_blob`): only the iframe's own
-  `src` attribute, which only the document holding the iframe can set (no document reaches
-  another's DOM), may name a `blob:` URL. It resolves when the frames are synchronised (the
+- Frames (`<iframe src=blob:...>`, `lodestone::frames::load_blob`): the iframe's own `src`
+  attribute, which only the document holding the iframe can set (no document reaches
+  another's DOM), may name a `blob:` URL (for links and forms see the next item). It resolves when the frames are synchronised (the
   rendering update after the attribute changed), synchronously on the embedder thread, in
   the store of the document that holds the iframe (the page's, or a frame document's own for
   its nested frames), for that document's origin, after its CSP (`frame-src`, else
@@ -1963,13 +1963,12 @@ document. Rules:
   view itself never goes to `blob:`: a link without a frame target, `_blank`, Ctrl or a
   middle click does nothing, and such a form is refused (`UnsupportedScheme`). Script
   navigation of a frame (`location`) is not supported at all.
-- Navigation: links and forms never follow `blob:` (`followable` allows `http(s)` and
-  `file:`, the form planner those and `about:blank`), and a navigation of a frame (a link's `target`, a form) never
-  resolves a `blob:` URL (the frame loader takes `blob:` only from the attribute), because a
-  frame navigation does not record the document that started it and resolving in the
-  embedding document's store would let a child's link reach its parent's URLs. Navigation of
-  the view to `blob:` is refused (`check_request` refuses the scheme for `Document`; the
-  navigation rule is "refused entirely"), and so are workers (not implemented).
+- Navigation: links and forms follow `blob:` only into a frame (previous item). A frame
+  navigation records the document that started it, so the URL resolves in that document's
+  own store, never the embedding document's (a child's link cannot reach its parent's URLs).
+  Navigation of the view to `blob:` is refused (`check_request` refuses the scheme for
+  `Document`; the navigation rule is "refused entirely"), and so are workers (not
+  implemented).
 - A view without a transport has no `blob:` URLs: no document there has a tuple origin
   (`load_html` commits an opaque origin, `file:` origins are opaque, `http(s)` needs the
   fetcher), so `URL.createObjectURL` throws `SecurityError` and no loader has a URL to

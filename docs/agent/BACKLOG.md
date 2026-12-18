@@ -2845,7 +2845,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `blob_frames.rs` `a_link_navigates_a_frame_to_a_blob_url_but_never_the_view` (it replaces
   `links_never_navigate_a_frame_to_a_blob_url`, which pinned the old behaviour). Left:
   `<a download href=blob:>` is not a download; hit tests and the context menu now report
-  `blob:` links (opening one in a new view fails like any top-level `blob:` load). Image fetches after `View::stop`: not reproduced. A test now counts transport
+  `blob:` links (opening one in a new view fails like any top-level `blob:` load); a
+  navigation keeps the blob's bytes on the frame slot while it stays (after a revocation too,
+  outside the store's cap; bounded by the frame cap). Image fetches after `View::stop`: not reproduced. A test now counts transport
   starts across a stop with running and queued fetches (more images than the workers, and a
   CSS background) in a page and in a frame, then pumps, paints, resizes and lets the late
   answers in: nothing starts again (`http_images.rs`
@@ -2889,7 +2891,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `<img>` (or a background first looked up) once a late `<meta>` `img-src` refuses its URL;
   the policy in force is asked as for a fetch, and the block is reported once per URL
   (`csp_late_meta.rs` `a_late_meta_csp_blocks_a_cached_image_for_a_new_element`). An image
-  already shown, and a background URL looked up before, stay.
+  already shown stays, and so does a background URL looked up before (until a `<base>` change
+  makes the backgrounds be looked up again, which the new policy then blocks).
   Seen while testing: `iframe_scripts.rs`
   `a_script_a_frame_inserts_cannot_reach_the_page_globals` failed about half the time on a
   loaded machine (one page timer raced the frame's); the page now looks on an interval and the
