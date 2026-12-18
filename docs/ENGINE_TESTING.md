@@ -90,7 +90,8 @@ per file (`autotests = false` and a single `[[test]] name = "integration"` in th
 `tests/*.rs` file stays where it is and is a module of `tests/integration.rs`
 (`#[path = "foo.rs"] mod foo;`, sorted). A new test file must be added there;
 `every_test_file_is_a_module` fails otherwise. Run one file's tests with
-`cargo test -p lodestone --test integration foo::`. The tests of all files share one process, so a
+`cargo test -p lodestone --test integration foo::` (a substring filter: `keyboard::` also runs
+`iframes_keyboard::`). The tests of all files share one process, so a
 test that changes process-wide state (environment variables, the panic hook, the working
 directory) must restore it and must not run in parallel with tests that read it.
 

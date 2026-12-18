@@ -8,7 +8,7 @@ Last updated: 2026-12-17
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
   Networking remains opt-in in the shell.
 - **M4 (scripted basics)** passes both application tests with scripting enabled.
-  On 2026-12-14, `cargo test -p lodestone --test dom_events` exercised the vanilla and
+  On 2026-12-14, `cargo test -p lodestone --test integration dom_events::` exercised the vanilla and
   routed task lists through the public input API. The tests verify DOM state and pixels.
   JavaScript remains opt-in and runs in process. The rest of the M4 exit test in
   [COMPETITIVE_ENGINE_PLAN.md](COMPETITIVE_ENGINE_PLAN.md) (test262 and WPT through WebDriver
