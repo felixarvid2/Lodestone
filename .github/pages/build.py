@@ -138,12 +138,15 @@ def package_name(crate_dir):
 
 
 def test_index(repo):
-    """Map integration-test file stem -> crate package name (cargo does not print the crate)."""
+    """Map integration-test file stem -> crate package name (cargo does not print the crate).
+
+    A stem several crates share (each crate's `tests/integration.rs`) maps to None."""
     idx = {}
     for pattern_dir in glob.glob(os.path.join(repo, "crates", "*")) + [os.path.join(repo, "shell")]:
         name = package_name(pattern_dir)
         for f in glob.glob(os.path.join(pattern_dir, "tests", "*.rs")):
-            idx[os.path.splitext(os.path.basename(f))[0].replace("-", "_")] = name
+            stem = os.path.splitext(os.path.basename(f))[0].replace("-", "_")
+            idx[stem] = name if idx.get(stem, name) == name else None
     return idx
 
 
@@ -162,11 +165,15 @@ def parse_cargo_test(text, index=None):
         # "Running unittests src/lib.rs (target/debug/deps/lode_css-1a2b)"
         m = re.match(r"^\s*Running .*?\((.*)\)$", line)
         if m:
+            previous = package
             package = crate_from_binary(m.group(1))
             src = re.match(r"^\s*Running (?:unittests )?(\S+)", line)
             if src and "tests/" in src.group(1).replace("\\", "/"):
                 stem = os.path.splitext(os.path.basename(src.group(1)))[0].replace("-", "_")
-                package = index.get(stem, package)
+                if stem in index:
+                    # A shared stem (tests/integration.rs): cargo runs a package's integration
+                    # tests right after its unit tests, so it belongs to the package before it.
+                    package = index[stem] or previous or package
             continue
         m = re.match(r"^\s*Doc-tests (\S+)", line)
         if m:

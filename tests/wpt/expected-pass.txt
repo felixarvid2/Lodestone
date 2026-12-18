@@ -1,5 +1,5 @@
 # WPT CSS reftests that pass (see crates/lodestone/tests/wpt_css.rs). Regenerate with
-# LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture
+# LODE_WPT_UPDATE=1 cargo test -p lodestone --test integration wpt_css:: -- --nocapture
 css/CSS2/abspos/abspos-containing-block-initial-004a.xht
 css/CSS2/abspos/abspos-containing-block-initial-004b.xht
 css/CSS2/abspos/abspos-containing-block-initial-004c.xht

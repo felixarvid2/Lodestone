@@ -82,6 +82,18 @@ class CargoOutput(unittest.TestCase):
         self.assertEqual(t["crates"]["lode-html"]["passed"], 1)
         self.assertEqual(t["failures"], ["selector::tests::broken"])
 
+    def test_shared_integration_stem(self):
+        text = "".join(
+            f"     Running unittests src/lib.rs (target/debug/deps/{c}-0123456789abcdef)\n"
+            f"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured\n"
+            f"     Running tests/integration.rs (target/debug/deps/integration-0123456789abcdef)\n"
+            f"test result: ok. {n} passed; 0 failed; 0 ignored; 0 measured\n"
+            for c, n in (("lode_css", 5), ("lodestone", 9)))
+        t = build.parse_cargo_test(text, {"integration": None})
+        self.assertEqual(t["crates"]["lode-css"]["passed"], 6)
+        self.assertEqual(t["crates"]["lodestone"]["passed"], 10)
+        self.assertEqual(build.test_index(REPO).get("integration", None), None)
+
     def test_html5lib_line(self):
         t = build.parse_cargo_test(self.text)
         self.assertEqual(t["html5lib"], {"passed": 1325, "failed": 0, "skipped": 546})
