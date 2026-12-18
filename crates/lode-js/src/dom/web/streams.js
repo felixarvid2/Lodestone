@@ -629,12 +629,23 @@
             return stream;
         }
     }
-    class CountQueuingStrategy{
-        constructor({highWaterMark}){this.highWaterMark=+highWaterMark}
-        size(){return 1}
+    function strategy(target,kind,init){
+        const value=init?.highWaterMark;
+        if(value===undefined)throw new Type("Missing highWaterMark");
+        remember(target,kind,+value);
     }
-    class ByteLengthQueuingStrategy extends CountQueuingStrategy{
-        size(value){return value.byteLength}
+    // The size functions can be passed independently of their receivers.
+    const countSize={size(){return 1}}.size;
+    const byteSize={size(value){return value.byteLength}}.size;
+    class CountQueuingStrategy{
+        constructor(init){strategy(this,CountQueuingStrategy,init)}
+        get highWaterMark(){return slot(this,CountQueuingStrategy).data}
+        get size(){slot(this,CountQueuingStrategy);return countSize}
+    }
+    class ByteLengthQueuingStrategy{
+        constructor(init){strategy(this,ByteLengthQueuingStrategy,init)}
+        get highWaterMark(){return slot(this,ByteLengthQueuingStrategy).data}
+        get size(){slot(this,ByteLengthQueuingStrategy);return byteSize}
     }
     const bytes=C.blobBytes;
     share(C.BlobPrototype,"stream",{__proto__:null,writable:true,configurable:true,value:function stream(){

@@ -71,6 +71,24 @@ fn button_invokers_and_custom_commands() {
     );
 }
 #[test]
+fn regression_queue_strategies() {
+    check(
+        r###"
+const C=CountQueuingStrategy,B=ByteLengthQueuingStrategy;
+for(const K of [C,B])throws("TypeError",()=>new K({}));
+const q=new B({highWaterMark:"4"}),c=new C({highWaterMark:0});
+ok(!(q instanceof C)&&c.highWaterMark===0&&!Reflect.set(q,"highWaterMark",0),"slots");
+throws("TypeError",()=>Object.getOwnPropertyDescriptor(B.prototype,"size").get.call(c));
+const size=q.size;
+ok(size===new B({highWaterMark:1}).size&&size(new Uint8Array(3))===3,"shared");
+let controller;
+new ReadableStream({start(x){controller=x;x.enqueue(new Uint8Array(3))}},q);
+ok(controller.desiredSize===1,"pressure");
+"###,
+    );
+}
+
+#[test]
 fn xpath_snapshot_iterator_and_predicates() {
     check(
         r###"
