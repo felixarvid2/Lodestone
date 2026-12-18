@@ -157,7 +157,23 @@
         }
         return math(CSSMathSum,"sum",result);
     }
+    // Compare the expression tree itself. Equivalent conversions can still
+    // have different units, operators or operand order.
+    function equal(a,b){
+        if(a===b)return true;
+        const x=get(magnitudes,a),y=get(magnitudes,b);
+        if(x!==undefined||y!==undefined)return x===y&&a.unit===b.unit;
+        if(a.operator!==b.operator||a.values.length!==b.values.length)return false;
+        for(let i=0;i<a.values.length;i++)if(!equal(a.values[i],b.values[i]))return false;
+        return true;
+    }
     class CSSNumericValue extends CSSStyleValue{
+        equals(...values){
+            if(!cost(this))fail();
+            let same=true;
+            for(let i=0;i<values.length;i++)if(!equal(this,numeric(values[i])))same=false;
+            return same;
+        }
         to(unit){
             const want=spec(unit),v=evaluate(this);
             if(v.type!==want.type)fail();

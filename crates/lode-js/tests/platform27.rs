@@ -160,6 +160,20 @@ ok(p.labels[0]===label,"progress label");label.setAttribute("for","m");ok(meter.
     );
 }
 #[test]
+fn regression_numeric_equality() {
+    check(
+        r###"
+const v=CSS.px(5),x=new CSSMathSum(v,CSS.px(3)),y=new CSSMathSum(CSS.px(5),CSS.px(3));
+ok(x.equals(y,x)&&!x.equals(new CSSMathSum(CSS.px(3),v)),"tree");
+ok(CSS.number(3).equals(3)&&!CSS.px(96).equals(CSS.in(1)),"units");
+v.value=6;ok(!x.equals(y)&&x.equals(),"mutation");
+throws("TypeError",()=>CSSNumericValue.prototype.equals.call({}));
+throws("TypeError",()=>v.equals(0,Symbol()));
+"###,
+    );
+}
+
+#[test]
 fn canvas_filters_shadows_conic_text_and_reset() {
     check(
         r###"
