@@ -1214,41 +1214,129 @@ mod tests {
         if name == "frames" { 20 } else { n }
     }
 
-    #[test]
-    fn targets_survive_generated_inputs() {
-        for (name, f) in TARGETS {
-            let mut rng = Rng::new(0x5eed);
-            for _ in 0..runs_of(name, 300) {
-                let input = match *name {
-                    "css" => generate::css(&mut rng, 2000),
-                    "style_attr" => generate::declarations(&mut rng, 8),
-                    "sniff" => generate::sniff(&mut rng),
-                    "redirects" => generate::redirects(&mut rng),
-                    "url_policy" => generate::url_policy(&mut rng),
-                    "http_headers" => generate::http_headers(&mut rng),
-                    "pipeline" => {
-                        let mut v: Vec<u8> = (0..6).map(|_| rng.next_u32() as u8).collect();
-                        v.extend(generate::html(&mut rng, 2000));
-                        v
-                    }
-                    _ => generate::html(&mut rng, 2000),
-                };
-                f(&input);
-            }
+    /// The generated inputs of `name`, from a seeded stream of its own.
+    fn generated_inputs(name: &str) -> Vec<Vec<u8>> {
+        let mut rng = Rng::new(0x5eed);
+        (0..runs_of(name, 300))
+            .map(|_| match name {
+                "css" => generate::css(&mut rng, 2000),
+                "style_attr" => generate::declarations(&mut rng, 8),
+                "sniff" => generate::sniff(&mut rng),
+                "redirects" => generate::redirects(&mut rng),
+                "url_policy" => generate::url_policy(&mut rng),
+                "http_headers" => generate::http_headers(&mut rng),
+                "pipeline" => {
+                    let mut v: Vec<u8> = (0..6).map(|_| rng.next_u32() as u8).collect();
+                    v.extend(generate::html(&mut rng, 2000));
+                    v
+                }
+                _ => generate::html(&mut rng, 2000),
+            })
+            .collect()
+    }
+
+    /// The random byte strings `name` gets, up to 300 bytes each.
+    fn random_inputs(name: &str) -> Vec<Vec<u8>> {
+        let mut rng = Rng::new(7);
+        (0..runs_of(name, 200))
+            .map(|_| {
+                let len = rng.below(300) as usize;
+                (0..len).map(|_| rng.next_u32() as u8).collect()
+            })
+            .collect()
+    }
+
+    /// Runs target `name` on every `shards`th of `inputs`, starting at `shard`. The slow targets
+    /// are split into shards, each a test of its own, so that they run in parallel.
+    fn survive(name: &str, inputs: Vec<Vec<u8>>, shard: usize, shards: usize) {
+        assert!(shard < shards);
+        let f = target(name).expect("a target of TARGETS");
+        for input in inputs.into_iter().skip(shard).step_by(shards) {
+            f(&input);
         }
     }
 
-    #[test]
-    fn targets_survive_random_bytes() {
-        for (name, f) in TARGETS {
-            let mut rng = Rng::new(7);
-            for _ in 0..runs_of(name, 200) {
-                let len = rng.below(300) as usize;
-                let v: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
-                f(&v);
+    /// For each target in `TARGETS` order, a module with the tests `generated_inputs` and
+    /// `random_bytes`; a target followed by shards (`[s0 = 0, s1 = 1]`) gets one test per shard
+    /// in each instead (`generated_inputs::s0`, ...).
+    macro_rules! survive_tests {
+        ($($name:ident $([$($shard:ident = $i:literal),+])?),+ $(,)?) => {
+            mod survive {
+                $(mod $name {
+                    survive_tests!(@target $name $([$($shard = $i),+])?);
+                })+
+
+                #[test]
+                fn every_target_is_tested_once_in_order() {
+                    let names: Vec<&str> = super::TARGETS.iter().map(|(n, _)| *n).collect();
+                    assert_eq!(names, [$(stringify!($name)),+]);
+                }
             }
-        }
+        };
+        (@target $name:ident) => {
+            #[test]
+            fn generated_inputs() {
+                let name = stringify!($name);
+                super::super::survive(name, super::super::generated_inputs(name), 0, 1);
+            }
+            #[test]
+            fn random_bytes() {
+                let name = stringify!($name);
+                super::super::survive(name, super::super::random_inputs(name), 0, 1);
+            }
+        };
+        (@target $name:ident [$($shard:ident = $i:literal),+]) => {
+            const SHARDS: usize = [$($i),+].len();
+
+            #[test]
+            fn shards_are_numbered_in_order() {
+                assert_eq!([$($i),+], std::array::from_fn::<usize, SHARDS, _>(|i| i));
+            }
+
+            mod generated_inputs {
+                $(#[test]
+                fn $shard() {
+                    let name = stringify!($name);
+                    let inputs = super::super::super::generated_inputs(name);
+                    super::super::super::survive(name, inputs, $i, super::SHARDS);
+                })+
+            }
+
+            mod random_bytes {
+                $(#[test]
+                fn $shard() {
+                    let name = stringify!($name);
+                    let inputs = super::super::super::random_inputs(name);
+                    super::super::super::survive(name, inputs, $i, super::SHARDS);
+                })+
+            }
+        };
     }
+
+    // Every target survives generated inputs and random bytes. The targets that build a page
+    // and check it against a layout or restyle from scratch take seconds per hundred inputs in a
+    // debug build, so their inputs are sharded.
+    survive_tests!(
+        html,
+        xhtml,
+        css,
+        style_attr,
+        pipeline[s0 = 0, s1 = 1, s2 = 2],
+        restyle[s0 = 0, s1 = 1, s2 = 2],
+        relayout[s0 = 0, s1 = 1, s2 = 2, s3 = 3, s4 = 4, s5 = 5],
+        frames[s0 = 0, s1 = 1, s2 = 2],
+        decode,
+        data_url,
+        image_decode,
+        svg,
+        woff2,
+        sniff,
+        redirects,
+        url_policy,
+        http_headers,
+        csp,
+        script[s0 = 0, s1 = 1, s2 = 2],
+    );
 
     #[test]
     fn relayout_exercises_the_layout_cache() {

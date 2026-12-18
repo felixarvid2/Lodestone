@@ -55,6 +55,11 @@ cargo deny check bans licenses sources advisories
 cargo run --release -p lode-fuzz -- all --iterations 5000
 ```
 
+`lodestone`, `lode-css`, `lode-js` and `lode-net` build all files in `tests/` into one test binary,
+`tests/integration.rs`. A new test file `tests/foo.rs` must be added there as
+`#[path = "foo.rs"] mod foo;` in sorted order, or the guard test `every_test_file_is_a_module`
+fails. Run one file's tests with `cargo test -p lodestone --test integration foo::`.
+
 ## Rules
 
 - No Chromium, Blink, CEF, WebKit, system WebView, Servo, Gecko, html5ever, cssparser, selectors or

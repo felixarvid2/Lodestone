@@ -19,5 +19,5 @@ A script-free subset of the web-platform-tests CSS reftests, run by
 - Refresh: `python3 -I tests/wpt/vendor.py --work <empty scratch dir>` (needs `git` and network
   access; the tests and CI never use the network). The selection rules are in the script. Change
   `PINNED` to move to another WPT commit, then run
-  `LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture` and update
+  `LODE_WPT_UPDATE=1 cargo test -p lodestone --test integration wpt_css:: -- --nocapture` and update
   `BASELINE` in the test (only ever up) and the numbers in `docs/ENGINE_TESTING.md`.
