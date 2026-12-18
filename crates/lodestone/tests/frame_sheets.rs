@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lode_net::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, MockFetcher};
-use lodestone::{AllowAll, Engine, EngineConfig, View, ViewConfig, ViewEvent, ViewServices};
+use lodestone::{
+    AllowAll, Engine, EngineConfig, LoadMode, View, ViewConfig, ViewEvent, ViewServices,
+};
 
 const PAGE: &str = "https://a.test/page";
 const FRAME: &str = "https://a.test/frame";
@@ -498,5 +500,122 @@ fn a_frames_link_loads_while_a_sibling_frames_link_hangs() {
             "{:?}",
             begin.elapsed()
         );
+    });
+}
+
+/// A page `html` loaded in `LoadMode::Deferred` through `fetcher` (`mock` serves the page).
+fn deferred(mock: &Arc<MockFetcher>, fetcher: Arc<dyn Fetcher>, html: &str) -> View {
+    mock.respond(PAGE, 200, &[HTML], html.as_bytes());
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = engine.create_view_with(
+        ViewConfig::default(),
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(fetcher),
+            policy: None,
+        },
+    );
+    v.set_load_mode(LoadMode::Deferred);
+    v.load_url(PAGE);
+    v
+}
+
+/// A `srcdoc` frame (100x100 at the top left) whose `#a` is red until `/slow.css` makes it
+/// blue.
+const SLOW_SRCDOC: &str = "<style>body{margin:0}div{width:50px;height:50px;\
+     background:rgb(255,0,0)}</style><link rel=stylesheet href=/slow.css><div id=a></div>";
+
+const FRAME_STYLE: &str =
+    "<style>body{margin:0}iframe{border:0;width:100px;height:100px;display:block}</style>";
+
+fn slow_sheet(delay: Duration) -> (Arc<MockFetcher>, Arc<Slow>) {
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(
+        "https://a.test/slow.css",
+        200,
+        &[CSS],
+        b"#a{background:rgb(0,0,255)}",
+    );
+    let slow = Arc::new(Slow {
+        mock: mock.clone(),
+        delay,
+    });
+    (mock, slow)
+}
+
+#[test]
+fn a_script_inserted_srcdoc_frame_never_waits_for_its_sheets_in_deferred_mode() {
+    big_stack(|| {
+        let (mock, slow) = slow_sheet(Duration::from_millis(1500));
+        let mut v = deferred(
+            &mock,
+            slow,
+            &format!(
+                "{FRAME_STYLE}<body><script>setTimeout(()=>{{\
+                 const f=document.createElement('iframe');\
+                 f.setAttribute('srcdoc','{SLOW_SRCDOC}');\
+                 document.body.append(f);console.log('done')}},50)</script></body>"
+            ),
+        );
+        let begin = Instant::now();
+        let mut longest = Duration::ZERO;
+        let mut seen = Vec::new();
+        loop {
+            let t = Instant::now();
+            v.pump(Instant::now());
+            let shown = pixel(&mut v, 10, 10);
+            longest = longest.max(t.elapsed());
+            seen.extend(messages(&mut v));
+            if shown == BLUE || begin.elapsed() > Duration::from_secs(10) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(seen.iter().any(|m| m == "done"), "{seen:?}");
+        assert!(
+            longest < Duration::from_millis(500),
+            "a pump and render took {longest:?}"
+        );
+        assert!(begin.elapsed() >= Duration::from_millis(1000));
+        assert_eq!(pixel(&mut v, 10, 10), BLUE);
+    });
+}
+
+#[test]
+fn a_frames_pending_sheet_holds_load_finished_and_counts_as_pending() {
+    big_stack(|| {
+        let (mock, slow) = slow_sheet(Duration::from_millis(1500));
+        let mut v = deferred(
+            &mock,
+            slow,
+            &format!("{FRAME_STYLE}<iframe srcdoc=\"{SLOW_SRCDOC}\"></iframe>",),
+        );
+        let begin = Instant::now();
+        let mut pending_seen = false;
+        let mut finished = false;
+        while !finished && begin.elapsed() < Duration::from_secs(10) {
+            v.pump(Instant::now());
+            v.render();
+            for e in v.drain_events() {
+                finished |= matches!(e, ViewEvent::LoadFinished { .. });
+            }
+            if !finished && begin.elapsed() > Duration::from_millis(500) {
+                // The frame is built by now and its sheet is still being fetched.
+                pending_seen |= v.pending_subresources() > 0;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(finished);
+        assert!(pending_seen);
+        assert!(
+            begin.elapsed() >= Duration::from_millis(1000),
+            "{:?}",
+            begin.elapsed()
+        );
+        assert_eq!(v.pending_subresources(), 0);
+        assert_eq!(pixel(&mut v, 10, 10), BLUE);
     });
 }

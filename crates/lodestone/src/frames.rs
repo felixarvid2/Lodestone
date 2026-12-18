@@ -733,6 +733,9 @@ pub(crate) struct FrameDoc {
     /// and its origin: what the frame's scripts may read of its `<link>` sheets (see the
     /// `frame_script` module). Never shared with the page or another frame.
     sheets: std::rc::Rc<std::cell::RefCell<crate::frame_script::FrameSheets>>,
+    /// The generation of the sheet cache in `sheets` (fixed for its life): finds the frame a
+    /// worker's sheet result belongs to without borrowing the cache.
+    sheet_generation: u64,
     images: images::PageImages,
     /// The frame's own `@font-face` faces; its layout uses `fonts.ctx`.
     fonts: fonts::PageFonts,
@@ -1633,7 +1636,10 @@ impl FrameSet {
             .map(|s| {
                 usize::from(s.pending.is_some() || s.arrived.is_some())
                     + s.doc.as_ref().map_or(0, |d| {
-                        d.frames.pending_count() + d.images.pending() + d.fonts.pending()
+                        d.frames.pending_count()
+                            + d.images.pending()
+                            + d.fonts.pending()
+                            + d.sheets.try_borrow().map_or(0, |s| s.cache.pending())
                     })
             })
             .sum()
@@ -1906,22 +1912,22 @@ impl FrameSet {
     }
 
     /// Applies a stylesheet result of a frame document, like [`FrameSet::apply_image`]: a sheet
-    /// that arrived (or failed) makes the frame collect its author sheets again.
-    pub(crate) fn apply_sheet(&mut self, result: stylesheets::SheetResult) -> bool {
+    /// that arrived (or failed) makes the frame collect its author sheets again. `Err` gives the
+    /// result back when the frame's cache is in use (the caller retries it at the next pump).
+    pub(crate) fn apply_sheet(
+        &mut self,
+        result: stylesheets::SheetResult,
+    ) -> Result<bool, Box<stylesheets::SheetResult>> {
         let generation = result.generation();
-        let Some(doc) = self.find_doc(&|d| {
-            d.sheets
-                .try_borrow()
-                .is_ok_and(|s| s.cache.generation() == generation)
-        }) else {
-            return false;
+        let Some(doc) = self.find_doc(&|d| d.sheet_generation == generation) else {
+            return Ok(false);
         };
         let Ok(mut sheets) = doc.sheets.try_borrow_mut() else {
-            return false;
+            return Err(Box::new(result));
         };
         let changed = sheets.cache.apply(result);
         sheets.dirty |= changed;
-        changed
+        Ok(changed)
     }
 
     /// Applies a font result of a frame document, like [`FrameSet::apply_image`]: a registered
@@ -3555,7 +3561,14 @@ impl FrameDoc {
         sheet_net.policy = policy.clone();
         sheet_net.top_level = top_level.cloned();
         sheet_state.borrow_mut().cache.set_net(sheet_net);
-        let mode = stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO));
+        // In `LoadMode::Deferred` (frames fetched on the pool) every `http(s)` sheet goes to the
+        // pool, so building a frame never waits for one (a script can insert a frame at any
+        // time); in `LoadMode::Immediate` the build fetches them inline within the budget.
+        let mode = if env.net.is_some() {
+            stylesheets::FetchMode::Async
+        } else {
+            stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO))
+        };
         let author = stylesheets::author_sheets(
             &document,
             &stylesheets::SheetServices {
@@ -3636,6 +3649,7 @@ impl FrameDoc {
             // Without scripts the document is loaded now (its iframe's `load` event).
             window.iframe_loaded();
         }
+        let sheet_generation = sheet_state.borrow().cache.generation();
         let mut frame = FrameDoc {
             url: loaded.url,
             origin_url,
@@ -3654,6 +3668,7 @@ impl FrameDoc {
             referrer_policy,
             document,
             author,
+            sheet_generation,
             sheets: sheet_state,
             images,
             fonts,

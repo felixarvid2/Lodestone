@@ -967,6 +967,9 @@ struct Page {
     /// The pointer or focus state of a frame's document changed: the next rendering update
     /// restyles and lays out that frame (see the `frames` module).
     frames_stale: bool,
+    /// Sheet results of a frame whose sheet cache was in use when they arrived: applied at the
+    /// next pump (`View::apply_sheet_results`).
+    held_sheets: Vec<stylesheets::SheetResult>,
     /// Changes since the last rendering update, from the document's mutation log.
     dirty: DirtySet,
     /// The title last reported (or loaded), to emit `TitleChanged` when a mutation changes it.
@@ -2888,17 +2891,30 @@ impl View {
     /// next `flush_rendering` collect the author sheets again, which puts it at its document
     /// position. Results of an earlier page are ignored.
     fn apply_sheet_results(&mut self) {
+        let Some(page) = &mut self.page else {
+            while self.net.try_recv_sheet().is_some() {}
+            return;
+        };
+        let mut results = std::mem::take(&mut page.held_sheets);
         while let Some(result) = self.net.try_recv_sheet() {
-            if let Some(page) = &mut self.page {
-                if result.generation() == page.sheet_cache.generation() {
-                    if page.sheet_cache.apply(result) {
-                        page.dirty.sheets_changed();
-                    }
-                } else {
-                    // A sheet of a frame's document, or of a page that is gone.
-                    page.frames_stale |= page.subframes.apply_sheet(result);
+            results.push(result);
+        }
+        for result in results {
+            if result.generation() == page.sheet_cache.generation() {
+                if page.sheet_cache.apply(result) {
+                    page.dirty.sheets_changed();
+                }
+            } else {
+                // A sheet of a frame's document, or of a page that is gone.
+                match page.subframes.apply_sheet(result) {
+                    Ok(changed) => page.frames_stale |= changed,
+                    Err(held) => page.held_sheets.push(*held),
                 }
             }
+        }
+        if !page.held_sheets.is_empty() {
+            // Retried at the next pump, which the wake asks for.
+            self.net.hub.wake();
         }
     }
 
@@ -3873,6 +3889,7 @@ impl View {
             offsets: Default::default(),
             pointer_rules,
             frames_stale: false,
+            held_sheets: Vec::new(),
             dirty: DirtySet::default(),
             title,
             origin,
