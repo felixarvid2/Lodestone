@@ -16,7 +16,7 @@
     const parent = K.parent;
     const contains = K.contains;
     const Rect = K.DOMRectReadOnly, Exception = K.DOMException, Invalid = K.TypeError, Range = K.RangeError;
-    const freeze = K.freeze, number = K.Number, finite = K.isFinite;
+    const freeze = K.freeze, array = K.isArray, number = K.Number, finite = K.isFinite;
     const sort = K.sort, join = K.join;
     const min = K.min, max = K.max, round = K.round;
     const trim = K.trim, data = K.rectData;
@@ -105,13 +105,21 @@
             if (x < 0 || x > 1) throw new Range("Threshold must be between zero and one");
             P.arrayPush(result,x);
         }
-        const object=value!==null&&(typeof value==="object"||typeof value==="function");
-        const iterator=object?value[P.iterator]:undefined;
-        if(iterator==null)add(value);
-        else {
-            // Get the iterator method once and close on conversion or quota errors.
-            const iterable={__proto__:null,[P.iterator](){return P.reflectApply(iterator,value,[])}};
-            for(const v of iterable)add(v);
+        if(array(value)){
+            // Keep the protected indexed path for arrays. In particular,
+            // never invoke a page replacement of Array.prototype[Symbol.iterator].
+            const count=value.length;
+            if(!P.isInteger(count)||count<0||count>256)quota();
+            for(let i=0;i<count;i++)add(value[i]);
+        }else{
+            const object=value!==null&&(typeof value==="object"||typeof value==="function");
+            const iterator=object?value[P.iterator]:undefined;
+            if(iterator==null)add(value);
+            else{
+                // Read the method once and close on conversion or quota errors.
+                const iterable={__proto__:null,[P.iterator](){return P.reflectApply(iterator,value,[])}};
+                for(const v of iterable)add(v);
+            }
         }
         if(!result.length)P.arrayPush(result,0);
         return freeze(publish(sort(result, (a,b) => a-b)));
