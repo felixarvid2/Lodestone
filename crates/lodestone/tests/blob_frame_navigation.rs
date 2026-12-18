@@ -34,6 +34,10 @@ fn big_stack(body: impl FnOnce() + Send + 'static) {
 fn view(html: &str) -> View {
     let mock = Arc::new(MockFetcher::new());
     mock.respond(PAGE, 200, &[HTML], html.as_bytes());
+    view_of(mock)
+}
+
+fn view_of(mock: Arc<MockFetcher>) -> View {
     let e = Engine::new(EngineConfig {
         scripting: true,
         ..EngineConfig::default()
@@ -388,5 +392,38 @@ fn a_sandboxed_frame_navigated_to_a_blob_has_an_opaque_origin() {
             ["from opaque null", "from same https://a.test"]
         );
         assert_eq!(frames(&mut v, 2), [RED, RED]);
+    })
+}
+
+#[test]
+fn a_cross_origin_frames_own_blob_takes_that_frames_origin() {
+    big_stack(|| {
+        // The frame at b.test links to a blob of its own store: the new document is the
+        // frame's creation, so it has b.test's origin, not the page's.
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            PAGE,
+            200,
+            &[HTML],
+            page("", r#"frame({src:"https://b.test/child"});"#).as_bytes(),
+        );
+        mock.respond(
+            "https://b.test/child",
+            200,
+            &[HTML],
+            br#"<style>body{margin:0}a{display:block;width:50px;height:50px;background:blue}</style>
+            <body><a>x</a><script>
+            document.querySelector("a").setAttribute("href",URL.createObjectURL(new Blob(
+                ["<style>html,body{margin:0;background:red}</style><script>parent.postMessage('own','*')<\/script>"],
+                {type:"text/html"})));
+            console.log("child ready");
+            </script>"#,
+        );
+        let mut v = view_of(mock);
+        assert_eq!(wait(&mut v, 1).lines, ["child ready"]);
+        assert_eq!(frames(&mut v, 1), [BLUE]);
+        click(&mut v, 25.0, 25.0);
+        assert_eq!(wait(&mut v, 1).lines, ["from own https://b.test"]);
+        assert_eq!(frames(&mut v, 1), [RED]);
     })
 }
