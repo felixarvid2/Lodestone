@@ -450,6 +450,23 @@ pub struct Document {
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
     quirks_mode: bool,
+    /// Where the HTML parser saw the values of some attributes start in the document's source
+    /// (see [`Document::note_attribute_start`]), per element.
+    attribute_starts: HashMap<NodeId, Vec<AttributeStart>>,
+    /// Entries in `attribute_starts` (at most [`MAX_ATTRIBUTE_STARTS`]).
+    attribute_start_count: usize,
+}
+
+/// Most attribute value positions a document keeps ([`Document::note_attribute_start`]).
+pub const MAX_ATTRIBUTE_STARTS: usize = 1 << 16;
+
+/// The source position of a parsed attribute's value, with the value the parser saw.
+#[derive(Clone, Debug)]
+struct AttributeStart {
+    name: Box<str>,
+    value: Box<str>,
+    line: u32,
+    column: u32,
 }
 
 impl Default for Document {
@@ -493,6 +510,67 @@ impl Document {
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
             quirks_mode: false,
+            attribute_starts: HashMap::new(),
+            attribute_start_count: 0,
+        }
+    }
+
+    /// Records that the value of the unprefixed attribute `name` of the element `id`, `value`
+    /// when the parser saw it, starts at `line` and `column` (1-based, in characters) of the
+    /// document's source. The HTML document parser calls this for the elements it creates
+    /// from a start tag's own attributes; nothing else does, so attributes from fragments,
+    /// clones or script have no position. Ignored past [`MAX_ATTRIBUTE_STARTS`] entries.
+    pub fn note_attribute_start(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        value: &str,
+        line: u32,
+        column: u32,
+    ) {
+        if self.attribute_start_count >= MAX_ATTRIBUTE_STARTS || self.element(id).is_none() {
+            return;
+        }
+        let entries = self.attribute_starts.entry(id).or_default();
+        if entries.iter().any(|e| &*e.name == name) {
+            return;
+        }
+        entries.push(AttributeStart {
+            name: name.into(),
+            value: value.into(),
+            line,
+            column,
+        });
+        self.attribute_start_count += 1;
+    }
+
+    /// Where the value of the unprefixed attribute `name` of the element `id` starts in the
+    /// document's source ([`Document::note_attribute_start`]), as `(line, column)`: only while
+    /// the element's attribute still has the value the parser saw and was not written since.
+    pub fn attribute_start(&self, id: NodeId, name: &str) -> Option<(u32, u32)> {
+        let entry = self
+            .attribute_starts
+            .get(&id)?
+            .iter()
+            .find(|e| &*e.name == name)?;
+        let current = self
+            .element(id)?
+            .attrs
+            .iter()
+            .find(|a| a.prefix.is_none() && a.name == name)?;
+        (current.value == *entry.value).then_some((entry.line, entry.column))
+    }
+
+    /// Forgets the source position of `id`'s attribute `name` (ASCII case-insensitive): it was
+    /// written or removed.
+    fn forget_attribute_start(&mut self, id: NodeId, name: &str) {
+        if let Some(entries) = self.attribute_starts.get_mut(&id) {
+            let before = entries.len();
+            entries.retain(|e| !e.name.eq_ignore_ascii_case(name));
+            self.attribute_start_count -= before - entries.len();
+            if entries.is_empty() {
+                self.attribute_starts.remove(&id);
+            }
         }
     }
 
@@ -858,6 +936,9 @@ impl Document {
             self.aria.forget(id);
             self.attribute_handles.forget(id);
             self.forget_upgrade(id);
+            if let Some(entries) = self.attribute_starts.remove(&id) {
+                self.attribute_start_count -= entries.len();
+            }
             let n = &mut self.nodes[id.index()];
             n.data = NodeData::Comment(String::new());
             n.parent = None;
@@ -1030,6 +1111,7 @@ impl Document {
         let lowered = name.to_ascii_lowercase();
         // Attribute writes clear an explicit reference, including same-value writes.
         self.clear_invoker_attribute(id, &lowered);
+        self.forget_attribute_start(id, &lowered);
         self.aria.clear(id, &lowered, false);
         let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
             return false;
@@ -1121,6 +1203,7 @@ impl Document {
             Some(i) => {
                 let removed = e.attrs.remove(i);
                 self.clear_invoker_attribute(id, &removed.name);
+                self.forget_attribute_start(id, &removed.name);
                 self.aria.clear(id, &removed.name, false);
                 self.record_detail(
                     Mutation::Attribute {

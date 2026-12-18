@@ -727,6 +727,9 @@ pub(crate) struct TreeBuilder {
     /// a script's text starts.
     hook_ready: Option<(NodeId, Option<crate::ScriptStart>)>,
     preload_links: bool,
+    /// Where the values of the `on*` attributes of the start tag being processed start
+    /// (document parsing only, see [`TreeBuilder::note_attribute_starts`]).
+    attr_starts: Vec<crate::AttributeStart>,
     errors: Vec<ParseError>,
 }
 
@@ -759,6 +762,7 @@ impl TreeBuilder {
             script_start: None,
             hook_ready: None,
             preload_links: false,
+            attr_starts: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -817,12 +821,19 @@ impl TreeBuilder {
         if let Some(context) = self.context.clone() {
             self.start_fragment(&context);
         }
+        // Only a document's own markup gets attribute positions, not a fragment's.
+        self.tok.record_attribute_starts(self.context.is_none());
 
         loop {
             // The tokenizer needs the adjusted current node for `<![CDATA[`.
             self.tok
                 .set_foreign(self.adjusted_namespace() != Namespace::Html);
             let tok = self.tok.next_token();
+            self.attr_starts = if matches!(tok, Token::StartTag { .. }) {
+                self.tok.take_attribute_starts()
+            } else {
+                Vec::new()
+            };
             // Every mode eventually stops parsing on end-of-file (after reprocessing).
             let eof = tok == Token::Eof;
             self.process(tok);
@@ -1300,8 +1311,31 @@ impl TreeBuilder {
     }
 
     /// Inserts an HTML element and pushes it unless the stack holds `limit` entries.
+    /// Keeps where the values of the `on*` attributes of `id`, an HTML element just created
+    /// from the attributes of the start tag being processed, start in the document's source
+    /// ([`Document::note_attribute_start`]). Not for elements made otherwise (implied, cloned by
+    /// the adoption agency or reconstruction) or for attributes merged into existing elements.
+    fn note_attribute_starts(&mut self, id: NodeId) {
+        if self.context.is_some() {
+            return;
+        }
+        for (name, line, column) in &self.attr_starts {
+            let value = self.doc.element(id).and_then(|e| {
+                e.attrs
+                    .iter()
+                    .find(|a| a.prefix.is_none() && a.name == *name)
+                    .map(|a| a.value.clone())
+            });
+            if let Some(value) = value {
+                self.doc
+                    .note_attribute_start(id, name, &value, *line, *column);
+            }
+        }
+    }
+
     fn insert_element_limited(&mut self, name: &str, attrs: Attrs, limit: usize) -> (NodeId, bool) {
         let id = self.doc.create_element(name, Self::make_attrs(attrs));
+        self.note_attribute_starts(id);
         let place = self.appropriate_place(None);
         self.insert_at(place, id);
         self.saw_selectedcontent |= name == "selectedcontent";
@@ -1348,6 +1382,7 @@ impl TreeBuilder {
     /// Inserts an element and immediately pops it.
     fn insert_void(&mut self, name: &str, attrs: Attrs) {
         let id = self.doc.create_element(name, Self::make_attrs(attrs));
+        self.note_attribute_starts(id);
         let place = self.appropriate_place(None);
         self.insert_at(place, id);
         if self.preload_links
@@ -1989,6 +2024,7 @@ impl TreeBuilder {
             } if name == "html" => {
                 let a = std::mem::take(attrs);
                 let html = self.doc.create_element("html", Self::make_attrs(a));
+                self.note_attribute_starts(html);
                 let root = self.doc.root();
                 self.insert_at((root, None), html);
                 self.push_open(html, MAX_OPEN_ELEMENTS);

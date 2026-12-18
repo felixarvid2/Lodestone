@@ -79,7 +79,7 @@ mod xhtml;
 pub use encoding::{Encoding, decode};
 pub use lode_dom::Document;
 pub use serialize::{serialize_html5lib, serialize_html5lib_fragment};
-pub use tokenizer::{TextState, Token, Tokenizer};
+pub use tokenizer::{AttributeStart, TextState, Token, Tokenizer};
 pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_OPEN_ELEMENTS};
 pub use xhtml::{
     MAX_XML_DEPTH, MAX_XML_NODES, XmlError, decode_xml, is_xhtml_document, parse_xhtml,
