@@ -2706,6 +2706,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   cannot break out of (or a parse of the body first), and an origin no muted caller can give
   it; muted frames keep function names and the built-ins they call; `//# sourceURL=` is not
   supported.
+  From the review of the document positions: the padding is safe only while Boa's `annex-b`
+  feature is off (HTML-like comments). With it on, an unpadded script starting with `-->` is a
+  SyntaxError but the padded one reads it as a comment; pad differently or not at all then.
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
