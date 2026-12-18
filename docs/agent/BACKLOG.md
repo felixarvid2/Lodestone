@@ -2851,12 +2851,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   (`Page::held_sheets`, no test: no path holds the cache at a pump today). Tests in
   `tests/frame_sheets.rs`. Left: in `LoadMode::Immediate` the build still fetches a frame's
   sheets inline, that budget is checked only between redirect hops, and a script that inserts a
-  frame reaches it; hanging fetches of one document can hold the engine's 4 pool workers; a
-  font source the full pool queue refuses is not retried: refused when the rule starts it, the
-  rule goes on at once to its next source (most likely refused too while the pool stays full)
-  and fails when none is left (the text keeps its fallback font for the page's life); refused
-  when queued behind the document's own running fonts, the rule waits idle and takes its next
-  source at a later font update; sheets have no SRI
+  frame reaches it; hanging fetches of one document can hold the engine's 4 pool workers; sheets
+  have no SRI
   (page or frame). Done since: a frame's sheet the resource policy or its CSP blocks (inline
   at the build or on a worker) queues one `ResourceBlocked` (destination `Style`, page form)
   per URL and frame document, and a sheet job (page or frame) the full pool queue refuses stays
@@ -2874,7 +2870,20 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   with a pump clock an hour ahead, and
   `a_page_image_fails_when_the_pool_stays_full_past_the_pump_clock_deadline`). Not tested end
   to end: a frame image reaching the deadline, and the hub wake of a refusal made during a
-  rendering update. Open: fonts the full queue refuses still fail (see above). A mutation kind
+  rendering update. Done since too: `@font-face` sources (page and frame documents, nested
+  frames included) the full pool queue refuses get the same treatment
+  (`PageFonts::retry_refused`, `View::retry_refused_fonts`, `FrameSet::retry_refused_fonts`): a
+  refusal is not a failed load, so the rule stays on that `src` entry, queued in order and
+  loading (pending, holding `LoadFinished`) and a one-source rule loads once the pool has room;
+  a new job every 100 ms (CSP `font-src`, mixed content, the embedder's policy for the URL and
+  every hop, CORS and the referrer run again); one 10 s deadline per document after which its
+  queued sources count as failed loads together and each rule moves on to its next entry (a
+  `data:` one loads then; an `http(s)` one may wait again under a new deadline) or fails; the
+  first refusal wakes the hub; `View::stop` drops them (unit tests in `fonts.rs`, tests in
+  `tests/web_fonts.rs` for a page font, a frame font, the deadline on the pump clock and stop).
+  Not tested end to end: a nested frame's font, and a frame font reaching the deadline. A
+  rule with several `http(s)` entries can wait one deadline per entry while the pool stays
+  full. A mutation kind
   the dirty set does not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a

@@ -1055,7 +1055,8 @@ for M3.2.
   under 16 MiB and decoded under the image limits above; the type is sniffed from the bytes, the
   `Content-Type` is not trusted, a non-2xx status is a broken image. Caps added: **at most 6 image
   fetches in flight per view** (`MAX_CONCURRENT_FETCHES_PER_VIEW`; the pool runs 4 at a time and
-  holds 16 queued jobs, a refused submit leaves the image broken); further URLs wait in a queue of
+  holds 16 queued jobs; a submit the full queue refuses waits and is retried, see the worker pool
+paragraph below); further URLs wait in a queue of
   at most 1024 (the per-page URL cap counts pending URLs). The per-page encoded (128 MiB) and
   decoded (512 MiB) budgets are checked when a result arrives (parallel fetches may each read up
   to 16 MiB before the check, so at most 6 x 16 MiB of transient encoded data and what the decoders
@@ -1426,19 +1427,24 @@ Caps (a frame over a cap stays empty; no request is made for it):
   only between redirect hops, so one slow response can hold the build longer (the fetcher's own
   timeouts bound it), and a script that inserts a frame reaches that path. The pool has 4 workers and a queue of
   16 jobs shared by the engine: hanging sheet (or image, font) fetches of one document delay the
-  others' fetches. A sheet or image fetch (the page's or a frame's; images of `<img>` and
-  `background-image`) the full queue refuses stays pending and is submitted again every 100 ms
-  (`net::POOL_RETRY_DELAY`, the view asks for a pump then, and the first refusal wakes it), in
-  order; one document's queued sheets share one bound, and its queued images another
+  others' fetches. A sheet, image or font fetch (the page's or a frame's, nested frames
+  included; images of `<img>` and `background-image`; `@font-face` `src` entries) the full queue
+  refuses stays pending and is submitted again every 100 ms (`net::POOL_RETRY_DELAY`, the view
+  asks for a pump then, and the first refusal wakes it), in order; one document's queued sheets
+  share one bound, its queued images another and its queued font sources a third
   (`net::MAX_POOL_WAIT`, 10 s from the first pump after a refusal with no job of theirs accepted
   since, until the queue drains), after which all of them fail at once, whatever their number.
   Both are measured on the clock the embedder passes to `View::pump` only. Each new submission
   is a new job: the queue entry keeps only what any queued fetch keeps (the URL, its
   mixed-content upgrade and the Referrer Policy chosen at the first lookup), and the URL policy
   on that URL, the document's CSP and the embedder's policy for the URL and every redirect hop
-  and the referrer are decided again on the worker for the same document. `View::stop` drops
-  waiting fetches like queued ones. A font source the full queue refuses is not retried: the rule tries its next
-  source (or, refused from the queue, at a later font update) and fails when none is left.
+  and the referrer are decided again on the worker for the same document (for a font also the
+  CORS check of the response, credentials `same-origin`). `View::stop` drops waiting fetches like
+  queued ones. A refusal is not a failed load: an `@font-face` rule stays on the refused entry
+  (it does not move to its next `src` entry, so a one-source rule loads once the pool has room);
+  at the deadline its waiting entry counts as failed and the rule tries its next entry (whose
+  fetch may wait for the pool in turn, with a new bound; at most one entry per rule waits at a
+  time, and the per-page cap on source attempts still holds) or keeps the fallback faces.
   A frame's sheet the resource policy blocks (its CSP included), on the embedder thread at the
   build or on a worker, is reported with `ViewEvent::ResourceBlocked` (destination `Style`,
   the page's navigation, no frame named), once per URL and frame document, like the page's.

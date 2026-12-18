@@ -190,7 +190,7 @@ impl fmt::Display for SubmitError {
 /// [`PoolWait`]).
 pub(crate) const POOL_RETRY_DELAY: Duration = Duration::from_millis(100);
 
-/// How long one document's queued fetches of one kind (sheets, images) may wait for the
+/// How long one document's queued fetches of one kind (sheets, images, fonts) may wait for the
 /// engine's full worker queue, from its first refusal with no job of theirs accepted since:
 /// then every one still queued fails at once (one bound per document and kind, whatever the
 /// number of its queued fetches or refusals).
@@ -209,12 +209,13 @@ pub(crate) enum PoolPoll {
     Wait,
 }
 
-/// A document loader's wait for the engine's full worker queue (its sheets, its images). The
-/// loader's `dispatch` reports each submission ([`PoolWait::accepted`], [`PoolWait::refused`])
-/// and keeps refused fetches queued, in order; `View::pump` polls it with its `now`. Every time
-/// here is a pump's `now` (the embedder's clock): a refusal is stamped by the first poll that
-/// sees it (the first refusal wakes the hub so that poll comes, also when the refusal happens in
-/// a rendering update after the pump computed its wakeup), never by the real-time clock.
+/// A document loader's wait for the engine's full worker queue (its sheets, its images, its
+/// fonts). The loader's `dispatch` reports each submission ([`PoolWait::accepted`],
+/// [`PoolWait::refused`]) and keeps refused fetches queued, in order; `View::pump` polls it
+/// with its `now`. Every time here is a pump's `now` (the embedder's clock): a refusal is
+/// stamped by the first poll that sees it (the first refusal wakes the hub so that poll comes,
+/// also when the refusal happens in a rendering update after the pump computed its wakeup),
+/// never by the real-time clock.
 #[derive(Debug, Default)]
 pub(crate) struct PoolWait {
     /// A refusal came after the last accepted job and fetches stay queued.

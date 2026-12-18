@@ -32,6 +32,18 @@
 //!   [`limits::MAX_FONT_BYTES`] and parsed on the worker, so the embedder thread only receives a
 //!   validated font.
 //!
+//! **A full worker queue.** The engine's worker queue is shared by every view. A source whose
+//! job it refuses because it is full is not a failed load: the rule stays on that entry, queued
+//! in order and loading (it counts in `View::pending_subresources` and holds `LoadFinished`).
+//! The first refusal wakes the view's hub and `View::pump` submits the queue again every
+//! `net::POOL_RETRY_DELAY` of its own clock ([`PageFonts::retry_refused`]), each time as a new
+//! job, so every check of a font fetch (mixed content, CSP `font-src` and the embedder's policy
+//! for the URL and every redirect hop, CORS, the referrer) runs again for the same document. A
+//! document's queued sources share one bound, `net::MAX_POOL_WAIT` from the first pump after a
+//! refusal with none of its jobs accepted since: then all of them count as failed loads at
+//! once, and each rule moves on to its next `src` entry (whose fetch may wait for the pool in
+//! turn) or fails. `View::stop` drops the queue (those faces stay unloaded).
+//!
 //! **Font display.** There is no invisible text period: until a face arrives text uses the
 //! fallback faces (the behaviour of `font-display: swap`, whatever the descriptor says; the
 //! descriptor is parsed and has no other effect). When a face arrives the view lays the page out
@@ -57,6 +69,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 use lode_css::{FontFaceRule, FontFaceStyle, FontSource, Stylesheet, Viewport};
 use lode_net::limits;
@@ -141,7 +154,7 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
     }
 }
 
-use crate::net::{Job, WakeHub, WorkerPool};
+use crate::net::{Job, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
 /// `@font-face` rules a page declares (the rest are ignored).
@@ -233,6 +246,8 @@ impl Declared {
     }
 }
 
+/// A source waiting for a free slot (or for room in the engine's full worker queue).
+#[derive(Clone)]
 struct QueuedFetch {
     rule: usize,
     source: usize,
@@ -260,6 +275,9 @@ pub(crate) struct PageFonts {
     declared: Vec<Declared>,
     pub(crate) script: Option<Registry>,
     queue: VecDeque<QueuedFetch>,
+    /// The wait of `queue` for the engine's full worker queue (see
+    /// [`PageFonts::retry_refused`]).
+    wait: PoolWait,
     in_flight: usize,
     attempts: usize,
     /// Resource Timing records of loaded fonts, until the page's timeline takes them.
@@ -321,6 +339,7 @@ impl PageFonts {
             declared: Vec::new(),
             script: None,
             queue: VecDeque::new(),
+            wait: PoolWait::default(),
             in_flight: 0,
             attempts: 0,
             timings: Vec::new(),
@@ -454,6 +473,7 @@ impl PageFonts {
         self.cancel.cancel();
         self.cancel = CancelToken::new();
         self.queue.clear();
+        self.wait.clear();
         self.in_flight = 0;
         for d in &mut self.declared {
             if d.status == Status::Loading {
@@ -681,12 +701,53 @@ impl PageFonts {
         });
         self.declared[rule].status = Status::Loading;
         self.dispatch();
-        // `dispatch` fails a rule it could not submit; report whether it is still loading.
+        // `dispatch` gives up a rule it could not submit to a gone pool; report whether it is
+        // still loading (or queued, also when the full worker queue refused it).
         self.declared[rule].status == Status::Loading
     }
 
-    /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run.
+    /// Submits again the sources the engine's full worker queue refused, once
+    /// [`crate::net::POOL_RETRY_DELAY`] has passed since the last spaced retry, each as a new
+    /// job (every check of a font fetch runs again on the worker for this document: mixed
+    /// content, CSP `font-src` and the embedder's policy for the URL and every hop, CORS, the
+    /// referrer), and gives up every queued source at once when the queue has waited
+    /// [`crate::net::MAX_POOL_WAIT`] since the first refusal with none of its jobs accepted
+    /// since: each counts as a failed load, so its rule tries its next `src` entry (which may
+    /// wait for the pool in turn) or fails. `now` is the pump's (see [`PoolWait`]). Returns
+    /// whether a face was registered (a `data:` or `file:` next entry: the document must be
+    /// laid out again) and when to call again (`None`: nothing waits for the pool).
+    pub(crate) fn retry_refused(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let mut changed = false;
+        match self.wait.poll(now) {
+            PoolPoll::Idle => return (false, None),
+            PoolPoll::Expired => {
+                // The pool stayed full too long for this document: its queued sources fail
+                // together (running ones still arrive). Taken first, so the next entries the
+                // rules queue are not failed with them.
+                for q in std::mem::take(&mut self.queue) {
+                    let waiting = self.declared.get(q.rule).is_some_and(|d| {
+                        d.status == Status::Loading && d.next_source == q.source + 1
+                    });
+                    if waiting {
+                        self.declared[q.rule].status = Status::Idle;
+                        changed |= self.advance(q.rule);
+                    }
+                }
+                self.dispatch();
+            }
+            PoolPoll::Retry => self.dispatch(),
+            PoolPoll::Wait => {}
+        }
+        self.refresh();
+        (changed, self.wait.next(now))
+    }
+
+    /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run. A full
+    /// worker queue leaves the rest queued (their rules still loading, pending) for
+    /// [`PageFonts::retry_refused`]: other documents' hanging fetches must not make this
+    /// document's faces fail, and a refusal does not move a rule to its next `src` entry.
     fn dispatch(&mut self) {
+        let mut refused_last = None;
         while self.in_flight < limits::MAX_CONCURRENT_FETCHES_PER_VIEW {
             let Some(net) = &self.net else { break };
             let Some(fetcher) = net.fetcher.clone() else {
@@ -695,6 +756,8 @@ impl PageFonts {
             let Some(next) = self.queue.pop_front() else {
                 break;
             };
+            let retry = next.clone();
+            // A new job for every submission: every check runs again on the worker.
             let job = fetch_job(
                 fetcher,
                 net.policy.clone(),
@@ -709,15 +772,28 @@ impl PageFonts {
                 ),
                 (next.rule, next.source),
             );
-            match net.pool.submit(job) {
-                Ok(()) => self.in_flight += 1,
+            match net.pool.try_submit(job) {
+                Ok(()) => {
+                    self.in_flight += 1;
+                    self.wait.accepted();
+                    refused_last = Some(false);
+                }
+                Err(SubmitError::Busy) => {
+                    // Every worker is busy and the queue is full: try again later, in order,
+                    // within the document's one deadline; the rule stays on this entry.
+                    self.queue.push_front(retry);
+                    self.wait.refused(&net.hub);
+                    refused_last = Some(true);
+                    break;
+                }
                 Err(_) => {
-                    // The pool is full or gone: this entry is given up, the rule tries its next
-                    // one (or is retried by the next `update`).
+                    // The pool is gone: this entry is given up, the rule tries its next one
+                    // (or is retried by the next `update`).
                     self.declared[next.rule].status = Status::Idle;
                 }
             }
         }
+        self.wait.settle(refused_last, self.queue.is_empty());
         self.refresh();
     }
 }
@@ -842,5 +918,251 @@ fn fetch_font(
             FontOutcome::Parsed(font, Box::new(response.timing().clone())),
         ),
         Err(_) => (encoded, FontOutcome::Failed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{MAX_POOL_WAIT, POOL_RETRY_DELAY, full_pool};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    const SERIF: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSerif.ttf");
+
+    /// An embedder policy that blocks every request once `block` is set.
+    struct Switch(Arc<AtomicBool>);
+
+    impl ResourcePolicy for Switch {
+        fn resource_request(&self, _: &ResourceRequest) -> ResourceDecision {
+            if self.0.load(Ordering::SeqCst) {
+                ResourceDecision::Block
+            } else {
+                ResourceDecision::Allow
+            }
+        }
+    }
+
+    /// A mock answering the `https://a.test/` font `names` with a valid font.
+    fn serving(names: &[&str]) -> Arc<lode_net::MockFetcher> {
+        let mock = Arc::new(lode_net::MockFetcher::new());
+        for n in names {
+            mock.respond(&format!("https://a.test/{n}"), 200, &[], SERIF);
+        }
+        mock
+    }
+
+    /// The requests `mock` got for the `https://a.test/` font `name`.
+    fn requests(mock: &lode_net::MockFetcher, name: &str) -> usize {
+        let url = format!("https://a.test/{name}");
+        mock.calls()
+            .iter()
+            .filter(|r| r.url.as_str() == url)
+            .count()
+    }
+
+    /// The fonts of a page of `https://a.test/` whose sheet is `css` and whose text uses the
+    /// families `used`, started on `pool` (fetching through `mock`, under `policy`).
+    fn fonts_on(
+        pool: Arc<WorkerPool>,
+        mock: Arc<lode_net::MockFetcher>,
+        policy: Option<Arc<dyn ResourcePolicy>>,
+        css: &str,
+        used: &[&str],
+    ) -> (PageFonts, std::sync::mpsc::Receiver<FontResult>) {
+        let doc_url = Url::parse("https://a.test/").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let net = FontNet {
+            pool,
+            fetcher: Some(mock as Arc<dyn Fetcher>),
+            policy,
+            hub: Arc::new(WakeHub::new()),
+            tx,
+            top_url: None,
+            blobs: None,
+        };
+        let mut fonts = PageFonts::new(
+            &FontContext::with_bundled_fonts(),
+            &doc_url,
+            false,
+            (Some(net), ReferrerPolicy::default()),
+        );
+        let sheet = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
+        let used: HashSet<String> = used.iter().map(|s| s.to_string()).collect();
+        assert!(!fonts.update(&[&sheet], Viewport::default(), &used));
+        (fonts, rx)
+    }
+
+    /// Applies results and retries every `POOL_RETRY_DELAY` of the pump clock from `start`
+    /// until nothing is pending; returns the last pump time.
+    fn pump_until_settled(
+        fonts: &mut PageFonts,
+        rx: &std::sync::mpsc::Receiver<FontResult>,
+        start: Instant,
+    ) -> Instant {
+        let mut later = start;
+        while fonts.pending() > 0 {
+            while let Ok(r) = rx.try_recv() {
+                fonts.apply(r);
+            }
+            assert!(later < start + Duration::from_secs(5), "never submitted");
+            later += POOL_RETRY_DELAY;
+            fonts.retry_refused(later);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        later
+    }
+
+    #[test]
+    fn font_sources_the_full_pool_refuses_are_retried_and_load() {
+        let gate = Arc::new(AtomicBool::new(false));
+        let mock = serving(&["a1.ttf", "a2.ttf", "b.ttf"]);
+        let css = "@font-face{font-family:A;src:url(a1.ttf),url(a2.ttf)}\
+                   @font-face{font-family:B;src:url(b.ttf)}";
+        let (mut fonts, rx) = fonts_on(full_pool(&gate), mock.clone(), None, css, &["a", "b"]);
+        // Refused when the rules start: both stay on their first entry, loading (pending), and
+        // nothing failed; no retry before the delay.
+        assert_eq!(fonts.pending(), 2);
+        assert_eq!((fonts.stats.failed, fonts.stats.loaded), (0, 0));
+        assert_eq!(fonts.declared[0].next_source, 1);
+        assert_eq!(fonts.declared[1].next_source, 1);
+        let now = Instant::now();
+        let (changed, at) = fonts.retry_refused(now);
+        assert!(!changed);
+        assert_eq!(at, Some(now + POOL_RETRY_DELAY));
+        assert_eq!(
+            fonts.retry_refused(now + POOL_RETRY_DELAY / 2).1,
+            Some(at.unwrap())
+        );
+        // The burst ends: the next retry submits them and the faces register.
+        gate.store(true, Ordering::SeqCst);
+        let later = pump_until_settled(&mut fonts, &rx, now);
+        assert_eq!((fonts.stats.loaded, fonts.stats.failed), (2, 0));
+        assert_eq!(fonts.ctx.web_faces_loaded(), 2);
+        // The refusal did not move the two-source rule to its second entry.
+        assert_eq!(requests(&mock, "a1.ttf"), 1);
+        assert_eq!(requests(&mock, "a2.ttf"), 0);
+        assert_eq!(requests(&mock, "b.ttf"), 1);
+        assert_eq!(fonts.retry_refused(later + MAX_POOL_WAIT), (false, None));
+    }
+
+    #[test]
+    fn a_retried_font_source_is_checked_by_the_policy_in_force() {
+        let gate = Arc::new(AtomicBool::new(false));
+        let block = Arc::new(AtomicBool::new(false));
+        let mock = serving(&["a.ttf"]);
+        let policy: Arc<dyn ResourcePolicy> = Arc::new(Switch(Arc::clone(&block)));
+        let css = "@font-face{font-family:A;src:url(a.ttf)}";
+        let (mut fonts, rx) = fonts_on(full_pool(&gate), mock.clone(), Some(policy), css, &["a"]);
+        assert_eq!(fonts.pending(), 1);
+        // The policy changes while the source waits for the pool: the job submitted later is a
+        // new one, checked by the policy in force then.
+        block.store(true, Ordering::SeqCst);
+        gate.store(true, Ordering::SeqCst);
+        pump_until_settled(&mut fonts, &rx, Instant::now());
+        assert_eq!((fonts.stats.loaded, fonts.stats.failed), (0, 1));
+        assert_eq!(fonts.declared[0].status, Status::Failed);
+        assert_eq!(
+            fonts.take_blocked(),
+            vec![Url::parse("https://a.test/a.ttf").unwrap()]
+        );
+        assert_eq!(requests(&mock, "a.ttf"), 0);
+    }
+
+    #[test]
+    fn a_documents_queued_font_sources_fail_together_when_the_pool_stays_full() {
+        let gate = Arc::new(AtomicBool::new(false));
+        let mock = Arc::new(lode_net::MockFetcher::new());
+        let serif = format!("data:font/ttf;base64,{}", base64(SERIF));
+        let css = format!(
+            "@font-face{{font-family:A;src:url(a.ttf)}}\
+             @font-face{{font-family:B;src:url(b.ttf)}}\
+             @font-face{{font-family:C;src:url(c1.ttf),url(c2.ttf)}}\
+             @font-face{{font-family:D;src:url(d1.ttf),url({serif})}}"
+        );
+        let (mut fonts, _rx) = fonts_on(
+            full_pool(&gate),
+            mock.clone(),
+            None,
+            &css,
+            &["a", "b", "c", "d"],
+        );
+        assert_eq!(fonts.pending(), 4);
+        // The pump clock is the embedder's: here an hour ahead of real time. The first pump
+        // after the refusals stamps them, so the deadline is one `MAX_POOL_WAIT` from it.
+        let begin = Instant::now() + Duration::from_secs(3600);
+        assert_eq!(
+            fonts.retry_refused(begin),
+            (false, Some(begin + POOL_RETRY_DELAY))
+        );
+        let mut now = begin;
+        while now + POOL_RETRY_DELAY < begin + MAX_POOL_WAIT - Duration::from_millis(50) {
+            now += POOL_RETRY_DELAY;
+            let (changed, at) = fonts.retry_refused(now);
+            assert!(!changed);
+            assert!(
+                at.is_some_and(|at| at > now && at <= now + POOL_RETRY_DELAY),
+                "{at:?}"
+            );
+            assert_eq!(fonts.pending(), 4);
+            assert_eq!(fonts.stats.failed, 0);
+        }
+        // At the deadline every queued source counts as a failed load at once: the one-source
+        // rules fail, D registers its `data:` entry (the page is laid out again) and C moves to
+        // its second entry, which the full pool refuses in turn: a new wait.
+        let end = begin + MAX_POOL_WAIT;
+        assert_eq!(
+            fonts.retry_refused(end),
+            (true, Some(end + POOL_RETRY_DELAY))
+        );
+        assert_eq!((fonts.stats.failed, fonts.stats.loaded), (2, 1));
+        assert_eq!(fonts.pending(), 1);
+        assert_eq!(fonts.declared[2].status, Status::Loading);
+        assert_eq!(fonts.declared[2].next_source, 2);
+        assert_eq!(fonts.declared[3].status, Status::Loaded);
+        // That wait has its own deadline; then C has no entry left and fails.
+        let just_before = end + MAX_POOL_WAIT - Duration::from_millis(1);
+        assert!(!fonts.retry_refused(just_before).0);
+        assert_eq!(fonts.pending(), 1);
+        assert_eq!(fonts.retry_refused(end + MAX_POOL_WAIT), (false, None));
+        assert_eq!((fonts.stats.failed, fonts.stats.loaded), (3, 1));
+        assert_eq!(fonts.pending(), 0);
+        assert_eq!(fonts.retry_refused(end + MAX_POOL_WAIT * 2), (false, None));
+        assert!(mock.calls().is_empty());
+        gate.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn cancel_pending_drops_font_sources_waiting_for_the_full_pool() {
+        let gate = Arc::new(AtomicBool::new(false));
+        let mock = serving(&["a.ttf"]);
+        let css = "@font-face{font-family:A;src:url(a.ttf)}";
+        let (mut fonts, _rx) = fonts_on(full_pool(&gate), mock.clone(), None, css, &["a"]);
+        assert_eq!(fonts.pending(), 1);
+        fonts.cancel_pending();
+        assert_eq!((fonts.pending(), fonts.stats.failed), (0, 1));
+        gate.store(true, Ordering::SeqCst);
+        let now = Instant::now();
+        assert_eq!(fonts.retry_refused(now + POOL_RETRY_DELAY), (false, None));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(requests(&mock, "a.ttf"), 0);
+    }
+
+    fn base64(data: &[u8]) -> String {
+        let t = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in data.chunks(3) {
+            let n = (u32::from(c[0]) << 16)
+                | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*c.get(2).unwrap_or(&0));
+            for k in 0..4 {
+                out.push(if k <= c.len() {
+                    t[(n >> (18 - 6 * k) & 63) as usize] as char
+                } else {
+                    '='
+                });
+            }
+        }
+        out
     }
 }
