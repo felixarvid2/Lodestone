@@ -49,12 +49,20 @@
         async arrayBuffer(){return bufferOf(read(only(blobs,this).data))}
         get [Symbol.toStringTag](){return "Blob"}
     }
+    const wellFormed=bind(String.prototype.toWellFormed),finite=Number.isFinite;
+    const big=BigInt,signed=BigInt.asIntN,number=Number,Type=TypeError;
+    function timestamp(value){
+        const n=trunc(+value);
+        return finite(n)?number(signed(64,big(n))):0;
+    }
     class File extends Blob {
         constructor(parts,name,options={}){
             if (arguments.length<2) throw new TypeError("Missing File arguments");
+            if(typeof name==="symbol")throw new Type("Invalid file name");
+            const filename=wellFormed(str(name));
             super(parts,options);
             const last=options?.lastModified;
-            set(files,this,{__proto__:null,name:str(name),last:last===undefined?now():integer(last)});
+            set(files,this,{__proto__:null,name:filename,last:last===undefined?now():timestamp(last)});
         }
         get name(){return only(files,this).name}
         get lastModified(){return only(files,this).last}
