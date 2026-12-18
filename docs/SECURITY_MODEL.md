@@ -307,10 +307,11 @@ In place or being built:
     `MAX_ANCHOR_BOXES` (16 384) element boxes and at most `MAX_ANCHOR_ENTRIES` (1 024) anchors,
     and one layout pass spends at most `MAX_ANCHOR_WORK` (1 048 576) box and ancestor steps
     across all anchor lookups; an exhausted budget makes the lookup use its fallback. The
-    ancestor walks of a lookup (the DOM parents of the anchor and positioned element, and the
-    containing-block chain) each stop after `MAX_ANCHOR_DOM` (1 024) DOM steps or
-    `MAX_ANCHOR_CHAIN` (256) chain boxes. Indices and chains are bounded by allocation, so no
-    anchor() lookup is quadratic in the document.
+    ancestor walks of a lookup (the DOM parents of the anchor and positioned element, the
+    `anchor-scope` ancestors of both, and the containing-block chain) each stop after
+    `MAX_ANCHOR_DOM` (1 024) DOM steps or `MAX_ANCHOR_CHAIN` (256) chain boxes, and the
+    scope checks spend the same `MAX_ANCHOR_WORK` budget. Indices and chains are bounded by
+    allocation, so no anchor() lookup is quadratic in the document.
   - `@scope`: nesting shares the 16-level cap and is also capped at 8 `@scope` levels; 64 blocks
     per stylesheet (later ones dropped with a diagnostic) and 256 tracked per style computation
     (rules of the others never match). Per element and scope at most 8 scoping roots are

@@ -212,11 +212,20 @@ fn anchor_side(s: crate::AnchorSide) -> String {
         crate::AnchorSide::Left => "left".into(),
         crate::AnchorSide::Center => "center".into(),
         crate::AnchorSide::Percent(p) => percent(p),
+        crate::AnchorSide::Inside => "inside".into(),
+        crate::AnchorSide::Outside => "outside".into(),
+        crate::AnchorSide::Start => "start".into(),
+        crate::AnchorSide::End => "end".into(),
+        crate::AnchorSide::SelfStart => "self-start".into(),
+        crate::AnchorSide::SelfEnd => "self-end".into(),
     }
 }
 
 fn anchor_text(a: &crate::AnchorFunction) -> String {
-    let mut out = format!("anchor({} {}", ident(&a.name), anchor_side(a.side));
+    let mut out = match &a.name {
+        Some(name) => format!("anchor({} {}", ident(name), anchor_side(a.side)),
+        None => format!("anchor({}", anchor_side(a.side)),
+    };
     if let Some(f) = &a.fallback {
         out.push_str(", ");
         out.push_str(&lpa(f.clone()));

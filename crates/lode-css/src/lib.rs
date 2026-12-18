@@ -261,9 +261,7 @@ impl LengthPercentageAuto {
     }
 }
 
-/// The side of an anchor box that `anchor()` measures (CSS Anchor Positioning 1 §3.1). Only
-/// the physical sides, `center` and a percentage are supported here; the logical sides
-/// (`inside`, `outside`, `start`, `end`, `self-start`, `self-end`) are not.
+/// The side of an anchor box that `anchor()` measures (CSS Anchor Positioning 1 §3.1).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum AnchorSide {
     Top,
@@ -272,16 +270,30 @@ pub enum AnchorSide {
     Left,
     /// `center`: 50% between the start and end sides.
     Center,
-    /// A `<percentage>` between the start and end sides: 0% is the start, 100% the end.
+    /// A `<percentage>` between the start and end sides: 0% is the top/left edge and 100%
+    /// the bottom/right edge. Layout does not resolve it against the writing mode yet
+    /// (CSS Anchor Positioning 1 §3.1).
     Percent(f32),
+    /// `inside`: the same side as the inset property the function is used in.
+    Inside,
+    /// `outside`: the opposite of the inset property's side.
+    Outside,
+    /// `start` / `end`: resolved in the writing mode of the positioned box's containing
+    /// block (CSS Anchor Positioning 1 §3.2).
+    Start,
+    End,
+    /// `self-start` / `self-end`: resolved in the writing mode of the positioned box.
+    SelfStart,
+    SelfEnd,
 }
 
-/// A computed `anchor()` function (CSS Anchor Positioning 1 §3.1): the explicit anchor name,
+/// A computed `anchor()` function (CSS Anchor Positioning 1 §3.1, §3.2): the anchor name
+/// (`None` when omitted: the positioned box's default anchor element from `position-anchor`),
 /// the side of the anchor box to align with, and the fallback value (a `<length-percentage>`,
 /// resolved against the containing block when the anchor is not acceptable).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnchorFunction {
-    pub name: Arc<str>,
+    pub name: Option<Arc<str>>,
     pub side: AnchorSide,
     pub fallback: Option<LengthPercentageAuto>,
 }
@@ -3080,10 +3092,11 @@ pub struct ComputedStyle {
     /// `anchor()` on absolutely positioned boxes; at most [`MAX_ANCHOR_NAMES`] names.
     pub anchor_name: Vec<Arc<str>>,
     /// `position-anchor` (CSS Anchor Positioning 1 §3.2, not inherited): the anchor name a
-    /// positioned box queries by default; `None` for `auto`. Not read yet: `anchor()`
-    /// without a name is not supported.
+    /// positioned box queries by default; `None` for `auto` (no default anchor element:
+    /// the engine has no implicit anchor elements). `anchor()` without a name uses it.
     pub position_anchor: Option<Arc<str>>,
-    /// `anchor-scope` (CSS Anchor Positioning 1 §3.3, not inherited). Not read yet.
+    /// `anchor-scope` (CSS Anchor Positioning 1 §3.3, not inherited): the names scoped to
+    /// this element's subtree, and limiting its descendants to anchors in the subtree.
     pub anchor_scope: AnchorScope,
 }
 

@@ -678,6 +678,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         };
         let engine = BlockLayout {
             doc,
+            styles,
             text,
             cache,
             abs_count: std::cell::Cell::new(0),

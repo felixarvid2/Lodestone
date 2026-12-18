@@ -60,8 +60,8 @@
 //! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
 
 use lode_css::{
-    BoxSizing, Clear, ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto,
-    Overflow, Position, SizeKeyword, WritingMode,
+    AnchorScope, BoxSizing, Clear, ComputedStyle, Direction, Display, Float, LengthPercentage,
+    LengthPercentageAuto, Overflow, Position, SizeKeyword, StyledDocument, WritingMode,
 };
 use lode_dom::{Document, NodeId};
 use std::cell::Cell;
@@ -1148,18 +1148,129 @@ impl AnchorIndex {
         }
     }
 
-    /// The acceptable-anchor rules (CSS Anchor Positioning 1 §2.3): the anchor is not the
-    /// positioned element or a descendant of it, and is laid out strictly before it: it has
-    /// the same original containing block (and is not absolutely positioned, or occurs
-    /// earlier in tree order), or its containing block's element is acceptable in turn.
-    fn acceptable(
-        &self,
-        e: &AnchorEntry,
-        pos_node: Option<NodeId>,
-        pos_order: u32,
+    /// Whether `scope` limits `name` (CSS Anchor Positioning 1 §2.2): `all` limits every
+    /// name, a list limits the names it lists, and `none` limits nothing.
+    fn scopes(scope: &AnchorScope, name: &str) -> bool {
+        match scope {
+            AnchorScope::None => false,
+            AnchorScope::All => true,
+            AnchorScope::Names(names) => names.iter().any(|n| &**n == name),
+        }
+    }
+
+    /// The nearest `start` or DOM ancestor of `start` whose `anchor-scope` covers `name`,
+    /// or `Ok(None)` when there is none within `MAX_ANCHOR_DOM` steps; `Err` when the
+    /// anchor budget is exhausted.
+    fn scoping_ancestor(
+        start: Option<NodeId>,
+        name: &str,
+        doc: &Document,
+        styles: &StyledDocument,
+        budget: &Cell<usize>,
+    ) -> Result<Option<NodeId>, ()> {
+        let mut cur = start;
+        let mut steps = 0;
+        while let Some(n) = cur {
+            if budget.get() == 0 {
+                return Err(());
+            }
+            if steps >= MAX_ANCHOR_DOM {
+                return Ok(None);
+            }
+            steps += 1;
+            budget.set(budget.get().saturating_sub(1));
+            if let Some(s) = styles.get(n)
+                && Self::scopes(&s.anchor_scope, name)
+            {
+                return Ok(Some(n));
+            }
+            cur = doc.node(n).parent();
+        }
+        Ok(None)
+    }
+
+    /// Whether `node` is `root` or a DOM descendant of it; `strict` excludes `root`.
+    fn within(
+        node: NodeId,
+        root: NodeId,
+        strict: bool,
         doc: &Document,
         budget: &Cell<usize>,
     ) -> bool {
+        let mut cur = if strict {
+            doc.node(node).parent()
+        } else {
+            Some(node)
+        };
+        let mut steps = 0;
+        while let Some(n) = cur {
+            if n == root {
+                return true;
+            }
+            if steps >= MAX_ANCHOR_DOM || budget.get() == 0 {
+                return false;
+            }
+            steps += 1;
+            budget.set(budget.get().saturating_sub(1));
+            cur = doc.node(n).parent();
+        }
+        false
+    }
+
+    /// Whether the anchor `e` with `name` is in scope for the positioned box's element
+    /// `pos_node` (CSS Anchor Positioning 1 §2.2): a name defined by a scope element or
+    /// its descendants is in scope only for the scope element's descendants, and a
+    /// positioned box inside a scope element matches only anchors in that subtree.
+    fn in_scope(
+        &self,
+        e: &AnchorEntry,
+        name: &str,
+        pos_node: Option<NodeId>,
+        doc: &Document,
+        styles: &StyledDocument,
+        budget: &Cell<usize>,
+    ) -> bool {
+        // The anchor's own nearest scope must contain the positioned element.
+        match Self::scoping_ancestor(Some(e.node), name, doc, styles, budget) {
+            Err(()) => return false,
+            Ok(Some(s)) => {
+                let Some(pn) = pos_node else {
+                    return false;
+                };
+                if !Self::within(pn, s, true, doc, budget) {
+                    return false;
+                }
+            }
+            Ok(None) => {}
+        }
+        // The positioned element's nearest scope must contain the anchor.
+        let parent = pos_node.and_then(|pn| doc.node(pn).parent());
+        match Self::scoping_ancestor(parent, name, doc, styles, budget) {
+            Err(()) => false,
+            Ok(Some(s)) => Self::within(e.node, s, false, doc, budget),
+            Ok(None) => true,
+        }
+    }
+
+    /// The acceptable-anchor rules (CSS Anchor Positioning 1 §2.3): the anchor is not the
+    /// positioned element or a descendant of it, is in scope for it, and is laid out
+    /// strictly before it: it has the same original containing block (and is not
+    /// absolutely positioned, or occurs earlier in tree order), or its containing block's
+    /// element is acceptable in turn.
+    #[allow(clippy::too_many_arguments)]
+    fn acceptable(
+        &self,
+        e: &AnchorEntry,
+        name: &str,
+        pos_node: Option<NodeId>,
+        pos_order: u32,
+        doc: &Document,
+        styles: &StyledDocument,
+        budget: &Cell<usize>,
+    ) -> bool {
+        if !self.in_scope(e, name, pos_node, doc, styles, budget) {
+            return false;
+        }
         if let Some(pn) = pos_node {
             let mut cur = Some(e.node);
             let mut steps = 0;
@@ -1209,6 +1320,7 @@ impl AnchorIndex {
         pos_node: Option<NodeId>,
         pos_order: u32,
         doc: &Document,
+        styles: &StyledDocument,
         budget: &Cell<usize>,
     ) -> Option<Rect> {
         if let Some(pn) = pos_node {
@@ -1223,7 +1335,7 @@ impl AnchorIndex {
                 if let Some(&i) = self.by_node.get(&n) {
                     let e = &self.entries[i];
                     if e.names.iter().any(|x| &**x == name)
-                        && self.acceptable(e, Some(pn), pos_order, doc, budget)
+                        && self.acceptable(e, name, Some(pn), pos_order, doc, styles, budget)
                     {
                         return Some(e.rect);
                     }
@@ -1240,7 +1352,7 @@ impl AnchorIndex {
             if !e.names.iter().any(|x| &**x == name) {
                 continue;
             }
-            if !self.acceptable(e, pos_node, pos_order, doc, budget) {
+            if !self.acceptable(e, name, pos_node, pos_order, doc, styles, budget) {
                 continue;
             }
             let order = self.ancestors[e.anc].order;
@@ -1269,8 +1381,74 @@ enum InsetSide {
     Left,
 }
 
+/// Resolves a logical `<anchor-side>` of `anchor()` to a physical side for the inset
+/// property `inset` (CSS Anchor Positioning 1 §3.2). `inside` and `outside` follow the
+/// inset's side (the same side and the opposite); `start` and `end` use the writing mode
+/// and direction of the positioned box's containing block `cb`; `self-start` and
+/// `self-end` use those of the positioned box `own`.
+fn resolve_anchor_side(
+    anchor: lode_css::AnchorSide,
+    inset: InsetSide,
+    own: (WritingMode, Direction),
+    cb: (WritingMode, Direction),
+) -> lode_css::AnchorSide {
+    use lode_css::AnchorSide;
+    let vertical = matches!(inset, InsetSide::Top | InsetSide::Bottom);
+    match anchor {
+        AnchorSide::Inside => match inset {
+            InsetSide::Top => AnchorSide::Top,
+            InsetSide::Right => AnchorSide::Right,
+            InsetSide::Bottom => AnchorSide::Bottom,
+            InsetSide::Left => AnchorSide::Left,
+        },
+        AnchorSide::Outside => match inset {
+            InsetSide::Top => AnchorSide::Bottom,
+            InsetSide::Right => AnchorSide::Left,
+            InsetSide::Bottom => AnchorSide::Top,
+            InsetSide::Left => AnchorSide::Right,
+        },
+        AnchorSide::Start | AnchorSide::End | AnchorSide::SelfStart | AnchorSide::SelfEnd => {
+            let (wm, dir) = if matches!(anchor, AnchorSide::Start | AnchorSide::End) {
+                cb
+            } else {
+                own
+            };
+            // Whether the inset's physical axis is the writing mode's inline axis
+            // (horizontal in horizontal-tb, vertical in vertical-rl and vertical-lr).
+            let inline = vertical == wm.is_vertical();
+            let (start, end) = if inline {
+                match (wm, dir) {
+                    (WritingMode::HorizontalTb, Direction::Ltr) => {
+                        (AnchorSide::Left, AnchorSide::Right)
+                    }
+                    (WritingMode::HorizontalTb, Direction::Rtl) => {
+                        (AnchorSide::Right, AnchorSide::Left)
+                    }
+                    (_, Direction::Ltr) => (AnchorSide::Top, AnchorSide::Bottom),
+                    (_, Direction::Rtl) => (AnchorSide::Bottom, AnchorSide::Top),
+                }
+            } else {
+                match wm {
+                    WritingMode::HorizontalTb => (AnchorSide::Top, AnchorSide::Bottom),
+                    WritingMode::VerticalRl => (AnchorSide::Right, AnchorSide::Left),
+                    WritingMode::VerticalLr => (AnchorSide::Left, AnchorSide::Right),
+                }
+            };
+            if matches!(anchor, AnchorSide::Start | AnchorSide::SelfStart) {
+                start
+            } else {
+                end
+            }
+        }
+        other => other,
+    }
+}
+
 pub(crate) struct BlockLayout<'a, T> {
     pub doc: &'a Document,
+    /// Computed styles of the document's elements: read for `anchor-scope` and the
+    /// writing mode of the positioned box and its containing block.
+    pub styles: &'a StyledDocument,
     pub text: &'a T,
     /// Shaped text kept between layouts of the document (see [`crate::LayoutCache`]).
     pub cache: Option<&'a crate::LayoutCache>,
@@ -3200,6 +3378,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         anchors: Option<&AnchorIndex>,
         pos_node: Option<NodeId>,
         pos_order: u32,
+        pos_style: &ComputedStyle,
     ) -> Option<f32> {
         let fallback = || {
             a.fallback
@@ -3209,8 +3388,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let Some(index) = anchors else {
             return fallback();
         };
+        let cb_mode = owner
+            .and_then(|n| self.styles.get(n))
+            .map_or((WritingMode::HorizontalTb, Direction::Ltr), |s| {
+                (s.writing_mode, s.direction)
+            });
+        let side_kind = resolve_anchor_side(
+            a.side,
+            side,
+            (pos_style.writing_mode, pos_style.direction),
+            cb_mode,
+        );
         let vertical = matches!(side, InsetSide::Top | InsetSide::Bottom);
-        match a.side {
+        match side_kind {
             lode_css::AnchorSide::Top | lode_css::AnchorSide::Bottom if !vertical => {
                 return fallback();
             }
@@ -3222,15 +3412,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if index.owner != owner {
             return fallback();
         }
-        let Some(rect) = index.find(&a.name, pos_node, pos_order, self.doc, &self.anchor_work)
-        else {
+        // An omitted name uses the default anchor element (`position-anchor`); `auto`
+        // has none (the engine has no implicit anchor elements).
+        let name = match &a.name {
+            Some(name) => name,
+            None => match &pos_style.position_anchor {
+                Some(name) => name,
+                None => return fallback(),
+            },
+        };
+        let Some(rect) = index.find(
+            name,
+            pos_node,
+            pos_order,
+            self.doc,
+            self.styles,
+            &self.anchor_work,
+        ) else {
             return fallback();
         };
-        let along = |start: f32, size: f32| match a.side {
+        let along = |start: f32, size: f32| match side_kind {
             lode_css::AnchorSide::Top | lode_css::AnchorSide::Left => finite(start),
             lode_css::AnchorSide::Bottom | lode_css::AnchorSide::Right => finite(start + size),
             lode_css::AnchorSide::Center => finite(start + size / 2.0),
             lode_css::AnchorSide::Percent(p) => finite(start + p / 100.0 * size),
+            _ => finite(start),
         };
         let (cbw, cbh) = (non_negative(cb.width), non_negative(cb.height));
         let value = match side {
@@ -3270,9 +3476,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let pos_order = p.node.order;
         let resolve_in = |v: &LengthPercentageAuto, side: InsetSide, base: f32| -> Option<f32> {
             match v {
-                LengthPercentageAuto::Anchor(a) => {
-                    self.resolve_anchor(a, side, cb, base, owner, anchors, pos_node, pos_order)
-                }
+                LengthPercentageAuto::Anchor(a) => self.resolve_anchor(
+                    a, side, cb, base, owner, anchors, pos_node, pos_order, style,
+                ),
                 _ => resolve_inset(v, Some(base)),
             }
         };
