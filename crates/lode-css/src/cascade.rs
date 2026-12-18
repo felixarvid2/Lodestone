@@ -1128,6 +1128,15 @@ fn resolve_size_kw(k: &SpecSize, ctx: &Ctx) -> SizeKeyword {
     }
 }
 
+/// A resolved `<length-percentage>` fallback of `anchor()` as a computed inset value.
+fn lpa_from_lp(v: LengthPercentage) -> LengthPercentageAuto {
+    match v {
+        LengthPercentage::Px(px) => LengthPercentageAuto::Px(px),
+        LengthPercentage::Percent(p) => LengthPercentageAuto::Percent(p),
+        LengthPercentage::Calc(c) => LengthPercentageAuto::Calc(c),
+    }
+}
+
 fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
     match v {
         Lpa::Len(l) => LengthPercentageAuto::Px(clamp_length(l.resolve(ctx))),
@@ -1945,7 +1954,7 @@ fn compute_element_into(
         Act::Initial => FlexBasis::Auto,
         Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
         Act::Value(Value::FlexBasis(Some(v))) => match resolve_lpa(v, &ctx) {
-            LengthPercentageAuto::Auto => FlexBasis::Auto,
+            LengthPercentageAuto::Auto | LengthPercentageAuto::Anchor(_) => FlexBasis::Auto,
             LengthPercentageAuto::Px(px) => FlexBasis::Size(LengthPercentage::Px(px)),
             LengthPercentageAuto::Percent(p) => FlexBasis::Size(LengthPercentage::Percent(p)),
             LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
@@ -2131,6 +2140,16 @@ fn compute_element_into(
             Act::Inherit => get(&parent.inset, side),
             Act::Initial => LengthPercentageAuto::Auto,
             Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
+            // CSS Anchor Positioning 1 §3.1: `anchor()` is kept as a function resolved by
+            // layout; its fallback is computed now like any length-percentage.
+            Act::Value(Value::Anchor(a)) => LengthPercentageAuto::anchor(crate::AnchorFunction {
+                name: a.name.clone(),
+                side: a.side,
+                fallback: a
+                    .fallback
+                    .as_ref()
+                    .map(|f| lpa_from_lp(resolve_lp(f, &ctx))),
+            }),
             Act::Value(_) => LengthPercentageAuto::Auto,
         };
     }

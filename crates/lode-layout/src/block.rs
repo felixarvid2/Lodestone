@@ -63,9 +63,10 @@ use lode_css::{
     BoxSizing, Clear, ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto,
     Overflow, Position, SizeKeyword, WritingMode,
 };
-use lode_dom::Document;
+use lode_dom::{Document, NodeId};
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode, InlineItem};
 use crate::flex::FlexArea;
@@ -130,6 +131,24 @@ pub(crate) struct ContainingBlock {
 /// Most out-of-flow boxes laid out per document; further ones generate no box. Each box is laid
 /// out once, so this bounds the work they cause (see docs/SECURITY_MODEL.md).
 pub(crate) const MAX_ABS_BOXES: usize = 10_000;
+
+/// Anchor search work (boxes indexed and anchor entries examined) per layout pass, so
+/// `anchor()` lookups stay bounded on hostile input (see docs/SECURITY_MODEL.md). When it
+/// runs out, `anchor()` uses its fallback value.
+pub(crate) const MAX_ANCHOR_WORK: usize = 1 << 20;
+
+/// Most element boxes indexed for anchors in one containing block.
+const MAX_ANCHOR_BOXES: usize = 16_384;
+
+/// Most anchor elements kept in one containing block's index.
+const MAX_ANCHOR_ENTRIES: usize = 1_024;
+
+/// Most boxes in one acceptable-anchor chain (the boxes nested at most `MAX_DEPTH` deep).
+const MAX_ANCHOR_CHAIN: usize = 256;
+
+/// Most DOM parent steps walked to find an ancestor anchor or test for an inclusive
+/// descendant.
+const MAX_ANCHOR_DOM: usize = 1_024;
 
 /// Most floats laid out in one block's flow. A float is placed by scanning the floats laid out
 /// before it, so the further ones are laid out in flow like a block instead (see
@@ -992,6 +1011,264 @@ pub(crate) struct BlockResult<'b> {
     pub abs: Vec<PendingAbs<'b>>,
 }
 
+/// Where a `claim` call appends the out-of-flow boxes it lays out.
+pub(crate) enum ClaimTarget<'a> {
+    /// The containing block's own box: appended to its `children`, and its subtree (with
+    /// the boxes already appended) is searched for anchors.
+    Box(&'a mut LayoutBox),
+    /// A child list only (a containing block established by an inline element, which has
+    /// no single box): no anchor is resolved, so `anchor()` uses its fallback.
+    Children(&'a mut Vec<LayoutBox>),
+}
+
+/// One element box on the containing-block chain of an indexed anchor.
+struct Anc {
+    node: NodeId,
+    order: u32,
+    abs: bool,
+    /// The next box toward the root (`None` for the topmost box, whose parent element is
+    /// the initial containing block).
+    parent: Option<usize>,
+}
+
+/// One laid-out anchor element in a containing block's index.
+struct AnchorEntry {
+    names: Vec<std::sync::Arc<str>>,
+    /// The border box in document px.
+    rect: Rect,
+    anc: usize,
+    node: NodeId,
+}
+
+/// The anchor elements of one containing block's laid-out subtree, with their
+/// containing-block chains, for resolving `anchor()` (CSS Anchor Positioning 1 §2.3, §3.2).
+/// Built only when a pending box uses `anchor()`, and bounded by [`MAX_ANCHOR_WORK`] and
+/// the `MAX_ANCHOR_*` caps (see docs/SECURITY_MODEL.md).
+#[derive(Default)]
+pub(crate) struct AnchorIndex {
+    ancestors: Vec<Anc>,
+    entries: Vec<AnchorEntry>,
+    by_node: HashMap<NodeId, usize>,
+    /// The ancestor entry of the containing block's own box (the parent of boxes
+    /// appended to it).
+    root_anc: Option<usize>,
+    /// The original containing block element of the positioned boxes being claimed.
+    owner: Option<NodeId>,
+}
+
+impl AnchorIndex {
+    fn build(root: &LayoutBox, owner: Option<NodeId>, budget: &Cell<usize>) -> Self {
+        let mut idx = AnchorIndex {
+            owner,
+            ..AnchorIndex::default()
+        };
+        let mut stack: Vec<(&LayoutBox, Option<usize>, bool)> = vec![(root, None, true)];
+        while let Some((b, parent, is_root)) = stack.pop() {
+            if budget.get() == 0 {
+                break;
+            }
+            budget.set(budget.get().saturating_sub(1));
+            let child_parent = if let Some(node) = b.node {
+                if idx.ancestors.len() >= MAX_ANCHOR_BOXES {
+                    break;
+                }
+                let i = idx.ancestors.len();
+                idx.ancestors.push(Anc {
+                    node,
+                    order: b.order,
+                    abs: matches!(b.style.position, Position::Absolute | Position::Fixed),
+                    parent,
+                });
+                if is_root {
+                    idx.root_anc = Some(i);
+                }
+                if b.kind == crate::BoxKind::Block
+                    && !b.style.anchor_name.is_empty()
+                    && idx.entries.len() < MAX_ANCHOR_ENTRIES
+                {
+                    let e = idx.entries.len();
+                    idx.entries.push(AnchorEntry {
+                        names: b.style.anchor_name.clone(),
+                        rect: b.dimensions.border_box(),
+                        anc: i,
+                        node,
+                    });
+                    idx.by_node.entry(node).or_insert(e);
+                }
+                Some(i)
+            } else {
+                parent
+            };
+            for c in b.children.iter().rev() {
+                stack.push((c, child_parent, false));
+            }
+        }
+        idx
+    }
+
+    /// Adds the anchors in a box just appended as a child of the containing block's box.
+    fn add_subtree(&mut self, root: &LayoutBox, budget: &Cell<usize>) {
+        let mut stack: Vec<(&LayoutBox, Option<usize>)> = vec![(root, self.root_anc)];
+        while let Some((b, parent)) = stack.pop() {
+            if budget.get() == 0 {
+                break;
+            }
+            budget.set(budget.get().saturating_sub(1));
+            let child_parent = if let Some(node) = b.node {
+                if self.ancestors.len() >= MAX_ANCHOR_BOXES {
+                    break;
+                }
+                let i = self.ancestors.len();
+                self.ancestors.push(Anc {
+                    node,
+                    order: b.order,
+                    abs: matches!(b.style.position, Position::Absolute | Position::Fixed),
+                    parent,
+                });
+                if b.kind == crate::BoxKind::Block
+                    && !b.style.anchor_name.is_empty()
+                    && self.entries.len() < MAX_ANCHOR_ENTRIES
+                {
+                    let e = self.entries.len();
+                    self.entries.push(AnchorEntry {
+                        names: b.style.anchor_name.clone(),
+                        rect: b.dimensions.border_box(),
+                        anc: i,
+                        node,
+                    });
+                    self.by_node.entry(node).or_insert(e);
+                }
+                Some(i)
+            } else {
+                parent
+            };
+            for c in b.children.iter().rev() {
+                stack.push((c, child_parent));
+            }
+        }
+    }
+
+    /// The acceptable-anchor rules (CSS Anchor Positioning 1 §2.3): the anchor is not the
+    /// positioned element or a descendant of it, and is laid out strictly before it: it has
+    /// the same original containing block (and is not absolutely positioned, or occurs
+    /// earlier in tree order), or its containing block's element is acceptable in turn.
+    fn acceptable(
+        &self,
+        e: &AnchorEntry,
+        pos_node: Option<NodeId>,
+        pos_order: u32,
+        doc: &Document,
+        budget: &Cell<usize>,
+    ) -> bool {
+        if let Some(pn) = pos_node {
+            let mut cur = Some(e.node);
+            let mut steps = 0;
+            while let Some(n) = cur {
+                if n == pn {
+                    return false;
+                }
+                if steps >= MAX_ANCHOR_DOM || budget.get() == 0 {
+                    break;
+                }
+                steps += 1;
+                budget.set(budget.get().saturating_sub(1));
+                cur = doc.node(n).parent();
+            }
+        }
+        let mut cur = Some(e.anc);
+        let mut steps = 0;
+        while let Some(i) = cur {
+            if steps >= MAX_ANCHOR_CHAIN || budget.get() == 0 {
+                return false;
+            }
+            steps += 1;
+            budget.set(budget.get().saturating_sub(1));
+            let a = &self.ancestors[i];
+            // The index only holds boxes of the containing block's subtree that are
+            // already laid out, so its root box (the containing block element itself)
+            // and the boxes before it in the chain are acceptable.
+            if a.parent.is_none() {
+                return true;
+            }
+            let parent_elem = a.parent.map(|p| self.ancestors[p].node);
+            if parent_elem == self.owner && (!a.abs || a.order < pos_order) {
+                return true;
+            }
+            cur = a.parent;
+        }
+        false
+    }
+
+    /// Finds the target anchor element's border box for `name` (CSS Anchor Positioning 1
+    /// §2.3): the nearest ancestor of the positioned element that satisfies the conditions,
+    /// or else the last such element in tree order. `pos_node` and `pos_order` are the
+    /// positioned box's element and tree-order key.
+    fn find(
+        &self,
+        name: &str,
+        pos_node: Option<NodeId>,
+        pos_order: u32,
+        doc: &Document,
+        budget: &Cell<usize>,
+    ) -> Option<Rect> {
+        if let Some(pn) = pos_node {
+            let mut cur = doc.node(pn).parent();
+            let mut steps = 0;
+            while let Some(n) = cur {
+                if steps >= MAX_ANCHOR_DOM || budget.get() == 0 {
+                    break;
+                }
+                steps += 1;
+                budget.set(budget.get().saturating_sub(1));
+                if let Some(&i) = self.by_node.get(&n) {
+                    let e = &self.entries[i];
+                    if e.names.iter().any(|x| &**x == name)
+                        && self.acceptable(e, Some(pn), pos_order, doc, budget)
+                    {
+                        return Some(e.rect);
+                    }
+                }
+                cur = doc.node(n).parent();
+            }
+        }
+        let mut best: Option<(u32, Rect)> = None;
+        for e in &self.entries {
+            if budget.get() == 0 {
+                break;
+            }
+            budget.set(budget.get().saturating_sub(1));
+            if !e.names.iter().any(|x| &**x == name) {
+                continue;
+            }
+            if !self.acceptable(e, pos_node, pos_order, doc, budget) {
+                continue;
+            }
+            let order = self.ancestors[e.anc].order;
+            if best.is_none_or(|(o, _)| order >= o) {
+                best = Some((order, e.rect));
+            }
+        }
+        best.map(|(_, r)| r)
+    }
+}
+
+/// Whether an inset of `style` is an `anchor()` function.
+fn has_anchor_inset(style: &ComputedStyle) -> bool {
+    matches!(&style.inset.top, LengthPercentageAuto::Anchor(_))
+        || matches!(&style.inset.right, LengthPercentageAuto::Anchor(_))
+        || matches!(&style.inset.bottom, LengthPercentageAuto::Anchor(_))
+        || matches!(&style.inset.left, LengthPercentageAuto::Anchor(_))
+}
+
+/// The inset property an `anchor()` function is used in.
+#[derive(Copy, Clone, PartialEq)]
+enum InsetSide {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
 pub(crate) struct BlockLayout<'a, T> {
     pub doc: &'a Document,
     pub text: &'a T,
@@ -1038,6 +1315,8 @@ pub(crate) struct BlockLayout<'a, T> {
     pub inline_box_budget: Cell<usize>,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
+    /// Anchor search work left in this layout pass (against [`MAX_ANCHOR_WORK`]).
+    pub anchor_work: Cell<usize>,
     /// The floats of the block formatting context being laid out, in absolute coordinates. A
     /// box that establishes a block formatting context swaps in an empty set while its content
     /// is laid out ([`Self::layout_block`]); the others, in normal flow, share the set of their
@@ -1077,7 +1356,22 @@ pub(crate) fn resolve_margin(v: &LengthPercentageAuto, base: f32) -> Option<f32>
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => Some(finite(p / 100.0 * base)),
         LengthPercentageAuto::Calc(ref c) => Some(finite(c.resolve(base))),
+        // `anchor()` is not valid in margins; resolve its fallback if one is present.
+        LengthPercentageAuto::Anchor(ref a) => a
+            .fallback
+            .as_ref()
+            .and_then(|f| resolve_fallback(f, Some(base))),
         LengthPercentageAuto::Auto => None,
+    }
+}
+
+/// The fallback of an `anchor()` value (a `<length-percentage>`, never another anchor).
+fn resolve_fallback(v: &LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
+    match *v {
+        LengthPercentageAuto::Px(px) => Some(finite(px)),
+        LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
+        LengthPercentageAuto::Calc(ref c) => base.map(|b| finite(c.resolve(b))),
+        LengthPercentageAuto::Auto | LengthPercentageAuto::Anchor(_) => None,
     }
 }
 
@@ -1087,6 +1381,9 @@ pub(crate) fn resolve_size(v: &LengthPercentageAuto, base: Option<f32>) -> Optio
         LengthPercentageAuto::Percent(p) => base.map(|b| non_negative(p / 100.0 * b)),
         // Like a percentage, a calc() with one is `auto` when the basis is unknown.
         LengthPercentageAuto::Calc(ref c) => base.map(|b| non_negative(c.resolve(b))),
+        LengthPercentageAuto::Anchor(ref a) => {
+            a.fallback.as_ref().and_then(|f| resolve_fallback(f, base))
+        }
         LengthPercentageAuto::Auto => None,
     }
 }
@@ -1747,7 +2044,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             result.abs = self.claim(
                 std::mem::take(&mut result.abs),
                 cb,
-                &mut result.layout.children,
+                b.node,
+                ClaimTarget::Box(&mut result.layout),
                 takes_fixed,
             );
         }
@@ -2601,10 +2899,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 (g.h.content_x, finite(rec.y + below))
             };
             let pending = PendingAbs::new(&a.node, x, y);
-            let cb = rec.containing.and_then(|n| containing.get(&n).copied());
+            let owner = rec.containing;
+            let cb = owner.and_then(|n| containing.get(&n).copied());
             match cb {
                 Some(rect) => {
-                    let rest = self.claim(vec![pending], rect, &mut st.children, false);
+                    let rest = self.claim(
+                        vec![pending],
+                        rect,
+                        owner,
+                        ClaimTarget::Children(&mut st.children),
+                        false,
+                    );
                     st.abs.extend(rest);
                 }
                 None => st.abs.push(pending),
@@ -2764,19 +3069,32 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// Lays out the pending out-of-flow boxes whose containing block is `cb` (a padding box) and
-    /// appends them to `children`. `fixed` boxes are laid out only when `take_fixed` (against the
-    /// initial containing block); otherwise they, and the `fixed` descendants of the boxes laid
-    /// out here, are returned for the caller to pass up.
+    /// appends them to `target`. `owner` is the element generating that containing block (`None`
+    /// for the initial containing block). `fixed` boxes are laid out only when `take_fixed`
+    /// (against the initial containing block); otherwise they, and the `fixed` descendants of
+    /// the boxes laid out here, are returned for the caller to pass up. Boxes are laid out in
+    /// flat tree order (by their tree-order key), so an absolutely positioned box sees the
+    /// anchors that occur before it; the box lists are bounded by [`MAX_ABS_BOXES`].
     pub fn claim<'b>(
         &self,
         pending: Vec<PendingAbs<'b>>,
         cb: Rect,
-        children: &mut Vec<LayoutBox>,
+        owner: Option<NodeId>,
+        mut target: ClaimTarget<'_>,
         take_fixed: bool,
     ) -> Vec<PendingAbs<'b>> {
         let mut rest = Vec::new();
-        let mut work: VecDeque<PendingAbs<'b>> = pending.into();
-        while let Some(p) = work.pop_front() {
+        let mut work: Vec<Option<PendingAbs<'b>>> = pending.into_iter().map(Some).collect();
+        let mut heap: BinaryHeap<Reverse<(u32, usize)>> = work
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.as_ref().map(|p| Reverse((p.node.order, i))))
+            .collect();
+        let mut index: Option<AnchorIndex> = None;
+        while let Some(Reverse((_, w))) = heap.pop() {
+            let Some(p) = work[w].take() else {
+                continue;
+            };
             if p.node.style.position == Position::Fixed && !take_fixed {
                 rest.push(p);
                 continue;
@@ -2793,9 +3111,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     height: finite(b.unwrap_or(cb.y + cb.height) - top),
                 }
             };
-            if let Some(result) = self.resolve_abs(p, cb) {
-                children.push(result.layout);
-                work.extend(result.abs);
+            // The anchor index is built only when a box with `anchor()` is resolved.
+            if has_anchor_inset(&p.node.style)
+                && index.is_none()
+                && let ClaimTarget::Box(root) = &target
+            {
+                index = Some(AnchorIndex::build(root, owner, &self.anchor_work));
+            }
+            let anchors = match &target {
+                ClaimTarget::Box(_) => index.as_ref(),
+                ClaimTarget::Children(_) => None,
+            };
+            if let Some(result) = self.resolve_abs(p, cb, owner, anchors) {
+                if let (Some(idx), ClaimTarget::Box(_)) = (index.as_mut(), &target) {
+                    idx.add_subtree(&result.layout, &self.anchor_work);
+                }
+                match &mut target {
+                    ClaimTarget::Box(root) => root.children.push(result.layout),
+                    ClaimTarget::Children(children) => children.push(result.layout),
+                }
+                for q in result.abs {
+                    let i = work.len();
+                    heap.push(Reverse((q.node.order, i)));
+                    work.push(Some(q));
+                }
             }
         }
         rest
@@ -2813,6 +3152,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         &self,
         p: PendingAbs<'b>,
         cb: Rect,
+        owner: Option<NodeId>,
+        anchors: Option<&AnchorIndex>,
     ) -> Option<Box<BlockResult<'b>>> {
         if self.abs_count.get() >= MAX_ABS_BOXES {
             return None;
@@ -2821,7 +3162,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let node = p.node;
         // The geometry is solved out of line: its locals would otherwise stay on the stack
         // through the nested layout, once per level of out-of-flow nesting.
-        let (flow, cbk, known_y, vertical) = self.abs_geometry(&p, cb);
+        let (flow, cbk, known_y, vertical) = self.abs_geometry(&p, cb, owner, anchors);
         let mut r = self.layout_block(
             node,
             cbk,
@@ -2843,6 +3184,64 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         Some(r)
     }
 
+    /// Resolves one `anchor()` function in the inset `side` of an absolutely positioned box
+    /// (CSS Anchor Positioning 1 §3.2.1): the distance that aligns the containing block's
+    /// edge with the anchor box's side, or the fallback `<length-percentage>` when the
+    /// function is not resolvable (a side on the other axis, no acceptable anchor, an
+    /// exhausted budget). `None` when there is no fallback (the property is `auto`).
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_anchor(
+        &self,
+        a: &lode_css::AnchorFunction,
+        side: InsetSide,
+        cb: Rect,
+        base: f32,
+        owner: Option<NodeId>,
+        anchors: Option<&AnchorIndex>,
+        pos_node: Option<NodeId>,
+        pos_order: u32,
+    ) -> Option<f32> {
+        let fallback = || {
+            a.fallback
+                .as_ref()
+                .and_then(|f| resolve_fallback(f, Some(base)))
+        };
+        let Some(index) = anchors else {
+            return fallback();
+        };
+        let vertical = matches!(side, InsetSide::Top | InsetSide::Bottom);
+        match a.side {
+            lode_css::AnchorSide::Top | lode_css::AnchorSide::Bottom if !vertical => {
+                return fallback();
+            }
+            lode_css::AnchorSide::Left | lode_css::AnchorSide::Right if vertical => {
+                return fallback();
+            }
+            _ => {}
+        }
+        if index.owner != owner {
+            return fallback();
+        }
+        let Some(rect) = index.find(&a.name, pos_node, pos_order, self.doc, &self.anchor_work)
+        else {
+            return fallback();
+        };
+        let along = |start: f32, size: f32| match a.side {
+            lode_css::AnchorSide::Top | lode_css::AnchorSide::Left => finite(start),
+            lode_css::AnchorSide::Bottom | lode_css::AnchorSide::Right => finite(start + size),
+            lode_css::AnchorSide::Center => finite(start + size / 2.0),
+            lode_css::AnchorSide::Percent(p) => finite(start + p / 100.0 * size),
+        };
+        let (cbw, cbh) = (non_negative(cb.width), non_negative(cb.height));
+        let value = match side {
+            InsetSide::Top => along(rect.y, rect.height) - cb.y,
+            InsetSide::Bottom => (cb.y + cbh) - along(rect.y, rect.height),
+            InsetSide::Left => along(rect.x, rect.width) - cb.x,
+            InsetSide::Right => (cb.x + cbw) - along(rect.x, rect.width),
+        };
+        Some(finite(value))
+    }
+
     /// The used horizontal geometry, the known top (if any) and the vertical placement of the
     /// out-of-flow box `p` in the containing block `cb` (see [`Self::resolve_abs`]).
     #[inline(never)]
@@ -2850,6 +3249,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         &self,
         p: &PendingAbs<'_>,
         cb: Rect,
+        owner: Option<NodeId>,
+        anchors: Option<&AnchorIndex>,
     ) -> (Flow, ContainingBlock, Option<f32>, AbsVertical) {
         let node = p.node;
         let style = &node.style;
@@ -2865,15 +3266,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mr = resolve_margin(&style.margin.right, cbw);
         let mt = resolve_margin(&style.margin.top, cbw);
         let mb = resolve_margin(&style.margin.bottom, cbw);
-        let inset = |v| resolve_inset(v, Some(cbw));
+        let pos_node = p.node.node;
+        let pos_order = p.node.order;
+        let resolve_in = |v: &LengthPercentageAuto, side: InsetSide, base: f32| -> Option<f32> {
+            match v {
+                LengthPercentageAuto::Anchor(a) => {
+                    self.resolve_anchor(a, side, cb, base, owner, anchors, pos_node, pos_order)
+                }
+                _ => resolve_inset(v, Some(base)),
+            }
+        };
         let (left, right) = (
-            inset(&style.inset.left.clone()),
-            inset(&style.inset.right.clone()),
+            resolve_in(&style.inset.left, InsetSide::Left, cbw),
+            resolve_in(&style.inset.right, InsetSide::Right, cbw),
         );
-        let vinset = |v| resolve_inset(v, Some(cbh));
         let (top, bottom) = (
-            vinset(&style.inset.top.clone()),
-            vinset(&style.inset.bottom.clone()),
+            resolve_in(&style.inset.top, InsetSide::Top, cbh),
+            resolve_in(&style.inset.bottom, InsetSide::Bottom, cbh),
         );
 
         // Horizontal (§10.3.7, with the §10.4 min/max re-runs).
@@ -3109,6 +3518,13 @@ pub(crate) fn resolve_inset(v: &LengthPercentageAuto, base: Option<f32>) -> Opti
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
         LengthPercentageAuto::Calc(ref c) => base.map(|b| finite(c.resolve(b))),
+        // Where no anchor context is available (a relatively positioned or sticky box, a
+        // containing block established by an inline, or a box that is not absolutely
+        // positioned), `anchor()` is unresolvable: its fallback applies, else it is `auto`
+        // (CSS Anchor Positioning 1 §3.2.1).
+        LengthPercentageAuto::Anchor(ref a) => {
+            a.fallback.as_ref().and_then(|f| resolve_fallback(f, base))
+        }
         LengthPercentageAuto::Auto => None,
     }
 }

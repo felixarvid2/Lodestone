@@ -17,7 +17,7 @@ use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
 use crate::values::{
-    ColorValue, Length, Lp, Lpa, components, parse_calc_lp, parse_calc_number, parse_color,
+    ColorValue, Length, Lp, Lpa, components, finite, parse_calc_lp, parse_calc_number, parse_color,
     parse_length, parse_length_only, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
@@ -722,6 +722,15 @@ fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
     }))
 }
 
+/// A specified `anchor()` function in an inset property (CSS Anchor Positioning 1 §3.1).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AnchorSpec {
+    pub name: Arc<str>,
+    pub side: crate::AnchorSide,
+    /// The fallback `<length-percentage>` if given.
+    pub fallback: Option<Lp>,
+}
+
 /// A specified value for one longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
@@ -732,6 +741,8 @@ pub(crate) enum Value {
     /// `accent-color` / `caret-color`: `None` is `auto`.
     ColorAuto(Option<ColorValue>),
     Lpa(Lpa),
+    /// An `anchor()` function in an inset property (CSS Anchor Positioning 1 §3.1).
+    Anchor(AnchorSpec),
     /// `min-content`, `max-content`, `fit-content` or `fit-content(<length-percentage>)`.
     Size(SpecSize),
     Lp(Lp),
@@ -1013,6 +1024,84 @@ fn parse_position_anchor(toks: &[Token]) -> Option<Option<Arc<str>>> {
         return Some(None);
     }
     Some(Some(Arc::from(dashed_ident(t)?)))
+}
+
+/// One component of an `anchor()` function's first argument: a `<dashed-ident>` anchor
+/// name, or an `<anchor-side>` (`top`, `right`, `bottom`, `left`, `center` or a
+/// `<percentage>`). The logical sides are not supported yet.
+fn parse_anchor_component(toks: &[Token]) -> Option<Result<Arc<str>, crate::AnchorSide>> {
+    let [tok] = toks else {
+        return None;
+    };
+    if let Token::Percentage(p) = tok {
+        return Some(Err(crate::AnchorSide::Percent(finite(*p as f32))));
+    }
+    let kw = kw(tok)?;
+    Some(match kw.as_str() {
+        "top" => Err(crate::AnchorSide::Top),
+        "right" => Err(crate::AnchorSide::Right),
+        "bottom" => Err(crate::AnchorSide::Bottom),
+        "left" => Err(crate::AnchorSide::Left),
+        "center" => Err(crate::AnchorSide::Center),
+        _ => {
+            let n = dashed_ident(tok)?;
+            Ok(Arc::from(n))
+        }
+    })
+}
+
+/// An `anchor()` function in an inset property: `anchor( <anchor-name> && <anchor-side>,
+/// <length-percentage>? )` (CSS Anchor Positioning 1 §3.1). Step 2 supports an explicit
+/// `<dashed-ident>` name, the physical sides, `center`, a `<percentage>` side and a
+/// `<length-percentage>` fallback; an omitted name, the logical sides and functions in the
+/// fallback are not supported and make the declaration invalid.
+fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
+    let [Token::Function(name), ..] = toks else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("anchor") || toks.last() != Some(&Token::RParen) {
+        return None;
+    }
+    let (end, closed) = skip_block(toks, 0);
+    if !closed || end != toks.len() {
+        return None;
+    }
+    let inner = &toks[1..toks.len() - 1];
+    let args = split_commas(inner);
+    let (first, fallback) = match args.as_slice() {
+        [first] => (*first, None),
+        [first, fallback] => (*first, Some(*fallback)),
+        _ => return None,
+    };
+    let parts = components(first)?;
+    let (name, side) = match parts.as_slice() {
+        [a, b] => match (parse_anchor_component(a)?, parse_anchor_component(b)?) {
+            (Ok(name), Err(side)) | (Err(side), Ok(name)) => (name, side),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let fallback = match fallback {
+        Some(t) => Some(parse_lp(t, true)?),
+        None => None,
+    };
+    Some(AnchorSpec {
+        name,
+        side,
+        fallback,
+    })
+}
+
+/// An inset property value: `auto`, a `<length-percentage>` or an `anchor()` function
+/// (CSS Anchor Positioning 1 §3.1). `anchor()` is valid only in `top`, `right`, `bottom`,
+/// `left` and `inset`.
+fn parse_inset(toks: &[Token], allow_negative: bool) -> Option<Value> {
+    if let [Token::Function(name), ..] = toks
+        && name.eq_ignore_ascii_case("anchor")
+    {
+        return parse_anchor_spec(toks).map(Value::Anchor);
+    }
+    parse_lpa(toks, allow_negative).map(Value::Lpa)
 }
 
 /// `anchor-scope`: `none | all | <dashed-ident>#` (CSS Anchor Positioning 1 §3.3).
@@ -4017,12 +4106,12 @@ fn parse_specified(
             }
         }
         "inset" => {
-            let v = box_values(toks, |t| parse_lpa(t, true))?;
+            let v = box_values(toks, |t| parse_inset(t, true))?;
             for (p, v) in [Prop::Top, Prop::Right, Prop::Bottom, Prop::Left]
                 .into_iter()
                 .zip(v)
             {
-                spec(out, p, Value::Lpa(v));
+                spec(out, p, v);
             }
         }
         "place-items" | "place-content" | "place-self" => {
@@ -5350,7 +5439,7 @@ fn parse_specified(
         }
         "top" | "right" | "bottom" | "left" => {
             let p = longhands_of(name)?[0];
-            spec(out, p, Value::Lpa(parse_lpa(toks, true)?));
+            spec(out, p, parse_inset(toks, true)?);
         }
         "overflow" => {
             let (x, y) = parse_overflow(toks)?;

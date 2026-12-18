@@ -1428,10 +1428,12 @@ fn table_assemble<'b, T: TextSystem>(
                     row_abs.append(&mut c.abs);
                 } else {
                     let cb = c.layout.dimensions.padding_box();
+                    let owner = c.layout.node;
                     let rest = engine.claim(
                         std::mem::take(&mut c.abs),
                         cb,
-                        &mut c.layout.children,
+                        owner,
+                        crate::block::ClaimTarget::Box(&mut c.layout),
                         false,
                     );
                     row_abs.extend(rest);
@@ -1809,7 +1811,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
 fn internal_box<'b, T: TextSystem>(
     node: &BoxNode,
     rect: Rect,
-    mut children: Vec<LayoutBox>,
+    children: Vec<LayoutBox>,
     cb: ContainingBlock,
     engine: &BlockLayout<'_, T>,
     abs: Vec<PendingAbs<'b>>,
@@ -1831,12 +1833,18 @@ fn internal_box<'b, T: TextSystem>(
     // A positioned row group or row is a containing block for its out-of-flow descendants
     // (CSS 2.1 §10.1). The padding box is taken before the relative offset is applied, so
     // the claimed boxes (children) move with the box.
+    b.children = children;
     let rest = if node.style.position == Position::Static {
         abs
     } else {
-        engine.claim(abs, b.dimensions.padding_box(), &mut children, false)
+        engine.claim(
+            abs,
+            b.dimensions.padding_box(),
+            node.node,
+            crate::block::ClaimTarget::Box(&mut b),
+            false,
+        )
     };
-    b.children = children;
     apply_relative(&mut b, cb);
     (b, rest)
 }
