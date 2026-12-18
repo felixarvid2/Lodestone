@@ -2772,8 +2772,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `@starting-style` item. Remaining: a generated box set to
   `display: none` is not kept rendered by a `display` transition with `allow-discrete` (it is
   not generated, so its transitions are cancelled), and the `::first-line` style of a box is not
-  animated. Elements inside a `display: none`
-  subtree still keep their stored style as a before-change style when the subtree is shown.
+  animated. (Elements inside a `display: none` subtree that is shown have no before-change
+  style and start from their starting styles: done under the `@starting-style` follow-ups.)
+  Done (claude session, transitions follow-ups 2): a transition cancelled or reversed by a style
+  change outside a frame (a resize, whose rendering update and full restyle run outside
+  `View::pump`; an immediate-mode mutation) is measured at the last frame
+  (`Transitions::last_frame`, the time of the running values) instead of at its start: a hide
+  with `display` and `allow-discrete` reversed half way by a resize was shortened to nothing and
+  snapped to its end (test `a_hide_reversed_half_way_with_a_resize_reverses_smoothly`: a
+  mutation, a mutation with a resize, a `@media` rule the resize matches).
   Performance: an animating frame document is restyled and laid out in full on every tick (a
   frame only has full restyles), with no cap on that work per pump beyond the frame count; an
   incremental restyle for frames, or a per-pump cap, would bound it. (Frame transition events
@@ -4074,10 +4081,11 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   for any `transition` in such a sheet: it animates from the styles of the build at first paint.
   Remaining: treating a sheet that arrives before the first paint as part of the first styles
   (no before-change styles, records dropped); a generated box set to `display: none` is not
-  kept rendered by `allow-discrete`. Seen while testing (before these follow-ups too): a hide
-  with `display` and `allow-discrete` reversed half way by a viewport resize (a full restyle)
-  snaps to its end instead of reversing; a reversal with a sheet change reverses. Test it in
-  `transitions.rs` and find which before-change style the resize path loses.
+  kept rendered by `allow-discrete`. Fixed (transitions follow-ups 2): a hide with `display`
+  and `allow-discrete` reversed half way by a viewport resize snapped to its end. No
+  before-change style was lost: the resize styles outside a pump (no `now`), where a reversed
+  transition was measured as not started, so its shortened duration was zero; it is now
+  measured at the last frame (see the transitions item).
 - [ ] `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size()` in sizing
   properties: transitions between a length and `auto`, `min-content`, `max-content` or
   `fit-content` when allowed, interpolating through `calc-size()`. Tests for the computed value,
