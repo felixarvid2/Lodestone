@@ -1312,7 +1312,7 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
         clear(&mut l);
         let _ = task(&mut l, CDN, true, "document.getElementById('k').click();");
         let got = log(&mut l);
-        assert!(got.starts_with(&format!("event:Error: k (")), "{got}");
+        assert!(got.starts_with("event:Error: k ("), "{got}");
         assert!(got.contains(&format!(",{PAGE},6,44,same|")), "{got}");
         clear(&mut l);
         // Its code is the page's own markup: like any page function, it stays the page's when a
