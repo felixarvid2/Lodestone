@@ -188,8 +188,9 @@
 //! whether the build checked it on the embedder thread or a worker did (see
 //! [`FrameSet::take_blocked`]).
 //!
-//! `frame-ancestors` (part 3h): the response's header policies are checked against the origin
-//! of every embedding document ([`Owner::origins`], the page first) with
+//! `frame-ancestors` (part 3h): the response's header policies are checked against the real
+//! origin of every embedding document ([`Owner::origins`], the page first; an opaque one, such
+//! as a sandboxed document's, matches no source) with
 //! `lode_net::Csp::allows_ancestors`; a frame that fails stays empty and is reported like any
 //! blocked frame. A header `frame-ancestors` makes `X-Frame-Options` ignored. `data:`, `file:` and
 //! `srcdoc` frames have no response headers, so nothing is checked for them.
@@ -440,9 +441,9 @@ pub(crate) struct Owner<'a> {
     pub referrer_policy: ReferrerPolicy,
     /// The URLs of the ancestors, the page first and the owner last (fragments removed).
     pub chain: &'a [Url],
-    /// The same ancestors by the URL that stands for their origin (`about:srcdoc` and
-    /// `about:blank` documents have their parent's), for CSP `frame-ancestors`.
-    pub origins: &'a [Url],
+    /// The real origins of the same ancestors (opaque for a sandbox without
+    /// `allow-same-origin`, `data:` or a `load_html` page), for CSP `frame-ancestors`.
+    pub origins: &'a [lode_net::Origin],
     /// 0 for the page, 1 for a frame of the page, ...
     pub depth: usize,
     /// The iframe elements from the page down to the owner: empty for the page; each element is
@@ -785,7 +786,7 @@ pub(crate) struct FrameDoc {
     hits: lode_paint::HitMap,
     frames: FrameSet,
     chain: Vec<Url>,
-    origins: Vec<Url>,
+    origins: Vec<lode_net::Origin>,
     depth: usize,
     /// The iframes from the page down to the one this document is in.
     path: Vec<NodeId>,
@@ -2771,8 +2772,8 @@ struct FetchJob {
     referrer_source: Url,
     referrer_policy: ReferrerPolicy,
     max_bytes: u64,
-    /// The embedding documents' origins for `frame-ancestors`, the page first.
-    origins: Vec<Url>,
+    /// The embedding documents' real origins for `frame-ancestors`, the page first.
+    origins: Vec<lode_net::Origin>,
     /// A form submission: its body (for a `POST`), `Origin` and `form-action` policy.
     form: Option<FrameForm>,
 }
@@ -3755,7 +3756,7 @@ impl FrameDoc {
         let mut chain = owner.chain.to_vec();
         chain.push(without_fragment(&loaded.url));
         let mut origins = owner.origins.to_vec();
-        origins.push(without_fragment(&origin_url));
+        origins.push(origin.clone());
         if script.is_some() {
             // From here on a script's change is recorded, so the frame is laid out again.
             document.enable_mutation_log();

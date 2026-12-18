@@ -2901,7 +2901,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   a frame's `load` event waits for its pending link sheets (it raced the pool before, which made
   `sandboxed_frames_read_link_sheets_only_with_allow_same_origin` flaky; test
   `a_frames_load_event_waits_for_its_link_sheets`); it does not wait for its images and fonts
-  yet. A mutation kind
+  yet, nor for a `<link>` its scripts insert or an `@import`, which start only at the next
+  `sync_frames` (open: collect the frame's sheets before deciding its `load`). A pending frame
+  sheet can hold the frame's `load` and the page's `LoadFinished` for up to the fetch's 120 s
+  `TOTAL_TIMEOUT`. Done since too: CSP `frame-ancestors` matches the ancestors' real origins
+  (`Owner::origins` holds `Origin`s); an opaque ancestor matches no source, `*` included (test
+  `a_sandboxed_frames_own_frames_are_cross_origin_to_it`, `lode-net` csp unit tests). A mutation kind
   the dirty set does not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a

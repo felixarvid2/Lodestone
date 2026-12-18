@@ -1220,9 +1220,13 @@ its CSP and its Referrer Policy (it cannot widen them; its own `<meta>` policies
 honoured unless the response has a `frame-ancestors` directive, which then supersedes them (CSP 3
 section 6.4.2). `frame-ancestors` comes from `Content-Security-Policy` response headers only (a
 `<meta>` one is dropped by the parser) and must allow every embedding document, from the page
-down to the parent: each ancestor is matched by its origin (a `srcdoc` or `about:blank` ancestor
-stands for its parent's), `'self'` is the framed document's own origin, a source with a path
-never matches, and a `data:` ancestor matches only an explicit `data:` source. A blocked frame
+down to the parent: each ancestor is matched by its real origin (a `srcdoc` or `about:blank`
+ancestor has its parent's), `'self'` is the framed document's own origin, a source with a path
+never matches. An opaque ancestor (a `sandbox` without `allow-same-origin`, `data:`, a
+`load_html` page, or a document inheriting such an origin) serializes as `null`, which CSP 3
+parses as no URL: it matches no source at all, `'self'`, `*` and scheme sources included, so
+such an ancestor is always refused by a `frame-ancestors` list (as `X-Frame-Options:
+SAMEORIGIN` refuses it). A blocked frame
 makes its request (the policy is in the response) but is never parsed, and is reported with
 `ResourceBlocked`. A header over the size cap, a policy with too many directives and a directive
 with too many sources all fail closed (`'none'`), and the 17th and later policies of a response
@@ -1260,9 +1264,17 @@ never one derived from a document URL. Messages to a window that is gone (its fr
 its document replaced), that runs no scripts, or that fail the check are dropped. Caps: 256
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
-document has loaded. A frame document's own `load` event waits for its scripts and its pending
-`<link rel=stylesheet>` sheets (not yet for its images and fonts), so an `onload` handler never
-finds a sheet still on the worker pool.
+document has loaded. A frame document's own `load` event waits for its scripts and for the
+`<link rel=stylesheet>` sheets already started (pending in its sheet cache) when its scripts
+run: those its build collected (the parsed `<link>`s). It does not wait for its images and
+fonts, nor for a sheet not started yet at that point: a `<link>` its scripts insert and the
+`@import`s of an arrived sheet are only started at the frame's next collection (the next
+`sync_frames`, after the frame scripts ran), so `onload` can still find such a sheet missing
+(`cssRules` throws `SecurityError`). A pending sheet holds the frame's `load` event, and with it
+the page's `LoadFinished` (frame sheets count in `pending_subresources`), until it arrives,
+fails or is given up: at most the fetch's `lode_net::limits::TOTAL_TIMEOUT` (120 s) after it
+started, plus the pool-refusal deadline (10 s) if the full worker queue held it back first;
+`View::stop` gives it up at once.
 The frame's script services use the frame's own origin: the response URL's for `http(s)`, the
 owner's origin value (never one recomputed from a URL) for `srcdoc`, `about:blank` and `blob:`, a fresh
 opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `srcdoc` frame of a

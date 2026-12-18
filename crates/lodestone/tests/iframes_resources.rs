@@ -1370,48 +1370,60 @@ fn a_sandboxed_frames_crossorigin_images_and_sheets_are_cross_origin_to_it() {
 
 #[test]
 fn a_sandboxed_frames_own_frames_are_cross_origin_to_it() {
-    // A frame of `https://a.test/x` (`X-Frame-Options: SAMEORIGIN`) inside a sandboxed
-    // `srcdoc` frame: the embedding document's origin is opaque, so the frame is refused, and
-    // its request carries an opaque initiator (a cross-site one for cookies). With
-    // `allow-same-origin` the embedder is `https://a.test` and it shows.
+    // A frame of `https://a.test/x` (`X-Frame-Options: SAMEORIGIN`, or CSP
+    // `frame-ancestors 'self'`, which supersedes it) inside a sandboxed `srcdoc` frame: the
+    // embedding document's origin is opaque, so the frame is refused, and its request carries
+    // an opaque initiator (a cross-site one for cookies). With `allow-same-origin` the embedder
+    // is `https://a.test` and it shows.
     const X: &str = "https://a.test/x";
-    for (sandbox, shown) in [("", false), ("allow-same-origin", true)] {
-        let mock = Arc::new(MockFetcher::new());
-        page_in(
-            &mock,
-            X,
-            &[("X-Frame-Options", "SAMEORIGIN")],
-            "<body style='background:red'>",
-        );
-        let inner = format!(
-            "<body style='margin:0'>{}",
-            iframe(&format!("src='{X}'"), 100, 60)
-        );
-        let mut v = load_from(&mock, &sandboxed_page(sandbox, &inner));
-        assert_eq!(is(&v.render(), 50, 30, RED), shown, "sandbox={sandbox:?}");
-        let initiator = mock
-            .calls()
-            .iter()
-            .find(|c| c.url.as_str() == X)
-            .and_then(|c| c.initiator.clone())
-            .expect("an initiator");
-        assert_eq!(initiator.is_opaque(), !shown, "sandbox={sandbox:?}");
-    }
-    // The same holds for the frames of a page given with `load_html` (opaque whatever its base
-    // URL), although its own images, sheets and fonts still use its base URL's origin.
-    let mock = Arc::new(MockFetcher::new());
-    page_in(
-        &mock,
-        X,
+    let policies: [&[(&str, &str)]; 3] = [
         &[("X-Frame-Options", "SAMEORIGIN")],
-        "<body style='background:red'>",
-    );
-    let mut v = view_with(Some(mock.clone()), None, LoadMode::Immediate, (360, 140));
-    v.load_html(
-        &doc(&iframe(&format!("src='{X}'"), 100, 60)),
-        u("https://a.test/page"),
-    );
-    settle(&mut v);
-    assert!(!is(&v.render(), 50, 30, RED));
-    assert_eq!(count(&mock, "/x"), 1);
+        &[("Content-Security-Policy", "frame-ancestors 'self'")],
+        // `frame-ancestors` wins over a `DENY`: the opaque ancestor must not slip through it.
+        &[
+            ("X-Frame-Options", "DENY"),
+            (
+                "Content-Security-Policy",
+                "frame-ancestors 'self' https://a.test *",
+            ),
+        ],
+    ];
+    for headers in policies {
+        for (sandbox, shown) in [("", false), ("allow-same-origin", true)] {
+            let case = format!("sandbox={sandbox:?} {headers:?}");
+            let mock = Arc::new(MockFetcher::new());
+            page_in(&mock, X, headers, "<body style='background:red'>");
+            let inner = format!(
+                "<body style='margin:0'>{}",
+                iframe(&format!("src='{X}'"), 100, 60)
+            );
+            let mut v = load_from(&mock, &sandboxed_page(sandbox, &inner));
+            assert_eq!(is(&v.render(), 50, 30, RED), shown, "{case}");
+            let initiator = mock
+                .calls()
+                .iter()
+                .find(|c| c.url.as_str() == X)
+                .and_then(|c| c.initiator.clone())
+                .expect("an initiator");
+            assert_eq!(initiator.is_opaque(), !shown, "{case}");
+        }
+        // The same holds for the frames of a page given with `load_html` (opaque whatever its
+        // base URL), although its own images, sheets and fonts still use its base URL's origin;
+        // a page loaded from that URL embeds it.
+        for loaded in [false, true] {
+            let mock = Arc::new(MockFetcher::new());
+            page_in(&mock, X, headers, "<body style='background:red'>");
+            let page = doc(&iframe(&format!("src='{X}'"), 100, 60));
+            let mut v = if loaded {
+                load_in(&mock, &page, LoadMode::Immediate)
+            } else {
+                let mut v = view_with(Some(mock.clone()), None, LoadMode::Immediate, (360, 140));
+                v.load_html(&page, u("https://a.test/page"));
+                settle(&mut v);
+                v
+            };
+            assert_eq!(is(&v.render(), 50, 30, RED), loaded, "{headers:?} {loaded}");
+            assert_eq!(count(&mock, "/x"), 1);
+        }
+    }
 }

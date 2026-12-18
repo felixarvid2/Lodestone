@@ -1103,7 +1103,7 @@ impl Page {
                 policy: self.policy.as_ref(),
                 referrer_policy: self.referrer_policy,
                 chain: &chain,
-                origins: &chain,
+                origins: std::slice::from_ref(&self.origin),
                 depth: 0,
                 path: &[],
                 window: self.window.as_ref().map(windows::WindowHandle::id),
