@@ -7287,15 +7287,13 @@ fn rasterize_inner(
     }
     while layers.pop(&mut pm) {}
 
-    let mut rgba = Vec::with_capacity(pm.pixels().len() * 4);
-    for p in pm.pixels() {
-        let c = p.demultiply();
-        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-    }
+    // Demultiply in place: the old copy pushed every pixel into a second buffer, which held
+    // two full frames at once and cost more than the painting in debug builds.
+    let (width, height) = (pm.width(), pm.height());
     let image = Image {
-        width: pm.width(),
-        height: pm.height(),
-        rgba,
+        width,
+        height,
+        rgba: pm.take_demultiplied(),
     };
     (image, items_visited)
 }
