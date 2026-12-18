@@ -29,8 +29,10 @@ also starts the next run itself (the `next` job), so the agent works continuousl
 produced nothing does not chain, and the schedule takes over. The `next` job also restarts the
 other lanes whose chain stopped (`.github/deepseek/revive.sh`): a lane with no run queued or in
 progress (run titles name the lane), with a task of its own, and whose last three runs did not all
-fail. The `runcomputer` lane gets a 100-minute session and one repair round (80 minutes and two
-rounds for `openscale`).
+fail. The `runcomputer` lane gets a 100-minute session and one repair round (60 minutes and two
+rounds for `openscale`). A session that runs out of time with work in the tree gets one fresh
+25-minute session to finish it (or split the task and finish the part that is done) instead of
+losing the work; no finish, repair or conflict session starts after 160 minutes of the job.
 
 1. **agent** job (read-only repository access):
    - `.github/deepseek/choose.py` decides who runs: DeepSeek by default, or **Claude** (Sonnet 5.5

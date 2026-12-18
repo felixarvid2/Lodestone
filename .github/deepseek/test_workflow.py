@@ -245,6 +245,41 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("exit 124", (self.out / "checks.md").read_text())
         self.publish(False)
 
+    def finishing_agent(self):
+        """The first session changes a file and runs out of time; any later session finishes."""
+        cli = (self.bin / "claude").read_text()
+        self.stub("claude", """
+            if [ ! -f "$AGENT_OUT/first" ]; then
+                touch "$AGENT_OUT/first"
+                echo 'half done' >> Cargo.toml
+                exit 124
+            fi
+            printf '%s\\n' "$@" >"$AGENT_OUT/finish-args"
+        """ + cli.split("\n", 2)[2])
+
+    def test_a_session_that_runs_out_of_time_gets_a_finishing_session(self):
+        self.finishing_agent()
+        self.agent("passed")
+        exits = (self.out / "agent-exits.txt").read_text()
+        self.assertIn("agent exit 124 (limit 80m)", exits)
+        self.assertIn("agent exit 0 (limit 25m)", exits)
+        args = (self.out / "finish-args").read_text()
+        self.assertIn("Finish the previous session's work", args)
+        self.assertNotIn("-c", args.splitlines())
+        self.publish(True)
+
+    def test_no_finishing_session_without_work_or_time(self):
+        self.stub("claude", "exit 124")
+        self.agent("failed", ok=False)
+        self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 1)
+        self.git("restore", "--source=HEAD", "--staged", "--worktree", ".")
+        self.finishing_agent()
+        self.env["AGENT_DEADLINE_S"] = "60"
+        (self.out / "first").unlink(missing_ok=True)
+        (self.out / "agent-exits.txt").unlink()
+        self.agent("failed")
+        self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 1)
+
     def test_turn_limit_even_on_zero_exit(self):
         self.stub("claude", """echo '{"type":"result","subtype":"error_max_turns","is_error":false}'""")
         self.agent("failed", ok=False)

@@ -99,9 +99,10 @@ jobs:
     needs: gate
     if: needs.gate.outputs.paused == 'false'
     runs-on: ubuntu-latest
-    # Room for the runcomputer lane's longer session (100 minutes, one 25-minute repair round and
-    # the checks); openscale's 80 minutes and two rounds fit as before.
-    timeout-minutes: 180
+    # Room for a 60-minute session, a 25-minute session that finishes the work when the first runs
+    # out of time, repair rounds and the conflict session, each with the checks; agent.sh starts
+    # none of them after AGENT_DEADLINE_S or AGENT_SYNC_AFTER_S (160 minutes).
+    timeout-minutes: 210
     permissions:
       contents: read
       pull-requests: read
@@ -191,9 +192,13 @@ jobs:
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools
           ANTHROPIC_BASE_URL: ${{ steps.provider.outputs.url }}
           # The runcomputer gateway answers in about half a minute per turn: a longer first
-          # session and one repair round (agent.sh defaults: 80m and two rounds).
-          AGENT_TIME_LIMIT: ${{ env.AGENT_LANE == 'runcomputer' && '100m' || '80m' }}
+          # session and one repair round. Sessions that ran 80 minutes often ran out of time and
+          # lost their work; now a session that runs out of time gets a finishing session.
+          AGENT_TIME_LIMIT: ${{ env.AGENT_LANE == 'runcomputer' && '100m' || '60m' }}
           AGENT_REPAIR_ROUNDS: ${{ env.AGENT_LANE == 'runcomputer' && '1' || '2' }}
+          AGENT_FINISH_LIMIT: 25m
+          AGENT_DEADLINE_S: "9600"
+          AGENT_SYNC_AFTER_S: "9600"
           # runcomputer needs a RUNCOMPUTER_API_KEY secret with a balance. Claude Code needs a token,
           # so a placeholder stands in when it is not set (the API then refuses the run).
           ANTHROPIC_AUTH_TOKEN: ${{ env.AGENT_LANE == 'runcomputer' && (secrets.RUNCOMPUTER_API_KEY || 'none') || secrets.OPENSCALE_API_KEY }}
