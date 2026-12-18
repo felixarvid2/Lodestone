@@ -32,6 +32,9 @@ if ! bash "$GUARD" "$BASE_SHA" >"$RUNNER_TEMP/guard.txt" 2>&1; then
   summary "$(cat "$RUNNER_TEMP/guard.txt")"
   summary '```'
   cat "$RUNNER_TEMP/guard.txt"
+  # The next run does not continue a change the guard rejected (agent.sh).
+  mkdir -p "$RUNNER_TEMP/publish-out"
+  cp "$RUNNER_TEMP/guard.txt" "$RUNNER_TEMP/publish-out/guard.txt"
   exit 1
 fi
 

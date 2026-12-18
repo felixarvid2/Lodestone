@@ -268,6 +268,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("-c", args.splitlines())
         self.publish(True)
 
+    def test_a_session_killed_after_its_time_limit_gets_a_finishing_session_too(self):
+        self.finishing_agent()
+        cli = (self.bin / "claude").read_text().replace("exit 124", "exit 137")
+        (self.bin / "claude").write_text(cli)
+        self.agent("passed")
+        self.assertIn("agent exit 137 (limit 80m)", (self.out / "agent-exits.txt").read_text())
+
     def test_no_finishing_session_without_work_or_time(self):
         self.stub("claude", "exit 124")
         self.agent("failed", ok=False)
@@ -310,6 +317,40 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("conflict markers (", prompts)
         self.assertIn("previous work", (self.out / "change.patch").read_text())
         self.assertNotIn("full CI on its PR failed", prompts)
+
+    def test_a_continued_change_counts_its_runs_and_names_the_assigned_task(self):
+        self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+        (self.root / "previous" / "resumes").write_text("1\n")
+        self.env["NEXT_TASK"] = "- [ ] First\nmore"
+        self.agent("passed")
+        self.assertEqual((self.out / "resumes").read_text().strip(), "2")
+        self.assertEqual((self.out / "assigned-task.txt").read_text(), "- [ ] First\n")
+
+    def test_a_previous_change_is_not_continued_when_it_must_start_over(self):
+        for name, setup in [
+            ("guard", lambda prev: (prev / "guard.txt").write_text("Rejected: too large\n")),
+            ("cap", lambda prev: (prev / "resumes").write_text("2\n")),
+            ("escalated", lambda prev: self.env.update(FORCED_TASK="- [ ] First")),
+        ]:
+            with self.subTest(name):
+                self.env.pop("FORCED_TASK", None)
+                shutil.rmtree(self.root / "previous", ignore_errors=True)
+                self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+                setup(self.root / "previous")
+                self.record_prompt()
+                self.git("restore", "--source=HEAD", "--staged", "--worktree", ".")
+                self.command("git", "clean", "-fdq")
+                (self.out / "prompts").unlink(missing_ok=True)
+                self.command("bash", TOOLS / "agent.sh")
+                self.assertNotIn("A previous attempt at this task", (self.out / "prompts").read_text())
+                self.assertIn("starting over", (self.out / "resume.txt").read_text())
+
+    def test_a_continued_change_no_session_touched_is_not_published(self):
+        self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+        self.stub("claude", "exit 1")
+        self.env["NEXT_TASK"] = "- [ ] First"
+        self.agent("failed", ok=False)
+        self.assertEqual((self.out / "change.patch").read_text(), "")
 
     def test_a_previous_change_that_failed_ci_gets_the_ci_log(self):
         self.previous_change(lambda: self.write("notes.md", "previous work\n"))

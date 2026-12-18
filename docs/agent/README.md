@@ -39,7 +39,10 @@ applies its `agent-out` patch on top of the current main (with conflict markers 
 which the agent must resolve; `.github/deepseek/previous.py` picks the run) instead of starting
 over. When its PR failed CI, publish.sh keeps the end of the failed CI log (artifact
 `publish-out`) and the next run gets it with the change. A change that still carries conflict
-markers fails the checks.
+markers fails the checks. Only DeepSeek runs continue a change (an escalated Claude run holds the
+Anthropic key and never starts on agent code), only from runs this repository's own schedule or
+dispatch started, never after the guard rejected the change, and at most two runs in a row
+(`AGENT_RESUMES`). A continued change that no session touched is not published again.
 
 1. **agent** job (read-only repository access):
    - `.github/deepseek/choose.py` decides who runs: DeepSeek by default, or **Claude** (Sonnet 5.5
@@ -56,8 +59,8 @@ markers fails the checks.
    - The job then runs fmt, clippy, the tests, cargo-deny and a short fuzz run
      (`.github/deepseek/checks.sh`). The agent gets up to two rounds to fix failures, including
      a missing PR title, description or backlog update. Each invocation must exit successfully
-     and return a successful Claude Code result. A timeout, turn limit or interrupted repair
-     ends the attempt. A failed patch skips model review and cannot merge.
+     and return a successful Claude Code result. A turn limit or interrupted repair ends the
+     attempt (a first session that runs out of time gets the finishing session above). A failed patch skips model review and cannot merge.
    - If an assigned task leaves no patch, the agent job fails and uploads diagnostics.
      It opens no PR, spends no repair round on an empty diff and waits for the next scheduled
      run. Only closed PRs count toward escalation. This job has no write access.
@@ -116,7 +119,7 @@ markers fails the checks.
      second review must say `approve`. Before merging it takes
      in what reached `main` during CI and runs CI again (at most twice more). If `main` cannot be
      merged cleanly, the PR is closed with the label `conflict`; that does not count towards
-     escalation, and the next run starts the task again from the new `main`. A failed CI or
+     escalation, and the next run continues the change on top of the new `main`. A failed CI or
      `request_changes` closes the PR with the reason. If the review could not run (API error,
      refusal), the PR stays open with the label `needs-review` for a person.
      Closed PRs are shown to the agent in the next run, so it does not repeat a failed approach,

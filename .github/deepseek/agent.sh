@@ -12,6 +12,7 @@
 # task choose.py picked for a normal DeepSeek run; it applies the skip, dependency and lane rules),
 # AGENT_LANE and AGENT_LANES (parallel agents; choose.py verify refuses another lane's task),
 # AGENT_SYNC_LIMIT (20m) and AGENT_SYNC_AFTER_S (6600: no conflict session after that many seconds),
+# AGENT_RESUMES (2: how many runs in a row may continue the same unmerged change),
 # MAIN_REMOTE (where main is fetched from; GitHub by default).
 set -euo pipefail
 
@@ -67,6 +68,11 @@ prompt="$(cat "$AGENT_TOOLS/PROMPT.md")
   change to be written by two thirds of the time, then build, test and fix; if the task turns out
   larger than that, split it (step 2 of \"Your task this run\") instead of racing the clock."
 
+# The task this run was given, so that the next run can tell whether it continues the same one
+# (previous.py match) even when the agent did not get as far as writing TASK.txt.
+assigned="${FORCED_TASK:-${NEXT_TASK:-}}"
+[ -z "$assigned" ] || printf '%s\n' "${assigned%%$'\n'*}" >"$AGENT_OUT/assigned-task.txt"
+
 if [ -n "${FORCED_TASK:-}" ]; then
   prompt="$prompt
 
@@ -99,8 +105,20 @@ fi
 
 # The last run of this lane worked on the same task and did not merge (see previous.py): its change
 # is applied on top of the current main, so this run continues it instead of starting over.
+# Never in an escalated (Claude) run: the Anthropic key is in its environment, and it must not start
+# on code the agent wrote. Not after the guard rejected the change (it would be rejected again), and
+# not more than AGENT_RESUMES runs in a row, so a change that cannot be fixed is dropped in the end.
 previous="$AGENT_CONTEXT/previous"
-if [ -s "$previous/change.patch" ]; then
+resumes="$(head -c 8 "$previous/resumes" 2>/dev/null | tr -cd 0-9 || true)"
+resumes="${resumes:-0}"
+resumed_tree=""
+if [ -s "$previous/change.patch" ] && [ -n "${FORCED_TASK:-}" ]; then
+  echo "An escalated run does not continue the agent's change; starting over." >"$AGENT_OUT/resume.txt"
+elif [ -s "$previous/change.patch" ] && [ -s "$previous/guard.txt" ]; then
+  echo "The guard rejected the previous run's change; starting over." >"$AGENT_OUT/resume.txt"
+elif [ -s "$previous/change.patch" ] && [ "$resumes" -ge "${AGENT_RESUMES:-2}" ]; then
+  echo "The change was continued $resumes times without merging; starting over." >"$AGENT_OUT/resume.txt"
+elif [ -s "$previous/change.patch" ]; then
   prev_base="$(head -n 1 "$previous/base" 2>/dev/null | head -c 64 || true)"
   if [[ "$prev_base" =~ ^[0-9a-f]{40}$ ]] && ! git cat-file -e "$prev_base^{commit}" 2>/dev/null; then
     git -c core.hooksPath=/dev/null fetch -q --no-tags --depth=1 \
@@ -110,6 +128,8 @@ if [ -s "$previous/change.patch" ]; then
   if [ -n "$(git status --porcelain)" ]; then
     conflicts="$(git diff --name-only --diff-filter=U)"
     git add -A
+    resumed_tree="$(git write-tree)"
+    echo $((resumes + 1)) >"$AGENT_OUT/resumes"
     clash=""
     if [ -n "$conflicts" ]; then
       clash="
@@ -125,7 +145,9 @@ $conflicts
 
 The last run of this agent worked on this same task, and its change was not merged. That change is
 applied to the working tree on top of the current main (\`git diff HEAD\` shows it). Continue
-from it: fix what went wrong and finish the task. Start over only if the change is unusable.
+from it: fix what went wrong and finish the task. Start over only if the change is unusable. This
+wins over the rule to skip a task that failed twice: stay on this task, and if it is too large,
+split it as step 2 of \"Your task this run\" says and finish the first part.
 $clash
 What that run's checks reported (its PR and review, if it got that far, are in recent-failures.md):
 
@@ -174,7 +196,8 @@ for ((round = 0; round <= repair_rounds; round++)); do
     # A session that ran out of time leaves its work behind: one fresh session finishes it
     # instead of throwing it away. It does not use up a repair round.
     git add -A
-    if [ "$last_exit" = 124 ] && [ "$finished" = 0 ] && ! git diff --cached --quiet "$BASE_SHA" &&
+    # 124: the time limit; 137: killed 30 s later because it ignored the signal.
+    if { [ "$last_exit" = 124 ] || [ "$last_exit" = 137 ]; } && [ "$finished" = 0 ] && ! git diff --cached --quiet "$BASE_SHA" &&
         room_for "$finish_limit"; then
       finished=1
       echo "The session ran out of time; a session of ${finish_limit} finishes its work." >>"$AGENT_OUT/agent-exits.txt"
@@ -278,6 +301,12 @@ echo "$status" >"$AGENT_OUT/status"
 echo "$base" >"$AGENT_OUT/base"
 git add -A
 git diff --cached --binary "$base" >"$AGENT_OUT/change.patch"
+# A continued change no session touched (the model API failed at once, for example) is not this
+# run's work: publishing it would count a failure against a task nobody worked on.
+if [ -n "$resumed_tree" ] && [ "$(git write-tree)" = "$resumed_tree" ]; then
+  echo "No session changed the continued change; nothing to publish." >>"$AGENT_OUT/checks.md"
+  : >"$AGENT_OUT/change.patch"
+fi
 echo "status: $status, patch bytes: $(wc -c <"$AGENT_OUT/change.patch")"
 
 # A session can return success after reverting its work. There is no patch
