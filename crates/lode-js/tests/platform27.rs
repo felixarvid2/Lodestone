@@ -202,6 +202,27 @@ throws("QuotaExceededError",()=>m.setHTML("a".repeat(16385)));"###,
     );
 }
 #[test]
+fn regression_media_ranges() {
+    check(
+        r###"
+for(const tag of ["audio","video"]){
+    const e=d.createElement(tag);
+    ok(Number.isNaN(e.duration)&&!e.seeking,"idle");
+    for(const k of ["played","buffered","seekable"]){
+        const r=e[k];
+        ok(r instanceof TimeRanges&&r.length===0&&r!==e[k],k);
+        throws("IndexSizeError",()=>r.start(0));
+        throws("IndexSizeError",()=>r.end(-1));
+        throws("TypeError",()=>r.start());
+        throws("TypeError",()=>r.end.call({},0));
+    }
+}
+throws("TypeError",()=>new TimeRanges());
+"###,
+    );
+}
+
+#[test]
 fn registrations_share_the_css_parser() {
     check(
         r###"
