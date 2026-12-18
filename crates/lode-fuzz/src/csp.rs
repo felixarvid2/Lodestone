@@ -2,7 +2,7 @@
 //! the matcher, with the invariants of `docs/SECURITY_MODEL.md` (Trusted Types included).
 
 use lode_net::csp::{Csp, InlineStyle, MAX_POLICIES};
-use lode_net::{Destination, Url};
+use lode_net::{Destination, Origin, Url};
 
 use crate::net::DESTINATIONS;
 use crate::wire::Reader;
@@ -45,15 +45,25 @@ pub fn fuzz_csp(data: &[u8]) {
     let _ = csp.upgrade_insecure_requests();
     assert!(csp.allows_url(Destination::Document, &target, &doc, false));
 
-    // Trusted Types: decisions never panic; a leading requirement or `'none'` list holds
-    // whatever follows, and report-only policies never add a requirement.
-    let _ = csp.trusted_types_sink_violations();
-    let _ = csp.trusted_types_policy_violations(&nonce, false);
     let required = |first: &str| {
         let mut c = Csp::parse_headers([format!("{first}; {header}").as_str()]);
         c.extend(Csp::parse_meta(&meta));
         c
     };
+
+    // An opaque outer document matches no frame-ancestors source, even
+    // with an intervening parent whose origin matches the framed document.
+    let chain = [Origin::opaque(), Origin::of(&doc)];
+    assert_eq!(
+        csp.allows_ancestors(&doc, &chain),
+        !csp.has_frame_ancestors()
+    );
+    assert!(!required("frame-ancestors *").allows_ancestors(&doc, &chain));
+
+    // Trusted Types: decisions never panic; a leading requirement or `'none'` list holds
+    // whatever follows, and report-only policies never add a requirement.
+    let _ = csp.trusted_types_sink_violations();
+    let _ = csp.trusted_types_policy_violations(&nonce, false);
     assert!(required("require-trusted-types-for 'script'").requires_trusted_types());
     for created in [false, true] {
         assert!(
