@@ -1264,14 +1264,16 @@ never one derived from a document URL. Messages to a window that is gone (its fr
 its document replaced), that runs no scripts, or that fail the check are dropped. Caps: 256
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
-document has loaded (once, after the frame document's own `load`). A frame document's own
-`load` event waits for its scripts and for all its stylesheets: right before deciding it, after
-its scripts ran in that pump and outside any script run, the frame starts the fetches of the
-sheets its document refers to that its cache has not seen (`FrameDoc::start_sheets`: a `<link>`
-its scripts inserted or changed, the `@import`s of a sheet that arrived), under the policy in
-force (a `<meta>` CSP a script inserted) and the current `<base>`; nothing is applied or
-restyled there (the next `sync_frames` collects and restyles), and `load` fires only when none
-is pending (`FrameScript::fire_load`). It does not wait for its images and fonts. The page's own
+document has loaded (once, after the frame document's own `load`). The frame waits for
+its scripts, sheets, images and fonts to settle. The rendering update discovers links and
+images inserted by scripts, imports, background images and newly used fonts under the
+current base URL and policy. A sheet arrival or script change can leave every queue empty
+until that update, so the pump checks again after it. A newly ready load gets a turn before
+the next timer, even if a timer changes the DOM on every turn. Frames without scripting
+also delay their parent's iframe event until their own resources settle.
+If a page removes or retargets an iframe during a pump, the outgoing subtree skips
+script turns, queued message delivery and transition ticks before synchronisation.
+The page's own
 `load` and `LoadFinished` already waited for a link a parser-run script or a
 `DOMContentLoaded` listener inserts and for `@import`s, since its rendering update (which
 collects its sheets) runs before `pump` decides them. A page with nothing pending fires `load`
@@ -2991,17 +2993,19 @@ these facts:
     `<html>`/`<body>`), the value is still that one (a write or removal forgets the
     entry, freeing the element drops it, and ids carry a generation), and the value's stored
     origin is known and not muted (never the location in effect when it is compiled, which is
-    lazy). It is compiled with `Function` first, exactly as before; only if that succeeds is a
-    located copy compiled: a script with the origin's source path holding the body behind
-    padding (the same budget) inside `({ anonymous: function (event) {` ... `\n}}).anonymous`.
-    Boa's `Function` stops a body at an unmatched `}` and drops the rest, so it does not prove
-    that the body cannot close the wrapper: the wrapped text is first parsed on its own and
-    accepted only as exactly that one expression statement with the function expression
-    spanning from the head's `function` to the tail's first `}`; anything else keeps the
-    `Function` result. Evaluating the statement runs no page code. The copy is a non-strict
-    function of the global scope named `anonymous` with `length` 1, like the `Function` one;
-    its `toString` shows the wrapper's source with the padding. Its code resolves to the
-    page's location like an inline script's (a muted script that registers it as its own
+    lazy). The intrinsic `Function` constructor compiles the body first. Boa 0.22 can
+    silently accept a prefix ending at an unmatched closing brace or parenthesis.
+    After the applicable policy and source checks, the host uses Boa's UTF-16 parser
+    to check for unconsumed input in dynamic function bodies and parameter lists.
+    Trailing input raises `SyntaxError`. This also covers page calls to the constructors.
+    For a located copy the host wraps the body and its padding (the same budget) inside
+    `({ anonymous: function (event) {` ... `\n}}).anonymous` with the origin's source path.
+    An independent structural check still requires a single expression and a function
+    spanning the whole body before evaluation. The copy keeps global scope, the name
+    `anonymous` and length 1. A private weak map keyed by the compiled function supplies
+    `Function.prototype.toString` with the handler's event name and original attribute value,
+    without any position padding. Ordinary functions use Boa's intrinsic. The located handler
+    resolves to the page's location like an inline script's (a muted script that registers it as its own
     listener does not mute the page's markup), and a line-1 value left of column 33 (where the
     wrapper's head ends) counts from its own start. Nothing rewrites text into a URL,
     so no function name and no `//# sourceURL=` comment (Boa ignores them; `eval` and

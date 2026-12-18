@@ -1066,6 +1066,40 @@ mod tests {
     }
 
     #[test]
+    fn function_constructors_require_the_whole_input() {
+        let mut c = quick();
+        let cases = r#"
+          const constructors = [Function, (async()=>{}).constructor,
+            (function*(){}).constructor, (async function*(){}).constructor];
+          const syntax = f => {try { f(); return false } catch(e) { return e instanceof SyntaxError }};
+          constructors.every(F => syntax(()=>F('return 1 }')) &&
+             syntax(()=>new F('x', 'return x } ignored(); {')) &&
+             syntax(()=>F('x) trailing', 'return x')) &&
+             syntax(()=>F(')', '')) &&
+             typeof F('x = () => ({})', 'return x() // }') === 'function')
+        "#;
+        assert_eq!(c.eval(cases), Ok(Value::Bool(true)));
+        c.set_eval_allowed(true);
+        assert_eq!(
+            c.eval(
+                r#"
+          syntax(()=>Function('return 1 }')) &&
+          syntax(()=>constructors[1]('await 1; }')) &&
+          syntax(()=>constructors[2]('yield 1; }')) &&
+          syntax(()=>constructors[3]('yield await 1; }')) &&
+          Function('return /}/.test("}") && `📐${1}` === "📐1" /* } */')() &&
+          (0,eval)('({x: "}"})').x === "}" && eval('if (true) { 1 }') === 1
+        "#
+            ),
+            Ok(Value::Bool(true))
+        );
+        c.set_eval_allowed(false);
+        assert!(
+            matches!(c.eval("Function('}')"),Err(JsError::Thrown(m)) if m.contains("EvalError"))
+        );
+    }
+
+    #[test]
     fn evaluates_values() {
         let mut c = quick();
         assert_eq!(c.eval("1 + 2"), Ok(Value::Number(3.0)));

@@ -1050,9 +1050,68 @@ fn click(l: &mut EventLoop, target: lode_dom::NodeId) {
         .unwrap();
 }
 
-/// What `Function.prototype.toString` gives for a handler `new Function` compiled (no
-/// position).
-const UNLOCATED: &str = "function anonymous() { [native code] }";
+fn handler_text(ty: &str, body: &str) -> String {
+    format!("function on{ty}(event) {{\n{body}\n}}")
+}
+
+#[test]
+fn handler_source_follows_the_function_and_keeps_only_the_attribute_text() {
+    big_stack(|| {
+        let (doc, mut l) = parsed_page(concat!(
+            "<!doctype html>\n\n<body onfocus=\"return 'w'\">",
+            "<button id=b onclick=\"\n   return 3 &lt; 4 // 📐\"></button>",
+        ));
+        script(
+            &mut l,
+            PAGE,
+            false,
+            r#"
+          const stringify = Function.prototype.toString;
+          const b = document.getElementById('b');
+          WeakMap.prototype.get = WeakMap.prototype.set = () => { throw 1 };
+        "#,
+        );
+        // Dispatch compiles the content attribute before the getter sees it.
+        click(&mut l, node(&doc, "b"));
+        script(
+            &mut l,
+            PAGE,
+            false,
+            r#"
+          const saved = b.onclick;
+          b.setAttribute('onclick', 'return 42');
+          const other = b.onclick;
+          b.removeAttribute('onclick');
+          function ordinary(x) { return x; }
+          b.onclick = ordinary;
+        "#,
+        );
+        let expected = handler_text("click", "\n   return 3 < 4 // 📐");
+        for expr in ["String(saved)", "saved.toString()", "stringify.call(saved)"] {
+            assert_eq!(stack_of(&mut l, expr), expected);
+        }
+        assert_eq!(
+            stack_of(&mut l, "String(other)"),
+            handler_text("click", "return 42")
+        );
+        assert_eq!(
+            stack_of(&mut l, "String(onfocus)"),
+            handler_text("focus", "return 'w'")
+        );
+        assert_eq!(
+            stack_of(&mut l, "String(b.onclick)"),
+            "function ordinary(x) { return x; }"
+        );
+        assert_eq!(
+            stack_of(&mut l, "String(saved.hasOwnProperty('toString'))"),
+            "false"
+        );
+        assert_eq!(
+            stack_of(&mut l, "try { stringify.call({}) } catch(e) { e.name }"),
+            "TypeError"
+        );
+    })
+}
 
 #[test]
 fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
@@ -1121,7 +1180,7 @@ fn a_located_handler_behaves_like_the_function_constructor_one() {
                  function run(b) {{ var r; b.addEventListener('click', function f(e) {{\
                    r = b.onclick.call(b, e); b.removeEventListener('click', f); }});\
                    b.dispatchEvent(new Event('click')); return r; }}\
-                 log.push(run(p), run(s), String(p.onclick).startsWith('function (event) {{'),\
+                 log.push(run(p), run(s), String(p.onclick),\
                    String(s.onclick), p.onclick.name, s.onclick.name, p.onclick.length,\
                    s.onclick.length, Object.getOwnPropertyNames(p.onclick).join(),\
                    Object.getOwnPropertyNames(s.onclick).join(),\
@@ -1133,8 +1192,8 @@ fn a_located_handler_behaves_like_the_function_constructor_one() {
             let parts: Vec<&str> = got.split('|').collect();
             assert_eq!(parts.len(), 13, "{got}");
             assert_eq!(parts[0], parts[1], "{i}: {got}");
-            assert_eq!(parts[2], "true", "{i}: {got}");
-            assert_eq!(parts[3], UNLOCATED, "{i}: {got}");
+            assert_eq!(parts[2], handler_text("click", body), "{i}: {got}");
+            assert_eq!(parts[3], parts[2], "{i}: {got}");
             assert_eq!(
                 parts[4..],
                 [
@@ -1220,10 +1279,10 @@ fn a_handler_body_cannot_end_the_located_wrapper_early() {
             let parts: Vec<&str> = got.split('|').collect();
             // Script errors (SyntaxError at window) may come first.
             let parts = &parts[parts.len() - 5..];
-            assert!(
-                parts[0] == parts[1] || parts[0].starts_with("function (event) {"),
-                "{i}: {got}"
-            );
+            assert_eq!(parts[0], parts[1], "{i}: {got}");
+            if i < 6 {
+                assert_eq!(&parts[..4], ["null"; 4], "{i}: {got}");
+            }
             assert_eq!(parts[2], parts[3], "{i}: {got}");
             assert_eq!(parts[4], "", "{i}: {got}");
             clear(&mut l);
@@ -1232,14 +1291,9 @@ fn a_handler_body_cannot_end_the_located_wrapper_early() {
             assert_eq!(got, "", "{i}");
             clear(&mut l);
         }
-        // The bodies with a comment at the end are located; the truncated ones are not.
-        assert!(
-            stack_of(&mut l, "String(document.getElementById('p6').onclick)")
-                .starts_with("function (event) {")
-        );
         assert_eq!(
-            stack_of(&mut l, "String(document.getElementById('p4').onclick)"),
-            UNLOCATED
+            stack_of(&mut l, "String(document.getElementById('p6').onclick)"),
+            handler_text("click", bodies[6])
         );
     });
 }
@@ -1248,31 +1302,29 @@ fn a_handler_body_cannot_end_the_located_wrapper_early() {
 fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located() {
     big_stack(|| {
         let located = |l: &mut EventLoop, expr: &str| {
-            stack_of(l, &format!("String({expr})")).starts_with("function (event) {")
+            stack_of(l, &format!("{expr}()")).starts_with(&format!("    at anonymous ({PAGE}:"))
         };
         let (doc, mut l) = parsed_page(concat!(
-            "<a id=l1 onclick=\"return 1\"></a>",
+            "<a id=l1 onclick=\"return new Error().stack\"></a>",
             "<p>.....</p><button id=l2 onclick=\"log.push(new Error().stack)\"></button>\n",
-            "<button id=same onclick=\"return 1\"></button>\n",
-            "<button id=changed onclick=\"return 1\"></button>\n",
-            "<button id=clone onclick=\"return 1\"></button>\n",
-            "<button id=m onclick=\"return 1\"></button>\n",
+            "<button id=same onclick=\"return new Error().stack\"></button>\n",
+            "<button id=changed onclick=\"return new Error().stack\"></button>\n",
+            "<button id=clone onclick=\"return new Error().stack\"></button>\n",
+            "<button id=m onclick=\"return new Error().stack\"></button>\n",
             "<button id=k onfocus=\"0\" onclick=\"thrown = new Error('k'); throw thrown\"></button>\n",
-            "<button id=far onclick=\"return 1\"></button>\n",
+            "<button id=far onclick=\"return new Error().stack\"></button>\n",
         ));
         script(&mut l, PAGE, false, LOGGER);
         // `<body>`'s `onfocus` is `window`'s.
-        let (_doc, mut w) = parsed_page("<!doctype html>\n<body onfocus=\"return 'w'\">");
+        let (_doc, mut w) =
+            parsed_page("<!doctype html>\n<body onfocus=\"return new Error().stack\">");
         assert!(located(&mut w, "onfocus"));
         // On the first line the body must start right of where the wrapper ends.
-        assert_eq!(
-            stack_of(&mut l, "String(document.getElementById('l1').onclick)"),
-            UNLOCATED
-        );
+        assert!(!located(&mut l, "document.getElementById('l1').onclick"));
         click(&mut l, node(&doc, "l2"));
         let got = log(&mut l);
         assert!(
-            got.starts_with(&format!("    at anonymous ({PAGE}:1:77)\n")),
+            got.starts_with(&format!("    at anonymous ({PAGE}:1:93)\n")),
             "{got}"
         );
         clear(&mut l);
@@ -1282,15 +1334,15 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
             &mut l,
             PAGE,
             false,
-            "document.getElementById('same').setAttribute('onclick', 'return 1');\
-             document.getElementById('changed').setAttribute('onclick', 'return 2');\
+            "document.getElementById('same').setAttribute('onclick', 'return new Error().stack');\
+             document.getElementById('changed').setAttribute('onclick', 'return (new Error()).stack');\
              var c = document.getElementById('clone').cloneNode(); c.id = 'copy';\
              document.body.appendChild(c);\
-             document.body.insertAdjacentHTML('beforeend', '<button id=html onclick=\"return 1\"></button>');",
+             document.body.insertAdjacentHTML('beforeend', '<button id=html onclick=\"return new Error().stack\"></button>');",
         );
         for id in ["same", "changed", "copy", "html"] {
-            let expr = format!("String(document.getElementById('{id}').onclick)");
-            assert_eq!(stack_of(&mut l, &expr), UNLOCATED, "{id}");
+            let expr = format!("document.getElementById('{id}').onclick");
+            assert!(!located(&mut l, &expr), "{id}");
         }
         assert!(located(&mut l, "document.getElementById('clone').onclick"));
         // An attribute first seen while a muted script runs has a muted origin: no position.
@@ -1300,10 +1352,7 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
             true,
             "document.getElementById('m').dispatchEvent(new Event('click'));",
         );
-        assert_eq!(
-            stack_of(&mut l, "String(document.getElementById('m').onclick)"),
-            UNLOCATED
-        );
+        assert!(!located(&mut l, "document.getElementById('m').onclick"));
         // An attribute the page saw first keeps its origin and position when a muted script's
         // `click()` is what compiles it.
         script(
@@ -1338,20 +1387,19 @@ fn located_handlers_and_scripts_share_the_padding_budget() {
     big_stack(|| {
         let (doc, mut l) = parsed_page(concat!(
             "<!doctype html>\n<button id=h0 onclick=\"return 0 } x(); {\"></button>\n",
-            "<button id=h1 onclick=\"return 1\"></button><button id=h2 onclick=\"return 1\"></button>",
+            "<button id=h1 onclick=\"return new Error().stack\"></button><button id=h2 onclick=\"return new Error().stack\"></button>",
         ));
         // A body the wrapper does not accept takes nothing of the budget.
         assert_eq!(
             stack_of(&mut l, "String(document.getElementById('h0').onclick)"),
-            UNLOCATED
-        );
-        assert_eq!(
-            stack_of(&mut l, "String(document.getElementById('h0').onclick())"),
-            "0"
+            "null"
         );
         // `h1` takes 2 line feeds and 23 spaces.
-        let first = stack_of(&mut l, "String(document.getElementById('h1').onclick)");
-        assert!(first.starts_with("function (event) {"), "{first}");
+        let first = stack_of(&mut l, "document.getElementById('h1').onclick()");
+        assert!(
+            first.starts_with(&format!("    at anonymous ({PAGE}:3:")),
+            "{first}"
+        );
         // A script takes all but one of the rest, so `h2` counts from its own start.
         let line = u32::try_from(lode_js::MAX_START_PADDING - 25).unwrap();
         let btn = node(&doc, "h1");
@@ -1369,14 +1417,10 @@ fn located_handlers_and_scripts_share_the_padding_budget() {
             deep.starts_with(&format!("    at <main> ({PAGE}:{line}:36)")),
             "{deep}"
         );
-        assert_eq!(
-            stack_of(&mut l, "String(document.getElementById('h2').onclick)"),
-            UNLOCATED
-        );
-        // Still a working handler.
-        assert_eq!(
-            stack_of(&mut l, "String(document.getElementById('h2').onclick())"),
-            "1"
+        let second = stack_of(&mut l, "document.getElementById('h2').onclick()");
+        assert!(
+            second.starts_with("    at anonymous (unknown at :"),
+            "{second}"
         );
     });
 }
@@ -1426,7 +1470,17 @@ fn a_handler_compiled_from_a_closure_with_block_or_eval_sees_only_the_global_sco
                 &mut l,
                 &format!("String(document.getElementById('p{i}').onclick)"),
             );
-            assert!(located.starts_with("function (event) {"), "{i}: {located}");
+            assert_eq!(
+                located,
+                handler_text(
+                    "click",
+                    if i == 4 {
+                        "log.push(typeof clickLocal + typeof event)"
+                    } else {
+                        body
+                    }
+                )
+            );
         }
     });
 }

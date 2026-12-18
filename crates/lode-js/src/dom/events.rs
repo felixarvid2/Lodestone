@@ -1258,28 +1258,29 @@ fn step_frame(
                     ));
                     (o.clone().into(), o.clone().into(), 1)
                 }
-                Cb::Handler(cell) => match event_handlers::resolve_for_dispatch(shared, ctx, cell)?
-                {
-                    Ok(Some(c)) => {
-                        f.origin = event_handlers::call_origin(ctx, cell, &c);
-                        f.last_handler = true;
-                        let special = matches!(f.cur, Some(Recv::Key(Tk::Window)))
-                            && ev.st.borrow().kind == event_types::Kind::Error
-                            && ev.st.borrow().ty == "error";
-                        (
-                            c.into(),
-                            f.current_target.clone(),
-                            if special { 2 } else { 0 },
-                        )
+                Cb::Handler(cell) => {
+                    match event_handlers::resolve_for_dispatch(shared, ctx, cell, &l.ty)? {
+                        Ok(Some(c)) => {
+                            f.origin = event_handlers::call_origin(ctx, cell, &c);
+                            f.last_handler = true;
+                            let special = matches!(f.cur, Some(Recv::Key(Tk::Window)))
+                                && ev.st.borrow().kind == event_types::Kind::Error
+                                && ev.st.borrow().ty == "error";
+                            (
+                                c.into(),
+                                f.current_target.clone(),
+                                if special { 2 } else { 0 },
+                            )
+                        }
+                        Ok(None) => continue,
+                        // A content attribute that does not compile: the driver throws the error,
+                        // which is reported at `window` under the attribute's origin.
+                        Err((error, origin)) => {
+                            f.origin = origin;
+                            (error, JsValue::undefined(), 3)
+                        }
                     }
-                    Ok(None) => continue,
-                    // A content attribute that does not compile: the driver throws the error,
-                    // which is reported at `window` under the attribute's origin.
-                    Err((error, origin)) => {
-                        f.origin = origin;
-                        (error, JsValue::undefined(), 3)
-                    }
-                },
+                }
             };
             ev.st.borrow_mut().in_passive = l.passive;
             // The listener runs with its own location: the timers and listeners it registers

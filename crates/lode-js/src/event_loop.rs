@@ -347,6 +347,76 @@ pub(crate) fn compiling_handler(ctx: &Context, value: bool) {
     }
 }
 
+/// Boa 0.22's full-input parsers can stop at an unmatched closing delimiter as if
+/// parsing inside a function declaration. Check the same UTF-16 input and cursor
+/// before it can compile a prefix. A successful parse must leave an empty script.
+/// Let Boa report other syntax errors itself. The hook does not identify which
+/// constructor called it, so try the generator and async grammar goals as needed.
+fn truncated_function_input(source: &[u16], parameters: bool) -> bool {
+    use boa_engine::{ast::scope::Scope, interner::Interner, parser::Parser};
+    let mut interner = Interner::default();
+    for (generator, asynchronous) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut parser = Parser::new(Source::from_utf16(source));
+        let parsed = if parameters {
+            parser
+                .parse_formal_parameters(&mut interner, generator, asynchronous)
+                .is_ok()
+        } else {
+            parser
+                .parse_function_body(&mut interner, generator, asynchronous)
+                .is_ok()
+        };
+        if parsed {
+            return !parser
+                .parse_script(&Scope::new_global(), &mut interner)
+                .is_ok_and(|script| script.statements().statements().is_empty());
+        }
+    }
+    false
+}
+
+/// String conversions and policy checks have already run. A direct eval always
+/// uses the script parser. An indirect eval looks like a parameterless Function
+/// to the hook, but cannot legally leave a closing brace at top level either.
+fn check_function_input(
+    parameters: &[boa_engine::JsString],
+    body: &boa_engine::JsString,
+    direct: bool,
+) -> JsResult<()> {
+    if direct {
+        return Ok(());
+    }
+    if parameters
+        .iter()
+        .any(|p| p.iter().any(|u| u == u16::from(b')')))
+    {
+        let mut joined = Vec::new();
+        for (index, parameter) in parameters.iter().enumerate() {
+            if index != 0 {
+                joined.push(u16::from(b','));
+            }
+            joined.extend(parameter.iter());
+        }
+        if truncated_function_input(&joined, true) {
+            return Err(JsNativeError::syntax()
+                .with_message("unexpected ')' in function parameters")
+                .into());
+        }
+    }
+    if body.iter().any(|u| u == u16::from(b'}')) {
+        // CreateDynamicFunction adds a line feed on each side.
+        let mut text = vec![u16::from(b'\n')];
+        text.extend(body.iter());
+        text.push(u16::from(b'\n'));
+        if truncated_function_input(&text, false) {
+            return Err(JsNativeError::syntax()
+                .with_message("unexpected '}' in function body")
+                .into());
+        }
+    }
+    Ok(())
+}
+
 /// The registration location of a promise reaction (HTML's incumbent settings, as far as errors
 /// go): see [`crate::origin::registration`].
 #[derive(Trace, Finalize, JsData)]
@@ -387,7 +457,7 @@ impl HostHooks for Rejections {
         _: boa_engine::realm::Realm,
         parameters: &[boa_engine::JsString],
         body: &boa_engine::JsString,
-        _: bool,
+        direct: bool,
         ctx: &mut Context,
     ) -> JsResult<()> {
         // Content attribute handlers are compiled by the host and keep their own origin.
@@ -398,10 +468,11 @@ impl HostHooks for Rejections {
             crate::origin::note_compile(ctx);
         }
         let Some(policy) = ctx.get_data::<Compilation>() else {
-            return crate::dom::trusted::compilation(ctx, parameters, body);
+            crate::dom::trusted::compilation(ctx, parameters, body)?;
+            return check_function_input(parameters, body, direct);
         };
         if policy.handler.replace(false) {
-            return Ok(());
+            return check_function_input(parameters, body, direct);
         }
         if !policy.enabled {
             crate::dom::reporting::eval_denied(ctx, body);
@@ -429,7 +500,8 @@ impl HostHooks for Rejections {
         }
         // Trusted Types only after 'unsafe-eval' and the size limits: a TrustedScript never
         // lifts those refusals, and the default policy never sees an oversized source.
-        crate::dom::trusted::compilation(ctx, parameters, body)
+        crate::dom::trusted::compilation(ctx, parameters, body)?;
+        check_function_input(parameters, body, direct)
     }
 
     fn promise_rejection_tracker(

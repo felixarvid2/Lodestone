@@ -2718,20 +2718,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `event_handlers::compile_located` compiles, after the unchanged `Function` compile, a located
   copy inside `({ anonymous: function (event) {` ... `\n}}).anonymous` for a known unmuted
   origin (`origin::handler_path`), charged to the shared padding budget (now in the context's
-  host data). Finding: Boa 0.22's `Function` does *not* reject a body that closes the
-  function early (its full-input body parse stops at an unmatched `}` and drops the rest, so
-  `new Function("event", "}}); evil(); ({")` is an empty function), so the wrapped text is
-  parsed on its own first and accepted only as exactly that expression with the function
-  spanning the whole body (`wraps_whole_body`); breakout bodies keep the `Function` result.
+  host data). The host checks that Boa consumes the entire parameter list and function
+  body, including for handlers and page-created functions. An unmatched closing delimiter
+  is a syntax error. The located copy also has to pass `wraps_whole_body` before evaluation.
+  Both compiled forms expose the HTML handler text through `Function.prototype.toString`.
   Tests: `lode-html/tests/attribute_starts.rs`, `lode-js/tests/function_origins.rs`,
   `lodestone/tests/script_sources.rs`, `dom_events.rs`, `iframe_scripts.rs`. Remaining:
   columns after a character reference in the value are off by the reference's length (and a
   `&#10;` shifts the lines after it); a
-  line-1 value left of column 33 is not located; `toString` of a located handler shows the
-  wrapper's text with the padding (was `function anonymous() { [native code] }`); `import()`
-  in a located handler resolves against the document base even when it was compiled from a
-  module frame (spec behaviour, was the module's URL); the Boa `Function` truncation itself
-  (handlers and page `Function` calls) is not fixed.
+  line-1 value left of column 33 is not located. In a located handler, `import()` resolves
+  against the document base even when compiled from a module frame (spec behaviour).
   From the review of the document positions: the padding is safe only while Boa's `annex-b`
   feature is off (HTML-like comments). With it on, an unpadded script starting with `-->` is a
   SyntaxError but the padded one reads it as a comment; pad differently or not at all then.
@@ -2905,19 +2901,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   a frame's `load` event waits for its pending link sheets (it raced the pool before, which made
   `sandboxed_frames_read_link_sheets_only_with_allow_same_origin` flaky; test
   `a_frames_load_event_waits_for_its_link_sheets`), and also for a `<link>` its scripts insert
-  and the `@import`s of its sheets: the frame starts the sheets its document refers to right
-  before deciding `load`, outside any script run, and the next `sync_frames` applies them (tests
-  `a_frames_load_event_waits_for_a_link_its_script_inserted`,
-  `a_frames_load_event_waits_for_the_imports_of_its_sheets`,
-  `a_frames_load_event_comes_when_stop_gives_its_sheets_up`; the page already waited, tests
-  `the_pages_load_event_waits_for_*`; a page with nothing pending fires `load` at its commit,
-  before a 0 ms timer runs). It does not wait for its images and fonts yet. Not checked: a link a
-  page idle callback inserts in the pump that settles the page's last subresource (no rendering
-  update runs between `idle_scripts` and the check). A frame whose `<iframe>` a page script
-  removed or re-pointed (`src` / `srcdoc`) earlier in the pump starts no sheets before its `load`
-  (as `tick_transitions` skips it); open: its scripts still run that pump, until the next sync
-  drops or replaces the document (no deterministic test for that window). A pending frame
-  sheet can hold the frame's `load` and the page's `LoadFinished` for up to the fetch's 120 s
+  and the `@import`s of its sheets. Frames also wait for images and fonts. The rendering
+  update discovers script-inserted resources and fonts in arriving sheets before load.
+  This includes frames without scripts. See `a_frames_load_event_*` and
+  `frame_load_waits_*` in `cssom_origin_clean.rs`. A page with nothing pending fires
+  `load` at commit, before a 0 ms timer runs. Still to check is a link inserted by an
+  idle callback in the pump that settles the page's last subresource.
+  A frame removed or retargeted earlier in the pump skips its script turn, including
+  descendants and messages (see `a_frame_removed_or_retargeted_in_the_page_turn_skips_its_due_timers`).
+  A pending frame sheet can hold the frame's `load` and the page's `LoadFinished` for up to
+  the fetch's 120 s
   `TOTAL_TIMEOUT`. Done since too: CSP `frame-ancestors` matches the ancestors' real origins
   (`Owner::origins` holds `Origin`s); an opaque ancestor matches no source, `*` included (test
   `a_sandboxed_frames_own_frames_are_cross_origin_to_it`, `lode-net` csp unit tests). A mutation kind
@@ -2925,6 +2918,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a
   script has no effect (only `setAttribute('href', ...)` does).
+- [ ] (claude session) Review the Chrome compatibility difference for CSP
+  `frame-ancestors` with opaque ancestors. Compare a sandboxed parent and a mixed
+  ancestor chain for `*`, `'self'`, scheme and host sources, with and without XFO.
+  Record the security decision before relaxing any refusal. Current coverage includes
+  a bare wildcard without XFO in `a_sandboxed_frames_own_frames_are_cross_origin_to_it`.
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.

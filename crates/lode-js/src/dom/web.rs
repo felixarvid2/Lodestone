@@ -168,6 +168,7 @@ fn structured_clone(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
 }
 
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
+    super::event_handlers::install_to_string(ctx)?;
     let proto = errors::install(ctx)?;
     ctx.insert_data(ExceptionPrototype(proto));
     for (name, f) in [
