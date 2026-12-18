@@ -68,11 +68,6 @@ prompt="$(cat "$AGENT_TOOLS/PROMPT.md")
   change to be written by two thirds of the time, then build, test and fix; if the task turns out
   larger than that, split it (step 2 of \"Your task this run\") instead of racing the clock."
 
-# The task this run was given, so that the next run can tell whether it continues the same one
-# (previous.py match) even when the agent did not get as far as writing TASK.txt.
-assigned="${FORCED_TASK:-${NEXT_TASK:-}}"
-[ -z "$assigned" ] || printf '%s\n' "${assigned%%$'\n'*}" >"$AGENT_OUT/assigned-task.txt"
-
 if [ -n "${FORCED_TASK:-}" ]; then
   prompt="$prompt
 
@@ -297,13 +292,22 @@ stash. Keep PR_BODY.md accurate."
 }
 [ "$status" != passed ] || sync_main
 
+# The task this run was given, so that the next run can tell whether it continues the same one
+# (previous.py match) even when the agent did not get as far as writing TASK.txt. Written after
+# the sessions, so the agent cannot change it.
+assigned="${FORCED_TASK:-${NEXT_TASK:-}}"
+rm -f "$AGENT_OUT/assigned-task.txt"
+[ -z "$assigned" ] || printf '%s\n' "${assigned%%$'\n'*}" >"$AGENT_OUT/assigned-task.txt"
+
 echo "$status" >"$AGENT_OUT/status"
 echo "$base" >"$AGENT_OUT/base"
 git add -A
 git diff --cached --binary "$base" >"$AGENT_OUT/change.patch"
 # A continued change no session touched (the model API failed at once, for example) is not this
 # run's work: publishing it would count a failure against a task nobody worked on.
-if [ -n "$resumed_tree" ] && [ "$(git write-tree)" = "$resumed_tree" ]; then
+# A continued change that passes the checks as it is (its CI or publish failed for another
+# reason) is published.
+if [ "$status" != passed ] && [ -n "$resumed_tree" ] && [ "$(git write-tree)" = "$resumed_tree" ]; then
   echo "No session changed the continued change; nothing to publish." >>"$AGENT_OUT/checks.md"
   : >"$AGENT_OUT/change.patch"
 fi
