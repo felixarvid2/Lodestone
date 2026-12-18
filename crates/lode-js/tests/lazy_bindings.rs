@@ -1389,6 +1389,26 @@ fn normal_creation_clone_adoption_and_form_reset_do_not_install_the_registry() {
 }
 
 #[test]
+fn regression_response_init() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+function throws(name,f){try{f()}catch(e){if(e.name===name)return;throw e}throw Error("missing "+name)}
+const r=new Response(null,{status:65737.9,statusText:"café"});
+ok(r.status===201&&r.clone().statusText==="café","ByteString");
+ok(Response.json({}, {status:202.5,statusText:null}).statusText==="null","json");
+throws("RangeError",()=>new Response(null,{status:null}));
+for(const statusText of ["\n","\x7f","Ā",Symbol()])throws("TypeError",()=>new Response(null,{statusText}));
+throws("TypeError",()=>new Response(null,1));
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn the_fetch_surface_waits_for_a_consumer_and_shares_an_installer_with_xhr() {
     on_big_stack(|| {
         for trigger in [
