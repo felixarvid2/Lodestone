@@ -100,6 +100,8 @@ pub(crate) enum Prop {
     WhiteSpaceCollapse,
     TextWrapMode,
     TextWrapStyle,
+    TextBoxTrim,
+    TextBoxEdge,
     LineClamp,
     WebkitBox,
     WebkitBoxOrient,
@@ -321,6 +323,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::WhiteSpaceCollapse,
     Prop::TextWrapMode,
     Prop::TextWrapStyle,
+    Prop::TextBoxTrim,
+    Prop::TextBoxEdge,
     Prop::LineClamp,
     Prop::WebkitBox,
     Prop::WebkitBoxOrient,
@@ -577,6 +581,7 @@ impl Prop {
                 | Prop::WhiteSpaceCollapse
                 | Prop::TextWrapMode
                 | Prop::TextWrapStyle
+                | Prop::TextBoxEdge
                 | Prop::TextTransform
                 | Prop::FontPalette
                 | Prop::FontVariantCaps
@@ -749,6 +754,8 @@ pub(crate) enum Value {
     WhiteSpaceCollapse(WhiteSpaceCollapse),
     TextWrapMode(TextWrapMode),
     TextWrapStyle(TextWrapStyle),
+    TextBoxTrim(crate::TextBoxTrim),
+    TextBoxEdge(crate::TextBoxEdge),
     /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
     LineClamp(Option<u32>, bool),
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
@@ -1088,6 +1095,49 @@ fn wrap_style(tok: &Token) -> Option<TextWrapStyle> {
     }
 }
 
+/// One keyword of `text-box-trim`: `none | trim-start | trim-end | trim-both`.
+fn trim_keyword(tok: &Token) -> Option<crate::TextBoxTrim> {
+    match kw(tok)?.as_str() {
+        "none" => Some(crate::TextBoxTrim::None),
+        "trim-start" => Some(crate::TextBoxTrim::TrimStart),
+        "trim-end" => Some(crate::TextBoxTrim::TrimEnd),
+        "trim-both" => Some(crate::TextBoxTrim::TrimBoth),
+        _ => None,
+    }
+}
+
+/// `text-box-edge`: `auto | <text-edge>` with the supported keywords `text`, `cap`, `ex` and
+/// `alphabetic`. The `<text-edge>` grammar allows one keyword from the over set alone (the
+/// under edge is then `text`), or an over keyword and an under keyword; `cap` and `ex` alone
+/// are valid and imply `text` for the under edge (CSS Inline Layout 3 §6.3).
+fn parse_text_box_edge_tokens(toks: &[&Token]) -> Option<crate::TextBoxEdge> {
+    use crate::{TextBoxEdge, TextBoxOver, TextBoxUnder};
+    let word = |t: &Token| kw(t);
+    let over = |w: &str| match w {
+        "text" => Some(TextBoxOver::Text),
+        "cap" => Some(TextBoxOver::Cap),
+        "ex" => Some(TextBoxOver::Ex),
+        _ => None,
+    };
+    let under = |w: &str| match w {
+        "text" => Some(TextBoxUnder::Text),
+        "alphabetic" => Some(TextBoxUnder::Alphabetic),
+        _ => None,
+    };
+    match toks {
+        [t] if word(t).as_deref() == Some("auto") => Some(TextBoxEdge::Auto),
+        [t] => Some(TextBoxEdge::Edges {
+            over: over(word(t)?.as_str())?,
+            under: TextBoxUnder::Text,
+        }),
+        [o, u] => Some(TextBoxEdge::Edges {
+            over: over(word(o)?.as_str())?,
+            under: under(word(u)?.as_str())?,
+        }),
+        _ => None,
+    }
+}
+
 /// A legacy `<compat-auto>` keyword of `appearance`; all of them behave like `auto`.
 fn compat_appearance(k: &str) -> Option<crate::CompatAppearance> {
     use crate::CompatAppearance::*;
@@ -1288,6 +1338,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-wrap" => vec![Prop::TextWrapMode, Prop::TextWrapStyle],
         "text-wrap-mode" => vec![Prop::TextWrapMode],
         "text-wrap-style" => vec![Prop::TextWrapStyle],
+        "text-box-trim" => vec![Prop::TextBoxTrim],
+        "text-box-edge" => vec![Prop::TextBoxEdge],
+        "text-box" => vec![Prop::TextBoxTrim, Prop::TextBoxEdge],
         "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
         "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
         "visibility" => vec![Prop::Visibility],
@@ -4544,6 +4597,54 @@ fn parse_specified(
                 Prop::TextWrapStyle,
                 Value::TextWrapStyle(style.unwrap_or(TextWrapStyle::Auto)),
             );
+        }
+        "text-box-trim" => {
+            let [t] = toks else {
+                return None;
+            };
+            spec(out, Prop::TextBoxTrim, Value::TextBoxTrim(trim_keyword(t)?));
+        }
+        "text-box-edge" => spec(
+            out,
+            Prop::TextBoxEdge,
+            Value::TextBoxEdge(parse_text_box_edge_tokens(
+                &toks.iter().collect::<Vec<_>>(),
+            )?),
+        ),
+        "text-box" => {
+            // `normal | <'text-box-trim'> || <'text-box-edge'>`; an omitted trim is
+            // `trim-both`, an omitted edge `auto`, and `normal` is both initial values.
+            if toks.len() > 3 {
+                return None;
+            }
+            let mut trim = None;
+            let mut edge_toks: Vec<&Token> = Vec::new();
+            for t in toks {
+                if let Some(v) = trim_keyword(t) {
+                    if trim.replace(v).is_some() {
+                        return None;
+                    }
+                } else {
+                    edge_toks.push(t);
+                }
+            }
+            let edge = if trim.is_none()
+                && edge_toks.len() == 1
+                && kw(edge_toks[0]).as_deref() == Some("normal")
+            {
+                trim = Some(crate::TextBoxTrim::None);
+                crate::TextBoxEdge::Auto
+            } else if edge_toks.is_empty() {
+                crate::TextBoxEdge::Auto
+            } else {
+                parse_text_box_edge_tokens(&edge_toks)?
+            };
+            spec(
+                out,
+                Prop::TextBoxTrim,
+                Value::TextBoxTrim(trim.unwrap_or(crate::TextBoxTrim::TrimBoth)),
+            );
+            spec(out, Prop::TextBoxEdge, Value::TextBoxEdge(edge));
         }
         "line-clamp" | "-webkit-line-clamp" => {
             // `none | <integer [1,inf]>`; the `auto`, `<percentage>` and block-ellipsis forms

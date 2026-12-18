@@ -1229,6 +1229,30 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("text-box-edge", |s, _| match s.text_box_edge {
+        crate::TextBoxEdge::Auto => "auto".into(),
+        crate::TextBoxEdge::Edges { over, under } => {
+            let over = match over {
+                crate::TextBoxOver::Text => "text",
+                crate::TextBoxOver::Cap => "cap",
+                crate::TextBoxOver::Ex => "ex",
+            };
+            let under = match under {
+                crate::TextBoxUnder::Text => "text",
+                crate::TextBoxUnder::Alphabetic => "alphabetic",
+            };
+            format!("{over} {under}")
+        }
+    }),
+    ("text-box-trim", |s, _| {
+        match s.text_box_trim {
+            crate::TextBoxTrim::None => "none",
+            crate::TextBoxTrim::TrimStart => "trim-start",
+            crate::TextBoxTrim::TrimEnd => "trim-end",
+            crate::TextBoxTrim::TrimBoth => "trim-both",
+        }
+        .into()
+    }),
     ("text-decoration-color", |s, _| {
         color(s.text_decoration_color)
     }),
@@ -1710,6 +1734,8 @@ mod tests {
             ("text-shadow", "none"),
             ("text-underline-offset", "auto"),
             ("text-underline-position", "auto"),
+            ("text-box-edge", "auto"),
+            ("text-box-trim", "none"),
             ("text-wrap-style", "auto"),
             ("display", "inline"),
             ("position", "static"),

@@ -597,12 +597,16 @@ pub(crate) struct ItemFont {
     below: f32,
     /// Font ascent and descent (the content area, no leading); for an atomic inline its
     /// margin box above and below the baseline.
-    ascent: f32,
-    descent: f32,
+    pub(crate) ascent: f32,
+    pub(crate) descent: f32,
     /// Used `line-height` in px (the basis of `vertical-align` percentages).
-    line_height: f32,
-    /// The x-height of the font in px (`ex`), for `vertical-align: middle`.
-    x_height: f32,
+    pub(crate) line_height: f32,
+    /// The x-height of the font in px (`ex`), for `vertical-align: middle` and
+    /// `text-box-edge: ex`.
+    pub(crate) x_height: f32,
+    /// The cap height of the font in px, for `text-box-edge: cap` (measured by the text
+    /// system; 0.7 em when it cannot measure it).
+    pub(crate) cap_height: f32,
 }
 
 /// The used `line-height` of `style` in px (`normal`: the font's ascent + descent + line gap).
@@ -640,7 +644,16 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
         descent,
         line_height,
         x_height: finite(
-            size * lode_css::font_unit_ratios(style.font_family, style.font_weight).ex,
+            text.x_height(font, size)
+                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 2.0 * size)
+                .unwrap_or_else(|| {
+                    size * lode_css::font_unit_ratios(style.font_family, style.font_weight).ex
+                }),
+        ),
+        cap_height: finite(
+            text.cap_height(font, size)
+                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 2.0 * size)
+                .unwrap_or(0.7 * size),
         ),
     }
 }
@@ -690,6 +703,8 @@ fn layout_atomic<T: TextSystem>(
         width: cbw,
         height: cb_height,
         rtl: false,
+        trim_start: false,
+        trim_end: false,
     };
     let r = engine.layout_block(
         &a.node,
@@ -2520,6 +2535,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             width: self.width,
             height: self.cb_height,
             rtl: false,
+            trim_start: false,
+            trim_end: false,
         };
         let mut rel: Vec<(f32, f32)> = Vec::new();
         for &open in &self.open {

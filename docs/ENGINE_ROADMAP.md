@@ -1640,6 +1640,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   character's width (so `allow-end` is rarely used); `first` / `last` apply to the first / last
   line of the block, not of each inline element; right-to-left and bidi lines and a character
   next to an inline element's padding or border hang nothing.
+- `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | [text |
+  cap | ex] [text | alphabetic]?` (a single keyword implies `text` for the under edge) and the
+  `text-box` shorthand (CSS Inline Layout 3 §6): **Partial**. `text-box-trim` is not inherited
+  and `text-box-edge` is inherited; the shorthand sets an omitted trim to `trim-both`, an
+  omitted edge to `auto`, and `normal` to both initial values. An ordinary block container trims
+  the block-start edge of its first formatted line and the block-end edge of its last formatted
+  line to the `text-box-edge` metric of its root inline box: `text` is the font's ascent
+  (descent), `cap` its cap height (`OS/2` `sCapHeight` when usable, else the uppercase `H`
+  outline, else 0.7 em), `ex` its x-height, and `alphabetic` the baseline. Trimming removes
+  the half-leading and the space above or below the metric, moving the text and baselines up
+  (on the start edge) and shrinking the box; out-of-flow static positions follow the trimmed
+  lines. A trim propagates to the first / last in-flow descendant block that holds the line
+  (the start trim skips an empty child); non-zero padding or a border on the way blocks an
+  ancestor's trim, while the block's own padding does not. Deviations: inline boxes, multi-column
+  columns, fragmentation, vertical writing modes, `ideographic`/`ideographic-ink` edges and
+  `line-fit-edge` are not supported (`auto` is `text`); trimming does not apply to or propagate
+  through flex, grid or table formatting contexts, flex items or table cells; a propagated
+  end trim goes to the last in-flow child that may contain a line (a nested empty block is
+  not skipped); a trim on a box that is not an ordinary block container does nothing.
 - `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
   decoration uses the value of the element that declared it. A line is cut into segments
   between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:
