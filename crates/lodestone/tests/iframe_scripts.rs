@@ -792,13 +792,47 @@ fn a_script_a_frame_inserts_cannot_reach_the_page_globals() {
         let mock = page(&format!(
             r#"<script>globalThis.secret = 'page'</script>
             <iframe srcdoc="{frame}"></iframe>
-            <script>setTimeout(() => console.log('page sees', typeof fromFrame), 300)</script>"#
+            <script>
+              let n = 0;
+              const t = setInterval(() => {{
+                console.log('page sees', typeof fromFrame);
+                if (++n >= 200) clearInterval(t);
+              }}, 20);
+            </script>"#
         ));
         let (mut v, mut events) = run(mock);
-        pump_until(&mut v, &mut events, "page sees");
-        assert_eq!(
-            console(&events),
-            ["frame sees undefined undefined", "page sees undefined"],
+        // The page looks on an interval, so it looks again after the frame's script ran however
+        // late the frame's timer fires on a busy machine.
+        pump_until(&mut v, &mut events, "frame sees");
+        let frame_at = console(&events).len();
+        let start = Instant::now();
+        while console(&events).len() == frame_at && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        let lines = console(&events);
+        let frame: Vec<_> = lines
+            .iter()
+            .copied()
+            .filter(|l| l.starts_with("frame sees"))
+            .collect();
+        assert_eq!(frame, ["frame sees undefined undefined"], "{events:?}");
+        let last_frame = lines
+            .iter()
+            .rposition(|l| l.starts_with("frame sees"))
+            .unwrap();
+        assert!(
+            lines[last_frame + 1..]
+                .iter()
+                .any(|l| l.starts_with("page sees")),
+            "{events:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .filter(|l| l.starts_with("page sees"))
+                .all(|l| *l == "page sees undefined"),
             "{events:?}"
         );
     });
