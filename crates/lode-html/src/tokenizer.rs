@@ -177,6 +177,11 @@ pub struct Tokenizer {
     /// `<![CDATA[` starts a CDATA section rather than a bogus comment.
     foreign: bool,
     errors: Vec<ParseError>,
+    /// [`Tokenizer::position`] counted lines up to this index of `chars`, ending at `line` and
+    /// `column`, so that positions asked for in input order cost linear time in all.
+    counted: usize,
+    line: u32,
+    column: u32,
 }
 
 impl std::fmt::Debug for TagBuilder {
@@ -233,7 +238,33 @@ impl Tokenizer {
             doctype: DoctypeBuilder::default(),
             foreign: false,
             errors: Vec::new(),
+            counted: 0,
+            line: 1,
+            column: 1,
         }
+    }
+
+    /// The 1-based line and column of the next unread character in the input, lines split
+    /// at LF, CR LF and lone CR, columns counted in characters (Unicode scalar values).
+    /// Saturates at `u32::MAX`.
+    pub fn position(&mut self) -> (u32, u32) {
+        let end = self.pos.min(self.chars.len());
+        if end < self.counted {
+            // Asked out of order (the tokenizer never moves back past a token): count again.
+            self.counted = 0;
+            self.line = 1;
+            self.column = 1;
+        }
+        for &c in &self.chars[self.counted..end] {
+            if c == '\n' {
+                self.line = self.line.saturating_add(1);
+                self.column = 1;
+            } else {
+                self.column = self.column.saturating_add(1);
+            }
+        }
+        self.counted = end;
+        (self.line, self.column)
     }
 
     /// Sets whether the adjusted current node is outside the HTML namespace

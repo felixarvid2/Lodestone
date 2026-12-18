@@ -102,6 +102,15 @@ impl fmt::Display for ParseError {
     }
 }
 
+/// Where the text of a parser-inserted `script` element starts in the document's source: the
+/// 1-based line (lines split at LF, CR LF and lone CR) and the 1-based column of its first
+/// character, counted in characters (Unicode scalar values).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ScriptStart {
+    pub line: u32,
+    pub column: u32,
+}
+
 /// Parser options (section 13.2.3).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParserOptions {
@@ -158,16 +167,18 @@ pub fn parse_document_with_script_hook(
     options: ParserOptions,
     hook: &mut dyn FnMut(&mut Document, lode_dom::NodeId),
 ) -> ParseOutput {
-    tree_builder::TreeBuilder::new(input, options).run_with_hook(hook, false)
+    tree_builder::TreeBuilder::new(input, options)
+        .run_with_hook(&mut |doc, node, _| hook(doc, node), false)
 }
 
 /// Like [`parse_document_with_script_hook`], also reporting HTML link elements whose
 /// `rel` contains `modulepreload`, immediately after insertion. As for scripts, template
-/// contents are inert. The host chooses whether to fetch a module.
+/// contents are inert. The host chooses whether to fetch a module. The hook also gets where a
+/// script's text starts in `input` ([`ScriptStart`]; `None` for a link).
 pub fn parse_document_with_script_and_preload_hook(
     input: &str,
     options: ParserOptions,
-    hook: &mut dyn FnMut(&mut Document, lode_dom::NodeId),
+    hook: &mut dyn FnMut(&mut Document, lode_dom::NodeId, Option<ScriptStart>),
 ) -> ParseOutput {
     tree_builder::TreeBuilder::new(input, options).run_with_hook(hook, true)
 }

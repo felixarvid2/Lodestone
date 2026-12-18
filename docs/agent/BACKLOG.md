@@ -2694,11 +2694,21 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `(cross-origin script)` without line or column; the function name stays. Empty, overlong or
   `lodestone:` URLs keep an opaque path (`unknown at `). `lode-js` `origin.rs`,
   `base_frame.rs`; tests in `function_origins.rs` and `lodestone/tests/script_sources.rs`
-  (redirects both ways), `docs/SECURITY_MODEL.md` (Events). Remaining: inline script lines
-  count from the script's start, not the document's; `on*` content attributes (compiled with
-  the `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code a muted script compiled
-  shows its positions inside the string and its names); muted frames keep function names and
-  the built-ins they call; `//# sourceURL=` is not supported.
+  (redirects both ways), `docs/SECURITY_MODEL.md` (Events). Inline scripts the parser
+  inserts count lines and columns from the document's source (`lode_html::ScriptStart`,
+  `JsContext::eval_at`, which pads the text since Boa has no start position; capped per
+  context), in frames too; script-inserted ones count from their own start, as in browsers.
+  Remaining: inline modules count from their own start;
+  columns count characters, not UTF-16 units; `on*` content attributes (compiled with the
+  `Function` constructor) and `eval`/`Function` code show Boa's `unknown at `/`eval at ` (code
+  a muted script compiled shows its positions inside the string and its names). Giving `on*`
+  code the document URL needs the attribute's line from the tokenizer, a wrapper the body
+  cannot break out of (or a parse of the body first), and an origin no muted caller can give
+  it; muted frames keep function names and the built-ins they call; `//# sourceURL=` is not
+  supported.
+  From the review of the document positions: the padding is safe only while Boa's `annex-b`
+  feature is off (HTML-like comments). With it on, an unpadded script starting with `-->` is a
+  SyntaxError but the padded one reads it as a comment; pad differently or not at all then.
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
@@ -2762,11 +2772,26 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   to `::marker`; the per-element cap applies to each box and the document cap counts them;
   generated boxes in the restyle and relayout fuzzers.
   `@starting-style` and `content-visibility` with `allow-discrete`: done under the separate
-  `@starting-style` item. Remaining: a generated box set to
-  `display: none` is not kept rendered by a `display` transition with `allow-discrete` (it is
-  not generated, so its transitions are cancelled), and the `::first-line` style of a box is not
-  animated. Elements inside a `display: none`
-  subtree still keep their stored style as a before-change style when the subtree is shown.
+  `@starting-style` item. Remaining: a `::marker` set to `display: none` is not kept
+  rendered by a `display` transition with `allow-discrete`, and the `::first-line` style of a
+  box is not animated. (Elements inside a `display: none` subtree that is shown have no before-change
+  style and start from their starting styles: done under the `@starting-style` follow-ups.)
+  Done (claude session, transitions follow-ups 2): a transition cancelled or reversed by a style
+  change outside a frame (a resize, whose rendering update and full restyle run outside
+  `View::pump`; an immediate-mode mutation) is measured at the last frame
+  (`Transitions::last_frame`, the time of the running values) instead of at its start: a hide
+  with `display` and `allow-discrete` reversed half way by a resize was shortened to nothing and
+  snapped to its end (test `a_hide_reversed_half_way_with_a_resize_reverses_smoothly`: a
+  mutation, a mutation with a resize, a `@media` rule the resize matches). A `::before` /
+  `::after` box set to `display: none` stays generated, with its other transitions, until its
+  `display` transition with `allow-discrete` ends, like an element: the cascade keeps a box
+  whose animated `display` is not `none`, and notes the style of a box it computed with
+  `display: none` and such a transition (`StyledDocument::pseudo_hidden`, never in the styles
+  layout reads) for `Transitions::after_style` to start the hide from (tests
+  `a_before_box_set_to_display_none_stays_until_its_display_transition_ends`, with a reversal,
+  `a_hiding_before_box_ends_its_transitions_without_cancelling` and, through a full restyle,
+  `a_sheet_edit_hides_a_before_box_with_a_display_transition`; such boxes in the restyle
+  and relayout fuzzers). Same caps (generated-content bytes, runs per box and per document).
   Performance: an animating frame document is restyled and laid out in full on every tick (a
   frame only has full restyles), with no cap on that work per pump beyond the frame count; an
   incremental restyle for frames, or a per-pump cap, would bound it. (Frame transition events
@@ -2800,7 +2825,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   transport: nothing to do, no document there has a tuple origin (`load_html` is opaque,
   `file:` origins are opaque, `http(s)` needs the fetcher), so no `blob:` URL can exist there
   (the old note that sheets, fonts and images work there was wrong); a test pins it.
-  Remaining: `blob:` workers; navigation of a frame to a `blob:` URL by a link or form of the
+  Remaining: `blob:` workers, blocked: the engine has no `Worker` (no dedicated, module or
+  shared workers, no `importScripts`, no `worker-src` in the CSP parser), so workers come
+  first as a feature of their own. When they exist, a `blob:` worker should resolve in the
+  creator's own store only, take the creator's origin (opaque stays opaque) and inherit its
+  CSP, be checked under `worker-src` -> `child-src` -> `script-src` -> `default-src` with
+  `blob:` only by an explicit scheme source, and fire an error event (no run) for a revoked,
+  foreign or forged URL. Also remaining:
+  navigation of a frame to a `blob:` URL by a link or form of the
   document that owns the blob (links and forms do not follow `blob:`, and a frame navigation
   does not record the document that started it, so the frame loader takes `blob:` only from
   the iframe's attribute; supporting it needs the initiator on the navigation and a check
@@ -2814,7 +2846,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   policy decision still to make.
   From the security review of the `blob:` frames (claude session): a `blob:` document now
   sends no `Referer` at all (`net::NoReferrer`), and `blob:`, `srcdoc` and `about:blank`
-  frames inherit the policy in force when they are created (`csp::current`: the build-time
+  frames inherit the policy in force when they are created (`csp::InForce`: the build-time
   policy, the head's `<meta>` policies now and what the owner's scripts were checked under),
   not the owner's build-time snapshot (`blob_frames.rs` `*late_meta*`).
 - [x] (claude session) Scripts a frame inserts from a timer, an event listener or another task
@@ -2828,17 +2860,26 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   frames prepare inserted scripts after a whole tick, not after each task, so a later timer in
   the same tick runs before them. `HTMLMetaElement.httpEquiv` is not reflected (use
   `setAttribute('http-equiv', ...)`).
-- [ ] (claude session) A `<meta>` CSP a script inserts after the build applies to that document's
-  scripts, `fetch()` and the frames it creates (`csp::current`), but not to its own
-  subresources or `frame-src` checks: `Page::policy` and a frame's `policy` wrap the
-  build-time CSP. Rebuild the wrapped policy when the head's `<meta>` policies change (never
-  weaker: keep what was in force) and test an image, a stylesheet and an `<iframe>` added
-  after a late `img-src 'none'`, `style-src 'none'` and `frame-src 'none'`.
-  Also from the review: `csp::current` runs on every repaint for the page and every frame
-  document (`Page::sync_frames`, `FrameDoc::refresh`), cloning the policy and re-parsing the
-  head's `<meta>` policies each time. The work is linear in the head's meta bytes (the page can
-  only slow itself), but it should run only when an inheriting frame is built, or be cached by
-  DOM generation.
+- [x] (claude session) A `<meta>` CSP a script inserts after the build applies to that document's
+  scripts, `fetch()` and the frames it creates, but not to its own subresources or `frame-src`
+  checks. Done: `csp::InForce` replaces `csp::current`. The wrapped resource policy of the page
+  and of each frame document reads the CSP from a shared cell that `InForce` swaps when a
+  `<meta>` makes it stricter (never weaker: a removed `<meta>` stays). Documents with scripts are
+  always wrapped. `InForce` is cached by `Document::tree_revision`: the head is looked at again
+  only after a tree change, its `<meta>` policies are parsed again only when their `content`
+  changed, and the scripts' observed policy is folded in only when its version changed (unit
+  test in `csp.rs`). Tests: `csp_late_meta.rs` (a later `<img>`, `<link rel=stylesheet>` and
+  `<iframe src>` under `img-src`, `style-src` and `frame-src 'none'`, before and after the
+  `<meta>` is removed, in the page and in a frame document). Left: inline `<style>`, `style`
+  attributes and `form-action` still follow the build-time policy. A `<meta>` inserted and
+  removed in one task with no script check in between is never seen. The frame-document test
+  checks no sheet: a frame never requests a `<link>` added after its build (it asserts that).
+  A `<meta>` applies to an image inserted earlier in the same task too (its load starts at the
+  next rendering update). Fonts share the wrapper but have no test of their own.
+  Seen while testing: `iframe_scripts.rs`
+  `a_script_a_frame_inserts_cannot_reach_the_page_globals` failed about half the time on a
+  loaded machine (one page timer raced the frame's); the page now looks on an interval and the
+  test waits for a look after the frame's script.
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`
@@ -4059,11 +4100,13 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   render-blocking sheets arrive, so they would fade it in from its starting style. The same goes
   for any `transition` in such a sheet: it animates from the styles of the build at first paint.
   Remaining: treating a sheet that arrives before the first paint as part of the first styles
-  (no before-change styles, records dropped); a generated box set to `display: none` is not
-  kept rendered by `allow-discrete`. Seen while testing (before these follow-ups too): a hide
-  with `display` and `allow-discrete` reversed half way by a viewport resize (a full restyle)
-  snaps to its end instead of reversing; a reversal with a sheet change reverses. Test it in
-  `transitions.rs` and find which before-change style the resize path loses.
+  (no before-change styles, records dropped). A `::before` / `::after` box set to
+  `display: none` is now kept rendered by `allow-discrete` (see the transitions item; not
+  `::marker`). Fixed (transitions follow-ups 2): a hide with `display`
+  and `allow-discrete` reversed half way by a viewport resize snapped to its end. No
+  before-change style was lost: the resize styles outside a pump (no `now`), where a reversed
+  transition was measured as not started, so its shortened duration was zero; it is now
+  measured at the last frame (see the transitions item).
 - [ ] `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size()` in sizing
   properties: transitions between a length and `auto`, `min-content`, `max-content` or
   `fit-content` when allowed, interpolating through `calc-size()`. Tests for the computed value,

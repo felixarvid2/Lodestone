@@ -199,7 +199,15 @@ pub struct JsContext {
     /// The frame every evaluation runs on, so an uncaught throw cannot leave values on Boa's
     /// stack (see the `base_frame` module).
     base: base_frame::BaseFrame,
+    /// Characters of padding [`JsContext::eval_at`] may still put in front of scripts.
+    padding_left: usize,
 }
+
+/// Characters of padding a context puts in front of all its scripts together to move them to
+/// their place in the document ([`JsContext::eval_at`]). Boa keeps every script's text (as
+/// UTF-16) while its functions live, so many scripts far down a long document would otherwise
+/// cost scripts times lines.
+pub const MAX_START_PADDING: usize = 4 << 20;
 
 impl std::fmt::Debug for JsContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -269,6 +277,7 @@ impl JsContext {
             dom: None,
             modules,
             base,
+            padding_left: MAX_START_PADDING,
         }
     }
 
@@ -622,10 +631,24 @@ impl JsContext {
     /// Evaluates `source` as a classic script and returns its completion value. Pending promise
     /// jobs are drained afterwards under the same limits.
     pub fn eval(&mut self, source: &str) -> Result<Value, JsError> {
+        self.eval_at(source, 1, 1)
+    }
+
+    /// [`JsContext::eval`] for a script whose text starts at `line` and `column` (1-based, in
+    /// characters) of the document it is inline in: positions in its code (`stack`, error text,
+    /// `ErrorEvent.lineno` and `colno`, policy reports) count from there, as in browsers. Boa
+    /// has no start position for a source, so the text is parsed behind `line - 1` line feeds
+    /// and `column - 1` spaces, which nothing else can see (`Function.prototype.toString` shows
+    /// a function's own text). Not done, so positions count from the script's start, while a
+    /// muted location is in effect (a muted script shows no positions anyway), for a source that
+    /// starts with a hashbang comment (it must stay first), or once the padding would exceed what
+    /// is left of [`MAX_START_PADDING`].
+    /// The size and nesting limits apply to `source` alone.
+    pub fn eval_at(&mut self, source: &str, line: u32, column: u32) -> Result<Value, JsError> {
         self.last_throw = None;
         self.checkpoint_error = false;
         self.checkpoint_job = None;
-        let result = self.eval_inner(source);
+        let result = self.eval_inner(source, line, column);
         // Also clear it on syntax errors and early limits.
         self.set_current_script(None);
         // A runaway unwinds past the event driver without closing its dispatches.
@@ -635,7 +658,7 @@ impl JsContext {
         result
     }
 
-    fn eval_inner(&mut self, source: &str) -> Result<Value, JsError> {
+    fn eval_inner(&mut self, source: &str, line: u32, column: u32) -> Result<Value, JsError> {
         if self.poisoned {
             return Err(JsError::Poisoned);
         }
@@ -654,7 +677,8 @@ impl JsContext {
         }
         // The script's code is attributed to the location in effect (see the `origin` module).
         let path = origin::script_path(&self.ctx);
-        let src = Source::from_bytes(source.as_bytes());
+        let padded = self.pad(source, line, column);
+        let src = Source::from_bytes(padded.as_deref().unwrap_or(source).as_bytes());
         let parsed = match &path {
             Some(p) => Script::parse(src.with_path(p), None, &mut self.ctx),
             None => Script::parse(src, None, &mut self.ctx),
@@ -710,6 +734,27 @@ impl JsContext {
         self.mark_checkpoint_error(&drained);
         drained?;
         self.summarize(&value)
+    }
+
+    /// `source` behind the padding that starts it at `line` and `column`, when it gets one (see
+    /// [`JsContext::eval_at`]).
+    fn pad(&mut self, source: &str, line: u32, column: u32) -> Option<String> {
+        let lines = usize::try_from(line.saturating_sub(1)).ok()?;
+        let columns = usize::try_from(column.saturating_sub(1)).ok()?;
+        let len = lines.checked_add(columns)?;
+        if len == 0
+            || len > self.padding_left
+            || source.starts_with("#!")
+            || origin::current(&self.ctx).is_some_and(|l| l.muted)
+        {
+            return None;
+        }
+        self.padding_left -= len;
+        let mut padded = String::with_capacity(len + source.len());
+        padded.extend(std::iter::repeat_n('\n', lines));
+        padded.extend(std::iter::repeat_n(' ', columns));
+        padded.push_str(source);
+        Some(padded)
     }
 
     /// Perform a microtask checkpoint after host edits to the attached document.

@@ -684,7 +684,8 @@ fn doctype_quirks(
 }
 
 /// The host's callback for a finished `script` element (see `parse_document_with_script_hook`).
-pub(crate) type ScriptHook<'a> = dyn FnMut(&mut Document, NodeId) + 'a;
+/// The position is where the script's text starts (`None` for a module preload link).
+pub(crate) type ScriptHook<'a> = dyn FnMut(&mut Document, NodeId, Option<crate::ScriptStart>) + 'a;
 
 #[derive(Debug)]
 pub(crate) struct TreeBuilder {
@@ -720,8 +721,11 @@ pub(crate) struct TreeBuilder {
     scripting: bool,
     /// The HTML `script` element whose contents the Text insertion mode is reading.
     script_node: Option<NodeId>,
-    /// A finished script or requested module hint, delivered before the next token.
-    hook_ready: Option<NodeId>,
+    /// Where the text of `script_node` starts in the input.
+    script_start: Option<crate::ScriptStart>,
+    /// A finished script or requested module hint, delivered before the next token, with where
+    /// a script's text starts.
+    hook_ready: Option<(NodeId, Option<crate::ScriptStart>)>,
     preload_links: bool,
     errors: Vec<ParseError>,
 }
@@ -752,6 +756,7 @@ impl TreeBuilder {
             context: None,
             scripting: options.scripting,
             script_node: None,
+            script_start: None,
             hook_ready: None,
             preload_links: false,
             errors: Vec::new(),
@@ -821,10 +826,10 @@ impl TreeBuilder {
             // Every mode eventually stops parsing on end-of-file (after reprocessing).
             let eof = tok == Token::Eof;
             self.process(tok);
-            if let Some(script) = self.hook_ready.take()
+            if let Some((script, start)) = self.hook_ready.take()
                 && let Some(hook) = hook.as_mut()
             {
-                self.call_hook(&mut **hook, script);
+                self.call_hook(&mut **hook, script, start);
             }
             if eof {
                 break;
@@ -847,7 +852,12 @@ impl TreeBuilder {
     /// [`Document::collect`]), so every node the builder holds is pinned for the call: ids stay
     /// valid, and the builder goes on inserting into nodes that script detached, as the spec
     /// says. A script element in template contents is not connected and is not run.
-    fn call_hook(&mut self, hook: &mut ScriptHook<'_>, script: NodeId) {
+    fn call_hook(
+        &mut self,
+        hook: &mut ScriptHook<'_>,
+        script: NodeId,
+        start: Option<crate::ScriptStart>,
+    ) {
         if self.doc.in_template_contents(script) {
             return;
         }
@@ -864,7 +874,7 @@ impl TreeBuilder {
             .chain([script])
             .filter(|&id| self.doc.pin(id))
             .collect();
-        hook(&mut self.doc, script);
+        hook(&mut self.doc, script, start);
         for id in held {
             self.doc.unpin(id);
         }
@@ -1351,7 +1361,7 @@ impl TreeBuilder {
                         .any(|token| token.eq_ignore_ascii_case("modulepreload"))
                 })
         {
-            self.hook_ready = Some(id);
+            self.hook_ready = Some((id, None));
         }
     }
 
@@ -1409,6 +1419,11 @@ impl TreeBuilder {
         let (id, pushed) = self.insert_element(name, attrs);
         self.text_element_pushed = pushed;
         self.script_node = (state == TextState::Script).then_some(id);
+        // The start tag was the last token read: the next character starts the text.
+        self.script_start = self.script_node.map(|_| {
+            let (line, column) = self.tok.position();
+            crate::ScriptStart { line, column }
+        });
         self.tok.set_state(state);
         self.original_mode = self.mode;
         self.mode = Mode::Text;
@@ -2311,7 +2326,10 @@ impl TreeBuilder {
                 self.mode = self.original_mode;
                 // 13.2.6.4.8: after the pop, the script element is prepared and run. At the
                 // end of the file it is not (below).
-                self.hook_ready = self.script_node.take();
+                self.hook_ready = self
+                    .script_node
+                    .take()
+                    .map(|id| (id, self.script_start.take()));
                 None
             }
             Token::Eof => {

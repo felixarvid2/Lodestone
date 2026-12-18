@@ -736,6 +736,55 @@ fn showing_an_element_during_its_display_transition_reverses_to_shown() {
 }
 
 #[test]
+fn a_hide_reversed_half_way_with_a_resize_reverses_smoothly() {
+    // Shown again half way: by a mutation, by a mutation and a resize (styled outside a pump),
+    // or by the resize itself (a `@media` rule shows it in the full restyle). The opacity goes
+    // back from where it was (shortened); the element never leaves the flow.
+    for how in ["mutation", "mutation and resize", "resize"] {
+        let mut v = load(
+            "<style>body{margin:0}.x{height:50px;background:rgb(255,0,0);\
+             transition:display 1s allow-discrete, opacity 1s linear}\
+             .x.h{display:none;opacity:0}\
+             @media (max-width:190px){.x.h.m{display:block;opacity:1}}</style>\
+             <div id=a class=x></div><div style='height:50px;background:rgb(0,0,255)'></div>",
+            false,
+        );
+        let t0 = Instant::now();
+        v.pump(t0);
+        set_class(&mut v, "a", if how == "resize" { "x h m" } else { "x h" });
+        v.pump(t0);
+        v.pump(t0 + ms(500));
+        assert!(near(px(&v.render(), 10, 10), [255, 128, 128, 255]));
+        if how != "resize" {
+            set_class(&mut v, "a", "x");
+        }
+        if how != "mutation" {
+            v.resize(ViewConfig {
+                width: 180,
+                height: 200,
+                scale_factor: 1.0,
+            });
+        }
+        v.pump(t0 + ms(500));
+        assert!(
+            near(px(&v.render(), 10, 10), [255, 128, 128, 255]),
+            "{how}: {:?}",
+            px(&v.render(), 10, 10)
+        );
+        v.pump(t0 + ms(750));
+        assert!(
+            near(px(&v.render(), 10, 10), [255, 64, 64, 255]),
+            "{how}: {:?}",
+            px(&v.render(), 10, 10)
+        );
+        assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]));
+        let status = v.pump(t0 + ms(1000));
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+        assert_eq!(status.next_wakeup, None);
+    }
+}
+
+#[test]
 fn a_display_transition_declared_only_by_the_hiding_style_fades() {
     let mut v = load(
         "<style>body{margin:0} .x{height:50px;background:rgb(255,0,0)}\
@@ -975,6 +1024,179 @@ fn a_before_box_that_stops_being_generated_cancels_its_transitions() {
             );
         });
     }
+}
+
+#[test]
+fn a_before_box_set_to_display_none_stays_until_its_display_transition_ends() {
+    // Hidden with `allow-discrete`: the box stays generated (and in the flow) while it fades;
+    // without it, it goes at once; shown again half way, it fades back (shortened).
+    for case in ["hide", "no allow-discrete", "reverse"] {
+        let behaviour = if case == "no allow-discrete" {
+            ""
+        } else {
+            " allow-discrete"
+        };
+        let mut v = load(
+            &format!(
+                "<style>body{{margin:0}}#a::before{{content:'';display:block;height:50px;\
+                 background:rgb(255,0,0);transition:opacity 1s linear, display 1s{behaviour}}}\
+                 #a.h::before{{display:none;opacity:0}}</style>\
+                 <div id=a></div><div style='height:50px;background:rgb(0,0,255)'></div>"
+            ),
+            false,
+        );
+        let t0 = Instant::now();
+        v.pump(t0);
+        set_class(&mut v, "a", "h");
+        let status = v.pump(t0);
+        if case == "no allow-discrete" {
+            assert!(
+                near(px(&v.render(), 10, 10), [0, 0, 255, 255]),
+                "gone at once"
+            );
+            assert_eq!(status.next_wakeup, None);
+            continue;
+        }
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]), "{case}");
+        v.pump(t0 + ms(500));
+        assert!(
+            near(px(&v.render(), 10, 10), [255, 128, 128, 255]),
+            "{case}: {:?}",
+            px(&v.render(), 10, 10)
+        );
+        assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]), "{case}");
+        if case == "reverse" {
+            set_class(&mut v, "a", "");
+            v.pump(t0 + ms(500));
+            v.pump(t0 + ms(750));
+            assert!(
+                near(px(&v.render(), 10, 10), [255, 64, 64, 255]),
+                "{:?}",
+                px(&v.render(), 10, 10)
+            );
+            let status = v.pump(t0 + ms(1000));
+            assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+            assert_eq!(status.next_wakeup, None);
+            continue;
+        }
+        v.pump(t0 + ms(900));
+        assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]));
+        let status = v.pump(t0 + ms(1000));
+        assert!(
+            near(px(&v.render(), 10, 10), [0, 0, 255, 255]),
+            "gone at the end: {:?}",
+            px(&v.render(), 10, 10)
+        );
+        assert_eq!(status.next_wakeup, None);
+        // Shown again: no transition from the hidden state.
+        set_class(&mut v, "a", "");
+        assert_eq!(v.pump(t0 + ms(1100)).next_wakeup, None);
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    }
+}
+
+#[test]
+fn a_sheet_edit_hides_a_before_box_with_a_display_transition() {
+    // The hiding rule, which alone declares the transitions, arrives in a full restyle.
+    let mut v = load(
+        "<style>body{margin:0}#a::before{content:'';display:block;height:50px;\
+         background:rgb(255,0,0)}</style><style id=s>.u{}</style>\
+         <div id=a></div><div style='height:50px;background:rgb(0,0,255)'></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    style_text(
+        &mut v,
+        "s",
+        "#a::before{display:none;opacity:0;transition:opacity 1s linear,\
+         display 1s allow-discrete}",
+    );
+    v.pump(t0);
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [255, 128, 128, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+    assert_eq!(status.next_wakeup, None);
+}
+
+#[test]
+fn a_hiding_before_box_ends_its_transitions_without_cancelling() {
+    big_stack(|| {
+        let mut v = load(
+            &format!(
+                "<style>#a::before{{content:'x';transition:opacity 1s linear,\
+                 display 1s allow-discrete}} #a.h::before{{display:none;opacity:0}}</style>\
+                 <div id=a></div><script>{LISTEN}\
+                 setTimeout(function () {{ a.className = 'h'; }}, 100);</script>"
+            ),
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 100, 116, 600, 1100, 1200] {
+            let status = v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+            if t == 1200 {
+                assert_eq!(status.next_wakeup, None);
+            }
+        }
+        assert_eq!(
+            log,
+            [
+                "transitionrun opacity 0 [::before]",
+                "transitionstart opacity 0 [::before]",
+                "transitionrun display 0 [::before]",
+                "transitionstart display 0 [::before]",
+                "transitionend opacity 1 [::before]",
+                "transitionend display 1 [::before]",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_before_box_hiding_under_an_animating_element_keeps_its_inherited_transition() {
+    // The box inherits a colour its element animates: hidden half way, its after-change colour
+    // stays the element's after-change colour (no cancel, no second run).
+    big_stack(|| {
+        let mut v = load(
+            &format!(
+                "<style>#a{{color:rgb(255,0,0);transition:color 1s linear}}\
+                 #a.blue{{color:rgb(0,0,255)}}\
+                 #a::before{{content:'x';transition:color 1s linear,display 1s allow-discrete}}\
+                 #a.blue.hide::before{{display:none}}</style>\
+                 <div id=a></div><script>{LISTEN}\
+                 setTimeout(function () {{ a.className = 'blue'; }}, 100);\
+                 setTimeout(function () {{ a.className = 'blue hide'; }}, 600);</script>"
+            ),
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 100, 116, 600, 616, 1100, 1200, 1700, 2200] {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+        }
+        let before: Vec<&str> = log
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains("color") && l.ends_with("[::before]"))
+            .collect();
+        assert_eq!(
+            before,
+            [
+                "transitionrun color 0 [::before]",
+                "transitionstart color 0 [::before]",
+                "transitionend color 1 [::before]",
+            ],
+            "{log:?}"
+        );
+    });
 }
 
 #[test]

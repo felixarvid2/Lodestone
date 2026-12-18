@@ -1284,12 +1284,13 @@ removes it. A document with an opaque origin (a sandboxed frame, HTML loaded wit
 an opaque origin) gets `SecurityError`; over the store's caps, `QuotaExceededError`.
 `MediaSource` objects are not accepted (`TypeError`). The URLs work in `fetch`
 and `XMLHttpRequest` (GET only; a network error once revoked, even for a request
-already queued), in `<img>` and in CSS images of the document that created them.
-They are refused, as unsupported, by `<script src>`, module imports, stylesheets,
-`@font-face`, frames, workers, downloads and navigation (the URL policy has no
-`blob:` scheme for those destinations). Other documents, including same-origin
-frames, do not see a document's URLs; a frame's `<img>` and CSS images use the frame's own
-store. An image decoded from the document's own store is origin-clean for a canvas of that
+already queued), in `<img>` and in CSS images, in classic and module scripts
+(and imports), stylesheets (and `@import`), `@font-face` and `FontFace` sources and
+`<iframe src>` of the document that created them, each under its CSP directive with an
+explicit `blob:` source (see "`blob:` URLs" in `docs/SECURITY_MODEL.md`). Downloads and
+navigation refuse them (the URL policy has no `blob:` scheme for those destinations);
+there are no workers. Other documents, including same-origin frames, do not see a
+document's URLs; a frame's loads use the frame's own store. An image decoded from the document's own store is origin-clean for a canvas of that
 document, also after the URL is revoked.
 
 ### Hit testing and idle work
