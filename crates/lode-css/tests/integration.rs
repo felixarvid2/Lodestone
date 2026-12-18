@@ -3,6 +3,8 @@
 //! stay put). Run one file's tests with `cargo test -p lode-css --test integration <file>::`.
 //! `every_test_file_is_a_module` fails when a new `tests/*.rs` file is not listed below.
 
+#[path = "anchor.rs"]
+mod anchor;
 #[path = "appearance.rs"]
 mod appearance;
 #[path = "background_layers.rs"]

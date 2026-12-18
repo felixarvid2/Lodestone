@@ -3040,6 +3040,35 @@ pub struct ComputedStyle {
     /// `appearance` (not inherited): whether a form control keeps the user agent's own
     /// appearance. Nothing reads it yet (see [`Appearance::draws_native`]).
     pub appearance: Appearance,
+    /// `anchor-name` (CSS Anchor Positioning 1 §3.1, not inherited): the names this box
+    /// offers as an anchor position; empty for `none`. Nothing reads it yet (there is no
+    /// anchor layout), at most [`MAX_ANCHOR_NAMES`] names.
+    pub anchor_name: Vec<Arc<str>>,
+    /// `position-anchor` (CSS Anchor Positioning 1 §3.2, not inherited): the anchor name a
+    /// positioned box queries by default; `None` for `auto`. Nothing reads it yet.
+    pub position_anchor: Option<Arc<str>>,
+    /// `anchor-scope` (CSS Anchor Positioning 1 §3.3, not inherited). Nothing reads it yet.
+    pub anchor_scope: AnchorScope,
+}
+
+/// Longest `<dashed-ident>` of `anchor-name`, `position-anchor` and `anchor-scope`, in bytes.
+pub const MAX_ANCHOR_NAME_BYTES: usize = 256;
+
+/// Most names of one `anchor-name` or `anchor-scope` value; a longer list makes the
+/// declaration invalid (CSS Anchor Positioning 1 §3).
+pub const MAX_ANCHOR_NAMES: usize = 16;
+
+/// `anchor-scope` (CSS Anchor Positioning 1 §3.3): which anchor names the box and its
+/// descendants may match. Not inherited.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AnchorScope {
+    /// `none`: no anchor name is scoped.
+    #[default]
+    None,
+    /// `all`: every anchor name is scoped.
+    All,
+    /// A comma-separated list of `<dashed-ident>` names, in source order.
+    Names(Vec<Arc<str>>),
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -3251,6 +3280,9 @@ impl Default for ComputedStyle {
             accent_color: None,
             caret_color: None,
             appearance: Appearance::None,
+            anchor_name: Vec::new(),
+            position_anchor: None,
+            anchor_scope: AnchorScope::None,
         }
     }
 }

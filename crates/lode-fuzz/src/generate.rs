@@ -756,6 +756,9 @@ const PROPS: &[&str] = &[
     "accent-color",
     "caret-color",
     "appearance",
+    "anchor-name",
+    "position-anchor",
+    "anchor-scope",
 ];
 const VALUES: &[&str] = &[
     "balance",
@@ -1004,6 +1007,9 @@ const VALUES: &[&str] = &[
     "0 0 0 0",
     "calc(1px + 1%) calc(2px)",
     "linear-gradient(to right, red 50%, blue 50%) 0.5 fill / 2 / 0.5 space round",
+    "--a, --b",
+    "--a",
+    "all",
 ];
 
 fn declarations_str(rng: &mut Rng, n: u32) -> String {

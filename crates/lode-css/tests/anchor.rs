@@ -1,0 +1,358 @@
+//! `anchor-name`, `position-anchor` and `anchor-scope` (CSS Anchor Positioning 1 §3).
+
+use std::sync::Arc;
+
+use lode_css::*;
+use lode_dom::{Attribute, Document, NodeId};
+
+fn el(doc: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
+    let a = attrs.iter().map(|(k, v)| Attribute::new(*k, *v)).collect();
+    let n = doc.create_element(name, a);
+    doc.append_child(parent, n).unwrap();
+    n
+}
+
+fn page() -> (Document, NodeId) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    (d, body)
+}
+
+fn one(css: &str) -> ComputedStyle {
+    let (mut d, body) = page();
+    let n = el(&mut d, body, "div", &[("style", css)]);
+    let s = parse_stylesheet("", Origin::Author);
+    compute_styles(&d, &[user_agent_stylesheet(), &s])
+        .get(n)
+        .unwrap()
+        .clone()
+}
+
+fn pair(parent_css: &str, child_css: &str) -> (ComputedStyle, ComputedStyle) {
+    let (mut d, body) = page();
+    let p = el(&mut d, body, "div", &[("style", parent_css)]);
+    let c = el(&mut d, p, "span", &[("style", child_css)]);
+    let s = parse_stylesheet("", Origin::Author);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &s]);
+    (st.get(p).unwrap().clone(), st.get(c).unwrap().clone())
+}
+
+fn names(v: &[Arc<str>]) -> Vec<String> {
+    v.iter().map(|n| n.to_string()).collect()
+}
+
+fn anchor_names(css: &str) -> Vec<String> {
+    names(&one(&format!("anchor-name: {css}")).anchor_name)
+}
+
+fn scope_names(scope: &AnchorScope) -> Vec<String> {
+    match scope {
+        AnchorScope::None => Vec::new(),
+        AnchorScope::All => vec!["all".into()],
+        AnchorScope::Names(v) => names(v),
+    }
+}
+
+#[test]
+fn defaults_are_none_and_auto() {
+    let s = one("");
+    assert!(s.anchor_name.is_empty());
+    assert_eq!(s.position_anchor, None);
+    assert_eq!(s.anchor_scope, AnchorScope::None);
+}
+
+#[test]
+fn anchor_name_values() {
+    assert!(anchor_names("none").is_empty());
+    assert!(anchor_names("NONE").is_empty());
+    assert_eq!(anchor_names("--a"), ["--a"]);
+    assert_eq!(anchor_names("--a, --b"), ["--a", "--b"]);
+    assert_eq!(anchor_names("--a,--b,--c"), ["--a", "--b", "--c"]);
+    // Dashed idents are case-sensitive; duplicates are kept as written.
+    assert_eq!(anchor_names("--A, --a"), ["--A", "--a"]);
+    assert_eq!(anchor_names("--a, --b, --a"), ["--a", "--b", "--a"]);
+    // Escapes are decoded and serialized again as an identifier.
+    let s = one("anchor-name: --a\\ b");
+    assert_eq!(names(&s.anchor_name), ["--a b"]);
+    assert_eq!(
+        computed_property_value(&s, "anchor-name", None).as_deref(),
+        Some("--a\\ b")
+    );
+}
+
+#[test]
+fn anchor_name_invalid_values_are_ignored() {
+    for bad in [
+        "",
+        "--",
+        "a",
+        "a, b",
+        "--a, b",
+        "--a,,--b",
+        "--a,",
+        ",--a",
+        "--a --b",
+        "none, --a",
+        "--a, none",
+        "none --a",
+        "1",
+        "1px",
+        "\"--a\"",
+        "--a, --b,",
+        "--a, ,--b",
+        "url(--a)",
+        "(--a)",
+    ] {
+        let s = one(&format!("anchor-name: --keep; anchor-name: {bad}"));
+        assert_eq!(names(&s.anchor_name), ["--keep"], "{bad}");
+    }
+}
+
+#[test]
+fn anchor_name_caps_are_enforced() {
+    let list = |n: usize| {
+        (0..n)
+            .map(|i| format!("--n{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    assert_eq!(
+        one(&format!("anchor-name: {}", list(MAX_ANCHOR_NAMES)))
+            .anchor_name
+            .len(),
+        MAX_ANCHOR_NAMES
+    );
+    let s = one(&format!(
+        "anchor-name: --keep; anchor-name: {}",
+        list(MAX_ANCHOR_NAMES + 1)
+    ));
+    assert_eq!(names(&s.anchor_name), ["--keep"]);
+
+    let name = |len: usize| format!("--{}", "a".repeat(len - 2));
+    assert_eq!(
+        one(&format!("anchor-name: {}", name(MAX_ANCHOR_NAME_BYTES)))
+            .anchor_name
+            .len(),
+        1
+    );
+    let s = one(&format!(
+        "anchor-name: --keep; anchor-name: {}",
+        name(MAX_ANCHOR_NAME_BYTES + 1)
+    ));
+    assert_eq!(names(&s.anchor_name), ["--keep"]);
+}
+
+#[test]
+fn position_anchor_values() {
+    let pa = |v: &str| {
+        one(&format!("position-anchor: {v}"))
+            .position_anchor
+            .map(|n| n.to_string())
+    };
+    assert_eq!(pa("auto"), None);
+    assert_eq!(pa("AUTO"), None);
+    assert_eq!(pa("--a"), Some("--a".into()));
+    assert_eq!(pa("--A"), Some("--A".into()));
+    let s = one("position-anchor: --a\\ b");
+    assert_eq!(s.position_anchor.as_deref(), Some("--a b"));
+    assert_eq!(
+        computed_property_value(&s, "position-anchor", None).as_deref(),
+        Some("--a\\ b")
+    );
+    for bad in [
+        "", "--", "none", "a", "--a, --b", "--a --b", "auto --a", "--a auto", "\"--a\"", "1",
+    ] {
+        let s = one(&format!("position-anchor: --keep; position-anchor: {bad}"));
+        assert_eq!(s.position_anchor.as_deref(), Some("--keep"), "{bad}");
+    }
+    assert!(
+        one(&format!(
+            "position-anchor: --{}",
+            "a".repeat(MAX_ANCHOR_NAME_BYTES - 2)
+        ))
+        .position_anchor
+        .is_some()
+    );
+    let s = one(&format!(
+        "position-anchor: --keep; position-anchor: --{}",
+        "a".repeat(MAX_ANCHOR_NAME_BYTES - 1)
+    ));
+    assert_eq!(s.position_anchor.as_deref(), Some("--keep"));
+}
+
+#[test]
+fn anchor_scope_values() {
+    let sc = |v: &str| scope_names(&one(&format!("anchor-scope: {v}")).anchor_scope);
+    assert!(sc("none").is_empty());
+    assert!(sc("NONE").is_empty());
+    assert_eq!(one("anchor-scope: all").anchor_scope, AnchorScope::All);
+    assert_eq!(sc("ALL"), ["all"]);
+    assert_eq!(sc("--a"), ["--a"]);
+    assert_eq!(sc("--a, --b"), ["--a", "--b"]);
+    assert_eq!(sc("--a,--b"), ["--a", "--b"]);
+    for bad in [
+        "",
+        "--",
+        "auto",
+        "none, --a",
+        "all, --a",
+        "--a, all",
+        "--a --b",
+        "--a,,--b",
+        "--a,",
+        ",--a",
+        "1",
+        "\"--a\"",
+    ] {
+        let s = one(&format!("anchor-scope: --keep; anchor-scope: {bad}"));
+        assert_eq!(scope_names(&s.anchor_scope), ["--keep"], "{bad}");
+    }
+}
+
+#[test]
+fn anchor_scope_caps_are_enforced() {
+    let list = |n: usize| {
+        (0..n)
+            .map(|i| format!("--n{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let s = one(&format!("anchor-scope: {}", list(MAX_ANCHOR_NAMES)));
+    assert_eq!(
+        match s.anchor_scope {
+            AnchorScope::Names(v) => v.len(),
+            _ => 0,
+        },
+        MAX_ANCHOR_NAMES
+    );
+    let s = one(&format!(
+        "anchor-scope: --keep; anchor-scope: {}",
+        list(MAX_ANCHOR_NAMES + 1)
+    ));
+    assert_eq!(scope_names(&s.anchor_scope), ["--keep"]);
+    let s = one(&format!(
+        "anchor-scope: --{}",
+        "a".repeat(MAX_ANCHOR_NAME_BYTES - 2)
+    ));
+    assert!(matches!(s.anchor_scope, AnchorScope::Names(ref v) if v.len() == 1));
+    let s = one(&format!(
+        "anchor-scope: --keep; anchor-scope: --{}",
+        "a".repeat(MAX_ANCHOR_NAME_BYTES - 1)
+    ));
+    assert_eq!(scope_names(&s.anchor_scope), ["--keep"]);
+}
+
+#[test]
+fn the_properties_are_not_inherited() {
+    for (prop, value) in [
+        ("anchor-name", "--a"),
+        ("position-anchor", "--a"),
+        ("anchor-scope", "all"),
+    ] {
+        let (_, c) = pair(&format!("{prop}: {value}"), "");
+        match prop {
+            "anchor-name" => assert!(c.anchor_name.is_empty(), "{prop}"),
+            "position-anchor" => assert_eq!(c.position_anchor, None, "{prop}"),
+            _ => assert_eq!(c.anchor_scope, AnchorScope::None, "{prop}"),
+        }
+        let (_, c) = pair(&format!("{prop}: {value}"), &format!("{prop}: inherit"));
+        match prop {
+            "anchor-name" => assert_eq!(names(&c.anchor_name), ["--a"]),
+            "position-anchor" => assert_eq!(c.position_anchor.as_deref(), Some("--a")),
+            _ => assert_eq!(c.anchor_scope, AnchorScope::All),
+        }
+        let (_, c) = pair(&format!("{prop}: {value}"), &format!("{prop}: initial"));
+        match prop {
+            "anchor-name" => assert!(c.anchor_name.is_empty()),
+            "position-anchor" => assert_eq!(c.position_anchor, None),
+            _ => assert_eq!(c.anchor_scope, AnchorScope::None),
+        }
+        let (_, c) = pair(&format!("{prop}: {value}"), &format!("{prop}: unset"));
+        match prop {
+            "anchor-name" => assert!(c.anchor_name.is_empty()),
+            "position-anchor" => assert_eq!(c.position_anchor, None),
+            _ => assert_eq!(c.anchor_scope, AnchorScope::None),
+        }
+    }
+}
+
+#[test]
+fn computed_values_serialize() {
+    let s = one("anchor-name: --a, --b; position-anchor: --target; anchor-scope: --a, --b");
+    assert_eq!(
+        computed_property_value(&s, "anchor-name", None).as_deref(),
+        Some("--a, --b")
+    );
+    assert_eq!(
+        computed_property_value(&s, "position-anchor", None).as_deref(),
+        Some("--target")
+    );
+    assert_eq!(
+        computed_property_value(&s, "anchor-scope", None).as_deref(),
+        Some("--a, --b")
+    );
+    let s = one("");
+    assert_eq!(
+        computed_property_value(&s, "anchor-name", None).as_deref(),
+        Some("none")
+    );
+    assert_eq!(
+        computed_property_value(&s, "position-anchor", None).as_deref(),
+        Some("auto")
+    );
+    assert_eq!(
+        computed_property_value(&s, "anchor-scope", None).as_deref(),
+        Some("none")
+    );
+    let s = one("anchor-scope: all");
+    assert_eq!(
+        computed_property_value(&s, "anchor-scope", None).as_deref(),
+        Some("all")
+    );
+}
+
+#[test]
+fn var_substitution_parses_the_values() {
+    let s =
+        one("--n: --a; anchor-name: var(--n); position-anchor: var(--n); anchor-scope: var(--n)");
+    assert_eq!(names(&s.anchor_name), ["--a"]);
+    assert_eq!(s.position_anchor.as_deref(), Some("--a"));
+    assert_eq!(scope_names(&s.anchor_scope), ["--a"]);
+    let s = one(
+        "--list: --a, --b; anchor-name: var(--list); anchor-scope: var(--list); \
+         position-anchor: var(--list)",
+    );
+    assert_eq!(names(&s.anchor_name), ["--a", "--b"]);
+    assert_eq!(scope_names(&s.anchor_scope), ["--a", "--b"]);
+    assert_eq!(s.position_anchor, None);
+    // A substitution that is invalid at computed-value time computes to the initial value,
+    // overriding the earlier declaration (CSS Variables 1 §3).
+    let s = one("--bad: a; anchor-name: --keep; anchor-name: var(--bad)");
+    assert!(s.anchor_name.is_empty());
+    let s = one("--bad: --a, --b; position-anchor: --keep; position-anchor: var(--bad)");
+    assert_eq!(s.position_anchor, None);
+    let s = one("--bad: auto; anchor-scope: --keep; anchor-scope: var(--bad)");
+    assert_eq!(s.anchor_scope, AnchorScope::None);
+}
+
+#[test]
+fn anchor_parsers_are_bounded() {
+    let keep = "anchor-name: --keep; position-anchor: --keep; anchor-scope: --keep; ";
+    let cases = [
+        format!("{keep}anchor-name: {}", "--n, ".repeat(10_000)),
+        format!("{keep}anchor-name: --{}", "a".repeat(100_000)),
+        format!("{keep}anchor-name: {}", "(".repeat(100_000)),
+        format!("{keep}anchor-name: --a,{}", "--b".repeat(10_000)),
+        format!("{keep}anchor-scope: {}", "all, ".repeat(10_000)),
+        format!("{keep}position-anchor: --{}", "a".repeat(100_000)),
+        format!("{keep}position-anchor: \u{0}"),
+    ];
+    for css in cases {
+        let s = one(&css);
+        assert_eq!(names(&s.anchor_name), ["--keep"], "{:.60}", css);
+        assert_eq!(s.position_anchor.as_deref(), Some("--keep"), "{:.60}", css);
+        assert_eq!(scope_names(&s.anchor_scope), ["--keep"], "{:.60}", css);
+    }
+}

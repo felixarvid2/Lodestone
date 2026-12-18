@@ -306,6 +306,12 @@ note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute 
 demo = "layout"
 
 [[category.feature]]
+name = "Anchor positioning (parsing and computed values)"
+status = "partial"
+note = "`anchor-name` (`none | <dashed-ident>#`; at most 16 comma-separated names), `position-anchor` (`auto | <dashed-ident>`) and `anchor-scope` (`none | all | <dashed-ident>#`; at most 16 names), none inherited, parsed, computed and serialized by `getComputedStyle`. `<dashed-ident>` is case-sensitive, starts with `--` and has at least one more character, at most 256 bytes; a longer name or list drops the declaration. No layout effect yet: `anchor()`, `anchor-size()`, `position-area` and `position-try-fallbacks` are not supported"
+demo = "layout"
+
+[[category.feature]]
 name = "`overflow`, `overflow-x`, `overflow-y`"
 status = "partial"
 note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` boxes are scroll containers (offsets from the wheel, keys, focus and fragments, `hidden` by API only; overlay scrollbars when `EngineConfig::show_scrollbars` is on (`scrollbar-width`, `scrollbar-color`, drag and track paging; no gutter scrollbars, no `scrollbar-gutter`), no `overflow-anchor`; scroll snapping is in the Scrolling entry); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
