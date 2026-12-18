@@ -59,10 +59,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install toolchain from rust-toolchain.toml
         run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # nextest runs the tests of all binaries in one parallel pool (cargo test runs the binaries
+      # one after another), one process per test. It does not run doc tests: the next step does.
       - name: Test
-        run: cargo test --workspace
+        run: cargo nextest run --workspace --no-fail-fast
+      - name: Doc tests
+        run: cargo test --workspace --doc
       - name: Test lode-net with the http-client feature (local sockets only)
-        run: cargo test -p lode-net --features http-client
+        run: cargo nextest run -p lode-net --features http-client --no-fail-fast
 
   deny:
     runs-on: ubuntu-latest
