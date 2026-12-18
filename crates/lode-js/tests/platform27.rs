@@ -214,6 +214,24 @@ throws("SyntaxError",()=>sheet.insertRule('@property --bad {syntax:"<length>";in
     );
 }
 #[test]
+fn regression_list_format_parts() {
+    check(
+        r###"
+const l=new Intl.ListFormat("en",{type:"disjunction"});
+const values=["a","","a"], p=l.formatToParts(values);
+ok(p.map(x=>x.type).join()==="element,literal,element,literal,element","parts");
+ok(p.map(x=>x.value).join("")===l.format(values)&&p[3].value===", or ","separator");
+ok(!l.formatToParts().length,"empty");
+let closed=false;
+function* bad(){try{yield 1}finally{closed=true}}
+throws("TypeError",()=>l.formatToParts(bad()));
+ok(closed,"closed");
+throws("RangeError",()=>l.formatToParts(["x".repeat(65535),"y"]));
+"###,
+    );
+}
+
+#[test]
 fn typed_property_maps_and_transform_values() {
     check(
         r###"
