@@ -391,13 +391,13 @@ impl TransitionStyle {
         })
     }
 
-    /// The animatable properties some item names.
     /// Whether `display` transitions with `allow-discrete`: a box set to `display: none` can
     /// stay rendered while it hides.
     pub(crate) fn hides_discretely(&self) -> bool {
         self.params(Prop::Display).is_some_and(|p| p.allow_discrete)
     }
 
+    /// The animatable properties some item names.
     fn tracked(&self, out: &mut Vec<Prop>) {
         if self.property.contains(&TransitionTarget::All) {
             out.extend_from_slice(&ANIMATABLE);
