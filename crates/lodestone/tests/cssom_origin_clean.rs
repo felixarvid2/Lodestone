@@ -712,6 +712,74 @@ const INSERTING_FRAME: &str = r#"<iframe id=f srcdoc="<script>
     </script>"></iframe>
     <script>document.getElementById('f').addEventListener('load', ()=>console.log('iframe load'))</script>"#;
 
+/// Exercise both the document's events and the element's event in its parent. The gate
+/// also records the actual request so a missing resource cannot make the test pass.
+fn check_frame_resource(content: &str, sandbox: &str, url: &'static str) {
+    let mock = frame_sheets();
+    mock.respond(
+        "https://a.test/face.css",
+        200,
+        &[CSS],
+        b"@font-face{font-family:Webby;src:url(/web.ttf)} body{font-family:Webby}",
+    )
+    .respond(
+        "https://a.test/web.ttf",
+        200,
+        &[("Content-Type", "font/ttf")],
+        include_bytes!("../../lode-text/fonts/DejaVuSerif.ttf"),
+    )
+    .respond("https://a.test/held.png", 404, &[], b"");
+    let html = format!(
+        r#"<iframe id=f {sandbox} srcdoc="{content}<script>
+        onload=()=>console.log('child',document.readyState);
+        onpageshow=()=>console.log('shown');
+        </script>"></iframe>
+        <script>document.getElementById('f').onload=()=>console.log('parent')</script>"#
+    );
+    let (mut v, open, log) = gated_page_logged(&html, &mock, url);
+    let (early, finished) = pump_for(&mut v, 300);
+    open.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        early.is_empty() && !finished,
+        "{content}: {early:?}, finished={finished}"
+    );
+    let expected = if sandbox.is_empty() {
+        &["child complete", "shown", "parent"][..]
+    } else {
+        &["parent"][..]
+    };
+    let (lines, finished) = pump_until(&mut v, expected.len());
+    assert_eq!(lines, expected, "{content}");
+    assert!(finished && log.lock().unwrap().iter().any(|request| request == url));
+}
+
+#[test]
+fn frame_load_waits_for_images_including_script_insertions_and_failed_loads() {
+    big_stack(|| {
+        for (html, sandbox) in [
+            ("<img src='/held.png'>", ""),
+            (
+                "<body><script>let img=document.createElement('img');img.src='/held.png';document.body.appendChild(img)</script>",
+                "",
+            ),
+            ("<img src='/held.png'>", "sandbox"),
+        ] {
+            check_frame_resource(html, sandbox, "https://a.test/held.png");
+        }
+    })
+}
+
+#[test]
+fn frame_load_waits_for_fonts_discovered_by_an_arriving_sheet() {
+    big_stack(|| {
+        check_frame_resource(
+            "<link rel=stylesheet href='/face.css'><body>Webby",
+            "",
+            "https://a.test/web.ttf",
+        )
+    })
+}
+
 #[test]
 fn a_frames_load_event_waits_for_a_link_its_script_inserted() {
     // HTML: a script-inserted `<link rel=stylesheet>` delays its document's `load` event. The

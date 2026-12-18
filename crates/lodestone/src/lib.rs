@@ -1899,7 +1899,7 @@ impl View {
         if self
             .page
             .as_ref()
-            .is_some_and(|p| p.subframes.has_unstarted_scripts())
+            .is_some_and(|p| p.subframes.needs_script_turn())
             || self.windows.borrow().has_work()
         {
             next_wakeup = Some(now);
@@ -1950,7 +1950,6 @@ impl View {
         run.hidden = self.hidden;
         run.max_touch = self.max_touch;
         run.online = self.online;
-        run.allow_file = page.frame_env.allow_file;
         page.subframes.run_scripts(&page.document, now, &mut run);
         if run.skipped {
             run.next_wakeup = Some(now);
@@ -2051,7 +2050,10 @@ impl View {
             let Some(page) = self.page.as_mut() else {
                 break;
             };
-            match page.subframes.deliver_to_window(window, target, &event) {
+            match page
+                .subframes
+                .deliver_to_window(&page.document, window, target, &event)
+            {
                 Some((
                     frame_script::Delivery::Done {
                         mutated, events, ..

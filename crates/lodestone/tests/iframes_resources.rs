@@ -1376,9 +1376,11 @@ fn a_sandboxed_frames_own_frames_are_cross_origin_to_it() {
     // an opaque initiator (a cross-site one for cookies). With `allow-same-origin` the embedder
     // is `https://a.test` and it shows.
     const X: &str = "https://a.test/x";
-    let policies: [&[(&str, &str)]; 3] = [
+    let policies: [&[(&str, &str)]; 4] = [
         &[("X-Frame-Options", "SAMEORIGIN")],
         &[("Content-Security-Policy", "frame-ancestors 'self'")],
+        // A bare wildcard without XFO still needs every ancestor to have a tuple origin.
+        &[("Content-Security-Policy", "frame-ancestors *")],
         // `frame-ancestors` wins over a `DENY`: the opaque ancestor must not slip through it.
         &[
             ("X-Frame-Options", "DENY"),

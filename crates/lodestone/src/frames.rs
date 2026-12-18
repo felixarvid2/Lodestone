@@ -571,6 +571,15 @@ struct Slot {
 }
 
 impl Slot {
+    /// Before sync, the owner may have detached this slot or pointed it elsewhere.
+    fn current(&self, owner: &Document, node: NodeId) -> bool {
+        owner
+            .element(node)
+            .filter(|_| connected(owner, node))
+            .map(attrs_hash)
+            == Some(self.attrs_hash)
+    }
+
     fn new(inset: (f32, f32)) -> Slot {
         Slot {
             loaded: None,
@@ -721,6 +730,8 @@ pub(crate) struct FrameDoc {
     sandbox: Sandbox,
     /// The document's scripts (see the `frame_script` module); `None` without scripting.
     script: Option<crate::frame_script::FrameScript>,
+    /// A frame without a script context still owes its parent one iframe load event.
+    unscripted_load: bool,
     /// The document's place in the view's window tree (see the `windows` module); `None` when
     /// the page runs no scripts.
     window: Option<crate::windows::WindowHandle>,
@@ -1715,14 +1726,11 @@ impl FrameSet {
             let Some(slot) = self.slots.get_mut(&node) else {
                 continue;
             };
-            let current = owner
-                .element(node)
-                .filter(|_| connected(owner, node))
-                .map(attrs_hash);
+            let current = slot.current(owner, node);
             let Some(d) = slot.doc.as_deref_mut() else {
                 continue;
             };
-            if current != Some(slot.attrs_hash) {
+            if !current {
                 // Leaving: still wants a frame, for the synchronisation that drops it.
                 animating |= d.animating();
                 continue;
@@ -1787,18 +1795,18 @@ impl FrameSet {
         oldest: bool,
     ) {
         for (&node, slot) in &mut self.slots {
+            // Skip the entire outgoing subtree, including visibility handlers and already
+            // due timers, on both passes.
+            if !slot.current(owner, node) {
+                continue;
+            }
             let Some(d) = slot.doc.as_deref_mut() else {
                 continue;
             };
-            // The `<iframe>` left `owner` or changed its `src` / `srcdoc` since the last
-            // synchronisation (a page script did, earlier in this pump): the next
-            // synchronisation drops or replaces this document, so it starts no sheets (as
-            // `tick_transitions` ticks no transitions for it).
-            let leaving = owner
-                .element(node)
-                .filter(|_| connected(owner, node))
-                .map(attrs_hash)
-                != Some(slot.attrs_hash);
+            let ready = d.load_ready();
+            if ready && d.unscripted_load {
+                d.notify_parent();
+            }
             if let Some(script) = d.script.as_mut()
                 && (script.last_turn == run.oldest) == oldest
                 && script.last_turn != run.turn
@@ -1812,21 +1820,22 @@ impl FrameSet {
                 script.last_turn = run.turn;
                 script.update_visibility(&mut d.document, run);
                 let viewport = viewport_of(d.size, d.dpr);
-                let mut one = script.run(&mut d.document, &mut d.transitions, now, viewport);
-                if script.load_due() {
-                    // The sheets a script inserted, and the imports of sheets that arrived,
-                    // are started before `load` is decided (see `FrameScript::fire_load`).
-                    if !leaving {
-                        d.start_sheets(run.allow_file);
+                // Once a refresh has settled all resources, deliver load before another
+                // mutating timer can postpone it again. Resume timers on the next pump.
+                let mut one = if ready && script.load_due() && !d.document.has_pending_mutations() {
+                    crate::frame_script::OneRun {
+                        next_wakeup: Some(now),
+                        ..Default::default()
                     }
-                    if let Some(script) = d.script.as_mut() {
-                        script.fire_load(&mut d.document, &mut d.transitions, viewport, &mut one);
-                    }
-                }
-                if one.loaded
-                    && let Some(window) = &d.window
+                } else {
+                    script.run(&mut d.document, &mut d.transitions, now, viewport)
+                };
+                if !one.mutated
+                    && d.load_ready()
+                    && let Some(script) = d.script.as_mut()
                 {
-                    window.iframe_loaded();
+                    script.fire_load(&mut d.document, &mut d.transitions, viewport, &mut one);
+                    d.notify_parent();
                 }
                 // The refresh restyles what the script changed (see `FrameDoc::refresh`).
                 run.mutated |= one.mutated;
@@ -1844,14 +1853,24 @@ impl FrameSet {
     /// depth). The second value is the frame document's URL.
     pub(crate) fn deliver_to_window(
         &mut self,
+        owner: &Document,
         window: lode_js::dom::windows::WindowId,
         target: lode_js::dom::HostTarget,
         event: &lode_js::dom::HostEvent,
     ) -> Option<(crate::frame_script::Delivery, Url)> {
-        for slot in self.slots.values_mut() {
-            let Some(d) = slot.doc.as_deref_mut() else {
-                continue;
-            };
+        // Locate by window ID first. Check connectivity and hash potentially large
+        // srcdoc attributes only along the target's (depth-capped) ancestor chain.
+        let path = self
+            .find_doc(&|d| d.window.as_ref().map(crate::windows::WindowHandle::id) == Some(window))?
+            .path
+            .clone();
+        let (mut frames, mut document) = (self, owner);
+        for node in path {
+            let slot = frames.slots.get_mut(&node)?;
+            if !slot.current(document, node) {
+                return None;
+            }
+            let d = slot.doc.as_deref_mut()?;
             if d.window.as_ref().map(crate::windows::WindowHandle::id) == Some(window) {
                 let delivery = match d.script.as_mut() {
                     Some(script) => {
@@ -1861,20 +1880,21 @@ impl FrameSet {
                 };
                 return Some((delivery, d.url.clone()));
             }
-            if let Some(found) = d.frames.deliver_to_window(window, target, event) {
-                return Some(found);
-            }
+            (frames, document) = (&mut d.frames, &d.document);
         }
         None
     }
 
-    /// A frame document's parsed scripts have not run yet.
-    pub(crate) fn has_unstarted_scripts(&self) -> bool {
+    /// The rendering update may have built a new document or settled the last resource
+    /// delaying load. Wake even when there is no timer or network result left.
+    pub(crate) fn needs_script_turn(&self) -> bool {
         self.slots
             .values()
             .filter_map(|s| s.doc.as_deref())
             .any(|d| {
-                d.script.as_ref().is_some_and(|s| s.unstarted()) || d.frames.has_unstarted_scripts()
+                d.script.as_ref().is_some_and(|s| s.unstarted())
+                    || d.load_ready()
+                    || d.frames.needs_script_turn()
             })
     }
 
@@ -1883,7 +1903,12 @@ impl FrameSet {
         self.slots
             .values()
             .filter_map(|s| s.doc.as_deref())
-            .map(|d| d.script.as_ref().map_or(0, |s| s.pending()) + d.frames.pending_scripts())
+            .map(|d| {
+                d.script
+                    .as_ref()
+                    .map_or(usize::from(d.unscripted_load), |s| s.pending())
+                    + d.frames.pending_scripts()
+            })
             .sum()
     }
 
@@ -3782,9 +3807,6 @@ impl FrameDoc {
         if script.is_some() {
             // From here on a script's change is recorded, so the frame is laid out again.
             document.enable_mutation_log();
-        } else if let Some(window) = &window {
-            // Without scripts the document is loaded now (its iframe's `load` event).
-            window.iframe_loaded();
         }
         let sheet_generation = sheet_state.borrow().cache.generation();
         let mut frame = FrameDoc {
@@ -3794,6 +3816,7 @@ impl FrameDoc {
             fetcher,
             origin,
             sandbox,
+            unscripted_load: script.is_none() && window.is_some(),
             script,
             window,
             blobs,
@@ -3846,6 +3869,9 @@ impl FrameDoc {
             laid_out: true,
         };
         frame.refresh_scroll();
+        if frame.unscripted_load && frame.load_ready() {
+            frame.notify_parent();
+        }
         frame
     }
 
@@ -3988,7 +4014,7 @@ impl FrameDoc {
         if sheets_changed {
             self.collect_sheets(cx.env);
         }
-        let full = resized || std::mem::take(&mut self.restyle) || sheets_changed;
+        let full = std::mem::take(&mut self.restyle) || resized || sheets_changed;
         // As on the page: a script may have inserted an `<img>`, changed a source (a `blob:`
         // URL can only exist once the frame's scripts ran) or set one on a detached image,
         // and a detached image may have been collected. A full restyle syncs anyway.
@@ -4261,41 +4287,26 @@ impl FrameDoc {
         }
     }
 
-    /// Starts the fetches of the sheets the document refers to now and its sheet cache has not
-    /// seen: links its scripts inserted or changed since the last synchronisation, and the
-    /// `@import`s of sheets that arrived since. Called right before the frame's `load` event is
-    /// decided (see `FrameScript::fire_load`), outside any script run, so that those sheets are
-    /// pending then and hold the event. Nothing is applied or restyled here: the sheets are
-    /// collected again, and the document restyled, by the next [`FrameDoc::refresh`], which
-    /// finds them in the cache (or still pending). As at a refresh, the policy in force (a
-    /// `<meta>` CSP a script inserted) and the current `<base>` apply. Does nothing while a
-    /// sheet is pending (the event waits anyway) or the cache is in use.
-    fn start_sheets(&mut self, allow_file: bool) {
-        let observed = self
-            .script
-            .as_ref()
-            .map(crate::frame_script::FrameScript::observed_csp);
-        self.in_force.update(observed, &self.document);
-        let Ok(mut sheets) = self.sheets.try_borrow_mut() else {
-            return;
-        };
-        if sheets.cache.pending() > 0 {
-            return;
+    /// A refresh discovers images, imported sheets and fonts under the current base and
+    /// policy. Wait for that pass as well as the loaders: an arrived sheet can start another
+    /// fetch even when every queue is momentarily empty.
+    fn load_ready(&self) -> bool {
+        (self.unscripted_load || self.script.as_ref().is_some_and(|s| s.load_due()))
+            && !self.restyle
+            && self.dirty.is_clean()
+            && self.images.pending() == 0
+            && self.fonts.pending() == 0
+            && self
+                .sheets
+                .try_borrow()
+                .is_ok_and(|s| !s.dirty && s.cache.pending() == 0)
+    }
+
+    fn notify_parent(&mut self) {
+        self.unscripted_load = false;
+        if let Some(window) = &self.window {
+            window.iframe_loaded();
         }
-        let base = base_url::document_base(&self.document, &self.fallback_base);
-        // What `onload` reads of a link resolves against the same base (the refresh sets it
-        // too, with the frame's own `base` and its images').
-        if sheets.base != base {
-            sheets.base = base.clone();
-        }
-        let collected = stylesheets::author_sheets(
-            &self.document,
-            &self.sheet_services(&base, allow_file),
-            &mut sheets.cache,
-            stylesheets::FetchMode::Async,
-        );
-        drop(sheets);
-        self.blocked_sheets.extend(collected.newly_blocked);
     }
 
     fn rebuild_paint(&mut self) {
