@@ -1229,6 +1229,16 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("text-box-edge", |s, _| text_box_edge(s)),
+    ("text-box-trim", |s, _| {
+        match s.text_box_trim {
+            crate::TextBoxTrim::None => "none",
+            crate::TextBoxTrim::TrimStart => "trim-start",
+            crate::TextBoxTrim::TrimEnd => "trim-end",
+            crate::TextBoxTrim::TrimBoth => "trim-both",
+        }
+        .into()
+    }),
     ("text-decoration-color", |s, _| {
         color(s.text_decoration_color)
     }),
@@ -1434,6 +1444,28 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
 /// by name and not listed), in table order.
 pub fn computed_property_names() -> impl Iterator<Item = &'static str> {
     PROPERTIES.iter().map(|(n, _)| *n)
+}
+
+/// The computed `text-box-edge`: `auto`, or the over keyword followed by the under keyword
+/// (`text text` is serialized in full, as the spec's shortest form drops only a redundant
+/// `text` under edge).
+fn text_box_edge(s: &ComputedStyle) -> String {
+    use crate::{TextBoxEdge, TextBoxOver, TextBoxUnder};
+    match s.text_box_edge {
+        TextBoxEdge::Auto => "auto".into(),
+        TextBoxEdge::Edges { over, under } => {
+            let o = match over {
+                TextBoxOver::Text => "text",
+                TextBoxOver::Cap => "cap",
+                TextBoxOver::Ex => "ex",
+            };
+            match (over, under) {
+                (TextBoxOver::Text, TextBoxUnder::Text) => "text".into(),
+                (_, TextBoxUnder::Text) => o.into(),
+                (_, TextBoxUnder::Alphabetic) => format!("{o} alphabetic"),
+            }
+        }
+    }
 }
 
 /// Named shorthand accessors. CSSOM indexes only longhands in the declaration.

@@ -7688,6 +7688,117 @@ fn hanging_punctuation_parses_and_inherits() {
     assert!(!s.get(own).unwrap().hanging_punctuation.first);
 }
 
+// ---------- text-box-trim, text-box-edge, text-box ----------
+
+#[test]
+fn text_box_parses_inherits_and_serializes() {
+    use lode_css::{TextBoxEdge as E, TextBoxOver as O, TextBoxTrim as T, TextBoxUnder as U};
+    let s0 = one("color: red");
+    assert_eq!((s0.text_box_trim, s0.text_box_edge), (T::None, E::Auto));
+    let trim = |v: &str| one(&format!("text-box-trim: {v}")).text_box_trim;
+    assert_eq!(trim("trim-start"), T::TrimStart);
+    assert_eq!(trim("TRIM-END"), T::TrimEnd);
+    assert_eq!(trim("trim-both"), T::TrimBoth);
+    assert_eq!(
+        one("text-box-trim: trim-both; text-box-trim: bogus").text_box_trim,
+        T::TrimBoth
+    );
+    assert_eq!(
+        one("text-box-trim: trim-both; text-box-trim: trim-start trim-end").text_box_trim,
+        T::TrimBoth
+    );
+    let edge = |v: &str| one(&format!("text-box-edge: {v}")).text_box_edge;
+    let e = |over, under| E::Edges { over, under };
+    assert_eq!(edge("text"), e(O::Text, U::Text));
+    assert_eq!(edge("cap"), e(O::Cap, U::Text));
+    assert_eq!(edge("ex"), e(O::Ex, U::Text));
+    assert_eq!(edge("cap alphabetic"), e(O::Cap, U::Alphabetic));
+    assert_eq!(edge("ex text"), e(O::Ex, U::Text));
+    assert_eq!(edge("text alphabetic"), e(O::Text, U::Alphabetic));
+    for v in [
+        "",
+        "alphabetic",
+        "cap cap",
+        "text cap",
+        "auto text",
+        "cap alphabetic text",
+        "ideographic",
+        "10px",
+    ] {
+        let s = one(&format!("text-box-edge: cap; text-box-edge: {v}"));
+        assert_eq!(s.text_box_edge, e(O::Cap, U::Text), "{v:?}");
+    }
+    let both = |v: &str| {
+        let s = one(&format!("text-box: {v}"));
+        (s.text_box_trim, s.text_box_edge)
+    };
+    assert_eq!(both("normal"), (T::None, E::Auto));
+    assert_eq!(both("trim-start"), (T::TrimStart, E::Auto));
+    assert_eq!(
+        both("cap alphabetic"),
+        (T::TrimBoth, e(O::Cap, U::Alphabetic))
+    );
+    assert_eq!(both("trim-end ex"), (T::TrimEnd, e(O::Ex, U::Text)));
+    assert_eq!(
+        both("cap alphabetic trim-start"),
+        (T::TrimStart, e(O::Cap, U::Alphabetic))
+    );
+    assert_eq!(both("auto"), (T::TrimBoth, E::Auto));
+    for v in [
+        "",
+        "normal trim-start",
+        "trim-start trim-end",
+        "bogus",
+        "trim-both cap cap cap",
+    ] {
+        assert_eq!(
+            both(&format!("trim-start; text-box: {v}")).0,
+            T::TrimStart,
+            "{v:?}"
+        );
+    }
+    // The edge inherits; the trim does not.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-box: trim-start cap")],
+    );
+    let inner = el(&mut d, outer, "span", &[]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().text_box_trim, T::None);
+    assert_eq!(st.get(inner).unwrap().text_box_edge, e(O::Cap, U::Text));
+    // Computed serialization.
+    let cv = |css: &str, name: &str| {
+        let s = one(css);
+        computed_property_value(&s, name, None).unwrap()
+    };
+    assert_eq!(cv("color: red", "text-box"), "normal");
+    assert_eq!(cv("text-box: cap alphabetic", "text-box"), "cap alphabetic");
+    assert_eq!(
+        cv("text-box: cap alphabetic", "text-box-edge"),
+        "cap alphabetic"
+    );
+    assert_eq!(cv("text-box: trim-end", "text-box"), "trim-end");
+    assert_eq!(cv("text-box: none cap", "text-box"), "none cap");
+    assert_eq!(cv("text-box: trim-start ex", "text-box"), "trim-start ex");
+    assert_eq!(cv("text-box-edge: text", "text-box-edge"), "text");
+    assert_eq!(cv("text-box-trim: trim-both", "text-box-trim"), "trim-both");
+    // CSS-wide keywords reset both longhands through the shorthand.
+    let s = one("text-box: trim-both cap; text-box: initial");
+    assert_eq!((s.text_box_trim, s.text_box_edge), (T::None, E::Auto));
+}
+
+#[test]
+fn text_box_hostile_input_is_rejected_without_panic() {
+    let long = "cap ".repeat(10_000);
+    let s = one(&format!("text-box: {long}"));
+    assert_eq!(s.text_box_trim, lode_css::TextBoxTrim::None);
+    let s = one(&format!("text-box-edge: {long}"));
+    assert_eq!(s.text_box_edge, lode_css::TextBoxEdge::Auto);
+}
+
 // ---------- initial-letter ----------
 
 #[test]

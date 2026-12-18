@@ -270,6 +270,17 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
             ],
         )
     }),
+    ("text-box", |s, _| {
+        let trim = get(s, "text-box-trim");
+        let edge = get(s, "text-box-edge");
+        match (trim.as_str(), edge.as_str()) {
+            ("none", "auto") => "normal".into(),
+            ("trim-both", _) => edge,
+            ("none", _) => format!("{trim} {edge}"),
+            (_, "auto") => trim,
+            _ => format!("{trim} {edge}"),
+        }
+    }),
     ("text-wrap", |s, _| {
         let mode = get(s, "text-wrap-mode");
         let style = get(s, "text-wrap-style");

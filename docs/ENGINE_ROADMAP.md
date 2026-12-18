@@ -1630,6 +1630,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   from the baseline (from the font's descent with `under`); `auto` is the font's underline
   position. Limits: `from-font`, `left` and `right` are not supported (the declaration is
   invalid); only underlines move; they also apply in `::first-letter` rules.
+- `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | [text | cap |
+  ex] [text | alphabetic]?` (CSS Inline Layout 3 §6) and the `text-box` shorthand: **Partial**.
+  Parsed, cascaded and serialized (`text-box-trim` not inherited, `text-box-edge` inherited; a
+  single edge keyword implies `text` for the under edge; the shorthand sets an omitted trim to
+  `trim-both`, an omitted edge to `auto`, `normal` to both initial values). Deviation:
+  `ideographic` edges are invalid. Layout does not trim the first and last line yet.
 - `hanging-punctuation: none | [first || [force-end | allow-end] || last]` (CSS Text 3 §8.2.1):
   **Partial** (see the limits below), inherited. `first` hangs an opening bracket or quote (a listed set of Ps / Pi
   characters and the ASCII quotes) at the start of the block's first line; `last` hangs a closing

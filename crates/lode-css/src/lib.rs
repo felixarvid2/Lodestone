@@ -1835,6 +1835,57 @@ pub struct HangingPunctuation {
     pub end: HangingEnd,
 }
 
+/// `text-box-trim` (CSS Inline Layout 3 §6.2), not inherited. Parsed and computed only:
+/// layout does not trim yet.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextBoxTrim {
+    /// No trimming.
+    #[default]
+    None,
+    /// Trim the block-start side of the first formatted line.
+    TrimStart,
+    /// Trim the block-end side of the last formatted line.
+    TrimEnd,
+    /// Both.
+    TrimBoth,
+}
+
+/// The over (block-start) metric of `text-box-edge`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextBoxOver {
+    /// The font's ascent.
+    Text,
+    /// The cap height.
+    Cap,
+    /// The x-height.
+    Ex,
+}
+
+/// The under (block-end) metric of `text-box-edge`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextBoxUnder {
+    /// The font's descent.
+    Text,
+    /// The alphabetic baseline.
+    Alphabetic,
+}
+
+/// `text-box-edge` (CSS Inline Layout 3 §6.3), inherited. Deviation: `ideographic` and
+/// `ideographic-ink` are not supported (invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextBoxEdge {
+    /// `auto` (the initial value; behaves as `text`).
+    #[default]
+    Auto,
+    /// An over and an under metric.
+    Edges {
+        /// Block-start metric.
+        over: TextBoxOver,
+        /// Block-end metric.
+        under: TextBoxUnder,
+    },
+}
+
 /// The largest `initial-letter` size or sink, in lines (see [SECURITY_MODEL.md](docs/SECURITY_MODEL.md)
 /// for the cap). Values above it are clamped at parse time.
 pub const MAX_INITIAL_LETTER_LINES: u32 = 1_000_000;
@@ -2808,6 +2859,10 @@ pub struct ComputedStyle {
     pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// `hanging-punctuation` (inherited).
     pub hanging_punctuation: HangingPunctuation,
+    /// `text-box-trim` (not inherited).
+    pub text_box_trim: TextBoxTrim,
+    /// `text-box-edge` (inherited).
+    pub text_box_edge: TextBoxEdge,
     /// `initial-letter` (CSS Inline Layout 3 §3.1) on `::first-letter`, not inherited.
     pub initial_letter: InitialLetter,
     /// Inherited. `text-emphasis-style`.
@@ -3112,6 +3167,8 @@ impl Default for ComputedStyle {
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             hanging_punctuation: HangingPunctuation::default(),
+            text_box_trim: TextBoxTrim::None,
+            text_box_edge: TextBoxEdge::Auto,
             initial_letter: InitialLetter::Normal,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
@@ -3367,6 +3424,7 @@ impl ComputedStyle {
             text_decorations: parent.text_decorations.clone(),
             text_decoration_skip_ink: parent.text_decoration_skip_ink,
             hanging_punctuation: parent.hanging_punctuation,
+            text_box_edge: parent.text_box_edge,
             text_shadow: parent.text_shadow.clone(),
             text_emphasis_style: parent.text_emphasis_style.clone(),
             text_emphasis_color: parent.text_emphasis_color,

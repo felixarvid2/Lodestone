@@ -527,6 +527,11 @@ status = "partial"
 note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quote, a closing one, and a stop or comma outside the line box (not counted in alignment or justification); line breaking still counts the hanging character; first and last line of the block only; none in right-to-left or bidi lines"
 
 [[category.feature]]
+name = "`text-box-trim`, `text-box-edge` and `text-box`"
+status = "partial"
+note = "Parsed, cascaded (`text-box-edge` inherited, `text-box-trim` not) and serialized, including the shorthand (`normal`, omitted trim is `trim-both`, omitted edge is `auto`; `text`, `cap`, `ex` over and `text`, `alphabetic` under, one keyword implies `text` under; no `ideographic`); layout does not trim yet"
+
+[[category.feature]]
 name = "`initial-letter` drop caps (`::first-letter`)"
 status = "partial"
 note = "`normal | <number [1,∞]> <integer [1,∞]>?` on `::first-letter` only (not a block container's first inline child); the sink defaults to the floor of the size; size and sink capped at 1 000 000 lines; the letter's font is scaled to span `size` lines of the block's first line (used font size capped at `MAX_FONT_SIZE`), placed so its bottom is `sink` lines down, and the following lines wrap beside it like a left float in the same inline formatting context (left-to-right without bidi; the cap does not grow a short block; line breaking still counts it on line 1; no wrap beside it in nested blocks; a `::first-letter` box's padding or background stays on the line)"

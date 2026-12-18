@@ -1811,6 +1811,16 @@ fn compute_element_into(
         Act::Value(Value::HangingPunctuation(v)) => *v,
         Act::Initial | Act::Value(_) => crate::HangingPunctuation::default(),
     };
+    s.text_box_trim = match act(cascaded, Prop::TextBoxTrim) {
+        Act::Inherit => parent.text_box_trim,
+        Act::Value(Value::TextBoxTrim(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::TextBoxTrim::None,
+    };
+    s.text_box_edge = match act(cascaded, Prop::TextBoxEdge) {
+        Act::Inherit => parent.text_box_edge,
+        Act::Value(Value::TextBoxEdge(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::TextBoxEdge::Auto,
+    };
     s.initial_letter = if initial_letter {
         match act(cascaded, Prop::InitialLetter) {
             Act::Inherit => parent.initial_letter,

@@ -112,6 +112,8 @@ pub(crate) enum Prop {
     TextDecorationThickness,
     TextDecorationSkipInk,
     HangingPunctuation,
+    TextBoxTrim,
+    TextBoxEdge,
     InitialLetter,
     Opacity,
     BorderTopLeftRadius,
@@ -333,6 +335,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextDecorationThickness,
     Prop::TextDecorationSkipInk,
     Prop::HangingPunctuation,
+    Prop::TextBoxTrim,
+    Prop::TextBoxEdge,
     Prop::InitialLetter,
     Prop::Opacity,
     Prop::BorderTopLeftRadius,
@@ -616,6 +620,7 @@ impl Prop {
                 | Prop::TextUnderlinePosition
                 | Prop::TextDecorationSkipInk
                 | Prop::HangingPunctuation
+                | Prop::TextBoxEdge
                 | Prop::TextEmphasisStyle
                 | Prop::TextEmphasisColor
                 | Prop::TextEmphasisPosition
@@ -777,6 +782,8 @@ pub(crate) enum Value {
     TextDecorationThickness(ThicknessValue),
     TextDecorationSkipInk(crate::TextDecorationSkipInk),
     HangingPunctuation(crate::HangingPunctuation),
+    TextBoxTrim(crate::TextBoxTrim),
+    TextBoxEdge(crate::TextBoxEdge),
     InitialLetter(crate::InitialLetter),
     /// `None` is `auto`.
     TextUnderlineOffset(Option<Lp>),
@@ -1388,6 +1395,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-thickness" => vec![Prop::TextDecorationThickness],
         "text-decoration-skip-ink" => vec![Prop::TextDecorationSkipInk],
         "hanging-punctuation" => vec![Prop::HangingPunctuation],
+        "text-box" => vec![Prop::TextBoxTrim, Prop::TextBoxEdge],
+        "text-box-trim" => vec![Prop::TextBoxTrim],
+        "text-box-edge" => vec![Prop::TextBoxEdge],
         "initial-letter" => vec![Prop::InitialLetter],
         "text-underline-offset" => vec![Prop::TextUnderlineOffset],
         "text-underline-position" => vec![Prop::TextUnderlinePosition],
@@ -3300,6 +3310,48 @@ fn parse_hanging_punctuation(toks: &[Token]) -> Option<crate::HangingPunctuation
     (seen > 0).then_some(v)
 }
 
+/// `text-box-trim` (CSS Inline Layout 3 §6.2): `none | trim-start | trim-end | trim-both`.
+fn parse_text_box_trim(tok: &Token) -> Option<crate::TextBoxTrim> {
+    use crate::TextBoxTrim as T;
+    Some(match kw(tok)?.as_str() {
+        "none" => T::None,
+        "trim-start" => T::TrimStart,
+        "trim-end" => T::TrimEnd,
+        "trim-both" => T::TrimBoth,
+        _ => return None,
+    })
+}
+
+/// `text-box-edge` (CSS Inline Layout 3 §6.3): `auto | [text | cap | ex] [text | alphabetic]?`.
+/// With one keyword the under edge is `text`. `ideographic` and `ideographic-ink` are not
+/// supported, so they are invalid.
+fn parse_text_box_edge(toks: &[Token]) -> Option<crate::TextBoxEdge> {
+    use crate::{TextBoxEdge as E, TextBoxOver as O, TextBoxUnder as U};
+    let over = |t: &Token| match kw(t)?.as_str() {
+        "text" => Some(O::Text),
+        "cap" => Some(O::Cap),
+        "ex" => Some(O::Ex),
+        _ => None,
+    };
+    let under = |t: &Token| match kw(t)?.as_str() {
+        "text" => Some(U::Text),
+        "alphabetic" => Some(U::Alphabetic),
+        _ => None,
+    };
+    match toks {
+        [t] if kw(t).as_deref() == Some("auto") => Some(E::Auto),
+        [o] => Some(E::Edges {
+            over: over(o)?,
+            under: U::Text,
+        }),
+        [o, u] => Some(E::Edges {
+            over: over(o)?,
+            under: under(u)?,
+        }),
+        _ => None,
+    }
+}
+
 /// `initial-letter` (CSS Inline Layout 3 §3.1): `normal | <number [1,∞]> <integer [1,∞]>?`.
 /// The second value is the number of lines to sink; when omitted it is the integer floor of
 /// the size (at least 1, since the size is at least 1). Both values are clamped to
@@ -5061,6 +5113,38 @@ fn parse_specified(
             Prop::HangingPunctuation,
             Value::HangingPunctuation(parse_hanging_punctuation(toks)?),
         ),
+        "text-box-trim" => spec(
+            out,
+            Prop::TextBoxTrim,
+            Value::TextBoxTrim(parse_text_box_trim(one()?)?),
+        ),
+        "text-box-edge" => spec(
+            out,
+            Prop::TextBoxEdge,
+            Value::TextBoxEdge(parse_text_box_edge(toks)?),
+        ),
+        "text-box" => {
+            // `normal | <'text-box-trim'> || <'text-box-edge'>`: an omitted trim is `trim-both`,
+            // an omitted edge is `auto`; `normal` is both initial values.
+            let (trim, edge) = if let [t] = toks
+                && kw(t).as_deref() == Some("normal")
+            {
+                (crate::TextBoxTrim::None, crate::TextBoxEdge::Auto)
+            } else {
+                let first_is_trim = toks.first().and_then(parse_text_box_trim);
+                let last_is_trim = toks.last().and_then(parse_text_box_trim);
+                match (first_is_trim, last_is_trim) {
+                    (Some(t), _) if toks.len() == 1 => (t, crate::TextBoxEdge::Auto),
+                    (Some(t), _) => (t, parse_text_box_edge(&toks[1..])?),
+                    (None, Some(t)) if toks.len() > 1 => {
+                        (t, parse_text_box_edge(&toks[..toks.len() - 1])?)
+                    }
+                    _ => (crate::TextBoxTrim::TrimBoth, parse_text_box_edge(toks)?),
+                }
+            };
+            spec(out, Prop::TextBoxTrim, Value::TextBoxTrim(trim));
+            spec(out, Prop::TextBoxEdge, Value::TextBoxEdge(edge));
+        }
         "initial-letter" => spec(
             out,
             Prop::InitialLetter,

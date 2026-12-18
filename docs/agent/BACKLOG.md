@@ -4146,11 +4146,23 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   Layout tests in `tests/vertical.rs`, pixel test in `lodestone/tests/vertical_flow.rs`. A
   horizontal child with replaced boxes, list markers, collapsed table borders or out-of-flow boxes
   in its subtree is not supported (layout falls back to horizontal).
-- [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
+- [x] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as
   CSS Inline 3 says, using the font's metrics. Tests for the trimmed block height with each edge
   and a pixel test of a trimmed button label.
+  Split (earlier single-run attempts of about 1300 lines failed): part 1 is the CSS side, part 2
+  the layout side.
+  Part 1 done: `text-box-trim`, `text-box-edge` (`auto | [text | cap | ex] [text | alphabetic]?`,
+  one keyword implies a `text` under edge, inherited) and the `text-box` shorthand are parsed,
+  cascaded, serialized (computed longhands and shorthand) and added to the fuzz property names.
+  Layout does not trim yet. Tests in `lode-css/tests/css.rs`.
+- [ ] `text-box-trim` part 2: layout. Add `FontContext::cap_height` (`OS/2` `sCapHeight`, else the
+  measured `H` outline, else 0.7 em) to the `TextSystem` trait and trim the half-leading and the
+  space above the `text-box-edge` over metric (or below the under metric) at the first and last
+  formatted line of an ordinary block container, bounded and without recursion. Tests for the
+  trimmed block height with each edge and a pixel test of a trimmed button label. Update the
+  roadmap and `docs/features.toml` entries.
 - [ ] Anchor positioning, part 1: `anchor-name`, `position-anchor` and the `anchor()` function in the
   inset properties of absolutely and fixed positioned boxes (`top`, `left`, `inset-*`, with
   `anchor(--name side)`, the implicit anchor, percentages and a fallback value), the
