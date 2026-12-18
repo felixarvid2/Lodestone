@@ -1429,7 +1429,7 @@ Caps (a frame over a cap stays empty; no request is made for it):
   others' fetches. A sheet fetch (the page's or a frame's) the full queue refuses stays pending
   and is submitted again every 100 ms (`stylesheets::POOL_RETRY_DELAY`, the view asks for a
   pump then), in order; one document's queued sheets share one bound
-  (`stylesheets::MAX_POOL_WAIT`, 10 s from its first refusal until its queue drains), after
+  (`stylesheets::MAX_POOL_WAIT`, 10 s from a refusal with no job accepted since, until its queue drains), after
   which all of them fail at once, whatever their number; each new submission runs the
   policy checks on the worker again. An image job the full queue refuses still fails for good,
   and a refused font source is given up for the rule's next source (or the next update).

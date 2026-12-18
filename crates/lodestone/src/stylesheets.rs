@@ -418,12 +418,10 @@ impl SheetCache {
             return (self.pending.len() < before, None);
         }
         if self.retry_at.is_some_and(|at| now >= at) {
-            self.retry_at = None;
+            // Refused again: wait from now, so the retries are spaced even if pumps are not (set
+            // first, so the refusal asks for no extra pump: the wakeup below covers it).
+            self.retry_at = Some(now + POOL_RETRY_DELAY);
             self.dispatch();
-            if self.retry_at.is_some() {
-                // Refused again: wait from now, so the retries are spaced even if pumps are not.
-                self.retry_at = Some(now + POOL_RETRY_DELAY);
-            }
         }
         // While sheets stay queued, the deadline is checked even if only this document's own
         // running fetches hold them back.
@@ -462,7 +460,12 @@ impl SheetCache {
                 ),
             );
             match net.pool.try_submit(job) {
-                Ok(()) => self.in_flight += 1,
+                Ok(()) => {
+                    self.in_flight += 1;
+                    // The pool took a job: the deadline counts from the next refusal, so a slow
+                    // but moving pool does not fail the sheets still queued behind this one.
+                    self.refused_since = None;
+                }
                 Err(SubmitError::Busy) => {
                     // Every worker is busy and the queue is full: try again later, in order,
                     // within the document's one deadline (a refusal outside the spaced retries
@@ -470,7 +473,13 @@ impl SheetCache {
                     let now = Instant::now();
                     self.queue.push_front(retry);
                     self.refused_since.get_or_insert(now);
-                    self.retry_at.get_or_insert(now + POOL_RETRY_DELAY);
+                    if self.retry_at.is_none() {
+                        self.retry_at = Some(now + POOL_RETRY_DELAY);
+                        // A refusal during a rendering update (a sheet the flush starts) comes
+                        // after this pump computed its wakeup: ask for another pump, which
+                        // returns the retry time.
+                        net.hub.wake();
+                    }
                     break;
                 }
                 Err(_) => {
@@ -481,7 +490,9 @@ impl SheetCache {
                 }
             }
         }
-        if self.queue.is_empty() {
+        if self.queue.is_empty() || self.refused_since.is_none() {
+            // Nothing waits for the pool (what is still queued waits for this document's own
+            // running fetches, and `apply` dispatches it).
             self.retry_at = None;
             self.refused_since = None;
         }
