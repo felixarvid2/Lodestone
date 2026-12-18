@@ -331,10 +331,24 @@ impl JsContext {
     /// Module bodies run to completion in one call: the loop-iteration, recursion and stack
     /// limits apply, but the wall-clock deadline is only checked between promise jobs.
     pub fn eval_module(&mut self, key: &str, meta_url: &str) -> Result<(), JsError> {
+        self.eval_module_at(key, meta_url, 1, 1)
+    }
+
+    /// [`JsContext::eval_module`] for an inline module script whose text starts at `line` and
+    /// `column` of the document: positions in the root module's code count from there, padded
+    /// as in [`JsContext::eval_at`] (with the same exceptions and the same budget). Modules it
+    /// imports count from their own start, and so does the root if it was parsed before.
+    pub fn eval_module_at(
+        &mut self,
+        key: &str,
+        meta_url: &str,
+        line: u32,
+        column: u32,
+    ) -> Result<(), JsError> {
         self.last_throw = None;
         self.checkpoint_error = false;
         self.checkpoint_job = None;
-        let result = self.eval_module_inner(key, meta_url);
+        let result = self.eval_module_inner(key, meta_url, line, column);
         self.set_current_script(None);
         if let Some(d) = &self.dom {
             dom::host::abort(d);
@@ -342,14 +356,27 @@ impl JsContext {
         result
     }
 
-    fn eval_module_inner(&mut self, key: &str, meta_url: &str) -> Result<(), JsError> {
+    fn eval_module_inner(
+        &mut self,
+        key: &str,
+        meta_url: &str,
+        line: u32,
+        column: u32,
+    ) -> Result<(), JsError> {
         if self.poisoned {
             return Err(JsError::Poisoned);
         }
         self.set_current_script(None);
+        // The loader checks the limits on the source itself; one too large to parse is not
+        // padded (and spends none of the budget).
+        let padded = self.modules.unparsed_source(key).and_then(|source| {
+            (source.len() <= self.limits.max_source_bytes)
+                .then(|| self.pad(&source, line, column))
+                .flatten()
+        });
         let module = self
             .modules
-            .module(key, meta_url, &mut self.ctx)
+            .module(key, meta_url, padded.as_deref(), &mut self.ctx)
             .map_err(convert_error)?;
         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
         let promise = self

@@ -26,6 +26,7 @@ use std::{
 };
 
 use lode_dom::{Document, NodeId};
+use lode_html::ScriptStart;
 use lode_js::modules::{ImportMap, Resolver, module_requests};
 use lode_net::{
     CancelToken, CredentialsMode, Csp, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy,
@@ -114,6 +115,9 @@ struct Graph {
     /// The root's `import.meta.url`.
     meta: String,
     asynchronous: bool,
+    /// Where an inline root's text starts in the document's source (the parser's inline
+    /// modules), so its positions count from there.
+    start: Option<ScriptStart>,
 }
 
 /// What became of a graph.
@@ -127,6 +131,9 @@ pub(crate) enum Settled {
         meta: String,
         /// Key, response URL and source of every module the graph reaches.
         sources: Vec<(String, String, Rc<str>)>,
+        /// Where the root's text starts in the document's source (a parser-inserted inline
+        /// module).
+        start: Option<ScriptStart>,
     },
     /// A statically imported module could not be fetched (or the wait ran out).
     Failed,
@@ -323,6 +330,7 @@ impl Modules {
             root: key,
             meta: String::new(),
             asynchronous: true,
+            start: None,
         });
         self.dirty = true;
         self.pump();
@@ -362,6 +370,7 @@ impl Modules {
             meta: key.clone(),
             root: key,
             asynchronous,
+            start: None,
         });
         self.dirty = true;
         self.pump();
@@ -369,7 +378,8 @@ impl Modules {
     }
 
     /// Starts the graph of an inline module script with `source`, whose imports resolve
-    /// against the document's base URL `base`.
+    /// against the document's base URL `base`. `start` is where the text starts in the
+    /// document's source, for one the parser inserted.
     pub(crate) fn start_inline(
         &mut self,
         id: NodeId,
@@ -377,6 +387,7 @@ impl Modules {
         base: &Url,
         options: Options,
         asynchronous: bool,
+        start: Option<ScriptStart>,
     ) {
         self.map_frozen = true;
         self.inline += 1;
@@ -388,6 +399,7 @@ impl Modules {
             root: key,
             meta: base.as_str().to_owned(),
             asynchronous,
+            start,
         });
         self.dirty = true;
         self.pump();
@@ -679,6 +691,7 @@ impl Modules {
                     })
                     .collect(),
                 root: graph.root,
+                start: graph.start,
             },
             _ => Settled::Failed,
         };
