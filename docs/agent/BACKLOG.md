@@ -2851,14 +2851,27 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   (`Page::held_sheets`, no test: no path holds the cache at a pump today). Tests in
   `tests/frame_sheets.rs`. Left: in `LoadMode::Immediate` the build still fetches a frame's
   sheets inline, that budget is checked only between redirect hops, and a script that inserts a
-  frame reaches it; hanging fetches of one document can hold the engine's 4 pool workers; an
-  image job the full pool queue refuses is cached as broken for good, and a refused font source
-  is skipped for the rule's next one (retried only at the next update); sheets have no SRI
+  frame reaches it; hanging fetches of one document can hold the engine's 4 pool workers; a
+  font source the full pool queue refuses is not retried: refused when the rule starts it, the
+  rule goes on at once to its next source (most likely refused too while the pool stays full)
+  and fails when none is left (the text keeps its fallback font for the page's life); refused
+  when queued behind the document's own running fonts, the rule waits idle and takes its next
+  source at a later font update; sheets have no SRI
   (page or frame). Done since: a frame's sheet the resource policy or its CSP blocks (inline
   at the build or on a worker) queues one `ResourceBlocked` (destination `Style`, page form)
   per URL and frame document, and a sheet job (page or frame) the full pool queue refuses stays
   pending and is submitted again every 100 ms (`SheetCache::retry_refused`; a document's queued
-  sheets all fail together 10 s after a refusal if the pool has accepted none of its jobs since and its queue has not drained; the deadline starts at `Instant::now()` but is compared with the pump's `now`, so an embedder clock that differs moves it: open) (tests in `tests/frame_sheets.rs` and the `stylesheets` unit tests). A mutation kind the dirty set does
+  sheets all fail together 10 s after a refusal if the pool has accepted none of its jobs since
+  and its queue has not drained) (tests in `tests/frame_sheets.rs` and the `stylesheets` unit
+  tests). Done since too: images (page and frame `<img>`, `background-image`; posters never
+  fetch) the full pool queue refuses get the same treatment (`PageImages::retry_refused`, the
+  shared `net::PoolWait`): queued in order, pending (holding `LoadFinished`), a new job every
+  100 ms so every check runs again for the same document, one 10 s deadline per document after
+  which its queued images fail together, the first refusal wakes the hub, `View::stop` drops
+  them (tests in `tests/http_images.rs` and the `images` unit tests). The waits of sheets and
+  images run on the pump's clock only: a refusal is stamped by the first pump that sees it (no
+  `Instant::now()`), so an embedder clock that differs from real time moves nothing (unit tests
+  with a pump clock an hour ahead, and `a_page_image_fails_when_the_pool_stays_full_past_the_pump_clock_deadline`). A mutation kind the dirty set does
   not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a
