@@ -1589,6 +1589,62 @@ pub enum TabSize {
     Length(f32),
 }
 
+/// `text-box-trim` (CSS Inline Layout 3 §6.2): whether the block-start edge of the first
+/// formatted line and the block-end edge of the last formatted line of a block container are
+/// trimmed to the text-box edges. Not inherited.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextBoxTrim {
+    #[default]
+    None,
+    TrimStart,
+    TrimEnd,
+    TrimBoth,
+}
+
+impl TextBoxTrim {
+    /// Whether the block-start edge of the first formatted line is trimmed.
+    pub fn trims_start(self) -> bool {
+        matches!(self, TextBoxTrim::TrimStart | TextBoxTrim::TrimBoth)
+    }
+
+    /// Whether the block-end edge of the last formatted line is trimmed.
+    pub fn trims_end(self) -> bool {
+        matches!(self, TextBoxTrim::TrimEnd | TextBoxTrim::TrimBoth)
+    }
+}
+
+/// The over-edge metric of `text-box-edge`: `text` is the font's ascent (the top of the text
+/// content area), `cap` its cap height and `ex` its x-height.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextBoxOver {
+    #[default]
+    Text,
+    Cap,
+    Ex,
+}
+
+/// The under-edge metric of `text-box-edge`: `text` is the font's descent (the bottom of the
+/// text content area) and `alphabetic` the alphabetic baseline.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextBoxUnder {
+    #[default]
+    Text,
+    Alphabetic,
+}
+
+/// `text-box-edge` (CSS Inline Layout 3 §6.3): the metrics the over and under edges of a
+/// trimmed line are placed at. Inherited. `auto` uses `text` for both edges (`line-fit-edge`
+/// is not supported; its initial `leading` reads as `text`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextBoxEdge {
+    #[default]
+    Auto,
+    Edges {
+        over: TextBoxOver,
+        under: TextBoxUnder,
+    },
+}
+
 /// `text-wrap-mode` (CSS Text 4 §5.1): whether lines may be broken at soft wrap opportunities.
 /// Inherited. The `white-space` shorthand sets it (`pre` and `nowrap` give `nowrap`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -2631,6 +2687,10 @@ pub struct ComputedStyle {
     pub text_wrap_mode: TextWrapMode,
     /// `text-wrap-style` (inherited).
     pub text_wrap_style: TextWrapStyle,
+    /// `text-box-trim` (not inherited).
+    pub text_box_trim: TextBoxTrim,
+    /// `text-box-edge` (inherited).
+    pub text_box_edge: TextBoxEdge,
     /// `line-clamp` / `-webkit-line-clamp` (not inherited): `None` is `none`.
     pub line_clamp: Option<u32>,
     /// `line_clamp` was set through `-webkit-line-clamp`, which works only on a `-webkit-box`.
@@ -3027,6 +3087,8 @@ impl Default for ComputedStyle {
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
             text_wrap_style: TextWrapStyle::Auto,
+            text_box_trim: TextBoxTrim::None,
+            text_box_edge: TextBoxEdge::Auto,
             line_clamp: None,
             line_clamp_legacy: false,
             webkit_box: false,
@@ -3326,6 +3388,7 @@ impl ComputedStyle {
             white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,
+            text_box_edge: parent.text_box_edge,
             visibility: parent.visibility,
             image_rendering: parent.image_rendering,
             image_orientation: parent.image_orientation,

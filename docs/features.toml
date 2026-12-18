@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-17"
+updated = "2026-12-18"
 
 [[category]]
 name = "HTML parsing"
@@ -431,6 +431,11 @@ name = "`white-space`"
 status = "supported"
 note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces and tabs, also across segments; in a right-to-left line they hang at the left), `pre-line`, `break-spaces`; hanging before a forced break is unconditional; as in CSS Text 4 it also sets `text-wrap-mode` (`pre` and `nowrap` give `nowrap`), which alone decides soft wrapping; `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces` (inherited longhand, `preserve-spaces` turns line feeds into preserved spaces) and the combined `<'white-space-collapse'> || <'text-wrap-mode'>` shorthand syntax in either order (`nowrap preserve`); `white-space-trim` is not supported"
 demo = "text"
+
+[[category.feature]]
+name = "`text-box-trim`, `text-box-edge`, `text-box`"
+status = "partial"
+note = "`text-box-trim: none | trim-start | trim-end | trim-both` (not inherited), `text-box-edge: auto | [text | cap | ex] [text | alphabetic]?` (inherited; one keyword implies `text` for the under edge) and the `text-box` shorthand (omitted trim is `trim-both`, omitted edge `auto`, `normal` is both initial). Trims the block-start edge of the first formatted line and the block-end edge of the last formatted line of an ordinary block container to the metric of its root inline box (`text` ascent/descent, `cap` cap height from `OS/2` or the `H` outline, `ex` x-height, `alphabetic` baseline), removing half-leading and the space beyond the metric; propagates to the first/last in-flow descendant block that holds the line (start skips empty children; intervening padding or border blocks it). Not supported: inline boxes, multi-column, fragmentation, vertical writing modes, `ideographic`/`ideographic-ink`, `line-fit-edge`, flex/grid/table contexts and flex items or table cells; a nested empty last child is not skipped"
 
 [[category.feature]]
 name = "`text-wrap`, `text-wrap-mode`, `text-wrap-style`"

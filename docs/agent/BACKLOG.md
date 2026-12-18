@@ -4141,11 +4141,21 @@ is not supported instead of a stub. Split a task that grows past about 1500 chan
   Layout tests in `tests/vertical.rs`, pixel test in `lodestone/tests/vertical_flow.rs`. A
   horizontal child with replaced boxes, list markers, collapsed table borders or out-of-flow boxes
   in its subtree is not supported (layout falls back to horizontal).
-- [ ] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
+- [x] `text-box-trim` (`none | trim-start | trim-end | trim-both`), `text-box-edge` (`auto | text |
   cap | ex | alphabetic` pairs) and the `text-box` shorthand: trim the half-leading and the space
   above the cap height or below the baseline at the first and last line of a block container, as
   CSS Inline 3 says, using the font's metrics. Tests for the trimmed block height with each edge
   and a pixel test of a trimmed button label.
+  Done: parsing, inheritance (`text-box-edge` inherited, `text-box-trim` not), shorthand and
+  computed serialization; `lode-text` `cap_height` from `OS/2` `sCapHeight` or the `H` outline
+  (0.7 em fallback) on `TextSystem`; trimming in block inline layout, propagated to the first
+  and last in-flow descendant line (start skips empty children, intervening padding/border blocks
+  an ancestor's trim), out-of-flow static positions follow the trimmed lines. Layout tests in
+  `crates/lode-layout/src/tests.rs` (`text_box`) and a pixel test in
+  `crates/lodestone/tests/text_box_trim.rs`. Deviations: no inline boxes, multi-column,
+  fragmentation, vertical writing modes, `ideographic`/`ideographic-ink` or `line-fit-edge`; not
+  in flex/grid/table contexts, flex items or table cells; an end trim is consumed by the last
+  in-flow child that may contain a line.
 - [ ] Anchor positioning, part 1: `anchor-name`, `position-anchor` and the `anchor()` function in the
   inset properties of absolutely and fixed positioned boxes (`top`, `left`, `inset-*`, with
   `anchor(--name side)`, the implicit anchor, percentages and a fallback value), the

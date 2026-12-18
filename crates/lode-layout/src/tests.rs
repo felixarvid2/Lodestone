@@ -10531,3 +10531,317 @@ fn content_visibility_hidden_preserves_the_principal_box_across_formatting_conte
         assert!(tree.document_height < 700.);
     }
 }
+
+// ---------------------------------------------------------------- text-box-trim
+
+mod text_box {
+    use super::*;
+    use lode_css::{TextBoxEdge, TextBoxOver, TextBoxTrim, TextBoxUnder};
+
+    fn trim(trim: TextBoxTrim, edge: TextBoxEdge) -> ComputedStyle {
+        ComputedStyle {
+            text_box_trim: trim,
+            text_box_edge: edge,
+            ..block()
+        }
+    }
+
+    fn cap_alpha() -> TextBoxEdge {
+        TextBoxEdge::Edges {
+            over: TextBoxOver::Cap,
+            under: TextBoxUnder::Alphabetic,
+        }
+    }
+
+    fn paragraph(d: &mut Doc, parent: NodeId, style: ComputedStyle, text: &str) -> NodeId {
+        let p = d.el(parent, "p", style);
+        d.text(p, text);
+        p
+    }
+
+    fn wrapped(d: &mut Doc, parent: NodeId, style: ComputedStyle, text: &str) -> NodeId {
+        let p = d.el(
+            parent,
+            "p",
+            ComputedStyle {
+                width: LPA::Px(60.0),
+                ..style
+            },
+        );
+        d.text(p, text);
+        p
+    }
+
+    #[test]
+    fn trim_start_and_end_remove_the_half_leading() {
+        // FakeText at 16px: ascent 12.8, descent 3.2, line-height normal 19.2, half-leading
+        // 1.6, so a line is 14.4 above the baseline and 4.8 below it.
+        for (t, start, end, height, baseline) in [
+            (TextBoxTrim::None, false, false, 38.4, 14.4),
+            (TextBoxTrim::TrimStart, true, false, 36.8, 12.8),
+            (TextBoxTrim::TrimEnd, false, true, 36.8, 14.4),
+            (TextBoxTrim::TrimBoth, true, true, 35.2, 12.8),
+        ] {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = wrapped(&mut d, body, trim(t, TextBoxEdge::Auto), "hello world");
+            let tree = d.layout();
+            let pb = get(&tree, p);
+            assert_eq!(pb.lines.len(), 2, "{t:?}");
+            assert!(approx(pb.dimensions.content.height, height), "{t:?}");
+            let first = &pb.lines[0];
+            assert!(approx(first.rect.y, 0.0), "{t:?}");
+            assert!(
+                approx(first.rect.height, 19.2 - if start { 1.6 } else { 0.0 }),
+                "{t:?}"
+            );
+            assert!(approx(first.baseline, baseline), "{t:?}");
+            assert!(approx(first.fragments[0].origin.y, baseline), "{t:?}");
+            let last = &pb.lines[1];
+            assert!(
+                approx(last.rect.y, 19.2 - if start { 1.6 } else { 0.0 }),
+                "{t:?}"
+            );
+            assert!(
+                approx(last.rect.height, 19.2 - if end { 1.6 } else { 0.0 }),
+                "{t:?}"
+            );
+            // The text of the second line moves up with the first line.
+            assert!(approx(last.fragments[0].origin.y, last.baseline), "{t:?}");
+            assert!(
+                approx(last.baseline, 33.6 - if start { 1.6 } else { 0.0 }),
+                "{t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn trim_both_removes_the_space_above_the_edge_metric_and_below_the_baseline() {
+        // FakeText cap height (0.7 em) is 11.2, x-height (1120/2048 em) is 8.75.
+        let cases = [
+            (TextBoxEdge::Auto, 16.0, 12.8),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Cap,
+                    under: TextBoxUnder::Alphabetic,
+                },
+                11.2,
+                11.2,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Ex,
+                    under: TextBoxUnder::Alphabetic,
+                },
+                8.75,
+                8.75,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Text,
+                    under: TextBoxUnder::Alphabetic,
+                },
+                12.8,
+                12.8,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Cap,
+                    under: TextBoxUnder::Text,
+                },
+                14.4,
+                11.2,
+            ),
+        ];
+        for (edge, height, baseline) in cases {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = paragraph(&mut d, body, trim(TextBoxTrim::TrimBoth, edge), "x");
+            let tree = d.layout();
+            let pb = get(&tree, p);
+            assert_eq!(pb.lines.len(), 1, "{edge:?}");
+            assert!(
+                approx(pb.dimensions.content.height, height),
+                "{edge:?}: got {} want {height}",
+                pb.dimensions.content.height
+            );
+            let l = &pb.lines[0];
+            assert!(approx(l.rect.height, height), "{edge:?}");
+            assert!(approx(l.rect.y, 0.0), "{edge:?}");
+            assert!(approx(l.baseline, baseline), "{edge:?}");
+            assert!(approx(l.fragments[0].origin.y, baseline), "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn a_following_sibling_moves_up_by_the_trimmed_amount() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = paragraph(
+            &mut d,
+            body,
+            trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto),
+            "x",
+        );
+        let next = d.el(body, "div", sized(10.0));
+        let tree = d.layout();
+        assert!(approx(get(&tree, p).dimensions.content.height, 16.0));
+        assert!(approx(get(&tree, next).dimensions.content.y, 16.0));
+    }
+
+    #[test]
+    fn trim_propagates_to_the_first_and_last_formatted_line_of_children() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let parent = d.el(body, "div", trim(TextBoxTrim::TrimBoth, cap_alpha()));
+        let edge = ComputedStyle {
+            text_box_edge: cap_alpha(),
+            ..block()
+        };
+        let first = paragraph(&mut d, parent, edge.clone(), "x");
+        let middle = paragraph(&mut d, parent, edge.clone(), "y");
+        let last = paragraph(&mut d, parent, edge, "z");
+        let tree = d.layout();
+        let f = &get(&tree, first);
+        let m = &get(&tree, middle);
+        let l = &get(&tree, last);
+        // The first line trims to the cap height (11.2 above the baseline) and keeps its
+        // descender; the last keeps its ascender and trims to the baseline.
+        assert!(
+            approx(f.dimensions.content.height, 16.0),
+            "first {}",
+            f.dimensions.content.height
+        );
+        assert!(
+            approx(f.lines[0].baseline, 11.2),
+            "first base {}",
+            f.lines[0].baseline
+        );
+        assert!(approx(m.dimensions.content.height, 19.2));
+        assert!(approx(l.dimensions.content.height, 14.4));
+        assert!(approx(l.lines[0].baseline - l.dimensions.content.y, 14.4));
+        assert!(approx(m.dimensions.content.y, 16.0));
+        assert!(approx(l.dimensions.content.y, 35.2));
+        assert!(approx(get(&tree, parent).dimensions.content.height, 49.6));
+    }
+
+    #[test]
+    fn an_empty_first_child_does_not_consume_trim_start() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let parent = d.el(body, "div", trim(TextBoxTrim::TrimStart, TextBoxEdge::Auto));
+        d.el(parent, "div", block());
+        let p = paragraph(&mut d, parent, block(), "x");
+        let tree = d.layout();
+        assert!(approx(get(&tree, p).dimensions.content.height, 17.6));
+        assert!(approx(get(&tree, p).lines[0].baseline, 12.8));
+    }
+
+    #[test]
+    fn intervening_padding_or_a_border_blocks_a_propagated_trim() {
+        for (name, style) in [
+            (
+                "padding",
+                ComputedStyle {
+                    padding: Edges {
+                        top: LP::Px(5.0),
+                        ..Edges::all(LP::Px(0.0))
+                    },
+                    ..block()
+                },
+            ),
+            (
+                "border",
+                ComputedStyle {
+                    border_width: Edges {
+                        top: 5.0,
+                        ..Edges::all(0.0)
+                    },
+                    ..block()
+                },
+            ),
+        ] {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let parent = d.el(body, "div", trim(TextBoxTrim::TrimStart, TextBoxEdge::Auto));
+            let child = d.el(parent, "div", style);
+            let p = paragraph(&mut d, child, block(), "x");
+            let tree = d.layout();
+            assert!(
+                approx(get(&tree, p).dimensions.content.height, 19.2),
+                "{name}: {}",
+                get(&tree, p).dimensions.content.height
+            );
+            let bp = get(&tree, p);
+            assert!(
+                approx(bp.lines[0].baseline - bp.dimensions.content.y, 14.4),
+                "{name}"
+            );
+            assert!(
+                approx(get(&tree, child).dimensions.content.height, 19.2),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn own_trim_applies_with_padding() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                padding: Edges {
+                    top: LP::Px(5.0),
+                    ..Edges::all(LP::Px(0.0))
+                },
+                ..trim(TextBoxTrim::TrimStart, TextBoxEdge::Auto)
+            },
+        );
+        d.text(p, "x");
+        let tree = d.layout();
+        let pb = get(&tree, p);
+        assert!(approx(pb.dimensions.content.height, 17.6));
+        assert!(approx(pb.lines[0].baseline - pb.dimensions.content.y, 12.8));
+    }
+
+    #[test]
+    fn trim_does_not_apply_to_flex_items_or_containers() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let flex = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                display: Display::Flex,
+                width: LPA::Px(300.0),
+                ..trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto)
+            },
+        );
+        let item = paragraph(&mut d, flex, block(), "x");
+        let tree = d.layout();
+        assert!(approx(get(&tree, item).dimensions.content.height, 19.2));
+        // A plain block sets its trim on its flex item's lines? No: the flex item is laid
+        // out by the flex algorithm, so the trim does not apply to it.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let flex = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                display: Display::Flex,
+                width: LPA::Px(300.0),
+                ..block()
+            },
+        );
+        let item = paragraph(
+            &mut d,
+            flex,
+            trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto),
+            "x",
+        );
+        let tree = d.layout();
+        assert!(approx(get(&tree, item).dimensions.content.height, 19.2));
+    }
+}

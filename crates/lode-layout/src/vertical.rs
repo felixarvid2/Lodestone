@@ -331,6 +331,9 @@ fn transposed_style(
 ) -> SharedStyle {
     let mut s = src.clone();
     s.writing_mode = WritingMode::HorizontalTb;
+    // `text-box-trim` is not supported in vertical writing modes (the transposed axes would
+    // trim the inline axis, not the block axis).
+    s.text_box_trim = lode_css::TextBoxTrim::None;
     s.padding = to_logical(&src.padding, mode);
     s.border_width = to_logical(&src.border_width, mode);
     s.border_style = to_logical(&src.border_style, mode);
@@ -703,6 +706,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: available,
             height: Some(non_negative(cb.width)),
             rtl: false,
+            trim_start: false,
+            trim_end: false,
         };
         let previous = self.vertical_mode.replace(None);
         let phys = self.layout_block(b, phys_cb, 0.0, CollapsedMargin::default(), Flow::Root);
@@ -813,6 +818,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: available,
             height: Some(cb.width),
             rtl: false,
+            trim_start: false,
+            trim_end: false,
         };
         let depth = self.vertical_depth.replace(self.vertical_depth.get() + 1);
         let previous = self.vertical_mode.replace(Some(mode));

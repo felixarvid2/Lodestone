@@ -270,6 +270,19 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
             ],
         )
     }),
+    ("text-box", |s, _| {
+        let trim = get(s, "text-box-trim");
+        let edge = get(s, "text-box-edge");
+        if trim == "none" && edge == "auto" {
+            "normal".into()
+        } else if edge == "auto" {
+            trim
+        } else if trim == "trim-both" {
+            edge
+        } else {
+            format!("{trim} {edge}")
+        }
+    }),
     ("text-wrap", |s, _| {
         let mode = get(s, "text-wrap-mode");
         let style = get(s, "text-wrap-style");
