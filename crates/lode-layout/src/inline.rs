@@ -110,6 +110,7 @@
 //!   is moved into position, so a box nested `d` inline-blocks deep is moved
 //!   `d` times (at most [`crate::MAX_DEPTH`]).
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use lode_css::{
@@ -129,7 +130,7 @@ use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::cache::ShapeKey;
 use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
-    MAX_COORD, TextSystem, finite, non_negative, select_font, shape_spaced, used_font_size,
+    InkBox, MAX_COORD, TextSystem, finite, non_negative, select_font, shape_spaced, used_font_size,
 };
 use crate::whitespace::{
     OBJECT_REPLACEMENT, Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with,
@@ -160,6 +161,9 @@ const MAX_INK_GLYPHS: usize = 4096;
 /// Most gaps one decoration line gets from the ink crossing it; glyphs after them do not
 /// interrupt it further, so a line never turns into many more display items than this.
 const MAX_INK_GAPS: usize = 256;
+
+/// Per inline layout, including misses. A full table still measures uncached glyphs.
+const MAX_INK_ENTRIES: usize = 256;
 
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
@@ -228,6 +232,7 @@ fn layout_lines<T: TextSystem>(
         let mut cx = InlineContext {
             items,
             text: engine.text,
+            ink: InkCache::new(engine.text),
             cache: engine.cache,
             atomics,
             fonts: vec![None; items.len() * 2],
@@ -917,6 +922,7 @@ type FeatureList = Vec<([u8; 4], u32)>;
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],
     text: &'a T,
+    ink: InkCache<'a, T>,
     /// Shaped text kept across layouts, if the caller passed one (see [`crate::LayoutCache`]).
     cache: Option<&'a LayoutCache>,
     /// Laid-out atomic inlines by item index (empty when there are none);
@@ -1277,7 +1283,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// wide, shaped at `ink_size`. Where `text-decoration-skip-ink` asks for it, a line is cut
     /// around the ink of `glyphs` that crosses it.
     fn decoration_lines(
-        &self,
+        &mut self,
         decorations: &[TextDecoration],
         f: ItemFont,
         baseline: f32,
@@ -1335,7 +1341,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     &mut out,
                     d.skip_ink,
                     line(DecorationKind::Underline, top, dm.underline_thickness),
-                    self.text,
+                    &mut self.ink,
                     baseline,
                     glyphs,
                     ink_size,
@@ -1347,7 +1353,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     &mut out,
                     d.skip_ink,
                     line(DecorationKind::Overline, top, dm.underline_thickness),
-                    self.text,
+                    &mut self.ink,
                     baseline,
                     glyphs,
                     ink_size,
@@ -1359,7 +1365,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     &mut out,
                     d.skip_ink,
                     line(DecorationKind::LineThrough, top, dm.strikeout_thickness),
-                    self.text,
+                    &mut self.ink,
                     baseline,
                     glyphs,
                     ink_size,
@@ -3158,6 +3164,60 @@ fn shape_key(
     }
 }
 
+/// Outline extraction (including synthetic bold) can dominate long, underlined runs.
+/// Keep only pen-relative bounds, never outlines or the position of a particular glyph.
+/// The text system and its font ids are fixed for the lifetime of this inline layout.
+struct InkCache<'a, T> {
+    text: &'a T,
+    bounds: HashMap<(FontId, u16, u32), Option<InkBox>>,
+}
+
+impl<'a, T: TextSystem> InkCache<'a, T> {
+    fn new(text: &'a T) -> Self {
+        Self {
+            text,
+            bounds: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, font: FontId, glyph: u16, size: f32) -> Option<InkBox> {
+        let key = (font, glyph, size.to_bits());
+        if let Some(&ink) = self.bounds.get(&key) {
+            return ink;
+        }
+        let ink = self.text.glyph_ink(font, glyph, size);
+        if self.bounds.len() < MAX_INK_ENTRIES {
+            self.bounds.insert(key, ink);
+        }
+        ink
+    }
+}
+
+#[test]
+fn ink_cache_keys_bounds_by_face_glyph_and_exact_size_and_stops_growing() {
+    let fonts = lode_text::FontContext::with_bundled_fonts();
+    let mut cache = InkCache::new(&fonts);
+    for (font, glyph, size) in [
+        (FontId(0), 36, 16.0),
+        (FontId(1), 36, 16.0),
+        (FontId(0), 37, 16.0),
+        (FontId(0), 36, 16.25),
+        (FontId(0), 3, 16.0), // space: cache the absence of ink too
+    ] {
+        let expected = fonts.glyph_ink(font, glyph, size);
+        assert_eq!(cache.get(font, glyph, size), expected);
+        assert_eq!(cache.get(font, glyph, size), expected);
+    }
+    assert_eq!(cache.bounds.len(), 5);
+    for id in 0..MAX_INK_ENTRIES as u16 {
+        cache.get(FontId(0), id, 11.0);
+    }
+    let uncached = fonts.glyph_ink(FontId(1), 36, 23.0);
+    assert!(uncached.is_some());
+    assert_eq!(cache.get(FontId(1), 36, 23.0), uncached);
+    assert_eq!(cache.bounds.len(), MAX_INK_ENTRIES);
+}
+
 /// Pushes the decoration `line` of a fragment, cut into segments between the ink of
 /// `glyphs` that crosses it when `skip_ink` asks for it (see [`ink_segments`]; otherwise
 /// one segment as wide as the fragment).
@@ -3165,7 +3225,7 @@ fn push_decoration<T: TextSystem>(
     out: &mut Vec<DecorationLine>,
     skip_ink: TextDecorationSkipInk,
     line: DecorationLine,
-    text: &T,
+    ink: &mut InkCache<'_, T>,
     baseline: f32,
     glyphs: &[ShapedGlyph],
     ink_size: f32,
@@ -3179,7 +3239,7 @@ fn push_decoration<T: TextSystem>(
         out.push(line);
         return;
     }
-    for (x, width) in ink_segments(text, &line, baseline, glyphs, ink_size) {
+    for (x, width) in ink_segments(ink, &line, baseline, glyphs, ink_size) {
         out.push(DecorationLine { x, width, ..line });
     }
 }
@@ -3190,7 +3250,7 @@ fn push_decoration<T: TextSystem>(
 /// crosses the line cuts a gap over the ink's horizontal extent; gaps that touch merge, and
 /// empty segments are dropped (a line entirely under crossing ink has no segment).
 fn ink_segments<T: TextSystem>(
-    text: &T,
+    cache: &mut InkCache<'_, T>,
     line: &DecorationLine,
     baseline: f32,
     glyphs: &[ShapedGlyph],
@@ -3210,7 +3270,7 @@ fn ink_segments<T: TextSystem>(
         if g.x_advance.is_nan() || g.x_advance <= 0.0 {
             continue;
         }
-        let Some(ink) = text.glyph_ink(g.font, g.glyph_id, ink_size) else {
+        let Some(ink) = cache.get(g.font, g.glyph_id, ink_size) else {
             continue;
         };
         // The glyph sits on the baseline, moved down by its `y_offset`.
