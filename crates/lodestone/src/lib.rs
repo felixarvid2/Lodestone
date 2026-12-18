@@ -721,7 +721,9 @@ pub enum ViewEvent {
         mime: Option<String>,
     },
     /// The embedder's [`ResourcePolicy`] blocked a subresource of the page (an external
-    /// stylesheet or a sheet it imports), once per URL and page. The page's Content Security
+    /// stylesheet or a sheet it imports), once per URL and page. Subresources of the page's
+    /// frame documents (frames, images, fonts, sheets) are reported the same way, with the
+    /// page's `nav` and no frame named (a frame's sheet once per URL and frame document). The page's Content Security
     /// Policy blocking its inline scripts is reported the same way, once per page: `url` is the
     /// page's URL and `destination` is [`Destination::Script`]. `nav` is the navigation that
     /// created the page. Sent after `TitleChanged` and before `Diagnostics`, or, for a sheet
@@ -1854,10 +1856,14 @@ impl View {
         self.apply_net_results();
         self.apply_image_results();
         self.apply_sheet_results();
+        let sheet_retry = self.retry_refused_sheets(now);
         self.apply_font_results();
         self.apply_frame_results();
         self.run_pending_navigations();
         let mut next_wakeup = self.refresh_tick(now);
+        if let Some(wake) = sheet_retry {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
         self.animate_scroll(now);
         if let Some(wake) = self.script_tick(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
@@ -2918,6 +2924,23 @@ impl View {
         }
     }
 
+    /// Submits again the sheet fetches (the page's and its frames') that the engine's full
+    /// worker queue refused, so a burst of hanging fetches delays sheets instead of failing them
+    /// for good (see `SheetCache::retry_refused`). Returns when to pump again while some wait.
+    fn retry_refused_sheets(&mut self, now: Instant) -> Option<Instant> {
+        let page = self.page.as_mut()?;
+        let (settled, page_at) = page.sheet_cache.retry_refused(now);
+        if settled {
+            page.dirty.sheets_changed();
+        }
+        let (settled, frames_at) = page.subframes.retry_refused_sheets(now);
+        page.frames_stale |= settled;
+        match (page_at, frames_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// Applies the frame document results workers queued: the page is laid out again, which
     /// builds the frames that arrived (results of an earlier page match no frame and are
     /// dropped).
@@ -2966,15 +2989,19 @@ impl View {
         }
     }
 
-    /// Queues `ResourceBlocked` for each image the resource policy blocked since the last call.
+    /// Queues `ResourceBlocked` for each frame, image and font the resource policy blocked since
+    /// the last call, and for each stylesheet of a frame document (the page's own sheets are
+    /// reported by [`View::queue_blocked`]).
     fn queue_blocked_images(&mut self) {
         let Some(page) = &mut self.page else {
             return;
         };
+        let mut frames = frames::BlockedUrls::default();
+        page.subframes.take_blocked(&mut frames);
         let (nav, mut blocked) = (page.nav, page.images.take_blocked());
+        blocked.append(&mut frames.images);
         let mut blocked_fonts = page.fonts.take_blocked();
-        page.subframes
-            .take_blocked(&mut blocked, &mut blocked_fonts);
+        blocked_fonts.append(&mut frames.fonts);
         let Some(nav) = nav else {
             return;
         };
@@ -2997,6 +3024,14 @@ impl View {
                 nav,
                 url,
                 destination: Destination::Font,
+            });
+        }
+        // A frame document's sheets; the page's own are queued where they are collected.
+        for url in frames.sheets {
+            self.events.push_back(ViewEvent::ResourceBlocked {
+                nav,
+                url,
+                destination: Destination::Style,
             });
         }
     }

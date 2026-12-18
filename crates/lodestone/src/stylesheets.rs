@@ -74,7 +74,9 @@ use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, ReferrerPolicy};
 use url::Url;
 
 use crate::crossorigin::CrossOrigin;
-use crate::net::{Job, ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
+use crate::net::{
+    Job, ResourceDecision, ResourcePolicy, ResourceRequest, SubmitError, WakeHub, WorkerPool,
+};
 
 /// What a sheet load is keyed by: the same URL with and without CORS are two loads.
 type Key = (Url, CrossOrigin);
@@ -189,12 +191,23 @@ enum SheetOutcome {
 }
 
 /// A fetch waiting for a free slot.
+#[derive(Clone)]
 struct QueuedFetch {
     url: Url,
     cors: CrossOrigin,
     fetch_url: Url,
     referrer: NavReferrer,
+    /// How many times the engine's full worker queue refused it.
+    refusals: u32,
 }
+
+/// How long a fetch the full worker queue refused waits before it is submitted again (see
+/// [`SheetCache::retry_refused`]).
+pub(crate) const POOL_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// How many times the full worker queue may refuse one fetch before the sheet fails (at least
+/// `MAX_POOL_REFUSALS * POOL_RETRY_DELAY` of waiting when only the retries submit it).
+const MAX_POOL_REFUSALS: u32 = 100;
 
 fn next_generation() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -221,6 +234,9 @@ pub(crate) struct SheetCache {
     pending: HashSet<Key>,
     queue: VecDeque<QueuedFetch>,
     in_flight: usize,
+    /// When the fetch at the front of `queue`, which the full worker queue refused, may be
+    /// submitted again; `None` while nothing waits for the pool.
+    retry_at: Option<Instant>,
     /// Text that CSSOM mutations gave origin-clean `<link>` sheets, by element, with the key
     /// of the sheet it replaces: used only while the element still names that key and the
     /// fetched sheet is clean. Pruned to the links of the last collection (a removed link loses
@@ -265,6 +281,7 @@ impl SheetCache {
             pending: HashSet::new(),
             queue: VecDeque::new(),
             in_flight: 0,
+            retry_at: None,
             overrides: HashMap::new(),
             blobs: None,
             blob_uses: HashMap::new(),
@@ -289,6 +306,12 @@ impl SheetCache {
         self.net = Some(net);
     }
 
+    /// URLs the resource policy blocked that no [`author_sheets`] has reported yet (a frame's
+    /// worker results are reported without waiting for its next collection).
+    pub(crate) fn take_blocked(&mut self) -> Vec<Url> {
+        std::mem::take(&mut self.blocked)
+    }
+
     /// Distinct URLs queued or running.
     pub(crate) fn pending(&self) -> usize {
         self.pending.len()
@@ -302,6 +325,7 @@ impl SheetCache {
         self.cancel = CancelToken::new();
         self.queue.clear();
         self.in_flight = 0;
+        self.retry_at = None;
         for key in std::mem::take(&mut self.pending) {
             self.results.insert(key, Fetched::Failed);
         }
@@ -357,16 +381,41 @@ impl SheetCache {
             cors,
             fetch_url,
             referrer: referrer.clone(),
+            refusals: 0,
         });
         self.dispatch();
-        // A full or stopped pool settles the URL as failed right away.
+        // A pool that cannot run anything settles the URL as failed right away (a full queue
+        // leaves it pending, see `retry_refused`).
         self.results
             .get(&(url.clone(), cors))
             .cloned()
             .unwrap_or(Fetched::Pending)
     }
 
-    /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run.
+    /// Submits again the fetches the full worker queue refused, once [`POOL_RETRY_DELAY`] has
+    /// passed since the last refusal. Returns whether a URL settled (failed for good after
+    /// [`MAX_POOL_REFUSALS`] refusals, or because the pool stopped: the sheets must be
+    /// collected again) and when to call again (`None`: nothing waits for the pool).
+    pub(crate) fn retry_refused(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let Some(at) = self.retry_at else {
+            return (false, None);
+        };
+        if now < at {
+            return (false, Some(at));
+        }
+        let before = self.pending.len();
+        self.retry_at = None;
+        self.dispatch();
+        if self.retry_at.is_some() {
+            // Refused again: wait from now, so the retries are spaced even if pumps are not.
+            self.retry_at = Some(now + POOL_RETRY_DELAY);
+        }
+        (self.pending.len() < before, self.retry_at)
+    }
+
+    /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run. A full
+    /// worker queue leaves the rest queued (and pending) for [`SheetCache::retry_refused`]:
+    /// other documents' hanging fetches must not make this document's sheets fail for good.
     fn dispatch(&mut self) {
         while self.in_flight < limits::MAX_CONCURRENT_FETCHES_PER_VIEW {
             let Some(net) = &self.net else {
@@ -377,6 +426,10 @@ impl SheetCache {
             };
             let Some(next) = self.queue.pop_front() else {
                 break;
+            };
+            let retry = QueuedFetch {
+                refusals: next.refusals + 1,
+                ..next.clone()
             };
             let job = sheet_job(
                 fetcher,
@@ -391,14 +444,25 @@ impl SheetCache {
                     next.referrer,
                 ),
             );
-            match net.pool.submit(job) {
+            match net.pool.try_submit(job) {
                 Ok(()) => self.in_flight += 1,
+                Err(SubmitError::Busy) if retry.refusals <= MAX_POOL_REFUSALS => {
+                    // Every worker is busy and the queue is full: try again later, in order.
+                    self.queue.push_front(retry);
+                    self.retry_at
+                        .get_or_insert_with(|| Instant::now() + POOL_RETRY_DELAY);
+                    break;
+                }
                 Err(_) => {
-                    // The pool is full or gone: the sheet fails.
-                    self.pending.remove(&(next.url.clone(), next.cors));
-                    self.results.insert((next.url, next.cors), Fetched::Failed);
+                    // The pool is gone, or stayed full too long: the sheet fails.
+                    self.pending.remove(&(retry.url.clone(), retry.cors));
+                    self.results
+                        .insert((retry.url, retry.cors), Fetched::Failed);
                 }
             }
+        }
+        if self.queue.is_empty() {
+            self.retry_at = None;
         }
     }
 }
@@ -1102,6 +1166,120 @@ fn decode(bytes: &[u8]) -> Arc<str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An engine pool whose 4 workers and 16 queue slots all hold jobs that wait for `gate`.
+    fn full_pool(gate: &Arc<std::sync::atomic::AtomicBool>) -> Arc<WorkerPool> {
+        let pool = Arc::new(WorkerPool::new());
+        let mut settled = false;
+        loop {
+            let gate = Arc::clone(gate);
+            let job: Job = Box::new(move || {
+                while !gate.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            match pool.try_submit(job) {
+                Ok(()) => {}
+                // Full once every worker has taken its job (they start on the first one).
+                Err(SubmitError::Busy) if settled => return pool,
+                Err(SubmitError::Busy) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    settled = true;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// A cache on `pool` (fetching through `mock`) with one `https` sheet started.
+    fn cache_on(
+        pool: Arc<WorkerPool>,
+        mock: Arc<lode_net::MockFetcher>,
+    ) -> (SheetCache, std::sync::mpsc::Receiver<SheetResult>, Url) {
+        let doc = Url::parse("https://a.test/").unwrap();
+        let url = Url::parse("https://a.test/a.css").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let net = SheetNet {
+            pool,
+            fetcher: Some(mock as Arc<dyn Fetcher>),
+            policy: None,
+            hub: Arc::new(WakeHub::new()),
+            tx,
+            top_level: None,
+        };
+        let mut cache = SheetCache::new(&doc, Some(net));
+        let referrer = NavReferrer {
+            source: doc.clone(),
+            policy: ReferrerPolicy::Default,
+        };
+        let started = cache.start((&url, CrossOrigin::None), url.clone(), &referrer);
+        assert!(matches!(started, Fetched::Pending), "{started:?}");
+        (cache, rx, url)
+    }
+
+    #[test]
+    fn a_sheet_the_full_pool_refuses_is_retried_and_loads() {
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mock = Arc::new(lode_net::MockFetcher::new());
+        mock.respond(
+            "https://a.test/a.css",
+            200,
+            &[("Content-Type", "text/css")],
+            b"p{color:red}",
+        );
+        let (mut cache, rx, url) = cache_on(full_pool(&gate), mock);
+        // Refused, still pending, and not retried before the delay.
+        assert_eq!(cache.pending(), 1);
+        let now = Instant::now();
+        let (settled, at) = cache.retry_refused(now);
+        assert!(!settled);
+        let at = at.expect("waits for the pool");
+        assert!(at > now && at <= now + POOL_RETRY_DELAY, "{at:?}");
+        // The burst ends: the next retry submits it and the result applies.
+        gate.store(true, Ordering::SeqCst);
+        let mut later = at;
+        let result = loop {
+            if let Ok(r) = rx.try_recv() {
+                break r;
+            }
+            assert!(later < at + Duration::from_secs(5), "never submitted");
+            later += POOL_RETRY_DELAY;
+            cache.retry_refused(later);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(cache.apply(result));
+        assert_eq!(cache.pending(), 0);
+        assert!(cache.loaded(&url, CrossOrigin::None).is_some());
+        assert_eq!(cache.retry_refused(later + POOL_RETRY_DELAY), (false, None));
+    }
+
+    #[test]
+    fn a_sheet_the_pool_keeps_refusing_fails_after_the_bound() {
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mut cache, _rx, url) =
+            cache_on(full_pool(&gate), Arc::new(lode_net::MockFetcher::new()));
+        let mut now = Instant::now();
+        let mut retries = 0;
+        let settled = loop {
+            now += POOL_RETRY_DELAY;
+            retries += 1;
+            let (settled, at) = cache.retry_refused(now);
+            if settled {
+                assert_eq!(at, None);
+                break retries;
+            }
+            assert_eq!(at, Some(now + POOL_RETRY_DELAY));
+            assert!(retries < 1000, "never gave up");
+        };
+        // The first refusal (at the start) and `MAX_POOL_REFUSALS` retries: one more fails it.
+        assert_eq!(settled, MAX_POOL_REFUSALS);
+        assert_eq!(cache.pending(), 0);
+        assert!(matches!(
+            cache.results.get(&(url, CrossOrigin::None)),
+            Some(Fetched::Failed)
+        ));
+        gate.store(true, Ordering::SeqCst);
+    }
 
     #[test]
     fn rel_tokens() {

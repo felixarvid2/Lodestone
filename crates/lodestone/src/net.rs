@@ -148,12 +148,39 @@ impl WorkerPool {
 
     /// Queues `job`; `Err` with a message if there is no worker or the queue is full.
     pub(crate) fn submit(&self, job: Job) -> Result<(), String> {
+        self.try_submit(job).map_err(|e| e.to_string())
+    }
+
+    /// Queues `job`, telling a full queue (worth trying again later) from a pool that cannot
+    /// run anything.
+    pub(crate) fn try_submit(&self, job: Job) -> Result<(), SubmitError> {
         if self.ensure_started() == 0 {
-            return Err("could not start a network thread".into());
+            return Err(SubmitError::NoWorker);
         }
         self.sender.try_send(job).map_err(|e| match e {
-            TrySendError::Full(_) => "network busy: too many queued requests".to_string(),
-            TrySendError::Disconnected(_) => "network workers stopped".to_string(),
+            TrySendError::Full(_) => SubmitError::Busy,
+            TrySendError::Disconnected(_) => SubmitError::Stopped,
+        })
+    }
+}
+
+/// Why [`WorkerPool::try_submit`] refused a job.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SubmitError {
+    /// No worker thread could be started.
+    NoWorker,
+    /// The queue is full: every worker is busy and [`QUEUE_CAPACITY`] jobs wait.
+    Busy,
+    /// The workers are gone.
+    Stopped,
+}
+
+impl fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SubmitError::NoWorker => "could not start a network thread",
+            SubmitError::Busy => "network busy: too many queued requests",
+            SubmitError::Stopped => "network workers stopped",
         })
     }
 }
@@ -180,7 +207,7 @@ pub(crate) struct WakeHub {
 }
 
 impl WakeHub {
-    fn new() -> WakeHub {
+    pub(crate) fn new() -> WakeHub {
         WakeHub {
             waker: Mutex::new(None),
             sent: AtomicBool::new(false),
