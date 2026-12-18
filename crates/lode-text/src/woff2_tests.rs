@@ -891,8 +891,19 @@ fn bad_containers_are_errors() {
     for (what, d) in bad_header {
         assert!(decode_woff2(&d).is_err(), "{what}");
     }
-    // A flipped byte anywhere in the directory or the stream never panics.
-    for at in (48..good.len().min(400)).chain((good.len() - 40)..good.len()) {
+}
+
+/// The shards of [`flipped_bytes_never_panic`]: each a test of its own, so they run in parallel.
+const FLIP_SHARDS: usize = 8;
+
+/// A flipped byte anywhere in the directory or the stream never panics. That is about 1200 full
+/// decodes, half a minute in a debug build; shard `shard` flips every `FLIP_SHARDS`th byte.
+fn flipped_bytes_never_panic(shard: usize) {
+    assert!(shard < FLIP_SHARDS);
+    let (good, _) = woff2_transformed(SERIF, true, &[]);
+    assert!(decode_woff2(&good).is_ok());
+    let positions = (48..good.len().min(400)).chain((good.len() - 40)..good.len());
+    for at in positions.skip(shard).step_by(FLIP_SHARDS) {
         for xor in [0x01, 0x80, 0xFF] {
             let mut d = good.clone();
             d[at] ^= xor;
@@ -900,6 +911,30 @@ fn bad_containers_are_errors() {
         }
     }
 }
+
+macro_rules! flip_shards {
+    ($($name:ident: $shard:literal),* $(,)?) => {
+        $(#[test]
+        fn $name() {
+            flipped_bytes_never_panic($shard);
+        })*
+        #[test]
+        fn every_flip_shard_runs() {
+            assert_eq!([$($shard),*], std::array::from_fn::<usize, FLIP_SHARDS, _>(|i| i));
+        }
+    };
+}
+
+flip_shards!(
+    flipped_bytes_never_panic_0: 0,
+    flipped_bytes_never_panic_1: 1,
+    flipped_bytes_never_panic_2: 2,
+    flipped_bytes_never_panic_3: 3,
+    flipped_bytes_never_panic_4: 4,
+    flipped_bytes_never_panic_5: 5,
+    flipped_bytes_never_panic_6: 6,
+    flipped_bytes_never_panic_7: 7,
+);
 
 #[test]
 fn bad_directories_are_errors() {

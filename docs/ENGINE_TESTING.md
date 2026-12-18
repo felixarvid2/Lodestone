@@ -82,6 +82,19 @@ Last updated: 2026-12-14
 
 Each crate has unit tests for its own behaviour. Run with `cargo test --workspace`.
 
+### Integration test binaries
+
+`lodestone`, `lode-css`, `lode-js` and `lode-net` build one integration test binary each, not one
+per file (`autotests = false` and a single `[[test]] name = "integration"` in the crate's
+`Cargo.toml`): linking the engine once instead of 177 times is most of the test build time. Every
+`tests/*.rs` file stays where it is and is a module of `tests/integration.rs`
+(`#[path = "foo.rs"] mod foo;`, sorted). A new test file must be added there;
+`every_test_file_is_a_module` fails otherwise. Run one file's tests with
+`cargo test -p lodestone --test integration foo::` (a substring filter: `keyboard::` also runs
+`iframes_keyboard::`). The tests of all files share one process, so a
+test that changes process-wide state (environment variables, the panic hook, the working
+directory) must restore it and must not run in parallel with tests that read it.
+
 ### html5lib-tests (tree construction)
 
 The harness in `crates/lode-html/tests/conformance.rs` runs every `.dat` file in
@@ -108,30 +121,30 @@ tests are run yet.
 
 ### JavaScript through the public input API
 
-Run `cargo test -p lodestone --test dom_events todo_page` for the first M4 task list.
+Run `cargo test -p lodestone --test integration dom_events::todo_page` for the first M4 task list.
 The fixture in `crates/lodestone/tests/pages/todos.html` runs with scripting enabled.
 The test types into a real input, submits with Enter, clicks the filter and action buttons,
 and checks the live DOM and rendered pixels after each change. The same test suite checks
 that a script-set colour swatch returns to its default when the user clicks Reset.
 
-Run `cargo test -p lodestone --test script_navigation` for Location and History, same-document
+Run `cargo test -p lodestone --test integration script_navigation::` for Location and History, same-document
 events, scroll restoration, bounded state cloning, form submission and CSP redirects. These
 tests use `MockFetcher`, including for deferred loads.
 
-Run `cargo test -p lodestone --test script_sources` for classic script loading. A mock fetcher
+Run `cargo test -p lodestone --test integration script_sources::` for classic script loading. A mock fetcher
 and a gated worker check parser order, `DOMContentLoaded`, `load`, cancellation, insertion,
 redirect policy, CSP, SRI, CORS, error muting and `document.currentScript`.
 
-Run `cargo test -p lodestone --test script_storage --test script_fetch` for origin isolation,
+Run `cargo test -p lodestone --test integration -- script_storage:: script_fetch::` for origin isolation,
 cookie visibility, asynchronous requests, cancellation, CSP, CORS and preflights. The HTTP
 transport tests in `lode-net` with `http-client` use loopback sockets.
 
 ### Keyboard input and focus
 
-Run `cargo test -p lodestone --test keyboard` for scrolling keys, Tab and Shift+Tab focus
+Run `cargo test -p lodestone --test integration keyboard::` for scrolling keys, Tab and Shift+Tab focus
 order, `:focus` / `:focus-visible` / `:focus-within`, the UA focus ring, autofocus after load
 (including a dialog shown later), access keys and Enter on links. Scripted cases run on a thread
-with a 256 MiB stack. `cargo test -p lodestone --test iframes_keyboard` covers keys and focus
+with a 256 MiB stack. `cargo test -p lodestone --test integration iframes_keyboard::` covers keys and focus
 inside frames.
 
 ### CSS transitions and time
@@ -380,7 +393,7 @@ compliance is claimed.
   threads, one engine each; a panic in the engine fails that test only.
 - Gate: `tests/wpt/expected-pass.txt` lists the passing tests. The test fails if a listed test
   fails, or if fewer than `BASELINE` (864) pass; newly passing tests are printed. After a fix run
-  `LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture` and raise `BASELINE`
+  `LODE_WPT_UPDATE=1 cargo test -p lodestone --test integration wpt_css:: -- --nocapture` and raise `BASELINE`
   (never lower it). `LODE_WPT_VERBOSE=1` lists every failure with its pixel difference.
 - Run time: about 40 to 50 s in the debug profile on a loaded 4-core machine (slow tests are listed).
 - On 2026-12-15, 864 of 1000 pass. History: 336 when the harness landed; 420 after XHTML
@@ -479,7 +492,7 @@ is drawn.
 
 ### Script context startup
 
-`cargo test --release -p lodestone --test script_startup -- --ignored --nocapture` loads a page with
+`cargo test --release -p lodestone --test integration script_startup:: -- --ignored --nocapture` loads a page with
 one `<script>console.log(1)</script>` and a page with 16 `srcdoc` frames holding the same script (17
 script contexts), `LODE_MEASURE_RUNS` times each (default 5) after one warm-up load, and prints the
 median and minimum wall time of each. The loads are the functions `measured_startup_single` and

@@ -13,7 +13,7 @@ to the reference, and the differing pixel count is printed.
 
 To (re)generate references after an intended change:
 
-    LODE_UPDATE_REFTESTS=1 cargo test -p lodestone --test reftests
+    LODE_UPDATE_REFTESTS=1 cargo test -p lodestone --test integration reftests::
 
 then open every changed PNG and check it shows what the page intends before
 committing it.

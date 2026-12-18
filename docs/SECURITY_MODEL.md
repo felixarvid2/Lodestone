@@ -90,7 +90,7 @@ In place or being built:
     levels need under 1.2 MiB. `lode-layout` `tests::stack` lays out `MAX_DEPTH` nested boxes of every
     kind (block, inline-block, table, inline-table, table cell, grid, flex, multicol) on a 1.5 MiB
     thread stack (25% below the 2 MiB default of spawned threads), and `lode-fuzz`
-    `targets_survive_generated_inputs` passes with `RUST_MIN_STACK=1200000`. The frames on the recursive path
+    `tests::survive` (each target's `generated_inputs`) passes with `RUST_MIN_STACK=1200000`. The frames on the recursive path
     are kept small by moving cold branches and large temporaries into separate `#[inline(never)]`
     functions and by boxing state that lives across the recursion (`BlockState`, `BlockResult`,
     the flex and grid state). New code on that path must do the same. **Implemented**

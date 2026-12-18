@@ -88,3 +88,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.potential_utf]
 opt-level = 3
+
+# Debug and test builds optimize the rasterizer too. Every frame and test render goes through
+# tiny-skia's pipeline stages pixel by pixel; unoptimized they were most of the time of the
+# paint tests and of the WPT reftests.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
