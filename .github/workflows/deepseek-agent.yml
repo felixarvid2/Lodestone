@@ -99,12 +99,16 @@ jobs:
     needs: gate
     if: needs.gate.outputs.paused == 'false'
     runs-on: ubuntu-latest
-    # Room for the runcomputer lane's longer session (100 minutes, one 25-minute repair round and
-    # the checks); openscale's 80 minutes and two rounds fit as before.
-    timeout-minutes: 180
+    # Room for a 60-minute session, a 25-minute session that finishes the work when the first runs
+    # out of time, repair rounds and the conflict session, each with the checks: agent.sh starts
+    # no finish or repair session that would end after AGENT_DEADLINE_S (160 minutes) and no
+    # conflict session after AGENT_SYNC_AFTER_S (140 minutes).
+    timeout-minutes: 210
     permissions:
       contents: read
       pull-requests: read
+      # To read the previous run's agent-out artifact (previous.py).
+      actions: read
     outputs:
       has_change: ${{ steps.result.outputs.has_change }}
       checks: ${{ steps.result.outputs.checks }}
@@ -163,6 +167,40 @@ jobs:
           python3 .github/deepseek/choose.py decide --backlog docs/agent/BACKLOG.md \
             --prs "$RUNNER_TEMP/prs.json" --cap "$CAP" --has-key "$HAS_KEY" \
             --lane "$AGENT_LANE" --lanes "$AGENT_LANES"
+      - name: Previous attempt at this task
+        # When the lane's last run took the same task and did not merge (it ran out of time,
+        # conflicted with main, failed CI or the review), agent.sh continues its change on top of
+        # the current main instead of starting over. Best effort: any error just starts over.
+        # DeepSeek runs only: an escalated Claude run has the Anthropic key in its environment and
+        # must never start on code the agent wrote (see the fix job).
+        if: steps.choose.outputs.mode == 'deepseek'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TASK: ${{ steps.choose.outputs.task }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deepseek-agent.yml/runs?branch=main&status=completed&per_page=30" \
+            >"$RUNNER_TEMP/runs.json" || exit 0
+          runs="$(python3 -I .github/deepseek/previous.py pick --runs "$RUNNER_TEMP/runs.json" \
+            --lane "$AGENT_LANE" --current "$RUN_ID" --repo "$GITHUB_REPOSITORY")" || exit 0
+          # The newest failed run that holds a change for this task (a run whose session died at
+          # once leaves none, and the one before it still has the work).
+          for prev in $runs; do
+            d="$RUNNER_TEMP/previous-$prev"
+            gh run download "$prev" --repo "$GITHUB_REPOSITORY" --name agent-out --dir "$d" || continue
+            python3 -I .github/deepseek/previous.py match --task "$TASK" --dir "$d" || continue
+            to="$RUNNER_TEMP/agent-context/previous"
+            mkdir -p "$to"
+            cp "$d/change.patch" "$to/"
+            cp "$d/base" "$d/checks.md" "$d/resumes" "$to/" 2>/dev/null || true
+            # Why its PR failed CI or the guard, when it did (publish.sh).
+            if gh run download "$prev" --repo "$GITHUB_REPOSITORY" --name publish-out --dir "$d/publish" 2>/dev/null; then
+              cp "$d/publish/ci-failure.md" "$d/publish/guard.txt" "$to/" 2>/dev/null || true
+            fi
+            echo "$prev" >"$to/run"
+            echo "Continuing the change of run $prev, which took the same task." >>"$GITHUB_STEP_SUMMARY"
+            break
+          done
       - name: Model provider for this lane
         id: provider
         env:
@@ -191,9 +229,13 @@ jobs:
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools
           ANTHROPIC_BASE_URL: ${{ steps.provider.outputs.url }}
           # The runcomputer gateway answers in about half a minute per turn: a longer first
-          # session and one repair round (agent.sh defaults: 80m and two rounds).
-          AGENT_TIME_LIMIT: ${{ env.AGENT_LANE == 'runcomputer' && '100m' || '80m' }}
+          # session and one repair round. Sessions that ran 80 minutes often ran out of time and
+          # lost their work; now a session that runs out of time gets a finishing session.
+          AGENT_TIME_LIMIT: ${{ env.AGENT_LANE == 'runcomputer' && '100m' || '60m' }}
           AGENT_REPAIR_ROUNDS: ${{ env.AGENT_LANE == 'runcomputer' && '1' || '2' }}
+          AGENT_FINISH_LIMIT: 25m
+          AGENT_DEADLINE_S: "9600"
+          AGENT_SYNC_AFTER_S: "8400"
           # runcomputer needs a RUNCOMPUTER_API_KEY secret with a balance. Claude Code needs a token,
           # so a placeholder stands in when it is not set (the API then refuses the run).
           ANTHROPIC_AUTH_TOKEN: ${{ env.AGENT_LANE == 'runcomputer' && (secrets.RUNCOMPUTER_API_KEY || 'none') || secrets.OPENSCALE_API_KEY }}
@@ -547,6 +589,14 @@ jobs:
             export REVIEW_VERDICT="$FIRST_VERDICT"
           fi
           GUARD="$RUNNER_TEMP/guard.sh" CHOOSE="$RUNNER_TEMP/choose.py" bash "$RUNNER_TEMP/publish.sh"
+      # The end of a failed CI log, for the next run that continues this change (agent.sh).
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: publish-out
+          path: ${{ runner.temp }}/publish-out
+          if-no-files-found: ignore
+          retention-days: 14
 
   next:
     # Keeps the agent busy around the clock without depending on GitHub's cron, which can start

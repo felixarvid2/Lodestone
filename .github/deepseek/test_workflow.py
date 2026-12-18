@@ -245,6 +245,140 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("exit 124", (self.out / "checks.md").read_text())
         self.publish(False)
 
+    def finishing_agent(self):
+        """The first session changes a file and runs out of time; any later session finishes."""
+        cli = (self.bin / "claude").read_text()
+        self.stub("claude", """
+            if [ ! -f "$AGENT_OUT/first" ]; then
+                touch "$AGENT_OUT/first"
+                echo 'half done' >> Cargo.toml
+                exit 124
+            fi
+            printf '%s\\n' "$@" >"$AGENT_OUT/finish-args"
+        """ + cli.split("\n", 2)[2])
+
+    def test_a_session_that_runs_out_of_time_gets_a_finishing_session(self):
+        self.finishing_agent()
+        self.agent("passed")
+        exits = (self.out / "agent-exits.txt").read_text()
+        self.assertIn("agent exit 124 (limit 80m)", exits)
+        self.assertIn("agent exit 0 (limit 25m)", exits)
+        args = (self.out / "finish-args").read_text()
+        self.assertIn("Finish the previous session's work", args)
+        self.assertNotIn("-c", args.splitlines())
+        self.publish(True)
+
+    def test_a_session_killed_after_its_time_limit_gets_a_finishing_session_too(self):
+        self.finishing_agent()
+        cli = (self.bin / "claude").read_text().replace("exit 124", "exit 137")
+        (self.bin / "claude").write_text(cli)
+        self.agent("passed")
+        self.assertIn("agent exit 137 (limit 80m)", (self.out / "agent-exits.txt").read_text())
+
+    def test_no_finishing_session_without_work_or_time(self):
+        self.stub("claude", "exit 124")
+        self.agent("failed", ok=False)
+        self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 1)
+        self.git("restore", "--source=HEAD", "--staged", "--worktree", ".")
+        self.finishing_agent()
+        self.env["AGENT_DEADLINE_S"] = "60"
+        (self.out / "first").unlink(missing_ok=True)
+        (self.out / "agent-exits.txt").unlink()
+        self.agent("failed")
+        self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 1)
+
+    def previous_change(self, edit):
+        """Saves a previous run's change (made by `edit` on the base) as AGENT_CONTEXT/previous."""
+        prev = self.root / "previous"
+        prev.mkdir()
+        edit()
+        self.git("add", "-A")
+        (prev / "change.patch").write_text(self.git("diff", "--cached", "--binary", self.env["BASE_SHA"]))
+        (prev / "base").write_text(self.env["BASE_SHA"] + "\n")
+        (prev / "checks.md").write_text("The session ran out of time.\n")
+        (prev / "run").write_text("41\n")
+        self.git("reset", "-q", "--hard", self.env["BASE_SHA"])
+
+    def record_prompt(self):
+        cli = (self.bin / "claude").read_text()
+        self.stub("claude", """
+            printf '%s\\n' "$@" >>"$AGENT_OUT/prompts"
+            cp notes.md "$AGENT_OUT/notes-seen" 2>/dev/null || true
+        """ + cli.split("\n", 2)[2])
+
+    def test_a_previous_change_for_the_task_is_continued(self):
+        self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+        self.record_prompt()
+        self.agent("passed")
+        self.assertEqual((self.out / "notes-seen").read_text(), "previous work\n")
+        prompts = (self.out / "prompts").read_text()
+        self.assertIn("A previous attempt at this task", prompts)
+        self.assertIn("The session ran out of time.", prompts)
+        self.assertNotIn("conflict markers (", prompts)
+        self.assertIn("previous work", (self.out / "change.patch").read_text())
+        self.assertNotIn("full CI on its PR failed", prompts)
+
+    def test_a_continued_change_counts_its_runs_and_names_the_assigned_task(self):
+        self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+        (self.root / "previous" / "resumes").write_text("1\n")
+        self.env["NEXT_TASK"] = "- [ ] First\nmore"
+        self.agent("passed")
+        self.assertEqual((self.out / "resumes").read_text().strip(), "2")
+        self.assertEqual((self.out / "assigned-task.txt").read_text(), "- [ ] First\n")
+
+    def test_a_previous_change_is_not_continued_when_it_must_start_over(self):
+        for name, setup in [
+            ("guard", lambda prev: (prev / "guard.txt").write_text("Rejected: too large\n")),
+            ("cap", lambda prev: (prev / "resumes").write_text("2\n")),
+            ("escalated", lambda prev: self.env.update(FORCED_TASK="- [ ] First")),
+        ]:
+            with self.subTest(name):
+                self.env.pop("FORCED_TASK", None)
+                shutil.rmtree(self.root / "previous", ignore_errors=True)
+                self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+                setup(self.root / "previous")
+                self.record_prompt()
+                self.git("restore", "--source=HEAD", "--staged", "--worktree", ".")
+                self.command("git", "clean", "-fdq")
+                (self.out / "prompts").unlink(missing_ok=True)
+                self.command("bash", TOOLS / "agent.sh")
+                self.assertNotIn("A previous attempt at this task", (self.out / "prompts").read_text())
+                self.assertIn("starting over", (self.out / "resume.txt").read_text())
+
+    def test_a_continued_change_no_session_touched_is_not_published(self):
+        self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+        self.stub("claude", "exit 1")
+        self.env["NEXT_TASK"] = "- [ ] First"
+        self.agent("failed", ok=False)
+        self.assertEqual((self.out / "change.patch").read_text(), "")
+
+    def test_a_previous_change_that_failed_ci_gets_the_ci_log(self):
+        self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+        (self.root / "previous" / "ci-failure.md").write_text("thread '<unknown>' has overflowed its stack\n")
+        self.record_prompt()
+        self.agent("passed")
+        prompts = (self.out / "prompts").read_text()
+        self.assertIn("full CI on its PR failed", prompts)
+        self.assertIn("has overflowed its stack", prompts)
+
+    def test_a_previous_change_that_clashes_with_main_is_continued_with_markers(self):
+        self.write("notes.md", "old line\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "notes")
+        old = self.git("rev-parse", "HEAD").strip()
+        self.env["BASE_SHA"] = old
+        self.previous_change(lambda: self.write("notes.md", "the change\n"))
+        self.write("notes.md", "main moved\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "main moved")
+        self.env["BASE_SHA"] = self.git("rev-parse", "HEAD").strip()
+        self.record_prompt()
+        self.stub("checks.sh", 'echo "ok: checks"')
+        self.agent("failed")
+        self.assertIn("notes.md", (self.out / "prompts").read_text())
+        self.assertIn("<<<<<<<", (self.out / "notes-seen").read_text())
+        self.assertIn("conflict markers", (self.out / "checks.md").read_text())
+
     def test_turn_limit_even_on_zero_exit(self):
         self.stub("claude", """echo '{"type":"result","subtype":"error_max_turns","is_error":false}'""")
         self.agent("failed", ok=False)

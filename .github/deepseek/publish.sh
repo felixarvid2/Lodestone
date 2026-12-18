@@ -32,6 +32,9 @@ if ! bash "$GUARD" "$BASE_SHA" >"$RUNNER_TEMP/guard.txt" 2>&1; then
   summary "$(cat "$RUNNER_TEMP/guard.txt")"
   summary '```'
   cat "$RUNNER_TEMP/guard.txt"
+  # The next run does not continue a change the guard rejected (agent.sh).
+  mkdir -p "$RUNNER_TEMP/publish-out"
+  cp "$RUNNER_TEMP/guard.txt" "$RUNNER_TEMP/publish-out/guard.txt"
   exit 1
 fi
 
@@ -184,8 +187,23 @@ run_ci() {
   [ -n "$ci_run" ] || close "CI could not be started on the branch."
   ci_url="https://github.com/${repo}/actions/runs/${ci_run}"
   if ! gh run watch "$ci_run" --repo "$repo" --exit-status --interval 30 >/dev/null; then
+    record_ci_failure
     close "CI failed: $ci_url"
   fi
+}
+
+# Keeps the end of the failed CI jobs' logs for the next run of this task (the workflow uploads
+# publish-out, and the next agent job continues the change with it). Never fails the run.
+record_ci_failure() {
+  mkdir -p "$RUNNER_TEMP/publish-out"
+  {
+    echo "CI failed on the PR branch: $ci_url"
+    echo
+    gh run view "$ci_run" --repo "$repo" --log-failed 2>/dev/null | cut -f3- |
+      sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//' |
+      grep -vE '^(\[command\]|Post job|Cleaning up|Temporarily overriding|Adding repository directory|##\[warning\]|http\.https)' |
+      tail -n 150
+  } >"$RUNNER_TEMP/publish-out/ci-failure.md" 2>/dev/null || true
 }
 
 run_ci
