@@ -21,9 +21,10 @@ and `docs/ENGINE_TESTING.md` before you change anything.
    runs (a task that failed twice is normally escalated to Claude). In that case, either take the
    next task, or split the failed task into smaller tasks and do the first. If it failed once, try
    it again and avoid what went wrong.
-2. If the task is too large for one run (more than about 1500 changed lines), split it into smaller
+2. If the task is too large for one run (more than about 800 changed lines), split it into smaller
    tasks in `BACKLOG.md`, tick the original, explain the split below it, and do the first new
-   task. Always preserve the original first line apart from ticking its checkbox, even on a split.
+   task. Earlier runs whose change grew to 1500 lines or more ran out of time, so split early
+   rather than late. Always preserve the original first line apart from ticking its checkbox, even on a split.
 3. If no unchecked task is left, add 5 to 10 new concrete tasks taken from the **Planned** items in
    `docs/ENGINE_ROADMAP.md`. Leave out anything listed under "Never" below. Then do the first one.
 4. Implement the task completely, with tests.
