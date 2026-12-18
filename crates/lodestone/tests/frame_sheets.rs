@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use lode_net::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, MockFetcher};
 use lodestone::{
-    AllowAll, Engine, EngineConfig, LoadMode, View, ViewConfig, ViewEvent, ViewServices,
+    AllowAll, Destination, Engine, EngineConfig, LoadMode, ResourceDecision, ResourcePolicy,
+    ResourceRequest, View, ViewConfig, ViewEvent, ViewServices,
 };
 
 const PAGE: &str = "https://a.test/page";
@@ -52,6 +53,17 @@ fn view(mock: &Arc<MockFetcher>, headers: &[(&str, &str)], frame: &str) -> View 
 /// A page with a 100x100 frame for each of `frames`, one below the other, fetched through
 /// `fetcher` (`mock` serves the page).
 fn start(mock: &Arc<MockFetcher>, fetcher: Arc<dyn Fetcher>, frames: &[&str]) -> View {
+    let mut v = start_keeping_events(mock, fetcher, frames);
+    messages(&mut v);
+    v
+}
+
+/// [`start`] with the events of the load left in the queue.
+fn start_keeping_events(
+    mock: &Arc<MockFetcher>,
+    fetcher: Arc<dyn Fetcher>,
+    frames: &[&str],
+) -> View {
     let iframes: String = frames
         .iter()
         .map(|f| format!("<iframe src={f}></iframe>"))
@@ -79,7 +91,6 @@ fn start(mock: &Arc<MockFetcher>, fetcher: Arc<dyn Fetcher>, frames: &[&str]) ->
         },
     );
     v.load_url(PAGE);
-    messages(&mut v);
     v
 }
 
@@ -617,5 +628,254 @@ fn a_frames_pending_sheet_holds_load_finished_and_counts_as_pending() {
         );
         assert_eq!(v.pending_subresources(), 0);
         assert_eq!(pixel(&mut v, 10, 10), BLUE);
+    });
+}
+
+/// Pumps and renders until `stop` (or 8 s), then 300 ms more, and returns the URLs of the
+/// stylesheets reported as `ResourceBlocked` meanwhile, in order.
+fn blocked_sheets(v: &mut View, stop: &dyn Fn(&mut View, &[String]) -> bool) -> Vec<String> {
+    let (mut logged, mut blocked) = (Vec::new(), Vec::new());
+    let mut take = |v: &mut View, logged: &mut Vec<String>| {
+        for e in v.drain_events() {
+            match e {
+                ViewEvent::Console { message, .. } => logged.push(message),
+                ViewEvent::ScriptError { message } => panic!("script failed: {message}"),
+                ViewEvent::ResourceBlocked {
+                    url,
+                    destination: Destination::Style,
+                    ..
+                } => blocked.push(url.to_string()),
+                _ => {}
+            }
+        }
+    };
+    let begin = Instant::now();
+    let mut tail = None;
+    loop {
+        v.pump(Instant::now());
+        v.render();
+        take(v, &mut logged);
+        if tail.is_none() && (stop(v, &logged) || begin.elapsed() > Duration::from_secs(8)) {
+            tail = Some(Instant::now());
+        }
+        if tail.is_some_and(|t| t.elapsed() > Duration::from_millis(300)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(stop(v, &logged), "{logged:?}");
+    blocked
+}
+
+/// A frame's sheet its CSP blocks is reported like the page's: one `ResourceBlocked` with
+/// destination `Style` per URL, whether its build checked it on the embedder thread (a markup
+/// link in `LoadMode::Immediate`) or a worker did (a link its script inserts), and not again
+/// when the frame collects its sheets again or another link names the same URL.
+#[test]
+fn a_frames_sheet_its_csp_blocks_is_reported_once() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        for u in ["https://b.test/inline.css", "https://b.test/worker.css"] {
+            mock.respond(u, 200, &[CSS], b"#a{background:rgb(0,0,255)}");
+        }
+        let insert = "const l=document.createElement('link');l.rel='stylesheet';\
+                      l.href='https://b.test/worker.css';document.head.appendChild(l)";
+        mock.respond(
+            FRAME,
+            200,
+            &[
+                HTML,
+                ("Content-Security-Policy", "style-src 'self' 'nonce-n'"),
+            ],
+            frame(
+                "<link rel=stylesheet href=https://b.test/inline.css>",
+                &format!(
+                    "{insert};setTimeout(()=>{{{insert};\
+                     document.head.append(document.createElement('style'));\
+                     console.log('again')}},300)"
+                ),
+            )
+            .as_bytes(),
+        );
+        // Not `view`, which drains the events of the load (where the build reports).
+        let mut v = start_keeping_events(&mock, mock.clone(), &[FRAME]);
+        let blocked = blocked_sheets(&mut v, &|_, logged| logged.iter().any(|m| m == "again"));
+        assert_eq!(
+            blocked,
+            ["https://b.test/inline.css", "https://b.test/worker.css"]
+        );
+        assert!(!fetched(&mock, "https://b.test/inline.css"));
+        assert!(!fetched(&mock, "https://b.test/worker.css"));
+        assert_eq!(boxes(&mut v), (RED, RED));
+    });
+}
+
+/// Blocks every request whose path contains `blocked`.
+struct BlockSome;
+
+impl ResourcePolicy for BlockSome {
+    fn resource_request(&self, request: &ResourceRequest) -> ResourceDecision {
+        if request.url.path().contains("blocked") {
+            ResourceDecision::Block
+        } else {
+            ResourceDecision::Allow
+        }
+    }
+}
+
+/// In `LoadMode::Deferred` a frame's build sends its sheets to the worker pool, where the
+/// embedder's resource policy blocks one: it is reported once, the other sheet applies.
+#[test]
+fn a_frames_sheet_the_embedder_policy_blocks_on_a_worker_is_reported() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/blocked.css",
+            200,
+            &[CSS],
+            b"#a{background:rgb(0,255,0)}",
+        )
+        .respond(
+            "https://a.test/blue.css",
+            200,
+            &[CSS],
+            b"#a{background:rgb(0,0,255)}",
+        )
+        .respond(
+            PAGE,
+            200,
+            &[HTML],
+            format!(
+                "{FRAME_STYLE}<iframe srcdoc=\"<style>body{{margin:0}}div{{width:50px;\
+                 height:50px;background:rgb(255,0,0)}}</style>\
+                 <link rel=stylesheet href=/blocked.css><link rel=stylesheet href=/blue.css>\
+                 <div id=a></div>\"></iframe>"
+            )
+            .as_bytes(),
+        );
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view_with(
+            ViewConfig::default(),
+            ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(mock.clone()),
+                policy: Some(Arc::new(BlockSome)),
+            },
+        );
+        v.set_load_mode(LoadMode::Deferred);
+        v.load_url(PAGE);
+        let blocked = blocked_sheets(&mut v, &|v, _| pixel(v, 10, 10) == BLUE);
+        assert_eq!(blocked, ["https://a.test/blocked.css"]);
+        assert!(!fetched(&mock, "https://a.test/blocked.css"));
+        assert!(fetched(&mock, "https://a.test/blue.css"));
+        assert_eq!(pixel(&mut v, 10, 10), BLUE);
+    });
+}
+
+/// Holds every `/slow*` request until `open` is set (or the fetch is cancelled), then answers
+/// as `mock` does.
+struct Gated {
+    mock: Arc<MockFetcher>,
+    open: std::sync::atomic::AtomicBool,
+}
+
+impl Fetcher for Gated {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        if req.url.path().starts_with("/slow") {
+            while !self.open.load(std::sync::atomic::Ordering::SeqCst) {
+                if cancel.is_cancelled() {
+                    return Err(FetchError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.mock.fetch(req, cancel)
+    }
+}
+
+/// Hanging sheet fetches that fill the engine's worker pool and its queue (4 frames insert 6
+/// links each: 24 jobs for 4 workers and 16 queue slots) delay a later frame's sheet instead
+/// of failing it for good: it is submitted again once the pool has room, and applies.
+#[test]
+fn a_frames_sheet_the_full_pool_refuses_loads_once_the_pool_has_room() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        let mut frames = Vec::new();
+        for f in 0..4 {
+            let url = format!("https://a.test/hang{f}");
+            let links: String = (0..6)
+                .map(|i| {
+                    format!(
+                        "{{const l=document.createElement('link');l.rel='stylesheet';\
+                         l.href='/slow{f}-{i}.css';document.head.appendChild(l)}}"
+                    )
+                })
+                .collect();
+            mock.respond(&url, 200, &[HTML], frame("", &links).as_bytes());
+            for i in 0..6 {
+                mock.respond(&format!("https://a.test/slow{f}-{i}.css"), 200, &[CSS], b"");
+            }
+            frames.push(url);
+        }
+        mock.respond(
+            "https://a.test/blue.css",
+            200,
+            &[CSS],
+            b"#a{background:rgb(0,0,255)}",
+        );
+        // The last frame inserts its link once the others have filled the pool.
+        mock.respond(
+            "https://a.test/late",
+            200,
+            &[HTML],
+            frame(
+                "",
+                "setTimeout(()=>{const l=document.createElement('link');l.rel='stylesheet';\
+                 l.href='/blue.css';document.head.appendChild(l);console.log('inserted')},300)",
+            )
+            .as_bytes(),
+        );
+        frames.push("https://a.test/late".into());
+        let gated = Arc::new(Gated {
+            mock: mock.clone(),
+            open: false.into(),
+        });
+        let names: Vec<&str> = frames.iter().map(String::as_str).collect();
+        let mut v = start(&mock, gated.clone(), &names);
+        // The late frame's `#a` is at y 400.
+        let begin = Instant::now();
+        let mut inserted = false;
+        while begin.elapsed() < Duration::from_secs(8) {
+            v.pump(Instant::now());
+            inserted |= messages(&mut v).iter().any(|m| m == "inserted");
+            if inserted {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(inserted);
+        // While the pool is full the sheet waits (it is not requested) and nothing applies.
+        let wait = Instant::now();
+        while wait.elapsed() < Duration::from_millis(500) {
+            v.pump(Instant::now());
+            messages(&mut v);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!fetched(&mock, "https://a.test/blue.css"));
+        assert_eq!(pixel(&mut v, 10, 410), RED);
+        assert!(v.pending_subresources() > 0);
+        // The burst ends: the refused sheet is submitted again and applies.
+        gated.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        let open = Instant::now();
+        while pixel(&mut v, 10, 410) != BLUE && open.elapsed() < Duration::from_secs(8) {
+            v.pump(Instant::now());
+            messages(&mut v);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(pixel(&mut v, 10, 410), BLUE);
+        assert!(fetched(&mock, "https://a.test/blue.css"));
     });
 }
