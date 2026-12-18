@@ -234,7 +234,9 @@ impl BorderRadius {
     };
 }
 
-/// Like [`LengthPercentage`], 16 bytes with the `calc()` out of line.
+/// Like [`LengthPercentage`], 16 bytes with the `calc()` and `anchor()` values out of
+/// line. [`LengthPercentageAuto::Anchor`] only occurs in the inset properties (`top`,
+/// `right`, `bottom` and `left`; CSS Anchor Positioning 1 §3.1).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LengthPercentageAuto {
     Px(f32),
@@ -242,6 +244,9 @@ pub enum LengthPercentageAuto {
     /// See [`LengthPercentage::Calc`].
     Calc(Arc<Calc>),
     Auto,
+    /// An `anchor()` function (CSS Anchor Positioning 1 §3.1), resolved by layout against
+    /// the anchor box and the positioned box's containing block.
+    Anchor(Arc<AnchorFunction>),
 }
 
 impl LengthPercentageAuto {
@@ -249,6 +254,36 @@ impl LengthPercentageAuto {
     pub fn calc(c: Calc) -> Self {
         LengthPercentageAuto::Calc(Arc::new(c))
     }
+
+    /// An `anchor()` value.
+    pub fn anchor(a: AnchorFunction) -> Self {
+        LengthPercentageAuto::Anchor(Arc::new(a))
+    }
+}
+
+/// The side of an anchor box that `anchor()` measures (CSS Anchor Positioning 1 §3.1). Only
+/// the physical sides, `center` and a percentage are supported here; the logical sides
+/// (`inside`, `outside`, `start`, `end`, `self-start`, `self-end`) are not.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum AnchorSide {
+    Top,
+    Right,
+    Bottom,
+    Left,
+    /// `center`: 50% between the start and end sides.
+    Center,
+    /// A `<percentage>` between the start and end sides: 0% is the start, 100% the end.
+    Percent(f32),
+}
+
+/// A computed `anchor()` function (CSS Anchor Positioning 1 §3.1): the explicit anchor name,
+/// the side of the anchor box to align with, and the fallback value (a `<length-percentage>`,
+/// resolved against the containing block when the anchor is not acceptable).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnchorFunction {
+    pub name: Arc<str>,
+    pub side: AnchorSide,
+    pub fallback: Option<LengthPercentageAuto>,
 }
 
 /// An intrinsic sizing keyword on `width`, `min-width` or `max-width` (CSS Box Sizing 3 §2.1,
@@ -3041,13 +3076,14 @@ pub struct ComputedStyle {
     /// appearance. Nothing reads it yet (see [`Appearance::draws_native`]).
     pub appearance: Appearance,
     /// `anchor-name` (CSS Anchor Positioning 1 §3.1, not inherited): the names this box
-    /// offers as an anchor position; empty for `none`. Nothing reads it yet (there is no
-    /// anchor layout), at most [`MAX_ANCHOR_NAMES`] names.
+    /// offers as an anchor position; empty for `none`. Layout looks up named anchors for
+    /// `anchor()` on absolutely positioned boxes; at most [`MAX_ANCHOR_NAMES`] names.
     pub anchor_name: Vec<Arc<str>>,
     /// `position-anchor` (CSS Anchor Positioning 1 §3.2, not inherited): the anchor name a
-    /// positioned box queries by default; `None` for `auto`. Nothing reads it yet.
+    /// positioned box queries by default; `None` for `auto`. Not read yet: `anchor()`
+    /// without a name is not supported.
     pub position_anchor: Option<Arc<str>>,
-    /// `anchor-scope` (CSS Anchor Positioning 1 §3.3, not inherited). Nothing reads it yet.
+    /// `anchor-scope` (CSS Anchor Positioning 1 §3.3, not inherited). Not read yet.
     pub anchor_scope: AnchorScope,
 }
 

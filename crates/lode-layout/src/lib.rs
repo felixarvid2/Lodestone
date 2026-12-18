@@ -681,6 +681,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             text,
             cache,
             abs_count: std::cell::Cell::new(0),
+            anchor_work: std::cell::Cell::new(block::MAX_ANCHOR_WORK),
             inline_box_budget: std::cell::Cell::new(inline::MAX_INLINE_BOX_FRAGMENTS),
             floats: Default::default(),
             float_relayouts: std::cell::Cell::new(block::MAX_FLOAT_RELAYOUTS),
@@ -711,7 +712,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         let (mut laid_out, pending) = if box_gen::is_out_of_flow(&root_box.style) {
             // A positioned root element is laid out against the initial containing block like
             // any other out-of-flow box (CSS 2.1 §10.1).
-            match engine.resolve_abs(block::PendingAbs::new(&root_box, 0.0, 0.0), icb) {
+            match engine.resolve_abs(block::PendingAbs::new(&root_box, 0.0, 0.0), icb, None, None) {
                 Some(result) => (result.layout, result.abs),
                 None => return None,
             }
@@ -721,12 +722,19 @@ pub(crate) fn layout_images<T: TextSystem>(
             block::apply_relative(&mut b, cb);
             (b, r.abs)
         };
-        engine.claim(pending, icb, &mut laid_out.children, true);
+        engine.claim(
+            pending,
+            icb,
+            None,
+            block::ClaimTarget::Box(&mut laid_out),
+            true,
+        );
         for layer in &layers {
             engine.claim(
                 vec![block::PendingAbs::new(layer, 0., 0.)],
                 icb,
-                &mut laid_out.children,
+                None,
+                block::ClaimTarget::Box(&mut laid_out),
                 true,
             );
         }

@@ -306,9 +306,9 @@ note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute 
 demo = "layout"
 
 [[category.feature]]
-name = "Anchor positioning (parsing and computed values)"
+name = "Anchor positioning (properties and `anchor()`)"
 status = "partial"
-note = "`anchor-name` (`none | <dashed-ident>#`; at most 16 comma-separated names), `position-anchor` (`auto | <dashed-ident>`) and `anchor-scope` (`none | all | <dashed-ident>#`; at most 16 names), none inherited, parsed, computed and serialized by `getComputedStyle`. `<dashed-ident>` is case-sensitive, starts with `--` and has at least one more character, at most 256 bytes; a longer name or list drops the declaration. No layout effect yet: `anchor()`, `anchor-size()`, `position-area` and `position-try-fallbacks` are not supported"
+note = "`anchor-name` (`none | <dashed-ident>#`; at most 16 comma-separated names), `position-anchor` (`auto | <dashed-ident>`) and `anchor-scope` (`none | all | <dashed-ident>#`; at most 16 names), none inherited, parsed, computed and serialized by `getComputedStyle`. `<dashed-ident>` is case-sensitive, starts with `--` and has at least one more character, at most 256 bytes; a longer name or list drops the declaration. `anchor()` in `top`, `right`, `bottom`, `left` and `inset` of absolutely and fixed positioned boxes takes an explicit `<dashed-ident>` name, a physical side, `center`, a percentage side and a `<length-percentage>` fallback; layout resolves it against block-level anchors (the containing block element or its laid out subtree; nearest ancestor anchor first, else the last in tree order), with the fallback (else `auto`) when the anchor is missing, on the other axis or inside the positioned box. Supported inside an anchor's containing block only (not earlier containing blocks), and inline anchors are not indexed. Not supported: `anchor-size()`, `position-area`, `position-try-fallbacks`, the logical sides, implicit anchors (`position-anchor`) and `anchor-scope`"
 demo = "layout"
 
 [[category.feature]]

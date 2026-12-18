@@ -99,7 +99,8 @@ impl SizeSpec {
     pub(crate) fn of(v: LengthPercentageAuto) -> SizeSpec {
         let pos = |x: f32| if x.is_finite() && x > 0.0 { x } else { 0.0 };
         match v {
-            LengthPercentageAuto::Auto => SizeSpec::Auto,
+            // `anchor()` is only valid in inset properties, never a size; treat as `auto`.
+            LengthPercentageAuto::Auto | LengthPercentageAuto::Anchor(_) => SizeSpec::Auto,
             LengthPercentageAuto::Px(px) => SizeSpec::Px(pos(px)),
             LengthPercentageAuto::Percent(p) => SizeSpec::Pct(pos(p)),
             LengthPercentageAuto::Calc(c) => {

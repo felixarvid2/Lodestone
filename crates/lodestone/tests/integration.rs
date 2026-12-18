@@ -9,6 +9,8 @@ mod absolute_position;
 mod abspos_inline;
 #[path = "abspos_static_margins.rs"]
 mod abspos_static_margins;
+#[path = "anchor_position.rs"]
+mod anchor_position;
 #[path = "api.rs"]
 mod api;
 #[path = "aspect_ratio.rs"]
