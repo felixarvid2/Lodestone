@@ -2846,10 +2846,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   test in `csp.rs`). Tests: `csp_late_meta.rs` (a later `<img>`, `<link rel=stylesheet>` and
   `<iframe src>` under `img-src`, `style-src` and `frame-src 'none'`, before and after the
   `<meta>` is removed, in the page and in a frame document). Left: inline `<style>`, `style`
-  attributes and `form-action` still follow the build-time policy. The frame-document test
-  checks no sheet: a frame does not fetch a `<link>` added after its build at all.
+  attributes and `form-action` still follow the build-time policy. A `<meta>` inserted and
+  removed in one task with no script check in between is never seen. The frame-document test
+  checks no sheet: a frame never requests a `<link>` added after its build (it asserts that).
   A `<meta>` applies to an image inserted earlier in the same task too (its load starts at the
-  next rendering update).
+  next rendering update). Fonts share the wrapper but have no test of their own.
+  Seen while testing (also on `main`): `iframe_scripts.rs`
+  `a_script_a_frame_inserts_cannot_reach_the_page_globals` fails about half the time when the
+  machine is loaded (a 10 ms frame timer raced against a 300 ms page timer, and the test alone
+  takes about 390 ms in a debug build); it needs an ordering signal instead of the delays.
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`

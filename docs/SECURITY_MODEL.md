@@ -1253,11 +1253,12 @@ embedder's `ResourcePolicy`. The parent's policy is the one in force when the fr
 (`csp::InForce`): its policy when it was built, plus every `<meta>` policy seen among the
 children of its `<head>` since (one a script inserted after the build, even in the same task)
 and what its scripts were checked under. It only gets stricter: a `<meta>` policy that was
-removed again is kept. The parent's own subresource loads (images, sheets, fonts) and
-`frame-src` checks use the same policy in force: its wrapped resource policy reads it from a
-shared cell that is swapped when a `<meta>` makes it stricter, so a load the next rendering
-update starts is checked against it (a load already started is not stopped; its redirect hops
-are checked against the new policy). Inline `<style>`, `style` attributes and `form-action` still
+removed again is kept once a rendering update or a script check saw it (one inserted and
+removed in the same task with no script check in between is never seen). The parent's own
+subresource loads (images, sheets, fonts) and `frame-src` checks use the same policy in force:
+its wrapped resource policy reads it from a shared cell that is swapped when a `<meta>` makes it
+stricter, so a check made after the swap uses it (a load the next rendering update starts, a
+queued load a worker checks late, a redirect hop; a request already sent is not stopped). Inline `<style>`, `style` attributes and `form-action` still
 follow the build-time policy. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
 the flags. A link in a sandboxed frame (HTML "allowed by sandboxing to navigate") navigates only
 the frame itself or a descendant; `_top`, and `_parent` of a frame of the page, need
