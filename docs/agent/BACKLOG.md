@@ -2857,8 +2857,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   (page or frame). Done since: a frame's sheet the resource policy or its CSP blocks (inline
   at the build or on a worker) queues one `ResourceBlocked` (destination `Style`, page form)
   per URL and frame document, and a sheet job (page or frame) the full pool queue refuses stays
-  pending and is submitted again every 100 ms (`SheetCache::retry_refused`, failed after 100
-  refusals) (tests in `tests/frame_sheets.rs` and the `stylesheets` unit tests). A mutation kind the dirty set does
+  pending and is submitted again every 100 ms (`SheetCache::retry_refused`; a document's queued
+  sheets all fail together 10 s after its first refusal if its queue has not drained) (tests in `tests/frame_sheets.rs` and the `stylesheets` unit tests). A mutation kind the dirty set does
   not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a

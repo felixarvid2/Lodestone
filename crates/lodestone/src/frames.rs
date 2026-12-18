@@ -1949,8 +1949,8 @@ impl FrameSet {
 
     /// [`stylesheets::SheetCache::retry_refused`] for every frame document (nested frames
     /// included): returns whether a sheet settled (the frame collects its sheets again; the
-    /// owner invalidates) and the earliest time to call again. A cache in use is tried at the
-    /// next call.
+    /// owner invalidates) and the earliest time to call again. A cache in use is tried again
+    /// after `POOL_RETRY_DELAY`.
     pub(crate) fn retry_refused_sheets(&mut self, now: Instant) -> (bool, Option<Instant>) {
         let (mut settled, mut next) = (false, None::<Instant>);
         for slot in self.slots.values_mut() {
@@ -1962,6 +1962,9 @@ impl FrameSet {
                 let (changed, at) = sheets.cache.retry_refused(now);
                 sheets.dirty |= changed;
                 found.push((changed, at));
+            } else {
+                // In use: tried again after the retry delay, so a waiting sheet is not lost.
+                found.push((false, Some(now + stylesheets::POOL_RETRY_DELAY)));
             }
             found.push(doc.frames.retry_refused_sheets(now));
             for (changed, at) in found {
