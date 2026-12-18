@@ -42,6 +42,19 @@ fn move_preserves_live_selection_text_and_focus() {
     );
 }
 #[test]
+fn regression_file_metadata() {
+    check(
+        r###"
+const f=new File(["x"],"a\ud800b😃",{lastModified:Infinity});
+ok(f.name==="a�b😃"&&f.lastModified===0&&await f.text()==="x","file");
+ok(new File([],"",{lastModified:-4.9}).lastModified===-4,"fraction");
+ok(new File([],"",{lastModified:2**63}).lastModified===-(2**63),"wrap");
+throws("TypeError",()=>new File([],Symbol()));
+"###,
+    );
+}
+
+#[test]
 fn text_control_modes_and_coalesced_selection() {
     check(
         r###"
