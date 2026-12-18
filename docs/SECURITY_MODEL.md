@@ -1225,18 +1225,24 @@ load makes no request. A `srcdoc` or `about:blank` frame keeps its parent's URL 
 its CSP and its Referrer Policy (it cannot widen them; its own `<meta>` policies only add), so a
 `srcdoc` cannot reach `file:` from an `https:` page. `X-Frame-Options` `DENY` and `SAMEORIGIN` are
 honoured unless the response has a `frame-ancestors` directive, which then supersedes them (CSP 3
-section 6.4.2). `frame-ancestors` comes from `Content-Security-Policy` response headers only (a
-`<meta>` one is dropped by the parser) and must allow every embedding document, from the page
-down to the parent: each ancestor is matched by its real origin (a `srcdoc` or `about:blank`
-ancestor has its parent's), `'self'` is the framed document's own origin, a source with a path
-never matches. An opaque ancestor (a `sandbox` without `allow-same-origin`, `data:`, a
-`load_html` page, or a document inheriting such an origin) serializes as `null`, which CSP 3
-parses as no URL: it matches no source at all, `'self'`, `*` and scheme sources included, so
-such an ancestor is always refused by a `frame-ancestors` list (as `X-Frame-Options:
-SAMEORIGIN` refuses it). A blocked frame
-makes its request (the policy is in the response) but is never parsed, and is reported with
-`ResourceBlocked`. A header over the size cap, a policy with too many directives and a directive
-with too many sources all fail closed (`'none'`), and the 17th and later policies of a response
+section 6.4.2). Only an enforced response header supplies `frame-ancestors`. A `<meta>`
+directive or report-only policy cannot override `X-Frame-Options`. Each list must allow
+every embedding document's real origin. A `srcdoc` or `about:blank` document normally
+inherits its parent's origin. The framed document supplies the origin for `'self'`.
+A source with a path cannot match an origin.
+
+A sandbox without `allow-same-origin`, a `data:` or `load_html` document, or a descendant
+that inherits an opaque origin serializes its origin as `null`. That is no URL and matches
+no `frame-ancestors` source, including `*`, `'self'`, schemes and hosts. This agrees with
+Chromium 156. Without an enforced ancestor list, `SAMEORIGIN` requires the final response
+to match the immediate parent's origin and rejects any opaque origin higher up the chain,
+even above a same-origin network frame. The request keeps the immediate parent's actual
+origin as initiator. An opaque ancestor alone does not restrict embedding in the absence
+of either policy. A blocked frame makes its request (the policy is in the response), stays
+unparsed and produces `ResourceBlocked`.
+
+A header over the size cap, a policy with too many directives and a directive with
+too many sources all fail closed (`'none'`), and the 17th and later policies of a response
 count as one `'none'` list. `data:`, `file:` and `srcdoc` frames have no response headers and no
 ancestor check. The frame's own
 subresources (stylesheets, images, `@font-face` fonts) are checked against the frame's CSP and the
