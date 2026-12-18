@@ -280,6 +280,54 @@ class WorkflowTest(unittest.TestCase):
         self.agent("failed")
         self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 1)
 
+    def previous_change(self, edit):
+        """Saves a previous run's change (made by `edit` on the base) as AGENT_CONTEXT/previous."""
+        prev = self.root / "previous"
+        prev.mkdir()
+        edit()
+        self.git("add", "-A")
+        (prev / "change.patch").write_text(self.git("diff", "--cached", "--binary", self.env["BASE_SHA"]))
+        (prev / "base").write_text(self.env["BASE_SHA"] + "\n")
+        (prev / "checks.md").write_text("The session ran out of time.\n")
+        (prev / "run").write_text("41\n")
+        self.git("reset", "-q", "--hard", self.env["BASE_SHA"])
+
+    def record_prompt(self):
+        cli = (self.bin / "claude").read_text()
+        self.stub("claude", """
+            printf '%s\\n' "$@" >>"$AGENT_OUT/prompts"
+            cp notes.md "$AGENT_OUT/notes-seen" 2>/dev/null || true
+        """ + cli.split("\n", 2)[2])
+
+    def test_a_previous_change_for_the_task_is_continued(self):
+        self.previous_change(lambda: self.write("notes.md", "previous work\n"))
+        self.record_prompt()
+        self.agent("passed")
+        self.assertEqual((self.out / "notes-seen").read_text(), "previous work\n")
+        prompts = (self.out / "prompts").read_text()
+        self.assertIn("A previous attempt at this task", prompts)
+        self.assertIn("The session ran out of time.", prompts)
+        self.assertNotIn("conflict markers (", prompts)
+        self.assertIn("previous work", (self.out / "change.patch").read_text())
+
+    def test_a_previous_change_that_clashes_with_main_is_continued_with_markers(self):
+        self.write("notes.md", "old line\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "notes")
+        old = self.git("rev-parse", "HEAD").strip()
+        self.env["BASE_SHA"] = old
+        self.previous_change(lambda: self.write("notes.md", "the change\n"))
+        self.write("notes.md", "main moved\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "main moved")
+        self.env["BASE_SHA"] = self.git("rev-parse", "HEAD").strip()
+        self.record_prompt()
+        self.stub("checks.sh", 'echo "ok: checks"')
+        self.agent("failed")
+        self.assertIn("notes.md", (self.out / "prompts").read_text())
+        self.assertIn("<<<<<<<", (self.out / "notes-seen").read_text())
+        self.assertIn("conflict markers", (self.out / "checks.md").read_text())
+
     def test_turn_limit_even_on_zero_exit(self):
         self.stub("claude", """echo '{"type":"result","subtype":"error_max_turns","is_error":false}'""")
         self.agent("failed", ok=False)

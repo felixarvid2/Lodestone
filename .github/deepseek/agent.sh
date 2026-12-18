@@ -97,6 +97,54 @@ and do the first. The checks refuse a change that ticks a task outside this agen
   esac
 fi
 
+# The last run of this lane worked on the same task and did not merge (see previous.py): its change
+# is applied on top of the current main, so this run continues it instead of starting over.
+previous="$AGENT_CONTEXT/previous"
+if [ -s "$previous/change.patch" ]; then
+  prev_base="$(head -n 1 "$previous/base" 2>/dev/null | head -c 64 || true)"
+  if [[ "$prev_base" =~ ^[0-9a-f]{40}$ ]] && ! git cat-file -e "$prev_base^{commit}" 2>/dev/null; then
+    git -c core.hooksPath=/dev/null fetch -q --no-tags --depth=1 \
+      "${MAIN_REMOTE:-https://github.com/${GITHUB_REPOSITORY}.git}" "$prev_base" 2>/dev/null || true
+  fi
+  git apply --3way --whitespace=nowarn "$previous/change.patch" >"$AGENT_OUT/resume.txt" 2>&1 || true
+  if [ -n "$(git status --porcelain)" ]; then
+    conflicts="$(git diff --name-only --diff-filter=U)"
+    git add -A
+    clash=""
+    if [ -n "$conflicts" ]; then
+      clash="
+It clashed with what main gained since, so these files contain conflict markers (<<<<<<<,
+=======, >>>>>>>). Resolve every one, keeping both main's work and the change:
+
+$conflicts
+"
+    fi
+    prompt="$prompt
+
+## A previous attempt at this task
+
+The last run of this agent worked on this same task, and its change was not merged. That change is
+applied to the working tree on top of the current main (\`git diff HEAD\` shows it). Continue
+from it: fix what went wrong and finish the task. Start over only if the change is unusable.
+$clash
+What that run's checks reported (its PR and review, if it got that far, are in recent-failures.md):
+
+$(head -n 80 "$previous/checks.md" 2>/dev/null || echo "(nothing recorded)")"
+    echo "Continuing the change of the previous run ($(cat "$previous/run" 2>/dev/null))." >>"$AGENT_OUT/resume.txt"
+  else
+    echo "The previous run's change did not apply; starting over." >>"$AGENT_OUT/resume.txt"
+  fi
+fi
+
+# A change must not carry conflict markers into the PR (a resumed change or a conflict session can
+# leave some in files the build does not read).
+no_markers() {
+  if git diff --cached "$1" | grep -E '^\+(<<<<<<<|>>>>>>>)( |$)' >/dev/null; then
+    echo "The change still contains conflict markers (<<<<<<< or >>>>>>> lines)." >>"$AGENT_OUT/checks.md"
+    return 1
+  fi
+}
+
 finish="$prompt
 
 ## Finish the previous session's work
@@ -130,7 +178,8 @@ for ((round = 0; round <= repair_rounds; round++)); do
   git diff --cached --quiet "$BASE_SHA" && break
   # The checks build and run the agent's code: keep the model API keys out of their environment.
   if env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md" &&
-      python3 -I "$AGENT_TOOLS/choose.py" verify "$BASE_SHA" "$AGENT_OUT" >>"$AGENT_OUT/checks.md" 2>&1; then
+      python3 -I "$AGENT_TOOLS/choose.py" verify "$BASE_SHA" "$AGENT_OUT" >>"$AGENT_OUT/checks.md" 2>&1 &&
+      no_markers "$BASE_SHA"; then
     status=passed
     break
   fi

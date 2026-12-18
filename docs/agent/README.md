@@ -33,6 +33,11 @@ fail. The `runcomputer` lane gets a 100-minute session and one repair round (60 
 rounds for `openscale`). A session that runs out of time with work in the tree gets one fresh
 25-minute session to finish it (or split the task and finish the part that is done) instead of
 losing the work; no finish, repair or conflict session starts after 160 minutes of the job.
+When the lane's last run took the same task and did not merge (it ran out of time, conflicted
+with main, or failed CI or the review), the next run continues that run's change: the agent job
+applies its `agent-out` patch on top of the current main (with conflict markers where main moved,
+which the agent must resolve; `.github/deepseek/previous.py` picks the run) instead of starting
+over. A change that still carries conflict markers fails the checks.
 
 1. **agent** job (read-only repository access):
    - `.github/deepseek/choose.py` decides who runs: DeepSeek by default, or **Claude** (Sonnet 5.5

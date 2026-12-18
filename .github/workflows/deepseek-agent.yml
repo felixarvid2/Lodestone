@@ -106,6 +106,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # To read the previous run's agent-out artifact (previous.py).
+      actions: read
     outputs:
       has_change: ${{ steps.result.outputs.has_change }}
       checks: ${{ steps.result.outputs.checks }}
@@ -164,6 +166,30 @@ jobs:
           python3 .github/deepseek/choose.py decide --backlog docs/agent/BACKLOG.md \
             --prs "$RUNNER_TEMP/prs.json" --cap "$CAP" --has-key "$HAS_KEY" \
             --lane "$AGENT_LANE" --lanes "$AGENT_LANES"
+      - name: Previous attempt at this task
+        # When the lane's last run took the same task and did not merge (it ran out of time,
+        # conflicted with main, failed CI or the review), agent.sh continues its change on top of
+        # the current main instead of starting over. Best effort: any error just starts over.
+        if: steps.choose.outputs.mode == 'deepseek' || steps.choose.outputs.mode == 'claude'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TASK: ${{ steps.choose.outputs.task }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deepseek-agent.yml/runs?branch=main&status=completed&per_page=30" \
+            >"$RUNNER_TEMP/runs.json" || exit 0
+          prev="$(python3 -I .github/deepseek/previous.py pick --runs "$RUNNER_TEMP/runs.json" \
+            --lane "$AGENT_LANE" --current "$RUN_ID")" || exit 0
+          [ -n "$prev" ] || exit 0
+          d="$RUNNER_TEMP/previous-out"
+          gh run download "$prev" --repo "$GITHUB_REPOSITORY" --name agent-out --dir "$d" || exit 0
+          if python3 -I .github/deepseek/previous.py match --task "$TASK" --dir "$d"; then
+            mkdir -p "$RUNNER_TEMP/agent-context/previous"
+            cp "$d/change.patch" "$RUNNER_TEMP/agent-context/previous/"
+            cp "$d/base" "$d/checks.md" "$RUNNER_TEMP/agent-context/previous/" 2>/dev/null || true
+            echo "$prev" >"$RUNNER_TEMP/agent-context/previous/run"
+            echo "Continuing the change of run $prev, which took the same task." >>"$GITHUB_STEP_SUMMARY"
+          fi
       - name: Model provider for this lane
         id: provider
         env:
