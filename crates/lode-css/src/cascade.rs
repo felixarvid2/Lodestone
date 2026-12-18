@@ -1571,6 +1571,18 @@ fn compute_element_into(
         Act::Value(Value::TextWrapStyle(v)) => *v,
         Act::Initial | Act::Value(_) => TextWrapStyle::Auto,
     };
+    s.text_box_trim = match act(cascaded, Prop::TextBoxTrim) {
+        Act::Inherit => parent.text_box_trim,
+        Act::Initial => crate::TextBoxTrim::None,
+        Act::Value(Value::TextBoxTrim(v)) => *v,
+        Act::Value(_) => crate::TextBoxTrim::None,
+    };
+    s.text_box_edge = match act(cascaded, Prop::TextBoxEdge) {
+        Act::Inherit => parent.text_box_edge,
+        Act::Initial => crate::TextBoxEdge::Auto,
+        Act::Value(Value::TextBoxEdge(v)) => *v,
+        Act::Value(_) => parent.text_box_edge,
+    };
     (s.line_clamp, s.line_clamp_legacy) = match act(cascaded, Prop::LineClamp) {
         Act::Inherit => (parent.line_clamp, parent.line_clamp_legacy),
         Act::Value(Value::LineClamp(n, legacy)) => (*n, *legacy),

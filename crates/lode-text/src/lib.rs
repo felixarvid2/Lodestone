@@ -959,6 +959,49 @@ impl FontContext {
         }
     }
 
+    /// The cap height at `size_px`, in px: the height of a capital letter above the baseline.
+    /// Uses the font's `OS/2` `sCapHeight` when it is usable (positive, finite and at most
+    /// 2 em), otherwise measures the height of the uppercase `H` outline (like
+    /// [`FontContext::x_height`] measures `x`). Falls back to 0.7 em when the face has no such
+    /// glyph or an unusable value.
+    pub fn cap_height(&self, font: FontId, size_px: f32) -> f32 {
+        let size = sanitize_size(size_px);
+        // The unemboldened face: trimming reads the font metrics, not the synthetic stroke.
+        let font = self
+            .synthetic_base(font)
+            .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
+        if let Some(face) = self.face(font)
+            && let Some(cap) = face.font.metrics().cap_height
+        {
+            let v = cap.to_f32() * size / face.units_per_em;
+            if v.is_finite() && v > 0.0 && v <= 2.0 * size {
+                return v;
+            }
+        }
+        let top = self
+            .shape(font, size, "H")
+            .glyphs
+            .first()
+            .and_then(|g| self.glyph_outline(font, g.glyph_id, size))
+            .and_then(|o| {
+                // y-down: the highest point has the smallest y.
+                o.commands
+                    .iter()
+                    .flat_map(|c| match *c {
+                        PathCmd::MoveTo(_, y) | PathCmd::LineTo(_, y) => [Some(y), None, None],
+                        PathCmd::QuadTo(_, y1, _, y) => [Some(y1), Some(y), None],
+                        PathCmd::CurveTo(_, y1, _, y2, _, y) => [Some(y1), Some(y2), Some(y)],
+                        PathCmd::Close => [None; 3],
+                    })
+                    .flatten()
+                    .reduce(f32::min)
+            });
+        match top {
+            Some(y) if y.is_finite() && y < 0.0 && -y <= 2.0 * size => -y,
+            _ => 0.7 * size,
+        }
+    }
+
     /// Advance of the character "0" at `size_px`, in px (the CSS `ch` unit).
     pub fn zero_advance(&self, font: FontId, size_px: f32) -> f32 {
         self.shape(font, size_px, "0").width
@@ -2503,5 +2546,33 @@ mod tests {
             assert!(!object_break_forbidden(Some(c), None), "{c:?} before");
         }
         assert!(!object_break_forbidden(None, None));
+    }
+    #[test]
+    fn cap_height_of_bundled_faces_scales_and_ignores_synthetic_bold() {
+        let ctx = FontContext::with_bundled_fonts();
+        // DejaVu: 2048 units per em; the uppercase H outline is 1493 units high (the
+        // bundled faces carry no usable OS/2 sCapHeight, so it is measured).
+        for id in 0..4 {
+            let f = FontId(id);
+            assert!(
+                (ctx.cap_height(f, 2048.0) - 1493.0).abs() < 1.0,
+                "face {id}"
+            );
+            assert!((ctx.cap_height(f, 20.48) - 14.93).abs() < 0.01, "face {id}");
+            assert!(ctx.cap_height(f, 20.48) > ctx.x_height(f, 20.48));
+            assert_eq!(ctx.cap_height(f, f32::NAN), 0.0);
+            assert_eq!(ctx.cap_height(f, -1.0), 0.0);
+        }
+        // A synthetic bold reads the unemboldened face's metrics (the growing stroke does
+        // not change the cap height).
+        let size = 20.0;
+        assert_eq!(
+            ctx.cap_height(SYNTHETIC_BOLD_SERIF, size),
+            ctx.cap_height(FontId(2), size)
+        );
+        assert_eq!(
+            ctx.cap_height(SYNTHETIC_BOLD_MONO, size),
+            ctx.cap_height(FontId(3), size)
+        );
     }
 }

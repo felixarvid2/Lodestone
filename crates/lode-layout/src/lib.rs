@@ -673,6 +673,8 @@ pub(crate) fn layout_images<T: TextSystem>(
             width: viewport.width,
             height: Some(viewport.height),
             rtl: false,
+            trim_start: false,
+            trim_end: false,
         };
         let engine = BlockLayout {
             doc,
