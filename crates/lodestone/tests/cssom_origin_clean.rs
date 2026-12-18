@@ -528,11 +528,12 @@ fn sandboxed_frames_read_link_sheets_only_with_allow_same_origin() {
 }
 
 /// A fetcher that holds back the URL `.2` until `open` (`.1`) is set or the request is
-/// cancelled (10 s at most).
+/// cancelled (10 s at most), and appends each URL it answered to `.3`, in order.
 struct Gated(
     Arc<MockFetcher>,
     Arc<std::sync::atomic::AtomicBool>,
     &'static str,
+    Arc<std::sync::Mutex<Vec<String>>>,
 );
 
 impl lodestone::Fetcher for Gated {
@@ -550,7 +551,9 @@ impl lodestone::Fetcher for Gated {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
-        lodestone::Fetcher::fetch(&*self.0, req, cancel)
+        let response = lodestone::Fetcher::fetch(&*self.0, req, cancel);
+        self.3.lock().unwrap().push(req.url.to_string());
+        response
     }
 }
 
@@ -590,6 +593,7 @@ fn a_frames_load_event_waits_for_its_link_sheets() {
                     mock.clone(),
                     open.clone(),
                     "https://a.test/same.css",
+                    Arc::default(),
                 ))),
                 policy: None,
             },
@@ -620,8 +624,24 @@ fn gated_page(
     mock: &Arc<MockFetcher>,
     held: &'static str,
 ) -> (View, Arc<std::sync::atomic::AtomicBool>) {
+    let (v, open, _) = gated_page_logged(html, mock, held);
+    (v, open)
+}
+
+/// [`gated_page`], with the fetcher's log of answered URLs.
+#[allow(clippy::type_complexity)]
+fn gated_page_logged(
+    html: &str,
+    mock: &Arc<MockFetcher>,
+    held: &'static str,
+) -> (
+    View,
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
     mock.respond(PAGE, 200, &[HTML], html.as_bytes());
     let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let log = Arc::<std::sync::Mutex<Vec<String>>>::default();
     let engine = Engine::new(EngineConfig {
         scripting: true,
         ..Default::default()
@@ -630,13 +650,18 @@ fn gated_page(
         ViewConfig::default(),
         ViewServices {
             delegate: Box::new(AllowAll),
-            fetcher: Some(Arc::new(Gated(mock.clone(), open.clone(), held))),
+            fetcher: Some(Arc::new(Gated(
+                mock.clone(),
+                open.clone(),
+                held,
+                log.clone(),
+            ))),
             policy: None,
         },
     );
     v.set_load_mode(LoadMode::Deferred);
     v.load_url(PAGE);
-    (v, open)
+    (v, open, log)
 }
 
 /// Pumps for `ms` milliseconds: the console lines and whether `LoadFinished` came.
@@ -724,19 +749,31 @@ fn a_frames_load_event_waits_for_the_imports_of_its_sheets() {
             &[CSS],
             br#"@import url("https://a.test/late.css"); b{color:red}"#,
         )
-        .respond(LATE, 200, &[CSS], b"p{color:red}i{}");
+        .respond(LATE, 200, &[CSS], b"p{color:red}i{}")
+        .respond("https://a.test/ping", 200, &[CSS], b"");
+        // `onload` asks for `ping`: the fetcher's log then shows whether the import had been
+        // answered before the frame's `load` (a CSSImportRule has no `styleSheet` here, and
+        // the outer sheet's own rules are the same either way).
         let html = r#"<iframe id=f srcdoc="<link id=l rel=stylesheet href='https://a.test/outer.css'>
-            <script>onload=()=>{try{console.log('frame load', document.getElementById('l').sheet.cssRules.length)}
+            <script>onload=()=>{fetch('https://a.test/ping').then(()=>console.log('pinged'));
+                try{console.log('frame load', document.getElementById('l').sheet.cssRules.length)}
                 catch(e){console.log('frame load', e.name)}};</script>"></iframe>
             <script>document.getElementById('f').addEventListener('load', ()=>console.log('iframe load'))</script>"#;
-        let (mut v, open) = gated_page(html, &mock, LATE);
+        let (mut v, open, log) = gated_page_logged(html, &mock, LATE);
         let (early, finished) = pump_for(&mut v, 300);
         assert!(early.is_empty(), "{early:?}");
         assert!(!finished);
+        assert!(!log.lock().unwrap().iter().any(|u| u == LATE));
         open.store(true, std::sync::atomic::Ordering::SeqCst);
-        let (lines, finished) = pump_until(&mut v, 2);
-        assert_eq!(lines, ["frame load 2", "iframe load"]);
+        let (lines, finished) = pump_until(&mut v, 3);
+        assert_eq!(lines, ["frame load 2", "iframe load", "pinged"]);
         assert!(finished);
+        let log = log.lock().unwrap();
+        let at = |url: &str| log.iter().position(|u| u == url);
+        assert!(
+            at(LATE).is_some() && at(LATE) < at("https://a.test/ping"),
+            "the import was answered before the frame's load: {log:?}"
+        );
     })
 }
 

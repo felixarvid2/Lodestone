@@ -2913,7 +2913,10 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `the_pages_load_event_waits_for_*`; a page with nothing pending fires `load` at its commit,
   before a 0 ms timer runs). It does not wait for its images and fonts yet. Not checked: a link a
   page idle callback inserts in the pump that settles the page's last subresource (no rendering
-  update runs between `idle_scripts` and the check). A pending frame
+  update runs between `idle_scripts` and the check). A frame whose `<iframe>` a page script
+  removed or re-pointed (`src` / `srcdoc`) earlier in the pump starts no sheets before its `load`
+  (as `tick_transitions` skips it); open: its scripts still run that pump, until the next sync
+  drops or replaces the document (no deterministic test for that window). A pending frame
   sheet can hold the frame's `load` and the page's `LoadFinished` for up to the fetch's 120 s
   `TOTAL_TIMEOUT`. Done since too: CSP `frame-ancestors` matches the ancestors' real origins
   (`Owner::origins` holds `Origin`s); an opaque ancestor matches no source, `*` included (test

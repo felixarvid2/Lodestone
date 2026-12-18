@@ -1668,9 +1668,15 @@ impl FrameSet {
     /// next synchronisation; `run.mutated` says whether there was one.
     /// Runs the frames' due scripts within `run`'s budget: first the frames that last ran in
     /// `run.oldest`, then the others (see [`FrameSet::oldest_script_turn`]).
-    pub(crate) fn run_scripts(&mut self, now: Instant, run: &mut crate::frame_script::FrameRun) {
-        self.run_scripts_pass(now, run, true);
-        self.run_scripts_pass(now, run, false);
+    /// `owner` is the document the set's `<iframe>`s are in.
+    pub(crate) fn run_scripts(
+        &mut self,
+        owner: &Document,
+        now: Instant,
+        run: &mut crate::frame_script::FrameRun,
+    ) {
+        self.run_scripts_pass(owner, now, run, true);
+        self.run_scripts_pass(owner, now, run, false);
     }
 
     /// Whether a frame document (at any depth) has running transitions or queued transition
@@ -1775,21 +1781,31 @@ impl FrameSet {
 
     fn run_scripts_pass(
         &mut self,
+        owner: &Document,
         now: Instant,
         run: &mut crate::frame_script::FrameRun,
         oldest: bool,
     ) {
-        for slot in self.slots.values_mut() {
+        for (&node, slot) in &mut self.slots {
             let Some(d) = slot.doc.as_deref_mut() else {
                 continue;
             };
+            // The `<iframe>` left `owner` or changed its `src` / `srcdoc` since the last
+            // synchronisation (a page script did, earlier in this pump): the next
+            // synchronisation drops or replaces this document, so it starts no sheets (as
+            // `tick_transitions` ticks no transitions for it).
+            let leaving = owner
+                .element(node)
+                .filter(|_| connected(owner, node))
+                .map(attrs_hash)
+                != Some(slot.attrs_hash);
             if let Some(script) = d.script.as_mut()
                 && (script.last_turn == run.oldest) == oldest
                 && script.last_turn != run.turn
             {
                 if run.ran_one && Instant::now() >= run.deadline {
                     run.skipped = true;
-                    d.frames.run_scripts_pass(now, run, oldest);
+                    d.frames.run_scripts_pass(&d.document, now, run, oldest);
                     continue;
                 }
                 run.ran_one = true;
@@ -1800,7 +1816,9 @@ impl FrameSet {
                 if script.load_due() {
                     // The sheets a script inserted, and the imports of sheets that arrived,
                     // are started before `load` is decided (see `FrameScript::fire_load`).
-                    d.start_sheets(run.allow_file);
+                    if !leaving {
+                        d.start_sheets(run.allow_file);
+                    }
                     if let Some(script) = d.script.as_mut() {
                         script.fire_load(&mut d.document, &mut d.transitions, viewport, &mut one);
                     }
@@ -1818,7 +1836,7 @@ impl FrameSet {
                 run.events
                     .extend(one.events.into_iter().map(|e| (d.url.clone(), e)));
             }
-            d.frames.run_scripts_pass(now, run, oldest);
+            d.frames.run_scripts_pass(&d.document, now, run, oldest);
         }
     }
 
