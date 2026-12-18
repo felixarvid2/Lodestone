@@ -62,9 +62,18 @@
 //! fetches of a view run at once (the rest wait for a free slot and start when one finishes),
 //! the fetch has the default 120 s limit and 20 hops, pending frames count in
 //! [`crate::View::pending_subresources`] and `View::stop` gives them up (the frame keeps what it
-//! shows). A page that goes away cancels its fetches. The frame's own `<link rel=stylesheet>`
-//! sheets and `@import`s load on the embedder thread (`data:`, `file:` and, within the budget,
-//! `http(s)`) in both modes.
+//! shows). A page that goes away cancels its fetches. At the build, the frame's own
+//! `<link rel=stylesheet>` sheets and `@import`s load on the embedder thread (`data:`, `file:`
+//! and, in `LoadMode::Immediate` within the budget, `http(s)`); in `LoadMode::Deferred`, and for
+//! an `http(s)` sheet the budget does not reach, they are fetched on the worker pool. Pending
+//! frame sheets count in [`crate::View::pending_subresources`]. After the build a `<style>`, `<link>` or
+//! `<base>` inserted, removed or changed, or a CSSOM change, makes the frame collect its author
+//! sheets again at its next refresh, as the page does (see `FrameDoc::collect_sheets`), and an
+//! `http(s)` sheet it does not have yet is always fetched on the worker pool (with the frame's
+//! fetcher, policy and top-level URL): the frame collects its sheets again when the result
+//! arrives (`FrameSet::apply_sheet`), and `View::stop` or a frame that goes away cancels it. So
+//! an embedder in `LoadMode::Immediate` also gets those sheets only through `pump()`. A
+//! changed `<base>` also re-resolves the frame's links and images.
 //!
 //! Navigation (part 2): a click on an `<a href>` inside a frame (see [`FrameLink`], and
 //! `View::activate_frame_link` for the rules) navigates by its `target`: none, `_self` or an
@@ -251,6 +260,9 @@ pub(crate) struct FrameEnv {
     pub image_net: images::ImageNet,
     /// What a frame's font loader fetches with (the frame sets its own policy).
     pub font_net: fonts::FontNet,
+    /// What a frame's sheet loader fetches with on the worker pool (the frame sets its own
+    /// fetcher, policy and top-level URL).
+    pub sheet_net: stylesheets::SheetNet,
     pub allow_file: bool,
     pub max_document_bytes: u64,
     /// Device pixels per CSS px, for the media queries of frames.
@@ -703,7 +715,12 @@ pub(crate) struct FrameDoc {
     /// a synchronisation while its script runs still has it): its own `<iframe src=blob:>`
     /// resolve there. `None` without scripting.
     blobs: Option<lode_net::blob::SharedBlobStore>,
+    /// The document base URL now (`<base href>`, see `base_url`): kept up to date when a script
+    /// changes a `<base>`, as for the page.
     base: Url,
+    /// The base URL without a `<base>` (the document URL, or the creator's base for `srcdoc`,
+    /// `about:blank` and `blob:` documents at the build).
+    fallback_base: Url,
     /// The document's CSP at its build: its inline styles and `form-action` follow it.
     csp: Arc<Csp>,
     /// The policy in force now (see `csp::InForce`): what `policy` checks and the frames the
@@ -718,6 +735,9 @@ pub(crate) struct FrameDoc {
     /// and its origin: what the frame's scripts may read of its `<link>` sheets (see the
     /// `frame_script` module). Never shared with the page or another frame.
     sheets: std::rc::Rc<std::cell::RefCell<crate::frame_script::FrameSheets>>,
+    /// The generation of the sheet cache in `sheets` (fixed for its life): finds the frame a
+    /// worker's sheet result belongs to without borrowing the cache.
+    sheet_generation: u64,
     images: images::PageImages,
     /// The frame's own `@font-face` faces; its layout uses `fonts.ctx`.
     fonts: fonts::PageFonts,
@@ -1618,7 +1638,10 @@ impl FrameSet {
             .map(|s| {
                 usize::from(s.pending.is_some() || s.arrived.is_some())
                     + s.doc.as_ref().map_or(0, |d| {
-                        d.frames.pending_count() + d.images.pending() + d.fonts.pending()
+                        d.frames.pending_count()
+                            + d.images.pending()
+                            + d.fonts.pending()
+                            + d.sheets.try_borrow().map_or(0, |s| s.cache.pending())
                     })
             })
             .sum()
@@ -1845,10 +1868,14 @@ impl FrameSet {
                 if let Some(script) = d.script.as_mut() {
                     script.cancel(&mut d.document);
                 }
-                if d.images.pending() > 0 || d.fonts.pending() > 0 {
-                    // The images stay broken and the faces unloaded.
+                let sheets = d.sheets.try_borrow().map_or(0, |s| s.cache.pending());
+                if d.images.pending() > 0 || d.fonts.pending() > 0 || sheets > 0 {
+                    // The images stay broken, the faces unloaded and the sheets failed.
                     d.images.cancel_pending();
                     d.fonts.cancel_pending();
+                    if let Ok(mut s) = d.sheets.try_borrow_mut() {
+                        s.dirty |= s.cache.cancel_pending();
+                    }
                     d.restyle = true;
                     any = true;
                 }
@@ -1884,6 +1911,25 @@ impl FrameSet {
         let changed = doc.images.apply(result);
         doc.restyle |= changed;
         changed
+    }
+
+    /// Applies a stylesheet result of a frame document, like [`FrameSet::apply_image`]: a sheet
+    /// that arrived (or failed) makes the frame collect its author sheets again. `Err` gives the
+    /// result back when the frame's cache is in use (the caller retries it at the next pump).
+    pub(crate) fn apply_sheet(
+        &mut self,
+        result: stylesheets::SheetResult,
+    ) -> Result<bool, Box<stylesheets::SheetResult>> {
+        let generation = result.generation();
+        let Some(doc) = self.find_doc(&|d| d.sheet_generation == generation) else {
+            return Ok(false);
+        };
+        let Ok(mut sheets) = doc.sheets.try_borrow_mut() else {
+            return Err(Box::new(result));
+        };
+        let changed = sheets.cache.apply(result);
+        sheets.dirty |= changed;
+        Ok(changed)
     }
 
     /// Applies a font result of a frame document, like [`FrameSet::apply_image`]: a registered
@@ -3509,7 +3555,22 @@ impl FrameDoc {
         let (policy, live_csp) = csp::wrap(&csp, env.policy.clone(), script.is_some());
         let in_force = csp::InForce::new(Arc::clone(&csp), live_csp);
         let referrer_policy = referrer::document_policy(&document, loaded.referrer_policy);
-        let mode = stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO));
+        // Sheets the build has no budget left for, and every sheet after the build, are
+        // fetched on the worker pool with the frame's fetcher, policy (its CSP in force) and
+        // top-level URL; `FrameSet::apply_sheet` takes the results.
+        let mut sheet_net = env.sheet_net.clone();
+        sheet_net.fetcher = fetcher.clone();
+        sheet_net.policy = policy.clone();
+        sheet_net.top_level = top_level.cloned();
+        sheet_state.borrow_mut().cache.set_net(sheet_net);
+        // In `LoadMode::Deferred` (frames fetched on the pool) every `http(s)` sheet goes to the
+        // pool, so building a frame never waits for one (a script can insert a frame at any
+        // time); in `LoadMode::Immediate` the build fetches them inline within the budget.
+        let mode = if env.net.is_some() {
+            stylesheets::FetchMode::Async
+        } else {
+            stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO))
+        };
         let author = stylesheets::author_sheets(
             &document,
             &stylesheets::SheetServices {
@@ -3590,6 +3651,7 @@ impl FrameDoc {
             // Without scripts the document is loaded now (its iframe's `load` event).
             window.iframe_loaded();
         }
+        let sheet_generation = sheet_state.borrow().cache.generation();
         let mut frame = FrameDoc {
             url: loaded.url,
             origin_url,
@@ -3601,12 +3663,14 @@ impl FrameDoc {
             window,
             blobs,
             base,
+            fallback_base,
             csp,
             in_force,
             policy,
             referrer_policy,
             document,
             author,
+            sheet_generation,
             sheets: sheet_state,
             images,
             fonts,
@@ -3754,10 +3818,7 @@ impl FrameDoc {
             self.dpr = cx.env.dpr;
         }
         // A CSSOM mutation of a link sheet: the author sheets are collected again.
-        let sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
-        if sheets_changed {
-            self.collect_sheets(cx.env);
-        }
+        let mut sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
         // The document's changes (by its scripts, and the pointer or focus state its log
         // records) since the last refresh.
         let mut batch = self
@@ -3774,6 +3835,22 @@ impl FrameDoc {
         let mutated = batch.overflowed || !batch.records.is_empty();
         if mutated {
             self.dirty.absorb(&self.document, &self.styles, &batch);
+            // A changed `<base>` re-resolves links, images and sheets (the `<base>` mutation
+            // itself dirtied the sheets), as on the page.
+            if base_url::affects(&batch) {
+                let base = base_url::document_base(&self.document, &self.fallback_base);
+                if base != self.base {
+                    self.images.set_base(&base);
+                    self.sheets.borrow_mut().base = base.clone();
+                    self.base = base;
+                }
+            }
+        }
+        // A `<style>` or `<link>` inserted, removed or changed, or adopted sheets changed
+        // (the dirty set's sheet bit, as for the page): the author sheets are collected again.
+        sheets_changed |= self.dirty.sheets_dirty();
+        if sheets_changed {
+            self.collect_sheets(cx.env);
         }
         let full = resized || std::mem::take(&mut self.restyle) || sheets_changed;
         // As on the page: a script may have inserted an `<img>`, changed a source (a `blob:`
@@ -4007,8 +4084,12 @@ impl FrameDoc {
     }
 
     /// Collects the author sheets again from the document and the frame's own sheet cache (the
-    /// CSSOM's replacement text included; links no longer in the document lose theirs). No
-    /// network fetch is started: a sheet not fetched at the build has no text.
+    /// CSSOM's replacement text included; links no longer in the document lose theirs), under
+    /// the same checks as at the build: the build-time CSP for `<style>` elements (as the page),
+    /// the policy in force (its `<meta>` cell, updated by `refresh`) for links, the frame's
+    /// origin, `blob:` store and caps. An `http(s)` sheet not in the cache is fetched on the
+    /// worker pool, never on this thread: it applies when it arrives
+    /// ([`FrameSet::apply_sheet`]).
     fn collect_sheets(&mut self, env: &FrameEnv) {
         let mut sheets = self.sheets.borrow_mut();
         self.author = stylesheets::author_sheets(
@@ -4024,7 +4105,7 @@ impl FrameDoc {
                 csp: &self.csp,
             },
             &mut sheets.cache,
-            stylesheets::FetchMode::Inline(Duration::ZERO),
+            stylesheets::FetchMode::Async,
         )
         .sheets;
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());

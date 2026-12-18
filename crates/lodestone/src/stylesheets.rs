@@ -158,6 +158,9 @@ pub(crate) struct SheetNet {
     pub(crate) policy: Option<Arc<dyn ResourcePolicy>>,
     pub(crate) hub: Arc<WakeHub>,
     pub(crate) tx: Sender<SheetResult>,
+    /// The top-level page's URL for a frame document's sheets (cookies go only with requests
+    /// same-site with it); `None` for the page, whose document URL it is.
+    pub(crate) top_level: Option<Url>,
 }
 
 /// A worker's answer for one sheet URL.
@@ -167,6 +170,13 @@ pub(crate) struct SheetResult {
     url: Url,
     cors: CrossOrigin,
     outcome: SheetOutcome,
+}
+
+impl SheetResult {
+    /// The generation of the cache that started the fetch.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 enum SheetOutcome {
@@ -267,6 +277,18 @@ impl SheetCache {
         store.lock().ok()?.resolve(url, origin)
     }
 
+    /// Identifies this cache's results among those of other documents (a frame's results come
+    /// through the page's channel, see `frames::FrameSet::apply_sheet`).
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Lets the cache fetch `http(s)` sheets on the worker pool (a frame document's, whose
+    /// policy is known only after the cache is made).
+    pub(crate) fn set_net(&mut self, net: SheetNet) {
+        self.net = Some(net);
+    }
+
     /// Distinct URLs queued or running.
     pub(crate) fn pending(&self) -> usize {
         self.pending.len()
@@ -361,7 +383,7 @@ impl SheetCache {
                 net.policy.clone(),
                 (Arc::clone(&net.hub), net.tx.clone()),
                 self.cancel.clone(),
-                self.generation,
+                (self.generation, net.top_level.clone()),
                 (
                     self.document_url.clone(),
                     (next.url.clone(), next.cors),
@@ -963,7 +985,7 @@ fn sheet_job(
     policy: Option<Arc<dyn ResourcePolicy>>,
     (hub, tx): (Arc<WakeHub>, Sender<SheetResult>),
     cancel: CancelToken,
-    generation: u64,
+    (generation, top_level): (u64, Option<Url>),
     (document_url, (url, cors), fetch_url, referrer): (Url, Key, Url, NavReferrer),
 ) -> Job {
     Box::new(move || {
@@ -975,7 +997,7 @@ fn sheet_job(
             match fetch_network_body(
                 &*fetcher,
                 policy.as_deref(),
-                (&document_url, &document_url),
+                (&document_url, top_level.as_ref().unwrap_or(&document_url)),
                 &fetch_url,
                 None,
                 (cancel.clone(), &referrer, cors),

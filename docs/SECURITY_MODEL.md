@@ -1410,8 +1410,23 @@ Caps (a frame over a cap stays empty; no request is made for it):
   view run at the same time (the others wait for a slot, counted in `pending_subresources`), each
   under the redirect driver's 120 s and 20-hop limits and the document size limit; a worker's
   answer is only applied to the frame and navigation it was started for (a unique fetch id), and a
-  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. The frame
-  sub-sheets of a frame still load on the embedder thread under the 2 s budget.
+  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. In
+  `LoadMode::Immediate` the `http(s)` sheets of a frame load on the embedder thread at its
+  build, under the 2 s budget; in `LoadMode::Deferred` (and for one the budget does not reach,
+  and every `http(s)` sheet the frame needs after its build: a link its scripts insert or
+  change) they are fetched on the worker pool like the page's async sheets, and count in
+  `pending_subresources` (`LoadFinished` waits for them). An Immediate-mode embedder gets the
+  sheets a frame needs after its build only through `pump()`. The pool fetches use
+  the frame's own CSP in force and the embedder's policy for the URL and every redirect hop,
+  mixed content, the frame's document URL as initiator, its Referrer Policy, the page as
+  top-level site, at most `MAX_CONCURRENT_FETCHES_PER_VIEW` running per frame document, the
+  fetch cancelled when the frame goes away or by `View::stop`. So in `LoadMode::Deferred` no
+  frame sheet makes a pump wait, whether a script inserts a link or a whole (`srcdoc`) frame.
+  Known gaps: in `LoadMode::Immediate` the inline fetches at a frame's build check the budget
+  only between redirect hops, so one slow response can hold the build longer (the fetcher's own
+  timeouts bound it), and a script that inserts a frame reaches that path. The pool has 4 workers and a queue of
+  16 jobs shared by the engine: hanging sheet (or image, font) fetches of one document delay the
+  others' fetches, and a job the full queue refuses fails for good.
 - The nested display list is one offscreen translation group per frame, bounded by the existing
   `MAX_TRANSFORM_PIXELS` and `MAX_LAYER_DEPTH` of the rasterizer; a frame's viewport is its
   content box, so a huge frame is bounded by the layout's own coordinate caps.
@@ -1740,12 +1755,14 @@ are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` 
 `contentWindow.document` give nothing), and a `NodeId` is looked up only in the caller's
 document. Every other layout query of a frame (geometry, computed style, hit testing,
 scrolling, canvas images, font rules) still throws `InvalidStateError`. A frame link sheet is
-readable only when its URL (and CORS mode) was fetched for the frame at its build: a frame
-starts no sheet fetch afterwards, so a link a frame script inserts with a new URL has no text
-(`SecurityError`). Before each query the host drops the
+readable only when its URL (and CORS mode) was fetched for the frame. A link a frame script
+inserts is loaded on the worker pool once the frame's next refresh collects the author sheets again after any
+`<style>`, `<link>` or `<base>` change, a CSSOM edit or adopted sheets, as the page does: inline
+`<style>` under the build-time CSP, links under the policy in force, the frame's origin, store
+and caps; until it is loaded it has no text (`SecurityError`). The base these sheets resolve
+against follows the frame's `<base>`. Before each query the host drops the
 replacement text of links that left the document or name another sheet now, as the page's
-collection does. A mutation the host takes makes the frame collect its author sheets again
-from its cache, without network fetches. The caps below
+collection does. A mutation the host takes makes the frame collect its author sheets again. The caps below
 (per-sheet text, 256 links, 4 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
 the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
 is readable as above and caps the text at 256 KiB
@@ -1908,9 +1925,8 @@ document. Rules:
   readable. A new use needs the URL live: the cache keeps the sheets each `<link>` used at
   the last collection, so the link that loaded a sheet keeps it after a revocation, while
   another link, or the same link after it named another URL, gets nothing. A frame's sheets
-  resolve in the frame's own store (a frame collects its sheets at its build and again only
-  after a CSSOM mutation, so a link its scripts insert applies only then); the parent's URLs
-  fail there.
+  resolve in the frame's own store (also those of links its scripts insert, collected at the
+  frame's next refresh); the parent's URLs fail there.
 - `@font-face`: the font loader resolves a `blob:` source in the document's own store with
   its origin (a frame's in the frame's store), when the rule's source is tried, after the
   page's CSP (`font-src`, `blob:` only by an explicit scheme source) and the embedder's

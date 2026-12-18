@@ -1400,7 +1400,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   per view, cancelled with their page or by `stop()`). Blocked frames emit `ResourceBlocked`
   with `Destination::Frame`, once per URL. Not done: frame history, forms, `<area>` links,
   downloads and keyboard activation inside frames; a frame's `<link>` sheets still load on the
-  embedder thread.
+  embedder thread at its build (later ones on the worker pool).
 - [x] `<iframe>` part 3 (split into parts 3a to 3i below).
 - [x] `<iframe>` part 3a: scroll containers and sticky boxes inside a frame: the frame's
   document keeps its own `overflow` scroll containers and offsets (wheel scrolling, clamped) and
@@ -1499,7 +1499,8 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   and waited for like the page's.
   Done (wave 42, I3): a frame's faces load on the worker pool through the frame's policy, base
   URL, CSP and referrer, in a font context linked to the page's, under the page's face caps. Not
-  done: a frame's own `<link>` style sheets on the worker pool, font and image stats per frame.
+  done: font and image stats per frame. A frame's `<link>` sheets go to the worker pool after
+  its build (see the frame sheet item below).
 - [x] `<iframe>` part 3g: `http(s)` images inside a frame (through the frame's policy,
   referrer and CSP; today `data:` and `file:` images load only).
   Done (wave 42, I3): `<img>`, `srcset` and `background-image` in a frame load through the page's
@@ -2806,6 +2807,31 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   still restyle a frame in full; the restyle fuzzers do not cover frames; and there is no cap
   on frame restyle work per pump beyond the frame count. (Frame transition events already go
   out under a per-pump budget.)
+- [x] (claude session) A frame collects its author sheets again after its scripts change
+  them: a `<style>` inserted, removed or edited, a `<link rel=stylesheet>` inserted, removed or
+  with a changed `href`, `media` or `disabled`, a CSSOM edit of a `<style>` sheet and adopted
+  sheets (`FrameDoc::refresh` reads the dirty set's sheet bit, as `flush_page` does; before,
+  only a CSSOM link edit did). Same checks as the page: inline `<style>` under the build-time
+  CSP (nonces), links under the policy in force (a late `<meta>` included), the frame's
+  origin, `blob:` store, caps and own sheet cache. A changed `<base>` re-resolves the frame's
+  links, images and sheets (`FrameDoc::fallback_base`, `FrameSheets.base` now follows it).
+  An `http(s)` sheet the frame needs after its build (and one its build budget did not reach)
+  is fetched on the worker pool with the frame's fetcher, policy and top-level URL
+  (`SheetNet::top_level`) and applied by `FrameSet::apply_sheet`, so a link a frame script
+  inserts or changes in its own document never blocks a pump. In `LoadMode::Deferred` a frame's
+  build fetches its `http(s)` sheets on the pool too (a script-inserted `srcdoc` frame never
+  makes a pump wait), and pending frame sheets count in `pending_subresources` and hold
+  `LoadFinished`; a result whose frame cache is in use is retried at the next pump
+  (`Page::held_sheets`, no test: no path holds the cache at a pump today). Tests in
+  `tests/frame_sheets.rs`. Left: in `LoadMode::Immediate` the build still fetches a frame's
+  sheets inline, that budget is checked only between redirect hops, and a script that inserts a
+  frame reaches it; hanging fetches of one document can hold the engine's 4 pool workers, and a
+  job the full pool queue refuses is cached as failed (images and fonts too); a policy-blocked frame sheet queues
+  no `ResourceBlocked`; sheets have no SRI (page or frame). A mutation kind the dirty set does
+  not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
+  collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
+  not apply to the element already under the pointer until it moves. Setting `base.href` from a
+  script has no effect (only `setAttribute('href', ...)` does).
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
@@ -2821,8 +2847,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   document's own store only (frames in theirs), under `script-src`/`style-src`/`font-src`
   with an explicit `blob:` source, the embedder policy, the caps, the type rules and SRI;
   the result is same-origin with the document. A link keeps a sheet whose URL is revoked
-  after it loaded; other new uses fail (`tests/blob_urls.rs`). The `FrameSheets.base` comment
-  now says it is the build-time base. `<iframe src=blob:>` (claude session): the iframe's own
+  after it loaded; other new uses fail (`tests/blob_urls.rs`). `FrameSheets.base` now follows
+  the frame's `<base>` (see the frame sheet item above). `<iframe src=blob:>` (claude session): the iframe's own
   `src` resolves in the store of the document that holds the iframe (a frame's own for its
   nested frames), for its origin, when the frames are synchronised, under its CSP
   (`frame-src` -> `child-src` -> `default-src`, `blob:` only by an explicit scheme source),
@@ -2894,7 +2920,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `<meta>` is removed, in the page and in a frame document). Left: inline `<style>`, `style`
   attributes and `form-action` still follow the build-time policy. A `<meta>` inserted and
   removed in one task with no script check in between is never seen. The frame-document test
-  checks no sheet: a frame never requests a `<link>` added after its build (it asserts that).
+  checks sheets too, now that a frame loads a `<link>` its scripts add (see the frame sheet item).
   A `<meta>` applies to an image inserted earlier in the same task too (its load starts at the
   next rendering update). Fonts share the wrapper but have no test of their own.
   Done (claude session): the image cache no longer shows an image already decoded for a new
