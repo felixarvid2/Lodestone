@@ -162,6 +162,10 @@ pub fn parse_document_with_options(input: &str, options: ParserOptions) -> Parse
 /// pointers), so a hook must not [`Document::unpin`] a node it did not pin itself. The hook
 /// runs once per script element: a document with a million `<script>` elements calls it a
 /// million times, so the host bounds its own work.
+///
+/// Unlike [`parse_document`], the document also keeps where the values of event handler content
+/// attributes (`on*`) of the elements the parser creates from a start tag start in `input`
+/// ([`Document::attribute_start`]).
 pub fn parse_document_with_script_hook(
     input: &str,
     options: ParserOptions,

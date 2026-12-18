@@ -1007,10 +1007,13 @@ fn a_syntax_error_in_a_parsed_inline_module_has_the_document_position() {
     });
 }
 
-/// A page parsed from `html` by the document parser (so its `on*` attributes have positions),
+/// A page parsed from `html` by the document parser as the host parses one (with a script hook,
+/// so its `on*` attributes have positions),
 /// at the URL [`PAGE`].
 fn parsed_page(html: &str) -> (Rc<RefCell<Document>>, EventLoop) {
-    let doc = Rc::new(RefCell::new(lode_html::parse_document(html).document));
+    let options = lode_html::ParserOptions { scripting: true };
+    let parsed = lode_html::parse_document_with_script_hook(html, options, &mut |_, _| {});
+    let doc = Rc::new(RefCell::new(parsed.document));
     let mut l = EventLoop::new(Limits::default(), LoopLimits::default());
     let c = l.js_mut();
     c.attach_document(doc.clone()).unwrap();

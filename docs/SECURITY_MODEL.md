@@ -2976,10 +2976,11 @@ these facts:
     is the document's URL; the modules it imports count from their own start. A script or
     module another script inserts counts from its own start. An `on*` content attribute counts
     from where its value starts in the document's source, under the document's URL, only when
-    the document parser created its element from the start tag's own attributes (the tokenizer
-    records the value's start, the tree builder keeps it in a `Document` side table with the
-    value it saw; not for fragments, `innerHTML`, clones, adoption-agency copies or attributes
-    merged into `<html>`/`<body>`), the value is still that one (a write or removal forgets the
+    the document parser created its element from the start tag's own attributes while parsing
+    a document the host displays (the tokenizer records the value's start, the tree builder
+    keeps it in a `Document` side table with the value it saw; not for fragments, `innerHTML`,
+    `DOMParser` documents, clones, adoption-agency copies or attributes merged into
+    `<html>`/`<body>`), the value is still that one (a write or removal forgets the
     entry, freeing the element drops it, and ids carry a generation), and the value's stored
     origin is known and not muted (never the location in effect when it is compiled, which is
     lazy). It is compiled with `Function` first, exactly as before; only if that succeeds is a

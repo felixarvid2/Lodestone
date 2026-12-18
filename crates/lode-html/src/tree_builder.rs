@@ -821,8 +821,10 @@ impl TreeBuilder {
         if let Some(context) = self.context.clone() {
             self.start_fragment(&context);
         }
-        // Only a document's own markup gets attribute positions, not a fragment's.
-        self.tok.record_attribute_starts(self.context.is_none());
+        // Only the markup of a document the host parses for display (with a hook) gets attribute
+        // positions: not a fragment's, nor that of a document script parses from a string.
+        self.tok
+            .record_attribute_starts(hook.is_some() && self.context.is_none());
 
         loop {
             // The tokenizer needs the adjusted current node for `<![CDATA[`.

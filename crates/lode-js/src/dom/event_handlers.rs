@@ -519,6 +519,11 @@ fn compile_located(
         columns
     };
     let padding = lines.checked_add(spaces)?;
+    // The budget first: past it, no handler costs work in proportion to its place.
+    let path = crate::origin::handler_path(ctx, location)?;
+    if !crate::take_padding(ctx, padding) {
+        return None;
+    }
     let mut text =
         String::with_capacity(LOCATED_HEAD.len() + padding + src.len() + LOCATED_TAIL.len());
     text.push_str(LOCATED_HEAD);
@@ -527,10 +532,6 @@ fn compile_located(
     text.push_str(src);
     text.push_str(LOCATED_TAIL);
     if !wraps_whole_body(&text) {
-        return None;
-    }
-    let path = crate::origin::handler_path(ctx, location)?;
-    if !crate::take_padding(ctx, padding) {
         return None;
     }
     let source = boa_engine::Source::from_bytes(text.as_bytes()).with_path(&path);

@@ -3,7 +3,12 @@
 //! from a start tag's own attributes, and only while the value is the one the parser saw.
 
 use lode_dom::{Document, NodeId};
-use lode_html::{ParserOptions, Tokenizer, parse_document, parse_fragment};
+use lode_html::{ParserOptions, Tokenizer, parse_fragment};
+
+/// A document parsed the way the host parses one it displays (with a script hook).
+fn parse_document(html: &str) -> lode_html::ParseOutput {
+    lode_html::parse_document_with_script_hook(html, ParserOptions::default(), &mut |_, _| {})
+}
 
 fn by_id(doc: &Document, id: &str) -> NodeId {
     doc.descendants(doc.root())
@@ -40,6 +45,22 @@ fn values_of_on_attributes_start_where_the_source_has_them() {
     let d = by_id(&doc, "d");
     assert_eq!(doc.element(d).unwrap().attr("onclick"), Some("1"));
     assert_eq!(doc.attribute_start(d, "onclick"), Some((5, 50)));
+}
+
+#[test]
+fn documents_parsed_without_a_hook_record_nothing() {
+    let doc = lode_html::parse_document("<a id=a onclick=x>").document;
+    assert_eq!(doc.attribute_start(by_id(&doc, "a"), "onclick"), None);
+    let out = lode_html::parse_document_with_script_and_preload_hook(
+        "<a id=a onclick=x>",
+        ParserOptions::default(),
+        &mut |_, _, _| {},
+    );
+    let doc = out.document;
+    assert_eq!(
+        doc.attribute_start(by_id(&doc, "a"), "onclick"),
+        Some((1, 17))
+    );
 }
 
 #[test]

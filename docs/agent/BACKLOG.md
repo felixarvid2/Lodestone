@@ -2710,7 +2710,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   a muted script compiled shows its positions inside the string and its names); muted frames
   keep function names and the built-ins they call; `//# sourceURL=` is not supported.
   `on*` attributes: done. The tokenizer records the value start of `on*`
-  attributes (`Tokenizer::record_attribute_starts`, document parsing only), the tree builder
+  attributes (`Tokenizer::record_attribute_starts`, only in the host's hooked document parse,
+  not fragments or `DOMParser`), the tree builder
   keeps it for elements it creates from a start tag's own attributes in a `Document` side
   table with the value (`Document::note_attribute_start`/`attribute_start`; writes, removals
   and freeing forget entries, at most 65536), `materialize` puts it in `HandlerValue::Raw`, and
@@ -2724,7 +2725,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   spanning the whole body (`wraps_whole_body`); breakout bodies keep the `Function` result.
   Tests: `lode-html/tests/attribute_starts.rs`, `lode-js/tests/function_origins.rs`,
   `lodestone/tests/script_sources.rs`, `dom_events.rs`, `iframe_scripts.rs`. Remaining:
-  columns after a character reference in the value are off by the reference's length; a
+  columns after a character reference in the value are off by the reference's length (and a
+  `&#10;` shifts the lines after it); a
   line-1 value left of column 33 is not located; `toString` of a located handler shows the
   wrapper's text with the padding (was `function anonymous() { [native code] }`); `import()`
   in a located handler resolves against the document base even when it was compiled from a
