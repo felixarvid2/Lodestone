@@ -86,8 +86,9 @@
 //! only among frames the link's document may navigate (HTML "familiar with"): the frame itself,
 //! its ancestors and descendants, and frames whose document is same-origin with the link's;
 //! a name that finds another frame does nothing. An ancestor frame (by `_parent` or by name;
-//! the view keeps its own rules) is navigated only from a document same-origin with it, as in
-//! Chrome, so a cross-origin frame cannot replace the frame that embeds it. Navigating a frame sets its
+//! the view keeps its own rules) is navigated only from a document same-origin with it (stricter
+//! than Chrome, which also allows it when an ancestor of that frame is same-origin with the
+//! source), so a cross-origin frame cannot replace the frame that embeds it. Navigating a frame sets its
 //! source to the link's URL (fragment dropped) until the iframe's own `src`/`srcdoc` changes; the next
 //! synchronisation loads it exactly like a first load (every check above, the caps, the
 //! recursion guard; the referrer is the link's: its document's URL and `referrerpolicy`, none

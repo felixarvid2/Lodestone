@@ -2915,6 +2915,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `a_script_a_frame_inserts_cannot_reach_the_page_globals` failed about half the time on a
   loaded machine (one page timer raced the frame's); the page now looks on an interval and the
   test waits for a look after the frame's script.
+  From the review of the image reuse checks: an `<img>` that joins a fetch still in flight is
+  checked against its first URL only (the worker checks each redirect hop when it happens, so
+  only a hop that passed before a late `<meta>` slips through; recheck the joiners' hops in
+  `apply`); `PageImages::reuse_allowed` runs the embedder's `ResourcePolicy`, which may be slow,
+  on the main thread for every reuse; ancestor frame navigation is stricter than Chrome (a
+  frame same-origin with the page cannot navigate its cross-origin parent frame).
 - [x] (claude session) Make starting a script context cheaper. Each context parses the
   bindings' JavaScript (about 180 KB, growing with each bindings task) when it starts, in
   every frame and every build. Debug builds now optimize the parser (see the `Cargo.toml`

@@ -710,8 +710,9 @@ impl View {
             }
         };
         // An ancestor frame (not the view) only when its document is same-origin with the
-        // source's (Chrome's `CanNavigate`): a cross-origin frame cannot navigate the frame
-        // that embeds it, by `_parent` or by name.
+        // source's (stricter than Chrome's `CanNavigate`, which also accepts a same-origin
+        // ancestor of the target): a cross-origin frame cannot navigate the frame that embeds
+        // it, by `_parent` or by name.
         if let Some(dest) = &dest
             && path.starts_with(dest)
             && dest.as_slice() != path

@@ -1280,8 +1280,8 @@ the link's document is familiar with: the frame itself, an ancestor or descendan
 whose current document is same-origin with the link's (opaque origins match only themselves); a
 name that finds any other frame does nothing, so a cross-origin frame (an ad) cannot replace
 another frame of the page by name. An ancestor frame (by `_parent` or by name; the view keeps
-the `_top` rules above) is navigated only from a document same-origin with it, as Chrome's
-`CanNavigate` does, so a cross-origin frame cannot replace the frame that embeds it either. A sandboxed frame submits forms only with `allow-forms`
+the `_top` rules above) is navigated only from a document same-origin with it (stricter than
+Chrome's `CanNavigate`, which also accepts a same-origin ancestor of that frame), so a cross-origin frame cannot replace the frame that embeds it either. A sandboxed frame submits forms only with `allow-forms`
 (inherited like the other tokens; without it a click or key on a submit button validates
 nothing and fires no `submit` event, a script's `requestSubmit()` fires its own event in the
 frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`), and its submissions follow the link rules above
