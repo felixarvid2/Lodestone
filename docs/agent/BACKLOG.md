@@ -2871,8 +2871,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   them (tests in `tests/http_images.rs` and the `images` unit tests). The waits of sheets and
   images run on the pump's clock only: a refusal is stamped by the first pump that sees it (no
   `Instant::now()`), so an embedder clock that differs from real time moves nothing (unit tests
-  with a pump clock an hour ahead, and `a_page_image_fails_when_the_pool_stays_full_past_the_pump_clock_deadline`). A mutation kind the dirty set does
-  not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
+  with a pump clock an hour ahead, and
+  `a_page_image_fails_when_the_pool_stays_full_past_the_pump_clock_deadline`). Not tested end
+  to end: a frame image reaching the deadline, and the hub wake of a refusal made during a
+  rendering update. Open: fonts the full queue refuses still fail (see above). A mutation kind
+  the dirty set does not know (canvas, fonts, editing) also sets its sheet bit, so such a mutation in a frame
   collects its sheets again and drops its layout cache. A `:hover` rule a frame script adds does
   not apply to the element already under the pointer until it moves. Setting `base.href` from a
   script has no effect (only `setAttribute('href', ...)` does).

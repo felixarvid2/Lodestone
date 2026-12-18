@@ -1433,10 +1433,11 @@ Caps (a frame over a cap stays empty; no request is made for it):
   (`net::MAX_POOL_WAIT`, 10 s from the first pump after a refusal with no job of theirs accepted
   since, until the queue drains), after which all of them fail at once, whatever their number.
   Both are measured on the clock the embedder passes to `View::pump` only. Each new submission
-  is a new job: the URL policy (mixed content), the document's CSP, the embedder's policy for
-  the URL and every redirect hop and the referrer are decided again on the worker for the same
-  document; nothing is reused from the refused job. `View::stop` drops waiting fetches like
-  queued ones. A font source the full queue refuses is not retried: the rule tries its next
+  is a new job: the queue entry keeps only what any queued fetch keeps (the URL, its
+  mixed-content upgrade and the Referrer Policy chosen at the first lookup), and the URL policy
+  on that URL, the document's CSP and the embedder's policy for the URL and every redirect hop
+  and the referrer are decided again on the worker for the same document. `View::stop` drops
+  waiting fetches like queued ones. A font source the full queue refuses is not retried: the rule tries its next
   source (or, refused from the queue, at a later font update) and fails when none is left.
   A frame's sheet the resource policy blocks (its CSP included), on the embedder thread at the
   build or on a worker, is reported with `ViewEvent::ResourceBlocked` (destination `Style`,
