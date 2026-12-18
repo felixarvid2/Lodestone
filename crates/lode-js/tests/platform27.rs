@@ -427,6 +427,21 @@ fn intl_locale_lists_and_formatter_slots_are_bounded() {
 }
 
 #[test]
+fn regression_dom_exception_strings() {
+    check(
+        r###"
+const e=new DOMException("\ud800","a\udfff");
+ok(e.message.length===1&&e.message.charCodeAt(0)===0xd800&&e.name==="a\udfff","UTF-16");
+for(const [k,v] of [["DOMSTRING_SIZE_ERR",2],["NO_DATA_ALLOWED_ERR",6],["VALIDATION_ERR",16]]){
+    const desc=Object.getOwnPropertyDescriptor(DOMException,k);
+    ok(desc.enumerable&&!desc.configurable&&!desc.writable&&desc.value===v&&e[k]===v,k);
+}
+ok(new DOMException("","ValidationError").code===0&&new DOMException("","AbortError").code===20,"codes");
+"###,
+    );
+}
+
+#[test]
 fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
     check(
         r###"
