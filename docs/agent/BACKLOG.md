@@ -2386,10 +2386,17 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   button submission with an invalid control is blocked unless the form has `novalidate` or the
   submitter has `formnovalidate`, and focus moves to the first invalid control (a `ViewEvent`
   reports the message). Update the `submit.rs` docs. Selector and `lodestone` submission tests.
-- [ ] `autofocus` (the first `autofocus` element in document order gets focus after load if nothing
+- [x] `autofocus` (the first `autofocus` element in document order gets focus after load if nothing
   else has focus, including inside a focused `<dialog>` later) and `accesskey` (Alt+key, or
   Alt+Shift+key, focuses or activates the element; documented which modifiers). `lodestone` keyboard
   tests.
+  Done: load autofocus skips inert, disabled, hidden, `display: none`, `visibility: hidden`,
+  box-less, template and frame-focused cases and runs once per page (an open dialog's element is
+  focused at load; `show()` / `showModal()` focus the dialog's `autofocus` descendant later);
+  `accesskey` matches a single-character token case-insensitively with Alt or Alt+Shift (Ctrl+Alt
+  on macOS), focuses a focusable match, then dispatches a cancelable primary `click` and activates
+  a link, label, button, checkbox/radio or summary (no Space insertion into a text field); inert
+  and template contents are skipped, frame documents are not searched. 10 keyboard tests.
 - [x] `outline-style: auto` (a focus-ring style: two pixels in the UA focus colour, following
   `border-radius`) and `:focus-visible` using it in the UA sheet for keyboard focus. Pixel tests.
   Done: `BorderStyle::Auto` parses and serializes as `auto`; paint draws it as a 2 px solid

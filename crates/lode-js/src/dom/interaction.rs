@@ -153,15 +153,3 @@ pub(super) fn install(
         .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
     Ok(ops)
 }
-
-// The layer driver needs the permissions binding, which uses the editing
-// operations. Save the original click stand-in once the three are present.
-pub(super) fn connect_click(ctx: &mut Context, ops: &JsValue) -> JsResult<()> {
-    ops.as_object()
-        .ok_or_else(super::illegal)?
-        .get(boa_engine::js_string!("connectClick"), ctx)?
-        .as_callable()
-        .ok_or_else(super::illegal)?
-        .call(&JsValue::undefined(), &[], ctx)?;
-    Ok(())
-}

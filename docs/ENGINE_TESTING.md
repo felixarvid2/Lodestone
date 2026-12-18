@@ -126,6 +126,14 @@ Run `cargo test -p lodestone --test script_storage --test script_fetch` for orig
 cookie visibility, asynchronous requests, cancellation, CSP, CORS and preflights. The HTTP
 transport tests in `lode-net` with `http-client` use loopback sockets.
 
+### Keyboard input and focus
+
+Run `cargo test -p lodestone --test keyboard` for scrolling keys, Tab and Shift+Tab focus
+order, `:focus` / `:focus-visible` / `:focus-within`, the UA focus ring, autofocus after load
+(including a dialog shown later), access keys and Enter on links. Scripted cases run on a thread
+with a 256 MiB stack. `cargo test -p lodestone --test iframes_keyboard` covers keys and focus
+inside frames.
+
 ### CSS transitions and time
 
 Transitions are timed only by the `now` given to `View::pump`, never by the clock, so their

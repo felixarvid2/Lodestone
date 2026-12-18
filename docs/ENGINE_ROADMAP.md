@@ -2153,9 +2153,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   focusable element or clears focus. `:focus-visible` (keyboard only) gets a UA ring (`outline:
   2px auto #1A73E8; outline-offset: 1px`, painted as a two-pixel focus ring in the UA focus
   colour following `border-radius`). Enter on a focused link activates it like a click
-  (Ctrl/Meta+Enter: new view). No
+  (Ctrl/Meta+Enter: new view). `autofocus` takes the first focusable, shown element with a box
+  in the page document's tree order after load if nothing else has focus (once per page; a
+  closed `<dialog>` hides its `autofocus` element, and `show()` / `showModal()` focus the first
+  `autofocus` descendant later). `accesskey` with Alt+key (Ctrl+Alt+key on macOS) or
+  Alt+Shift+key focuses the first match in the page document (not inert or in template contents; tree order,
+  space-separated tokens, case-insensitive) and runs a primary click (cancelable), then its
+  activation (link, label, button, checkbox / radio, summary). No
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
-  `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
+  `autofocus` and `accesskey` in a frame's document, `accesskey` with other modifiers,
+  `target` names other than `_blank` (the `target` of `<base>` is ignored),
   `rel=noopener`, OS drags, touch, context menus. Event dispatch to scripts: see the scripting entries (J3).
   Downloads: **Implemented** (`crates/lodestone/src/download.rs`). A document response with `Content-Disposition:
   attachment` (HTML too; `inline` is ignored), or of a type the engine cannot render (the old `NotRenderable`

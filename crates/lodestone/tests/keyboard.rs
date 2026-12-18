@@ -57,6 +57,52 @@ fn ctrl() -> Modifiers {
     }
 }
 
+/// The access key modifiers: Alt, with Ctrl+Alt on macOS (Option alone types characters).
+fn access() -> Modifiers {
+    Modifiers {
+        alt: true,
+        ctrl: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    }
+}
+
+/// Runs `body` on a thread with a 256 MiB stack for the JavaScript parser and VM.
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("spawn the script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn settle(v: &mut View) -> Vec<ViewEvent> {
+    v.pump(std::time::Instant::now());
+    v.drain_events()
+}
+
+/// A view with scripting on, settled after its load.
+fn scripted_view(html: &str) -> View {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = engine.create_view(config(), Box::new(AllowAll));
+    v.load_html(html, Url::parse("https://example.test/dir/page").unwrap());
+    let _ = settle(&mut v);
+    v
+}
+
+fn console(events: &[ViewEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn pixel(v: &mut View, x: usize, y: usize) -> [u8; 3] {
     let f = v.render();
     let i = (y * f.width as usize + x) * 4;
@@ -230,6 +276,54 @@ fn a_new_document_starts_without_focus() {
     assert!(!v.has_focus());
 }
 
+// ---- autofocus ----
+
+#[test]
+fn autofocus_focuses_the_first_focusable_element_in_document_order() {
+    let html = "<!DOCTYPE html><style>body{margin:0}input,button{display:block;height:20px}</style>\
+        <button id=off autofocus disabled></button>\
+        <div inert><input id=inert autofocus></div>\
+        <input id=none autofocus style=display:none>\
+        <input id=vis autofocus style=visibility:hidden>\
+        <template><input id=template autofocus></template>\
+        <input id=one autofocus tabindex=5>\
+        <button id=two autofocus tabindex=1></button>";
+    let v = view(html);
+    assert_eq!(focused(&v), "one", "document order, not tabindex order");
+}
+
+#[test]
+fn autofocus_runs_inside_an_open_dialog_but_not_a_closed_one() {
+    let v = view("<!DOCTYPE html><dialog open><input id=in autofocus></dialog>");
+    assert_eq!(focused(&v), "in");
+    let v = view("<!DOCTYPE html><dialog><input id=in autofocus></dialog>");
+    assert!(!v.has_focus(), "a closed dialog hides its contents");
+}
+
+#[test]
+fn autofocus_keeps_focus_that_another_element_already_has() {
+    big_stack(|| {
+        let v = scripted_view(
+            "<!DOCTYPE html><p id=p tabindex=0></p><input id=a autofocus>\
+             <script>document.getElementById('p').focus()</script>",
+        );
+        assert_eq!(focused(&v), "p");
+    });
+}
+
+#[test]
+fn autofocus_waits_for_a_dialog_that_is_shown_modal_later() {
+    big_stack(|| {
+        let mut v = scripted_view(
+            "<!DOCTYPE html><style>body{margin:0}input{display:block;height:20px}</style>\
+             <input id=out autofocus><dialog><input id=in autofocus></dialog>",
+        );
+        assert_eq!(focused(&v), "out");
+        v.evaluate_script("document.querySelector('dialog').showModal()");
+        assert_eq!(focused(&v), "in");
+    });
+}
+
 // ---- pointer focus ----
 
 #[test]
@@ -353,6 +447,33 @@ impl EmbedderDelegate for Recorder {
     }
 }
 
+fn scripted_nav_view(html: &str) -> (View, Log) {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mock = MockFetcher::new();
+    mock.respond(
+        "https://example.test/next",
+        200,
+        &[("Content-Type", "text/html")],
+        b"<title>Next</title><p>next</p>",
+    );
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = engine.create_view_with(
+        config(),
+        ViewServices {
+            delegate: Box::new(Recorder(Rc::clone(&log))),
+            fetcher: Some(Arc::new(mock)),
+            policy: None,
+        },
+    );
+    v.load_html(html, Url::parse("https://example.test/dir/page").unwrap());
+    log.borrow_mut().clear();
+    let _ = settle(&mut v);
+    (v, log)
+}
+
 fn nav_view(html: &str) -> (View, Log) {
     let log = Rc::new(RefCell::new(Vec::new()));
     let mock = MockFetcher::new();
@@ -453,6 +574,155 @@ fn ctrl_enter_and_target_blank_ask_for_a_new_view() {
                 disposition: OpenDisposition::NewForegroundView
             })
     );
+}
+
+// ---- accesskey ----
+
+#[test]
+fn accesskey_focuses_with_alt_and_alt_shift_only() {
+    let html = "<!DOCTYPE html><style>body{margin:0}input,button{display:block;height:20px}</style>\
+        <button id=first accesskey='Z x'></button>\
+        <input id=second accesskey=z>";
+    let mut v = view(html);
+    key(&mut v, Key::Char('z'));
+    assert!(!v.has_focus(), "a plain key is not an access key");
+    let mut wrong = access();
+    wrong.ctrl = !cfg!(target_os = "macos");
+    key_with(&mut v, Key::Char('z'), wrong);
+    assert!(
+        !v.has_focus(),
+        "the platform's non-access modifier is ignored"
+    );
+    key_with(&mut v, Key::Char('z'), access());
+    assert_eq!(focused(&v), "first", "case-insensitive, in document order");
+    // A second view: Alt+Shift matches too and the list is white-space separated.
+    let mut v = view(html);
+    let mut shifted = access();
+    shifted.shift = true;
+    key_with(&mut v, Key::Char('X'), shifted);
+    assert_eq!(focused(&v), "first");
+    let mut v = view(html);
+    key_with(&mut v, Key::Char('z'), shifted);
+    assert_eq!(focused(&v), "first");
+}
+
+#[test]
+fn accesskey_activates_controls_without_typing_a_space() {
+    let html = "<!DOCTYPE html><style>body{margin:0}input,button{display:block;height:20px}</style>\
+        <input id=text accesskey=t value=ab>\
+        <input id=check type=checkbox accesskey=c>\
+        <label id=l for=check accesskey=l>pick</label>";
+    let mut v = view(html);
+    let text = v.mutate(|e| e.element_by_id("text")).unwrap().unwrap();
+    let check = v.mutate(|e| e.element_by_id("check")).unwrap().unwrap();
+    key_with(&mut v, Key::Char('t'), access());
+    assert_eq!(focused(&v), "text");
+    assert_eq!(
+        v.form_value(text).as_deref(),
+        Some("ab"),
+        "an access key does not type a space into the field"
+    );
+    key_with(&mut v, Key::Char('c'), access());
+    assert_eq!(focused(&v), "check");
+    assert_eq!(v.is_checked(check), Some(true));
+    // A label activates its control, which takes the focus and toggles.
+    key_with(&mut v, Key::Char('l'), access());
+    assert_eq!(v.is_checked(check), Some(false));
+    assert_eq!(focused(&v), "check");
+}
+
+#[test]
+fn accesskey_activates_links_and_submit_buttons() {
+    let html = "<!DOCTYPE html><style>body{margin:0}a,button{display:block;height:20px}</style>\
+        <a id=link href=/next accesskey=q>next</a>\
+        <form action=/next><button id=go accesskey=s>go</button></form>";
+    let (mut v, log) = nav_view(html);
+    key_with(&mut v, Key::Char('q'), access());
+    assert_eq!(
+        *log.borrow(),
+        vec![(
+            "https://example.test/next".to_string(),
+            NavigationCause::LinkClick
+        )]
+    );
+    let (mut v, log) = nav_view(html);
+    key_with(&mut v, Key::Char('s'), access());
+    assert_eq!(
+        *log.borrow(),
+        vec![(
+            "https://example.test/next?".to_string(),
+            NavigationCause::FormSubmit
+        )]
+    );
+}
+
+#[test]
+fn accesskey_dispatches_a_cancelable_click_with_scripting_on() {
+    big_stack(|| {
+        let html = "<!DOCTYPE html><template><button accesskey=t onclick=\"console.log('template')\">t</button></template>\
+            <a id=l href=/next accesskey=q>next</a><script>\
+            document.getElementById('l').addEventListener('click',e=>console.log('click'));\
+            </script>";
+        let (mut v, log) = scripted_nav_view(html);
+        key_with(&mut v, Key::Char('q'), access());
+        let events = settle(&mut v);
+        assert_eq!(console(&events), ["click"]);
+        assert_eq!(
+            *log.borrow(),
+            vec![(
+                "https://example.test/next".to_string(),
+                NavigationCause::LinkClick
+            )]
+        );
+        let html = "<!DOCTYPE html><a id=l href=/next accesskey=q>next</a><script>\
+            document.getElementById('l').addEventListener('click',e=>e.preventDefault());\
+            </script>";
+        let (mut v, log) = scripted_nav_view(html);
+        key_with(&mut v, Key::Char('q'), access());
+        let _ = settle(&mut v);
+        assert!(log.borrow().is_empty(), "a canceled click stops the link");
+    });
+}
+
+#[test]
+fn accesskey_skips_inert_elements_while_a_modal_dialog_is_open() {
+    big_stack(|| {
+        let mut v = scripted_view(
+            "<!DOCTYPE html><button id=out accesskey=x onclick=\"console.log('out')\">out</button>\
+             <dialog><button id=in accesskey=x onclick=\"console.log('in')\">in</button></dialog>",
+        );
+        key_with(&mut v, Key::Char('x'), access());
+        assert_eq!(console(&settle(&mut v)), ["out"]);
+        v.evaluate_script("document.querySelector('dialog').showModal()");
+        let _ = settle(&mut v);
+        key_with(&mut v, Key::Char('x'), access());
+        assert_eq!(console(&settle(&mut v)), ["in"]);
+        assert_eq!(focused(&v), "in");
+    });
+}
+
+#[test]
+fn accesskey_activates_a_summary_and_honors_a_canceled_click() {
+    big_stack(|| {
+        let mut v = scripted_view(
+            "<!DOCTYPE html><details id=d><summary id=s accesskey=s>more</summary>\
+             <p>text</p></details>",
+        );
+        key_with(&mut v, Key::Char('s'), access());
+        v.evaluate_script(
+            "console.log(document.getElementById('d').open,document.activeElement.id)",
+        );
+        assert_eq!(console(&settle(&mut v)), ["true s"]);
+        let mut v = scripted_view(
+            "<!DOCTYPE html><input id=c type=checkbox accesskey=c><script>\
+             document.getElementById('c').addEventListener('click',e=>e.preventDefault());\
+             </script>",
+        );
+        let check = v.mutate(|e| e.element_by_id("c")).unwrap().unwrap();
+        key_with(&mut v, Key::Char('c'), access());
+        assert_eq!(focused(&v), "c");
+        assert_eq!(v.is_checked(check), Some(false), "the click was canceled");
+    });
 }
 
 // ---- scrolling focus into view ----

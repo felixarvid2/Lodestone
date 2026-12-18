@@ -26,6 +26,20 @@
 //!   and makes it match `:focus-visible`; pointer focus does not.
 //! - The first `summary` of a `details` is focusable too; Enter and Space on it toggle it (see the
 //!   `details` module).
+//! - **Autofocus**: after a load, if no element of the page or of a frame's document has focus,
+//!   the first focusable element in the page document's tree order with an `autofocus`
+//!   attribute that is shown and has a box takes focus, once per page. A closed `<dialog>` hides
+//!   its contents, so its `autofocus` element waits until the dialog is shown later (the dialog
+//!   bindings focus its first `autofocus` descendant on `show()` and `showModal()`). A frame
+//!   document's own `autofocus` elements are not processed.
+//! - **Access keys**: Alt + key (`Ctrl+Alt` + key on macOS, where Option types characters), or
+//!   Alt+Shift + key, on the page document finds the first element in tree order that is not
+//!   inert or in template contents and whose `accesskey` attribute has the key as a
+//!   space-separated token (case-insensitive). It takes
+//!   focus if it is focusable, then runs a synthetic primary `click`: a listener can cancel it,
+//!   else the element activates (a link follows, a label or button activates its control or
+//!   form, a checkbox or radio toggles, a summary toggles its `details`). Other modifiers and
+//!   plain keys are ignored, and frame documents are not searched.
 //! - **Enter** on a focused `a[href]` activates it like a click (same followable schemes,
 //!   delegate and policy path; Ctrl or Meta gives [`crate::ViewEvent::OpenInNewViewRequested`]).
 //!   In a frame's document the same goes through the frame's link rules and `target` (see the
@@ -42,9 +56,10 @@
 //! (`lode_css::FOCUS_RING_COLOR`) following `border-radius`. No
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
 //! Form controls (`input`, `textarea`, `select`, `button`) are focusable too. Not done:
-//! `accesskey`, focus following a removed element, `tabindex` on scroll containers
-//! (as focus targets), arrow-key navigation between focusable elements, and selection in a
-//! frame's document (Ctrl or Meta + A selects all of it, + C copies it).
+//! focus following a removed element, `tabindex` on scroll containers (as focus targets),
+//! arrow-key navigation between focusable elements, `autofocus` and `accesskey` in a frame's
+//! document, and selection in a frame's document (Ctrl or Meta + A selects all of it, + C
+//! copies it).
 
 use std::collections::{HashMap, HashSet};
 
@@ -92,6 +107,7 @@ pub(crate) fn tabindex(doc: &Document, node: NodeId) -> Option<i32> {
 /// Whether `node` is an element that can take focus.
 pub(crate) fn focusable(doc: &Document, node: NodeId) -> bool {
     if doc.inert(node)
+        || doc.in_template_contents(node)
         || lode_dom::forms::is_disabled(doc, node)
         || doc.element(node).is_some_and(|e| {
             lode_dom::forms::input_type(e) == Some(lode_dom::forms::InputType::Hidden)
@@ -286,7 +302,7 @@ impl View {
             && modifiers.alt
             && !modifiers.meta
             && modifiers.ctrl == cfg!(target_os = "macos")
-            && self.access_key(c)
+            && self.access_key(c, modifiers)
         {
             return;
         }

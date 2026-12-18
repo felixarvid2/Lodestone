@@ -57,6 +57,12 @@ fn interactive(doc: &Document, n: NodeId) -> bool {
     }
 }
 
+/// The `details` that a click on element `node` toggles through a real `summary`: `None`
+/// inside interactive content or outside any summary.
+pub(crate) fn summary_details(doc: &Document, node: NodeId) -> Option<NodeId> {
+    summary_click(doc, node)
+}
+
 /// The `details` that a click on element `t` toggles through a real `summary`: `None` inside
 /// interactive content or outside any summary.
 fn summary_click(doc: &Document, t: NodeId) -> Option<NodeId> {
