@@ -736,6 +736,55 @@ fn showing_an_element_during_its_display_transition_reverses_to_shown() {
 }
 
 #[test]
+fn a_hide_reversed_half_way_with_a_resize_reverses_smoothly() {
+    // Shown again half way: by a mutation, by a mutation and a resize (styled outside a pump),
+    // or by the resize itself (a `@media` rule shows it in the full restyle). The opacity goes
+    // back from where it was (shortened); the element never leaves the flow.
+    for how in ["mutation", "mutation and resize", "resize"] {
+        let mut v = load(
+            "<style>body{margin:0}.x{height:50px;background:rgb(255,0,0);\
+             transition:display 1s allow-discrete, opacity 1s linear}\
+             .x.h{display:none;opacity:0}\
+             @media (max-width:190px){.x.h.m{display:block;opacity:1}}</style>\
+             <div id=a class=x></div><div style='height:50px;background:rgb(0,0,255)'></div>",
+            false,
+        );
+        let t0 = Instant::now();
+        v.pump(t0);
+        set_class(&mut v, "a", if how == "resize" { "x h m" } else { "x h" });
+        v.pump(t0);
+        v.pump(t0 + ms(500));
+        assert!(near(px(&v.render(), 10, 10), [255, 128, 128, 255]));
+        if how != "resize" {
+            set_class(&mut v, "a", "x");
+        }
+        if how != "mutation" {
+            v.resize(ViewConfig {
+                width: 180,
+                height: 200,
+                scale_factor: 1.0,
+            });
+        }
+        v.pump(t0 + ms(500));
+        assert!(
+            near(px(&v.render(), 10, 10), [255, 128, 128, 255]),
+            "{how}: {:?}",
+            px(&v.render(), 10, 10)
+        );
+        v.pump(t0 + ms(750));
+        assert!(
+            near(px(&v.render(), 10, 10), [255, 64, 64, 255]),
+            "{how}: {:?}",
+            px(&v.render(), 10, 10)
+        );
+        assert!(near(px(&v.render(), 10, 60), [0, 0, 255, 255]));
+        let status = v.pump(t0 + ms(1000));
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+        assert_eq!(status.next_wakeup, None);
+    }
+}
+
+#[test]
 fn a_display_transition_declared_only_by_the_hiding_style_fades() {
     let mut v = load(
         "<style>body{margin:0} .x{height:50px;background:rgb(255,0,0)}\
