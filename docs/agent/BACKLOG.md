@@ -2831,12 +2831,21 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   creator's own store only, take the creator's origin (opaque stays opaque) and inherit its
   CSP, be checked under `worker-src` -> `child-src` -> `script-src` -> `default-src` with
   `blob:` only by an explicit scheme source, and fire an error event (no run) for a revoked,
-  foreign or forged URL. Also remaining:
-  navigation of a frame to a `blob:` URL by a link or form of the
-  document that owns the blob (links and forms do not follow `blob:`, and a frame navigation
-  does not record the document that started it, so the frame loader takes `blob:` only from
-  the iframe's attribute; supporting it needs the initiator on the navigation and a check
-  that it is the embedding document). Image fetches after `View::stop`: not reproduced. A test now counts transport
+  foreign or forged URL. Frame navigation to `blob:` by a link or form (claude session):
+  done. A frame navigation records the document that started it (the page, or the frame
+  document whose link or form it is). A link with a frame `target`, a link inside the frame
+  and a `GET` form into a frame resolve the URL when the navigation starts, in that
+  document's own store for its origin, under its `frame-src` (`blob:` only by an explicit
+  source) and the embedder's policy; the embedding document's policy is checked again when
+  the frame loads. The frame document inherits from the starting document as
+  `<iframe src=blob:>` does (origin, opaque under a sandbox without `allow-same-origin`, CSP,
+  Referrer Policy, base). A `GET` form goes to the action URL as it is (no query); a `POST`
+  is refused. The view never goes to `blob:` (no target, `_top`, `_blank`, Ctrl or middle
+  click: nothing; a form: `UnsupportedScheme`). Tests: `blob_frame_navigation.rs`, and
+  `blob_frames.rs` `a_link_navigates_a_frame_to_a_blob_url_but_never_the_view` (it replaces
+  `links_never_navigate_a_frame_to_a_blob_url`, which pinned the old behaviour). Left:
+  `<a download href=blob:>` is not a download; hit tests and the context menu now report
+  `blob:` links (opening one in a new view fails like any top-level `blob:` load). Image fetches after `View::stop`: not reproduced. A test now counts transport
   starts across a stop with running and queued fetches (more images than the workers, and a
   CSS background) in a page and in a frame, then pumps, paints, resizes and lets the late
   answers in: nothing starts again (`http_images.rs`
@@ -2876,6 +2885,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   checks no sheet: a frame never requests a `<link>` added after its build (it asserts that).
   A `<meta>` applies to an image inserted earlier in the same task too (its load starts at the
   next rendering update). Fonts share the wrapper but have no test of their own.
+  Done (claude session): the image cache no longer shows an image already decoded for a new
+  `<img>` (or a background first looked up) once a late `<meta>` `img-src` refuses its URL;
+  the policy in force is asked as for a fetch, and the block is reported once per URL
+  (`csp_late_meta.rs` `a_late_meta_csp_blocks_a_cached_image_for_a_new_element`). An image
+  already shown, and a background URL looked up before, stay.
   Seen while testing: `iframe_scripts.rs`
   `a_script_a_frame_inserts_cannot_reach_the_page_globals` failed about half the time on a
   loaded machine (one page timer raced the frame's); the page now looks on an interval and the

@@ -810,8 +810,9 @@ documents is not consulted, by design).
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
   `blob:`, other `about:`) is blocked. The image, script and font loaders, the sheet cache
-  and the frame loader (an `<iframe>`'s own `src` only) alone resolve `blob:` URLs, in the
-  document's own store, without `check_request` (see `blob:` URLs below).
+  and the frame loader (an `<iframe>`'s own `src`, or a link or form that targets a frame)
+  alone resolve `blob:` URLs, in the document's own store, without `check_request` (see
+  `blob:` URLs below).
 - Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
   count, so `http://host:25/` is blocked).
 - Non-canonical URLs: a URL whose serialization parses to a different URL (the `url` crate is
@@ -1192,8 +1193,9 @@ that report-only policies never require or refuse.
 An `<iframe>` document is untrusted input like any page. It goes through the same URL policy as
 other loads (`check_request` with `Destination::Frame`: scheme allowlist, bad ports, `file:` only
 from a `file:` document, blockable mixed content, canonical URLs; `data:` and `about:blank` are
-allowed, `about:srcdoc`, `javascript:` and the rest are not; a `blob:` `src` skips it and
-resolves only in the embedding document's own store, see "`blob:` URLs"), then the page's CSP (`frame-src`,
+allowed, `about:srcdoc`, `javascript:` and the rest are not; a `blob:` URL skips it and
+resolves only in the store of the embedding document, or of the document whose link or form
+navigated the frame, see "`blob:` URLs"), then the page's CSP (`frame-src`,
 else `child-src`, else `default-src`, run by the wrapped `ResourcePolicy`, so it also covers every
 redirect hop) and the embedder's `ResourcePolicy` (asked with `Destination::Frame`). A blocked
 load makes no request. A `srcdoc` or `about:blank` frame keeps its parent's URL for policy checks,
@@ -1258,7 +1260,9 @@ removed in the same task with no script check in between is never seen). The par
 subresource loads (images, sheets, fonts) and `frame-src` checks use the same policy in force:
 its wrapped resource policy reads it from a shared cell that is swapped when a `<meta>` makes it
 stricter, so a check made after the swap uses it (a load the next rendering update starts, a
-queued load a worker checks late, a redirect hop; a request already sent is not stopped). Inline `<style>`, `style` attributes and `form-action` still
+queued load a worker checks late, a redirect hop; a request already sent is not stopped). An image
+already decoded for the same URL is shown for a new `<img>` (or a background first looked up)
+only if the policy in force still allows it, as a fetch would be checked. Inline `<style>`, `style` attributes and `form-action` still
 follow the build-time policy. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
 the flags. A link in a sandboxed frame (HTML "allowed by sandboxing to navigate") navigates only
 the frame itself or a descendant; `_top`, and `_parent` of a frame of the page, need
@@ -1943,6 +1947,22 @@ document. Rules:
   `src`, of a revoked URL stays empty. The recursion guard sees the `blob:` URL. A
   `#fragment` link inside a `blob:` document only scrolls it (as in `srcdoc`), although it
   resolves against the creator's base.
+- Frame navigation to `blob:` by a link or form (`View::navigate_frame`,
+  `lodestone::frames::BlobNav`): a link (`<a target>` naming a frame, or a link inside the
+  frame) or a `GET` form whose target is a frame may name a `blob:` URL. The navigation
+  records the document that started it (the page or a frame document). When it starts, the
+  URL is checked against that document's CSP in force (`frame-src`, else `child-src`, else
+  `default-src`, `blob:` only by an explicit scheme source) and the embedder's policy, and
+  resolved in that document's own store for its origin; the entry is taken then, so a later
+  revocation does not undo it. When the frame loads, the embedding document's policy is
+  checked too. A refusal by either is a block; a revoked, foreign or forged URL empties the
+  frame like a network error. The new document inherits from the document that started the
+  navigation (origin, opaque under a sandbox without `allow-same-origin`, CSP, Referrer
+  Policy, policy URL, base), as `<iframe src=blob:>` does from its owner. A `GET` form goes
+  to its action URL as it is (no query is added, as for `data:`); a `POST` is refused. The
+  view itself never goes to `blob:`: a link without a frame target, `_blank`, Ctrl or a
+  middle click does nothing, and such a form is refused (`UnsupportedScheme`). Script
+  navigation of a frame (`location`) is not supported at all.
 - Navigation: links and forms never follow `blob:` (`followable` allows `http(s)` and
   `file:`, the form planner those and `about:blank`), and a navigation of a frame (a link's `target`, a form) never
   resolves a `blob:` URL (the frame loader takes `blob:` only from the attribute), because a
