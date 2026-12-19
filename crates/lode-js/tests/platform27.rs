@@ -398,6 +398,23 @@ ok(CSS.in(1).add(CSS.px(4)).toSum("px").values[0].value===100,"sum");"###,
     );
 }
 #[test]
+fn regression_rel_supports() {
+    check(
+        r###"
+for(const tag of ["a","area"]){
+    const link=d.createElement(tag),list=link.relList;
+    ok(list.supports("noOpEnEr")&&list.supports("noreferrer")&&!list.supports("stylesheet"),tag);
+    ok(!link.hasAttribute("rel"),"read only");
+}
+const list=d.createElement("link").relList;
+ok(list.supports("STYLESHEET")&&list.supports("modulepreload")&&!list.supports("noopener"),"resource");
+throws("TypeError",()=>list.supports());
+throws("TypeError",()=>a.classList.supports("active"));
+"###,
+    );
+}
+
+#[test]
 fn aria_references_are_scoped_and_notifications_bounded() {
     check(
         r###"
