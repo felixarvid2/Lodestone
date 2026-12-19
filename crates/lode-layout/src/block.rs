@@ -586,6 +586,11 @@ struct Geometry {
     /// The block flow decides this box's block size, so the keywords above apply (not a
     /// flex or grid item, a table box or cell, or a replaced box).
     keyword_block: bool,
+    /// The containing block's height, for `calc-size()` bases, percentages and `stretch`.
+    cb_height: Option<f32>,
+    /// The margins `stretch` subtracts (adjoining ones count 0).
+    stretch_margins: f32,
+    box_sizing: BoxSizing,
     /// The used content height when it is definite.
     specified_height: Option<f32>,
     is_flex: bool,
@@ -634,29 +639,74 @@ impl Geometry {
     /// `fit-content` block size of a block container (its min-content block size is its
     /// max-content block size, CSS Box Sizing 3 §3.2), and therefore also what `min-content`
     /// and `max-content` give there. `max-height` caps the preferred size and then
-    /// `min-height` floors it (CSS 2.1 §10.7).
+    /// `min-height` floors it (CSS 2.1 §10.7). A `calc-size()` uses `content` as the
+    /// `auto`, `min-content`, `max-content` and `fit-content` basis (and the stretch-fit size,
+    /// minus margins and edges, for `stretch`), then evaluates its calculation.
     fn keyword_height(&self, height: f32, content: f32) -> f32 {
         if !self.has_intrinsic_height() {
             return height;
         }
         let content = finite(content);
-        let mut h = if self.height_kw.is_intrinsic() {
-            self.clamp_h(content)
-        } else {
-            height
+        let mut h = match &self.height_kw {
+            SizeKeyword::CalcSize(c) => self
+                .calc_size_height(c, content)
+                .map_or_else(|| self.clamp_h(content), |v| self.clamp_h(v)),
+            kw if kw.is_intrinsic() => self.clamp_h(content),
+            _ => height,
         };
         // The maximum applies first and then the minimum, which wins when the two conflict.
-        h = if self.max_h_kw.is_intrinsic() {
-            h.min(content)
-        } else {
-            self.max_h.map_or(h, |m| h.min(m))
+        h = match &self.max_h_kw {
+            SizeKeyword::CalcSize(c) => match self.calc_size_height(c, content) {
+                Some(v) => h.min(v),
+                None => h,
+            },
+            kw if kw.is_intrinsic() => h.min(content),
+            _ => self.max_h.map_or(h, |m| h.min(m)),
         };
-        h = if self.min_h_kw.is_intrinsic() {
-            h.max(content)
-        } else {
-            h.max(self.min_h)
+        h = match &self.min_h_kw {
+            SizeKeyword::CalcSize(c) => match self.calc_size_height(c, content) {
+                Some(v) => h.max(v),
+                None => h.max(self.min_h),
+            },
+            kw if kw.is_intrinsic() => h.max(content),
+            _ => h.max(self.min_h),
         };
         non_negative(h)
+    }
+
+    /// The content-box height of a `stretch` basis in the block axis.
+    fn stretch_height(&self) -> Option<f32> {
+        let base = self.cb_height?;
+        let vedges = self.pt + self.pb + self.bt + self.bb;
+        Some(non_negative(finite(base - self.stretch_margins - vedges)))
+    }
+
+    /// The basis of a `calc-size()` on the block axis, in content-box px; `content` is the
+    /// content's block size.
+    fn calc_size_basis_height(&self, b: &lode_css::CalcSizeBasis, content: f32) -> f32 {
+        match b {
+            lode_css::CalcSizeBasis::Auto
+            | lode_css::CalcSizeBasis::MinContent
+            | lode_css::CalcSizeBasis::MaxContent
+            | lode_css::CalcSizeBasis::FitContent => content,
+            lode_css::CalcSizeBasis::Stretch => self.stretch_height().unwrap_or(content),
+            lode_css::CalcSizeBasis::Length(l) => {
+                let vedges = self.pt + self.pb + self.bt + self.bb;
+                content_size(&lp_to_lpa(l), self.cb_height, vedges, self.box_sizing)
+                    .unwrap_or(content)
+            }
+            lode_css::CalcSizeBasis::CalcSize(inner) => {
+                self.calc_size_height(inner, content).unwrap_or(content)
+            }
+        }
+    }
+
+    /// The content-box height a `calc-size()` gives on the block axis; `None` when a
+    /// percentage in its calculation needs an indefinite containing block height.
+    fn calc_size_height(&self, c: &lode_css::CalcSize, content: f32) -> Option<f32> {
+        let basis = self.calc_size_basis_height(&c.basis, content);
+        let v = c.resolve(self.cb_height, basis)?;
+        Some(non_negative(finite(v)))
     }
 }
 
@@ -738,6 +788,8 @@ fn geometry(
         flow,
         Flow::Normal | Flow::Root | Flow::Float { .. } | Flow::Table { .. }
     );
+    let smt = if adjoin.top { 0.0 } else { mt };
+    let smb = if adjoin.bottom { 0.0 } else { mb };
     let stretch = |kw: &SizeKeyword| -> Option<f32> {
         if !block_flow {
             return None;
@@ -749,8 +801,6 @@ fn geometry(
             }
             _ => return None,
         };
-        let smt = if adjoin.top { 0.0 } else { mt };
-        let smb = if adjoin.bottom { 0.0 } else { mb };
         Some(non_negative(base - smt - smb - vedges))
     };
     let k = &style.size_keywords;
@@ -803,6 +853,9 @@ fn geometry(
         min_h_kw: k.min_height.clone(),
         max_h_kw: k.max_height.clone(),
         keyword_block,
+        cb_height: cb.height,
+        stretch_margins: smt + smb,
+        box_sizing: style.box_sizing,
         specified_height: None,
         is_flex,
         is_grid,
@@ -1950,22 +2003,55 @@ pub(crate) fn keyword_width(
     sizing: BoxSizing,
 ) -> Option<f32> {
     let fit = |limit: f32| finite(c.max.min(c.min.max(limit)));
-    match *kw {
+    match kw {
         SizeKeyword::None => None,
         SizeKeyword::MinContent => Some(c.min),
         SizeKeyword::MaxContent => Some(c.max),
         SizeKeyword::FitContent => avail.map(fit),
         // A percentage of an unknown base (an intrinsic contribution) counts 0, so the result is
         // the min-content width (CSS Box Sizing 3 §5.2.1).
-        SizeKeyword::FitContentLp(ref l) => {
-            Some(fit(
-                content_size(&lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
-            ))
-        }
+        SizeKeyword::FitContentLp(l) => Some(fit(
+            content_size(&lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
+        )),
         // The block-axis stretch keywords are never an inline-axis `width` keyword (the parser
         // rejects `width: stretch` and `width: stretch(...)`), so they act as `auto` here.
         SizeKeyword::Stretch | SizeKeyword::StretchLp(_) => None,
+        SizeKeyword::CalcSize(cs) => calc_size_width(cs, c, avail, base, edges, sizing, 0),
     }
+}
+
+/// A `calc-size()` as a content-box width (CSS Values 5 §10.5): the basis is the keyword
+/// width (with `auto` the available width, or the max-content width in an intrinsic
+/// contribution), `content_size` for a `<length-percentage>`, or a nested `calc-size()`. The
+/// calculation then resolves with `size` standing for the basis, and percentages against
+/// `base` (0 in an intrinsic contribution, CSS Sizing 3 §5.2.1).
+fn calc_size_width(
+    cs: &lode_css::CalcSize,
+    c: Intrinsic,
+    avail: Option<f32>,
+    base: Option<f32>,
+    edges: f32,
+    sizing: BoxSizing,
+    depth: usize,
+) -> Option<f32> {
+    if depth > 8 {
+        return None;
+    }
+    let fit = |limit: f32| finite(c.max.min(c.min.max(limit)));
+    let basis = match &cs.basis {
+        lode_css::CalcSizeBasis::Auto => avail.unwrap_or(c.max),
+        lode_css::CalcSizeBasis::MinContent => c.min,
+        lode_css::CalcSizeBasis::MaxContent => c.max,
+        lode_css::CalcSizeBasis::FitContent => avail.map_or(c.max, fit),
+        // The parser rejects `stretch` as a width basis.
+        lode_css::CalcSizeBasis::Stretch => return None,
+        lode_css::CalcSizeBasis::Length(l) => content_size(&lp_to_lpa(l), base, edges, sizing)?,
+        lode_css::CalcSizeBasis::CalcSize(inner) => {
+            calc_size_width(inner, c, avail, base, edges, sizing, depth + 1)?
+        }
+    };
+    let v = cs.resolve(Some(base.unwrap_or(0.0)), basis)?;
+    Some(non_negative(finite(v)))
 }
 
 /// A box's `width`, `min-width` and `max-width` as content-box sizes (`None`: `auto` / `none`).

@@ -4357,11 +4357,17 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   before-change style was lost: the resize styles outside a pump (no `now`), where a reversed
   transition was measured as not started, so its shortened duration was zero; it is now
   measured at the last frame (see the transitions item).
-- [ ] (tag: calc-size) `interpolate-size` and `calc-size()` as values, without transitions
+- [x] (tag: calc-size) `interpolate-size` and `calc-size()` as values, without transitions
   `interpolate-size: numeric-only | allow-keywords` (inherited) and `calc-size(<basis>, <calc>)`
   in `width`, `height` and their `min-`/`max-` forms, with `size` in the calculation standing for
   the basis (`auto`, `min-content`, `max-content`, `fit-content` or a length). Computed-value
   tests in `lode-css`, layout tests for the used size.
+  Done: `interpolate-size` (inherited, parsed/computed/serialized), `calc-size(<basis>, <calc>)`
+  in width/height and min-/max- (logical sizes included) with `size` as a term of the
+  `<calc-sum>`; length bases and calculations without `size` simplify at computed-value time,
+  keyword bases and `stretch` (block axis) stay `SizeKeyword::CalcSize` and resolve in block
+  layout; nested bases to depth 8. Tests in `lode-css/tests/calc_size.rs` and
+  `lodestone/tests/calc_size.rs`.
 - [ ] (after: calc-size) Transitions to and from sizing keywords via `calc-size()`
   With `interpolate-size: allow-keywords`, transitions between a length and `auto`,
   `min-content`, `max-content` or `fit-content` interpolate through `calc-size()`

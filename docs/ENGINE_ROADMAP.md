@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-19
 
 - **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
@@ -400,6 +400,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). NaN becomes 0 and infinity the largest length where a
   value is used; `calc(1 / 0)` stays invalid. Not supported: trig, `pow()`, `sqrt()`, `hypot()`, `log()`,
   `exp()`.
+- `calc-size()` and `interpolate-size` (CSS Values 5 §10.4, §10.5): **Partial** (values only, without
+  transitions). `calc-size(<basis>, <calc>)` is accepted in `width`, `height` and their `min-` / `max-`
+  forms (also through the logical size properties); `size` in the `<calc-sum>` stands for the basis.
+  The basis is `auto`, `min-content`, `max-content`, `fit-content`, a `<length-percentage>`, a nested
+  `calc-size()` (at most 8 deep) or, on the block axis, `stretch`. A plain length-percentage basis
+  is substituted into the calculation and a calculation without `size` or just `size` simplifies to a
+  `calc()` or the basis at computed-value time; a keyword basis stays a `SizeKeyword::CalcSize` and
+  resolves in block layout (`lode_layout::block`): `auto` is the available width (or the content's
+  block size), the intrinsic keywords the content measure, `fit-content` the clamp of the available
+  space, `stretch` the containing block height less margins and edges; percentages in the
+  calculation resolve against the property's percentage basis and `size` against the basis. Flex,
+  grid, table and replaced boxes treat the keyword bases as `auto` / none (their own algorithms size
+  them), and `stretch` is invalid as a width basis. `interpolate-size: numeric-only |
+  allow-keywords` is inherited, parsed, computed and serialized. **Not supported:** transitions to
+  and from sizing keywords through `calc-size()` (the transitions item below), `calc-size()` in
+  `flex-basis`, in grid tracks and in other length properties. Caps: nesting 8, the usual 16-level
+  and 64-term calculation limits; values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`
@@ -1860,6 +1877,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   top whatever `box-sizing` says); `fit-content` is `min(max-content, max(min-content, available))` with the
   space left by margins, padding and border; `fit-content(L)` clamps `L` (a `<length-percentage>`, resolved
   against the containing block and as a border-box length under `box-sizing: border-box`) the same way.
+  A `calc-size()` value evaluates its calculation with `size` standing for its basis (see the
+  `calc-size()` item above), and its keyword bases use the same sizes.
   On `min-width` they are floors, on `max-width` caps. A keyword replaces the shrink-to-fit width of an
   `inline-block`. `auto`, negative lengths, `fit-content(auto)`, `fit-content()` and the prefixed
   `-webkit-` / `-moz-` forms are invalid. On the block axis (`height`, `min-height`,

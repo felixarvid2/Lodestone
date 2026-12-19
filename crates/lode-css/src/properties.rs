@@ -270,9 +270,10 @@ pub(crate) enum Prop {
     PositionArea,
     PositionTryFallbacks,
     PositionTryOrder,
+    InterpolateSize,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::PositionTryOrder as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::InterpolateSize as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -499,6 +500,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::PositionArea,
     Prop::PositionTryFallbacks,
     Prop::PositionTryOrder,
+    Prop::InterpolateSize,
 ];
 
 /// The `border-image` longhands.
@@ -639,6 +641,7 @@ impl Prop {
                 | Prop::AccentColor
                 | Prop::CaretColor
                 | Prop::ColorScheme
+                | Prop::InterpolateSize
         )
     }
 }
@@ -681,6 +684,70 @@ pub(crate) enum SpecSize {
     StretchLp(Lp),
 }
 
+/// The basis of a specified `calc-size()` (CSS Values 5 §10.5).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecCalcSizeBasis {
+    Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
+    Length(Lp),
+    CalcSize(Box<SpecCalcSize>),
+}
+
+/// A specified `calc-size(<basis>, <calc>)` value (CSS Values 5 §10.5).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpecCalcSize {
+    pub basis: SpecCalcSizeBasis,
+    pub calc: SCalc,
+}
+
+/// Deepest nested `calc-size()` basis accepted in one value.
+const MAX_CALC_SIZE_DEPTH: usize = 8;
+
+/// `calc-size(<calc-size-basis>, <calc-sum>)`: the basis is an intrinsic size keyword, a
+/// nested `calc-size()` or a `<length-percentage>`; the calculation is a `<calc-sum>` in
+/// which `size` stands for the basis.
+fn parse_calc_size(toks: &[Token], block: bool, depth: usize) -> Option<SpecCalcSize> {
+    if depth > MAX_CALC_SIZE_DEPTH {
+        return None;
+    }
+    let [Token::Function(name), ..] = toks else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("calc-size") {
+        return None;
+    }
+    let (end, closed) = skip_block(toks, 0);
+    if !closed || end != toks.len() || toks.last() != Some(&Token::RParen) {
+        return None;
+    }
+    let parts = crate::gradient::split_commas(&toks[1..toks.len() - 1]);
+    let [basis_toks, calc_toks] = parts.as_slice() else {
+        return None;
+    };
+    let basis_toks = crate::custom::trim_whitespace(basis_toks);
+    let calc_toks = crate::custom::trim_whitespace(calc_toks);
+    let basis = if matches!(basis_toks.first(), Some(Token::Function(n)) if n.eq_ignore_ascii_case("calc-size"))
+    {
+        SpecCalcSizeBasis::CalcSize(Box::new(parse_calc_size(basis_toks, block, depth + 1)?))
+    } else if let [Token::Ident(i)] = basis_toks {
+        match i.to_ascii_lowercase().as_str() {
+            "auto" => SpecCalcSizeBasis::Auto,
+            "min-content" => SpecCalcSizeBasis::MinContent,
+            "max-content" => SpecCalcSizeBasis::MaxContent,
+            "fit-content" => SpecCalcSizeBasis::FitContent,
+            "stretch" if block => SpecCalcSizeBasis::Stretch,
+            _ => SpecCalcSizeBasis::Length(parse_lp(basis_toks, false)?),
+        }
+    } else {
+        SpecCalcSizeBasis::Length(parse_lp(basis_toks, false)?)
+    };
+    let calc = crate::calc::parse_calc_size_sum(calc_toks)?;
+    Some(SpecCalcSize { basis, calc })
+}
+
 /// `width`-like value: a length-percentage, `auto`, or an intrinsic size keyword.
 /// `max` makes `none` the keyword instead of `auto`. `block` is the block axis (`height`,
 /// `min-height`, `max-height`), the only axis that accepts `stretch`; its keywords are stored
@@ -690,6 +757,11 @@ fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
         && name.eq_ignore_ascii_case("anchor-size")
     {
         return Some(Value::AnchorSize(parse_anchor_size(toks, false)?));
+    }
+    if let [Token::Function(name), ..] = toks
+        && name.eq_ignore_ascii_case("calc-size")
+    {
+        return Some(Value::CalcSize(Box::new(parse_calc_size(toks, block, 0)?)));
     }
     if let [Token::Ident(i)] = toks {
         let k = i.to_ascii_lowercase();
@@ -772,6 +844,10 @@ pub(crate) enum Value {
     AnchorSize(AnchorSizeSpec),
     /// `min-content`, `max-content`, `fit-content` or `fit-content(<length-percentage>)`.
     Size(SpecSize),
+    /// A `calc-size(<basis>, <calc>)` value (CSS Values 5 §10.5).
+    CalcSize(Box<SpecCalcSize>),
+    /// `interpolate-size`.
+    InterpolateSize(crate::InterpolateSize),
     Lp(Lp),
     /// Horizontal and vertical radius of one corner.
     Radius(Lp, Lp),
@@ -1926,6 +2002,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "position-area" => vec![Prop::PositionArea],
         "position-try-fallbacks" => vec![Prop::PositionTryFallbacks],
         "position-try-order" => vec![Prop::PositionTryOrder],
+        "interpolate-size" => vec![Prop::InterpolateSize],
         "position-try" => vec![Prop::PositionTryFallbacks, Prop::PositionTryOrder],
         "padding" => all(Prop::padding),
         "padding-top" => vec![Prop::PaddingTop],
@@ -4748,6 +4825,17 @@ fn parse_specified(
             Prop::PositionTryOrder,
             Value::PositionTryOrder(parse_position_try_order(toks)?),
         ),
+        "interpolate-size" => {
+            let [t] = toks else {
+                return None;
+            };
+            let v = match kw(t)?.as_str() {
+                "numeric-only" => crate::InterpolateSize::NumericOnly,
+                "allow-keywords" => crate::InterpolateSize::AllowKeywords,
+                _ => return None,
+            };
+            spec(out, Prop::InterpolateSize, Value::InterpolateSize(v));
+        }
         "position-try" => {
             let (fallbacks, order) = parse_position_try_shorthand(toks)?;
             spec(

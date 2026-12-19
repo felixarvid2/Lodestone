@@ -693,7 +693,112 @@ fn size_keyword(k: SizeKeyword) -> Option<String> {
         SizeKeyword::FitContentLp(v) => Some(format!("fit-content({})", lp(v))),
         SizeKeyword::Stretch => Some("stretch".into()),
         SizeKeyword::StretchLp(v) => Some(format!("stretch({})", lp(v))),
+        SizeKeyword::CalcSize(c) => Some(calc_size_text(&c)),
     }
+}
+
+/// Appends `text` to the sum `out` with its sign, or starts it.
+fn push_term(out: &mut String, first: bool, negative: bool, text: &str) {
+    if first {
+        if negative {
+            out.push('-');
+        }
+        out.push_str(text);
+    } else if negative {
+        out.push_str(" - ");
+        out.push_str(text);
+    } else {
+        out.push_str(" + ");
+        out.push_str(text);
+    }
+}
+
+/// A linear combination of `px`, percent and `size` as a sum, with a leading `-` when
+/// negative; `size` first, then `px`, then percent.
+fn lin_size_text(l: &crate::calc::Lin) -> String {
+    let mut out = String::new();
+    let mut first = true;
+    if l.sz != 0.0 {
+        let t = if l.sz.abs() == 1.0 {
+            "size".to_string()
+        } else {
+            format!("{} * size", number(l.sz.abs()))
+        };
+        push_term(&mut out, first, l.sz < 0.0, &t);
+        first = false;
+    }
+    if l.px != 0.0 {
+        let t = format!("{}px", number(l.px.abs()));
+        push_term(&mut out, first, l.px < 0.0, &t);
+        first = false;
+    }
+    if l.pct != 0.0 {
+        let t = format!("{}%", number(l.pct.abs()));
+        push_term(&mut out, first, l.pct < 0.0, &t);
+    }
+    if out.is_empty() { "0px".into() } else { out }
+}
+
+/// A `calc-size()` calculation as its `<calc-sum>`: the value and any `round()`-like term,
+/// with `min()` / `max()` bounds wrapped around it.
+fn calc_size_calc_text(c: &crate::calc::SCalc) -> String {
+    let mut sum = lin_size_text(&c.value);
+    if let Some(n) = &c.nl {
+        let a = lin_size_text(&n.a);
+        let b = lin_size_text(&n.b);
+        let op = match n.op {
+            crate::NlOp::Abs => format!("abs({a})"),
+            crate::NlOp::Mod => format!("mod({a}, {b})"),
+            crate::NlOp::Rem => format!("rem({a}, {b})"),
+            crate::NlOp::RoundNearest => format!("round(nearest, {a}, {b})"),
+            crate::NlOp::RoundUp => format!("round(up, {a}, {b})"),
+            crate::NlOp::RoundDown => format!("round(down, {a}, {b})"),
+            crate::NlOp::RoundToZero => format!("round(to-zero, {a}, {b})"),
+        };
+        if n.k != 0.0 {
+            let mag = n.k.abs();
+            let t = if mag == 1.0 {
+                op
+            } else {
+                format!("{} * {op}", number(mag))
+            };
+            push_term(&mut sum, false, n.k < 0.0, &t);
+        }
+    }
+    let mut out = sum;
+    if !c.hi.is_empty() {
+        let args: Vec<String> = std::iter::once(out)
+            .chain(c.hi.iter().map(lin_size_text))
+            .collect();
+        out = format!("min({})", args.join(", "));
+    }
+    if !c.lo.is_empty() {
+        let args: Vec<String> = std::iter::once(out)
+            .chain(c.lo.iter().map(lin_size_text))
+            .collect();
+        out = format!("max({})", args.join(", "));
+    }
+    out
+}
+
+fn calc_size_basis_text(b: &crate::CalcSizeBasis) -> String {
+    match b {
+        crate::CalcSizeBasis::Auto => "auto".into(),
+        crate::CalcSizeBasis::MinContent => "min-content".into(),
+        crate::CalcSizeBasis::MaxContent => "max-content".into(),
+        crate::CalcSizeBasis::FitContent => "fit-content".into(),
+        crate::CalcSizeBasis::Stretch => "stretch".into(),
+        crate::CalcSizeBasis::Length(v) => lp(v.clone()),
+        crate::CalcSizeBasis::CalcSize(c) => calc_size_text(c),
+    }
+}
+
+fn calc_size_text(c: &crate::CalcSize) -> String {
+    format!(
+        "calc-size({}, {})",
+        calc_size_basis_text(&c.basis),
+        calc_size_calc_text(&c.calc)
+    )
 }
 
 fn side_index(side: usize) -> usize {
@@ -1223,6 +1328,13 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         crate::InitialLetter::Drop { size, sink } => {
             format!("{} {}", number(f64::from(size)), sink)
         }
+    }),
+    ("interpolate-size", |s, _| {
+        match s.interpolate_size {
+            crate::InterpolateSize::NumericOnly => "numeric-only",
+            crate::InterpolateSize::AllowKeywords => "allow-keywords",
+        }
+        .into()
     }),
     ("isolation", |s, _| {
         if s.isolate { "isolate" } else { "auto" }.into()
@@ -1965,6 +2077,7 @@ mod tests {
             ("grid-template-rows", "none"),
             ("image-orientation", "from-image"),
             ("image-rendering", "auto"),
+            ("interpolate-size", "numeric-only"),
             ("justify-items", "normal"),
             ("justify-self", "auto"),
             ("line-break", "auto"),

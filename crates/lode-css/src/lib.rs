@@ -357,11 +357,17 @@ pub enum SizeKeyword {
     Stretch,
     /// `stretch(<length-percentage>)`: the stretch-fit size of that argument.
     StretchLp(LengthPercentage),
+    /// A `calc-size(<basis>, <calc>)` value whose basis is a size keyword (CSS Values 5
+    /// §10.5), resolved by layout against the basis and the calculation with `size` standing
+    /// for the basis. A `calc-size()` that simplified to a plain length-percentage or keyword
+    /// is not stored here.
+    CalcSize(Arc<CalcSize>),
 }
 
 impl SizeKeyword {
     /// Whether this is one of the `min-content`, `max-content`, `fit-content` and
-    /// `fit-content(<length-percentage>)` keywords.
+    /// `fit-content(<length-percentage>)` keywords, or a `calc-size()` whose basis may be
+    /// one of them.
     pub fn is_intrinsic(&self) -> bool {
         matches!(
             self,
@@ -369,8 +375,55 @@ impl SizeKeyword {
                 | SizeKeyword::MaxContent
                 | SizeKeyword::FitContent
                 | SizeKeyword::FitContentLp(_)
+                | SizeKeyword::CalcSize(_)
         )
     }
+}
+
+/// The basis of a `calc-size()` function (CSS Values 5 §10.5): an intrinsic size keyword,
+/// `auto`, `stretch`, a `<length-percentage>`, or a nested `calc-size()`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CalcSizeBasis {
+    Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
+    /// A computed `<length-percentage>`; `auto` is not a length.
+    Length(LengthPercentage),
+    /// A nested `calc-size()` whose result is the basis.
+    CalcSize(Arc<CalcSize>),
+}
+
+/// A computed `calc-size(<basis>, <calc>)` function (CSS Values 5 §10.5): the basis size in
+/// px (computed by layout) with the calculation applied where `size` stands for the basis.
+/// Percentages in the calculation resolve against the property's percentage basis. The
+/// calculation was reduced at computed-value time; units are already px. A length basis that
+/// substituted into the calculation without bounds, a calculation that does not use `size`,
+/// and a calculation that is just `size` have already simplified to a keyword or
+/// length-percentage and are not stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalcSize {
+    pub basis: CalcSizeBasis,
+    pub(crate) calc: crate::calc::SCalc,
+}
+
+impl CalcSize {
+    /// The value in px for a percentage basis `base` (`None`: a percentage makes it
+    /// unresolved) and a basis size `size` in px, clamped to `±1e7`; NaN becomes 0.
+    pub fn resolve(&self, base: Option<f32>, size: f32) -> Option<f32> {
+        self.calc.eval(base, size)
+    }
+}
+
+/// `interpolate-size` (CSS Values 5 §10.4): whether transitions interpolate between sizing
+/// keywords and lengths through `calc-size()`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum InterpolateSize {
+    /// `numeric-only`: keywords and lengths do not interpolate (the initial value).
+    #[default]
+    NumericOnly,
+    AllowKeywords,
 }
 
 /// The width keywords of a box (see [`SizeKeyword`]).
@@ -2923,6 +2976,9 @@ pub struct ComputedStyle {
     pub min_width: LengthPercentageAuto,
     /// Intrinsic sizing keywords for `width`, `min-width` and `max-width`.
     pub size_keywords: SizeKeywords,
+    /// `interpolate-size` (inherited; CSS Values 5 §10.4). Transitions to and from sizing
+    /// keywords are not implemented, so this only parses, computes and inherits.
+    pub interpolate_size: InterpolateSize,
     /// `auto` means `none` (no maximum).
     pub max_width: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
@@ -3400,6 +3456,7 @@ impl Default for ComputedStyle {
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,
             size_keywords: SizeKeywords::default(),
+            interpolate_size: InterpolateSize::NumericOnly,
             max_width: LengthPercentageAuto::Auto,
             min_height: LengthPercentageAuto::Auto,
             max_height: LengthPercentageAuto::Auto,

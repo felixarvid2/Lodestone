@@ -63,13 +63,16 @@ pub(crate) struct Lin {
     pub cqh: f64,
     pub cqmin: f64,
     pub cqmax: f64,
+    /// Coefficient of the `size` keyword inside `calc-size()` (CSS Values 5 §10.5): the
+    /// coefficient of the basis value. Zero outside `calc-size()`.
+    pub sz: f64,
     /// Sum of the magnitudes of the percentage terms: unlike `pct` it does not cancel
     /// (`10% - 10%` still depends on the percentage basis, CSS Values 4 §10.2).
     pub pct_seen: f64,
 }
 
 impl Lin {
-    fn coefs(&self) -> [f64; 15] {
+    fn coefs(&self) -> [f64; 16] {
         [
             self.px,
             self.em,
@@ -85,10 +88,11 @@ impl Lin {
             self.cqh,
             self.cqmin,
             self.cqmax,
+            self.sz,
             self.pct_seen,
         ]
     }
-    fn from_coefs(c: [f64; 15]) -> Lin {
+    fn from_coefs(c: [f64; 16]) -> Lin {
         Lin {
             px: sane(c[0]),
             em: sane(c[1]),
@@ -104,7 +108,8 @@ impl Lin {
             cqh: sane(c[11]),
             cqmin: sane(c[12]),
             cqmax: sane(c[13]),
-            pct_seen: sane(c[14]),
+            sz: sane(c[14]),
+            pct_seen: sane(c[15]),
         }
     }
     fn zip(self, o: Lin, f: impl Fn(f64, f64) -> f64) -> Lin {
@@ -122,12 +127,12 @@ impl Lin {
         l.pct_seen = sane(self.pct_seen * k.abs());
         l
     }
-    /// `self <= o` for every non-negative value of every unit.
+    /// `self <= o` for every non-negative value of every unit (and of `size`).
     fn le(&self, o: &Lin) -> bool {
         self.coefs()
             .iter()
             .zip(o.coefs())
-            .take(14)
+            .take(15)
             .all(|(a, b)| *a <= b)
     }
 }
@@ -208,7 +213,7 @@ impl SCalc {
 
     /// The single coefficient this expression equals, when it is that simple.
     pub(crate) fn single_unit(&self) -> Option<(usize, f64)> {
-        if !self.is_plain() {
+        if !self.is_plain() || self.value.sz != 0.0 {
             return None;
         }
         let c = self.value.coefs();
@@ -230,6 +235,63 @@ impl SCalc {
             || self.value.has_pct()
             || self.lo.iter().any(Lin::has_pct)
             || self.hi.iter().any(Lin::has_pct)
+    }
+
+    /// Whether any term refers to the `size` keyword of a `calc-size()` basis.
+    pub(crate) fn has_size(&self) -> bool {
+        self.value.sz != 0.0
+            || self.lo.iter().any(|l| l.sz != 0.0)
+            || self.hi.iter().any(|l| l.sz != 0.0)
+            || self
+                .nl
+                .as_ref()
+                .is_some_and(|n| n.a.sz != 0.0 || n.b.sz != 0.0)
+    }
+
+    /// Whether this expression is exactly the `size` keyword (coefficient 1, no other term).
+    pub(crate) fn is_size_only(&self) -> bool {
+        self.lo.is_empty()
+            && self.hi.is_empty()
+            && self.nl.is_none()
+            && self.value.sz == 1.0
+            && self.value.pct_seen == 0.0
+            && self
+                .value
+                .coefs()
+                .iter()
+                .enumerate()
+                .all(|(i, v)| i == 14 || *v == 0.0)
+    }
+
+    /// The value of a computed `calc-size()` calculation (all units already in px, percent and
+    /// `size`): `base` is the percentage basis (`None`: a percentage makes it unresolved) and
+    /// `size` is the basis size in px. Clamped to `±1e7`; NaN becomes 0.
+    pub(crate) fn eval(&self, base: Option<f32>, size: f32) -> Option<f32> {
+        let at = |l: &Lin| -> Option<f64> {
+            if l.has_pct() && base.is_none() {
+                return None;
+            }
+            let base = base.map_or(0.0, f64::from);
+            Some(l.px + l.pct / 100.0 * base + l.sz * f64::from(size))
+        };
+        let mut v = at(&self.value)?;
+        if let Some(n) = &self.nl {
+            let a = at(&n.a)?;
+            let b = at(&n.b)?;
+            let r = eval_nl(n.op, a, b) * n.k;
+            v += if r.is_nan() { 0.0 } else { r };
+        }
+        for h in &self.hi {
+            v = v.min(at(h)?);
+        }
+        for l in &self.lo {
+            v = v.max(at(l)?);
+        }
+        Some(if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-1e7, 1e7) as f32
+        })
     }
 }
 
@@ -485,6 +547,8 @@ struct Parser<'a> {
     toks: &'a [Token],
     pos: usize,
     terms: usize,
+    /// Whether the `size` keyword is a valid term (inside a `calc-size()` calculation).
+    allow_size: bool,
 }
 
 impl Parser<'_> {
@@ -574,6 +638,10 @@ impl Parser<'_> {
                 Some(v)
             }
             Token::Ident(id) => match id.to_ascii_lowercase().as_str() {
+                "size" if self.allow_size => Some(CalcValue::Dim(SCalc::plain(Lin {
+                    sz: 1.0,
+                    ..Lin::default()
+                }))),
                 "e" => Some(CalcValue::Number(std::f64::consts::E)),
                 "pi" => Some(CalcValue::Number(std::f64::consts::PI)),
                 "infinity" => Some(CalcValue::Number(f64::INFINITY)),
@@ -638,8 +706,59 @@ pub(crate) fn parse_math(toks: &[Token]) -> Option<CalcValue> {
         toks,
         pos: 0,
         terms: 0,
+        allow_size: false,
     };
     // `unary` handles the function itself; the whole slice must be consumed.
     let v = p.unary(0)?;
     (p.pos == toks.len()).then_some(v)
+}
+
+/// Parses a `<calc-sum>` spanning all of `toks` for the calculation of a `calc-size()` function:
+/// a length-percentage expression in which the `size` keyword is a term standing for the basis.
+pub(crate) fn parse_calc_size_sum(toks: &[Token]) -> Option<SCalc> {
+    if toks.is_empty() {
+        return None;
+    }
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        terms: 0,
+        allow_size: true,
+    };
+    let v = p.sum(0)?;
+    if p.pos != toks.len() {
+        return None;
+    }
+    match v {
+        CalcValue::Dim(c) => Some(c),
+        CalcValue::Number(_) => None,
+    }
+}
+
+/// `c` with the `size` coefficient `sz` replaced by `basis` (a plain linear combination).
+/// `None` when `basis` is bounded or has a `round()`-like term (then the expression stays
+/// `calc-size()`), or when the result is not representable.
+pub(crate) fn substitute_size(c: &SCalc, basis: &Lin) -> Option<SCalc> {
+    let sub = |l: &Lin| -> Lin {
+        let mut out = Lin { sz: 0.0, ..*l };
+        if l.sz != 0.0 {
+            out = out.add(basis.scale(l.sz));
+        }
+        out
+    };
+    let map_list = |v: &[Lin]| -> Vec<Lin> { v.iter().map(sub).collect() };
+    let nl = c.nl.as_ref().map(|n| {
+        Box::new(SNl {
+            op: n.op,
+            k: n.k,
+            a: sub(&n.a),
+            b: sub(&n.b),
+        })
+    });
+    Some(SCalc {
+        value: sub(&c.value),
+        lo: map_list(&c.lo),
+        hi: map_list(&c.hi),
+        nl,
+    })
 }
