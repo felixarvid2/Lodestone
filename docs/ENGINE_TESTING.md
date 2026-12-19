@@ -4,6 +4,11 @@
 
 Last updated: 2026-12-19
 
+- Module loading, part 32 (2026-12-19). Five groups passed with Chromium 156.0.8078.79
+  and Lodestone using the same files in `tests/compat/modules/`. Run
+  `python3 -B tests/compat/modules.py` with Python Playwright and local Chromium or
+  Google Chrome. The runner intercepts every request. Lodestone uses its mock transport
+  with `cargo test -p lodestone --test integration script_modules::part_32_against_chromium`.
 - JavaScript compatibility, part 30 (2026-12-19). All five groups in
   `tests/compat/part30.js` passed with Chromium 156.0.8078.79 using
   `python3 -B tests/compat/chromium.py`. The reference runner uses Python Playwright,

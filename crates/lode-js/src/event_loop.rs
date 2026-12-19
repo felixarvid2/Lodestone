@@ -162,6 +162,8 @@ pub struct TaskReport {
     pub result: Result<Value, JsError>,
 }
 
+mod import_jobs;
+use import_jobs::{Driver, Step};
 // ---- microtasks ----
 
 /// Why a checkpoint stopped early.
@@ -173,12 +175,13 @@ pub(crate) enum Stop {
 }
 
 /// Boa's job executor with bounds: a capped FIFO of promise jobs, a per-checkpoint job count, and
-/// a wall-clock deadline checked between jobs. The disabled module loader
-/// rejects dynamic imports in an immediately ready native job. Those jobs
-/// share the same FIFO and limits. Boa timers and cleanup jobs stay disabled.
+/// a wall-clock deadline checked between jobs. Imports can suspend only
+/// with a document host. Resumptions share the same FIFO and limits.
+/// Boa timers and cleanup jobs stay disabled.
 #[derive(Debug)]
 pub(crate) struct Microtasks {
     queue: RefCell<VecDeque<PromiseJob>>,
+    imports: std::cell::OnceCell<RefCell<Driver>>,
     max_queued: usize,
     max_per_checkpoint: usize,
     deadline: Cell<Option<Instant>>,
@@ -200,6 +203,7 @@ impl Microtasks {
     fn new(limits: &LoopLimits) -> Self {
         Self {
             queue: RefCell::new(VecDeque::new()),
+            imports: std::cell::OnceCell::new(),
             max_queued: limits.max_microtasks,
             max_per_checkpoint: limits.max_microtasks_per_checkpoint,
             deadline: Cell::new(None),
@@ -229,10 +233,31 @@ impl Microtasks {
     }
 }
 
+fn import_step(step: Step) -> PromiseJob {
+    PromiseJob::new(move |ctx| {
+        let executor = ctx
+            .downcast_job_executor::<Microtasks>()
+            .expect("event loop");
+        let driver = executor.imports.get().expect("import job driver");
+        let mut driver = driver
+            .try_borrow_mut()
+            .map_err(|_| JsNativeError::typ().with_message("recursive module load"))?;
+        driver.run(step, ctx)
+    })
+}
+
 impl JobExecutor for Microtasks {
-    fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
+    fn enqueue_job(self: Rc<Self>, job: Job, ctx: &mut Context) {
         let job = match job {
             Job::PromiseJob(p) => p,
+            Job::AsyncJob(native)
+                if ctx
+                    .downcast_module_loader::<crate::modules::WebModuleLoader>()
+                    .is_some_and(|l| l.has_host()) =>
+            {
+                self.imports.get_or_init(|| RefCell::new(Driver::new()));
+                import_step(Step::Start(native))
+            }
             Job::AsyncJob(native) => PromiseJob::new(move |ctx| {
                 use std::task::{Context as TaskContext, Poll, Waker};
                 // A disabled import resolves in one poll. Never spin on an
@@ -1242,6 +1267,34 @@ impl EventLoop {
         }
         self.js.set_current_script(Some(id));
         self.run_script_at(source, line, column)
+    }
+
+    /// Enable on-demand module imports without allowing I/O in the engine.
+    pub fn enable_imports(&mut self, host: crate::modules::ImportHost) {
+        self.js.modules.set_host(host);
+    }
+
+    /// Deliver only the native jobs whose module fetch has settled.
+    pub fn resume_imports(&mut self) -> Result<TaskReport, QueueError> {
+        if self.js.is_poisoned() {
+            return Err(QueueError::Poisoned);
+        }
+        if let Some(driver) = self.micro.imports.get() {
+            for id in driver.borrow().ready() {
+                self.js
+                    .ctx
+                    .enqueue_job(Job::PromiseJob(import_step(Step::Resume(id))));
+            }
+        }
+        self.state.nesting.set(0);
+        let deadline = self.js.limits.deadline.map(|d| Instant::now() + d);
+        let result = self.js.drain_jobs(deadline).map(|()| Value::Undefined);
+        let result = self.handle_exception(result);
+        self.end_of_task();
+        Ok(TaskReport {
+            source: TaskSource::Script,
+            result,
+        })
     }
 
     /// Evaluates the module graph whose root source was added under `key` **now**, like

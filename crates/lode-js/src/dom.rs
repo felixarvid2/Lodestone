@@ -131,6 +131,7 @@ pub(crate) mod reporting;
 pub use reporting::PolicyViolation;
 mod scripts;
 mod sheets;
+pub(crate) use sheets::module_sheet;
 pub mod storage;
 mod traversal;
 mod tree;

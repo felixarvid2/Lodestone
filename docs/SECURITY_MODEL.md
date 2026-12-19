@@ -2867,12 +2867,18 @@ these facts:
   explicit `createElement("script")` insertions at the end of the current script turn.
 - **Module scripts.** The engine's module loader never fetches and never reads the
   filesystem; it only returns sources the host fetched. The host fetches a module graph with
-  CORS, the strict JavaScript MIME check, the page's CSP and resource policy on every request
-  and redirect, and the root's nonce. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
+  CORS, the page's CSP and resource policy on every request and redirect, and the root's
+  nonce. Untyped imports require a JavaScript MIME type. Only an explicit type attribute
+  permits JSON (application/json, text/json or a +json suffix) or CSS (text/css).
+  The module cache separates types. JSON is parsed as data. CSS uses the constructed
+  sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
   store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
   page's script byte budget, a 10 s timeout per fetch and a shared 10 s wait for deferred
-  graphs. Import maps: 256 KiB and 4096 entries. Import jobs are ready when polled and count
-  against the page's microtask limits. Module preload hints share the page's
+  graphs. A document can submit up to 256 uncached dynamic import requests, including
+  concurrent waiters. Suspended jobs resume on the script thread and count against the
+  microtask limits. Inline import maps share 256 KiB of input and 4096 entries. After
+  4096 recorded resolutions or 1 MiB of normalized specifiers and referrer URLs, further
+  map registrations fail closed. Existing mappings continue to resolve. Module preload hints share the page's
   count, byte and concurrency limits. A hint is never executed by itself. Reuse requires
   matching request URL, document, nonce, CSP, credentials, referrer policy and integrity.
 - **Script CSP.** Each policy observed up to the element must grant access. `script-src-elem`
@@ -2883,8 +2889,8 @@ these facts:
   `script-src-attr` controls handler attributes separately. `eval` and `Function` require
   `'unsafe-eval'` under `script-src` or its default fallback.
 - **Script transport.** Only HTTP(S) sources without embedded credentials are accepted.
-  The host checks CSP and embedder policy on each hop. A supplied MIME type must be
-  JavaScript, and `nosniff` requires one. The loader decodes UTF-8 after checking SRI
+  The host checks CSP and embedder policy on each hop. For classic scripts a supplied
+  MIME type must be JavaScript, and `nosniff` requires one. The loader decodes UTF-8 after checking SRI
   against the strongest supported algorithm. Invalid or unsupported-only integrity
   metadata fails closed. `crossorigin` enables CORS and `use-credentials` includes cookies.
   A cross-origin no-CORS response cannot satisfy SRI. Its evaluation errors and immediate

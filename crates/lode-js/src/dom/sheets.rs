@@ -160,7 +160,7 @@ pub(super) fn install(
         .as_object()
         .ok_or_else(illegal)?;
     let (style, link, doc) = (&protos.style_element, &protos.link, &protos.document);
-    lazy.defer(
+    let ensure = lazy.defer(
         ctx,
         &BINDING,
         &[
@@ -191,7 +191,29 @@ pub(super) fn install(
             (&global, "MediaList", super::lazy::HIDDEN),
         ],
     )?;
+    ctx.insert_data(SheetFactory(ensure));
     Ok(())
+}
+
+#[derive(Clone, boa_engine::JsData, boa_gc::Trace, boa_gc::Finalize)]
+struct SheetFactory(boa_engine::JsObject);
+
+/// Only a host-validated CSS module reaches this private lazy factory.
+pub(crate) fn module_sheet(source: &str, url: &str, ctx: &mut Context) -> JsResult<JsValue> {
+    let ensure = ctx
+        .get_data::<SheetFactory>()
+        .ok_or_else(illegal)?
+        .0
+        .clone();
+    ensure
+        .call(&JsValue::undefined(), &[], ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(
+            &JsValue::undefined(),
+            &[JsString::from(source).into(), JsString::from(url).into()],
+            ctx,
+        )
 }
 
 fn property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
