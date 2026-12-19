@@ -8137,6 +8137,21 @@ mod flex_tests {
     }
 
     #[test]
+    fn column_baseline_text_falls_back_to_self_start() {
+        let (mut d, _, n) = row_of(
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.align_items = AlignItems::Baseline;
+            }),
+            vec![item(30.0, 20.0), item(50.0, 20.0)],
+        );
+        for &id in &n {
+            d.text(id, "x");
+        }
+        near_all(&xs(&d.layout(), &n), &[0.0, 0.0]);
+    }
+
+    #[test]
     fn column_baseline_aligns_the_line_under_edges() {
         // In a column the cross axis is the inline axis. A horizontal-writing item has no
         // baseline there, so one is synthesized from its border edges with an axis-compatible

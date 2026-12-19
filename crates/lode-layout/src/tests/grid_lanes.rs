@@ -1440,6 +1440,21 @@ fn row_lanes_align_items_baseline_shares_the_first_baseline() {
 }
 
 #[test]
+fn row_lanes_last_baseline_aligns_text_from_the_lane_end() {
+    let (t, n, _) = row_lanes_texts(
+        1.0,
+        100.0,
+        |s| s.align_items = AlignItems::LastBaseline,
+        &[16.0, 40.0],
+    );
+    assert!(approx(line_baseline(&t, n[0]), line_baseline(&t, n[1])));
+    let (_, y, _, h) = rect(&t, n[1]);
+    assert!(approx(y + h, 100.0));
+    let (_, y, _, h) = rect(&t, n[0]);
+    assert!(y > 0.0 && y + h < 100.0);
+}
+
+#[test]
 fn row_lanes_align_items_baseline_ignores_other_lanes() {
     // One item per lane: a first-baseline sharing group is a start lane, so neither moves.
     let (t, n, _) = row_lanes_texts(
