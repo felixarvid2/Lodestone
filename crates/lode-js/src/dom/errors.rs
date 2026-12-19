@@ -61,9 +61,9 @@ fn code_of(name: &str) -> u16 {
 #[derive(Trace, JsData)]
 pub(super) struct DomExceptionData {
     #[unsafe_ignore_trace]
-    name: String,
+    name: JsString,
     #[unsafe_ignore_trace]
-    message: String,
+    message: JsString,
     #[unsafe_ignore_trace]
     code: u16,
 }
@@ -73,8 +73,8 @@ impl Finalize for DomExceptionData {}
 /// A new `DOMException` with prototype `proto` as a throwable error.
 pub(super) fn exception(proto: &JsObject, name: &str, message: impl Into<String>) -> JsError {
     let data = DomExceptionData {
-        name: name.to_owned(),
-        message: message.into(),
+        name: JsString::from(name),
+        message: JsString::from(message.into()),
         code: code_of(name),
     };
     JsError::from_opaque(JsObject::from_proto_and_data(proto.clone(), data).into())
@@ -85,7 +85,11 @@ pub(super) fn exception(proto: &JsObject, name: &str, message: impl Into<String>
 pub(crate) fn describe(e: &JsError) -> Option<String> {
     let obj = e.as_opaque()?.as_object()?;
     let d = obj.downcast_ref::<DomExceptionData>()?;
-    Some(format!("{}: {}", d.name, d.message))
+    Some(format!(
+        "{}: {}",
+        d.name.to_std_string_escaped(),
+        d.message.to_std_string_escaped()
+    ))
 }
 
 fn this_exception<R>(this: &JsValue, f: impl FnOnce(&DomExceptionData) -> R) -> JsResult<R> {
@@ -112,16 +116,14 @@ fn construct(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
         .as_object()
         .ok_or_else(|| JsNativeError::typ().with_message("DOMException: bad prototype"))?;
     let message = match args.first() {
-        None => String::new(),
-        Some(v) if v.is_undefined() => String::new(),
-        Some(v) => v.to_string(ctx)?.to_std_string_escaped(),
+        Some(v) if !v.is_undefined() => v.to_string(ctx)?,
+        _ => JsString::default(),
     };
     let name = match args.get(1) {
-        None => "Error".to_owned(),
-        Some(v) if v.is_undefined() => "Error".to_owned(),
-        Some(v) => v.to_string(ctx)?.to_std_string_escaped(),
+        Some(v) if !v.is_undefined() => v.to_string(ctx)?,
+        _ => JsString::from("Error"),
     };
-    let code = code_of(&name);
+    let code = code_of(&name.to_std_string_lossy());
     Ok(JsObject::from_proto_and_data(
         proto,
         DomExceptionData {
@@ -144,11 +146,10 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<JsObject> {
     for (name, f) in [
         (
             "name",
-            (|this, _, _| this_exception(this, |d| JsString::from(d.name.as_str()).into()))
-                as super::Native,
+            (|this, _, _| this_exception(this, |d| d.name.clone().into())) as super::Native,
         ),
         ("message", |this, _, _| {
-            this_exception(this, |d| JsString::from(d.message.as_str()).into())
+            this_exception(this, |d| d.message.clone().into())
         }),
         ("code", |this, _, _| {
             this_exception(this, |d| JsValue::from(i32::from(d.code)))
@@ -156,11 +157,17 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<JsObject> {
     ] {
         super::getter(&mut b, name, f);
     }
-    for (_, code, constant) in TABLE {
-        let v = JsValue::from(i32::from(*code));
+    // These legacy constants have no corresponding exception name.
+    let retired = [
+        (2, "DOMSTRING_SIZE_ERR"),
+        (6, "NO_DATA_ALLOWED_ERR"),
+        (16, "VALIDATION_ERR"),
+    ];
+    for (code, constant) in TABLE.iter().map(|&(_, c, k)| (c, k)).chain(retired) {
+        let v = JsValue::from(i32::from(code));
         let attr = Attribute::ENUMERABLE; // read-only, permanent
-        b.static_property(JsString::from(*constant), v.clone(), attr);
-        b.property(JsString::from(*constant), v, attr);
+        b.static_property(JsString::from(constant), v.clone(), attr);
+        b.property(JsString::from(constant), v, attr);
     }
     let c = b.build();
     let ctor: JsObject = c.constructor();
