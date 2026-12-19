@@ -88,7 +88,14 @@
     class FontFaceSetLoadEvent extends P.Event {
         constructor(type,init={__proto__:null}){
             super(type,init);
-            def(this,"fontfaces",{__proto__:null,value:P.freeze(P.arrayFrom(init.fontfaces??[]))});
+            const input=init?.fontfaces,faces=[];
+            if(input!==undefined){
+                for(const face of input){
+                    slot(face);
+                    append(faces,face);
+                }
+            }
+            def(this,"fontfaces",{__proto__:null,value:P.freeze(faces)});
         }
     }
     let ready=deferred(),loading=false,settled=false;

@@ -123,6 +123,34 @@
         const s=numberOptions(l,o);
         put(this,NumberFormat,s,x=>formatNumber(s,x));
     }
+    def(NumberFormat.prototype,"formatToParts",{__proto__:null,configurable:true,writable:true,
+        value:function formatToParts(value){
+            const s=get(this,NumberFormat).options,formatted=formatNumber(s,value),result=[];
+            let i=0;
+            function take(type,n){
+                push(result,{type,value:cut(formatted,i,i+n)});
+                i+=n;
+            }
+            if(formatted[i]==="-")take("minusSign",1);
+            if(s.style==="currency"){
+                take("currency",(symbols[s.currency]??s.currency).length);
+                if(formatted[i]===" ")take("literal",1);
+            }
+            while(i<formatted.length){
+                const c=formatted[i];
+                if(c==="∞")take("infinity",1);
+                else if(c==="N")take("nan",3);
+                else if(c===",")take("group",1);
+                else if(c==="%")take("percentSign",1);
+                else if(c===".")take("decimal",1);
+                else{
+                    let j=i+1;
+                    while(j<formatted.length&&formatted[j]>="0"&&formatted[j]<="9")j++;
+                    take(formatted[i-1]==="."?"fraction":"integer",j-i);
+                }
+            }
+            return result;
+        }});
     const months=["January","February","March","April","May","June","July","August","September","October","November","December"];
     const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
     function dateOptions(l,o={__proto__:null},usage="format"){
@@ -158,29 +186,48 @@
         return s;
     }
     const short=(name,width)=>width==="long"?name:cut(name,0,width==="short"?3:1);
-    function formatDate(s,x){
+    function formatDate(s,x,parts=false){
         const d=x===undefined?new P.Date():new P.Date(+x);
         if(!P.isFinite(P.dateTime(d)))invalid();
         const m=P.month(d),day=P.day(d),year=P.year(d),ds=s.dateStyle,ts=s.timeStyle;
         const mo=ds?ds==="short"?"numeric":ds==="medium"?"short":"long":s.month;
         const week=ds==="full"?"long":s.weekday;
         const named=mo==="long"||mo==="short"||mo==="narrow";
-        let r="";
-        if(mo)r=named?short(months[m],mo):mo==="2-digit"?two(m+1):str(m+1);
-        if(s.day||ds)r+=(r?named?" ":"/":"")+(s.day==="2-digit"?two(day):str(day));
-        if(s.year||ds)r+=(r?named?s.day||ds?", ":" ":"/":"")+(s.year==="2-digit"||ds==="short"?two(year%100):str(year));
-        if(week)r=short(days[P.weekday(d)],week)+(r?", "+r:"");
-        let t="",h=P.hours(d);
+        let r="",hasDate=false,hasTime=false;
+        const out=parts?[]:null;
+        function emit(type,value){
+            if(parts)push(out,{type,value});
+            else r+=value;
+        }
+        function date(type,value,sep){
+            if(hasDate)emit("literal",sep);
+            emit(type,value);
+            hasDate=true;
+        }
+        function time(type,value){
+            if(hasTime)emit("literal",":");
+            else if(hasDate)emit("literal",ds==="long"||ds==="full"?" at ":", ");
+            emit(type,value);
+            hasTime=true;
+        }
+        if(week)date("weekday",short(days[P.weekday(d)],week));
+        if(mo)date("month",named?short(months[m],mo):mo==="2-digit"?two(m+1):str(m+1),", ");
+        if(s.day||ds)date("day",s.day==="2-digit"?two(day):str(day),!mo?", ":named?" ":"/");
+        if(s.year||ds)date("year",s.year==="2-digit"||ds==="short"?two(year%100):str(year),
+            named?s.day||ds?", ":" ":mo||s.day?"/":", ");
+        const h=P.hours(d);
         if(s.hour||ts){
             const hr=s.hour12?h%12||12:h;
-            t=s.hour==="2-digit"||!s.hour12?two(hr):str(hr);
+            time("hour",s.hour==="2-digit"||!s.hour12?two(hr):str(hr));
         }
-        if(s.minute||ts)t+=(t?":":"")+two(P.minutes(d));
-        if(s.second||ts&&ts!=="short")t+=(t?":":"")+two(P.seconds(d));
-        if(s.hour12)t+=h<12?" AM":" PM";
-        if(ts==="long"||ts==="full")t+=ts==="long"?" UTC":" Coordinated Universal Time";
-        return r+(r&&t?(ds==="long"||ds==="full"?" at ":", "):"")+t;
+        if(s.minute||ts)time("minute",two(P.minutes(d)));
+        if(s.second||ts&&ts!=="short")time("second",two(P.seconds(d)));
+        if(s.hour12){emit("literal"," ");emit("dayPeriod",h<12?"AM":"PM")}
+        if(ts==="long"||ts==="full"){emit("literal"," ");emit("timeZoneName",ts==="long"?"UTC":"Coordinated Universal Time")}
+        return parts?out:r;
     }
+    def(DateTimeFormat.prototype,"formatToParts",{__proto__:null,configurable:true,writable:true,
+        value:function formatToParts(value){return formatDate(get(this,DateTimeFormat).options,value,true)}});
     function DateTimeFormat(l=undefined,o){
         if(!new.target)return new DateTimeFormat(l,o);
         const s=dateOptions(l,o);
@@ -231,13 +278,26 @@
     }
     class PluralRules{
         constructor(l,o={__proto__:null}){
-            put(this,PluralRules,{__proto__:null,locale:locale(l),type:choice(o.type,/^(ordinal|cardinal)$/,"cardinal")});
+            const lang=locale(l),type=choice(o.type,/^(ordinal|cardinal)$/,"cardinal");
+            const min=digits(o.minimumFractionDigits,0),max=digits(o.maximumFractionDigits,min>3?min:3);
+            if(max<min)invalid();
+            put(this,PluralRules,{__proto__:null,locale:lang,type,minimumFractionDigits:min,maximumFractionDigits:max});
         }
         select(n){
             const s=get(this,PluralRules).options;
             n=abs(+n);
-            if(s.type!=="ordinal")return n===1?"one":"other";
+            if(!P.isFinite(n))return "other";
+            n=+P.fixed(n,s.maximumFractionDigits);
+            if(s.type!=="ordinal")return !s.minimumFractionDigits&&n===1?"one":"other";
             return n%100>=11&&n%100<=13?"other":n%10===1?"one":n%10===2?"two":n%10===3?"few":"other";
+        }
+        selectRange(start,end){
+            get(this,PluralRules);
+            if(start===undefined||end===undefined)illegal();
+            const a=+start,b=+end;
+            if(a!==a||b!==b)invalid();
+            // The English plural range table always selects other.
+            return "other";
         }
     }
     class RelativeTimeFormat{
@@ -318,7 +378,11 @@
     function setup(C,action){
         def(C,"supportedLocalesOf",{__proto__:null,configurable:true,writable:true,value:supported});
         def(C.prototype,"resolvedOptions",{__proto__:null,configurable:true,writable:true,
-            value:function resolvedOptions(){return {...get(this,C).options}}});
+            value:function resolvedOptions(){
+                const s=get(this,C).options;
+                if(C===PluralRules)return {...s,pluralCategories:s.type==="ordinal"?["few","one","two","other"]:["one","other"]};
+                return {...s};
+            }});
         if(action)def(C.prototype,action,{__proto__:null,configurable:true,get(){return get(this,C).action}});
     }
     setup(NumberFormat,"format");setup(DateTimeFormat,"format");setup(Collator,"compare");

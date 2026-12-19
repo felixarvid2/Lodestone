@@ -13,6 +13,22 @@ fn check(src: &'static str) {
     }).unwrap().join().unwrap();
 }
 #[test]
+fn web35_number_format_parts() {
+    check(
+        r###"
+const f=new Intl.NumberFormat("en",{style:"currency",currency:"USD"});
+const p=f.formatToParts(-1234.5);
+ok(p.map(x=>x.type).join()==="minusSign,currency,integer,group,integer,decimal,fraction","types");
+ok(p.map(x=>x.value).join("")===f.format(-1234.5),"roundtrip");
+const pct=Intl.NumberFormat("en",{style:"percent"});
+ok(pct.formatToParts(-0)[0].type==="minusSign"&&pct.formatToParts(.5)[1].type==="percentSign","percent");
+ok(f.formatToParts(NaN)[1].type==="nan"&&f.formatToParts(Infinity)[1].type==="infinity","special");
+throws("TypeError",()=>f.formatToParts.call({}));
+"###,
+    );
+}
+
+#[test]
 fn regression_matrix_dictionaries() {
     check(
         r###"
@@ -24,6 +40,23 @@ ok(order==="amiz",order);
 throws("TypeError",()=>new DOMMatrix().multiply(4));
 const matrix=DOMMatrixReadOnly.fromMatrix({e:7,m42:8,is2D:false});
 ok(!matrix.is2D&&matrix.m41===7&&matrix.f===8,"aliases");
+"###,
+    );
+}
+
+#[test]
+fn web35_datetime_format_parts() {
+    check(
+        r###"
+const f=new Intl.DateTimeFormat("en",{dateStyle:"full",timeStyle:"long"});
+const parts=f.formatToParts(0);
+ok(parts.map(x=>x.value).join("")===f.format(0),"roundtrip");
+const field=k=>parts.find(x=>x.type===k).value;
+ok(field("weekday")==="Thursday"&&field("month")==="January"&&field("dayPeriod")==="AM"&&field("timeZoneName")==="UTC","fields");
+const y=new Intl.DateTimeFormat("en",{year:"numeric"});
+ok(y.formatToParts(0)[0].value==="1970","year");
+throws("RangeError",()=>f.formatToParts(NaN));
+throws("TypeError",()=>f.formatToParts.call({}));
 "###,
     );
 }
@@ -43,6 +76,21 @@ fn created_documents_and_doctypes_are_inert() {
 "###,
     );
 }
+#[test]
+fn web35_plural_ranges() {
+    check(
+        r###"
+const p=new Intl.PluralRules("en",{maximumFractionDigits:0});
+ok(p.select(1.25)==="one"&&p.selectRange(1,1)==="other","rounded");
+ok(new Intl.PluralRules("en",{minimumFractionDigits:1}).select(1)==="other","decimal");
+const categories=p.resolvedOptions().pluralCategories;
+categories.length=0;ok(p.resolvedOptions().pluralCategories.join()==="one,other","independent");
+throws("TypeError",()=>p.selectRange(1));
+throws("RangeError",()=>p.selectRange(NaN,1));
+"###,
+    );
+}
+
 #[test]
 fn move_preserves_live_selection_text_and_focus() {
     check(
@@ -379,6 +427,23 @@ function* bad(){try{yield 1}finally{closed=true}}
 throws("TypeError",()=>l.formatToParts(bad()));
 ok(closed,"closed");
 throws("RangeError",()=>l.formatToParts(["x".repeat(65535),"y"]));
+"###,
+    );
+}
+
+#[test]
+fn web36_font_load_event_list() {
+    check(
+        r###"
+const event=fontfaces=>new FontFaceSetLoadEvent("loadingdone",{fontfaces});
+let closed=false;
+function* invalid(){try{yield Object.create(FontFace.prototype)}finally{closed=true}}
+throws("TypeError",()=>event(invalid()));
+ok(closed,"iterator close");
+throws("TypeError",()=>event({length:0}));
+throws("TypeError",()=>event(null));
+const result=new FontFaceSetLoadEvent("loading",null);
+ok(!result.fontfaces.length&&Object.isFrozen(result.fontfaces),"empty frozen sequence");
 "###,
     );
 }
