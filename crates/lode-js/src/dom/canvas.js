@@ -220,14 +220,22 @@
             for(let i=0;i<keys.length;i++)def(this,keys[i],{__proto__:null,value:r[keys[i]],enumerable:true});
         }
     }
+    function gradientArgs(input,n){
+        if(input.length<n)throw new T("Missing gradient coordinate");
+        const values=fresh();
+        for(let i=0;i<n;i++){
+            values[i]=+input[i];
+            if(!finite(values[i]))throw new T("Non-finite argument");
+        }
+        return values;
+    }
     class CanvasRenderingContext2D{
         reset(){const s=state(this);resize(s.el,"width",meta(s.el)[0]);state(this)}
         isContextLost(){state(this);return false}
         getContextAttributes(){state(this);return {alpha:true,colorSpace:"srgb",colorType:"unorm8",desynchronized:false,willReadFrequently:false}}
         createConicGradient(angle,x,y){
-            const args=bare([+angle,+x,+y]);
-            if(!allFinite(args))throw new T("Non-finite argument");
-            return new CanvasGradient(key,args,state(this).d.matrix);
+            const s=state(this),args=gradientArgs(arguments,3);
+            return new CanvasGradient(key,args,s.d.matrix);
         }
         constructor(k,el){if(k!==key)throw new T("Illegal constructor");set(states,this,{__proto__:null,el})}
         get canvas(){return state(this).el}
@@ -303,10 +311,14 @@
             if(dash.length>256)quota();
             state(this).d.dash=dash;
         }
-        createLinearGradient(x,y,a,b){return new CanvasGradient(key,bare([+x,+y,+a,+b]),state(this).d.matrix)}
+        createLinearGradient(x,y,a,b){
+            const s=state(this),args=gradientArgs(arguments,4);
+            return new CanvasGradient(key,args,s.d.matrix);
+        }
         createRadialGradient(x,y,r,a,b,t){
-            if(r<0||t<0)fail("IndexSizeError");
-            return new CanvasGradient(key,bare([+x,+y,+r,+a,+b,+t]),state(this).d.matrix);
+            const s=state(this),args=gradientArgs(arguments,6);
+            if(args[2]<0||args[5]<0)fail("IndexSizeError");
+            return new CanvasGradient(key,args,s.d.matrix);
         }
         transform(a,b,c,d,e,f){
             const t=state(this).d.matrix,i=t[0],j=t[1],k=t[2],l=t[3],m=t[4],n=t[5];
