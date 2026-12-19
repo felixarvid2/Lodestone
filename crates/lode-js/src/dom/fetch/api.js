@@ -429,8 +429,10 @@
         const item=init.body;
         const inherit=previous&&item==null;
         if(inherit&&unavailable(previous))throw new Type("Body already used");
-        const keepalive=!!(init.keepalive??previous?.keepalive);
-        const duplex=init.duplex;
+        const persist=init.keepalive;
+        const keepalive=!!(persist===undefined?previous?.keepalive:persist);
+        const duplexValue=init.duplex;
+        const duplex=duplexValue===undefined?undefined:domString(duplexValue);
         if(duplex!==undefined&&duplex!=="half")throw new Type("Invalid duplex");
         const supplied=item!=null&&typeof item==="object"&&streamApi().readable(item);
         let stream=supplied?item:item==null&&previous?.streaming?previous.stream:null;
