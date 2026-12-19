@@ -479,6 +479,20 @@ ok(member===t[0],"transform");
 }
 
 #[test]
+fn web36_rejection_event_init() {
+    check(
+        r###"
+for(const promise of [true,1,"p",Symbol(),null,undefined]){
+    throws("TypeError",()=>new PromiseRejectionEvent("x",{promise,get reason(){throw Error("late")}}));
+}
+const obj={get then(){throw Error("unexpected assimilation")}};
+const e=new PromiseRejectionEvent("x",{promise:obj,reason:a});
+ok(e.promise===obj&&e.reason===a,"object identity");
+"###,
+    );
+}
+
+#[test]
 fn xpath_expanded_names_attributes_functions_and_order() {
     check(
         r###"

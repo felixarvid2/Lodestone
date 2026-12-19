@@ -11,7 +11,8 @@
         constructor(type,init){
             super(type,init);
             const promise=init?.promise;
-            if(!promise)throw new P.TypeError("Promise expected");
+            if(promise===null||typeof promise!=="object"&&typeof promise!=="function")
+                throw new P.TypeError("Expected a promise object");
             setProto(this,new.target.prototype);
             fields(this,promise,init.reason);
         }
