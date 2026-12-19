@@ -4431,11 +4431,19 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   parser/lists/inheritance/supports/serialization in `lode-css` and pixels (multiply, screen,
   difference, luminosity, list repeat/truncate, transparent backdrop, root/body canvas,
   text clip, hostile nesting) in `lodestone/tests/background_blend_modes.rs`.
-- [ ] (tag: shape-outside) `shape-outside` on floats: circles, ellipses, insets, boxes
+- [x] (tag: shape-outside) `shape-outside` on floats: circles, ellipses, insets, boxes
   With `shape-margin`, and a `<basic-shape>` with a reference box: line boxes beside the float
   wrap around the shape instead of the margin box. Image shapes (`url()`,
   `shape-image-threshold`) stay out (documented). Layout tests for line offsets beside each shape
   and a pixel test of text around a circle.
+  Done: `shape-outside` (`none`, `inset()` with `round`, `circle()`, `ellipse()`, and
+  `margin-box | border-box | padding-box | content-box`, default `margin-box`) and `shape-margin`
+  (non-negative length-percentage of the containing block's width) parse, cascade, compute and
+  serialize; lines beside a shape float wrap around its resolved shape clipped to the reference
+  box and grown by the margin (an empty shape shortens no line; float placement, `clear` and BFC
+  height keep the margin box). `polygon()` and `url()` are invalid for now; tests in
+  `lode-css/tests/css.rs`, `computed_value/specified.rs`, `lode-layout/src/tests/shape_outside.rs`
+  and `lodestone/tests/shape_outside.rs`.
 - [ ] (after: shape-outside) `shape-outside: polygon()` on floats
   `polygon()` with both fill rules and `shape-margin`, with a cap on the number of points. Layout
   tests for line offsets beside a triangle and a concave polygon.

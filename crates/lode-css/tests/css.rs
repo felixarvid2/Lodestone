@@ -6230,6 +6230,207 @@ fn clip_path_is_reported_by_supports() {
     }
 }
 
+// ------------------------------------------------------------------------ shape-outside
+
+fn shape_outside(decl: &str) -> Option<ShapeOutside> {
+    one(&format!("shape-outside: {decl}"))
+        .shape_outside
+        .map(|c| (*c).clone())
+}
+
+#[test]
+fn shape_outside_initial_none_and_not_inherited() {
+    assert_eq!(one("color: red").shape_outside, None);
+    assert_eq!(shape_outside("none"), None);
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "shape-outside: circle(5px)")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "shape-outside: inherit")]);
+    let st = styled_only_style(&d);
+    assert!(st.get(outer).unwrap().shape_outside.is_some());
+    assert_eq!(st.get(inner).unwrap().shape_outside, None);
+    assert_eq!(
+        st.get(inh).unwrap().shape_outside,
+        st.get(outer).unwrap().shape_outside
+    );
+}
+
+#[test]
+fn shape_outside_computes_shapes_and_reference_boxes() {
+    let c = shape_outside("inset(1em 10% round 2px) content-box").unwrap();
+    assert_eq!(c.reference_box, GeometryBox::ContentBox);
+    let Some(BasicShape::Inset {
+        top, right, radius, ..
+    }) = c.shape
+    else {
+        panic!("not an inset");
+    };
+    assert_eq!(top, LengthPercentage::Px(16.0));
+    assert_eq!(right, LengthPercentage::Percent(10.0));
+    assert_eq!(radius.top_left.horizontal, LengthPercentage::Px(2.0));
+    // The reference box defaults to `margin-box`.
+    let c = shape_outside("circle(50%)").unwrap();
+    assert_eq!(c.reference_box, GeometryBox::MarginBox);
+    assert_eq!(
+        c.shape,
+        Some(BasicShape::Circle {
+            radius: ShapeRadius::Length(LengthPercentage::Percent(50.0)),
+            x: LengthPercentage::Percent(50.0),
+            y: LengthPercentage::Percent(50.0),
+        })
+    );
+    let c = shape_outside("border-box").unwrap();
+    assert_eq!((c.shape, c.reference_box), (None, GeometryBox::BorderBox));
+    let c = shape_outside("ellipse(closest-side 10px at 20% 40%) padding-box").unwrap();
+    assert_eq!(c.reference_box, GeometryBox::PaddingBox);
+    assert_eq!(
+        c.shape,
+        Some(BasicShape::Ellipse {
+            rx: ShapeRadius::ClosestSide,
+            ry: ShapeRadius::Length(LengthPercentage::Px(10.0)),
+            x: LengthPercentage::Percent(20.0),
+            y: LengthPercentage::Percent(40.0),
+        })
+    );
+}
+
+#[test]
+fn shape_outside_invalid_declarations_are_dropped() {
+    let (mut d, _, _, body) = skeleton("");
+    let good = [
+        "circle(5px)",
+        "ellipse(10px 20px)",
+        "inset(5px)",
+        "inset(5px round 3px)",
+        "margin-box",
+        "border-box circle(5px)",
+        "circle(5px) padding-box",
+    ];
+    let bad = [
+        "url(#x)",
+        "polygon(0 0, 10px 0, 5px 10px)",
+        "fill-box",
+        "none border-box",
+        "circle(5px) fill-box",
+        "margin-box border-box",
+        "circle(5px) circle(6px)",
+        "circle(-5px)",
+        "circle(at)",
+        "inset()",
+    ];
+    for (i, decl) in good.iter().enumerate() {
+        let n = el(
+            &mut d,
+            body,
+            "div",
+            &[("style", &format!("shape-outside: {decl}"))],
+        );
+        assert!(
+            styled_only_style(&d)
+                .get(n)
+                .unwrap()
+                .shape_outside
+                .is_some(),
+            "{i}: {decl}"
+        );
+    }
+    for (i, decl) in bad.iter().enumerate() {
+        let n = el(
+            &mut d,
+            body,
+            "div",
+            &[(
+                "style",
+                &format!("shape-outside: circle(5px); shape-outside: {decl}"),
+            )],
+        );
+        let st = styled_only_style(&d);
+        let s = st.get(n).unwrap();
+        assert!(
+            matches!(
+                &s.shape_outside.as_deref().and_then(|o| o.shape.as_ref()),
+                Some(BasicShape::Circle { .. })
+            ),
+            "{i}: {decl}"
+        );
+    }
+}
+
+#[test]
+fn shape_margin_is_non_negative_not_inherited_and_serialized() {
+    assert_eq!(one("color: red").shape_margin, LengthPercentage::Px(0.0));
+    assert_eq!(
+        one("shape-margin: 1em 10%").shape_margin,
+        LengthPercentage::Px(0.0),
+        "a two-value shape-margin is invalid"
+    );
+    assert_eq!(
+        one("shape-margin: 10%").shape_margin,
+        LengthPercentage::Percent(10.0)
+    );
+    assert_eq!(
+        one("shape-margin: 2em").shape_margin,
+        LengthPercentage::Px(32.0)
+    );
+    assert_eq!(
+        one("shape-margin: -1px").shape_margin,
+        LengthPercentage::Px(0.0)
+    );
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "shape-margin: 10px")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "shape-margin: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(outer).unwrap().shape_margin,
+        LengthPercentage::Px(10.0)
+    );
+    assert_eq!(
+        st.get(inner).unwrap().shape_margin,
+        LengthPercentage::Px(0.0)
+    );
+    assert_eq!(
+        st.get(inh).unwrap().shape_margin,
+        LengthPercentage::Px(10.0)
+    );
+}
+
+#[test]
+fn shape_outside_and_margin_are_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    for f in [
+        "shape-outside: none",
+        "shape-outside: inset(5px)",
+        "shape-outside: circle(50%)",
+        "shape-outside: ellipse(10px 20px at 5px 5px)",
+        "shape-outside: margin-box",
+        "shape-outside: circle(5px) content-box",
+        "shape-margin: 10px",
+        "shape-margin: 10%",
+    ] {
+        assert!(red(&format!("({f})")), "{f}");
+    }
+    for f in [
+        "shape-outside: url(#a)",
+        "shape-outside: polygon(0 0, 10px 0, 5px 10px)",
+        "shape-outside: fill-box",
+        "shape-margin: -1px",
+    ] {
+        assert!(!red(&format!("({f})")), "{f}");
+    }
+}
+
 // ------------------------------------------------------------------------------- grid, part 2
 
 fn ident(n: &str) -> GridLine {

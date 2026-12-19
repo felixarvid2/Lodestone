@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::background::{self, SpecBgSize};
 use crate::border_image::{self, SpecOutset, SpecSlice, SpecWidth};
 use crate::calc::SCalc;
-use crate::clip_path::{SpecClipPath, parse_clip_path};
+use crate::clip_path::{SpecClipPath, SpecShapeOutside, parse_clip_path, parse_shape_outside};
 use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
@@ -218,6 +218,8 @@ pub(crate) enum Prop {
     Isolation,
     AspectRatio,
     ClipPath,
+    ShapeOutside,
+    ShapeMargin,
     TextUnderlineOffset,
     TextUnderlinePosition,
     TextEmphasisStyle,
@@ -450,6 +452,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::Isolation,
     Prop::AspectRatio,
     Prop::ClipPath,
+    Prop::ShapeOutside,
+    Prop::ShapeMargin,
     Prop::TextUnderlineOffset,
     Prop::TextUnderlinePosition,
     Prop::TextEmphasisStyle,
@@ -1047,6 +1051,8 @@ pub(crate) enum Value {
     MaskPos(Vec<SpecPoint>),
     /// `clip-path`: `None` for `none`.
     ClipPath(Option<SpecClipPath>),
+    /// `shape-outside`: `None` for `none`.
+    ShapeOutside(Option<Box<SpecShapeOutside>>),
     /// `mix-blend-mode`.
     MixBlendMode(BlendMode),
     /// `isolation`: whether the box is `isolate`.
@@ -2242,6 +2248,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "filter" => vec![Prop::Filter],
         "backdrop-filter" => vec![Prop::BackdropFilter],
         "clip-path" => vec![Prop::ClipPath],
+        "shape-outside" => vec![Prop::ShapeOutside],
+        "shape-margin" => vec![Prop::ShapeMargin],
         "mask-image" => vec![Prop::MaskImage],
         "mask-mode" => vec![Prop::MaskMode],
         "mask-repeat" => vec![Prop::MaskRepeat],
@@ -5617,6 +5625,12 @@ fn parse_specified(
             );
         }
         "clip-path" => spec(out, Prop::ClipPath, Value::ClipPath(parse_clip_path(toks)?)),
+        "shape-outside" => spec(
+            out,
+            Prop::ShapeOutside,
+            Value::ShapeOutside(parse_shape_outside(toks)?.map(Box::new)),
+        ),
+        "shape-margin" => spec(out, Prop::ShapeMargin, Value::Lp(lp_one(false)?)),
         "mix-blend-mode" => {
             let v = BlendMode::from_keyword(&kw(one()?)?)?;
             spec(out, Prop::MixBlendMode, Value::MixBlendMode(v));

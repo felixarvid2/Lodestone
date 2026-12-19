@@ -105,6 +105,35 @@ fn clipping_and_mask_geometry() {
         "clip-path:polygon(evenodd, 0 0, 50% 20%, 0 40%)",
         &[("clip-path", "polygon(evenodd, 0px 0px, 50% 20%, 0px 40%)")],
     );
+    check(
+        "shape-outside:inset(5px 12% round 3px / 4px) content-box;shape-margin:2em",
+        &[
+            (
+                "shape-outside",
+                "inset(5px 12% round 3px / 4px) content-box",
+            ),
+            ("shape-margin", "32px"),
+        ],
+    );
+    check(
+        "shape-outside:circle(40% at 10% 20%)",
+        &[("shape-outside", "circle(40% at 10% 20%)")],
+    );
+    check(
+        "shape-outside:ellipse(closest-side 10% at 20% 40%) border-box",
+        &[(
+            "shape-outside",
+            "ellipse(closest-side 10% at 20% 40%) border-box",
+        )],
+    );
+    check(
+        "shape-outside:margin-box",
+        &[("shape-outside", "margin-box")],
+    );
+    check(
+        "shape-outside:none;shape-margin:10%",
+        &[("shape-outside", "none"), ("shape-margin", "10%")],
+    );
 }
 #[test]
 fn edges_and_borders_use_css_quad_reduction() {

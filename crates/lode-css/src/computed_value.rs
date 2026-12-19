@@ -1577,6 +1577,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("shape-margin", |s, _| lp(s.shape_margin.clone())),
+    ("shape-outside", |s, _| images::shape_outside(s)),
     ("tab-size", |s, _| match s.tab_size {
         TabSize::Count(n) => number(f64::from(n)),
         TabSize::Length(l) => px(l),
@@ -2117,6 +2119,8 @@ mod tests {
             ("scroll-snap-type", "none"),
             ("scrollbar-color", "auto"),
             ("scrollbar-width", "auto"),
+            ("shape-margin", "0px"),
+            ("shape-outside", "none"),
             ("text-align-last", "auto"),
             ("text-decoration-thickness", "auto"),
             ("text-emphasis-color", "rgb(0, 0, 0)"),

@@ -56,6 +56,13 @@ pub(crate) struct SpecClipPath {
     pub(crate) geometry_box: GeometryBox,
 }
 
+/// A specified `shape-outside`; `reference_box` defaults to `margin-box`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpecShapeOutside {
+    pub(crate) shape: Option<SpecShape>,
+    pub(crate) reference_box: GeometryBox,
+}
+
 fn geometry_box(part: &[Token]) -> Option<GeometryBox> {
     let [Token::Ident(i)] = part else {
         return None;
@@ -158,10 +165,10 @@ fn parse_polygon(inner: &[Token]) -> Option<SpecShape> {
     Some(SpecShape::Polygon { evenodd, points })
 }
 
-fn parse_shape(name: &str, inner: &[Token]) -> Option<SpecShape> {
+fn parse_shape_allowing(name: &str, inner: &[Token], allow_polygon: bool) -> Option<SpecShape> {
     match name {
         "inset" => parse_inset(inner),
-        "polygon" => parse_polygon(inner),
+        "polygon" if allow_polygon => parse_polygon(inner),
         "circle" => {
             let (mut r, at) = radii_and_position(&components(inner)?, 1)?;
             Some(SpecShape::Circle {
@@ -200,7 +207,11 @@ pub(crate) fn parse_clip_path(toks: &[Token]) -> Option<Option<SpecClipPath>> {
             if shape.is_some() {
                 return None;
             }
-            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner)?);
+            shape = Some(parse_shape_allowing(
+                &name.to_ascii_lowercase(),
+                inner,
+                true,
+            )?);
         } else {
             if gbox.is_some() {
                 return None;
@@ -211,6 +222,43 @@ pub(crate) fn parse_clip_path(toks: &[Token]) -> Option<Option<SpecClipPath>> {
     Some(Some(SpecClipPath {
         shape,
         geometry_box: gbox.unwrap_or(GeometryBox::BorderBox),
+    }))
+}
+
+/// `shape-outside: none | [<basic-shape> || <shape-box>]`. The reference box defaults to
+/// `margin-box`. `polygon()` is not accepted yet (the next task); `url()` images are not
+/// supported and make the value invalid.
+pub(crate) fn parse_shape_outside(toks: &[Token]) -> Option<Option<SpecShapeOutside>> {
+    if let [Token::Ident(i)] = toks
+        && i.eq_ignore_ascii_case("none")
+    {
+        return Some(None);
+    }
+    let parts = components(toks)?;
+    if parts.is_empty() || parts.len() > 2 {
+        return None;
+    }
+    let (mut shape, mut gbox) = (None, None);
+    for part in parts {
+        if let [Token::Function(name), inner @ .., Token::RParen] = part {
+            if shape.is_some() {
+                return None;
+            }
+            shape = Some(parse_shape_allowing(
+                &name.to_ascii_lowercase(),
+                inner,
+                false,
+            )?);
+        } else {
+            if gbox.is_some() {
+                return None;
+            }
+            gbox = Some(geometry_box(part)?);
+        }
+    }
+    Some(Some(SpecShapeOutside {
+        shape,
+        reference_box: gbox.unwrap_or(GeometryBox::MarginBox),
     }))
 }
 
