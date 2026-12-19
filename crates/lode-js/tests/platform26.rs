@@ -69,6 +69,20 @@ fn calendar_units_step_base_and_sanitization() {
     );
 }
 #[test]
+fn web37_matrix_rotation_input() {
+    check(
+        r###"
+let order="";const v=n=>({valueOf(){order+=n;return n}});
+const s=new DOMMatrix();
+s.rotate(v(1),v(2),v(3));ok(order==="123","Euler input");
+s.rotateFromVectorSelf(v(4),v(5));ok(order==="12345","vector input");
+ok(new DOMMatrix().rotateFromVector(-0,-0).isIdentity,"zero vector");
+ok(new DOMMatrix().skewX(0,45).isIdentity,"ignore extra arguments");
+"###,
+    );
+}
+
+#[test]
 fn hyperlinks_have_live_components_and_a_separate_rel_list() {
     check(
         r###"
