@@ -659,6 +659,29 @@ throws("TypeError",()=>new TimeRanges());
 }
 
 #[test]
+fn web35_selection_operations() {
+    check(
+        r###"
+const s=getSelection(),text=a.firstChild;
+ok(s.direction==="none","empty");
+s.selectAllChildren(m);
+ok(s.anchorNode===m&&s.anchorOffset===0&&s.focusOffset===2&&s.direction==="forward","children");
+s.selectAllChildren(d.createElement("aside"));
+ok(s.anchorNode===m,"detached");
+throws("InvalidNodeTypeError",()=>s.selectAllChildren(d.doctype));
+s.setBaseAndExtent(text,3,text,1);
+ok(s.direction==="backward","backward");
+s.deleteFromDocument();
+ok(a.textContent==="o"&&s.isCollapsed&&s.direction==="none","delete");
+s.setPosition(text,0);
+ok(s.focusOffset===0&&s.focusNode===text,"caret");
+s.setPosition(null);s.deleteFromDocument();
+ok(!s.rangeCount,"clear");
+"###,
+    );
+}
+
+#[test]
 fn registrations_share_the_css_parser() {
     check(
         r###"

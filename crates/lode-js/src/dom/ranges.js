@@ -256,6 +256,26 @@
     class Selection {
         constructor(t,doc){if(t!==token)throw new Invalid("Illegal constructor");set(selectionStates,this,{__proto__:null,doc,range:null,backward:false,queued:false});}
         get rangeCount(){return selected(this).range?1:0;}
+        get direction(){
+            const s=selected(this);
+            return !s.range||collapsed(points(s.range))?"none":s.backward?"backward":"forward";
+        }
+        setPosition(node,offset=0){
+            if(!arguments.length)throw new Invalid("Missing node");
+            collapse(this,node,offset);
+        }
+        selectAllChildren(node){
+            const s=selected(this);
+            if(type(node)===10)fail("InvalidNodeTypeError");
+            if(root(node)!==s.doc)return;
+            const r=new Range(token,s.doc);
+            assign(r,node,0,node,K.count(K.children(node)));
+            s.backward=false;s.range=r;changed(s);
+        }
+        deleteFromDocument(){
+            const r=selected(this).range;
+            if(r)edit(r,"delete");
+        }
         get anchorNode(){return endpoint(this,false,0)??null}
         get focusNode(){return endpoint(this,true,0)??null}
         get anchorOffset(){return endpoint(this,false,1)??0}
