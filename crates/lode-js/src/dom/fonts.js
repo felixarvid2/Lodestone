@@ -250,8 +250,13 @@
             checkSet(this);
             if(typeof fn!=="function")throw new P.TypeError("Expected a callback");
             sync();
-            const all=memberList();
-            for(let i=0;i<all.length;i++)P.reflectApply(fn,self,[all[i],all[i],this]);
+            // A setlike forEach has the same live order as values(). Never
+            // expose the backing set as the third callback argument.
+            const it=setValues(members);
+            for(let r=setNext(it);!r.done;r=setNext(it)){
+                const face=r.value;
+                P.reflectApply(fn,self,[face,face,this]);
+            }
         }
         check(font,text=" "){
             checkSet(this);
