@@ -1050,6 +1050,25 @@ for(const k of ["clientY","radiusX","rotationAngle","force"])
 }
 
 #[test]
+fn web36_canvas_matrix_aliases() {
+    check(
+        r###"
+const g=d.createElement("canvas").getContext("2d");
+g.setTransform({e:4});
+let order="";
+throws("TypeError",()=>g.setTransform({get a(){order+="a";return 1},
+    get m11(){order+="x";return 2},get m42(){order+="y"}}));
+ok(order==="axy"&&g.getTransform().e===4,"validate before changing state");
+g.setTransform({a:null,m22:2});
+ok(g.getTransform().a===0&&g.getTransform().d===2,"null");
+g.setTransform({a:NaN,m11:NaN});
+ok(g.getTransform().d===2,"nonfinite ignored");
+throws("TypeError",()=>new Path2D().addPath(new Path2D(),{e:3,m41:0}));
+"###,
+    );
+}
+
+#[test]
 fn text_tracks_and_cues_stay_live_across_edits_without_a_clock() {
     check(
         r###"

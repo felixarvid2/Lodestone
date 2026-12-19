@@ -24,8 +24,19 @@
     const oneOf=(v,a)=>{for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;};
     const NONE=P.freeze({__proto__:null});
     function matrix(t=NONE,ignoreNonFinite=false){
-        const m=bare([+(t.a??t.m11??1),+(t.b??t.m12??0),+(t.c??t.m21??0),+(t.d??t.m22??1),
-            +(t.e??t.m41??0),+(t.f??t.m42??0)]);
+        if(t===null)t=NONE;
+        if(typeof t!=="object"&&typeof t!=="function")throw new T("Expected a transform dictionary");
+        const names=["a","b","c","d","e","f","m11","m12","m21","m22","m41","m42"];
+        const fields=fresh(),m=fresh();
+        for(let i=0;i<names.length;i++){
+            const value=t[names[i]];
+            fields[i]=value===undefined?undefined:+value;
+        }
+        for(let i=0;i<6;i++){
+            const a=fields[i],b=fields[i+6];
+            if(a!==undefined&&b!==undefined&&a!==b&&(a===a||b===b))throw new T("Conflicting matrix fields");
+            m[i]=a??b??(i===0||i===3?1:0);
+        }
         if(allFinite(m))return m;
         if(ignoreNonFinite)return null;
         throw new T("Invalid matrix");
