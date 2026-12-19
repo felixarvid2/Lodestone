@@ -328,6 +328,23 @@ fn builtin_transforms_use_original_controllers_and_private_readers() {
 }
 
 #[test]
+fn web37_stream_reader_mode() {
+    check(
+        r###"
+let reads=0;
+const opts={get mode(){reads++;return {toString(){reads++;return "byob"}}}};
+const s=new ReadableStream({type:"bytes"});
+throws("TypeError",()=>s.getReader.call({},opts));
+ok(!reads,"brand first");
+throws("TypeError",()=>s.getReader(5));ok(!s.locked,"not locked");
+const r=s.getReader(opts);
+ok(r instanceof ReadableStreamBYOBReader&&reads===2&&s.locked,"converted");
+r.releaseLock();ok(s.getReader(null) instanceof ReadableStreamDefaultReader,"null options");
+"###,
+    );
+}
+
+#[test]
 fn stream_callbacks_keep_their_own_promises_and_public_jobs_cannot_reorder_writes() {
     check(
         r###"
