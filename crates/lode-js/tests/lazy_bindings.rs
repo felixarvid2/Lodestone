@@ -1968,6 +1968,39 @@ fn user_timing_entries_keep_their_brand_and_identity_through_buffers_and_observe
 }
 
 #[test]
+fn web37_redirect_arguments() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        use lode_js::dom::navigation::{Navigation, Position};
+        let url = url::Url::parse("https://example.org/").unwrap();
+        let position = Position {
+            index: 0,
+            length: 1,
+            state: None,
+            manual: false,
+        };
+        let nav = Navigation::new(url, position, |_, u| u.clone(), |_, _| true, |_, _, _| {});
+        page.0
+            .js_mut()
+            .attach_navigation(Rc::new(RefCell::new(nav)))
+            .unwrap();
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+function throws(name,f){try{f()}catch(e){if(e.name===name)return;throw e}throw Error("missing "+name)}
+let log="";
+const r=Response.redirect({toString(){log+="u";return "https://example.org/r"}},{valueOf(){log+="s";return 307}});
+ok(log==="us"&&r.status===307&&r.headers.get("location")==="https://example.org/r","redirect order");
+throws("TypeError",()=>r.headers.set("location","x"));
+throws("TypeError",()=>Response.redirect());
+throws("TypeError",()=>Response.redirect(Symbol(),400));
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn user_timing_detached_marks_clone_detail_without_notifying_or_consuming_a_slot() {
     on_big_stack(|| {
         let mut page = context(false, Limits::default());
