@@ -113,6 +113,16 @@
     each(["autocorrect","spellcheck"],k=>prop(html,k,function(){
         return lower(get(this,k)??"")!==(k==="autocorrect"?"off":"false")
     },function(v){set(this,k,k==="autocorrect"?v?"on":"off":v?"true":"false")}));
+    prop(html,"translate",function(){
+        for(let node=this;node;node=C.parentElement(node)){
+            const value=get(node,"translate");
+            if(value===null)continue;
+            const key=lower(value);
+            if(key==="no")return false;
+            if(key===""||key==="yes")return true;
+        }
+        return true;
+    },function(v){set(this,"translate",v?"yes":"no")});
     reflected(html,"inert",true);
     reflected(html,"autofocus",true);
     prop(option,"defaultSelected",function () { return has(this,"selected"); },

@@ -648,6 +648,7 @@ pub(super) fn install(
         "autocapitalize",
         "autocorrect",
         "spellcheck",
+        "translate",
         "inert",
         "autofocus",
     ] {
