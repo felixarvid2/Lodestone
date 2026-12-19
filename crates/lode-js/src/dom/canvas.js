@@ -385,12 +385,17 @@
         if(w>16384||h>16384||w*h>33554432)quota();
         P.attribute(el,k,n);
     }
+    function offscreenSize(value){
+        const n=+value;
+        if(!finite(n)||n<=-1||n>=4294967296)throw new T("Invalid canvas dimension");
+        return n>>>0;
+    }
     class OffscreenCanvas{
         constructor(width,height){
             let el;
             if(width===key)el=height;
             else{
-                const w=width>>>0,h=height>>>0;
+                const w=offscreenSize(width),h=offscreenSize(height);
                 if(w>16384||h>16384||w*h>33554432)quota();
                 el=P.canvasElement();P.attribute(el,"width",w);P.attribute(el,"height",h);
             }
@@ -398,8 +403,8 @@
         }
         get width(){return meta(surface(this))[0]}
         get height(){return meta(surface(this))[1]}
-        set width(n){resize(surface(this),"width",n>>>0)}
-        set height(n){resize(surface(this),"height",n>>>0)}
+        set width(n){resize(surface(this),"width",offscreenSize(n))}
+        set height(n){resize(surface(this),"height",offscreenSize(n))}
         getContext(type){
             const el=surface(this);
             if(type!=="2d")return null;
