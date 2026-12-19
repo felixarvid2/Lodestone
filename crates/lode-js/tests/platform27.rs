@@ -432,6 +432,23 @@ throws("RangeError",()=>l.formatToParts(["x".repeat(65535),"y"]));
 }
 
 #[test]
+fn web36_font_load_event_list() {
+    check(
+        r###"
+const event=fontfaces=>new FontFaceSetLoadEvent("loadingdone",{fontfaces});
+let closed=false;
+function* invalid(){try{yield Object.create(FontFace.prototype)}finally{closed=true}}
+throws("TypeError",()=>event(invalid()));
+ok(closed,"iterator close");
+throws("TypeError",()=>event({length:0}));
+throws("TypeError",()=>event(null));
+const result=new FontFaceSetLoadEvent("loading",null);
+ok(!result.fontfaces.length&&Object.isFrozen(result.fontfaces),"empty frozen sequence");
+"###,
+    );
+}
+
+#[test]
 fn typed_property_maps_and_transform_values() {
     check(
         r###"
