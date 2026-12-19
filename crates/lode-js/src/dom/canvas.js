@@ -334,7 +334,14 @@
             for(let i=0;i<n;i++)box[i]=Number(args[i]);
             draw(state(this),"image",fresh(),null,{__proto__:null,image:box},source(image));
         }
-        createImageData(w,h){return w instanceof ImageData?new ImageData(w.width,w.height):new ImageData(Math.abs(w),Math.abs(h))}
+        createImageData(w,h){
+            state(this);
+            if(arguments.length<2){
+                if(!(w instanceof ImageData))throw new T("Expected ImageData");
+                return new ImageData(w.width,w.height);
+            }
+            return new ImageData(P.abs(w|0),P.abs(h|0));
+        }
         getImageData(x,y,w,h){
             x|=0;y|=0;w|=0;h|=0;
             if(w<0){x+=w;w=-w}if(h<0){y+=h;h=-h}
