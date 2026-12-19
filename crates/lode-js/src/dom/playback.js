@@ -70,6 +70,23 @@
         if(v<0||v>1)throw new P.DOMException("Invalid volume","IndexSizeError");
         save(volumes,el,v);
     });
+    // Reflect preferences even without a decoder. Defer events to the
+    // realm's microtask queue, as for the other asynchronous JS shims.
+    const defer=P.queueMicrotask??(async f=>{await 0;f()});
+    function rate(name){
+        const rates=new P.WeakMap();
+        prop(media,name,el=>read(rates,el)??1,(el,v)=>{
+            v=+v;
+            if(!P.isFinite(v))throw new Invalid("Invalid playback rate");
+            if(v===(read(rates,el)??1))return;
+            save(rates,el,v);
+            defer(()=>dispatch(el,new P.Event("ratechange",{__proto__:null})));
+        });
+    }
+    rate("playbackRate");
+    rate("defaultPlaybackRate");
+    const pitch=new P.WeakMap();
+    prop(media,"preservesPitch",el=>read(pitch,el)??true,(el,v)=>save(pitch,el,!!v));
     prop(media,"currentTime",el=>read(times,el)??0,(el,v)=>{
         v=+v;if(!P.isFinite(v))throw new Invalid("Invalid time");save(times,el,v);
     });
