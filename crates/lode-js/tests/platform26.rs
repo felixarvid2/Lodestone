@@ -145,6 +145,20 @@ fn hyperlinks_have_live_components_and_a_separate_rel_list() {
     );
 }
 #[test]
+fn web37_quad_rect_init() {
+    check(
+        r###"
+let log="";
+const q=DOMQuad.fromRect({get height(){log+="h";return -2},get width(){log+="w";return -3},
+    get x(){log+="x";return 7},get y(){log+="y";return 6}});
+ok(log==="hwxy"&&q.p3.x===4&&q.p3.y===4&&q.getBounds().width===3,"rectangle");
+ok(DOMQuad.fromRect(null).p1.w===1,"null");
+throws("TypeError",()=>DOMQuad.fromRect(1));
+"###,
+    );
+}
+
+#[test]
 fn inert_parsing_and_xml_serialization_of_html() {
     check(
         r###"
