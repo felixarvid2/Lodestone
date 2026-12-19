@@ -1160,6 +1160,39 @@ fn unused_idle_and_font_delivery_does_not_install_the_bindings() {
 }
 
 #[test]
+fn web37_request_options() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        use lode_js::dom::navigation::{Navigation, Position};
+        let url = url::Url::parse("https://example.org/").unwrap();
+        let position = Position {
+            index: 0,
+            length: 1,
+            state: None,
+            manual: false,
+        };
+        let nav = Navigation::new(url, position, |_, u| u.clone(), |_, _| true, |_, _, _| {});
+        page.0
+            .js_mut()
+            .attach_navigation(Rc::new(RefCell::new(nav)))
+            .unwrap();
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+function throws(name,f){try{f()}catch(e){if(e.name===name)return;throw e}throw Error("missing "+name)}
+const r=new Request("https://example.org/",{keepalive:true});
+let reads=0;
+ok(new Request(r).keepalive,"inherited");
+ok(!new Request(r,{get keepalive(){reads++;return null}}).keepalive&&reads===1,"explicit null");
+ok(new Request(r,{duplex:{toString(){reads++;return "half"}}}).duplex==="half"&&reads===2,"enum");
+throws("TypeError",()=>new Request(r,{duplex:"full"}));
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn css_and_canvas_install_geometry_only_when_they_need_a_matrix() {
     on_big_stack(|| {
         let mut page = context(false, Limits::default());
