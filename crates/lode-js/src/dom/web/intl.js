@@ -263,22 +263,31 @@
                 type:choice(o.type,/^(conjunction|disjunction|unit)$/,"conjunction"),
                 style:choice(o.style,/^(long|short|narrow)$/,"long")});
         }
-        format(values=undefined){
-            const s=get(this,ListFormat).options;
-            if(values===undefined)return "";
-            let r="",last="",count=0;
-            const join=s.style==="narrow"&&s.type==="unit"?" ":", ";
-            for(const v of values){
-                if(typeof v!=="string")illegal();
-                if(++count>1024||r.length+last.length+v.length>65536)invalid();
-                if(count>1)r+=(count>2?join:"")+last;
-                last=v;
-            }
-            const sep=count<2?"":s.type==="unit"||s.type==="conjunction"&&s.style==="narrow"?join:
-                (count>2?",":"")+(s.type==="disjunction"?" or ":s.style==="short"?" & ":" and ");
-            if(r.length+sep.length+last.length>65536)invalid();
-            return r+sep+last;
+        format(values=undefined){return formatList(this,values,false)}
+        formatToParts(values=undefined){return formatList(this,values,true)}
+    }
+    function formatList(self,values,parts){
+        const s=get(self,ListFormat).options,items=[],out=[];
+        let size=0,result="";
+        if(values!==undefined)for(const v of values){
+            if(typeof v!=="string")illegal();
+            size+=v.length;
+            if(items.length>=1024||size>65536)invalid();
+            push(items,v);
         }
+        const join=s.style==="narrow"&&s.type==="unit"?" ":", ";
+        const last=s.type==="unit"||s.type==="conjunction"&&s.style==="narrow"?join:
+            (items.length>2?",":"")+(s.type==="disjunction"?" or ":s.style==="short"?" & ":" and ");
+        for(let i=0;i<items.length;i++){
+            const sep=!i?"":i===items.length-1?last:join;
+            size+=sep.length;
+            if(size>65536)invalid();
+            if(parts){
+                if(i)push(out,{type:"literal",value:sep});
+                push(out,{type:"element",value:items[i]});
+            }else result+=sep+items[i];
+        }
+        return parts?out:result;
     }
     class Segmenter{
         constructor(l,o={__proto__:null}){
