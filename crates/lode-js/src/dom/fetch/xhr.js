@@ -13,6 +13,12 @@
     const {Request,Controller,readXHR,progress,timer,clear,now,min,append,header,each,
         cancel,signal,requestHeaders,requestMethod,responseHeaders,responseStatus,
         responseStatusText,responseUrl}=K;
+    function bytes(value){
+        if(typeof value==="symbol")throw new Invalid("Expected a byte string");
+        const text=str(value);
+        if(exec(/[^\x00-\xff]/,text))throw new Invalid("Expected a byte string");
+        return text;
+    }
     function state(xhr) {
         const s=get(slots,xhr);
         if (!s) throw new Invalid("Illegal invocation");
@@ -189,9 +195,12 @@
         }
         open(method,url,async=true) {
             if (arguments.length<2) throw new Invalid("Expected method and URL");
-            if (!async) throw new Exception("Synchronous XHR is disabled","NotSupportedError");
             const s=state(this);
-            const req=new Request(str(url),{__proto__:null,method:str(method)});
+            method=bytes(method);
+            if(typeof url==="symbol")throw new Invalid("Expected a URL");
+            url=str(url);
+            if (!async) throw new Exception("Synchronous XHR is disabled","NotSupportedError");
+            const req=new Request(url,{__proto__:null,method});
             stop(s);
             reset(s);
             s.request=req;
@@ -199,8 +208,9 @@
         }
         setRequestHeader(name,value) {
             const s=state(this);
-            opened(s);
             if (arguments.length<2) throw new Invalid("Expected name and value");
+            name=bytes(name);value=bytes(value);
+            opened(s);
             append(requestHeaders(s.request),name,value);
         }
         send(data=null) {
@@ -258,7 +268,10 @@
             s.credentials=!!value;
         }
         getResponseHeader(name) {
-            const r=state(this).incoming;
+            const s=state(this);
+            if(!arguments.length)throw new Invalid("Missing header name");
+            name=bytes(name);
+            const r=s.incoming;
             if (!r) return null;
             try {return header(responseHeaders(r),name)} catch (_) {return null}
         }

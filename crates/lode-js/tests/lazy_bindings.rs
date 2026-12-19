@@ -1415,6 +1415,30 @@ fn normal_creation_clone_adoption_and_form_reset_do_not_install_the_registry() {
 }
 
 #[test]
+fn web36_xhr_byte_arguments() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+function throws(name,f){try{f()}catch(e){if(e.name===name)return;throw e}throw Error("missing "+name)}
+const x=new XMLHttpRequest();
+throws("TypeError",()=>x.getResponseHeader());
+throws("TypeError",()=>x.getResponseHeader("☃"));
+throws("TypeError",()=>x.setRequestHeader("A","☃"));
+throws("InvalidStateError",()=>x.setRequestHeader("A","ok"));
+let order="";
+throws("NotSupportedError",()=>x.open({toString(){order+="m";return "GET"}},
+    {toString(){order+="u";return "https://example.test/"}},false));
+ok(order==="mu"&&x.readyState===0,"order and sync denial");
+throws("TypeError",()=>x.open("G☃T","https://example.test/"));
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn regression_response_init() {
     on_big_stack(|| {
         let mut page = context(false, Limits::default());
