@@ -310,6 +310,23 @@ ok(await o.lock("natural").catch(e=>e.name)==="NotSupportedError","host");
 }
 
 #[test]
+fn web35_relative_time_parts() {
+    check(
+        r###"
+const f=new Intl.RelativeTimeFormat("en"),parts=f.formatToParts(-1234.5,"days");
+ok(parts.map(x=>x.type).join()==="integer,group,integer,decimal,fraction,literal","types");
+ok(parts[4].unit==="day"&&!("unit" in parts[5]),"units");
+ok(parts.map(x=>x.value).join("")===f.format(-1234.5,"day"),"roundtrip");
+ok(f.formatToParts(-0,"years")[1].value===" years ago","past");
+const today=new Intl.RelativeTimeFormat("en",{numeric:"auto"}).formatToParts(0,"day");
+ok(today.length===1&&today[0].value==="today"&&today[0].type==="literal","auto");
+throws("RangeError",()=>f.formatToParts(Infinity,"month"));
+throws("TypeError",()=>f.formatToParts.call({},1,"day"));
+"###,
+    );
+}
+
+#[test]
 fn sanitizer_cleans_before_import_and_after_html_recovery() {
     check(
         r###"
