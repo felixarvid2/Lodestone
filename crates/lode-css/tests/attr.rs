@@ -1,0 +1,480 @@
+//! Typed `attr()` outside `content`, through the public API: the attribute types, fallbacks,
+//! substitution inside `calc()` and `var()`, invalid values, the URL-security taint, attribute
+//! changes (incremental restyle included) and the caps.
+
+use lode_css::*;
+use lode_dom::{Attribute, Document, NodeId};
+
+const RED: Color = Color {
+    r: 255,
+    g: 0,
+    b: 0,
+    a: 255,
+};
+const BLUE: Color = Color {
+    r: 0,
+    g: 0,
+    b: 255,
+    a: 255,
+};
+
+fn el(doc: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
+    let a = attrs.iter().map(|(k, v)| Attribute::new(*k, *v)).collect();
+    let n = doc.create_element(name, a);
+    doc.append_child(parent, n).unwrap();
+    n
+}
+
+/// `html > body > div` with `attrs`, the `div` carrying `style = decl`.
+fn styled(attrs: &[(&str, &str)], decl: &str, css: &str) -> ComputedStyle {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let mut all: Vec<(&str, &str)> = attrs.to_vec();
+    if !decl.is_empty() {
+        all.push(("style", decl));
+    }
+    let div = el(&mut d, body, "div", &all);
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![&sheet];
+    let st = compute_styles_with_environment(
+        &d,
+        &sheets,
+        Viewport::default(),
+        &ContainerSizes::new(),
+        &NoFontMetrics,
+        &Overrides::default(),
+        &Environment::default(),
+    );
+    st.get(div).unwrap().clone()
+}
+
+fn px(attrs: &[(&str, &str)], decl: &str) -> f32 {
+    match styled(attrs, decl, "").width {
+        LengthPercentageAuto::Px(v) => v,
+        other => panic!("{decl}: expected px, got {other:?}"),
+    }
+}
+
+fn bg_url(s: &ComputedStyle) -> Option<String> {
+    s.background_urls
+        .iter()
+        .flatten()
+        .next()
+        .map(|u| u.to_string())
+}
+
+fn content_text(s: &ComputedStyle) -> Option<String> {
+    match s.content.as_deref() {
+        Some([ContentItem::Text(t)]) => Some(t.to_string()),
+        _ => None,
+    }
+}
+
+// ---------- types ----------
+
+#[test]
+fn dimension_units_and_numbers() {
+    assert_eq!(px(&[("w", "40")], "width: attr(w px)"), 40.0);
+    // The unit is kept as a token, so it resolves in the property's own context.
+    assert_eq!(
+        px(&[("w", "2")], "font-size: 20px; width: attr(w em)"),
+        40.0
+    );
+    assert_eq!(
+        styled(&[("w", "50")], "width: attr(w %)", "").width,
+        LengthPercentageAuto::Percent(50.0)
+    );
+    assert_eq!(
+        px(&[("w", " 12 ")], "width: attr(w PX)"),
+        12.0,
+        "unit and whitespace"
+    );
+    assert_eq!(
+        px(&[("W", "13")], "width: attr(w px)"),
+        13.0,
+        "attribute names match ASCII case-insensitively"
+    );
+    assert_eq!(
+        px(&[("w", "21")], "width: calc(attr(w px) * 2)"),
+        42.0,
+        "inside calc()"
+    );
+    // `number` and `type(<integer>)` / `type(<number>)`.
+    assert_eq!(
+        styled(&[("o", "0.5")], "opacity: attr(o number)", "").opacity,
+        0.5
+    );
+    assert_eq!(
+        styled(&[("o", " 0.25 ")], "opacity: attr(o type(<number>))", "").opacity,
+        0.25
+    );
+    // A number with a unit fails `number`.
+    assert_eq!(px(&[("w", "12px")], "width: attr(w px, 7px)"), 7.0);
+    // An unknown unit fails: the fallback applies.
+    assert_eq!(px(&[("w", "12")], "width: attr(w bogus, 5px)"), 5.0);
+    // Without a fallback an invalid value is invalid at computed-value time (`unset`).
+    assert_eq!(
+        styled(&[("w", "12px")], "width: attr(w px)", "").width,
+        LengthPercentageAuto::Auto
+    );
+}
+
+#[test]
+fn string_types_and_empty_attribute() {
+    // Untyped `attr(name)` is a CSS string; missing attribute gives an empty string.
+    let s = styled(&[("s", "hello")], "--s: attr(s); content: var(--s)", "");
+    assert_eq!(content_text(&s).as_deref(), Some("hello"));
+    let s = styled(&[], "--s: attr(missing); content: var(--s)", "");
+    assert_eq!(content_text(&s).as_deref(), Some(""));
+    // `raw-string` is the same literal string; missing attribute with no fallback is invalid.
+    let s = styled(
+        &[("s", "a b")],
+        "--s: attr(s raw-string); content: var(--s)",
+        "",
+    );
+    assert_eq!(content_text(&s).as_deref(), Some("a b"));
+    let s = styled(
+        &[],
+        "--s: attr(missing raw-string); width: var(--s, 9px)",
+        "",
+    );
+    assert_eq!(s.width, LengthPercentageAuto::Px(9.0));
+    // A raw string is not a length.
+    assert_eq!(
+        styled(&[("w", "40")], "width: attr(w)", "").width,
+        LengthPercentageAuto::Auto
+    );
+    // `type(<string>)` parses the attribute value as a CSS string (the text needs quotes).
+    let s = styled(
+        &[("s", "\"plain\"")],
+        "--s: attr(s type(<string>), \"fallback\"); content: var(--s)",
+        "",
+    );
+    assert_eq!(content_text(&s).as_deref(), Some("plain"));
+    let s = styled(
+        &[("s", "plain")],
+        "--s: attr(s type(<string>), \"fallback\"); content: var(--s)",
+        "",
+    );
+    assert_eq!(content_text(&s).as_deref(), Some("fallback"));
+}
+
+#[test]
+fn typed_colors_lengths_and_fallbacks() {
+    let c = |decl: &str, attrs: &[(&str, &str)]| styled(attrs, decl, "").color;
+    assert_eq!(c("color: attr(c type(<color>))", &[("c", "red")]), RED);
+    assert_eq!(
+        c("color: attr(c type(<color>))", &[("c", "rgb(1, 2, 3)")]),
+        Color {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 255
+        }
+    );
+    assert_eq!(
+        c("color: attr(c type(<color>), #0000ff)", &[("c", "nope")]),
+        BLUE,
+        "a value that fails the type uses the fallback"
+    );
+    assert!(c("color: attr(c type(<color>))", &[]).a == 255);
+    // Fallbacks are declaration values: keywords, var(), env() and nested attr() work.
+    assert_eq!(
+        px(&[("b", "8")], "width: calc(attr(a px, attr(b px, 5px)))"),
+        8.0
+    );
+    assert_eq!(px(&[], "width: attr(a px, attr(b px, 5px))"), 5.0);
+    assert_eq!(px(&[], "--d: 15px; width: attr(a px, var(--d))"), 15.0);
+    // attr() inside var() and var() inside attr()'s type(*) value.
+    assert_eq!(px(&[("w", "9")], "--w: attr(w px); width: var(--w)"), 9.0);
+    assert_eq!(
+        px(
+            &[("v", "10px")],
+            "--v: attr(v type(*)); width: calc(var(--v) + 1px)"
+        ),
+        11.0
+    );
+    // `type(<length> | <percentage>)` takes the matching alternative.
+    assert_eq!(
+        styled(
+            &[("w", "25%")],
+            "width: attr(w type(<length> | <percentage>))",
+            ""
+        )
+        .width,
+        LengthPercentageAuto::Percent(25.0)
+    );
+    assert_eq!(
+        px(
+            &[("w", "10px")],
+            "width: attr(w type(<length> | <percentage>))"
+        ),
+        10.0
+    );
+    assert_eq!(
+        styled(
+            &[("w", "auto")],
+            "width: attr(w type(<length> | <percentage>))",
+            ""
+        )
+        .width,
+        LengthPercentageAuto::Auto
+    );
+}
+
+#[test]
+fn registered_properties_and_supports() {
+    // A registered property whose declared value is an attr().
+    let css = "@property --n { syntax: \"<number>\"; inherits: true; initial-value: 0 }\
+               div { --n: attr(n type(<number>)); opacity: var(--n) }";
+    assert_eq!(styled(&[("n", "0.5")], "", css).opacity, 0.5);
+    assert_eq!(
+        styled(&[("n", "bad")], "", css).opacity,
+        0.0,
+        "invalid value takes the initial value"
+    );
+    // `@supports` accepts a typed attr() on a known property and rejects malformed ones.
+    let css = "@supports (width: attr(w px)) { div { width: 22px } }\
+               @supports (width: attr(w px y)) { div { width: 33px } }";
+    assert_eq!(styled(&[], "", css).width, LengthPercentageAuto::Px(22.0));
+}
+
+// ---------- the URL-security rule ----------
+
+#[test]
+fn attr_never_becomes_a_url() {
+    // `url(attr(x))` is a bad URL token: the declaration is invalid.
+    assert_eq!(
+        bg_url(&styled(
+            &[("u", "secret.png")],
+            "background-image: url(attr(u))",
+            ""
+        )),
+        None
+    );
+    // `image(attr(x))` is invalid at computed-value time (image() is not supported, and a
+    // string is not an image).
+    assert_eq!(
+        bg_url(&styled(
+            &[("u", "secret.png")],
+            "background-image: image(attr(u))",
+            ""
+        )),
+        None
+    );
+    // Tainted strings inside URL-taking functions are invalid at computed-value time.
+    assert_eq!(
+        bg_url(&styled(
+            &[("u", "secret.png")],
+            "background-image: image-set(attr(u) 1x)",
+            ""
+        )),
+        None
+    );
+    assert_eq!(
+        bg_url(&styled(
+            &[("s", "secret.png")],
+            "--s: attr(s); background-image: image-set(var(--s) 1x)",
+            ""
+        )),
+        None
+    );
+    // A URL produced directly by `type(*)` (a URL token or a URL-taking function) is invalid.
+    assert_eq!(
+        bg_url(&styled(
+            &[("u", "url(secret.png)")],
+            "background-image: attr(u type(*))",
+            ""
+        )),
+        None
+    );
+    assert_eq!(
+        bg_url(&styled(
+            &[("u", "image-set(\"secret.png\" 1x)")],
+            "--u: attr(u type(*)); background-image: var(--u)",
+            ""
+        )),
+        None
+    );
+    // Taint follows inherited custom properties.
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(
+        &mut d,
+        html,
+        "body",
+        &[("style", "--s: attr(s)"), ("s", "secret.png")],
+    );
+    let child = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "background-image: image-set(var(--s) 1x)")],
+    );
+    let sheet = parse_stylesheet("", Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![&sheet];
+    let st = compute_styles(&d, &sheets);
+    assert_eq!(bg_url(st.get(child).unwrap()), None);
+
+    // The same constructs with a literal URL are fine, even beside an attr() colour: the taint
+    // is positional, not per declaration.
+    assert_eq!(
+        bg_url(&styled(
+            &[("c", "red")],
+            "background: url(\"ok.png\") attr(c type(<color>))",
+            ""
+        )),
+        Some("ok.png".to_string())
+    );
+    assert_eq!(
+        styled(
+            &[("c", "red")],
+            "background-color: attr(c type(<color>))",
+            ""
+        )
+        .background_color,
+        RED
+    );
+    // A tainted non-URL value stays usable where no URL is involved.
+    assert_eq!(px(&[("w", "31")], "width: attr(w px)"), 31.0);
+}
+
+// ---------- `content` keeps its own handling ----------
+
+#[test]
+fn content_keeps_untyped_attr() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let div = el(&mut d, body, "div", &[("data-x", "hi")]);
+    let sheet = parse_stylesheet(
+        "div::before { content: attr(data-x) } div::after { content: attr(data-x type(<string>)) }",
+        Origin::Author,
+    );
+    let sheets: Vec<&Stylesheet> = vec![&sheet];
+    let st = compute_styles(&d, &sheets);
+    let before = st.pseudo(div, PseudoElement::Before).unwrap();
+    assert!(matches!(
+        before.content.as_deref(),
+        Some([ContentItem::Attr(n)]) if &**n == "data-x"
+    ));
+    // A typed `attr()` in `content` stays invalid.
+    assert!(
+        st.pseudo(div, PseudoElement::After)
+            .and_then(|p| p.content.clone())
+            .is_none()
+    );
+}
+
+// ---------- attribute changes ----------
+
+#[test]
+fn attribute_change_restyles_the_element() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let a = el(&mut d, body, "div", &[("data-w", "10")]);
+    // Two siblings under the same rule must not share a style: the attributes differ.
+    let b = el(&mut d, body, "div", &[("data-w", "20")]);
+    let sheet = parse_stylesheet("div { width: attr(data-w px) }", Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![&sheet];
+    let vp = Viewport::default();
+    let mut styled = compute_styles_with_environment(
+        &d,
+        &sheets,
+        vp,
+        &ContainerSizes::new(),
+        &NoFontMetrics,
+        &Overrides::default(),
+        &Environment::default(),
+    );
+    assert_eq!(styled.get(a).unwrap().width, LengthPercentageAuto::Px(10.0));
+    assert_eq!(styled.get(b).unwrap().width, LengthPercentageAuto::Px(20.0));
+
+    // An attribute change restyles the element incrementally (no `[data-w]` selector).
+    assert!(d.set_attribute(a, "data-w", "60"));
+    let roots = [DirtyRoot::new(a).attr("data-w")];
+    let out = restyle_animated_with_environment(
+        &d,
+        &sheets,
+        vp,
+        &mut styled,
+        &roots,
+        &NoFontMetrics,
+        &Overrides::default(),
+        &Environment::default(),
+    )
+    .unwrap();
+    assert!(out.changes.iter().any(|(n, _)| *n == a), "{out:?}");
+    assert_eq!(styled.get(a).unwrap().width, LengthPercentageAuto::Px(60.0));
+    assert_eq!(styled.get(b).unwrap().width, LengthPercentageAuto::Px(20.0));
+
+    // Removing the attribute takes the `unset` value.
+    assert!(d.remove_attribute(a, "data-w"));
+    let roots = [DirtyRoot::new(a).attr("data-w")];
+    restyle_animated_with_environment(
+        &d,
+        &sheets,
+        vp,
+        &mut styled,
+        &roots,
+        &NoFontMetrics,
+        &Overrides::default(),
+        &Environment::default(),
+    )
+    .unwrap();
+    assert_eq!(styled.get(a).unwrap().width, LengthPercentageAuto::Auto);
+    assert!(styled.same_styles(&compute_styles(&d, &sheets), &d));
+}
+
+// ---------- caps and adversarial input ----------
+
+#[test]
+fn nesting_depth_cap() {
+    let ok = "width: ".to_string() + &"attr(a px, ".repeat(32) + "5px" + &")".repeat(32);
+    assert_eq!(px(&[], &ok), 5.0);
+    let deep = "width: ".to_string() + &"attr(a px, ".repeat(33) + "5px" + &")".repeat(33);
+    assert_eq!(styled(&[], &deep, "").width, LengthPercentageAuto::Auto);
+    // The cap is shared with `var()` and `env()`.
+    let mixed =
+        "width: ".to_string() + &"attr(a px, var(--x, ".repeat(17) + "5px" + &"))".repeat(17);
+    assert_eq!(styled(&[], &mixed, "").width, LengthPercentageAuto::Auto);
+}
+
+#[test]
+fn adversarial_input_is_bounded() {
+    // A very long attribute value fails the type parse: the fallback applies.
+    let long = "1".repeat(100_000);
+    assert_eq!(px(&[("w", &long)], "width: attr(w px, 4px)"), 4.0);
+    assert_eq!(
+        styled(&[("w", &long)], "width: attr(w px)", "").width,
+        LengthPercentageAuto::Auto
+    );
+    let s = styled(&[("s", &long)], "--s: attr(s); width: var(--s, 3px)", "");
+    assert_eq!(s.width, LengthPercentageAuto::Px(3.0));
+    // Deeply nested `type(*)` text does not overflow or hang the validation; the value is
+    // substituted as tokens and then fails the property grammar (`unset`, not the var()
+    // fallback: the custom property itself is valid).
+    let deep = "(".repeat(3000) + &")".repeat(3000);
+    assert_eq!(
+        styled(
+            &[("v", &deep)],
+            "--v: attr(v type(*)); width: var(--v, 6px)",
+            ""
+        )
+        .width,
+        LengthPercentageAuto::Auto
+    );
+    // Many attr() calls in one value are capped by the substitution token cap or budget.
+    let many = "width: calc(".to_string() + &"attr(w px) + ".repeat(2000) + "1px)";
+    match styled(&[("w", "1")], &many, "").width {
+        LengthPercentageAuto::Px(v) => assert!(v.is_finite()),
+        LengthPercentageAuto::Auto => {}
+        other => panic!("{other:?}"),
+    }
+}

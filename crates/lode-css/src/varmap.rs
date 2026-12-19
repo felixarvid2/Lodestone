@@ -22,9 +22,16 @@ use std::sync::Arc;
 
 use crate::tokenizer::Token;
 
-/// A computed custom property value: its token sequence, or `None` for the guaranteed-invalid
-/// value.
-pub(crate) type Slot = Option<Arc<[Token]>>;
+/// A computed custom property value: its token sequence and whether an `attr()` (directly or
+/// through another value) contributed to it, the URL-security taint of CSS Values 5 §8.7.2.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VarValue {
+    pub(crate) tokens: Arc<[Token]>,
+    pub(crate) tainted: bool,
+}
+
+/// A computed custom property value, or `None` for the guaranteed-invalid value.
+pub(crate) type Slot = Option<Arc<VarValue>>;
 
 const BITS: u32 = 4;
 const MASK: u64 = (1 << BITS) - 1;
@@ -241,7 +248,10 @@ mod tests {
     use std::hash::{BuildHasher, RandomState};
 
     fn val(s: &str) -> Slot {
-        Some(Arc::from(vec![Token::Ident(s.into())]))
+        Some(Arc::new(VarValue {
+            tokens: Arc::from(vec![Token::Ident(s.into())]),
+            tainted: false,
+        }))
     }
 
     #[test]

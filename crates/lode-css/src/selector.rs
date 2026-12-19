@@ -788,6 +788,9 @@ pub(crate) struct Features {
     pub has_tags: std::collections::HashSet<String>,
     /// `:placeholder-shown`: the text inside a control matters.
     pub text: bool,
+    /// Some declaration value contains an `attr()`: a change of any attribute can change the
+    /// element's own style.
+    pub attr: bool,
 }
 
 /// What a compound is matched against, relative to the element whose style is computed.

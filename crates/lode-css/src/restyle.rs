@@ -49,7 +49,7 @@ use lode_dom::{Document, Mutation, MutationBatch, NodeId};
 
 use crate::cascade::{Pass, RuleIndex};
 use crate::selector::{Features, SiblingIndex};
-use crate::{ChangeKind, StyledDocument, Stylesheet, Viewport, classify};
+use crate::{ChangeKind, Environment, StyledDocument, Stylesheet, Viewport, classify};
 
 /// Most dirty roots one [`restyle`] call plans for; more makes it return `None`.
 pub const MAX_RESTYLE_ROOTS: usize = 4096;
@@ -214,6 +214,13 @@ pub(crate) fn scan_features(sheets: &[&Stylesheet]) -> Features {
             for sel in &rule.selectors {
                 sel.scan_features(&mut f);
             }
+            if rule
+                .declarations
+                .iter()
+                .any(crate::custom::declaration_uses_attr)
+            {
+                f.attr = true;
+            }
         }
         for scope in &sheet.scopes {
             for sel in scope.start.iter().flatten().chain(&scope.end) {
@@ -341,12 +348,39 @@ pub fn restyle_animated(
     fonts: &dyn crate::FontMetricsSource,
     anim: &crate::Overrides,
 ) -> Option<RestyleOutcome> {
+    restyle_animated_with_environment(
+        doc,
+        sheets,
+        viewport,
+        styled,
+        roots,
+        fonts,
+        anim,
+        &Environment::default(),
+    )
+}
+
+/// [`restyle_animated`] with the environment variables `env` that `env()` in values and media
+/// queries resolved against when `styled` was computed; `styled` must have been computed with
+/// the same environment (see [`crate::compute_styles_with_environment`]).
+#[allow(clippy::too_many_arguments)]
+pub fn restyle_animated_with_environment(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    styled: &mut StyledDocument,
+    roots: &[DirtyRoot],
+    fonts: &dyn crate::FontMetricsSource,
+    anim: &crate::Overrides,
+    env: &Environment,
+) -> Option<RestyleOutcome> {
     if roots.len() > MAX_RESTYLE_ROOTS {
         return None;
     }
     let vp = crate::cascade::sane_viewport(viewport);
+    let env = env.sane();
     let inc = styled.inc()?.clone();
-    if inc.vp != vp {
+    if inc.vp != vp || inc.env != env {
         return None;
     }
     // A text edit that no style reads changes no style, also in a document whose styles this
@@ -381,6 +415,10 @@ pub fn restyle_animated(
             plan.add(node, Scope::SelfOnly);
         }
         for a in &r.attrs {
+            if features.attr {
+                // `attr()` in a declaration reads the element's own attributes.
+                plan.add(node, Scope::SelfOnly);
+            }
             if features.anc.attr_matters(a) {
                 plan.add(node, Scope::Subtree);
             }
@@ -432,7 +470,7 @@ pub fn restyle_animated(
 
     // ---- walk ----
     let sibling_index = SiblingIndex::build(doc);
-    let index = RuleIndex::build(sheets, vp);
+    let index = RuleIndex::build(sheets, vp, env);
     if index.has_first_line {
         return None;
     }
@@ -452,6 +490,7 @@ pub fn restyle_animated(
             &sibling_index,
             (rem, hasher, generated),
             index,
+            env,
         )
         .with_animations(anim);
         struct Frame {

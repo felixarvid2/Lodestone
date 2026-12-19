@@ -4466,18 +4466,59 @@ test for every new parser path, bounded work on adversarial input, an entry in
 that grows past about 800 changed lines. Do not touch the test-count lines in `README.md` and
 `docs/ENGINE_TESTING.md`.
 
-- [ ] (claimed: claude) `env()` in any property
+- [x] (claimed: claude) `env()` in any property
   `env(<custom-ident> <integer>*, <fallback>?)` with the UA variables of CSS Environment
   Variables: `safe-area-inset-*` and `safe-area-max-inset-*` (0 by default, set by the embedder
   through a `View` setting), `titlebar-area-*` and `keyboard-inset-*` (unset, so the fallback
   applies). Substituted at computed-value time like `var()`, valid in media queries' values too.
   Tests for each variable, the fallback, nesting inside `calc()` and `var()`, and a cap on depth.
-- [ ] (claimed: claude) Typed `attr()` outside `content`
+  Done: `env()` is a substitution function beside `var()` in the same token template
+  (`lode-css/src/custom.rs`), with its syntax, variables and caps in `lode-css/src/env.rs`.
+  `Environment` (Copy, 8 insets, negative or non-finite values count as 0) is passed through
+  the cascade, registered properties, shares and `@media`; `env()` resolves to a `px` length
+  at computed-value time, inside `calc()` and `var()` fallbacks, and in `style` attributes
+  (32 deep, shared with `var()`; token cap and budgets as for `var()`). Names match ASCII
+  case-insensitively; an integer index never matches a UA variable. New public entry points
+  keep the old ones working with the default environment:
+  `compute_styles_with_environment`, `restyle_animated_with_environment`,
+  `MediaCondition::matches_with_environment`, `Stylesheet::font_faces_with_environment`,
+  `CounterStyles::from_sheets_with_environment`. `lodestone`: `View::set_safe_area_insets` /
+  `View::set_safe_area_max_insets` (with getters returning `SafeAreaInsets`) restyle the page
+  and its frame documents when a value changes; `env()` works in `@media` size features
+  (plain, min-/max- and range syntax), `<link media>` and `@import` media conditions.
+  Not supported (in `docs/features.toml`): `env()` inside `calc()` in a media query, in
+  `@container` conditions, in `<source media>` of `<picture>` and the `media` attribute of
+  scripts; `@media` around `@font-face`, `@page` and `@font-palette-values` rules uses the
+  default insets. Tests: `crates/lode-css/tests/env.rs` (20), `crates/lodestone/tests/env.rs` (6).
+- [x] (claimed: claude) Typed `attr()` outside `content`
   CSS Values 5 `attr(<attr-name> <attr-type>?, <fallback>?)` in any property: `type(<syntax>)`,
   `raw-string` and the dimension units (`attr(w px)`), substituted at computed-value time like
   `var()`. An `attr()` value never becomes a `url()` (the spec's security rule): test that
   `background-image: url(attr(x))` and `image(attr(x))` are invalid at computed-value time.
   Tests for lengths, numbers, colours, the fallback and an attribute change restyling the element.
+  Done: `attr()` is a substitution function beside `var()`/`env()` in the same template
+  (`lode-css/src/custom.rs`, syntax and types in `lode-css/src/attr.rs`). `<attr-type>`:
+  omitted or `raw-string` (CSS string; missing attribute gives an empty string, or the
+  guaranteed-invalid value for `raw-string`), `number`, a dimension unit or `%`
+  (`attr(w px)`, `attr(x %)`; unknown unit fails), or `type(<syntax>)`: `*`, one keyword
+  identifier, or `|` alternatives of `<length>`, `<number>`, `<integer>`, `<percentage>`,
+  `<length-percentage>`, `<color>`, `<angle>`, `<time>`, `<resolution>`, `<custom-ident>` and
+  `<string>` (matched tokens are substituted as they are, so units resolve in the property).
+  Missing attribute or failed type uses the fallback (which may hold `var()`, `env()`, nested
+  `attr()`); without one the declaration is invalid at computed-value time. Nesting depth
+  (32, shared with `var()`/`env()`), the token cap and budgets are those of `var()`; attribute
+  values over 64 KiB fail. Security: tokens from `attr()` are tainted per token, taint follows
+  custom properties (`VarValue` in `varmap.rs`, inherited ones too) and registered properties,
+  and a tainted token used as or in a `<url>` (`url`, `src`, `image`, `image-set`,
+  `-webkit-image-set`, `cross-fade`, `element`) makes the declaration invalid at
+  computed-value time. Elements whose cascade contains `attr()` are never shared; an attribute
+  change restyles the element, also incrementally (`Features::attr` adds the element root).
+  `content` keeps its untyped `attr(name)`; a typed `attr()` there stays invalid. Not
+  supported (in `docs/features.toml`): typed `attr()` in `content`, `attr()` in `@property`
+  `initial-value` and in `@media`/`@container` conditions, namespaced names,
+  `<image>`/`<transform-function>` types, multipliers and substitution inside attribute
+  values. Tests: `crates/lode-css/src/attr.rs` (6), `crates/lode-css/tests/attr.rs` (9),
+  `crates/lodestone/tests/attr_pixels.rs` (3).
 - [ ] (claimed: claude) `:target` and `:target-within`
   The document's target element is the one the fragment named at load, after a same-document
   fragment navigation, `location.hash` and `history` traversal; `:target-within` matches it and

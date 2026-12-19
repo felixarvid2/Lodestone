@@ -438,12 +438,22 @@ impl CounterStyles {
     /// name replaces an earlier one. Rules in an `@media` block that does not match `viewport`
     /// do not count.
     pub fn from_sheets(sheets: &[&Stylesheet], viewport: Viewport) -> Self {
+        Self::from_sheets_with_environment(sheets, viewport, &crate::Environment::default())
+    }
+
+    /// [`CounterStyles::from_sheets`] with the environment variables `env` that `env()` in the
+    /// media queries around `@counter-style` rules resolves against.
+    pub fn from_sheets_with_environment(
+        sheets: &[&Stylesheet],
+        viewport: Viewport,
+        env: &crate::Environment,
+    ) -> Self {
         let mut user: HashMap<Arc<str>, CounterStyleRule> = HashMap::new();
         for sheet in sheets {
             if sheet.counter_styles.is_empty() {
                 continue;
             }
-            let active = sheet.active_media(viewport);
+            let active = sheet.active_media_with_env(viewport, env);
             for cs in &sheet.counter_styles {
                 if cs
                     .media

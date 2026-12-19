@@ -17,6 +17,8 @@ mod api;
 mod aspect_ratio;
 #[path = "async_stylesheets.rs"]
 mod async_stylesheets;
+#[path = "attr_pixels.rs"]
+mod attr_pixels;
 #[path = "background_attachment.rs"]
 mod background_attachment;
 #[path = "background_clip_text.rs"]
@@ -85,6 +87,8 @@ mod downloads;
 mod encoding;
 #[path = "engine_panic.rs"]
 mod engine_panic;
+#[path = "env.rs"]
+mod env;
 #[path = "filters.rs"]
 mod filters;
 #[path = "find.rs"]

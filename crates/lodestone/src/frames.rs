@@ -272,6 +272,8 @@ pub(crate) struct FrameEnv {
     pub max_document_bytes: u64,
     /// Device pixels per CSS px, for the media queries of frames.
     pub dpr: f32,
+    /// The view's CSS environment variables (`env()`), for values and media queries.
+    pub environment: lode_css::Environment,
     /// Where `http(s)` frames are fetched: the worker pool in `LoadMode::Deferred`, `None` for
     /// the embedder thread (`LoadMode::Immediate`, with the [`FETCH_BUDGET`]).
     pub net: Option<FrameNet>,
@@ -778,6 +780,9 @@ pub(crate) struct FrameDoc {
     /// The viewport: the iframe's content box in CSS px, and the device pixel ratio.
     size: Size,
     dpr: f32,
+    /// The CSS environment variables (`env()`) the styles were computed with (a change
+    /// restyles the frame in full, as a resize does).
+    environment: lode_css::Environment,
     /// The frame's own scroll offset in the frame's document px; clamped to
     /// `0..=max_scroll_x` / `0..=max_scroll` after every layout.
     scroll_x: f32,
@@ -3800,7 +3805,7 @@ impl FrameDoc {
             &document,
             &sheets,
             &mut fonts,
-            (viewport, size),
+            (viewport, env.environment, size),
             (&mut layout_cache, &images.by_node),
             (&mut transitions, cx.now, lode_css::StyledDocument::new(0)),
         );
@@ -3846,6 +3851,7 @@ impl FrameDoc {
             layout_cache,
             size,
             dpr: env.dpr,
+            environment: env.environment,
             scroll_x: 0.0,
             scroll_y: 0.0,
             has_viewport_effects: false,
@@ -3981,10 +3987,12 @@ impl FrameDoc {
             .as_ref()
             .map(crate::frame_script::FrameScript::observed_csp);
         let csp = Arc::clone(self.in_force.update(observed, &self.document));
-        let resized = size != self.size || self.dpr != cx.env.dpr;
+        let resized =
+            size != self.size || self.dpr != cx.env.dpr || self.environment != cx.env.environment;
         if resized {
             self.size = size;
             self.dpr = cx.env.dpr;
+            self.environment = cx.env.environment;
         }
         // A CSSOM mutation of a link sheet: the author sheets are collected again.
         let mut sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
@@ -4086,7 +4094,7 @@ impl FrameDoc {
             &self.document,
             &sheets,
             &mut self.fonts,
-            (viewport, self.size),
+            (viewport, self.environment, self.size),
             (&mut self.layout_cache, &self.images.by_node),
             (&mut self.transitions, cx.now, old),
         );
@@ -4122,7 +4130,7 @@ impl FrameDoc {
         let mut outcome = if everything || roots.is_empty() {
             None
         } else {
-            lode_css::restyle_animated(
+            lode_css::restyle_animated_with_environment(
                 &self.document,
                 &sheets,
                 viewport,
@@ -4130,6 +4138,7 @@ impl FrameDoc {
                 &roots,
                 &units,
                 self.transitions.overrides(),
+                &self.environment,
             )
         };
         if let Some(o) = &mut outcome {
@@ -4138,6 +4147,7 @@ impl FrameDoc {
                 sheets: &sheets,
                 viewport,
                 fonts: &units,
+                environment: self.environment,
             };
             match crate::transitions::settle(
                 &inputs,
@@ -4206,13 +4216,14 @@ impl FrameDoc {
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(self.author.iter());
         if !lode_css::needs_container_pass(&self.document, &sheets) {
-            let full = lode_css::compute_styles_animated(
+            let full = lode_css::compute_styles_with_environment(
                 &self.document,
                 &sheets,
                 viewport_of(self.size, self.dpr),
                 &lode_css::ContainerSizes::new(),
                 &fonts::FontUnits::new(&self.fonts.ctx),
                 self.transitions.overrides(),
+                &self.environment,
             );
             if let Some((node, what)) = self.styles.first_difference(&full, &self.document) {
                 let name = self.document.element(node).map_or("?", |e| e.name.as_str());
@@ -4775,7 +4786,7 @@ fn style_with_fonts(
     document: &Document,
     sheets: &[&Stylesheet],
     fonts: &mut fonts::PageFonts,
-    (viewport, size): (lode_css::Viewport, Size),
+    (viewport, environment, size): (lode_css::Viewport, lode_css::Environment, Size),
     (cache, images): (&mut lode_layout::LayoutCache, &lode_layout::ImageMap),
     (transitions, now, mut old): (
         &mut lode_css::Transitions,
@@ -4792,6 +4803,7 @@ fn style_with_fonts(
             sheets,
             &fonts.ctx,
             viewport,
+            environment,
             size,
             None,
             (cache, images),
