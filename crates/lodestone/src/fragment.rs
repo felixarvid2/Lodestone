@@ -154,7 +154,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// The element a fragment names: `id` (as written, then decoded), else the first `a[name]`.
-fn indicated_element(doc: &lode_dom::Document, fragment: &str) -> Option<NodeId> {
+pub(crate) fn indicated_element(doc: &lode_dom::Document, fragment: &str) -> Option<NodeId> {
     let decoded = percent_decode(fragment);
     let all: Vec<NodeId> = doc.descendants(doc.root()).collect();
     let by_id = |want: &str| {
@@ -315,6 +315,7 @@ impl View {
             page.url = url.clone();
             page.base = crate::base_url::document_base(&page.document, &url);
         }
+        let target_changed = self.set_fragment_target(url.fragment());
         let before = self.scroll_y;
         self.set_scroll(y);
         if let Some(e) = self.history_index.and_then(|i| self.history.get_mut(i)) {
@@ -325,10 +326,27 @@ impl View {
             url: url.clone(),
         });
         self.same_document_events(old_url, url, traverse.is_some());
-        if self.scroll_y != before {
+        if self.scroll_y != before || target_changed {
             self.invalidate_frame();
         }
         true
+    }
+
+    /// Updates the document's `:target` element to the one `fragment` names (`None` for no
+    /// fragment, an empty one or one that names nothing) when an author sheet uses `:target` or
+    /// `:target-within`. Returns whether the target changed; the document logs the state change,
+    /// so the next rendering update restyles the elements the old and new chains reach.
+    fn set_fragment_target(&mut self, fragment: Option<&str>) -> bool {
+        let Some(page) = self.page.as_mut() else {
+            return false;
+        };
+        if !page.target_rules {
+            return false;
+        }
+        let wanted = fragment
+            .filter(|f| !f.is_empty())
+            .and_then(|f| indicated_element(&page.document, f));
+        page.document.set_target(wanted)
     }
 
     /// Stores the current scroll position in the current history entry.

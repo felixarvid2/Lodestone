@@ -15,6 +15,7 @@ use crate::custom::{
     Budget, CustomValue, PendingCache, RegCtx, compute_element_vars, reset_non_inherited,
     resolve_pending,
 };
+use crate::env::Environment;
 use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
@@ -161,7 +162,7 @@ const UNLAYERED: LayerKey = (u32::MAX, 0);
 /// Merges the layer trees of all sheets of each origin (Cascade 5 §6.4): layers are ordered by
 /// first appearance, and a layer sorts after its own sublayers. Occurrences inside `@media`
 /// blocks that do not apply establish nothing. Keys are only comparable within one origin.
-fn layer_keys(sheets: &[&Stylesheet], viewport: Viewport) -> LayerKeys {
+fn layer_keys(sheets: &[&Stylesheet], viewport: Viewport, env: &Environment) -> LayerKeys {
     let mut out: LayerKeys = sheets.iter().map(|s| vec![None; s.layers.len()]).collect();
     for origin in [Origin::UserAgent, Origin::Author] {
         // Global layers: parent and children in order of creation.
@@ -172,7 +173,7 @@ fn layer_keys(sheets: &[&Stylesheet], viewport: Viewport) -> LayerKeys {
             if sheet.origin != origin || sheet.layer_events.is_empty() {
                 continue;
             }
-            let active = sheet.active_media(viewport);
+            let active = sheet.active_media_with_env(viewport, env);
             let mut map: Vec<Option<usize>> = vec![None; sheet.layers.len()];
             for ev in &sheet.layer_events {
                 if ev
@@ -288,7 +289,11 @@ impl<'a> Buckets<'a> {
 
 impl<'a> RuleIndex<'a> {
     /// Indexes the rules whose enclosing `@media` queries all match `viewport`.
-    pub(crate) fn build(sheets: &'a [&'a Stylesheet], viewport: Viewport) -> Self {
+    pub(crate) fn build(
+        sheets: &'a [&'a Stylesheet],
+        viewport: Viewport,
+        env: Environment,
+    ) -> Self {
         let mut ix = RuleIndex {
             sheets,
             normal: Buckets::default(),
@@ -305,12 +310,12 @@ impl<'a> RuleIndex<'a> {
             position_tries: HashMap::new(),
             has_starting: false,
             has_first_line: false,
-            layer_keys: layer_keys(sheets, viewport),
+            layer_keys: layer_keys(sheets, viewport, &env),
             cands: Vec::new(),
         };
         let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
-            let active = sheet.active_media(viewport);
+            let active = sheet.active_media_with_env(viewport, &env);
             for (ri, rule) in sheet.rules.iter().enumerate() {
                 if rule
                     .media
@@ -1547,6 +1552,11 @@ struct VarEnv<'a> {
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &'a dyn crate::FontMetricsSource,
+    /// The environment variables of `env()`.
+    env: Environment,
+    /// The document and element `attr()` reads attributes from.
+    doc: &'a Document,
+    el: lode_dom::NodeId,
 }
 
 /// The properties a `@position-try` rule may set (CSS Anchor Positioning 1 §6.4): the inset,
@@ -4072,6 +4082,8 @@ fn cascade_declarations(
     let mut rc = RegCtx {
         reg: env.reg,
         ctx: None,
+        env: env.env,
+        attrs: Some((env.doc, env.el)),
     };
     let base = if env.reg.non_inheriting().is_empty() {
         parent_vars.clone()
@@ -4152,8 +4164,9 @@ pub(crate) fn run(
     vp: Viewport,
     containers: &crate::ContainerSizes,
     fonts: &dyn crate::FontMetricsSource,
+    env: Environment,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, true, None).0
+    run_with_budget(doc, sheets, vp, containers, fonts, true, None, env).0
 }
 
 /// [`run`] with the animated values of running transitions applied.
@@ -4164,8 +4177,9 @@ pub(crate) fn run_animated(
     containers: &crate::ContainerSizes,
     fonts: &dyn crate::FontMetricsSource,
     anim: &crate::Overrides,
+    env: Environment,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, true, Some(anim)).0
+    run_with_budget(doc, sheets, vp, containers, fonts, true, Some(anim), env).0
 }
 
 /// The animations origin of a generated box that can transition (`::before`, `::after`,
@@ -4268,12 +4282,15 @@ fn starting_pseudo(
         &ComputedStyle,
         &Extra,
     ),
-    (sheets, cq, vp, rem, fonts): (
+    (sheets, cq, vp, rem, fonts, env, doc, el): (
         &[&Stylesheet],
         &mut crate::container::CqState<'_>,
         Viewport,
         f32,
         &dyn crate::FontMetricsSource,
+        Environment,
+        &Document,
+        lode_dom::NodeId,
     ),
     (vars, reg, hasher, var_budget, spare): (
         &VarMap,
@@ -4310,6 +4327,9 @@ fn starting_pseudo(
             vp,
             cq: cq.units(vp),
             fonts,
+            env,
+            doc,
+            el,
         },
         hasher,
         var_budget,
@@ -4342,8 +4362,9 @@ pub(crate) fn run_unshared(
     vp: Viewport,
     containers: &crate::ContainerSizes,
     fonts: &dyn crate::FontMetricsSource,
+    env: Environment,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, false, None).0
+    run_with_budget(doc, sheets, vp, containers, fonts, false, None, env).0
 }
 
 /// [`run`] with sharing on or off, also returning how many elements could share a result and
@@ -4363,6 +4384,7 @@ pub(crate) fn run_share_counts(
         &crate::NoFontMetrics,
         share,
         None,
+        Environment::default(),
     );
     (out, tried, hits)
 }
@@ -4383,6 +4405,7 @@ pub(crate) fn run_with_stats(
         &crate::NoFontMetrics,
         true,
         None,
+        Environment::default(),
     );
     (out, budget)
 }
@@ -4413,6 +4436,8 @@ pub(crate) struct IncState {
     /// `font-size` of the root element (`rem`).
     pub rem: f32,
     pub vp: Viewport,
+    /// The environment variables of `env()` (sanitized).
+    pub env: Environment,
     /// Upper bound of the bytes of generated content charged so far.
     pub generated_bytes: usize,
     pub features: crate::selector::Features,
@@ -4466,6 +4491,8 @@ pub(crate) struct Pass<'a, 'o> {
     doc: &'a Document,
     sheets: &'a [&'a Stylesheet],
     vp: Viewport,
+    /// The environment variables of `env()` (fixed for the pass, like `vp`).
+    env: Environment,
     fonts: &'a dyn crate::FontMetricsSource,
     registry: Registry,
     index: RuleIndex<'a>,
@@ -4543,11 +4570,13 @@ impl<'a, 'o> Pass<'a, 'o> {
         sibling_index: &'a SiblingIndex,
         (rem, hasher, generated_bytes): (f32, RandomState, usize),
         index: RuleIndex<'a>,
+        env: Environment,
     ) -> Self {
         Pass {
             doc,
             sheets,
             vp,
+            env,
             fonts,
             registry: Registry::from_sheets(sheets, vp),
             index,
@@ -4639,6 +4668,7 @@ impl<'a, 'o> Pass<'a, 'o> {
     /// output (replacing what it had). `None` if `el` is not an element.
     pub(crate) fn visit(&mut self, el: lode_dom::NodeId) -> Option<Visit> {
         let vp = self.vp;
+        let env = self.env;
         let fonts = self.fonts;
         // Start the root with the same basis as a fresh cascade. The cached
         // root size is for descendants and for detecting changes below, never
@@ -4734,6 +4764,16 @@ impl<'a, 'o> Pass<'a, 'o> {
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, None);
         cq.filter(sheets, &mut matched, vp, rem);
+        // `attr()` reads the element's own attributes, which are not sharing inputs: an
+        // element whose cascade uses it is computed on its own (see `ShareEntry`).
+        let uses_attr = matched.iter().any(|&(si, ri, _, _)| {
+            sheets[si].rules[ri]
+                .declarations
+                .iter()
+                .any(crate::custom::declaration_uses_attr)
+        }) || inline_css
+            .is_some_and(|s| crate::custom::contains_attr(&tokenize(s)));
+        let shareable = shareable && !uses_attr;
         let (parent, pextra) = match parent_id {
             Some(p) if doc.element(p).is_some() => match out.get(p) {
                 Some(ps) => (ps, extra_path.last().unwrap_or(&*default_extra)),
@@ -4806,6 +4846,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                         vp,
                         cq: cq_units,
                         fonts,
+                        env,
+                        doc,
+                        el,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -4855,6 +4898,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             let rc = RegCtx {
                 reg: &*registry,
                 ctx: Some(ctx),
+                env,
+                attrs: Some((doc, el)),
             };
             let flow = crate::logical::flow_index(style.writing_mode, style.direction);
             for f in &fallbacks {
@@ -5001,6 +5046,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                         vp,
                         cq: cq_units,
                         fonts,
+                        env,
+                        doc,
+                        el,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -5112,6 +5160,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                         vp,
                         cq: cq.units(vp),
                         fonts,
+                        env,
+                        doc,
+                        el,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -5207,6 +5258,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                     vp,
                     cq: cq.units(vp),
                     fonts,
+                    env,
+                    doc,
+                    el,
                 },
                 &*hasher,
                 &mut *var_budget,
@@ -5277,7 +5331,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             let starting = starting_pseudo(
                 (&mut *index, path, filter, &mut *budget, scopes),
                 (which, &matched, &ps, &style, &extra),
-                (sheets, &mut *cq, vp, rem, fonts),
+                (sheets, &mut *cq, vp, rem, fonts, env, doc, el),
                 (&vars, &*registry, &*hasher, &mut *var_budget, &mut *spare),
                 &mut *starting_left,
                 None,
@@ -5319,6 +5373,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                         vp,
                         cq: cq.units(vp),
                         fonts,
+                        env,
+                        doc,
+                        el,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -5335,7 +5392,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let starting = starting_pseudo(
                     (&mut *index, path, filter, &mut *budget, scopes),
                     (PseudoElement::Marker, &matched, &ps, &style, &extra),
-                    (sheets, &mut *cq, vp, rem, fonts),
+                    (sheets, &mut *cq, vp, rem, fonts, env, doc, el),
                     (&vars, &*registry, &*hasher, &mut *var_budget, &mut *spare),
                     &mut *starting_left,
                     Some(&MARKER_PROPS),
@@ -5396,6 +5453,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                         vp,
                         cq: cq.units(vp),
                         fonts,
+                        env,
+                        doc,
+                        el,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -5453,6 +5513,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                         vp,
                         cq: cq.units(vp),
                         fonts,
+                        env,
+                        doc,
+                        el,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -5514,6 +5577,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                         vp,
                         cq: cq.units(vp),
                         fonts,
+                        env,
+                        doc,
+                        el,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -5580,6 +5646,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                         vp,
                         cq: cq.units(vp),
                         fonts,
+                        env,
+                        doc,
+                        el,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -5702,6 +5771,7 @@ pub(crate) fn sane_viewport(vp: Viewport) -> Viewport {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_with_budget(
     doc: &Document,
     sheets: &[&Stylesheet],
@@ -5710,12 +5780,16 @@ fn run_with_budget(
     fonts: &dyn crate::FontMetricsSource,
     share: bool,
     anim: Option<&crate::Overrides>,
+    env: Environment,
 ) -> (StyledDocument, Budget, u64, u64) {
     let vp = sane_viewport(vp);
+    let env = env.sane();
     let mut out = StyledDocument::new(doc.len());
-    out.set_counter_styles(crate::CounterStyles::from_sheets(sheets, vp));
+    out.set_counter_styles(crate::CounterStyles::from_sheets_with_environment(
+        sheets, vp, &env,
+    ));
     let sibling_index = SiblingIndex::build(doc);
-    let index = RuleIndex::build(sheets, vp);
+    let index = RuleIndex::build(sheets, vp, env);
     // Custom properties: one random hash key per computation (see `varmap.rs`), and the
     // substitution budgets (see `custom.rs`).
     let mut pass = Pass::new(
@@ -5728,6 +5802,7 @@ fn run_with_budget(
         &sibling_index,
         (MEDIUM_FONT_SIZE, RandomState::new(), 0),
         index,
+        env,
     );
     if !share {
         pass = pass.without_sharing();
@@ -5772,6 +5847,7 @@ fn run_with_budget(
         hasher,
         rem,
         vp,
+        env,
         generated_bytes,
         features,
         ok,

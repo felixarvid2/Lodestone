@@ -272,6 +272,8 @@ pub(crate) struct FrameEnv {
     pub max_document_bytes: u64,
     /// Device pixels per CSS px, for the media queries of frames.
     pub dpr: f32,
+    /// The view's CSS environment variables (`env()`), for values and media queries.
+    pub environment: lode_css::Environment,
     /// Where `http(s)` frames are fetched: the worker pool in `LoadMode::Deferred`, `None` for
     /// the embedder thread (`LoadMode::Immediate`, with the [`FETCH_BUDGET`]).
     pub net: Option<FrameNet>,
@@ -778,6 +780,9 @@ pub(crate) struct FrameDoc {
     /// The viewport: the iframe's content box in CSS px, and the device pixel ratio.
     size: Size,
     dpr: f32,
+    /// The CSS environment variables (`env()`) the styles were computed with (a change
+    /// restyles the frame in full, as a resize does).
+    environment: lode_css::Environment,
     /// The frame's own scroll offset in the frame's document px; clamped to
     /// `0..=max_scroll_x` / `0..=max_scroll` after every layout.
     scroll_x: f32,
@@ -807,6 +812,9 @@ pub(crate) struct FrameDoc {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the
     /// pointer's position stored in the document (and restyles the frame).
     pointer_rules: bool,
+    /// An author sheet has a rule that mentions `:target` or `:target-within`: only then is the
+    /// document's target stored (and a fragment change restyles the frame).
+    target_rules: bool,
     /// `:hover`, `:active` or focus changed, or an image or a font arrived: the next refresh
     /// styles and lays out the whole document again.
     restyle: bool,
@@ -2619,7 +2627,11 @@ fn load_url(
                 return failed;
             };
             let kind = sniff_document(Some(&data.mime.essence()), false, &data.body);
-            let Some((html, xml)) = document_text(&kind, &data.body) else {
+            let hint = data
+                .mime
+                .parameter("charset")
+                .and_then(crate::Encoding::from_label);
+            let Some((html, xml)) = document_text(&kind, &data.body, hint) else {
                 return failed;
             };
             Loaded {
@@ -2732,7 +2744,8 @@ fn load_blob(
     }
     let content_type = (!entry.content_type.is_empty()).then_some(entry.content_type.as_str());
     let kind = sniff_document(content_type, false, &entry.bytes);
-    let Some((html, xml)) = document_text(&kind, &entry.bytes) else {
+    let hint = content_type.and_then(crate::net::charset_from_content_type);
+    let Some((html, xml)) = document_text(&kind, &entry.bytes, hint) else {
         return Outcome::Failed;
     };
     Outcome::Doc(Box::new(Loaded {
@@ -2754,17 +2767,22 @@ fn chain_checked(loaded: Loaded, chain: &[Url]) -> Outcome {
 }
 
 /// The text of a document body of kind `kind` and whether it is XML: HTML as is, plain text as a
-/// `<pre>` document, XHTML decoded by its XML declaration.
-fn document_text(kind: &DocumentType, body: &[u8]) -> Option<(String, bool)> {
+/// `<pre>` document, XHTML decoded by its XML declaration. `hint` is the encoding named by the
+/// transport (the `charset` parameter of a `data:` or blob MIME type or an HTTP `Content-Type`).
+fn document_text(
+    kind: &DocumentType,
+    body: &[u8],
+    hint: Option<crate::Encoding>,
+) -> Option<(String, bool)> {
     match kind {
-        DocumentType::Html => Some((lode_html::decode(body).0, false)),
+        DocumentType::Html => Some((lode_html::decode_with_encoding_hint(body, hint).0, false)),
         DocumentType::PlainText => Some((
-            crate::net::plain_text_document(&lode_html::decode(body).0),
+            crate::net::plain_text_document(&lode_html::decode_with_encoding_hint(body, hint).0),
             false,
         )),
         DocumentType::Other(mime) if crate::net::is_xml_mime(mime) => {
-            (!crate::net::xml_is_not_xhtml(mime, body))
-                .then(|| (lode_html::decode_xml(body).0, true))
+            (!crate::net::xml_is_not_xhtml_with_hint(mime, body, hint))
+                .then(|| (lode_html::decode_xml_with_encoding_hint(body, hint).0, true))
         }
         _ => None,
     }
@@ -2959,7 +2977,10 @@ fn run_fetch(
         return Outcome::Failed;
     };
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
-    let Some((html, xml)) = document_text(&kind, &body) else {
+    let hint = response
+        .content_type()
+        .and_then(crate::net::charset_from_content_type);
+    let Some((html, xml)) = document_text(&kind, &body, hint) else {
         return Outcome::Failed;
     };
     Outcome::Doc(Box::new(Loaded {
@@ -3787,11 +3808,22 @@ impl FrameDoc {
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
         let mut transitions = lode_css::Transitions::new();
+        // The frame document's `:target` is set before its first styles are computed, and only
+        // when a sheet styles `:target` or `:target-within`.
+        let target_rules = author.iter().any(|s| s.uses_target_state());
+        if target_rules {
+            let target = loaded
+                .url
+                .fragment()
+                .filter(|f| !f.is_empty())
+                .and_then(|f| crate::fragment::indicated_element(&document, f));
+            document.set_target(target);
+        }
         let (styles, layout) = style_with_fonts(
             &document,
             &sheets,
             &mut fonts,
-            (viewport, size),
+            (viewport, env.environment, size),
             (&mut layout_cache, &images.by_node),
             (&mut transitions, cx.now, lode_css::StyledDocument::new(0)),
         );
@@ -3837,6 +3869,7 @@ impl FrameDoc {
             layout_cache,
             size,
             dpr: env.dpr,
+            environment: env.environment,
             scroll_x: 0.0,
             scroll_y: 0.0,
             has_viewport_effects: false,
@@ -3856,6 +3889,7 @@ impl FrameDoc {
             path,
             stale: true,
             pointer_rules,
+            target_rules,
             restyle: false,
             dirty: crate::dirty::DirtySet::default(),
             show_scrollbars: env.show_scrollbars,
@@ -3889,6 +3923,24 @@ impl FrameDoc {
             self.restyle = true;
         }
         changed
+    }
+
+    /// Updates the document's `:target` element to the one `fragment` names (`None` for no
+    /// fragment, an empty one or one that names nothing) when an author sheet uses `:target` or
+    /// `:target-within`. Returns whether the target changed (the frame must then be restyled).
+    fn update_target(&mut self, fragment: Option<&str>) -> bool {
+        if !self.target_rules {
+            return false;
+        }
+        let wanted = fragment
+            .filter(|f| !f.is_empty())
+            .and_then(|f| crate::fragment::indicated_element(&self.document, f));
+        if self.document.set_target(wanted) {
+            self.restyle = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// Sets the focused element (see [`Document::set_focus`]). Returns whether the document
@@ -3974,10 +4026,12 @@ impl FrameDoc {
             .as_ref()
             .map(crate::frame_script::FrameScript::observed_csp);
         let csp = Arc::clone(self.in_force.update(observed, &self.document));
-        let resized = size != self.size || self.dpr != cx.env.dpr;
+        let resized =
+            size != self.size || self.dpr != cx.env.dpr || self.environment != cx.env.environment;
         if resized {
             self.size = size;
             self.dpr = cx.env.dpr;
+            self.environment = cx.env.environment;
         }
         // A CSSOM mutation of a link sheet: the author sheets are collected again.
         let mut sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
@@ -4013,6 +4067,15 @@ impl FrameDoc {
         sheets_changed |= self.dirty.sheets_dirty();
         if sheets_changed {
             self.collect_sheets(cx.env);
+            // The sheets may have started (or stopped) styling `:target`: set the target from
+            // the URL fragment (or forget it).
+            let fragment = self.url.fragment().map(str::to_owned);
+            if self.update_target(fragment.as_deref()) {
+                let more = self.document.take_mutations();
+                if !more.records.is_empty() || more.overflowed {
+                    self.dirty.absorb(&self.document, &self.styles, &more);
+                }
+            }
         }
         let full = std::mem::take(&mut self.restyle) || resized || sheets_changed;
         // As on the page: a script may have inserted an `<img>`, changed a source (a `blob:`
@@ -4079,7 +4142,7 @@ impl FrameDoc {
             &self.document,
             &sheets,
             &mut self.fonts,
-            (viewport, self.size),
+            (viewport, self.environment, self.size),
             (&mut self.layout_cache, &self.images.by_node),
             (&mut self.transitions, cx.now, old),
         );
@@ -4115,7 +4178,7 @@ impl FrameDoc {
         let mut outcome = if everything || roots.is_empty() {
             None
         } else {
-            lode_css::restyle_animated(
+            lode_css::restyle_animated_with_environment(
                 &self.document,
                 &sheets,
                 viewport,
@@ -4123,6 +4186,7 @@ impl FrameDoc {
                 &roots,
                 &units,
                 self.transitions.overrides(),
+                &self.environment,
             )
         };
         if let Some(o) = &mut outcome {
@@ -4131,6 +4195,7 @@ impl FrameDoc {
                 sheets: &sheets,
                 viewport,
                 fonts: &units,
+                environment: self.environment,
             };
             match crate::transitions::settle(
                 &inputs,
@@ -4199,13 +4264,14 @@ impl FrameDoc {
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(self.author.iter());
         if !lode_css::needs_container_pass(&self.document, &sheets) {
-            let full = lode_css::compute_styles_animated(
+            let full = lode_css::compute_styles_with_environment(
                 &self.document,
                 &sheets,
                 viewport_of(self.size, self.dpr),
                 &lode_css::ContainerSizes::new(),
                 &fonts::FontUnits::new(&self.fonts.ctx),
                 self.transitions.overrides(),
+                &self.environment,
             );
             if let Some((node, what)) = self.styles.first_difference(&full, &self.document) {
                 let name = self.document.element(node).map_or("?", |e| e.name.as_str());
@@ -4271,6 +4337,7 @@ impl FrameDoc {
         self.author = collected.sheets;
         self.blocked_sheets.extend(collected.newly_blocked);
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());
+        self.target_rules = self.author.iter().any(|s| s.uses_target_state());
         self.layout_cache = lode_layout::LayoutCache::new();
     }
 
@@ -4606,6 +4673,7 @@ impl FrameDoc {
     /// Scrolls to the element a fragment names (the top for an empty, `top` or unknown one, as
     /// for the page; see the `fragment` module).
     fn scroll_to_fragment(&mut self, fragment: &str) {
+        self.update_target(Some(fragment));
         let y = crate::fragment::fragment_target(&self.document, &self.layout, fragment)
             .map_or(0.0, |(_, y)| y);
         let to = if y.is_finite() {
@@ -4790,7 +4858,7 @@ fn style_with_fonts(
     document: &Document,
     sheets: &[&Stylesheet],
     fonts: &mut fonts::PageFonts,
-    (viewport, size): (lode_css::Viewport, Size),
+    (viewport, environment, size): (lode_css::Viewport, lode_css::Environment, Size),
     (cache, images): (&mut lode_layout::LayoutCache, &lode_layout::ImageMap),
     (transitions, now, mut old): (
         &mut lode_css::Transitions,
@@ -4807,6 +4875,7 @@ fn style_with_fonts(
             sheets,
             &fonts.ctx,
             viewport,
+            environment,
             size,
             None,
             (cache, images),

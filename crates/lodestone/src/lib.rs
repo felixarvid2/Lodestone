@@ -271,6 +271,7 @@ impl Engine {
             viewport: config.sanitized(),
             embedder_viewport: config.sanitized(),
             zoom: 1.0,
+            environment: lode_css::Environment::default(),
             history: Vec::new(),
             history_index: None,
             next_script_position: None,
@@ -340,6 +341,7 @@ impl Engine {
             &sheets,
             &self.fonts,
             viewport.style_viewport(),
+            lode_css::Environment::default(),
             viewport.css_size(),
             None,
             (
@@ -447,6 +449,7 @@ impl Engine {
                 &sheets,
                 &self.fonts,
                 config.style_viewport(),
+                lode_css::Environment::default(),
                 config.css_size(),
                 Some(&mut stages),
                 (&cache, &lode_layout::ImageMap::new()),
@@ -487,6 +490,18 @@ impl Engine {
 /// Page zoom limits (see [`View::set_zoom`]).
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 5.0;
+
+/// Safe-area insets of the display in CSS px, for the CSS environment variables
+/// `safe-area-inset-top`, `-right`, `-bottom` and `-left` (or the `safe-area-max-inset-*`
+/// set); see [`View::set_safe_area_insets`] and [`View::set_safe_area_max_insets`]. Negative
+/// or non-finite values count as 0, and the default is 0 on every side.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct SafeAreaInsets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
 
 /// Viewport of a view, in device pixels, plus the device scale factor
 /// (device pixels per CSS pixel).
@@ -966,6 +981,9 @@ struct Page {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the pointer's
     /// position stored in the document (and restyles the page).
     pointer_rules: bool,
+    /// An author sheet has a rule that mentions `:target` or `:target-within`: only then is the
+    /// document's target stored (and a fragment change restyles the page).
+    target_rules: bool,
     /// The pointer or focus state of a frame's document changed: the next rendering update
     /// restyles and lays out that frame (see the `frames` module).
     frames_stale: bool,
@@ -1621,6 +1639,9 @@ pub struct View {
     embedder_viewport: ViewConfig,
     /// Page zoom, see [`View::set_zoom`].
     zoom: f32,
+    /// The CSS environment variables (`env()`): the safe-area insets set by the embedder
+    /// (see [`View::set_safe_area_insets`]), applied to the page and its frame documents.
+    environment: lode_css::Environment,
     history: Vec<HistoryEntry>,
     history_index: Option<usize>,
     next_script_position: Option<(Url, lode_js::dom::navigation::Position)>,
@@ -2360,6 +2381,121 @@ impl View {
         self.zoom
     }
 
+    /// Sets the display's safe-area insets, in CSS px: the values of the CSS environment
+    /// variables `safe-area-inset-top`, `-right`, `-bottom` and `-left` (CSS Environment
+    /// Variables; `env()` in values and in media queries). Negative or non-finite values
+    /// count as 0; the default is 0 on every side. A change restyles and lays out the page
+    /// and its frame documents again.
+    pub fn set_safe_area_insets(&mut self, insets: SafeAreaInsets) {
+        let mut next = self.environment;
+        next.safe_area_inset_top = insets.top;
+        next.safe_area_inset_right = insets.right;
+        next.safe_area_inset_bottom = insets.bottom;
+        next.safe_area_inset_left = insets.left;
+        self.set_environment(next);
+    }
+
+    /// The safe-area insets set by [`View::set_safe_area_insets`].
+    pub fn safe_area_insets(&self) -> SafeAreaInsets {
+        let e = self.environment;
+        SafeAreaInsets {
+            top: e.safe_area_inset_top,
+            right: e.safe_area_inset_right,
+            bottom: e.safe_area_inset_bottom,
+            left: e.safe_area_inset_left,
+        }
+    }
+
+    /// Sets the display's maximum safe-area insets, in CSS px: the values of the CSS
+    /// environment variables `safe-area-max-inset-top`, `-right`, `-bottom` and `-left`
+    /// (used by pages as the largest inset the display can reach). Negative or non-finite
+    /// values count as 0; the default is 0 on every side. A change restyles and lays out the
+    /// page and its frame documents again.
+    pub fn set_safe_area_max_insets(&mut self, insets: SafeAreaInsets) {
+        let mut next = self.environment;
+        next.safe_area_max_inset_top = insets.top;
+        next.safe_area_max_inset_right = insets.right;
+        next.safe_area_max_inset_bottom = insets.bottom;
+        next.safe_area_max_inset_left = insets.left;
+        self.set_environment(next);
+    }
+
+    /// The maximum safe-area insets set by [`View::set_safe_area_max_insets`].
+    pub fn safe_area_max_insets(&self) -> SafeAreaInsets {
+        let e = self.environment;
+        SafeAreaInsets {
+            top: e.safe_area_max_inset_top,
+            right: e.safe_area_max_inset_right,
+            bottom: e.safe_area_max_inset_bottom,
+            left: e.safe_area_max_inset_left,
+        }
+    }
+
+    /// Stores the environment variables `next` (sanitized) and, when they changed, restyles
+    /// the page and its frames again.
+    fn set_environment(&mut self, next: lode_css::Environment) {
+        let sane = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+        let next = lode_css::Environment {
+            safe_area_inset_top: sane(next.safe_area_inset_top),
+            safe_area_inset_right: sane(next.safe_area_inset_right),
+            safe_area_inset_bottom: sane(next.safe_area_inset_bottom),
+            safe_area_inset_left: sane(next.safe_area_inset_left),
+            safe_area_max_inset_top: sane(next.safe_area_max_inset_top),
+            safe_area_max_inset_right: sane(next.safe_area_max_inset_right),
+            safe_area_max_inset_bottom: sane(next.safe_area_max_inset_bottom),
+            safe_area_max_inset_left: sane(next.safe_area_max_inset_left),
+        };
+        if next == self.environment {
+            return;
+        }
+        self.environment = next;
+        self.apply_environment();
+    }
+
+    /// Recomputes the styles and the layout after the environment variables changed (`env()`
+    /// in values and media queries), for the page and its frame documents (which see the new
+    /// `FrameEnv::environment` at the next frame synchronisation).
+    fn apply_environment(&mut self) {
+        if self.page.is_none() {
+            return;
+        }
+        // Edits that are still waiting apply with the old environment first.
+        self.flush_rendering(false);
+        let (viewport, environment, anim_now) = (self.viewport, self.environment, self.anim_now);
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        page.frame_env.environment = environment;
+        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(page.author.iter());
+        let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+        (page.styles, page.layout, _, _) = style_and_layout_animated(
+            &page.document,
+            &sheets,
+            &page.fonts.ctx,
+            viewport.style_viewport(),
+            environment,
+            viewport.css_size(),
+            None,
+            (&page.layout_cache, &page.images.by_node),
+            Anim::Live {
+                transitions: &mut page.transitions,
+                now: anim_now,
+                old: &mut old,
+            },
+        );
+        page.refresh_scroll();
+        self.counters.restyles += 1;
+        self.counters.relayouts += 1;
+        self.clamp_scroll();
+        let scroll_y = self.scroll_y;
+        if let Some(page) = &mut self.page {
+            page.rebuild_paint(scroll_y);
+            self.counters.display_list_builds += 1;
+        }
+        self.invalidate_frame();
+    }
+
     /// Device pixels per CSS pixel now: the scale factor times the zoom.
     pub fn effective_scale(&self) -> f32 {
         self.viewport.scale_factor
@@ -2408,6 +2544,7 @@ impl View {
                 &sheets,
                 &page.fonts.ctx,
                 self.viewport.style_viewport(),
+                self.environment,
                 self.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
@@ -2430,6 +2567,7 @@ impl View {
                     &sheets,
                     &page.fonts.ctx,
                     self.viewport.style_viewport(),
+                    self.environment,
                     self.viewport.css_size(),
                     None,
                     (&page.layout_cache, &page.images.by_node),
@@ -3771,6 +3909,7 @@ impl View {
                 host.set_parse_layout(Box::new(cssom::ParseHost::new(
                     self.fonts.clone(),
                     self.viewport,
+                    self.environment,
                     header_csp.clone(),
                     host.initial_scroll.clone(),
                 )));
@@ -3846,6 +3985,19 @@ impl View {
             sheet_mode,
         );
         let author = loaded.sheets;
+        // The document's `:target` is the element the URL fragment names, set before the first
+        // styles are computed (and only when a sheet styles `:target` or `:target-within`).
+        let target_rules = author.iter().any(|s| s.uses_target_state());
+        if target_rules {
+            let target = url
+                .fragment()
+                .filter(|f| !f.is_empty())
+                .and_then(|f| crate::fragment::indicated_element(&document, f));
+            if document.set_target(target) {
+                // The first styles include the target: the state change needs no restyle.
+                let _ = document.take_mutations();
+            }
+        }
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
         let mut image_net = self.net.image_net();
@@ -3892,6 +4044,7 @@ impl View {
             &sheets,
             &fonts.ctx,
             self.viewport.style_viewport(),
+            self.environment,
             self.viewport.css_size(),
             None,
             (&layout_cache, &images.by_node),
@@ -3909,6 +4062,7 @@ impl View {
                 &sheets,
                 &fonts.ctx,
                 self.viewport.style_viewport(),
+                self.environment,
                 self.viewport.css_size(),
                 None,
                 (&layout_cache, &images.by_node),
@@ -3929,6 +4083,7 @@ impl View {
             allow_file: self.engine_config.allow_file_urls,
             max_document_bytes: self.engine_config.max_document_bytes,
             dpr: self.viewport.scale_factor,
+            environment: self.environment,
             // `http(s)` frames are fetched on the pool when the embedder pumps; see `frames`.
             net: (self.load_mode == LoadMode::Deferred && self.net.fetcher.is_some())
                 .then(|| self.net.frame_net()),
@@ -3969,6 +4124,7 @@ impl View {
             smooth: Default::default(),
             offsets: Default::default(),
             pointer_rules,
+            target_rules,
             frames_stale: false,
             held_sheets: Vec::new(),
             dirty: DirtySet::default(),
@@ -4131,6 +4287,7 @@ impl View {
     fn take_flush_env(&mut self) -> FlushEnv {
         FlushEnv {
             viewport: self.viewport,
+            environment: self.environment,
             scroll_y: self.scroll_y,
             load_mode: self.load_mode,
             allow_file: self.engine_config.allow_file_urls,
@@ -4163,6 +4320,8 @@ impl View {
 /// [`View::put_flush_env`] (or, for a script run, after the run).
 pub(crate) struct FlushEnv {
     pub(crate) viewport: ViewConfig,
+    /// The CSS environment variables (`env()`) of the view.
+    pub(crate) environment: lode_css::Environment,
     pub(crate) scroll_y: f32,
     load_mode: LoadMode,
     allow_file: bool,
@@ -4334,6 +4493,25 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             page.dirty.absorb(&page.document, &page.styles, &batch);
             transitions::note_inserted(page, &batch);
         }
+        let target_rules = page.author.iter().any(|s| s.uses_target_state());
+        if target_rules != page.target_rules {
+            // The sheets started (or stopped) styling `:target`: set the document's target from
+            // the URL fragment (or forget it) and take that change in too.
+            page.target_rules = target_rules;
+            let target = if target_rules {
+                page.url
+                    .fragment()
+                    .filter(|f| !f.is_empty())
+                    .and_then(|f| crate::fragment::indicated_element(&page.document, f))
+            } else {
+                None
+            };
+            if page.document.set_target(target) {
+                let batch = page.document.take_mutations();
+                page.dirty.absorb(&page.document, &page.styles, &batch);
+                transitions::note_inserted(page, &batch);
+            }
+        }
     }
     if let (Some(nav), false) = (page.nav, blocked.is_empty()) {
         env.queue_blocked(nav, blocked);
@@ -4350,7 +4528,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     let outcome = if everything || roots.is_empty() {
         None
     } else {
-        lode_css::restyle_animated(
+        lode_css::restyle_animated_with_environment(
             &page.document,
             &sheets,
             env.viewport.style_viewport(),
@@ -4358,6 +4536,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &roots,
             &fonts::FontUnits::new(&page.fonts.ctx),
             page.transitions.overrides(),
+            &env.environment,
         )
     };
     // The transitions of the style changes are decided before the layout, and the elements
@@ -4369,6 +4548,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             sheets: &sheets,
             viewport: env.viewport.style_viewport(),
             fonts: &fonts::FontUnits::new(&page.fonts.ctx),
+            environment: env.environment,
         };
         match transitions::settle(
             &inputs,
@@ -4448,6 +4628,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &sheets,
             &page.fonts.ctx,
             env.viewport.style_viewport(),
+            env.environment,
             env.viewport.css_size(),
             None,
             (&page.layout_cache, &page.images.by_node),
@@ -4476,6 +4657,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 &sheets,
                 &page.fonts.ctx,
                 env.viewport.style_viewport(),
+                env.environment,
                 env.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
@@ -4527,11 +4709,13 @@ pub const MAX_STYLE_LAYOUT_PASSES: usize = 4;
 
 /// Computes styles and layout, repeating for container queries (see
 /// [`MAX_STYLE_LAYOUT_PASSES`]). Also returns the total style and layout times.
+#[allow(clippy::too_many_arguments)]
 fn style_and_layout(
     document: &lode_dom::Document,
     sheets: &[&lode_css::Stylesheet],
     fonts: &FontContext,
     viewport: lode_css::Viewport,
+    environment: lode_css::Environment,
     size: Size,
     stages: Option<&mut lode_layout::LayoutTimings>,
     cache: (&lode_layout::LayoutCache, &lode_layout::ImageMap),
@@ -4546,6 +4730,7 @@ fn style_and_layout(
         sheets,
         fonts,
         viewport,
+        environment,
         size,
         stages,
         cache,
@@ -4578,6 +4763,7 @@ fn style_and_layout_animated(
     sheets: &[&lode_css::Stylesheet],
     fonts: &FontContext,
     viewport: lode_css::Viewport,
+    environment: lode_css::Environment,
     size: Size,
     mut stages: Option<&mut lode_layout::LayoutTimings>,
     (cache, images): (&lode_layout::LayoutCache, &lode_layout::ImageMap),
@@ -4614,18 +4800,20 @@ fn style_and_layout_animated(
             sheets,
             viewport,
             fonts: &units,
+            environment,
         };
         match transitions::settle(&inputs, styles, transitions, *now) {
             transitions::Settled::Unchanged => false,
             transitions::Settled::Restyled(_) => true,
             transitions::Settled::RestyleAll => {
-                *styles = lode_css::compute_styles_animated(
+                *styles = lode_css::compute_styles_with_environment(
                     document,
                     sheets,
                     viewport,
                     sizes,
                     &units,
                     transitions.overrides(),
+                    &environment,
                 );
                 true
             }
@@ -4638,8 +4826,14 @@ fn style_and_layout_animated(
             Anim::Fixed(o) => *o,
             Anim::Live { transitions, .. } => transitions.overrides(),
         };
-        let mut styles = lode_css::compute_styles_animated(
-            document, sheets, viewport, &sizes, &units, overrides,
+        let mut styles = lode_css::compute_styles_with_environment(
+            document,
+            sheets,
+            viewport,
+            &sizes,
+            &units,
+            overrides,
+            &environment,
         );
         let last = !queries || pass >= MAX_STYLE_LAYOUT_PASSES;
         if last {

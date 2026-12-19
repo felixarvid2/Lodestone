@@ -7,6 +7,8 @@
 mod anchor;
 #[path = "appearance.rs"]
 mod appearance;
+#[path = "attr.rs"]
+mod attr;
 #[path = "background_layers.rs"]
 mod background_layers;
 #[path = "bidi.rs"]
@@ -41,6 +43,8 @@ mod custom_properties;
 mod details;
 #[path = "emphasis.rs"]
 mod emphasis;
+#[path = "env.rs"]
+mod env;
 #[path = "first_line.rs"]
 mod first_line;
 #[path = "float.rs"]
@@ -97,6 +101,8 @@ mod scroll_margin;
 mod scroll_snap;
 #[path = "sheet_base_url.rs"]
 mod sheet_base_url;
+#[path = "target.rs"]
+mod target;
 #[path = "template_contents.rs"]
 mod template_contents;
 #[path = "text_box.rs"]

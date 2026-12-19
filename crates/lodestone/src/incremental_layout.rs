@@ -2694,13 +2694,14 @@ fn check_against_full(view: &View) -> Result<(), String> {
     };
     let mut sheets = vec![lode_css::user_agent_stylesheet()];
     sheets.extend(page.author.iter());
-    let fresh = lode_css::compute_styles_animated(
+    let fresh = lode_css::compute_styles_with_environment(
         &page.document,
         &sheets,
         view.viewport.style_viewport(),
         &lode_css::ContainerSizes::new(),
         &crate::fonts::FontUnits::new(&page.fonts.ctx),
         page.transitions.overrides(),
+        &view.environment,
     );
     let full = layout(&fresh);
     if page.layout == full {
@@ -3098,12 +3099,14 @@ fn a_running_width_transition_stays_exact_and_ends_at_the_after_change_style() {
     assert_eq!(page.transitions.running(), 0);
     let mut sheets = vec![lode_css::user_agent_stylesheet()];
     sheets.extend(page.author.iter());
-    let plain = lode_css::compute_styles_with_fonts(
+    let plain = lode_css::compute_styles_with_environment(
         &page.document,
         &sheets,
         v.viewport.style_viewport(),
         &lode_css::ContainerSizes::new(),
         &crate::fonts::FontUnits::new(&page.fonts.ctx),
+        &lode_css::Overrides::default(),
+        &v.environment,
     );
     if let Some((node, what)) = page.styles.first_difference(&plain, &page.document) {
         panic!(
