@@ -526,18 +526,39 @@
             return [new ReadableStream(source(0)),new ReadableStream(source(1))];
         }
         values(options={__proto__:null}){
-            const prevent=!!options?.preventCancel,r=new ReadableStreamDefaultReader(this);let ended=false;
+            const prevent=!!options?.preventCancel,r=new ReadableStreamDefaultReader(this);
+            // Serialize iterator calls, including a return queued behind a
+            // pending read. Keep completion gates private, never chain from
+            // the public promise or its page-controlled species.
+            let ended=false,tail=null,count=0;
+            async function step(close,value){
+                if(count>=1024)throw limit();
+                const before=tail,gate=deferred();
+                tail=gate;count++;
+                try{
+                    if(before)await owned(before.promise);
+                    if(ended)return {done:true,value};
+                    if(close){
+                        ended=true;
+                        const pending=prevent?null:owned(inputCancel(r,value));
+                        inputRelease(r);
+                        if(pending)await pending;
+                        return {done:true,value};
+                    }
+                    try{
+                        const item=await owned(inputRead(r));
+                        if(item.done){ended=true;inputRelease(r)}
+                        return item;
+                    }catch(e){ended=true;inputRelease(r);throw e}
+                }finally{
+                    count--;if(tail===gate)tail=null;
+                    gate.yes();
+                }
+            }
             return {
                 [C.asyncIterator](){return this},
-                async next(){
-                    if(ended)return {done:true};
-                    try{const item=await owned(inputRead(r));if(item.done){ended=true;inputRelease(r)}return item}
-                    catch(e){ended=true;inputRelease(r);throw e}
-                },
-                async return(value){
-                    if(!ended){ended=true;try{if(!prevent)await owned(inputCancel(r,value))}finally{inputRelease(r)}}
-                    return {done:true,value};
-                }
+                next(){return step(false,undefined)},
+                return(value){return step(true,value)}
             };
         }
         [C.asyncIterator](){return values(this)}

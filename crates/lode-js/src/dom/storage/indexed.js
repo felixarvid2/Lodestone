@@ -256,9 +256,42 @@
         s.result=result;s.error=error;s.pending=false;
         return event(req,error?"error":"success",!!error);
     }
-    const jobs=list();
-    function schedule(job){if(jobs.length>=64)quota();push(jobs,job);if(jobs.length===1)queue(job)}
-    function next(){shift(jobs);if(jobs.length)queue(jobs[0])}
+    // One finite scheduler per realm. A blocked connection request keeps
+    // its place for that name. Transactions on the old connection and
+    // requests for other names must still be able to make progress.
+    const jobs=list(),connections=list();
+    let running=-1;
+    const live=name=>find(connections,db=>dbOf(db).name===name)>=0;
+    function wake(){
+        if(running!==-1)return;
+        for(let i=0;i<jobs.length;i++){
+            const item=jobs[i];
+            if(item.name!==undefined){
+                if(item.waiting&&live(item.name))continue;
+                if(find(jobs,j=>j.name===item.name)!==i)continue;
+            }
+            running=i;queue(item.job);return;
+        }
+    }
+    function schedule(job,name){
+        if(jobs.length>=64)quota();
+        push(jobs,{__proto__:null,job,name,waiting:false});wake();
+    }
+    function next(){
+        remove(jobs,running);running=-1;wake();
+    }
+    function release(db){
+        const s=dbOf(db);
+        if(!s.closed||s.active||s.upgrade)return;
+        const i=find(connections,c=>c===db);
+        if(i>=0)remove(connections,i);
+        wake();
+    }
+    function completed(t){
+        if(!t.open)dbOf(t.db).active--;
+        release(t.db);
+        next();
+    }
     function check(tx,write=false){
         const s=txOf(tx);
         if(s.done||s.aborted||s.committing)fail("TransactionInactiveError");
@@ -296,7 +329,7 @@
         t.pending=list();
         event(tx,"abort");
         if(t.open){reqOf(t.open).tx=null;finish(t.open,undefined,error??new E("Aborted","AbortError"))}
-        next();
+        completed(t);
     }
     function pump(tx){
         const t=txOf(tx);
@@ -329,7 +362,7 @@
         // inside its final event, but no longer accepts schema mutations.
         event(tx,"complete");
         if(t.open){reqOf(t.open).tx=null;finish(t.open,t.db)}
-        next();
+        completed(t);
     }
     function snapshot(t,snap){
         const schema=snap[2],rows=snap[3];
@@ -643,7 +676,7 @@
         get name(){return dbOf(this).name}
         get version(){return dbOf(this).version}
         get objectStoreNames(){return names(dbOf(this).schema)}
-        close(){dbOf(this).closed=true}
+        close(){dbOf(this).closed=true;release(this)}
         createObjectStore(name,options={}){
             const tx=dbOf(this).upgrade;
             if(!tx)fail("InvalidStateError");
@@ -682,6 +715,7 @@
             if(typeof scope==="string")include(scope);
             else for(const item of scope)include(item);
             if(!stores.length)fail("InvalidAccessError");
+            if(db.closed||db.upgrade)fail("InvalidStateError");
             const tx=transaction(this,stores,mode);
             schedule(()=>{
                 try{
@@ -691,6 +725,7 @@
                     pump(tx);
                 }catch(e){abort(tx,e)}
             });
+            db.active++;
             return tx;
         }
     }
@@ -698,31 +733,58 @@
     function open(name,version,remove){
         name=nameOf(name);
         store("list");
-        if(version!==undefined&&(!P.isSafeInteger(version)||version<1))throw new Type("Version");
+        if(version!==undefined){
+            version=P.floor(+version);
+            if(!P.isSafeInteger(version)||version<1)throw new Type("Version");
+        }
         const req=makeRequest(IDBOpenDBRequest,null,null),r=reqOf(req);
-        schedule(()=>{
+        let notified=false;
+        function attempt(){
             try{
-                if(remove){
-                    const oldVersion=store("delete",name);
-                    r.pending=false;r.result=undefined;
-                    dispatch(req,versionEvent("success",oldVersion));next();return;
-                }
+                // Read a fresh revision on resumption. Never keep a snapshot
+                // while old transactions are still allowed to commit.
                 const snap=store("read",name)??[0,0,[],[]];
-                const oldVersion=snap[1],v=version??(oldVersion||1);
-                if(v<oldVersion)fail("VersionError");
-                const db=make(IDBDatabase,{__proto__:null,name,version:v,schema:snap[2]},new Target());
-                if(v===oldVersion){finish(req,db);next();return}
+                const oldVersion=snap[1],v=remove?null:version??(oldVersion||1);
+                if(!remove&&v<oldVersion)fail("VersionError");
+                if((remove||v!==oldVersion)&&live(name)){
+                    if(!notified){
+                        notified=true;
+                        const targets=list();
+                        for(let i=0;i<connections.length;i++){
+                            const db=connections[i];
+                            if(dbOf(db).name===name)push(targets,db);
+                        }
+                        for(let i=0;i<targets.length;i++){
+                            if(!dbOf(targets[i]).closed)
+                                dispatch(targets[i],versionEvent("versionchange",oldVersion,v));
+                        }
+                        queue(attempt);return;
+                    }
+                    jobs[running].waiting=true;
+                    dispatch(req,versionEvent("blocked",oldVersion,v));
+                    running=-1;wake();return;
+                }
+                if(remove){
+                    const deleted=store("delete",name);
+                    r.pending=false;r.result=undefined;
+                    dispatch(req,versionEvent("success",deleted));next();return;
+                }
+                if(connections.length>=64)quota();
+                const db=make(IDBDatabase,{__proto__:null,name,version:v,schema:snap[2],active:0,closed:false},new Target());
+                if(v===oldVersion){push(connections,db);finish(req,db);next();return}
                 const scope=list();
                 for(let i=0;i<snap[2].length;i++)push(scope,snap[2][i].name);
                 const tx=transaction(db,scope,"versionchange",req);
                 snapshot(txOf(tx),snap);
                 saveSchema(txOf(tx),oldVersion);
                 dbOf(db).upgrade=tx;
+                push(connections,db);
                 r.pending=false;r.result=db;r.tx=tx;
                 dispatch(req,versionEvent("upgradeneeded",oldVersion,v));
                 queue(()=>pump(tx));return;
             }catch(e){finish(req,undefined,e);next()}
-        });
+        }
+        schedule(attempt,name);
         return req;
     }
     class IDBFactory{

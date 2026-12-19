@@ -2169,7 +2169,9 @@ must still share its root. Name lookup uses the existing 1,000,000-node scan bou
 
 Default stream queues allow 1024 chunks and 2 MiB of string or binary
 storage per stream. A view charges its backing buffer. Object chunks are
-counted by reference. Up to 1024 reads may be pending at once.
+counted by reference. Up to 1024 reads may be pending at once. Each asynchronous
+stream iterator also allows at most 1024 outstanding calls to `next` and `return`
+combined. Further calls reject with `QuotaExceededError`.
 
 A root abort signal and its followers share 256 active subscriptions across stream
 pipes, half-duplex uploads, scheduled jobs and queued Web Locks requests. An operation
@@ -2308,9 +2310,10 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   is limited to eight entries. Each BufferSource is at most
   1 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
   output bytes and at most 200000 iterations summed across output blocks.
-- URLPattern allows 4096 UTF-16 units across pattern components. Individual URL inputs,
-  generated expressions and match components have a limit of 8192 units. Each expression
-  allows 32 captures, nesting 24 and a 64 KiB compiled size limit in regex-lite.
+- URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
+  Individual URL inputs, generated expressions and match components have a limit of
+  8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
+  size limit in regex-lite.
 - Script XML uses the 16 KiB markup input and 1 MiB serialization budgets. It accepts
   4096 XML nodes, depth 128, 128 attributes per element including new namespace declarations,
   1024-byte names and 4096-byte namespace URIs on creation. Up to 16 inert documents share
@@ -2343,9 +2346,13 @@ revision-checked replacement only after validation. Each database allows 16 obje
 with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path lists allow
 16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
 depth 8. Multi-entry indexes allow 128 values per record. Ordered scans stop at 4096 entries.
-A realm queues 64 operations or transactions. A transaction queues 256 requests at once and
-allows 2048 requests in total including cursor steps. Binary keys are charged for the actual
-view span before copying, even when the page shadows buffer properties. Schema limits are
+A realm holds up to 64 open connections. An additional open fails with
+`QuotaExceededError`. Closing releases a slot once pending transactions finish.
+The 64 queued operations or transactions per realm include blocked upgrades and
+deletions. They wait for connection release without polling or retaining row snapshots.
+A transaction queues 256 requests at once and allows 2048 requests in total including
+cursor steps. Binary keys are charged for the actual view span before copying, even
+when the page shadows buffer properties. Schema limits are
 checked again after reading options and converting names. Mutators check the receiver brand.
 Only cloned keys and values leave the transaction, including in cursor reads.
 Each transaction reuses handles for the same store and index definitions. Deleting and

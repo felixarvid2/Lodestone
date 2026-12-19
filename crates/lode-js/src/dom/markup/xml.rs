@@ -130,6 +130,60 @@ fn resolve<'a>(doc: &'a Document, id: NodeId, prefix: &str) -> Option<&'a str> {
     None
 }
 
+/// DOM namespace methods start at the document element, the receiver
+/// element or the parent element of character data. A fragment and a
+/// doctype have no namespace context.
+fn context_element(doc: &Document, id: NodeId) -> Option<NodeId> {
+    match doc.data(id) {
+        NodeData::Document => doc.children(id).find(|&c| doc.element(c).is_some()),
+        NodeData::Doctype { .. } | NodeData::TemplateContents => None,
+        NodeData::Element(_) => Some(id),
+        _ => doc.node(id).parent().filter(|&p| doc.element(p).is_some()),
+    }
+}
+
+fn lookup_prefix<'a>(doc: &'a Document, id: NodeId, uri: &str) -> Option<&'a str> {
+    if uri.is_empty() {
+        return None;
+    }
+    // A qualified element may use a declaration several ancestors away.
+    // Track unresolved prefixes in one walk instead of rescanning the
+    // ancestry for each element. At equal depth the element wins.
+    let mut pending = std::collections::HashMap::new();
+    let mut best = None;
+    for (depth, node) in std::iter::once(id).chain(doc.ancestors(id)).enumerate() {
+        let Some(e) = doc.element(node) else { break };
+        if best.is_none()
+            && let Some((prefix, _)) = e.name.split_once(':')
+        {
+            if matches!(prefix, "xml" | "xmlns") {
+                if resolve(doc, node, prefix) == Some(uri) {
+                    best = Some((depth, prefix));
+                }
+            } else {
+                pending.entry(prefix).or_insert(depth);
+            }
+        }
+        for a in &e.attrs {
+            if a.prefix.as_deref() != Some("xmlns") {
+                continue;
+            }
+            let prefix = a.name.as_str();
+            let owner = pending.remove(prefix);
+            if a.value == uri {
+                let rank = owner.unwrap_or(depth);
+                if best.is_none_or(|(d, _)| rank < d || (rank == d && owner.is_some())) {
+                    best = Some((rank, prefix));
+                }
+            }
+        }
+        if best.is_some() && pending.is_empty() {
+            break;
+        }
+    }
+    best.map(|(_, prefix)| prefix)
+}
+
 pub(in crate::dom) fn element_namespace<'a>(
     doc: &'a Document,
     id: NodeId,
@@ -329,6 +383,25 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         this_document(item)?;
         return Ok(JsString::from(shared.xml.get().unwrap_or("text/html")).into());
     }
+    if matches!(
+        action.as_str(),
+        "lookup" | "lookupPrefix" | "defaultNamespace"
+    ) {
+        let value = text(2);
+        let element = context_element(&doc, id);
+        if action == "defaultNamespace" {
+            let ns = element.and_then(|el| resolve(&doc, el, ""));
+            return Ok((ns.unwrap_or_default() == value).into());
+        }
+        let result = element.and_then(|el| {
+            if action == "lookupPrefix" {
+                lookup_prefix(&doc, el, &value)
+            } else {
+                resolve(&doc, el, &value)
+            }
+        });
+        return Ok(result.map_or(JsValue::null(), |s| JsString::from(s).into()));
+    }
     this_element(item)?;
     let e = doc.element(id).ok_or_else(illegal)?;
     let prefix = e.name.split_once(':').map(|p| p.0).unwrap_or("");
@@ -354,11 +427,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         }
         return Ok(dom::string_or_null(attr.map(|a| a.value.clone())));
     }
-    let ns = if action == "lookup" {
-        resolve(&doc, id, &text(2))
-    } else {
-        element_namespace(&doc, id, e)
-    };
+    let ns = element_namespace(&doc, id, e);
     Ok(ns.map_or(JsValue::null(), |s| JsString::from(s).into()))
 }
 pub(in crate::dom) static BINDING: dom::lazy::Binding = dom::lazy::Binding {
@@ -402,7 +471,9 @@ pub(in crate::dom) fn install(
             (doc, "createElementNS", METHOD),
             (element, "namespaceURI", PERMANENT),
             (element, "prefix", PERMANENT),
-            (element, "lookupNamespaceURI", METHOD),
+            (&p.node, "lookupNamespaceURI", METHOD),
+            (&p.node, "lookupPrefix", METHOD),
+            (&p.node, "isDefaultNamespace", METHOD),
             (element, "hasAttributeNS", METHOD),
             (element, "getAttributeNS", METHOD),
             (element, "removeAttributeNS", METHOD),
