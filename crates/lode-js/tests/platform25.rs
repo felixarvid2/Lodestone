@@ -115,6 +115,19 @@ fn storage_and_orientation_without_grants() {
     );
 }
 #[test]
+fn web37_intl_integer_width() {
+    check(
+        r###"
+const f=new Intl.NumberFormat("en",{minimumIntegerDigits:5.8});
+ok(f.format(-1.25)==="-00,001.25"&&f.resolvedOptions().minimumIntegerDigits===5,"group after padding");
+ok(f.formatToParts(99.9999).map(p=>p.value).join("")==="00,100","round before padding");
+ok((1).toLocaleString("en",{minimumIntegerDigits:21,useGrouping:false}).length===21,"upper limit");
+for(const v of [0,22,NaN])throws("RangeError",()=>new Intl.NumberFormat("en",{minimumIntegerDigits:v}));
+"###,
+    );
+}
+
+#[test]
 fn matrices_and_points() {
     check(
         r#"
