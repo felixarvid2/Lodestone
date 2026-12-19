@@ -81,6 +81,7 @@
             observe(this, target, box);
         }
     }
+    const pixels={__proto__:null,px:1,in:96,cm:96/2.54,mm:96/25.4,q:96/101.6,pt:96/72,pc:16,"%":1};
     function margins(value) {
         const text = trim(stringify(value));
         if (text.length > 256) throw new Exception("Invalid rootMargin", "SyntaxError");
@@ -89,9 +90,10 @@
         if (!parts) throw new Exception("Invalid rootMargin", "SyntaxError");
         const result = list();
         for (let i = 1; i < 5 && parts[i] !== undefined; ++i) {
-            const m = match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|%)$/i, parts[i]);
-            if (!m || !finite(number(m[1]))) throw new Exception("Invalid rootMargin", "SyntaxError");
-            P.arrayPush(result,{__proto__:null,n:number(m[1]),unit:m[2] === "%" ? "%" : "px"});
+            const m = match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|in|cm|mm|q|pt|pc|%)$/i, parts[i]);
+            const n = m ? number(m[1])*pixels[P.lower(m[2])] : NaN;
+            if (!finite(n)) throw new Exception("Invalid rootMargin", "SyntaxError");
+            P.arrayPush(result,{__proto__:null,n,unit:m[2] === "%" ? "%" : "px"});
         }
         const t=result[0], r=result[1]??t, b=result[2]??t, l=result[3]??r;
         return P.setPrototypeOf([t,r,b,l],null);
@@ -129,7 +131,8 @@
             const s = init(this, callback, true);
             s.root = options?.root ?? null;
             if (s.root !== null && s.root !== document) validate(s.root);
-            s.margin = margins(options?.rootMargin ?? "0px");
+            const margin=options?.rootMargin;
+            s.margin = margins(margin===undefined?"0px":margin);
             const strings = list();
             for (let i = 0; i < 4; ++i) strings[i] = s.margin[i].n + s.margin[i].unit;
             s.rootMargin = join(strings, " ");
