@@ -1326,6 +1326,27 @@ fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
 }
 
 #[test]
+fn web36_text_control_metadata() {
+    check(
+        r###"
+for(const tag of ["input","textarea"]){
+    const c=d.createElement(tag);c.value="a😀b";
+    ok(c.textLength===4,"utf16");
+    c.setRangeText("x",1,3);
+    ok(c.textLength===3,"editing");
+    c.dirName="direction";
+    ok(c.getAttribute("dirname")==="direction","dirName");
+    Object.defineProperty(c,"value",{get(){throw Error("shadow")}});
+    ok(c.textLength===3,"native value");
+}
+const t=d.createElement("textarea");t.wrap="hard";
+ok(t.getAttribute("wrap")==="hard","wrap");
+throws("TypeError",()=>Reflect.get(HTMLInputElement.prototype,"textLength",t));
+"###,
+    );
+}
+
+#[test]
 fn intl_first_use_keeps_the_original_builtins() {
     check(
         r###"

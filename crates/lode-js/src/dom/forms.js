@@ -161,6 +161,9 @@
                 dispatch(el,new E("selectionchange",{__proto__:null,bubbles:true}));
             });
         }
+        prop(p,"textLength",function(){return getValue(this).length});
+        reflected(p,"dirName");
+        if(multiline)reflected(p,"wrap");
         reflected(p,"placeholder");
         method(p,"setRangeText",function(text,start,end,mode="preserve"){
             if(arguments.length===0||arguments.length===2)throw new Type("Expected text or text and a range");
