@@ -21,6 +21,8 @@ mod async_stylesheets;
 mod backdrop_filter;
 #[path = "background_attachment.rs"]
 mod background_attachment;
+#[path = "background_blend_modes.rs"]
+mod background_blend_modes;
 #[path = "background_clip_text.rs"]
 mod background_clip_text;
 #[path = "background_images.rs"]

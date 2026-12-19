@@ -1868,6 +1868,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   frame, paints nothing; at most 4096 tiles of a layer's image paint (then only the first tile); the
   layer limits of the other groups apply (32 nested surfaces, 2^27 live pixels). Non-atomic inline
   elements ignore masks like `clip-path`.
+- `background-blend-mode` (Compositing and Blending 1 §7.1): **Implemented** (not inherited).
+  all 16 separable and non-separable modes (`plus-lighter` invalid), a list of at most 16 values
+  repeated or truncated to the `background-image` layer count, computed and serialized per layer;
+  the `background` shorthand resets it. A box with a blended image layer paints its background
+  colour and image layers in an isolated offscreen group (`PushBackgroundBlend`/`PopBackgroundBlend`)
+  so each layer blends with the colour and the layers below it, never with the content behind the
+  element; each non-normal layer is its own offscreen group (`PushBlend`/`PopBlend`) composited
+  with its mode (for `background-clip: text` that group wraps the text clip group). On the root
+  box (or a `<body>` background propagated to the canvas) the group starts with the canvas
+  colour, or transparent when the root has no background colour, so the canvas base is not part
+  of the blend. **Deviations:** past the layer limits (32 nested surfaces, 2^27 live pixels) the
+  background group is flattened and its layer blend groups paint with normal blending; on the
+  root box the group starts from the canvas colour as composited over the white canvas.
 - `mix-blend-mode` and `isolation` (Compositing and Blending 1): **Implemented** (neither inherited).
   `mix-blend-mode: normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn |
   hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity`, each mapped to
@@ -2014,8 +2027,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   painted text; at most 65 536 glyphs from 16 384 boxes are collected). The painting area is the
   border box grown to the text, with square corners. Deviations: decorations, shadows and emphasis
   marks are not part of the area, the text of transformed descendants stays at its laid-out place, and
-  on the root box (a background propagated to the canvas) `text` is `border-box`. Not done:
-  `background-blend-mode`; `url()` images are described under Images. A size that would need more
+  on the root box (a background propagated to the canvas) `text` is `border-box`. `background-blend-mode`
+  is described below; `url()` images are described under Images. A size that would need more
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).

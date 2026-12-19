@@ -444,6 +444,13 @@ In place or being built:
     with opacity, transform and filter groups). A group that does not fit is painted with normal
     blending straight into the surface below, so hostile nesting or sibling counts stay bounded and
     never drop content. `isolate` on a box that already has a group adds no surface.
+  - `background-blend-mode`: the same keyword values only (at most 16 values per declaration,
+    more is invalid; `plus-lighter` is invalid). A background with a blended image layer is one
+    offscreen group for its background colour and layers, and each non-normal layer is one group
+    while it paints, counted against the same 32-deep layer stack and 2^27 live-pixel budget.
+    A background group that does not fit suppresses the blend groups of its layers, so they
+    paint with normal blending straight into the surface below (never blended with the content
+    behind the element) and nothing is dropped.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9. `font-size-adjust` ratios are clamped to 0..=1000 (`lode_css::MAX_SIZE_ADJUST`) and the
     used size it scales `font-size` to is capped at 10 000 px too, so it cannot make a font

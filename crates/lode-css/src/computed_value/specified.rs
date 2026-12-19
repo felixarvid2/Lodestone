@@ -30,7 +30,8 @@ fn backgrounds_keep_layer_order_and_url_quoting() {
     background-image: url('pic.png'),linear-gradient(to right,red,blue 75%),none;
     background-size:20px auto,contain; background-position:10% 12px, right 20px bottom 5px;
     background-repeat:repeat-x,space round; background-origin:content-box;
-    background-clip:padding-box,border-box; background-attachment:fixed,scroll,local;"#,
+    background-clip:padding-box,border-box; background-attachment:fixed,scroll,local;
+    background-blend-mode:multiply,screen,difference;"#,
         &[
             (
                 "background-image",
@@ -47,7 +48,17 @@ fn backgrounds_keep_layer_order_and_url_quoting() {
             ("background-origin", "content-box, content-box, content-box"),
             ("background-clip", "padding-box, border-box, padding-box"),
             ("background-attachment", "fixed, scroll, local"),
+            ("background-blend-mode", "multiply, screen, difference"),
         ],
+    );
+    check(
+        "background-image: linear-gradient(red,red), linear-gradient(blue,blue);
+        background-blend-mode: hue, luminosity, multiply",
+        &[("background-blend-mode", "hue, luminosity")],
+    );
+    check(
+        "background-blend-mode: difference; background: red",
+        &[("background-blend-mode", "normal")],
     );
     check(
         "background: linear-gradient(red,blue) 20% 30% / cover no-repeat red",

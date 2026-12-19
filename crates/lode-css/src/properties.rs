@@ -209,6 +209,7 @@ pub(crate) enum Prop {
     BackgroundOrigin,
     BackgroundClip,
     BackgroundAttachment,
+    BackgroundBlendMode,
     BackgroundPositionX,
     BackgroundPositionY,
     Filter,
@@ -440,6 +441,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::BackgroundOrigin,
     Prop::BackgroundClip,
     Prop::BackgroundAttachment,
+    Prop::BackgroundBlendMode,
     Prop::BackgroundPositionX,
     Prop::BackgroundPositionY,
     Prop::Filter,
@@ -1017,6 +1019,8 @@ pub(crate) enum Value {
     BgBox(Vec<BackgroundBox>),
     /// `background-attachment` layers.
     BgAttachment(Vec<BackgroundAttachment>),
+    /// `background-blend-mode` layers.
+    BgBlend(Vec<BlendMode>),
     /// One axis of `background-position`, per layer.
     BgPosAxis(Vec<SpecAxis>),
     /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
@@ -1972,6 +1976,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "background-origin" => vec![Prop::BackgroundOrigin],
         "background-clip" => vec![Prop::BackgroundClip],
         "background-attachment" => vec![Prop::BackgroundAttachment],
+        "background-blend-mode" => vec![Prop::BackgroundBlendMode],
         "background-position-x" => vec![Prop::BackgroundPositionX],
         "background-position-y" => vec![Prop::BackgroundPositionY],
         "background-position" => vec![Prop::BackgroundPositionX, Prop::BackgroundPositionY],
@@ -1983,6 +1988,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::BackgroundOrigin,
             Prop::BackgroundClip,
             Prop::BackgroundAttachment,
+            Prop::BackgroundBlendMode,
             Prop::BackgroundPositionX,
             Prop::BackgroundPositionY,
         ],
@@ -4648,6 +4654,11 @@ fn parse_specified(
             Prop::BackgroundAttachment,
             Value::BgAttachment(background::parse_attachment(toks)?),
         ),
+        "background-blend-mode" => spec(
+            out,
+            Prop::BackgroundBlendMode,
+            Value::BgBlend(background::parse_blend_modes(toks)?),
+        ),
         "background-position-x" => spec(
             out,
             Prop::BackgroundPositionX,
@@ -4704,6 +4715,12 @@ fn parse_specified(
                 out,
                 Prop::BackgroundAttachment,
                 Value::BgAttachment(l.iter().map(|x| x.attachment).collect()),
+            );
+            // The shorthand resets `background-blend-mode` to `normal`.
+            spec(
+                out,
+                Prop::BackgroundBlendMode,
+                Value::BgBlend(vec![BlendMode::Normal]),
             );
             spec(
                 out,

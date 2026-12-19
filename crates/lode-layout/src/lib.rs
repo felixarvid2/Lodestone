@@ -565,8 +565,11 @@ pub struct LayoutTree {
     /// Backgrounds 3 §2.11.2 (white when neither sets one, or when the root
     /// generates no box). The box whose background was propagated (the root box,
     /// or the `<body>` box when the root is a transparent `html`) has its
-    /// `style.background_color` set to transparent in this tree, so painting
-    /// the canvas and then the boxes never paints that colour twice.
+    /// `style.background_color` set to transparent in this tree when it has no
+    /// image layers, so painting the canvas and then the boxes never paints that
+    /// colour twice. With image layers the root box keeps the colour as the
+    /// bottom layer of `background-blend-mode`, and painting skips the colour of
+    /// the root box (the canvas colour is already painted behind it).
     pub canvas_background: Color,
     /// The scroll offsets [`apply_scroll`] moved the content of containers by (clamped, non-zero
     /// ones only; empty for an unscrolled layout). Painting needs them to place
@@ -926,7 +929,13 @@ fn propagate_background(
     };
     if visible(root).is_some_and(has_background) {
         let c = root_box.style.background_color;
-        root_box.style.background_color = Color::TRANSPARENT;
+        // With image layers the colour stays on the box as the bottom layer of
+        // `background-blend-mode`; painting skips it for the root box (the canvas
+        // colour is already painted behind it). Without images it is cleared so the
+        // canvas colour is never painted twice.
+        if !lode_css::paints_background_image(&root_box.style) {
+            root_box.style.background_color = Color::TRANSPARENT;
+        }
         return if c.is_transparent() { Color::WHITE } else { c };
     }
     if doc.is_element(root, "html")
@@ -940,6 +949,11 @@ fn propagate_background(
         root_box.style.background_urls = std::mem::take(&mut b.style.background_urls);
         root_box.style.background_sets = std::mem::take(&mut b.style.background_sets);
         root_box.style.background_layers = std::mem::take(&mut b.style.background_layers);
+        // As for the root's own background above: keep the colour as the bottom layer of
+        // blended image layers.
+        if lode_css::paints_background_image(&root_box.style) {
+            root_box.style.background_color = c;
+        }
         return if c.is_transparent() { Color::WHITE } else { c };
     }
     Color::WHITE

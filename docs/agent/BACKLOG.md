@@ -4418,10 +4418,19 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   `lode-paint` (`filter_tests.rs`) and `lodestone/tests/backdrop_filter.rs` (blur behind a
   translucent box, mirror at the border box, a list of functions, drop-shadow and hostile
   values).
-- [ ] `background-blend-mode` (all sixteen separable and non-separable modes): each background
+- [x] `background-blend-mode` (all sixteen separable and non-separable modes): each background
   layer blends with the layers below it and the background colour, never with content behind the
   element. Pixel tests for `multiply`, `screen`, `difference` and `luminosity` against known
   values, and for the list repeating like the other background lists.
+  Done: `background-blend-mode` in `lode-css` (all 16 modes, `plus-lighter` invalid, at most
+  16 values, repeated or truncated to the image layers, not inherited, `background` shorthand
+  resets it, computed serialization); paint wraps the background in `PushBackgroundBlend`/
+  `PopBackgroundBlend` (an isolated surface, starting from the canvas colour on the root box
+  when it has one) and each non-normal layer in `PushBlend`/`PopBlend`; past the layer caps
+  the background group is flattened and its layer blend groups are suppressed. Tests:
+  parser/lists/inheritance/supports/serialization in `lode-css` and pixels (multiply, screen,
+  difference, luminosity, list repeat/truncate, transparent backdrop, root/body canvas,
+  text clip, hostile nesting) in `lodestone/tests/background_blend_modes.rs`.
 - [ ] (tag: shape-outside) `shape-outside` on floats: circles, ellipses, insets, boxes
   With `shape-margin`, and a `<basic-shape>` with a reference box: line boxes beside the float
   wrap around the shape instead of the margin box. Image shapes (`url()`,

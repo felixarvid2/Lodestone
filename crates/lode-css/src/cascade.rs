@@ -2904,6 +2904,15 @@ fn compute_element_into(
         Act::Value(Value::BgAttachment(v)) => v.clone(),
         _ => Vec::new(),
     };
+    let blends: Vec<crate::BlendMode> = match act(cascaded, Prop::BackgroundBlendMode) {
+        Act::Inherit => parent
+            .background_layers
+            .iter()
+            .map(|l| l.blend_mode)
+            .collect(),
+        Act::Value(Value::BgBlend(v)) => v.clone(),
+        _ => Vec::new(),
+    };
     let axis = |p: Prop, of: fn(&BackgroundLayerStyle) -> (f32, f32)| -> Vec<(f32, f32)> {
         match act(cascaded, p) {
             Act::Inherit => parent.background_layers.iter().map(of).collect(),
@@ -2956,6 +2965,7 @@ fn compute_element_into(
                 origin: at(&origins, i, BackgroundBox::PaddingBox),
                 clip: at(&clips, i, BackgroundBox::BorderBox),
                 attachment: at(&attachments, i, BackgroundAttachment::Scroll),
+                blend_mode: at(&blends, i, crate::BlendMode::Normal),
             }
         })
         .collect();
@@ -3497,7 +3507,7 @@ fn restrict_marker_display(pc: &mut Cascaded) {
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
 /// `text-transform`, `line-height`, `letter-spacing`, `word-spacing` and `initial-letter`.
 /// (`float` is not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 62] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 63] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -3533,6 +3543,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 62] = [
     Prop::BackgroundOrigin,
     Prop::BackgroundClip,
     Prop::BackgroundAttachment,
+    Prop::BackgroundBlendMode,
     Prop::BackgroundPositionX,
     Prop::BackgroundPositionY,
     Prop::MarginTop,
