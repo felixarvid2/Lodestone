@@ -388,7 +388,19 @@
         }
         putImageData(data,x,y){
             if(!(data instanceof ImageData))throw new T("Expected ImageData");
-            pixels(state(this).el,x|0,y|0,data.width,data.height,data.data);
+            if(arguments.length<3||arguments.length>3&&arguments.length<7)throw new T("Invalid putImageData arguments");
+            const el=state(this).el;
+            x|=0;y|=0;
+            const width=data.width,height=data.height;
+            if(arguments.length===3)return pixels(el,x,y,width,height,data.data);
+            let left=arguments[3]|0,top=arguments[4]|0,w=arguments[5]|0,h=arguments[6]|0;
+            if(w<0){left+=w;w=-w}
+            if(h<0){top+=h;h=-h}
+            const right=left+w>width?width:left+w,bottom=top+h>height?height:top+h;
+            if(left<0)left=0;
+            if(top<0)top=0;
+            if(left>=right||top>=bottom)return;
+            pixels(el,x,y,width,height,data.data,left,top,right,bottom);
         }
     }
     const options={__proto__:null,lineCap:["butt","round","square"],lineJoin:["miter","bevel","round"],

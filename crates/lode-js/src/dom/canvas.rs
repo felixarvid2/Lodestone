@@ -181,12 +181,22 @@ fn pixels(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         let canvas = doc
             .draw_canvas(id, LIMITS.max_side, LIMITS.max_pixels)
             .ok_or_else(|| s.exc("QuotaExceededError", "Canvas limit"))?;
-        for (i, p) in b.chunks_exact(4).enumerate() {
-            if let Some(at) = index(i, ow, x, y, w, h) {
-                for j in 0..3 {
-                    canvas.pixels[at + j] = ((u16::from(p[j]) * u16::from(p[3]) + 127) / 255) as u8
+        let (left, top, right, bottom) = if args.len() >= 10 {
+            (n(6) as u32, n(7) as u32, n(8) as u32, n(9) as u32)
+        } else {
+            (0, 0, ow, oh)
+        };
+        for row in top..bottom.min(oh) {
+            for col in left..right.min(ow) {
+                let i = (row * ow + col) as usize;
+                if let Some(at) = index(i, ow, x, y, w, h) {
+                    let p = &b[i * 4..][..4];
+                    for j in 0..3 {
+                        canvas.pixels[at + j] =
+                            ((u16::from(p[j]) * u16::from(p[3]) + 127) / 255) as u8
+                    }
+                    canvas.pixels[at + 3] = p[3];
                 }
-                canvas.pixels[at + 3] = p[3];
             }
         }
         return Ok(JsValue::undefined());
