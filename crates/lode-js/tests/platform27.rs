@@ -894,6 +894,26 @@ throws("TypeError",()=>thresholds([1n]));
 }
 
 #[test]
+fn web36_geolocation_options() {
+    check(
+        r###"
+const g=navigator.geolocation;
+let order="";
+const opts={get enableHighAccuracy(){order+="h"},get maximumAge(){order+="a";return 1.5},
+    get timeout(){order+="t";return 0}};
+throws("TypeError",()=>g.watchPosition(()=>{},1,opts));
+throws("TypeError",()=>g.getCurrentPosition(()=>{},null,42));
+ok(!order,"no conversion on invalid callback");
+const id=g.watchPosition(()=>{},null,opts);
+g.clearWatch(id);
+ok(order==="hat","dictionary order");
+const denied=await new Promise(resolve=>g.getCurrentPosition(()=>resolve(false),e=>resolve(e.code===1)));
+ok(denied,"still denied");
+"###,
+    );
+}
+
+#[test]
 fn xpath_xml_whitespace_infinities_and_attribute_context_axes() {
     check(
         r###"
