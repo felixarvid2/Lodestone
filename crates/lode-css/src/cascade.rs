@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::WritingMode;
 use crate::border_image::{SpecOutset, SpecWidth};
-use crate::calc::{Lin, SCalc};
+use crate::calc::{Lin, SCalc, SNl};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape};
 use crate::custom::{
     Budget, CustomValue, PendingCache, RegCtx, compute_element_vars, reset_non_inherited,
@@ -19,8 +19,8 @@ use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
-    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecSize, SpecTemplate, SpecTrack,
-    ThicknessValue, Value,
+    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecCalcSize, SpecCalcSizeBasis,
+    SpecSize, SpecTemplate, SpecTrack, ThicknessValue, Value,
 };
 use crate::registered::Registry;
 use crate::scope::ScopeTracker;
@@ -30,28 +30,28 @@ use crate::selector::{
 };
 use crate::tokenizer::{Token, tokenize};
 use crate::transform::SpecFn;
-use crate::values::{ColorValue, Ctx, Lp, Lpa};
+use crate::values::{ColorValue, Ctx, Length, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
     AlignContent, AlignItems, AutoRepeat, BackgroundAttachment, BackgroundBox,
     BackgroundLayerStyle, BackgroundRepeat, BackgroundRepeatStyle, BackgroundSize,
     BackgroundSizeDim, BlendMode, BorderCollapse, BorderImage, BorderImageOutset, BorderImageSlice,
-    BorderImageWidth, BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Clear, Color,
-    ColorScheme, ComputedStyle, CornerRadius, Cursor, Direction, Display, Edges, EmptyCells,
-    FieldSizing, FilterFunction, FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float,
-    FontKerning, FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures,
-    FontVariantNumeric, Gap, Gradient, GradientPoint, GridAutoFlow, GridLanesDirection, GridLine,
-    GridPlacement, Hyphens, ImageOrientation, ImageRendering, JustifyContent, LengthPercentage,
-    LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode,
-    Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position,
-    PositionTryTactic, PseudoElement, ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword,
-    StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration,
-    TextDecorationLine, TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness,
-    TextEmphasisPosition, TextEmphasisStyle, TextOrientation, TextOverflow, TextShadow,
-    TextTransform, TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode,
-    TextWrapStyle, TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi,
-    UserSelect, VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak,
-    accumulate_decorations,
+    BorderImageWidth, BorderStyle, BoxShadow, BoxSizing, Calc, CalcSize, CalcSizeBasis,
+    CaptionSide, Clear, Color, ColorScheme, ComputedStyle, CornerRadius, Cursor, Direction,
+    Display, Edges, EmptyCells, FieldSizing, FilterFunction, FitTolerance, FlexBasis,
+    FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust, FontStyle, FontVariantCaps,
+    FontVariantLigatures, FontVariantNumeric, Gap, Gradient, GradientPoint, GridAutoFlow,
+    GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation, ImageRendering,
+    JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear,
+    MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox,
+    OverflowWrap, PointerEvents, Position, PositionTryTactic, PseudoElement, ScrollbarColor,
+    ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
+    TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationSkipInk,
+    TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle,
+    TextOrientation, TextOverflow, TextShadow, TextTransform, TextTransformExtra,
+    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
+    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
+    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1146,6 +1146,253 @@ fn resolve_size_kw(k: &SpecSize, ctx: &Ctx) -> SizeKeyword {
     }
 }
 
+/// `l` as a `calc()` linear combination of its specified units.
+fn length_lin(l: Length) -> Lin {
+    let f = |v: f32| f64::from(v);
+    match l {
+        Length::Px(v) => Lin {
+            px: f(v),
+            ..Lin::default()
+        },
+        Length::Em(v) => Lin {
+            em: f(v),
+            ..Lin::default()
+        },
+        Length::Rem(v) => Lin {
+            rem: f(v),
+            ..Lin::default()
+        },
+        Length::Ch(v) => Lin {
+            ch: f(v),
+            ..Lin::default()
+        },
+        Length::Ex(v) => Lin {
+            ex: f(v),
+            ..Lin::default()
+        },
+        Length::Vw(v) => Lin {
+            vw: f(v),
+            ..Lin::default()
+        },
+        Length::Vh(v) => Lin {
+            vh: f(v),
+            ..Lin::default()
+        },
+        Length::Vmin(v) => Lin {
+            vmin: f(v),
+            ..Lin::default()
+        },
+        Length::Vmax(v) => Lin {
+            vmax: f(v),
+            ..Lin::default()
+        },
+        Length::Cqw(v) => Lin {
+            cqw: f(v),
+            ..Lin::default()
+        },
+        Length::Cqh(v) => Lin {
+            cqh: f(v),
+            ..Lin::default()
+        },
+        Length::Cqmin(v) => Lin {
+            cqmin: f(v),
+            ..Lin::default()
+        },
+        Length::Cqmax(v) => Lin {
+            cqmax: f(v),
+            ..Lin::default()
+        },
+    }
+}
+
+fn percent_lin(p: f32) -> Lin {
+    let p = f64::from(p);
+    Lin {
+        pct: p,
+        pct_seen: p.abs().max(f64::MIN_POSITIVE),
+        ..Lin::default()
+    }
+}
+
+/// A specified `<length-percentage>` as a plain linear combination for substituting the
+/// `size` keyword of a `calc-size()`: `None` when it is bounded or has a `round()`-like term.
+fn lp_lin(lp: &Lp) -> Option<Lin> {
+    match lp {
+        Lp::Len(l) => Some(length_lin(*l)),
+        Lp::Percent(p) => Some(percent_lin(*p)),
+        Lp::Calc(c) if c.is_plain() && !c.has_size() => Some(c.value),
+        Lp::Calc(_) => None,
+    }
+}
+
+/// A computed `<length-percentage>` as a plain linear combination (for a nested `calc-size()`
+/// basis that simplified to one).
+fn computed_lp_lin(v: &LengthPercentage) -> Option<Lin> {
+    match *v {
+        LengthPercentage::Px(p) => Some(Lin {
+            px: f64::from(p),
+            ..Lin::default()
+        }),
+        LengthPercentage::Percent(p) => Some(percent_lin(p)),
+        LengthPercentage::Calc(ref c) if c.nl.is_none() => {
+            // Bounds are strict here: only a plain linear combination substitutes.
+            if c.lo.iter().all(Option::is_none) && c.hi.iter().all(Option::is_none) {
+                Some(Lin {
+                    px: f64::from(c.value.px),
+                    pct: f64::from(c.value.percent),
+                    pct_seen: if c.value.percent == 0.0 {
+                        0.0
+                    } else {
+                        (f64::from(c.value.percent)).abs()
+                    },
+                    ..Lin::default()
+                })
+            } else {
+                None
+            }
+        }
+        LengthPercentage::Calc(_) => None,
+    }
+}
+
+/// A computed `<length-percentage>` as a `LengthPercentageAuto`.
+fn length_to_lpa(v: LengthPercentage) -> LengthPercentageAuto {
+    match v {
+        LengthPercentage::Px(p) => LengthPercentageAuto::Px(p),
+        LengthPercentage::Percent(p) => LengthPercentageAuto::Percent(p),
+        LengthPercentage::Calc(c) => LengthPercentageAuto::Calc(c),
+    }
+}
+
+/// A computed `<length-percentage>` value for a `calc-size()` that simplified.
+fn scalc_lpa(c: &SCalc, ctx: &Ctx) -> LengthPercentageAuto {
+    match resolve_calc(c, ctx) {
+        Resolved::Px(p) => LengthPercentageAuto::Px(p),
+        Resolved::Percent(p) => LengthPercentageAuto::Percent(p),
+        Resolved::Calc(c) => LengthPercentageAuto::calc(c),
+    }
+}
+
+/// Resolves the units (`em`, `vw`, ...) of a `calc-size()` calculation to px; `size`, percentages
+/// and percentages-seen stay for layout.
+fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
+    let lin = |l: &Lin| -> Lin {
+        let v = linear(l, ctx);
+        Lin {
+            px: f64::from(v.px),
+            pct: f64::from(v.percent),
+            sz: l.sz,
+            pct_seen: l.pct_seen,
+            ..Lin::default()
+        }
+    };
+    SCalc {
+        value: lin(&c.value),
+        lo: c.lo.iter().map(lin).collect(),
+        hi: c.hi.iter().map(lin).collect(),
+        nl: c.nl.as_ref().map(|n| {
+            Box::new(SNl {
+                op: n.op,
+                k: n.k,
+                a: lin(&n.a),
+                b: lin(&n.b),
+            })
+        }),
+    }
+}
+
+/// A `calc-size()` whose calculation and basis have resolved units: simplifies to a keyword or
+/// a `<length-percentage>` when possible, else a [`SizeKeyword::CalcSize`].
+fn resolve_calc_size_value(
+    spec: &SpecCalcSize,
+    basis: CalcSizeBasis,
+    ctx: &Ctx,
+) -> (LengthPercentageAuto, SizeKeyword) {
+    if spec.calc.is_size_only() {
+        return match basis {
+            CalcSizeBasis::Auto => (LengthPercentageAuto::Auto, SizeKeyword::None),
+            CalcSizeBasis::MinContent => (LengthPercentageAuto::Auto, SizeKeyword::MinContent),
+            CalcSizeBasis::MaxContent => (LengthPercentageAuto::Auto, SizeKeyword::MaxContent),
+            CalcSizeBasis::FitContent => (LengthPercentageAuto::Auto, SizeKeyword::FitContent),
+            CalcSizeBasis::Stretch => (LengthPercentageAuto::Auto, SizeKeyword::Stretch),
+            CalcSizeBasis::Length(l) => (length_to_lpa(l), SizeKeyword::None),
+            CalcSizeBasis::CalcSize(inner) => {
+                (LengthPercentageAuto::Auto, SizeKeyword::CalcSize(inner))
+            }
+        };
+    }
+    let calc = resolve_units_scalc(&spec.calc, ctx);
+    (
+        LengthPercentageAuto::Auto,
+        SizeKeyword::CalcSize(Arc::new(CalcSize { basis, calc })),
+    )
+}
+
+/// A `calc-size()` with a keyword basis: resolves to a keyword or a `calc-size()` value.
+fn resolve_calc_size_kw(
+    spec: &SpecCalcSize,
+    basis: CalcSizeBasis,
+    ctx: &Ctx,
+) -> (LengthPercentageAuto, SizeKeyword) {
+    resolve_calc_size_value(spec, basis, ctx)
+}
+
+/// Resolves a specified `calc-size()` (CSS Values 5 §10.5) to its computed value: a plain
+/// length-percentage or keyword when it simplifies, else `SizeKeyword::CalcSize`.
+fn resolve_calc_size(spec: &SpecCalcSize, ctx: &Ctx) -> (LengthPercentageAuto, SizeKeyword) {
+    if !spec.calc.has_size() {
+        return (scalc_lpa(&spec.calc, ctx), SizeKeyword::None);
+    }
+    match &spec.basis {
+        SpecCalcSizeBasis::Length(lp) => {
+            if let Some(b) = lp_lin(lp)
+                && let Some(c) = crate::calc::substitute_size(&spec.calc, &b)
+            {
+                return (scalc_lpa(&c, ctx), SizeKeyword::None);
+            }
+            let length = resolve_lp(lp, ctx);
+            resolve_calc_size_value(spec, CalcSizeBasis::Length(length), ctx)
+        }
+        SpecCalcSizeBasis::CalcSize(inner) => {
+            let (lpa, kw) = resolve_calc_size(inner, ctx);
+            if kw != SizeKeyword::None {
+                let basis = match kw {
+                    SizeKeyword::MinContent => CalcSizeBasis::MinContent,
+                    SizeKeyword::MaxContent => CalcSizeBasis::MaxContent,
+                    SizeKeyword::FitContent => CalcSizeBasis::FitContent,
+                    SizeKeyword::Stretch => CalcSizeBasis::Stretch,
+                    SizeKeyword::CalcSize(inner) => CalcSizeBasis::CalcSize(inner),
+                    _ => CalcSizeBasis::Auto,
+                };
+                return resolve_calc_size_kw(spec, basis, ctx);
+            }
+            let basis = match lpa {
+                LengthPercentageAuto::Auto => CalcSizeBasis::Auto,
+                LengthPercentageAuto::Px(p) => CalcSizeBasis::Length(LengthPercentage::Px(p)),
+                LengthPercentageAuto::Percent(p) => {
+                    CalcSizeBasis::Length(LengthPercentage::Percent(p))
+                }
+                LengthPercentageAuto::Calc(c) => CalcSizeBasis::Length(LengthPercentage::Calc(c)),
+                LengthPercentageAuto::Anchor(_) | LengthPercentageAuto::AnchorSize(_) => {
+                    CalcSizeBasis::Auto
+                }
+            };
+            if let CalcSizeBasis::Length(ref l) = basis
+                && let Some(b) = computed_lp_lin(l)
+                && let Some(c) = crate::calc::substitute_size(&spec.calc, &b)
+            {
+                return (scalc_lpa(&c, ctx), SizeKeyword::None);
+            }
+            resolve_calc_size_value(spec, basis, ctx)
+        }
+        SpecCalcSizeBasis::Auto => resolve_calc_size_kw(spec, CalcSizeBasis::Auto, ctx),
+        SpecCalcSizeBasis::MinContent => resolve_calc_size_kw(spec, CalcSizeBasis::MinContent, ctx),
+        SpecCalcSizeBasis::MaxContent => resolve_calc_size_kw(spec, CalcSizeBasis::MaxContent, ctx),
+        SpecCalcSizeBasis::FitContent => resolve_calc_size_kw(spec, CalcSizeBasis::FitContent, ctx),
+        SpecCalcSizeBasis::Stretch => resolve_calc_size_kw(spec, CalcSizeBasis::Stretch, ctx),
+    }
+}
+
 /// A resolved `<length-percentage>` fallback of `anchor()` as a computed inset value.
 fn lpa_from_lp(v: LengthPercentage) -> LengthPercentageAuto {
     match v {
@@ -1906,6 +2153,11 @@ fn compute_element_into(
         Act::Inherit => parent.position_try_order,
         Act::Value(Value::PositionTryOrder(v)) => *v,
         Act::Initial | Act::Value(_) => crate::PositionTryOrder::Normal,
+    };
+    s.interpolate_size = match act(cascaded, Prop::InterpolateSize) {
+        Act::Inherit => parent.interpolate_size,
+        Act::Value(Value::InterpolateSize(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::InterpolateSize::NumericOnly,
     };
     s.pointer_events = match act(cascaded, Prop::PointerEvents) {
         Act::Inherit => parent.pointer_events,
@@ -2717,6 +2969,7 @@ fn compute_element_into(
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
+        Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     (s.height, s.size_keywords.height) = match act(cascaded, Prop::Height) {
@@ -2727,6 +2980,7 @@ fn compute_element_into(
         // Every keyword is stored on the block axis; the block flow applies it once the
         // content's block size is known (see `lode_layout::block`).
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
+        Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
 
@@ -2738,6 +2992,7 @@ fn compute_element_into(
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
+        Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     (s.max_width, s.size_keywords.max_width) = match act(cascaded, Prop::MaxWidth) {
@@ -2748,6 +3003,7 @@ fn compute_element_into(
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
+        Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     (s.min_height, s.size_keywords.min_height) = match act(cascaded, Prop::MinHeight) {
@@ -2759,6 +3015,7 @@ fn compute_element_into(
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
+        Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     (s.max_height, s.size_keywords.max_height) = match act(cascaded, Prop::MaxHeight) {
@@ -2770,6 +3027,7 @@ fn compute_element_into(
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
+        Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     s.box_sizing = match act(cascaded, Prop::BoxSizing) {

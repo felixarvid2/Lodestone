@@ -149,6 +149,12 @@ note = "Lengths, percentages and numbers in sizes, margins, padding, borders, fo
 demo = "boxmodel"
 
 [[category.feature]]
+name = "`calc-size()` and `interpolate-size`"
+status = "partial"
+note = "`calc-size(<basis>, <calc>)` in width, height and their min-/max- forms (and the logical size properties), with `size` in the calculation standing for the basis: `auto`, `min-content`, `max-content`, `fit-content`, `<length-percentage>`, a nested `calc-size()` (8 deep) and `stretch` on the block axis. A length basis and a calculation without `size` simplify at computed-value time; keyword bases stay a `calc-size()` and are resolved in block layout against the content, available width or stretch-fit size. Percentages resolve against the property's percentage basis and `size` against the basis. `interpolate-size: numeric-only | allow-keywords` (inherited) is parsed, computed and serialized; transitions to and from sizing keywords through `calc-size()` are not implemented yet. Flex, grid, table and replaced boxes treat the keyword bases as `auto` / none, and `stretch` is invalid as a width basis"
+demo = "boxmodel"
+
+[[category.feature]]
 name = "Units: `px`, `em`, `rem`, `%`, `pt`, `vw`, `vh`, `vmin`, `vmax`"
 status = "supported"
 demo = "variables"

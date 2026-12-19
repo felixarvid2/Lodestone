@@ -47,6 +47,8 @@ mod box_decoration_break;
 mod box_generation_bounds;
 #[path = "box_shadow.rs"]
 mod box_shadow;
+#[path = "calc_size.rs"]
+mod calc_size;
 #[path = "clip_path.rs"]
 mod clip_path;
 #[path = "color_functions.rs"]

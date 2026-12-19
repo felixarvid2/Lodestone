@@ -17,6 +17,8 @@ mod border_image;
 mod box_decoration_break;
 #[path = "calc.rs"]
 mod calc;
+#[path = "calc_size.rs"]
+mod calc_size;
 #[path = "clear.rs"]
 mod clear;
 #[path = "color_scheme.rs"]

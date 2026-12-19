@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-06
+Last updated: 2026-12-19
 
 - Current state: **not safe for general web browsing**.
 - Single process, no sandbox: **Implemented** (by design today)
@@ -259,7 +259,9 @@ In place or being built:
   - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()`, `clamp()`, `round()`,
     `mod()`, `rem()`, `abs()` or `sign()`; the extra `round()`/`mod()`/`rem()`/`abs()` term of a
     length is one boxed node (no recursion), NaN and infinite results are clamped where used.
-    Division by zero is invalid.
+    Division by zero is invalid. Inside `calc-size()` the `<calc-sum>` has the same 16-level and
+    64-term caps, a nested `calc-size()` basis is at most 8 deep (`MAX_CALC_SIZE_DEPTH`, also
+    checked while layout resolves a basis), and resolved values are clamped to ±1e7 px.
   - Custom properties and `var()`:
     - 65 536 tokens per substituted value;
     - `var()` nested in fallbacks: 32;
