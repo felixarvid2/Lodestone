@@ -243,12 +243,24 @@
     }
     function collatorOptions(l,o={__proto__:null}){
         return {__proto__:null,locale:locale(l),sensitivity:choice(o.sensitivity,/^(variant|accent|case|base)$/,"variant"),
-            numeric:!!o.numeric,caseFirst:choice(o.caseFirst,/^(upper|lower|false)$/,"false")};
+            numeric:!!o.numeric,caseFirst:choice(o.caseFirst,/^(upper|lower|false)$/,"false"),
+            ignorePunctuation:!!o.ignorePunctuation};
+    }
+    function unpunctuated(value){
+        // English ASCII subset. Keep symbols such as $, + and = significant.
+        let result="",start=0;
+        for(let i=0;i<value.length;i++){
+            if(P.indexString(" !\"#%&'()*,-./:;?@[\\]_{}",value[i])<0)continue;
+            result+=cut(value,start,i);
+            start=i+1;
+        }
+        return result+cut(value,start);
     }
     const digit=c=>c>="0"&&c<="9";
     function compare(s,a,b){
         a=text(a);b=text(b);
         if(a.length>65536||b.length>65536)invalid();
+        if(s.ignorePunctuation){a=unpunctuated(a);b=unpunctuated(b)}
         if(a===b)return 0;
         const x=lower(a),y=lower(b);
         if(x!==y)return s.numeric?compareDigits(x,y):x<y?-1:1;
