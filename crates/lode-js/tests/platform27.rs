@@ -294,6 +294,25 @@ ok(metrics instanceof TextMetrics&&metrics.actualBoundingBoxAscent>0&&metrics.fo
     );
 }
 #[test]
+fn web35_text_stream_chunk_types() {
+    check(
+        r###"
+async function invalid(stream,value){
+    const reader=stream.readable.getReader(),writer=stream.writable.getWriter();
+    const read=reader.read().catch(e=>e),write=writer.write(value).catch(e=>e);
+    const reason=await write;
+    ok(reason instanceof TypeError&&await read===reason,"shared failure");
+}
+await invalid(new TextEncoderStream(),Symbol("bad"));
+await invalid(new TextDecoderStream(),undefined);
+const t=new TextEncoderStream(),read=t.readable.getReader().read();
+await t.writable.getWriter().write(42);
+ok(new TextDecoder().decode((await read).value)==="42","coercion");
+"###,
+    );
+}
+
+#[test]
 fn regression_screen_receivers() {
     check(
         r###"

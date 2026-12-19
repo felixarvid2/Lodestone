@@ -605,6 +605,7 @@
         constructor(){
             const encoder=new Encoder();let lead="";
             return build(TransformStream,[{__proto__:null,transform(value,c){
+                if(typeof value==="symbol")throw err();
                 let s=lead+string(value);lead="";
                 const last=code(s,s.length-1);
                 if(last>=0xd800&&last<=0xdbff){lead=cut(s,-1);s=cut(s,0,-1)}
@@ -618,6 +619,9 @@
             const d=new Decoder(label,options);
             const stream=build(TransformStream,[{__proto__:null,
                 transform(value,c){
+                    // decode() permits an omitted input for flushing. Every
+                    // transform chunk must instead be a BufferSource.
+                    if(value===undefined)throw err();
                     const s=decode(d,value,{__proto__:null,stream:true});
                     if(s)enqueueOutput(c,s);
                 },
