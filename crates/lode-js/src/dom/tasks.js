@@ -10,6 +10,7 @@
     const value = (k,v) => expose(P.global,k,{__proto__:null,value:v,configurable:true,writable:true});
     const names = {__proto__:null,"user-blocking":0,"user-visible":1,"background":2};
     const priorities = new P.WeakMap(), handlers = new P.WeakMap(), jobs = new C.Set();
+    const changing = new P.WeakMap();
     function priority(v) {
         const p = P.String(v);
         if (names[p] === undefined) throw new Type("Invalid priority");
@@ -35,7 +36,8 @@
     }
     class TaskController extends C.Controller {
         constructor(options = null) {
-            const p = priority(options?.priority ?? "user-visible");
+            const initial = options?.priority;
+            const p = priority(initial === undefined ? "user-visible" : initial);
             const controller = C.construct(C.Controller,[],new.target);
             const signal = originalSignal(controller);
             proto(signal,TaskSignal.prototype);
@@ -44,12 +46,15 @@
         }
         setPriority(input) {
             const signal = originalSignal(this), p = priority(input), before = current(signal);
+            if (get(changing,signal)) throw new Exception("Priority change in progress","NotAllowedError");
             if (p === before) return;
             set(priorities,signal,p);
             each(jobs,j => { if (j.dynamic === signal) schedule(j.id,names[p]) });
             const e = new P.Event("prioritychange");
             P.defineProperty(e,"previousPriority",{__proto__:null,value:before,configurable:true});
-            P.dispatchEvent(signal,e);
+            set(changing,signal,true);
+            try { P.dispatchEvent(signal,e) }
+            finally { set(changing,signal,false) }
         }
     }
     function postTask(callback, options = null) {
@@ -58,7 +63,7 @@
             const signal = options?.signal, delay = +(options?.delay ?? 0), fixed = options?.priority;
             if (!P.isFinite(delay) || delay < 0 || delay > 2147483647) throw new Type("Invalid delay");
             const dynamic = fixed === undefined && get(priorities,signal) ? signal : null;
-            const p = priority(fixed ?? get(priorities,signal) ?? "user-visible");
+            const p = priority(fixed === undefined ? get(priorities,signal) ?? "user-visible" : fixed);
             if (signal != null && reason(signal) !== undefined) throw reason(signal);
             if (size(jobs) >= 256) throw quota();
             const j = {__proto__:null,dynamic,id:0};

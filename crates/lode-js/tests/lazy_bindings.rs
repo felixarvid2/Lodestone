@@ -1091,6 +1091,34 @@ fn gamepad_exposure_requires_a_secure_context_even_after_voice_delivery() {
 }
 
 #[test]
+fn web35_task_priority_reentry() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+function throws(name,f){try{f()}catch(e){if(e.name===name)return;throw e}throw Error("missing "+name)}
+const c=new TaskController(),other=new TaskController();
+let caught="",prior="";
+c.signal.onprioritychange=e=>{
+    prior=e.previousPriority;
+    c.signal.onprioritychange=null;
+    try{c.setPriority("user-blocking")}catch(err){caught=err.name}
+    other.setPriority("background");
+};
+c.setPriority("background");
+ok(caught==="NotAllowedError"&&prior==="user-visible","dispatch guard");
+ok(c.signal.priority==="background"&&other.signal.priority==="background","per signal");
+c.setPriority("user-blocking");
+ok(c.signal.priority==="user-blocking","cleared");
+throws("TypeError",()=>new TaskController({priority:null}));
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn typed_factories_keep_their_names_order_and_units() {
     on_big_stack(|| {
         let mut eager = context(true, Limits::default());
