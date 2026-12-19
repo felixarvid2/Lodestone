@@ -102,7 +102,9 @@
         prop(i,"willValidate",el=>op(el,1));
         prop(i,"validationMessage",el=>op(el,2));
         method(p,"setCustomValidity",function(value){
-            const el=brand(this,i),message=str(value);
+            const el=brand(this,i);
+            if(!arguments.length||typeof value==="symbol")throw new Invalid("Expected validation message");
+            const message=str(value);
             op(el,3,message,message?512:0);
         });
         method(p,"checkValidity",function(){return check(brand(this,i),false,i===form)});
