@@ -115,10 +115,21 @@
     class ImageData{
         constructor(a,b,c){
             let width,height,data;
-            if(a instanceof Clamped){width=b>>>0;height=c===undefined?a.length/4/width:c>>>0;data=a}
-            else {width=a>>>0;height=b>>>0}
+            if(arguments.length<2)throw new T("Expected image dimensions");
+            if(a instanceof Clamped){
+                width=b>>>0;
+                const infer=c===undefined||c!==null&&typeof c==="object";
+                if(!infer)height=c>>>0;
+                const bytes=P.typedLength(a);
+                if(!bytes||bytes%4)fail("InvalidStateError");
+                if(!width)fail("IndexSizeError");
+                if(infer)height=bytes/4/width;
+                if(!P.isInteger(height)||bytes!==width*height*4)fail("IndexSizeError");
+                data=a;
+            }else {width=a>>>0;height=b>>>0}
             dimensions(width,height);
-            if(!Number.isInteger(height)||data&&data.length!==width*height*4)fail("IndexSizeError");
+            def(this,"colorSpace",{__proto__:null,value:"srgb"});
+            def(this,"pixelFormat",{__proto__:null,value:"rgba-unorm8"});
             def(this,"width",{__proto__:null,value:width});def(this,"height",{__proto__:null,value:height});
             def(this,"data",{__proto__:null,value:data??new Clamped(width*height*4)});
         }
