@@ -196,6 +196,21 @@ fn button_invokers_and_custom_commands() {
     );
 }
 #[test]
+fn web35_clipboard_presentation() {
+    check(
+        r###"
+const data={"text/plain":"note"},opts={presentationStyle:"attachment"};
+const x=new ClipboardItem(data,opts);opts.presentationStyle="inline";
+ok(x.presentationStyle==="attachment"&&new ClipboardItem(data,opts).presentationStyle==="inline","snapshot");
+ok(new ClipboardItem(data,null).presentationStyle==="unspecified","default");
+throws("TypeError",()=>new ClipboardItem(data,{presentationStyle:null}));
+throws("TypeError",()=>Reflect.get(ClipboardItem.prototype,"presentationStyle",{}));
+throws("NotSupportedError",()=>new ClipboardItem({"text/html":"x"},opts));
+"###,
+    );
+}
+
+#[test]
 fn regression_queue_strategies() {
     check(
         r###"

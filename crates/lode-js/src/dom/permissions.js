@@ -39,8 +39,9 @@
         if(typeof v!=="string")throw new Type("Expected Blob or string");
         return blob(v,"fromBytes",type);
     }
+    const styles=new P.WeakMap();
     class ClipboardItem {
-        constructor(items) {
+        constructor(items,options=undefined) {
             const types=P.keys(items),table={__proto__:null};
             if(!types.length||types.length>2)throw new Type("Expected clipboard data");
             for(let i=0;i<types.length;i++){
@@ -48,11 +49,19 @@
                 if(k!=="text/plain"&&k!=="image/png")throw new Exception("Unsupported type","NotSupportedError");
                 table[k]=C.resolve(items[k]);
             }
+            if(options!=null&&typeof options!=="object"&&typeof options!=="function")throw new Type("Invalid options");
+            const v=options?.presentationStyle,style=v===undefined?"unspecified":str(v);
+            if(style!=="unspecified"&&style!=="inline"&&style!=="attachment")throw new Type("Invalid presentation style");
+            P.weakMapSet(styles,this,style);
             P.weakMapSet(slots,this,table);
             def(this,"types",{__proto__:null,value:P.freeze(types)});
         }
         static supports(k){return k==="text/plain"||k==="image/png"}
-        get presentationStyle(){return "unspecified"}
+        get presentationStyle(){
+            const style=get(styles,this);
+            if(style===undefined)throw new Type("Expected ClipboardItem");
+            return style;
+        }
         getType(type){return readType(this,str(type))}
     }
     global("ClipboardItem",ClipboardItem);
