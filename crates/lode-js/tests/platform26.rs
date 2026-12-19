@@ -210,6 +210,20 @@ fn custom_control_budgets_use_internal_file_metadata() {
     );
 }
 #[test]
+fn web37_progress_html_numbers() {
+    check(
+        r###"
+const bar=d.createElement("progress");
+ok(bar.position===-1,"indeterminate");
+bar.setAttribute("max"," 2e1 items");bar.setAttribute("value","5.0done");
+ok(bar.max===20&&bar.value===5&&bar.position===0.25,"decimal prefix");
+bar.setAttribute("value","0x10");ok(bar.value===0,"not hexadecimal");
+bar.setAttribute("value","1e9999");ok(bar.position===0,"infinite");
+"###,
+    );
+}
+
+#[test]
 fn byte_tee_forwards_buffer_demand_and_counts_queued_bytes() {
     check(
         r###"
