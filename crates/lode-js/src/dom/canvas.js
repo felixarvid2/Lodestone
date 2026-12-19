@@ -271,8 +271,11 @@
         stroke(path){const s=state(this);draw(s,"stroke",geometry(s,path))}
         isPointInPath(...args){return hit(state(this),"fill",args)}
         isPointInStroke(...args){return hit(state(this),"stroke",args)}
-        createPattern(o,repeat="repeat"){
-            repeat=repeat||"repeat";
+        createPattern(o,repeat){
+            state(this);
+            if(arguments.length<2||typeof repeat==="symbol")throw new T("Expected image and repetition");
+            repeat=repeat===null?"repeat":str(repeat);
+            if(repeat==="")repeat="repeat";
             if(repeat!=="repeat"&&repeat!=="repeat-x"&&repeat!=="repeat-y"&&repeat!=="no-repeat")fail("SyntaxError");
             const copy=bitmap("image",source(o),null,null,false)[0];
             return new CanvasPattern(key,copy,repeat);

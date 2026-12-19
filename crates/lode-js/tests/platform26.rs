@@ -26,6 +26,22 @@ fn focus_reflection_and_silent_value_assignments() {
     );
 }
 #[test]
+fn web37_canvas_pattern_repeat() {
+    check(
+        r###"
+const image=d.createElement("canvas"),ctx=d.createElement("canvas").getContext("2d");
+let n=0;
+ok(ctx.createPattern(image,{toString(){n++;return "repeat-x"}}) instanceof CanvasPattern&&n===1,"conversion");
+ok(ctx.createPattern(image,null)&&ctx.createPattern(image,""),"default");
+throws("SyntaxError",()=>ctx.createPattern(image,false));
+throws("TypeError",()=>ctx.createPattern(image,Symbol()));
+throws("TypeError",()=>ctx.createPattern.call({},image,"repeat"));
+throws("SyntaxError",()=>ctx.createPattern(image,undefined));
+"###,
+    );
+}
+
+#[test]
 fn custom_control_participates_in_validation_and_reset() {
     check(
         r#"
