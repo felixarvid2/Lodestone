@@ -106,6 +106,22 @@ fn move_preserves_live_selection_text_and_focus() {
     );
 }
 #[test]
+fn web35_point_conversion() {
+    check(
+        r###"
+const mtx=new DOMMatrix().translate(4,8);
+let order="";
+const input={get x(){order+="x";return 3},get w(){order+="w";return null},get z(){order+="z";return 1},get y(){order+="y";return 2}};
+const p=mtx.transformPoint(input);
+ok(order==="wxyz"&&p.x===3&&p.y===2&&p.w===0,order);
+ok(mtx.transformPoint({x:3}).x===7&&DOMPoint.fromPoint(null).w===1,"defaults");
+throws("TypeError",()=>DOMPointReadOnly.fromPoint(3));
+throws("TypeError",()=>new DOMQuad("point"));
+"###,
+    );
+}
+
+#[test]
 fn text_control_modes_and_coalesced_selection() {
     check(
         r###"
