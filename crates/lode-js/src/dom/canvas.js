@@ -166,6 +166,14 @@
         if(op===4)s.at=s.first;
         else {s.at=bare([p[p.length-2],p[p.length-1]]);if(!op)s.first=s.at}
     }
+    function curve(s,op,coords){
+        if(!allFinite(coords))return;
+        if(!s.at){
+            if(s.path.length>=8191)quota();
+            add(s,0,coords[0],coords[1]);
+        }
+        addList(s,op,coords,0);
+    }
     function rect(s,x,y,w,h){
         add(s,0,x,y);add(s,1,x+w,y);add(s,1,x+w,y+h);add(s,1,x,y+h);add(s,4);
     }
@@ -236,8 +244,14 @@
         beginPath(){const s=state(this);s.path=fresh();s.at=s.first=null}
         moveTo(x,y){add(state(this),0,+x,+y)}
         lineTo(x,y){const s=state(this);add(s,s.at?1:0,+x,+y)}
-        quadraticCurveTo(a,b,x,y){const s=state(this);if(!s.at)add(s,0,+a,+b);add(s,2,+a,+b,+x,+y)}
-        bezierCurveTo(a,b,c,d,x,y){const s=state(this);if(!s.at)add(s,0,+a,+b);add(s,3,+a,+b,+c,+d,+x,+y)}
+        quadraticCurveTo(a,b,x,y){
+            if(arguments.length<4)throw new T("Expected four coordinates");
+            curve(state(this),2,bare([+a,+b,+x,+y]));
+        }
+        bezierCurveTo(a,b,c,d,x,y){
+            if(arguments.length<6)throw new T("Expected six coordinates");
+            curve(state(this),3,bare([+a,+b,+c,+d,+x,+y]));
+        }
         closePath(){const s=state(this);if(s.at)add(s,4)}
         rect(x,y,w,h){rect(state(this),+x,+y,+w,+h)}
         arc(x,y,r,a,b,ccw=false){ellipse(state(this),+x,+y,+r,+r,0,+a,+b,ccw)}
