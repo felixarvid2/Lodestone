@@ -470,6 +470,23 @@ fn xpath_expanded_names_attributes_functions_and_order() {
 }
 
 #[test]
+fn regression_observer_thresholds() {
+    check(
+        r###"
+const thresholds=threshold=>new IntersectionObserver(()=>{},{threshold}).thresholds;
+const a1=thresholds(new Float64Array([1,.25,.25,0]));
+ok(Object.isFrozen(a1)&&a1.join()==="0,0.25,0.25,1","sorted");
+ok(thresholds(new Set()).join()==="0"&&thresholds(".5")[0]===.5,"default");
+let closed=false;
+function* many(){try{for(let i=0;i<257;i++)yield .5}finally{closed=true}}
+throws("QuotaExceededError",()=>thresholds(many()));
+ok(closed,"closed");
+throws("TypeError",()=>thresholds([1n]));
+"###,
+    );
+}
+
+#[test]
 fn xpath_xml_whitespace_infinities_and_attribute_context_axes() {
     check(
         r###"
