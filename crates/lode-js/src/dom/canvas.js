@@ -104,9 +104,15 @@
     class Path2D{
         constructor(input){
             const s={__proto__:null,path:fresh(),d:defaults()};set(paths,this,s);
-            if(get(paths,input))this.addPath(input);
-            else if(input!==undefined&&str(input).trim()){
-                const cmds=parse(svgPath(str(input)));
+            const original=get(paths,input);
+            if(original){
+                const cmds=original.path;
+                for(let i=0;i<cmds.length;i++)addList(s,cmds[i][0],cmds[i],1);
+            }else if(input!==undefined){
+                if(typeof input==="symbol")throw new T("Invalid path string");
+                const value=str(input);
+                if(!P.trim(value))return;
+                const cmds=parse(svgPath(value));
                 for(let i=0;i<cmds.length;i++)addList(s,cmds[i][0],cmds[i],1);
             }
         }

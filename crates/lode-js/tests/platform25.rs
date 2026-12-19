@@ -255,6 +255,22 @@ const i=d.createElement("input");i.type="file";throws("NotAllowedError",()=>i.sh
 }
 
 #[test]
+fn web37_path_construction() {
+    check(
+        r###"
+let reads=0;
+const path=new Path2D({toString(){reads++;return "M0 0 L8 0 L8 8 L0 8 Z"}});
+ok(reads===1,"one string conversion");
+Path2D.prototype.addPath=()=>{throw Error("public hook")};
+const copy=new Path2D(path),ctx=d.createElement("canvas").getContext("2d");
+path.rect(10,10,5,5);
+ok(ctx.isPointInPath(copy,3,3)&&!ctx.isPointInPath(copy,12,12),"snapshot");
+throws("TypeError",()=>new Path2D(Symbol()));
+"###,
+    );
+}
+
+#[test]
 fn matrix_point_and_quad_records_are_distinct_and_serialize_by_value() {
     check(
         r#"
