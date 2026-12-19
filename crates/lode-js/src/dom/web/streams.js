@@ -61,13 +61,58 @@
         const high=+(strategy?.highWaterMark??(byte?0:1)),size=strategy?.size;
         if(high<0||high!==high)throw new Range("Invalid highWaterMark");
         if(size!==undefined&&(byte||typeof size!=="function"))throw err();
-        const s={__proto__:null,byte,readBytes:0,high,size,bytes:0,weight:0,count:0,queue:bare([],null),reads:bare([],null),finished:deferred(),status:"open",lock:null};
+        const s={__proto__:null,byte,readBytes:0,high,size,bytes:0,weight:0,count:0,queue:bare([],null),reads:bare([],null),status:"open",lock:null};
         remember(o,kind,s);return s;
     }
-    function reserve(s,value){
+    // closed and ready belong to a lock, not to the underlying stream. A
+    // detached reader or writer retains only its own rejected promises.
+    function acquire(o,kind,s){
+        const lock={__proto__:null,kind,data:s,closed:deferred()};
+        set(slots,o,lock);s.lock=lock;
+        if(s.status==="closed")lock.closed.yes();
+        if(s.status==="error")lock.closed.no(s.reason);
+        if(kind===WritableStreamDefaultWriter){
+            lock.ready=deferred();lock.waiting=true;
+            updateReady(s);
+        }
+    }
+    function lockPromise(o,kind,key){
+        const lock=get(slots,o);
+        return lock?.kind===kind?lock[key].promise:reject(err());
+    }
+    function rejected(current,pending,reason){
+        // Previously settled promises keep their result for existing callers.
+        const d=pending?current:deferred();
+        d.no(reason);
+        return d;
+    }
+    function detach(lock){
+        const s=lock.data;
+        if(!s)return;
+        const reason=err();
+        lock.closed=rejected(lock.closed,s.status==="open"||s.status==="closing",reason);
+        if(lock.ready)lock.ready=rejected(lock.ready,lock.waiting,reason);
+        lock.data=null;s.lock=null;
+    }
+    function backpressured(s){return s.status==="open"&&s.weight>=s.high}
+    function updateReady(s){
+        const lock=s.lock;
+        if(!lock?.ready)return;
+        const waiting=backpressured(s);
+        if(s.status==="error")lock.ready=rejected(lock.ready,lock.waiting,s.reason);
+        else if(waiting!==lock.waiting){
+            if(waiting)lock.ready=deferred();
+            else lock.ready.yes();
+        }
+        lock.waiting=waiting;
+    }
+    function reserve(s,value,writer=undefined){
         const size=s.size;
         // A strategy callback must never receive the private queue as its receiver.
         const weight=s.byte?len(value):size?+size(value):1;
+        // A size callback (including number conversion) can release the writer,
+        // hand the stream to a new one, close the sink or error the controller.
+        if(writer&&(s.lock!==writer||s.status!=="open"))return null;
         if(!finite(weight)||weight<0)throw new Range("Invalid chunk size");
         let bytes=8;
         if(typeof value==="string")bytes=value.length*2;
@@ -86,13 +131,13 @@
     }
     function release(s,item){s.bytes-=item.bytes;s.weight=max(0,s.weight-item.weight);s.count--}
     function done(s){
-        s.status="closed";s.finished.yes();
+        s.status="closed";s.lock?.closed.yes();
         while(s.reads.length)finishRead(s,true);
     }
     function fail(s,reason){
         if(s.status==="closed"||s.status==="error")return;
         s.status="error";s.reason=reason;
-        s.finished.no(reason);s.ready?.no(reason);
+        s.lock?.closed.no(reason);updateReady(s);
         s.queue=bare([],null);s.bytes=s.weight=s.count=0;
         while(s.reads.length){const d=shift(s.reads);if(d.handle)d.handle.pending=null;d.no(reason)}s.readBytes=0;
     }
@@ -107,10 +152,10 @@
             if(s.again){s.again=false;demand(s)}
         },e=>fail(s,e));
     }
-    // Public read() yields ordinary records. Reads made by Fetch stay off
-    // Object.prototype.then until the bytes have passed the upload checks.
+    // Public read() yields ordinary records. Fetch and pipes keep private
+    // results off Object.prototype.then until the internal read completes.
     function readResult(s,value,done){
-        return s.upload?{__proto__:null,value,done}:{value,done};
+        return s.privateResults?{__proto__:null,value,done}:{value,done};
     }
     class ReadableStreamDefaultController{
         constructor(t,s){if(t!==token)throw err();remember(this,ReadableStreamDefaultController,s)}
@@ -142,9 +187,9 @@
         constructor(stream){
             const s=state(stream,ReadableStream);
             if(!s.source||s.lock||s.stream!==stream)throw err();
-            s.lock=this;remember(this,ReadableStreamDefaultReader,s);
+            acquire(this,ReadableStreamDefaultReader,s);
         }
-        get closed(){return state(this,ReadableStreamDefaultReader).finished.promise}
+        get closed(){return lockPromise(this,ReadableStreamDefaultReader,"closed")}
         read(){
             const s=lookup(this,ReadableStreamDefaultReader);
             if(!s)return reject(err());
@@ -294,11 +339,12 @@
     class ReadableStreamBYOBReader {
         constructor(stream){
             const s=state(stream,ReadableStream);if(!s.byte||s.lock||s.stream!==stream)throw err();
-            s.lock=this;remember(this,ReadableStreamBYOBReader,s);
+            acquire(this,ReadableStreamBYOBReader,s);
         }
-        get closed(){return state(this,ReadableStreamBYOBReader).finished.promise}
+        get closed(){return lockPromise(this,ReadableStreamBYOBReader,"closed")}
         async read(v,options={}){
             const s=state(this,ReadableStreamBYOBReader),n=+(options?.min??1);
+            if(lookup(this,ReadableStreamBYOBReader)!==s)throw err();
             const d=describe(v);
             if(!integer(n)||n<=0||n*d.unit>d.capacity)throw new Range("Invalid minimum");
             return await owned(pullInto(s,d,n*d.unit));
@@ -312,7 +358,7 @@
             const d=shift(s.reads);if(d.handle)d.handle.pending=null;
             d.no(err());
         }
-        s.readBytes=0;s.lock=null;s.upload=false;v.data=null;
+        s.readBytes=0;s.privateResults=false;detach(v);
     }
     // Trusted producers (tee, Blob, text, compression and the transform
     // algorithm) must not call a page replacement with a private controller.
@@ -377,48 +423,15 @@
             return new ReadableStreamDefaultReader(this);
         }
         cancel(reason){const s=state(this,ReadableStream);return s.lock?reject(err()):cancel(s,reason)}
-        async pipeTo(dest,options={__proto__:null}){
-            const {signal,preventClose,preventAbort,preventCancel}=options;
-            if(state(this,ReadableStream).lock||state(dest,WritableStream).lock)throw err();
-            let reading=true,aborted=false,reason,interrupt;
-            const stop=e=>{aborted=true;reason=e;interrupt?.(e)};
-            const unsubscribe=signal===undefined?null:watch(signal,stop);
-            const r=new ReadableStreamDefaultReader(this),w=new WritableStreamDefaultWriter(dest);
-            // Only the current operation retains a cancellation callback.
-            function step(p){
-                owned(p);
-                if(!signal)return p;
-                return owned(new P((yes,no)=>{
-                    interrupt=no;then(p,yes,no);
-                    if(aborted)no(reason);
-                }));
-            }
-            try{
-                for(;;){
-                    if(aborted)throw reason;
-                    reading=true;
-                    const {value,done}=await step(inputRead(r));
-                    if(aborted)throw reason;
-                    reading=false;
-                    if(done){if(!preventClose)await step(writerClose(w));return}
-                    await step(writerWrite(w,value));
-                }
-            }catch(e){
-                let aborting,cancelling;
-                if((reading||aborted)&&!preventAbort)aborting=owned(writerAbort(w,e));
-                if((!reading||aborted)&&!preventCancel)cancelling=owned(inputCancel(r,e));
-                try{await aborting}finally{await cancelling}
-                throw e;
-            }finally{
-                inputRelease(r);writerRelease(w);
-                unsubscribe?.();
-            }
+        async pipeTo(dest,options=undefined){
+            await owned(pipe(this,dest,options));
         }
-        pipeThrough(pair,options={__proto__:null}){
-            const readable=pair.readable,writable=pair.writable;
+        pipeThrough(pair,options=undefined){
+            state(this,ReadableStream);
+            const readable=pair.readable;
             state(readable,ReadableStream);
-            if(state(this,ReadableStream).lock||state(writable,WritableStream).lock)throw err();
-            then(owned(pipe(this,writable,options)),undefined,noop);
+            // Conversion and lock failures are synchronous for pipeThrough.
+            then(owned(pipe(this,pair.writable,options)),undefined,noop);
             return readable;
         }
         tee(){
@@ -428,7 +441,7 @@
             const cloneChunk=arguments[0]===token?arguments[1]:null;
             const finish=byte?finishByte:finishDefault,enqueue=byte?enqueueByte:enqueueDefault,error=byte?failByte:failDefault;
             const r=new ReadableStreamDefaultReader(this),controllers=bare([],null),cancelled=bare([false,false],null),reasons=[undefined,undefined];
-            if(cloneChunk)original.upload=true;
+            if(cloneChunk)original.privateResults=true;
             // A tee with a BYOB consumer needs to pass read demand to
             // pull-only byte sources. Use fresh storage so neither branch
             // can hold the other branch's buffer across cancellation.
@@ -509,34 +522,38 @@
     }
     function close(s){
         if(s.status!=="open")return reject(s.status==="error"?s.reason:err());
-        s.status="closing";
+        s.status="closing";updateReady(s);
         return chain(s,async()=>{await s.sink.close?.();if(s.status!=="error")done(s)});
     }
     class WritableStreamDefaultWriter{
         constructor(stream){
             const s=state(stream,WritableStream);
             if(!s.sink||s.lock)throw err();
-            s.lock=this;remember(this,WritableStreamDefaultWriter,s);
+            acquire(this,WritableStreamDefaultWriter,s);
         }
         get desiredSize(){const s=state(this,WritableStreamDefaultWriter);return s.status==="error"?null:s.status==="closed"?0:s.high-s.weight}
-        get ready(){return state(this,WritableStreamDefaultWriter).ready?.promise??resolve()}
-        get closed(){return state(this,WritableStreamDefaultWriter).finished.promise}
+        get ready(){return lockPromise(this,WritableStreamDefaultWriter,"ready")}
+        get closed(){return lockPromise(this,WritableStreamDefaultWriter,"closed")}
         write(value){
             const s=lookup(this,WritableStreamDefaultWriter);
             if(!s||s.status!=="open")return reject(s?.status==="error"?s.reason:err());
             let item;
-            try{item=reserve(s,value)}catch(e){fail(s,e);return reject(e)}
-            if(s.weight>=s.high&&!s.ready)s.ready=deferred();
+            try{item=reserve(s,value,s.lock)}catch(e){
+                if(s.status==="open")fail(s,e);
+                return reject(e);
+            }
+            if(!item)return reject(s.status==="error"?s.reason:err());
+            updateReady(s);
             return chain(s,async()=>{
                 await s.sink.write?.(value,s.controller);
                 if(s.status==="error")throw s.reason;
                 release(s,item);
-                if(s.ready&&(s.weight<s.high||!s.count)){s.ready.yes();s.ready=null}
+                updateReady(s);
             });
         }
-        close(){return close(state(this,WritableStreamDefaultWriter))}
-        abort(reason){return abort(state(this,WritableStreamDefaultWriter),reason)}
-        releaseLock(){const v=slot(this,WritableStreamDefaultWriter);if(v.data){v.data.lock=null;v.data=null}}
+        close(){const s=lookup(this,WritableStreamDefaultWriter);return s?close(s):reject(err())}
+        abort(reason){const s=lookup(this,WritableStreamDefaultWriter);return s?abort(s,reason):reject(err())}
+        releaseLock(){detach(slot(this,WritableStreamDefaultWriter))}
     }
     class WritableStream{
         constructor(sink={__proto__:null},strategy={__proto__:null}){
@@ -553,7 +570,95 @@
     const writerWrite=bind(writerProto.write),writerRelease=bind(writerProto.releaseLock);
     const writerClose=bind(writerProto.close),writerAbort=bind(writerProto.abort);
     const inputError=bind(WritableStreamDefaultController.prototype.error);
-    const pipe=bind(ReadableStream.prototype.pipeTo),values=bind(ReadableStream.prototype.values);
+    const values=bind(ReadableStream.prototype.values);
+
+    function pipe(source,dest,options){
+        const input=state(source,ReadableStream),output=state(dest,WritableStream);
+        if(options!=null&&typeof options!=="object"&&typeof options!=="function")throw err();
+        const preventAbort=!!options?.preventAbort,preventCancel=!!options?.preventCancel;
+        const preventClose=!!options?.preventClose,signal=options?.signal;
+        if(input.lock||output.lock)throw err();
+
+        const result=deferred();
+        let stopped=false,reading=false,lastWrite;
+        // Reserve the signal subscription before taking either lock. An
+        // already aborted signal can synchronously initiate shutdown.
+        const unsubscribe=signal===undefined?null:watch(signal,e=>stop("signal",e));
+        const reader=new ReadableStreamDefaultReader(source),writer=new WritableStreamDefaultWriter(dest);
+        input.disturbed=true;input.privateResults=true;
+
+        function stop(kind,reason){
+            if(stopped)return;
+            stopped=true;
+            then(owned(shutdown(kind,reason)),result.yes,result.no);
+        }
+        async function shutdown(kind,reason){
+            // A signal can fire while acquiring the locks or inside size().
+            // Let that step finish publishing the last accepted write.
+            await 0;
+            try{
+                if(lastWrite&&output.status==="open"){
+                    // A failed write is reflected in the destination state.
+                    try{await lastWrite}catch{}
+                }
+                if(kind==="complete"){
+                    if(output.status==="error")throw output.reason;
+                    if(!preventClose&&output.status==="open")await owned(writerClose(writer));
+                    return;
+                }
+                let aborting,cancelling;
+                if(kind!=="destination"&&!preventAbort&&output.status==="open")
+                    aborting=owned(writerAbort(writer,reason));
+                if(kind!=="source"&&!preventCancel&&(input.status==="open"||input.status==="closing"))
+                    cancelling=owned(inputCancel(reader,reason));
+                if(aborting&&cancelling){
+                    // Observe both actions immediately. The first rejection
+                    // wins, even if the other action never settles. Avoid
+                    // Promise.all over an array with a page-owned iterator.
+                    await owned(new P((yes,no)=>{
+                        let remaining=2;
+                        const complete=()=>{if(!--remaining)yes()};
+                        then(aborting,complete,no);
+                        then(cancelling,complete,no);
+                    }));
+                }else if(aborting||cancelling)await (aborting??cancelling);
+                throw reason;
+            }finally{
+                inputRelease(reader);writerRelease(writer);
+                unsubscribe?.();
+            }
+        }
+        const sourceError=e=>stop("source",e),destError=e=>stop("destination",e);
+        function send(item){
+            reading=false;
+            if(stopped)return;
+            if(item.done){stop("complete");return}
+            lastWrite=owned(writerWrite(writer,item.value));
+            then(lastWrite,noop,destError);
+            pump();
+        }
+        function pump(){
+            if(stopped)return;
+            if(input.status==="error"){sourceError(input.reason);return}
+            if(output.status==="error"){destError(output.reason);return}
+            if(input.status==="closed"){stop("complete");return}
+            if(output.status!=="open"){destError(err());return}
+            if(backpressured(output)){
+                then(owned(output.lock.ready.promise),pump,destError);
+                return;
+            }
+            reading=true;
+            then(owned(inputRead(reader)),send,sourceError);
+        }
+
+        // Both locks are private. Observe each closed promise just once, so
+        // an idle read notices a sink failure and a stalled writer notices EOF.
+        // On the last queued chunk closed can settle before the read does.
+        then(owned(input.lock.closed.promise),()=>{if(!reading)stop("complete")},sourceError);
+        then(owned(output.lock.closed.promise),()=>destError(err()),destError);
+        pump();
+        return result.promise;
+    }
     class TransformStreamDefaultController{
         constructor(t,s){if(t!==token)throw err();remember(this,TransformStreamDefaultController,s)}
         enqueue(value){enqueueDefault(state(this,TransformStreamDefaultController).out,value)}
@@ -671,7 +776,7 @@
         readable:s=>!!lookup(s,ReadableStream),disturbed:s=>!!state(s,ReadableStream).disturbed,
         tee:(s,copy)=>C.reflectApply(tee,s,[token,copy]),reader(s){
             const r=C.reflectApply(reader,s,[]);
-            state(s,ReadableStream).upload=true;
+            state(s,ReadableStream).privateResults=true;
             return r;
         },
         read:r=>C.reflectApply(read,r,[]),cancel:(r,e)=>C.reflectApply(stopUpload,r,[e]),release:r=>C.reflectApply(releaseUpload,r,[]),

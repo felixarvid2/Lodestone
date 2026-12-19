@@ -2146,6 +2146,15 @@ the original controller methods. Stream job ordering uses private promises indep
 changes to a writer's public promise. The implementation never pins a constructor on a
 promise supplied by a source, sink or transformer.
 
+A reader's `closed` and a writer's `closed` and `ready` belong to one lock.
+Releasing it rejects pending lock promises without discarding writes already accepted.
+A new writer observes the pressure of the remaining queue. A pipe keeps at most
+one read pending and waits for destination capacity before requesting another chunk.
+A zero high water mark therefore stops pulls by the pipe, even on an empty queue.
+Strategy weights cannot override the chunk or backing-store limits. Internal pipes
+observe both ends while blocked and keep their read results off page prototypes.
+Cancellation and abort use the original stream operations and release both locks.
+
 ### Canvas 2D
 
 Canvas backing storage is limited to the image decoder's maximum side and pixel count,
