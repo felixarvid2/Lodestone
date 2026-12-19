@@ -147,11 +147,21 @@
             return freeze(types);
         }
         getData(k){
-            k=mime(k);
+            const format=lower(str(k));
+            k=mime(format);
             const s=mode(this);
             if(s.access!=="write"&&s.access!=="read")return "";
             const i=position(s.store.entries,k);
-            return i<0?"":s.store.entries[i].value;
+            if(i<0)return "";
+            const data=s.store.entries[i].value;
+            if(format!=="url")return data;
+            for(let start=0;start<data.length;){
+                let end=start;
+                while(end<data.length&&data[end]!=="\r"&&data[end]!=="\n")end++;
+                if(end>start&&data[start]!=="#")return P.cut(data,start,end);
+                start=end+1;
+            }
+            return "";
         }
         setData(k,v){
             k=mime(k);v=str(v);
