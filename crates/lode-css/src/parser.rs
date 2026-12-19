@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use crate::counter_style::{MAX_COUNTER_STYLE_RULES, SheetCounterStyle, parse_counter_style_rule};
 use crate::custom::{
-    PendingValue, contains_var, is_custom_property_name, parse_custom_value, parse_template,
-    trim_whitespace,
+    PendingValue, contains_substitution, contains_var_env, is_custom_property_name,
+    parse_custom_value, parse_template_with, trim_whitespace,
 };
 use crate::font_face::{MAX_FONT_FACE_RULES, SheetFontFace, parse_font_face_rule};
 use crate::media::{
@@ -271,13 +271,21 @@ fn physical_declarations(
     important: bool,
     size_axis: Option<bool>,
 ) -> Result<Vec<Declaration>, String> {
-    if contains_var(rest) {
-        // Valid at parse time if the property exists and the `var()` syntax is right; the
-        // value is parsed after substitution, at computed-value time.
+    // `content` handles its own untyped `attr(name)` (CSS Generated Content): its template
+    // path only takes `var()` and `env()`, and leaves `attr()` as ordinary tokens.
+    let is_content = name.eq_ignore_ascii_case("content");
+    let subst = if is_content {
+        contains_var_env(rest)
+    } else {
+        contains_substitution(rest)
+    };
+    if subst {
+        // Valid at parse time if the property exists and the substitution syntax is right;
+        // the value is parsed after substitution, at computed-value time.
         let Some(props) = longhands_of(name) else {
             return Err(format!("unsupported property `{name}`"));
         };
-        return match parse_template(rest) {
+        return match parse_template_with(rest, !is_content) {
             Ok(Some(template)) => {
                 let pending = Arc::new(PendingValue {
                     property: name.into(),

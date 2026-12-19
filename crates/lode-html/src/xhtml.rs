@@ -16,8 +16,9 @@
 //! * The named references of the HTML entity table (`&nbsp;`, `&copy;` ...) when the document has
 //!   an XHTML DOCTYPE or none, standing in for the XHTML DTD's entity files (which are never
 //!   fetched). In any other document an undeclared reference is a well-formedness error.
-//! * Encoding: a BOM, the `encoding` pseudo-attribute of the XML declaration, UTF-8 by default
-//!   ([`decode_xml`]); a `<meta charset>` is not consulted.
+//! * Encoding: a BOM (or a leading `<` in 16-bit form), the HTTP charset of the transport
+//!   ([`decode_xml_with_encoding_hint`]), the `encoding` pseudo-attribute of the XML
+//!   declaration, UTF-8 by default ([`decode_xml`]); a `<meta charset>` is not consulted.
 //! * Well-formedness errors are returned as [`XmlError`] (message, line, column); the caller
 //!   shows an error page, never a partially built document.
 //!
@@ -87,6 +88,13 @@ impl XmlError {
 /// label of a supported encoding; an unknown label is ignored), else UTF-8. Never fails:
 /// malformed input becomes U+FFFD.
 pub fn decode_xml(bytes: &[u8]) -> (String, Encoding) {
+    decode_xml_with_encoding_hint(bytes, None)
+}
+
+/// Like [`decode_xml`], with the encoding the transport names (the `charset` parameter of an
+/// HTTP `Content-Type`): a BOM or a leading `<` in 16-bit form, then `hint`, then the XML
+/// declaration, then UTF-8.
+pub fn decode_xml_with_encoding_hint(bytes: &[u8], hint: Option<Encoding>) -> (String, Encoding) {
     let (bom, len) = match bytes {
         [0xEF, 0xBB, 0xBF, ..] => (Some(Encoding::Utf8), 3),
         [0xFF, 0xFE, ..] => (Some(Encoding::Utf16Le), 2),
@@ -95,7 +103,9 @@ pub fn decode_xml(bytes: &[u8]) -> (String, Encoding) {
         [0, b'<', ..] => (Some(Encoding::Utf16Be), 0),
         _ => (None, 0),
     };
-    let encoding = bom.unwrap_or_else(|| declared_encoding(bytes).unwrap_or(Encoding::Utf8));
+    let encoding = bom
+        .or(hint)
+        .unwrap_or_else(|| declared_encoding(bytes).unwrap_or(Encoding::Utf8));
     (encoding::decode_as(&bytes[len..], encoding), encoding)
 }
 

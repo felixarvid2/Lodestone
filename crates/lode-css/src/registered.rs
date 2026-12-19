@@ -52,14 +52,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::cascade::{Resolved, resolve_calc};
-use crate::custom::{contains_var, is_custom_property_name, trim_whitespace};
+use crate::custom::{contains_substitution, is_custom_property_name, trim_whitespace};
 use crate::parser::find_semicolon;
 use crate::tokenizer::{Token, tokenize};
 use crate::values::{
     ColorValue, Ctx, Length, Lp, components, parse_calc_lp, parse_calc_number, parse_length,
     parse_single_color,
 };
-use crate::varmap::Slot;
+use crate::varmap::{Slot, VarValue};
 use crate::{Stylesheet, Viewport};
 
 /// Most `@property` rules kept per stylesheet.
@@ -227,7 +227,7 @@ pub(crate) fn parse_property_rule(
         }
         (syn, Some(v)) => {
             let ok = v.len() <= MAX_INITIAL_TOKENS
-                && !contains_var(v)
+                && !contains_substitution(v)
                 && matches!(crate::custom::parse_template(v), Ok(None));
             let computed = if !ok {
                 None
@@ -242,7 +242,10 @@ pub(crate) fn parse_property_rule(
                 compute(syn, &stripped, None)
             };
             match computed {
-                Some(c) => Some(Arc::from(c)),
+                Some(c) => Some(Arc::new(VarValue {
+                    tokens: Arc::from(c),
+                    tainted: false,
+                })),
                 None => {
                     diags.push(format!(
                         "@property `{name}` dropped: `initial-value` is not computationally independent or does not match the syntax"
@@ -560,7 +563,13 @@ mod tests {
         .unwrap();
         assert_eq!(&*n, "--a");
         assert!(!r.inherits);
-        assert_eq!(r.initial, Some(Arc::from(px(96.0))));
+        assert_eq!(
+            r.initial,
+            Some(Arc::new(VarValue {
+                tokens: Arc::from(px(96.0)),
+                tainted: false
+            }))
+        );
         let (_, r) = rule("--b", "syntax: \"*\"; inherits: TRUE").unwrap();
         assert!(r.inherits);
         assert_eq!(r.initial, None);
@@ -569,7 +578,7 @@ mod tests {
             "syntax: \"*\"; inherits: true; initial-value: 1px 2em",
         )
         .unwrap();
-        assert_eq!(r.initial.map(|t| t.len()), Some(3));
+        assert_eq!(r.initial.map(|v| v.tokens.len()), Some(3));
     }
 
     #[test]

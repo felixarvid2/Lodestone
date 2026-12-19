@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use crate::Viewport;
 use crate::calc::{CalcValue, Lin, parse_math};
+use crate::env::Environment;
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::values::{Ctx, Length, parse_length};
@@ -41,6 +42,8 @@ pub(crate) const MAX_CONDITION_DEPTH: usize = 32;
 
 /// The initial font size that `em` and `rem` resolve against in queries.
 const INITIAL_FONT_SIZE: f32 = 16.0;
+/// Deepest nesting of `env()` fallbacks in a media feature value.
+const MAX_ENV_DEPTH: usize = crate::custom::MAX_VAR_NESTING;
 const EPS: f64 = 1e-4;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -204,7 +207,7 @@ impl Feature {
             _ if self.viewport_only() && matches!(env, Env::Container(_)) => Tri::Unknown,
             Feature::Color | Feature::ColorIndex | Feature::Monochrome | Feature::Resolution => {
                 match env {
-                    Env::Viewport(vp) => Tri::of(self.number(vp) != 0.0),
+                    Env::Viewport(vp, _) => Tri::of(self.number(vp) != 0.0),
                     Env::Container(_) => Tri::Unknown,
                 }
             }
@@ -218,8 +221,8 @@ impl Feature {
                 None => Tri::Unknown,
             },
             _ => match env {
-                Env::Viewport(_) if self == Feature::ReducedMotion => Tri::False,
-                Env::Viewport(vp) => Tri::of(self.current(vp) != "none"),
+                Env::Viewport(_, _) if self == Feature::ReducedMotion => Tri::False,
+                Env::Viewport(vp, _) => Tri::of(self.current(vp) != "none"),
                 Env::Container(_) if self == Feature::Orientation && env.both().is_some() => {
                     Tri::True
                 }
@@ -242,8 +245,8 @@ fn orientation(w: f32, h: f32) -> &'static str {
 /// What a condition is evaluated against.
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum Env {
-    /// `@media`: the viewport.
-    Viewport(Viewport),
+    /// `@media`: the viewport and the environment variables (`env()`).
+    Viewport(Viewport, Environment),
     /// `@container`: a query container.
     Container(ContainerEnv),
 }
@@ -264,8 +267,8 @@ impl Env {
     /// The size the size feature `f` measures, if this environment has it.
     fn size(self, f: Feature) -> Option<f32> {
         match (self, f) {
-            (Env::Viewport(vp), Feature::Width) => Some(vp.width),
-            (Env::Viewport(vp), Feature::Height) => Some(vp.height),
+            (Env::Viewport(vp, _), Feature::Width) => Some(vp.width),
+            (Env::Viewport(vp, _), Feature::Height) => Some(vp.height),
             (Env::Container(c), Feature::Width | Feature::InlineSize) => c.width,
             (Env::Container(c), Feature::Height | Feature::BlockSize) => c.height,
             _ => None,
@@ -278,8 +281,16 @@ impl Env {
     /// The length resolution context of the environment.
     fn ctx(self) -> Ctx {
         match self {
-            Env::Viewport(vp) => Ctx::new(INITIAL_FONT_SIZE, INITIAL_FONT_SIZE, vp),
+            Env::Viewport(vp, _) => Ctx::new(INITIAL_FONT_SIZE, INITIAL_FONT_SIZE, vp),
             Env::Container(c) => Ctx::new(c.font_size, c.root_font_size, c.viewport),
+        }
+    }
+    /// The px value of the environment variable `name` (`None`: undefined; container queries
+    /// have no environment variables).
+    fn env_var(self, name: &str, indices: bool) -> Option<f32> {
+        match self {
+            Env::Viewport(_, ua) => ua.lookup(name, indices),
+            Env::Container(_) => None,
         }
     }
 }
@@ -314,16 +325,36 @@ impl Cmp {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Operand {
     Dim(Length),
     /// A `calc()` of lengths, resolved like a length and clamped to be non-negative.
     Calc(Lin),
+    /// `env(name <integer>* [, fallback]?)` in a size feature: resolved at evaluation time
+    /// against the environment of the view (never copied, so not `Copy`).
+    Env(Box<EnvOperand>),
     Ratio(f64, f64),
     /// A non-negative `<integer>` (`color`, `color-index`, `monochrome`).
     Int(f64),
     /// A `<resolution>` in dppx; `infinite` is positive infinity.
     Res(f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct EnvOperand {
+    name: Arc<str>,
+    indices: bool,
+    fallback: EnvFallback,
+}
+
+/// The fallback of an `env()` in a media feature value.
+#[derive(Clone, Debug, PartialEq)]
+enum EnvFallback {
+    /// No comma: the query is unknown when the variable is undefined.
+    None,
+    /// A length operand (absent, or invalid at computed-value time when used, for an empty
+    /// or malformed fallback).
+    Operand(Option<Box<Operand>>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -345,13 +376,13 @@ impl Cond {
             Cond::Unknown => Tri::Unknown,
             Cond::Bool(f) => f.boolean(env),
             Cond::Keyword(f, k) => match env {
-                Env::Viewport(vp) => Tri::of(f.current(vp) == *k),
+                Env::Viewport(vp, _) => Tri::of(f.current(vp) == *k),
                 Env::Container(_) if *f == Feature::Orientation => env
                     .both()
                     .map_or(Tri::Unknown, |(w, h)| Tri::of(orientation(w, h) == *k)),
                 Env::Container(_) => Tri::Unknown,
             },
-            Cond::Compare(f, op, o) => eval_compare(*f, *op, *o, env),
+            Cond::Compare(f, op, o) => eval_compare(*f, *op, o, env),
             Cond::Not(c) => c.eval(env).not(),
             Cond::And(cs) => cs.iter().fold(Tri::True, |a, c| a.and(c.eval(env))),
             Cond::Or(cs) => cs.iter().fold(Tri::False, |a, c| a.or(c.eval(env))),
@@ -359,8 +390,20 @@ impl Cond {
     }
 }
 
-fn eval_compare(f: Feature, op: Cmp, o: Operand, env: Env) -> Tri {
+fn eval_compare(f: Feature, op: Cmp, o: &Operand, env: Env) -> Tri {
     match (f, o) {
+        (
+            Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize,
+            Operand::Env(e),
+        ) => {
+            let Some(side) = env.size(f) else {
+                return Tri::Unknown;
+            };
+            match eval_env_length(e, env, 0) {
+                Some(v) => Tri::of(op.holds(f64::from(side), v)),
+                None => Tri::Unknown,
+            }
+        }
         (
             Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize,
             Operand::Dim(l),
@@ -380,7 +423,7 @@ fn eval_compare(f: Feature, op: Cmp, o: Operand, env: Env) -> Tri {
                 return Tri::Unknown;
             };
             // A negative `calc()` is clamped to 0 (CSS Values 4 §10.1, range clamping).
-            let v = crate::cascade::lin_px(&l, &env.ctx()).max(0.0);
+            let v = crate::cascade::lin_px(l, &env.ctx()).max(0.0);
             Tri::of(op.holds(f64::from(side), f64::from(v)))
         }
         (Feature::AspectRatio, Operand::Ratio(n, d)) => {
@@ -390,22 +433,53 @@ fn eval_compare(f: Feature, op: Cmp, o: Operand, env: Env) -> Tri {
                 return Tri::Unknown;
             };
             let (w, h) = (f64::from(w), f64::from(h));
-            if (n == 0.0 && d == 0.0) || w <= 0.0 || h <= 0.0 {
+            if (*n == 0.0 && *d == 0.0) || w <= 0.0 || h <= 0.0 {
                 return Tri::Unknown;
             }
-            Tri::of(op.holds(w * d, n * h))
+            Tri::of(op.holds(w * *d, *n * h))
         }
         (Feature::Color | Feature::ColorIndex | Feature::Monochrome, Operand::Int(n)) => {
             match env {
-                Env::Viewport(vp) => Tri::of(op.holds(f.number(vp), n)),
+                Env::Viewport(vp, _) => Tri::of(op.holds(f.number(vp), *n)),
                 Env::Container(_) => Tri::Unknown,
             }
         }
         (Feature::Resolution, Operand::Res(r)) => match env {
-            Env::Viewport(vp) => Tri::of(op.holds(dppx(vp), r)),
+            Env::Viewport(vp, _) => Tri::of(op.holds(dppx(vp), *r)),
             Env::Container(_) => Tri::Unknown,
         },
         _ => Tri::Unknown,
+    }
+}
+
+/// The px a length operand stands for: a length, a `calc()` (clamped to 0), or `env()`.
+/// `None` when undefined or negative (an invalid media value).
+fn eval_env_length(e: &EnvOperand, env: Env, depth: usize) -> Option<f64> {
+    if depth > MAX_ENV_DEPTH {
+        return None;
+    }
+    if let Some(v) = env.env_var(&e.name, e.indices) {
+        let v = f64::from(v);
+        return (v.is_finite() && v >= 0.0).then_some(v);
+    }
+    match &e.fallback {
+        EnvFallback::Operand(Some(f)) => eval_length_operand(f, env, depth + 1),
+        EnvFallback::Operand(None) | EnvFallback::None => None,
+    }
+}
+
+fn eval_length_operand(o: &Operand, env: Env, depth: usize) -> Option<f64> {
+    match o {
+        Operand::Dim(l) => {
+            let v = f64::from(l.resolve(&env.ctx()));
+            (v.is_finite() && v >= 0.0).then_some(v)
+        }
+        Operand::Calc(l) => {
+            let v = f64::from(crate::cascade::lin_px(l, &env.ctx()).max(0.0));
+            v.is_finite().then_some(v)
+        }
+        Operand::Env(e) => eval_env_length(e, env, depth),
+        _ => None,
     }
 }
 
@@ -423,8 +497,8 @@ enum Query {
 }
 
 impl Query {
-    fn matches(&self, vp: Viewport) -> bool {
-        let env = Env::Viewport(vp);
+    fn matches(&self, vp: Viewport, ua: &Environment) -> bool {
+        let env = Env::Viewport(vp, *ua);
         match self {
             Query::NotAll => false,
             Query::Q {
@@ -460,7 +534,12 @@ impl MediaQueryList {
     }
 
     pub(crate) fn matches(&self, vp: Viewport) -> bool {
-        self.queries.is_empty() || self.queries.iter().any(|q| q.matches(vp))
+        self.matches_with_env(vp, &Environment::default())
+    }
+
+    /// Whether the list matches `vp` with the environment variables `ua` (`env()`).
+    pub(crate) fn matches_with_env(&self, vp: Viewport, ua: &Environment) -> bool {
+        self.queries.is_empty() || self.queries.iter().any(|q| q.matches(vp, ua))
     }
 }
 
@@ -700,17 +779,27 @@ fn parse_in_parens(toks: &[Token], depth: usize) -> Option<(Cond, usize)> {
 }
 
 fn parse_operand(feature: Feature, t: &[Token]) -> Option<Operand> {
+    parse_operand_at(feature, t, 0)
+}
+
+/// [`parse_operand`] with the `env()` fallback nesting depth `depth`.
+fn parse_operand_at(feature: Feature, t: &[Token], depth: usize) -> Option<Operand> {
     match feature {
-        Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize => match t {
-            [Token::Function(_), ..] => match parse_math(t)? {
-                CalcValue::Dim(c) if c.is_plain() && !c.has_percent() => {
-                    Some(Operand::Calc(c.value))
-                }
+        Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize => {
+            if matches!(t.first(), Some(Token::Function(n)) if n.eq_ignore_ascii_case("env")) {
+                return parse_env_operand(feature, t, depth);
+            }
+            match t {
+                [Token::Function(_), ..] => match parse_math(t)? {
+                    CalcValue::Dim(c) if c.is_plain() && !c.has_percent() => {
+                        Some(Operand::Calc(c.value))
+                    }
+                    _ => None,
+                },
+                [tok] => parse_length(tok).map(Operand::Dim),
                 _ => None,
-            },
-            [tok] => parse_length(tok).map(Operand::Dim),
-            _ => None,
-        },
+            }
+        }
         Feature::AspectRatio => {
             let num = |t: &Token| match t {
                 Token::Number { value, .. } if *value >= 0.0 && value.is_finite() => Some(*value),
@@ -745,6 +834,29 @@ fn parse_operand(feature: Feature, t: &[Token]) -> Option<Operand> {
         },
         _ => None,
     }
+}
+
+/// `env( <custom-ident> <integer>* [, <fallback>]? )` as a size-feature value. The fallback
+/// is parsed as one more length operand (an `env()`, length or `calc()`); a malformed one
+/// only makes the `env()` invalid when it is used. Nesting deeper than [`MAX_ENV_DEPTH`] is
+/// invalid.
+fn parse_env_operand(feature: Feature, t: &[Token], depth: usize) -> Option<Operand> {
+    if depth >= MAX_ENV_DEPTH {
+        return None;
+    }
+    let (name, indices, fallback, end) = crate::env::parse_env_call(t)?;
+    if end != t.len() {
+        return None;
+    }
+    let fallback = match fallback {
+        None => EnvFallback::None,
+        Some(f) => EnvFallback::Operand(parse_operand_at(feature, f, depth + 1).map(Box::new)),
+    };
+    Some(Operand::Env(Box::new(EnvOperand {
+        name,
+        indices,
+        fallback,
+    })))
 }
 
 fn cmp_of(toks: &[Token], i: usize) -> Option<(Cmp, usize)> {

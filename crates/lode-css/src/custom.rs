@@ -67,12 +67,34 @@
 //! does not inherit). Unregistered properties are untyped, inherited and initially
 //! guaranteed-invalid.
 //!
+//! # Environment variables
+//!
+//! `env()` is a substitution function with the same syntax as `var()`
+//! (`env( <custom-ident> <integer>* [, <fallback>]? )`), resolved against the user-agent
+//! environment variables of [`crate::Environment`] (the `safe-area-inset-*` and
+//! `safe-area-max-inset-*` insets; the other variables are undefined, so their fallback
+//! applies). It is substituted at computed-value time to a `<length>` in px, exactly where
+//! `var()` is: in any property, in custom properties (it is not a dependency edge of the
+//! custom property graph), inside `calc()` and inside `var()` fallbacks. Its syntax is checked
+//! at parse time and it shares [`MAX_VAR_NESTING`] with `var()`.
+//!
+//! # Attribute references (`attr()`)
+//!
+//! Typed `attr()` (CSS Values 5 §8.7, see `attr.rs`) is a substitution function beside `var()`
+//! and `env()`: `attr( <attr-name> <attr-type>? [, <fallback>]? )` resolves against the
+//! attributes of the element whose style is being computed, so a template that contains one is
+//! never shared between elements. Its fallbacks share [`MAX_VAR_NESTING`] with `var()` and
+//! `env()`. Every token an `attr()` contributes is tainted; a custom property's computed value
+//! keeps that taint in its map entry ([`VarValue`]), and a tainted value used as or in a `<url>`
+//! makes the declaration invalid at computed-value time (CSS Values 5 §8.7.2). `content` keeps
+//! its own `attr(name)` handling (typed `attr()` there is invalid).
+//!
 //! # Not supported
 //!
-//! - `env()`, `attr()` and other substitution functions.
+//! - `attr()` in `content` with a type or a fallback, and other substitution functions.
 //!
-//! `var()` works anywhere in a value, including inside `calc()`, `min()`, `max()` and
-//! `clamp()`: substitution happens on tokens first, then the property parser (with its math
+//! `var()` and `env()` work anywhere in a value, including inside `calc()`, `min()`, `max()`
+//! and `clamp()`: substitution happens on tokens first, then the property parser (with its math
 //! function parser and that parser's own depth and operand caps) reads the result.
 //! - Reading custom property values from outside the crate (there is no script or
 //!   `getComputedStyle`); they only feed `var()`.
@@ -81,11 +103,12 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
-use crate::properties::{DeclValue, Prop, parse_property};
+use crate::env::Environment;
+use crate::properties::{DeclKind, DeclValue, Prop, parse_property};
 use crate::registered::{Registry, Syntax, compute};
 use crate::tokenizer::Token;
 use crate::values::Ctx;
-use crate::varmap::{Slot, VarMap};
+use crate::varmap::{Slot, VarMap, VarValue};
 
 /// Most tokens one value may hold after `var()` substitution. A longer custom property value
 /// (declared or substituted) is the guaranteed-invalid value, and a longer substituted property
@@ -93,8 +116,9 @@ use crate::varmap::{Slot, VarMap};
 /// substitution results as invalid in the same way.
 pub(crate) const MAX_SUBSTITUTED_TOKENS: usize = 65_536;
 
-/// Deepest nesting of `var()` inside `var()` fallbacks in one declaration. Deeper values are
-/// invalid at parse time. This bounds the recursion of substitution.
+/// Deepest nesting of substitution functions (`var()` and `env()`) inside their fallbacks in
+/// one declaration. Deeper values are invalid at parse time. This bounds the recursion of
+/// substitution.
 pub(crate) const MAX_VAR_NESTING: usize = 32;
 
 /// Longest chain of references between the custom properties declared on one element
@@ -131,6 +155,20 @@ pub(crate) enum Piece {
         name: Arc<str>,
         fallback: Option<Vec<Piece>>,
     },
+    /// `env(name <integer>* [, fallback]?)`. An empty fallback (`env(x,)`) is `Some([])`.
+    Env {
+        name: Arc<str>,
+        /// Integer index tokens followed the name (no user-agent variable takes indices).
+        indices: bool,
+        fallback: Option<Vec<Piece>>,
+    },
+    /// `attr(name type?, fallback?)` (see `attr.rs`). An empty fallback (`attr(x,)`) is
+    /// `Some([])`.
+    Attr {
+        name: Arc<str>,
+        ty: crate::attr::AttrType,
+        fallback: Option<Vec<Piece>>,
+    },
 }
 
 /// A declaration value containing `var()`, split into literal token runs and references.
@@ -140,6 +178,9 @@ pub(crate) struct VarTemplate {
     pieces: Vec<Piece>,
     /// Every referenced name, fallbacks included, without duplicates: the dependency edges.
     refs: Vec<Arc<str>>,
+    /// Any `attr()` in the value, fallbacks included: the result depends on the element's
+    /// attributes, so it is never shared between elements.
+    pub(crate) has_attr: bool,
 }
 
 /// The specified value of a custom property declaration.
@@ -148,8 +189,9 @@ pub(crate) enum CustomValue {
     Inherit,
     Initial,
     Unset,
-    /// A value without `var()`: it is its own computed value.
-    Tokens(Arc<[Token]>),
+    /// A value without substitution functions: it is its own computed value (shared between
+    /// elements that declare it, so the map keeps the same entry).
+    Tokens(Arc<VarValue>),
     /// A value with `var()`, substituted at computed-value time.
     Template(Arc<VarTemplate>),
 }
@@ -171,10 +213,46 @@ pub(crate) fn is_custom_property_name(s: &str) -> bool {
     s.len() > 2 && s.starts_with("--")
 }
 
-/// True when `toks` contain a `var()` function anywhere.
-pub(crate) fn contains_var(toks: &[Token]) -> bool {
+/// True when `toks` contain a `var()`, `env()` or `attr()` function anywhere.
+pub(crate) fn contains_substitution(toks: &[Token]) -> bool {
+    toks.iter().any(|t| {
+        matches!(
+            t,
+            Token::Function(n)
+                if n.eq_ignore_ascii_case("var")
+                    || n.eq_ignore_ascii_case("env")
+                    || n.eq_ignore_ascii_case("attr")
+        )
+    })
+}
+
+/// True when `toks` contain a `var()` or `env()` function anywhere: the substitution functions
+/// `content` accepts in its template path (it handles untyped `attr(name)` itself).
+pub(crate) fn contains_var_env(toks: &[Token]) -> bool {
+    toks.iter().any(|t| {
+        matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("var") || n.eq_ignore_ascii_case("env"))
+    })
+}
+
+/// True when `toks` contain an `attr()` function anywhere.
+pub(crate) fn contains_attr(toks: &[Token]) -> bool {
     toks.iter()
-        .any(|t| matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("var")))
+        .any(|t| matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("attr")))
+}
+
+/// True when the declaration's value is (or sets) a template with an `attr()`: the element's
+/// style then depends on its attributes, not only on the rules it matched.
+pub(crate) fn declaration_uses_attr(d: &crate::properties::Declaration) -> bool {
+    decl_kind_uses_attr(&d.kind)
+}
+
+fn decl_kind_uses_attr(k: &DeclKind) -> bool {
+    match k {
+        DeclKind::Pending(_, p) => p.template.has_attr,
+        DeclKind::Custom(_, CustomValue::Template(t)) => t.has_attr,
+        DeclKind::Logical(flows) => flows.iter().any(decl_kind_uses_attr),
+        _ => false,
+    }
 }
 
 /// Parses a custom property value (the tokens after the colon, `!important` already
@@ -191,7 +269,10 @@ pub(crate) fn parse_custom_value(toks: &[Token]) -> Result<CustomValue, String> 
     }
     Ok(match parse_template(toks)? {
         Some(t) => CustomValue::Template(Arc::new(t)),
-        None => CustomValue::Tokens(Arc::from(toks)),
+        None => CustomValue::Tokens(Arc::new(VarValue {
+            tokens: Arc::from(toks),
+            tainted: false,
+        })),
     })
 }
 
@@ -208,15 +289,32 @@ pub(crate) fn trim_whitespace(mut toks: &[Token]) -> &[Token] {
 
 #[derive(Copy, Clone, PartialEq)]
 enum Block {
-    /// A non-`var()` block, with its closing token.
+    /// A non-substitution block, with its closing token.
     Other(char),
     /// An open `var(` whose fallback is being read.
     Var,
+    /// An open `env(` whose fallback is being read.
+    Env,
+    /// An open `attr(` whose fallback is being read.
+    Attr,
+}
+
+/// The substitution function a fallback frame belongs to.
+enum Open {
+    Var(Arc<str>),
+    Env {
+        name: Arc<str>,
+        indices: bool,
+    },
+    Attr {
+        name: Arc<str>,
+        ty: crate::attr::AttrType,
+    },
 }
 
 struct Frame {
-    /// The `var()` this frame is the fallback of; `None` for the whole value.
-    name: Option<Arc<str>>,
+    /// The substitution function this frame is the fallback of; `None` for the whole value.
+    open: Option<Open>,
     pieces: Vec<Piece>,
     lit_start: usize,
 }
@@ -233,23 +331,37 @@ impl Frame {
     }
 }
 
-/// Checks that `toks` are a valid `<declaration-value>` with valid `var()` functions and splits
-/// them into a template. `Ok(None)` means the value is valid and contains no `var()`.
+/// Checks that `toks` are a valid `<declaration-value>` with valid substitution functions and
+/// splits them into a template. `Ok(None)` means the value is valid and contains none.
 ///
 /// Rejected: bad strings and URLs, unmatched `)`, `]` or `}`, `;` or `!` at the top level of
-/// the value or of a `var()` fallback, `var()` without a custom property name or with
-/// anything but `,` or `)` after it, and `var()` nesting deeper than [`MAX_VAR_NESTING`].
-/// Blocks left open at the end are closed, as at the end of a stylesheet. The walk is
-/// iterative, so deeply nested blocks cannot overflow the stack.
+/// the value or of a substitution fallback, `var()` without a custom property name or with
+/// anything but `,` or `)` after it, `env()` without a valid environment variable name (an
+/// identifier that is not a CSS-wide keyword or `default`), non-integer tokens between the
+/// name and `,`/`)`, malformed `attr()` headers, and substitution nesting deeper than
+/// [`MAX_VAR_NESTING`]. Blocks left open at the end are closed, as at the end of a stylesheet.
+/// The walk is iterative, so deeply nested blocks cannot overflow the stack.
 pub(crate) fn parse_template(toks: &[Token]) -> Result<Option<VarTemplate>, String> {
+    parse_template_with(toks, true)
+}
+
+/// [`parse_template`] with `attr`: false to leave `attr()` functions as ordinary tokens (the
+/// `content` property handles its own untyped `attr(name)`).
+pub(crate) fn parse_template_with(
+    toks: &[Token],
+    attr: bool,
+) -> Result<Option<VarTemplate>, String> {
     let mut frames = vec![Frame {
-        name: None,
+        open: None,
         pieces: Vec::new(),
         lit_start: 0,
     }];
     let mut blocks: Vec<Block> = Vec::new();
     let mut var_depth = 0usize;
     let mut refs: Vec<Arc<str>> = Vec::new();
+    // `env()` and `attr()` make a template too, with no dependency edge.
+    let mut has_sub = false;
+    let mut has_attr = false;
     let mut i = 0;
     while i < toks.len() {
         match &toks[i] {
@@ -271,6 +383,7 @@ pub(crate) fn parse_template(toks: &[Token]) -> Result<Option<VarTemplate>, Stri
                     return Err("internal: no frame".into());
                 };
                 frame.flush(i);
+                has_sub = true;
                 refs.push(name.clone());
                 match toks.get(j) {
                     // `var(--x` closed by the end of the input.
@@ -292,7 +405,7 @@ pub(crate) fn parse_template(toks: &[Token]) -> Result<Option<VarTemplate>, Stri
                         blocks.push(Block::Var);
                         i = j + 1;
                         frames.push(Frame {
-                            name: Some(name),
+                            open: Some(Open::Var(name)),
                             pieces: Vec::new(),
                             lit_start: i,
                         });
@@ -300,6 +413,104 @@ pub(crate) fn parse_template(toks: &[Token]) -> Result<Option<VarTemplate>, Stri
                     Some(_) => {
                         return Err("`var()`: expected `,` or `)` after the name".into());
                     }
+                }
+                continue;
+            }
+            Token::Function(n) if n.eq_ignore_ascii_case("env") => {
+                let mut j = i + 1;
+                while toks.get(j) == Some(&Token::Whitespace) {
+                    j += 1;
+                }
+                let name: Arc<str> = match toks.get(j) {
+                    Some(Token::Ident(s)) if crate::env::is_valid_name(s) => Arc::from(s.as_str()),
+                    _ => return Err("`env()` needs an environment variable name".into()),
+                };
+                j += 1;
+                let mut indices = false;
+                loop {
+                    while toks.get(j) == Some(&Token::Whitespace) {
+                        j += 1;
+                    }
+                    match toks.get(j) {
+                        Some(Token::Number { is_int: true, .. }) => {
+                            indices = true;
+                            j += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                let Some(frame) = frames.last_mut() else {
+                    return Err("internal: no frame".into());
+                };
+                frame.flush(i);
+                has_sub = true;
+                match toks.get(j) {
+                    // `env(--x` closed by the end of the input.
+                    None | Some(Token::RParen) => {
+                        frame.pieces.push(Piece::Env {
+                            name,
+                            indices,
+                            fallback: None,
+                        });
+                        i = (j + 1).min(toks.len());
+                        frame.lit_start = i;
+                    }
+                    Some(Token::Comma) => {
+                        var_depth += 1;
+                        if var_depth > MAX_VAR_NESTING {
+                            return Err(format!(
+                                "substitution functions nested deeper than {MAX_VAR_NESTING} levels"
+                            ));
+                        }
+                        blocks.push(Block::Env);
+                        i = j + 1;
+                        frames.push(Frame {
+                            open: Some(Open::Env { name, indices }),
+                            pieces: Vec::new(),
+                            lit_start: i,
+                        });
+                    }
+                    Some(_) => {
+                        return Err(
+                            "`env()`: expected `,` or `)` after the name and its indices".into(),
+                        );
+                    }
+                }
+                continue;
+            }
+            Token::Function(n) if attr && n.eq_ignore_ascii_case("attr") => {
+                let header = crate::attr::parse_attr_header(toks, i)?;
+                let Some(frame) = frames.last_mut() else {
+                    return Err("internal: no frame".into());
+                };
+                frame.flush(i);
+                has_sub = true;
+                has_attr = true;
+                if header.has_fallback {
+                    var_depth += 1;
+                    if var_depth > MAX_VAR_NESTING {
+                        return Err(format!(
+                            "substitution functions nested deeper than {MAX_VAR_NESTING} levels"
+                        ));
+                    }
+                    blocks.push(Block::Attr);
+                    i = header.next;
+                    frames.push(Frame {
+                        open: Some(Open::Attr {
+                            name: header.name,
+                            ty: header.ty,
+                        }),
+                        pieces: Vec::new(),
+                        lit_start: i,
+                    });
+                } else {
+                    frame.pieces.push(Piece::Attr {
+                        name: header.name,
+                        ty: header.ty,
+                        fallback: None,
+                    });
+                    i = header.next;
+                    frame.lit_start = i;
                 }
                 continue;
             }
@@ -316,7 +527,7 @@ pub(crate) fn parse_template(toks: &[Token]) -> Result<Option<VarTemplate>, Stri
                     Some(Block::Other(e)) if *e == c => {
                         blocks.pop();
                     }
-                    Some(Block::Var) if c == ')' => {
+                    Some(Block::Var | Block::Env | Block::Attr) if c == ')' => {
                         blocks.pop();
                         var_depth -= 1;
                         close_var_frame(&mut frames, i, i + 1)?;
@@ -325,7 +536,10 @@ pub(crate) fn parse_template(toks: &[Token]) -> Result<Option<VarTemplate>, Stri
                 }
             }
             Token::Semicolon | Token::Delim('!')
-                if matches!(blocks.last(), None | Some(Block::Var)) =>
+                if matches!(
+                    blocks.last(),
+                    None | Some(Block::Var | Block::Env | Block::Attr)
+                ) =>
             {
                 return Err("`;` or `!` at the top level of a value".into());
             }
@@ -337,7 +551,7 @@ pub(crate) fn parse_template(toks: &[Token]) -> Result<Option<VarTemplate>, Stri
     while frames.len() > 1 {
         close_var_frame(&mut frames, end, end)?;
     }
-    if refs.is_empty() {
+    if !has_sub {
         return Ok(None);
     }
     let Some(mut root) = frames.pop() else {
@@ -350,6 +564,7 @@ pub(crate) fn parse_template(toks: &[Token]) -> Result<Option<VarTemplate>, Stri
         tokens: toks.into(),
         pieces: root.pieces,
         refs,
+        has_attr,
     }))
 }
 
@@ -360,12 +575,24 @@ fn close_var_frame(frames: &mut Vec<Frame>, end: usize, resume: usize) -> Result
         return Err("internal: unbalanced var() frames".into());
     };
     f.flush(end);
-    let (Some(name), Some(parent)) = (f.name, frames.last_mut()) else {
+    let (Some(open), Some(parent)) = (f.open, frames.last_mut()) else {
         return Err("internal: unbalanced var() frames".into());
     };
-    parent.pieces.push(Piece::Var {
-        name,
-        fallback: Some(f.pieces),
+    parent.pieces.push(match open {
+        Open::Var(name) => Piece::Var {
+            name,
+            fallback: Some(f.pieces),
+        },
+        Open::Env { name, indices } => Piece::Env {
+            name,
+            indices,
+            fallback: Some(f.pieces),
+        },
+        Open::Attr { name, ty } => Piece::Attr {
+            name,
+            ty,
+            fallback: Some(f.pieces),
+        },
     });
     parent.lit_start = resume;
     Ok(())
@@ -451,22 +678,50 @@ impl Budget {
     }
 }
 
-/// Where `var()` looks names up during one substitution.
+/// Where `var()`, `env()` and `attr()` look names up during one substitution.
 trait Lookup {
-    /// The computed value of `name` and its reference-chain depth, or `None` when it is the
-    /// guaranteed-invalid value.
-    fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, u32)>;
+    /// The computed value of `name`, whether an `attr()` tainted it, and its reference-chain
+    /// depth; or `None` when it is the guaranteed-invalid value.
+    fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)>;
+    /// The px value of the environment variable `name` (`None`: undefined).
+    fn env(&self, name: &str, indices: bool) -> Option<f32>;
+    /// The value of the attribute `name` on the element being styled (`None`: missing, or no
+    /// element).
+    fn attr(&self, name: &str) -> Option<&str>;
 }
 
-/// Appends `toks` to `out` within the token cap and the budget.
-fn push(out: &mut Vec<Token>, toks: &[Token], budget: &mut Budget) -> bool {
-    if out.len().saturating_add(toks.len()) > MAX_SUBSTITUTED_TOKENS
+/// The result of substituting one value: the tokens and, for each token, whether an `attr()`
+/// contributed it (the URL-security taint of CSS Values 5 §8.7.2).
+#[derive(Debug, Default)]
+pub(crate) struct Substituted {
+    pub(crate) tokens: Vec<Token>,
+    /// Parallel to `tokens`: true for tokens produced by an `attr()` or substituted from a
+    /// tainted custom property.
+    pub(crate) tainted: Vec<bool>,
+    /// Whether any token is tainted.
+    pub(crate) any_taint: bool,
+}
+
+impl Substituted {
+    /// True when a tainted token is used as or in a `<url>`: the declaration is then invalid at
+    /// computed-value time.
+    pub(crate) fn has_tainted_url(&self) -> bool {
+        self.any_taint && crate::attr::has_tainted_url(&self.tokens, &self.tainted)
+    }
+}
+
+/// Appends `toks` to `out` within the token cap and the budget, marking every token with
+/// `taint`.
+fn push(out: &mut Substituted, toks: &[Token], taint: bool, budget: &mut Budget) -> bool {
+    if out.tokens.len().saturating_add(toks.len()) > MAX_SUBSTITUTED_TOKENS
         || !budget.charge(toks.len() as u64)
     {
         return false;
     }
     budget.tokens_copied += toks.len() as u64;
-    out.extend_from_slice(toks);
+    out.tainted.resize(out.tokens.len() + toks.len(), taint);
+    out.tokens.extend_from_slice(toks);
+    out.any_taint |= taint;
     true
 }
 
@@ -478,7 +733,7 @@ fn expand(
     t: &VarTemplate,
     pieces: &[Piece],
     src: &impl Lookup,
-    out: &mut Vec<Token>,
+    out: &mut Substituted,
     budget: &mut Budget,
     depth: &mut u32,
 ) -> bool {
@@ -488,14 +743,14 @@ fn expand(
                 let Some(lit) = t.tokens.get(*start..*end) else {
                     return false;
                 };
-                if !push(out, lit, budget) {
+                if !push(out, lit, false, budget) {
                     return false;
                 }
             }
             Piece::Var { name, fallback } => match src.lookup(name) {
-                Some((value, d)) => {
+                Some((value, tainted, d)) => {
                     *depth = (*depth).max(d);
-                    if !push(out, &value, budget) {
+                    if !push(out, &value, tainted, budget) {
                         return false;
                     }
                 }
@@ -508,15 +763,59 @@ fn expand(
                     None => return false,
                 },
             },
+            Piece::Env {
+                name,
+                indices,
+                fallback,
+            } => match src.env(name, *indices) {
+                Some(px) => {
+                    if !push(out, &[crate::env::px_token(px)], false, budget) {
+                        return false;
+                    }
+                }
+                None => match fallback {
+                    Some(f) => {
+                        if !expand(t, f, src, out, budget, depth) {
+                            return false;
+                        }
+                    }
+                    None => return false,
+                },
+            },
+            Piece::Attr { name, ty, fallback } => {
+                let toks = match (src.attr(name), ty) {
+                    // No type and no attribute: an empty string (CSS Values 5 §8.7.1).
+                    (None, crate::attr::AttrType::Omitted) => {
+                        Some(vec![Token::String(String::new())])
+                    }
+                    (None, _) => None,
+                    (Some(text), ty) => crate::attr::attr_value_tokens(text, ty),
+                };
+                match toks {
+                    Some(v) => {
+                        if !push(out, &v, true, budget) {
+                            return false;
+                        }
+                    }
+                    None => match fallback {
+                        Some(f) => {
+                            if !expand(t, f, src, out, budget, depth) {
+                                return false;
+                            }
+                        }
+                        None => return false,
+                    },
+                }
+            }
         }
     }
     true
 }
 
-/// A declared value that is its own computed value, or the guaranteed-invalid value when it
-/// is longer than [`MAX_SUBSTITUTED_TOKENS`].
-fn capped(toks: &Arc<[Token]>) -> Slot {
-    (toks.len() <= MAX_SUBSTITUTED_TOKENS).then(|| toks.clone())
+/// A declared value that is its own computed value, or the guaranteed-invalid value when it is
+/// longer than [`MAX_SUBSTITUTED_TOKENS`].
+fn capped(value: &Arc<VarValue>) -> Slot {
+    (value.tokens.len() <= MAX_SUBSTITUTED_TOKENS).then(|| value.clone())
 }
 
 /// Per-element resolution state of one declared custom property.
@@ -527,16 +826,30 @@ struct Local<'a> {
     /// The computed value once resolved.
     slot: Slot,
     depth: u32,
+    /// Whether an `attr()` contributed to the value (the URL-security taint).
+    tainted: bool,
 }
 
-/// The registered properties and what typed values resolve against.
+/// The registered properties, what typed values resolve against, the environment variables of
+/// the view and the element `attr()` reads attributes from.
 pub(crate) struct RegCtx<'a> {
     pub(crate) reg: &'a Registry,
     /// The element's lengths context; `None` when no registration can be typed here.
     pub(crate) ctx: Option<Ctx>,
+    pub(crate) env: Environment,
+    /// The document and element of this style computation; `None` when there is no element
+    /// (every attribute is then missing).
+    pub(crate) attrs: Option<(&'a lode_dom::Document, lode_dom::NodeId)>,
 }
 
 impl RegCtx<'_> {
+    /// The value of the attribute `name` on the element being styled, or `None` when it is
+    /// missing or there is no element.
+    fn attr(&self, name: &str) -> Option<&str> {
+        let (doc, el) = self.attrs?;
+        doc.element(el)?.attr(name)
+    }
+
     /// The initial value of `name`: its registration's, else guaranteed-invalid.
     fn initial(&self, name: &str) -> Slot {
         self.reg.get(name).and_then(|r| r.initial.clone())
@@ -573,19 +886,25 @@ impl RegCtx<'_> {
         let Some(r) = self.reg.get(name) else {
             return resolved;
         };
-        let typed = resolved.and_then(|toks| {
+        let typed = resolved.and_then(|value| {
             if r.syntax == Syntax::Universal {
-                return Some(toks);
+                return Some(value);
             }
-            if !budget.charge(toks.len() as u64) {
+            if !budget.charge(value.tokens.len() as u64) {
                 return None;
             }
-            let stripped: Vec<Token> = toks
+            let stripped: Vec<Token> = value
+                .tokens
                 .iter()
                 .filter(|t| **t != Token::Whitespace)
                 .cloned()
                 .collect();
-            compute(&r.syntax, &stripped, self.ctx.as_ref()).map(Arc::from)
+            compute(&r.syntax, &stripped, self.ctx.as_ref()).map(|c| {
+                Arc::new(VarValue {
+                    tokens: Arc::from(c),
+                    tainted: value.tainted,
+                })
+            })
         });
         typed.or_else(|| self.unset(parent, hash, name))
     }
@@ -623,16 +942,25 @@ struct LocalLookup<'a, 'b> {
 }
 
 impl Lookup for LocalLookup<'_, '_> {
-    fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, u32)> {
+    fn env(&self, name: &str, indices: bool) -> Option<f32> {
+        self.rc.env.lookup(name, indices)
+    }
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.rc.attr(name)
+    }
+    fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)> {
         if let Some(&j) = self.index.get(name) {
             let l = self.locals.get(j)?;
-            return l.slot.clone().map(|v| (v, l.depth));
+            return l
+                .slot
+                .as_ref()
+                .map(|v| (v.tokens.clone(), v.tainted, l.depth));
         }
         let slot = match self.parent.get(self.hasher.hash_one(name), name) {
             Some(s) => s.clone(),
             None => self.rc.initial(name),
         };
-        slot.map(|v| (v, 0))
+        slot.map(|v| (v.tokens.clone(), v.tainted, 0))
     }
 }
 
@@ -660,6 +988,7 @@ pub(crate) fn compute_element_vars(
                 value,
                 slot: None,
                 depth: 0,
+                tainted: false,
             });
         }
     }
@@ -721,7 +1050,7 @@ pub(crate) fn compute_element_vars(
         let Some(CustomValue::Template(t)) = locals.get(v).map(|l| l.value) else {
             continue;
         };
-        let mut out = Vec::new();
+        let mut out = Substituted::default();
         let mut depth = 0u32;
         let ok = budget.charge(RESOLVE_COST) && {
             let src = LocalLookup {
@@ -734,12 +1063,16 @@ pub(crate) fn compute_element_vars(
             expand(t, &t.pieces, &src, &mut out, budget, &mut depth)
         };
         let depth = depth.saturating_add(1);
-        let valid = ok && depth <= MAX_REFERENCE_CHAIN;
+        // A tainted value used as or in a URL is invalid at computed-value time.
+        let valid = ok && depth <= MAX_REFERENCE_CHAIN && !out.has_tainted_url();
+        let tainted = out.any_taint;
+        let tokens: Arc<[Token]> = Arc::from(out.tokens);
         if let Some(l) = locals.get_mut(v) {
-            let resolved: Slot = valid.then(|| Arc::from(out));
+            let resolved: Slot = valid.then(|| Arc::new(VarValue { tokens, tainted }));
             l.slot = rc.finish(parent, l.hash, l.name, resolved, budget);
             if valid {
                 l.depth = depth;
+                l.tainted = tainted;
             }
         }
     }
@@ -829,12 +1162,18 @@ struct MapLookup<'a> {
 }
 
 impl Lookup for MapLookup<'_> {
-    fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, u32)> {
+    fn env(&self, name: &str, indices: bool) -> Option<f32> {
+        self.rc.env.lookup(name, indices)
+    }
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.rc.attr(name)
+    }
+    fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)> {
         let slot = match self.vars.get(self.hasher.hash_one(name), name) {
             Some(s) => s.clone(),
             None => self.rc.initial(name),
         };
-        slot.map(|v| (v, 0))
+        slot.map(|v| (v.tokens.clone(), v.tainted, 0))
     }
 }
 
@@ -879,7 +1218,7 @@ fn substitute_and_parse(
         return None;
     }
     let t = &pending.template;
-    let mut out = Vec::new();
+    let mut out = Substituted::default();
     let mut depth = 0;
     if !expand(
         t,
@@ -891,6 +1230,11 @@ fn substitute_and_parse(
     ) {
         return None;
     }
+    // A tainted value used as or in a URL is invalid at computed-value time.
+    if out.has_tainted_url() {
+        return None;
+    }
+    let mut out = out.tokens;
     out.retain(|t| *t != Token::Whitespace);
     let mut longhands = Vec::new();
     parse_property(&pending.property, &out, &mut longhands, pending.size_axis).ok()?;
@@ -964,13 +1308,13 @@ mod tests {
             parse_custom_value(&tokenize("revert")),
             Ok(CustomValue::Unset)
         );
-        assert_eq!(
+        assert!(matches!(
             parse_custom_value(&tokenize("")),
-            Ok(CustomValue::Tokens(Arc::from(Vec::new())))
-        );
+            Ok(CustomValue::Tokens(v)) if v.tokens.is_empty()
+        ));
         assert!(matches!(
             parse_custom_value(&tokenize(" a  b ")),
-            Ok(CustomValue::Tokens(t)) if t.len() == 3
+            Ok(CustomValue::Tokens(t)) if t.tokens.len() == 3
         ));
         assert!(parse_custom_value(&tokenize("a ) b")).is_err());
     }

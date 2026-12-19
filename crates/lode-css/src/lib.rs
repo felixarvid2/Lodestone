@@ -20,11 +20,13 @@ mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
 pub use rule_text::{RuleText, page_parts, split_rule_text};
+mod attr;
 mod container;
 mod content;
 mod counter_style;
 mod custom;
 mod emphasis;
+mod env;
 mod filter;
 mod font_face;
 mod font_features;
@@ -89,6 +91,7 @@ pub use counter_style::{
 pub use emphasis::{
     EmphasisShape, MAX_EMPHASIS_MARK_CHARS, TextEmphasisPosition, TextEmphasisStyle,
 };
+pub use env::Environment;
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_face::{
     FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
@@ -104,7 +107,7 @@ pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorLi
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
     DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, restyle_animated,
-    restyle_with_fonts, roots_from_mutations,
+    restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use supports::css_supports;
@@ -4474,7 +4477,8 @@ impl StyledDocument {
             .filter(|(g, _)| *g == id.generation())
             .and_then(|(_, map)| map.get(std::hash::BuildHasher::hash_one(&inc.hasher, name), name))
             .or_else(|| inc.registry.get(name).map(|r| &r.initial))?;
-        slot.as_ref().map(|t| computed_value::tokens_text(t))
+        slot.as_ref()
+            .map(|v| computed_value::tokens_text(&v.tokens))
     }
     /// The style of the generated box of `which` on element `id`, if it generates one.
     pub fn pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {
@@ -4763,6 +4767,18 @@ impl Stylesheet {
                 .iter()
                 .any(|r| r.selectors.iter().any(|s| s.uses_pointer_state()))
     }
+
+    /// Whether any rule can match differently when the document's fragment target changes
+    /// (`:target` or `:target-within` somewhere in a selector). `@scope` blocks count as using
+    /// it (their start selectors are not inspected). A page without such rules needs no restyle
+    /// when the fragment changes.
+    pub fn uses_target_state(&self) -> bool {
+        !self.scopes.is_empty()
+            || self
+                .rules
+                .iter()
+                .any(|r| r.selectors.iter().any(|s| s.uses_target_state()))
+    }
 }
 
 impl Stylesheet {
@@ -4819,6 +4835,11 @@ impl Stylesheet {
     /// pass suffices. An `@container` block counts as applying when its enclosing blocks do:
     /// its own condition depends on the element and is checked by the cascade.
     pub(crate) fn active_media(&self, viewport: Viewport) -> Vec<bool> {
+        self.active_media_with_env(viewport, &Environment::default())
+    }
+    /// [`Stylesheet::active_media`] with the environment variables `env` that `env()` in the
+    /// media queries resolves against.
+    pub(crate) fn active_media_with_env(&self, viewport: Viewport, env: &Environment) -> Vec<bool> {
         let mut active: Vec<bool> = Vec::with_capacity(self.media.len());
         for b in &self.media {
             let parent_ok = b
@@ -4827,7 +4848,7 @@ impl Stylesheet {
             active.push(
                 parent_ok
                     && match &b.cond {
-                        parser::BlockCond::Media(l) => l.matches(viewport),
+                        parser::BlockCond::Media(l) => l.matches_with_env(viewport, env),
                         parser::BlockCond::Container(_) => true,
                     },
             );
@@ -4885,10 +4906,19 @@ impl Stylesheet {
     /// The `@font-face` rules that apply at `viewport` (those inside an `@media` block that does
     /// not match are left out), in source order.
     pub fn font_faces(&self, viewport: Viewport) -> Vec<&FontFaceRule> {
+        self.font_faces_with_environment(viewport, &Environment::default())
+    }
+    /// [`Stylesheet::font_faces`] with the environment variables `env` that `env()` in the
+    /// media queries resolves against.
+    pub fn font_faces_with_environment(
+        &self,
+        viewport: Viewport,
+        env: &Environment,
+    ) -> Vec<&FontFaceRule> {
         if self.font_faces.is_empty() {
             return Vec::new();
         }
-        let active = self.active_media(viewport);
+        let active = self.active_media_with_env(viewport, env);
         self.font_faces
             .iter()
             .filter(|f| {
@@ -4957,9 +4987,17 @@ impl MediaCondition {
     }
 
     /// Whether the list matches `viewport` (the empty list matches). Evaluated like an `@media`
-    /// prelude; used for `<source media>` of `<picture>`.
+    /// prelude; used for `<source media>` of `<picture>`. `env()` in the values resolves
+    /// against the default environment; use [`MediaCondition::matches_with_environment`] for
+    /// the embedder's insets.
     pub fn matches(&self, viewport: Viewport) -> bool {
         self.0.matches(viewport)
+    }
+
+    /// [`MediaCondition::matches`] with the environment variables `env` that `env()` in the
+    /// query values resolves against.
+    pub fn matches_with_environment(&self, viewport: Viewport, env: &Environment) -> bool {
+        self.0.matches_with_env(viewport, env)
     }
 }
 
@@ -5148,6 +5186,7 @@ pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument 
         Viewport::default(),
         &ContainerSizes::default(),
         &NoFontMetrics,
+        Environment::default(),
     )
 }
 
@@ -5164,6 +5203,7 @@ pub fn compute_styles_with_viewport(
         viewport,
         &ContainerSizes::default(),
         &NoFontMetrics,
+        Environment::default(),
     )
 }
 
@@ -5178,7 +5218,14 @@ pub fn compute_styles_with_containers(
     viewport: Viewport,
     containers: &ContainerSizes,
 ) -> StyledDocument {
-    cascade::run(doc, sheets, viewport, containers, &NoFontMetrics)
+    cascade::run(
+        doc,
+        sheets,
+        viewport,
+        containers,
+        &NoFontMetrics,
+        Environment::default(),
+    )
 }
 
 /// [`compute_styles_with_containers`] resolving the `ch` and `ex` units of every element
@@ -5193,11 +5240,19 @@ pub fn compute_styles_with_fonts(
     containers: &ContainerSizes,
     fonts: &dyn FontMetricsSource,
 ) -> StyledDocument {
-    cascade::run(doc, sheets, viewport, containers, fonts)
+    cascade::run(
+        doc,
+        sheets,
+        viewport,
+        containers,
+        fonts,
+        Environment::default(),
+    )
 }
 
 /// [`compute_styles_with_fonts`] with the animated values of running transitions applied on top
-/// of the cascade (see [`Transitions`]).
+/// of the cascade (see [`Transitions`]). `env()` in values and media queries resolves against
+/// the default environment; use [`compute_styles_with_environment`] for the embedder's insets.
 pub fn compute_styles_animated(
     doc: &Document,
     sheets: &[&Stylesheet],
@@ -5206,7 +5261,30 @@ pub fn compute_styles_animated(
     fonts: &dyn FontMetricsSource,
     anim: &Overrides,
 ) -> StyledDocument {
-    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim)
+    cascade::run_animated(
+        doc,
+        sheets,
+        viewport,
+        containers,
+        fonts,
+        anim,
+        Environment::default(),
+    )
+}
+
+/// [`compute_styles_animated`] with the environment variables `environment` that `env()` in
+/// values and media queries resolves against (CSS Environment Variables: the embedder's
+/// `safe-area-inset-*` and `safe-area-max-inset-*`).
+pub fn compute_styles_with_environment(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    containers: &ContainerSizes,
+    fonts: &dyn FontMetricsSource,
+    anim: &Overrides,
+    environment: &Environment,
+) -> StyledDocument {
+    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, *environment)
 }
 
 /// [`compute_styles_with_fonts`] without style sharing (an element taking a copy of an earlier
@@ -5220,7 +5298,14 @@ pub fn compute_styles_unshared(
     containers: &ContainerSizes,
     fonts: &dyn FontMetricsSource,
 ) -> StyledDocument {
-    cascade::run_unshared(doc, sheets, viewport, containers, fonts)
+    cascade::run_unshared(
+        doc,
+        sheets,
+        viewport,
+        containers,
+        fonts,
+        Environment::default(),
+    )
 }
 
 /// How far below a whole number of device pixels a line width may fall, from float error, and

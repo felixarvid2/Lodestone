@@ -1092,6 +1092,8 @@ pub(crate) struct ParseHost {
     scroll: Rc<RefCell<ScrollState>>,
     fonts: Arc<FontContext>,
     viewport: ViewConfig,
+    /// The view's CSS environment variables (`env()`).
+    environment: lode_css::Environment,
     header_csp: Csp,
     layouts: usize,
     nodes: usize,
@@ -1102,6 +1104,7 @@ impl ParseHost {
     pub(crate) fn new(
         fonts: Arc<FontContext>,
         viewport: ViewConfig,
+        environment: lode_css::Environment,
         header_csp: Csp,
         scroll: Rc<RefCell<ScrollState>>,
     ) -> Self {
@@ -1110,6 +1113,7 @@ impl ParseHost {
             scroll,
             fonts,
             viewport,
+            environment,
             header_csp,
             layouts: 0,
             nodes: 0,
@@ -1156,6 +1160,7 @@ impl ParseHost {
             &sheets,
             &self.fonts,
             self.viewport.style_viewport(),
+            self.environment,
             self.viewport.css_size(),
             None,
             (
@@ -1165,7 +1170,9 @@ impl ParseHost {
         );
         self.faces = author
             .iter()
-            .flat_map(|s| s.font_faces(self.viewport.style_viewport()))
+            .flat_map(|s| {
+                s.font_faces_with_environment(self.viewport.style_viewport(), &self.environment)
+            })
             .take(crate::fonts::MAX_DECLARED_FACES)
             .cloned()
             .collect();

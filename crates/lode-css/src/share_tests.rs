@@ -309,8 +309,22 @@ fn container_query_units_are_honoured() {
     let ua = crate::user_agent_stylesheet();
     let sheets = [ua, &sheet];
     let vp = Viewport::default();
-    let shared = crate::cascade::run(&d, &sheets, vp, &sizes, &crate::NoFontMetrics);
-    let plain = crate::cascade::run_unshared(&d, &sheets, vp, &sizes, &crate::NoFontMetrics);
+    let shared = crate::cascade::run(
+        &d,
+        &sheets,
+        vp,
+        &sizes,
+        &crate::NoFontMetrics,
+        crate::Environment::default(),
+    );
+    let plain = crate::cascade::run_unshared(
+        &d,
+        &sheets,
+        vp,
+        &sizes,
+        &crate::NoFontMetrics,
+        crate::Environment::default(),
+    );
     for n in d.descendants(d.root()) {
         assert_eq!(dump(&shared, n), dump(&plain, n), "{n:?}");
     }
@@ -320,8 +334,22 @@ fn container_query_units_are_honoured() {
     let mut near = ContainerSizes::new();
     near.insert(c1, 100.0, 50.0);
     near.insert(c2, 120.0, 50.0);
-    let shared = crate::cascade::run(&d, &sheets, vp, &near, &crate::NoFontMetrics);
-    let plain = crate::cascade::run_unshared(&d, &sheets, vp, &near, &crate::NoFontMetrics);
+    let shared = crate::cascade::run(
+        &d,
+        &sheets,
+        vp,
+        &near,
+        &crate::NoFontMetrics,
+        crate::Environment::default(),
+    );
+    let plain = crate::cascade::run_unshared(
+        &d,
+        &sheets,
+        vp,
+        &near,
+        &crate::NoFontMetrics,
+        crate::Environment::default(),
+    );
     for n in d.descendants(d.root()) {
         assert_eq!(dump(&shared, n), dump(&plain, n), "{n:?}");
     }
@@ -330,7 +358,14 @@ fn container_query_units_are_honoured() {
     let mut same = ContainerSizes::new();
     same.insert(c1, 100.0, 50.0);
     same.insert(c2, 100.0, 50.0);
-    let st = crate::cascade::run(&d, &sheets, vp, &same, &crate::NoFontMetrics);
+    let st = crate::cascade::run(
+        &d,
+        &sheets,
+        vp,
+        &same,
+        &crate::NoFontMetrics,
+        crate::Environment::default(),
+    );
     assert_eq!(st.get(k1).unwrap().width, st.get(k2).unwrap().width);
 }
 

@@ -84,6 +84,8 @@ pub(crate) struct RestyleInputs<'a> {
     pub(crate) sheets: &'a [&'a lode_css::Stylesheet],
     pub(crate) viewport: lode_css::Viewport,
     pub(crate) fonts: &'a dyn lode_css::FontMetricsSource,
+    /// The CSS environment variables (`env()`) the styles were computed with.
+    pub(crate) environment: lode_css::Environment,
 }
 
 /// What [`settle`] did.
@@ -120,7 +122,7 @@ pub(crate) fn settle(
         .filter(|&&n| inputs.doc.contains(n))
         .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
         .collect();
-    match lode_css::restyle_animated(
+    match lode_css::restyle_animated_with_environment(
         inputs.doc,
         inputs.sheets,
         inputs.viewport,
@@ -128,6 +130,7 @@ pub(crate) fn settle(
         &roots,
         inputs.fonts,
         transitions.overrides(),
+        &inputs.environment,
     ) {
         Some(o) => Settled::Restyled(o),
         None => Settled::RestyleAll,

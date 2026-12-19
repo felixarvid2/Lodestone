@@ -17,6 +17,8 @@ mod api;
 mod aspect_ratio;
 #[path = "async_stylesheets.rs"]
 mod async_stylesheets;
+#[path = "attr_pixels.rs"]
+mod attr_pixels;
 #[path = "backdrop_filter.rs"]
 mod backdrop_filter;
 #[path = "background_attachment.rs"]
@@ -87,6 +89,8 @@ mod downloads;
 mod encoding;
 #[path = "engine_panic.rs"]
 mod engine_panic;
+#[path = "env.rs"]
+mod env;
 #[path = "filters.rs"]
 mod filters;
 #[path = "find.rs"]
@@ -323,6 +327,8 @@ mod tables_minmax;
 mod tables_part3;
 #[path = "tables_wpt.rs"]
 mod tables_wpt;
+#[path = "target.rs"]
+mod target;
 #[path = "text_box_trim.rs"]
 mod text_box_trim;
 #[path = "text_decoration_skip_ink.rs"]

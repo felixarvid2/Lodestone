@@ -37,7 +37,7 @@ note = "`parse_fragment(context, html)` for HTML and foreign context elements (a
 [[category.feature]]
 name = "XHTML documents (XML parsing)"
 status = "partial"
-note = "`application/xhtml+xml`, `.xht`/`.xhtml` files and iframes, and `application/xml`/`text/xml` with an XHTML root are parsed as XML (`roxmltree`) into the same DOM as HTML: XHTML elements are HTML elements, SVG/MathML namespaces, unknown namespaces give unknown elements, CDATA as text, numeric/predefined references, HTML named references (`&nbsp;`) under an XHTML DOCTYPE or none, BOM/XML-declaration encoding. A malformed document shows an `XML Parsing Error` page with line and column. Caps: 1M nodes, 512 nesting levels, entity depth 10. `<?xml-stylesheet?>`, external DTDs/entities and other XML document types are not supported"
+note = "`application/xhtml+xml`, `.xht`/`.xhtml` files and iframes, and `application/xml`/`text/xml` with an XHTML root are parsed as XML (`roxmltree`) into the same DOM as HTML: XHTML elements are HTML elements, SVG/MathML namespaces, unknown namespaces give unknown elements, CDATA as text, numeric/predefined references, HTML named references (`&nbsp;`) under an XHTML DOCTYPE or none, BOM/HTTP charset/XML-declaration encoding. A malformed document shows an `XML Parsing Error` page with line and column. Caps: 1M nodes, 512 nesting levels, entity depth 10. `<?xml-stylesheet?>`, external DTDs/entities and other XML document types are not supported"
 
 [[category.feature]]
 name = "SVG and MathML (foreign content)"
@@ -47,7 +47,7 @@ note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"
 status = "partial"
-note = "BOM and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; the multi-byte decoders of the Encoding standard (gb18030, GBK, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, replacement, x-user-defined; tables and labels generated from indexes.json and encodings.json; decoders only, no encoders), no HTTP charset, no late meta re-decoding, default UTF-8"
+note = "BOM, the HTTP `Content-Type` charset (top-level documents and frames; between the BOM and the `<meta>` prescan, unknown or malformed labels ignored) and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; the multi-byte decoders of the Encoding standard (gb18030, GBK, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, replacement, x-user-defined; tables and labels generated from indexes.json and encodings.json; decoders only, no encoders), no late meta re-decoding, default UTF-8"
 
 [[category]]
 name = "CSS selectors"
@@ -101,7 +101,7 @@ demo = "selectors"
 [[category.feature]]
 name = "`:hover`, `:focus` and other dynamic pseudo-classes"
 status = "partial"
-note = "`:hover` and `:active` (the element under the pointer or being pressed, and its ancestors; driven by View pointer events, restyled through the mutation log; a page without such rules is not restyled when the pointer moves), `:link` / `:any-link` (a/area with href), `:focus`, `:focus-visible` (true after keyboard focus, false after pointer focus) and `:focus-within` (the focused element and its ancestors; held in the document and logged like hover); no `:visited`, `:target`, `:checked` or other state pseudo-classes"
+note = "`:hover` and `:active` (the element under the pointer or being pressed, and its ancestors; driven by View pointer events, restyled through the mutation log; a page without such rules is not restyled when the pointer moves), `:link` / `:any-link` (a/area with href), `:focus`, `:focus-visible` (true after keyboard focus, false after pointer focus) and `:focus-within` (the focused element and its ancestors; held in the document and logged like hover), `:target` (the element the document's URL fragment names: the `id` as written, then percent-decoded, else the first `a[name]`; set before the first styles at load and on same-document fragment navigation from link clicks, `load_url`, `location.hash` and back/forward between fragment entries; no match for an empty fragment or one that names nothing; held in the document and logged like hover, restyled incrementally) and `:target-within` (the target and its ancestors). `:target` / `:target-within` also work inside `:is()`, `:not()`, `:has()` and `:nth-child(.. of S)`; functional forms are selector errors. A page or frame whose sheets have no `:target` / `:target-within` rule stores no target and is not restyled on fragment changes; in frames, `#fragment` links move the frame document's target (the fragment of an iframe `src` is dropped by the frame loader, as before) and `history.pushState` / `replaceState` with a new fragment does not update the target; no `:visited`, `:checked` or other state pseudo-classes"
 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`, `::placeholder`)"
@@ -137,6 +137,16 @@ note = "Fallbacks, cycle detection, `var()` in calc and shorthands; bounded expa
 demo = "variables"
 
 [[category.feature]]
+name = "`env()` (CSS environment variables)"
+status = "partial"
+note = "`env(<custom-ident> <integer>*, <fallback>?)` in any property and in custom properties, substituted at computed-value time like `var()`, inside `calc()` and inside `var()` fallbacks (nesting capped at 32, shared with `var()`). `safe-area-inset-top/right/bottom/left` and `safe-area-max-inset-top/right/bottom/left` are 0 by default and are set by the embedder (`View::set_safe_area_insets`, `View::set_safe_area_max_insets`), for the page and its frame documents; a change restyles them. `titlebar-area-x/y/width/height` and `keyboard-inset-top/right/bottom/left/width/height` are undefined, so their fallback applies. Names are ASCII case-insensitive; an integer index after the name never matches a user-agent variable (the fallback applies). `env()` works in `@media` query values and in the media conditions of gated stylesheets, as a size feature value with `env()` fallbacks (lengths, `calc()` or nested `env()`) and in range syntax. Not supported: `env()` inside `calc()` in a media query, in `@container` conditions, in `<source media>` of `<picture>` and the `media` attribute of scripts, and `@media` around `@font-face`, `@page` and `@font-palette-values` rules evaluates it with the default insets"
+
+[[category.feature]]
+name = "`attr()` (typed attribute references)"
+status = "partial"
+note = "CSS Values 5 `attr(<attr-name> <attr-type>?, <fallback>?)` in any property and custom property outside `content`, substituted at computed-value time like `var()`, inside `calc()` and inside `var()`, `env()` and `attr()` fallbacks. `<attr-type>`: omitted or `raw-string` (the literal value as a CSS string; a missing attribute gives an empty string, or the guaranteed-invalid value for `raw-string`), `number`, a dimension unit or `%` (`attr(w px)`; an unknown unit fails), or `type(<syntax>)`: `*`, a single keyword identifier, or `|` alternatives of `<length>`, `<number>`, `<integer>`, `<percentage>`, `<length-percentage>`, `<color>`, `<angle>`, `<time>`, `<resolution>`, `<custom-ident>` and `<string>` (the matched attribute tokens are substituted as they are, so units resolve in the property; `<url>`, other components and multipliers fail and the fallback applies). A missing attribute or a value that fails the type uses the fallback (which may contain `var()`, `env()` and nested `attr()`); without one the value is invalid at computed-value time. Attribute values are plain text (CSS inside them is not substituted); names match ASCII case-insensitively and there is no namespace prefix support. Security: tokens from `attr()` are tainted, and using a tainted value as or in a `<url>` (a `url` token, or a string inside `url()`, `image()`, `image-set()`, `-webkit-image-set()`, `src()`, `cross-fade()` or `element()`) makes the declaration invalid at computed-value time; taint follows values through custom properties (inherited ones too) and registered properties. An attribute change restyles the element (also incrementally); elements whose cascade uses `attr()` are never shared. Attribute values longer than 64 KiB fail; substitution nesting shares the 32-level cap with `var()`/`env()`. Not supported: typed `attr()` in `content` (the declaration is invalid; its untyped `attr(name)` stays as it is), `attr()` in `@property` `initial-value` (the rule is dropped) and in `@media`/`@container` conditions, namespaced names, `<image>`/`<transform-function>` types and syntax multipliers"
+
+[[category.feature]]
 name = "`@property`"
 status = "supported"
 note = "Registered custom properties: `syntax` (`*`, or `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`, `<custom-ident>` with `+`, `#` and `|`; any other syntax string makes the rule invalid), `inherits`, `initial-value` (must be computationally independent); unset properties take the initial value, `inherits: false` resets children, values are computed (em to px, colours resolved) before inheritance and a value that does not match behaves as `unset`; last rule wins, also inside `@media` / `@supports`; no `CSS.registerProperty`, no keyword syntax components, no `calc()` in percentage, angle and integer values; 256 rules per stylesheet, 256 per document"
@@ -145,7 +155,7 @@ demo = "queries"
 [[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
 status = "partial"
-note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; not in the edge-offset forms); no attr()"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; not in the edge-offset forms)"
 demo = "boxmodel"
 
 [[category.feature]]
@@ -184,7 +194,7 @@ demo = "color"
 [[category.feature]]
 name = "`@media` queries"
 status = "partial"
-note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; `color`, `color-index`, `monochrome`, `color-gamut`, `resolution` (device pixel ratio; dpi/dpcm/dppx/x/infinite), `prefers-contrast`, `forced-colors`, `inverted-colors` and `dynamic-range` with fixed values (8-bit colour display, srgb, no preference); no `scripting`, `update`, `display-mode` or `prefers-reduced-transparency`"
+note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; `color`, `color-index`, `monochrome`, `color-gamut`, `resolution` (device pixel ratio; dpi/dpcm/dppx/x/infinite), `prefers-contrast`, `forced-colors`, `inverted-colors` and `dynamic-range` with fixed values (8-bit colour display, srgb, no preference); `env()` in width/height values (see its row); no `scripting`, `update`, `display-mode` or `prefers-reduced-transparency`"
 demo = "variables"
 
 [[category.feature]]
@@ -285,7 +295,7 @@ demo = "lists"
 [[category.feature]]
 name = "CSS counters, `attr()` and quotes in `content`"
 status = "partial"
-note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; counter styles: predefined styles and `@counter-style` (no `symbols()`, image symbols or the complex CJK/Ethiopic styles of §7); no `reversed()` or typed `attr()`; documented caps"
+note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; counter styles: predefined styles and `@counter-style` (no `symbols()`, image symbols or the complex CJK/Ethiopic styles of §7); no `reversed()` or typed `attr()` in `content` (typed `attr()` outside `content` has its own entry); documented caps"
 demo = "tables"
 
 [[category.feature]]
