@@ -402,7 +402,11 @@ impl View {
                 target.as_ref().and_then(|t| t.frame.as_ref()),
             );
             if pressed {
-                self.edit_place(x, y, false);
+                if let Some(point) = target.as_ref().and_then(|t| t.frame.as_ref()) {
+                    self.frame_field_press(point, modifiers);
+                } else {
+                    self.edit_place(x, y, false);
+                }
             }
             self.forms_press(target.as_ref().map(|t| t.element), x, y, modifiers);
             self.pointer.frame_button_press = self.frame_button_at(target.as_ref());
@@ -466,7 +470,7 @@ impl View {
                 if let Some((path, node)) = frame_button
                     && self.frame_button_at(target.as_ref()) == Some((path.clone(), node))
                 {
-                    self.activate_frame_button(&path, node, true);
+                    self.activate_frame_control(&path, node);
                 }
                 self.details_release(x, y);
                 let pressed = self.pointer.image_press.take();
@@ -503,7 +507,7 @@ impl View {
         }
     }
 
-    /// The button of a frame's document at the pointer target (the element or an ancestor,
+    /// The control or label of a frame's document at the pointer target (the element or an ancestor,
     /// as for the page's buttons), with the iframes down to its frame.
     fn frame_button_at(&self, target: Option<&Target>) -> Option<(Vec<NodeId>, NodeId)> {
         let point = target?.frame.as_ref()?;
@@ -514,7 +518,7 @@ impl View {
             .frame_at(&point.path)?
             .document();
         let node = crate::forms::click_target(doc, point.node)?;
-        crate::submit::button_kind(doc, node).map(|_| (point.path.clone(), node))
+        Some((point.path.clone(), node))
     }
 
     /// Whether a `mousemove` or `mouseup` may go to the document at `path`: no press is in

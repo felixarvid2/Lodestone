@@ -3424,7 +3424,8 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 26] = [
+const MARKER_PROPS: [Prop; 27] = [
+    Prop::Display,
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -3453,6 +3454,17 @@ const MARKER_PROPS: [Prop; 26] = [
     Prop::TransitionDelay,
     Prop::TransitionBehavior,
 ];
+
+/// A marker can be suppressed but cannot become an arbitrary layout box.
+/// Apply the same restriction to starting styles and ordinary rules.
+fn restrict_marker_display(pc: &mut Cascaded) {
+    if !matches!(
+        act(pc, Prop::Display),
+        Act::Value(Value::Display(Display::None))
+    ) {
+        pc[Prop::Display as usize] = None;
+    }
+}
 
 /// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
@@ -4267,6 +4279,9 @@ fn starting_pseudo(
         spare,
     );
     if let Some(only) = only {
+        if which == PseudoElement::Marker {
+            restrict_marker_display(&mut sc);
+        }
         let mut allowed = spare.take();
         for &p in only {
             allowed[p as usize] = sc[p as usize].take();
@@ -5210,8 +5225,16 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             generated_bytes += cost;
             if let Some(f) = &frame {
-                let (fps, _) =
+                let (mut fps, _) =
                     compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp), fonts);
+                // Layout uses a second style for generated text on the first
+                // line. Apply the same running values without creating a second
+                // transition record or overwriting its after-change values.
+                if let Some(values) = anim.and_then(|a| a.get_pseudo(el, which)) {
+                    for (prop, value) in values {
+                        crate::transition::write(&mut fps, *prop, value);
+                    }
+                }
                 out.set_first_line_pseudo(el, which, fps);
             }
             let starting = starting_pseudo(
@@ -5265,6 +5288,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &mut *spare,
                 );
                 let mut allowed = spare.take();
+                restrict_marker_display(&mut pc);
                 for p in MARKER_PROPS {
                     allowed[p as usize] = pc[p as usize].take();
                 }

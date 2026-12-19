@@ -1,0 +1,304 @@
+//! Native frame controls use the page's edit algorithms, but only dispatch into
+//! their own document. Frame NodeIds are never exposed as page NodeHandles.
+use super::*;
+
+impl View {
+    fn frame_control_doc(&self, path: &[NodeId]) -> Option<&Document> {
+        Some(self.page.as_ref()?.subframes.frame_at(path)?.document())
+    }
+
+    pub(crate) fn update_frame_control(
+        &mut self,
+        path: &[NodeId],
+        edit: impl FnOnce(&mut Document) -> bool,
+    ) -> bool {
+        let Some(page) = self.page.as_mut() else {
+            return false;
+        };
+        if !page.subframes.edit_control(path, edit) {
+            return false;
+        }
+        page.frames_stale = true;
+        self.invalidate_frame();
+        self.wake();
+        true
+    }
+
+    fn frame_control_event(&mut self, path: &[NodeId], node: NodeId, ty: &str) {
+        self.frame_dispatch(
+            path,
+            HostTarget::Node(node),
+            &HostEvent::new(ty, true, false),
+        );
+    }
+
+    fn frame_value_changed(&mut self, path: &[NodeId], node: NodeId) {
+        self.frame_control_event(path, node, "input");
+        self.frame_control_event(path, node, "change");
+    }
+
+    pub(crate) fn commit_frame_edit(&mut self, path: &[NodeId], node: NodeId) {
+        if self.update_frame_control(path, |doc| doc.commit_text_edit(node)) {
+            self.frame_control_event(path, node, "change");
+        }
+    }
+
+    pub(crate) fn activate_frame_control(&mut self, path: &[NodeId], node: NodeId) {
+        let Some(doc) = self.frame_control_doc(path) else {
+            return;
+        };
+        if !doc.ancestors(node).any(|n| n == doc.root()) {
+            return;
+        }
+        let node = if doc.is_element(node, "label") {
+            let Some(control) = crate::submit::labeled_control(doc, node) else {
+                return;
+            };
+            if f::is_disabled(doc, control) {
+                return;
+            }
+            self.focus_for_press(
+                None,
+                Some(&crate::frames::FramePoint {
+                    path: path.to_vec(),
+                    node: control,
+                    client: (0., 0.),
+                }),
+            );
+            control
+        } else {
+            node
+        };
+        let Some(doc) = self.frame_control_doc(path) else {
+            return;
+        };
+        if crate::submit::button_kind(doc, node).is_some() {
+            self.activate_frame_button(path, node, true);
+        } else if let Some(control @ (Control::Radio | Control::Checkbox)) = classify(doc, node)
+            && self.update_frame_control(path, |doc| toggle_control(doc, node, control))
+        {
+            self.frame_value_changed(path, node);
+        }
+    }
+
+    pub(crate) fn frame_field_press(
+        &mut self,
+        point: &crate::frames::FramePoint,
+        modifiers: Modifiers,
+    ) {
+        let path = &point.path;
+        let node = point.node;
+        let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
+            return;
+        };
+        let doc = frame.document();
+        if doc.focus() != Some(node) {
+            return;
+        }
+        match classify(doc, node) {
+            Some(Control::Range) => {
+                if let Some(value) = frame.range_at(node, point.client.0)
+                    && self.update_frame_control(path, |d| change_range(d, node, value))
+                {
+                    self.frame_value_changed(path, node);
+                }
+                return;
+            }
+            Some(Control::Select) => {
+                if let Some(option) = frame.list_option(node, point.client.1)
+                    && self
+                        .update_frame_control(path, |d| choose_option(d, node, option, modifiers))
+                {
+                    self.frame_value_changed(path, node);
+                }
+                return;
+            }
+            Some(Control::Text { .. }) => {}
+            _ => return,
+        }
+        let Some((boundary, cell)) = frame.field_point(node, point.client) else {
+            return;
+        };
+        let (anchor, caret) = field_click(
+            &f::current_text(doc, node),
+            f::text_control(doc, node) == Some(true),
+            self.click_count(),
+            boundary,
+            cell,
+        );
+        self.clear_selection();
+        self.update_frame_control(path, |d| {
+            d.set_control_anchor(node, Some(anchor));
+            d.set_control_caret(node, caret);
+            true
+        });
+    }
+
+    pub(crate) fn frame_control_key(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        key: Key,
+        mods: Modifiers,
+    ) -> bool {
+        let Some(doc) = self.frame_control_doc(path) else {
+            return false;
+        };
+        if mods.alt || doc.focus() != Some(node) {
+            return false;
+        }
+        let Some(control) = classify(doc, node) else {
+            return false;
+        };
+        if mods.ctrl || mods.meta {
+            if matches!(control, Control::Text { .. }) && matches!(key, Key::Char('a' | 'A')) {
+                if self.update_frame_control(path, |d| {
+                    let len = f::current_text(d, node).chars().count();
+                    if len == 0 || d.control_selection(node) == Some((0, len)) {
+                        return false;
+                    }
+                    d.set_control_anchor(node, Some(0));
+                    d.set_control_caret(node, len);
+                    true
+                }) {
+                    self.clear_selection();
+                    self.frame_control_event(path, node, "select");
+                    self.frame_control_event(path, node, "selectionchange");
+                }
+                return true;
+            }
+            return false;
+        }
+        let changed = match control {
+            Control::Checkbox | Control::Radio if key == Key::Space => {
+                if self.dom_mouse_at(
+                    path,
+                    "click",
+                    node,
+                    (0., 0.),
+                    crate::PointerButton::Primary,
+                    mods,
+                ) {
+                    self.update_frame_control(path, |d| {
+                        classify(d, node) == Some(control)
+                            && d.focus() == Some(node)
+                            && toggle_control(d, node, control)
+                    })
+                } else {
+                    false
+                }
+            }
+            Control::Select if matches!(key, Key::ArrowUp | Key::ArrowDown) => self
+                .update_frame_control(path, |d| {
+                    d.step_control_selected(
+                        node,
+                        if key == Key::ArrowUp { -1 } else { 1 },
+                        mods.shift,
+                    )
+                }),
+            Control::Range => {
+                let Some(target) = range_target(doc, node, key) else {
+                    return false;
+                };
+                self.update_frame_control(path, |d| change_range(d, node, target))
+            }
+            Control::Text { number: true, .. }
+                if matches!(key, Key::ArrowUp | Key::ArrowDown) && f::is_read_write(doc, node) =>
+            {
+                self.update_frame_control(path, |d| step_number(d, node, key))
+            }
+            Control::Text { multiline, .. } => {
+                let Some(edit) = key_edit(key, multiline) else {
+                    return false;
+                };
+                let kind = if key == Key::Enter {
+                    "insertLineBreak"
+                } else {
+                    "insertText"
+                };
+                self.frame_edit(path, node, &edit, mods.shift, kind);
+                return true;
+            }
+            _ => return false,
+        };
+        if changed {
+            self.frame_value_changed(path, node);
+        }
+        true
+    }
+
+    pub(crate) fn frame_text_input(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        text: &str,
+        paste: bool,
+    ) {
+        let Some(doc) = self.frame_control_doc(path) else {
+            return;
+        };
+        let Some(Control::Text { multiline, number }) = classify(doc, node) else {
+            return;
+        };
+        let s = clean_insert(text, multiline, number);
+        if !s.is_empty() {
+            self.frame_edit(
+                path,
+                node,
+                &Edit::Insert(s),
+                false,
+                if paste {
+                    "insertFromPaste"
+                } else {
+                    "insertText"
+                },
+            );
+        }
+    }
+
+    fn frame_edit(&mut self, path: &[NodeId], node: NodeId, edit: &Edit, shift: bool, kind: &str) {
+        let input = edit_input(edit, kind);
+        let extend = shift && input.is_none();
+        let Some(doc) = self.frame_control_doc(path) else {
+            return;
+        };
+        let control = classify(doc, node);
+        if let Some((kind, data)) = input
+            && (!f::is_read_write(doc, node)
+                || self.frame_dispatch_ready(
+                    path,
+                    HostTarget::Node(node),
+                    &text_event(kind, data, true),
+                ) != Some(true))
+        {
+            return;
+        }
+        // beforeinput may move focus, remove the field, change its type or
+        // make it read-only. Re-read selection, value and limits as well.
+        let mut result = Edited::Unchanged;
+        self.update_frame_control(path, |d| {
+            if d.focus() != Some(node)
+                || classify(d, node) != control
+                || !d.ancestors(node).any(|n| n == d.root())
+                || (input.is_some() && !f::is_read_write(d, node))
+            {
+                return false;
+            }
+            result = edit_field(d, node, edit, extend);
+            result != Edited::Unchanged
+        });
+        if result == Edited::Unchanged {
+            return;
+        }
+        if let Some((kind, data)) = input
+            && result == Edited::Value
+        {
+            self.frame_dispatch(path, HostTarget::Node(node), &text_event(kind, data, false));
+        }
+        if extend {
+            self.clear_selection();
+            self.frame_control_event(path, node, "select");
+        }
+        self.frame_control_event(path, node, "selectionchange");
+    }
+}

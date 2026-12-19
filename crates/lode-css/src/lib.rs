@@ -3934,10 +3934,11 @@ struct FirstLetterEntry {
 /// The supported pseudo-elements: generated content before or after an element's children
 /// (CSS Pseudo-Elements 4 §3.1) and the marker box of a list item (CSS Lists 3 §3.1).
 ///
-/// The style of a `Marker` only has the properties that apply to `::marker` (CSS Pseudo-Elements
+/// The style of a `Marker` supports the properties that apply to `::marker` (CSS Pseudo-Elements
 /// 4 §4.4: `color`, the font properties, `white-space`, `text-transform`, `letter-spacing`,
-/// `content`, the transition properties and custom properties, inherited from the list item);
-/// all others are ignored.
+/// `content`, the transition properties and custom properties, inherited from the list item).
+/// Lodestone also accepts `display: none` for marker hides and discrete transitions.
+/// Other display values cannot change the marker's box type.
 /// Unlike `Before` / `After` it is present whenever a `::marker` rule matches a `list-item`
 /// element, and `content` is `None` for `normal` (the marker of `list-style-type`) and
 /// `Some` of an empty list for `none` (no marker).

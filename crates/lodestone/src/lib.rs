@@ -1033,6 +1033,8 @@ struct Page {
     user_frame_focus: Option<(Vec<lode_dom::NodeId>, lode_dom::NodeId)>,
     activated: bool,
     held_keys: Vec<Key>,
+    /// A canceled keydown suppresses text even if only the child runs scripts.
+    text_suppressed: bool,
     composition: Option<lode_dom::NodeId>,
     autofocused: bool,
     /// The page's place in the view's window tree; `None` without scripts.
@@ -4007,6 +4009,7 @@ impl View {
             user_frame_focus: None,
             activated: false,
             held_keys: Vec::new(),
+            text_suppressed: false,
             composition: None,
             autofocused: false,
             window,

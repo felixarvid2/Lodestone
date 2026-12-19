@@ -89,9 +89,9 @@
 //! element of a box whose animated values changed: a restyle of the element computes its boxes
 //! again. A box takes part while it is generated (`content` other than `none`, `display` other
 //! than `none`, for `::marker` a list item with a matching rule) and its element is rendered;
-//! when it stops being generated its transitions are cancelled, so a box set to
-//! `display: none` does not stay rendered with `allow-discrete` as an element does. The
-//! `::first-line` style of a box (`StyledDocument::first_line_pseudo`) is not animated.
+//! a discrete transition to `display: none` keeps the box shown until its end. The marker
+//! keeps its computed style even when hidden so layout can suppress the default bullet.
+//! A generated box's first-line style shares its running values, records and events.
 //!
 //! # Known deviations
 //!
