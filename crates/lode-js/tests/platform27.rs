@@ -74,6 +74,20 @@ fn text_control_modes_and_coalesced_selection() {
     );
 }
 #[test]
+fn web35_numeric_dimensions() {
+    check(
+        r###"
+const rate=CSS.em(3).mul(CSS.px(2)).div(CSS.s(0)).type();
+ok(rate.length===2&&rate.time===-1,"powers");
+ok(Object.keys(CSS.cm(1).div(CSS.mm(2)).type()).length===0,"cancel");
+ok(CSS.fr(2).type().flex===1&&CSS.percent(5).type().percent===1,"special");
+ok(CSS.vw(5).add(CSS.px(2)).type().length===1,"relative");
+throws("TypeError",()=>CSSNumericValue.prototype.type.call({}));
+"###,
+    );
+}
+
+#[test]
 fn regression_decoder_snapshot() {
     check(
         r###"
