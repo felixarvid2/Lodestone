@@ -341,8 +341,17 @@
             return out;
         }
         setLineDash(values){
+            state(this);
+            if(values===null||typeof values!=="object"&&typeof values!=="function")throw new T("Expected a sequence");
             const dash=fresh();
-            for(const v of values){if(dash.length>=256)quota();if(+v<0||!finite(+v))return;push(dash,+v)}
+            let valid=true;
+            for(const value of values){
+                if(dash.length>=256)quota();
+                const n=+value;
+                if(n<0||!finite(n))valid=false;
+                push(dash,n);
+            }
+            if(!valid)return;
             const n=dash.length;
             if(n%2)for(let i=0;i<n;i++)push(dash,dash[i]);
             if(dash.length>256)quota();

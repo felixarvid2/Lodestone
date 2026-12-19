@@ -1416,6 +1416,23 @@ fn text_control_direction_and_selection_notifications_follow_the_editor() {
 }
 
 #[test]
+fn web36_canvas_line_dash_sequence() {
+    check(
+        r###"
+const g=d.createElement("canvas").getContext("2d");
+let n=0;
+g.setLineDash([{valueOf(){return ++n}},2,3]);
+ok(n===1&&g.getLineDash().join()==="1,2,3,1,2,3","once");
+throws("TypeError",()=>g.setLineDash([-1,Symbol()]));
+throws("TypeError",()=>g.setLineDash("123"));
+g.setLineDash([NaN]);
+throws("QuotaExceededError",()=>g.setLineDash(Array(257).fill(1)));
+ok(g.getLineDash()[0]===1,"unchanged");
+"###,
+    );
+}
+
+#[test]
 fn text_control_selection_uses_the_original_interface() {
     check(
         r###"
