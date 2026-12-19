@@ -77,7 +77,7 @@
         const a=unit();a[12]=+x;a[13]=+y;a[14]=+z;a[16]=a[14]!==0;return a;
     }
     function scale(x=1,y,z=1,ox=0,oy=0,oz=0){
-        x=+x;y=y===undefined?x:+y;z=+z;oz=+oz;
+        x=+x;y=y===undefined?x:+y;z=+z;ox=+ox;oy=+oy;oz=+oz;
         const a=unit();a[0]=x;a[5]=y;a[10]=z;a[16]=z!==1||oz!==0;
         a[12]=ox*(1-x);a[13]=oy*(1-y);a[14]=oz*(1-z);return a;
     }
