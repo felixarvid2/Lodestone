@@ -157,7 +157,8 @@
     const months=["January","February","March","April","May","June","July","August","September","October","November","December"];
     const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
     function dateOptions(l,o={__proto__:null},usage="format"){
-        const lang=locale(l),zone=o.timeZone,h12=o.hour12;
+        const lang=locale(l),h12=o.hour12;
+        const cycle=choice(o.hourCycle,/^(h11|h12|h23|h24)$/,"h12"),zone=o.timeZone;
         if(zone!==undefined&&lower(text(zone))!=="utc")invalid();
         const num=/^(numeric|2-digit)$/,styles=/^(full|long|medium|short)$/;
         const year=choice(o.year,num),month=choice(o.month,/^(numeric|2-digit|long|short|narrow)$/);
@@ -183,8 +184,8 @@
             if(defaultTime||second)s.second=second??"2-digit";
         }
         if(s.hour||timeStyle){
-            s.hour12=h12===undefined||!!h12;
-            s.hourCycle=s.hour12?"h12":"h23";
+            s.hourCycle=h12===undefined?cycle:h12?"h12":"h23";
+            s.hour12=s.hourCycle==="h11"||s.hourCycle==="h12";
         }
         return s;
     }
@@ -220,7 +221,7 @@
             named?s.day||ds?", ":" ":mo||s.day?"/":", ");
         const h=P.hours(d);
         if(s.hour||ts){
-            const hr=s.hour12?h%12||12:h;
+            const hr=s.hourCycle==="h11"?h%12:s.hour12?h%12||12:s.hourCycle==="h24"?h||24:h;
             time("hour",s.hour==="2-digit"||!s.hour12?two(hr):str(hr));
         }
         if(s.minute||ts)time("minute",two(P.minutes(d)));
