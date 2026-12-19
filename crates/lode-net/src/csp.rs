@@ -523,6 +523,7 @@ enum Directive {
     Font,
     Frame,
     Child,
+    Worker,
     FormAction,
     Connect,
 }
@@ -601,6 +602,7 @@ impl Policy {
                 "font-src" => Directive::Font,
                 "frame-src" => Directive::Frame,
                 "child-src" => Directive::Child,
+                "worker-src" => Directive::Worker,
                 "form-action" => Directive::FormAction,
                 "connect-src" => Directive::Connect,
                 "upgrade-insecure-requests" => {
@@ -1177,6 +1179,21 @@ impl Csp {
     /// Inline event attribute checks have their own script-src-attr fallback.
     pub fn allows_inline_handler(&self) -> bool {
         !self.handlers_blocked
+    }
+
+    /// Classic blob workers require an explicit scheme in every effective
+    /// list. The first present directive wins, even with no source expressions.
+    pub fn allows_blob_worker(&self) -> bool {
+        self.policies.iter().all(|p| {
+            p.list(&[Directive::Worker, Directive::Child])
+                .or(p.script_src.as_ref())
+                .or_else(|| p.list(&[Directive::Default]))
+                .is_none_or(|list| {
+                    list.sources
+                        .iter()
+                        .any(|s| matches!(s, Source::Scheme(scheme) if scheme == "blob"))
+                })
+        })
     }
 
     /// eval and Function use script-src or default-src, independent of script-src-elem.
@@ -1951,4 +1968,26 @@ fn trusted_types_report_only_never_refuses() {
         &*v[0].refusal.original_policy,
         "require-trusted-types-for 'script'"
     );
+}
+
+#[test]
+fn blob_workers_require_an_explicit_scheme_in_each_effective_list() {
+    for name in ["worker-src", "child-src", "script-src", "default-src"] {
+        for value in ["", "*", "'self'", "'none'", "https:"] {
+            let rule = format!("{name} {value}; default-src blob:");
+            assert!(!Csp::parse_meta(&rule).allows_blob_worker(), "{rule}");
+        }
+        assert!(Csp::parse_meta(&format!("{name} BLOB:; default-src 'none'")).allows_blob_worker());
+    }
+    assert!(
+        Csp::parse_meta("worker-src blob:; child-src 'none'; script-src 'none'")
+            .allows_blob_worker()
+    );
+    assert!(Csp::parse_meta("child-src blob:; script-src 'none'").allows_blob_worker());
+    assert!(!Csp::parse_meta("script-src-elem blob:; script-src 'none'").allows_blob_worker());
+    let mut c = Csp::parse_meta("worker-src blob:, child-src *");
+    assert!(!c.allows_blob_worker());
+    c.retain_constraints(&Csp::parse_meta("worker-src blob:"));
+    assert!(!c.allows_blob_worker());
+    assert!(Csp::default().allows_blob_worker());
 }

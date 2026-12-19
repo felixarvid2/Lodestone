@@ -1133,3 +1133,6 @@ fn external_classic_imports_resolve_relative_to_the_script() {
         assert_eq!(console(&events), ["ok"], "{events:?}");
     });
 }
+
+#[path = "script_workers.rs"]
+mod workers;

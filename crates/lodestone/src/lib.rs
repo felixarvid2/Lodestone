@@ -2939,7 +2939,7 @@ impl View {
                 + p.subframes.pending_count()
                 + p.script
                     .as_ref()
-                    .map_or(0, script::ScriptHost::pending_loads)
+                    .map_or(0, script::ScriptHost::pending_tasks)
                 + p.subframes.pending_scripts()
         })
     }

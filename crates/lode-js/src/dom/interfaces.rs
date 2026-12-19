@@ -183,6 +183,16 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     for (tag, name) in [("audio", "HTMLAudioElement"), ("video", "HTMLVideoElement")] {
         extra_html.insert(tag, define(ctx, name, Some(&media), |_| {})?.proto);
     }
+    extra_html.insert(
+        "meta",
+        define(
+            ctx,
+            "HTMLMetaElement",
+            Some(&html_element),
+            super::reflection::meta_members,
+        )?
+        .proto,
+    );
     let script = define(
         ctx,
         "HTMLScriptElement",

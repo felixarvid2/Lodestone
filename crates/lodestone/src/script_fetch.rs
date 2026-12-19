@@ -113,6 +113,67 @@ impl ScriptFetch {
         self.blobs.clone()
     }
 
+    pub(crate) fn attach_workers(
+        &self,
+        js: &mut lode_js::JsContext,
+    ) -> Result<(), lode_js::JsError> {
+        let hub = Arc::downgrade(&self.hub);
+        js.attach_workers(
+            self.hub.workers.clone(),
+            Arc::new(move || {
+                if let Some(hub) = hub.upgrade() {
+                    hub.wake();
+                }
+            }),
+        )
+    }
+
+    /// Resolve only in this generation's blob store. Never dispatch a network
+    /// request or infer the caller's authority from the URL's embedded origin.
+    pub(crate) fn worker_source(
+        &self,
+        document: &Url,
+        raw: &str,
+        policy: &Csp,
+    ) -> Option<lode_js::dom::workers::Source> {
+        if self.origin.is_opaque() || !policy.allows_blob_worker() {
+            return None;
+        }
+        let mut url = Url::parse(raw).ok()?;
+        if url.scheme() != "blob" {
+            return None;
+        }
+        url.set_fragment(None);
+        if self.resource_policy.as_ref().is_some_and(|p| {
+            p.resource_request(&ResourceRequest {
+                destination: Destination::Script,
+                url: url.clone(),
+                document_url: document.clone(),
+                initiator: self.origin.clone(),
+                redirected: false,
+                mode: RequestMode::SameOrigin,
+            }) != ResourceDecision::Allow
+        }) {
+            return None;
+        }
+        let entry = self.blobs.lock().ok()?.resolve(&url, &self.origin)?;
+        if entry.bytes.len() > lode_js::Limits::default().max_source_bytes
+            || !lode_net::sniff::mime_essence(&entry.content_type)
+                .is_some_and(|s| crate::script::is_javascript_type(&s))
+        {
+            return None;
+        }
+        let bytes = entry
+            .bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(&entry.bytes);
+        Some(lode_js::dom::workers::Source {
+            text: std::str::from_utf8(bytes).ok()?.to_owned(),
+            origin: self.origin.ascii_serialization(),
+            eval: policy.allows_eval() && !policy.requires_trusted_types(),
+        })
+    }
+
     /// The `blob:` fetch `id` of `url`, resolved now: the store's entry for this document's
     /// origin, or a network error (revoked, unknown, foreign, over the response cap).
     fn deliver_blob(&self, id: u64, url: &Url) -> Completion {
@@ -476,6 +537,28 @@ mod tests {
             Origin::of(&page),
             ReferrerPolicy::default(),
         )
+    }
+
+    #[test]
+    fn worker_source_checks_exact_store_revocation_and_byte_limit() {
+        let mock = Arc::new(MockFetcher::new());
+        let page = Url::parse(PAGE).unwrap();
+        let creator = host(&mock);
+        let sibling = host(&mock);
+        let policy = Csp::parse_meta("worker-src blob:");
+        let limit = lode_js::Limits::default().max_source_bytes;
+        for n in [limit, limit + 1] {
+            let url = creator
+                .create_object_url(vec![b' '; n], "application/javascript;charset=utf-8")
+                .unwrap();
+            assert!(sibling.worker_source(&page, &url, &policy).is_none());
+            assert_eq!(
+                creator.worker_source(&page, &url, &policy).is_some(),
+                n == limit
+            );
+            creator.revoke_object_url(&url);
+            assert!(creator.worker_source(&page, &url, &policy).is_none());
+        }
     }
 
     fn post(body: Vec<u8>, content_type: String) -> Request {

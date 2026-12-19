@@ -1,43 +1,46 @@
 # Dedicated workers
 
-Design for part 18. No worker constructor or new permission is enabled by this document.
+Part 18 implements classic dedicated workers for document-owned blob URLs.
+Scripting must be enabled. The page binding installs lazily. It supports
+`new Worker(url)`, the default options, message and error handlers, listeners,
+`postMessage(value)` and `terminate()`. Unsupported options and non-blob
+schemes throw synchronously.
 
 ## Owner and lifetime
 
-Start with classic dedicated workers and a single owner document. A view keeps a
-bounded queue of tasks identified by document generation and worker id. The owner
-reserves a slot before scheduling startup. A new document never inherits a used id
-with a live route. Queued work holds no reference to a view, DOM node or JS object.
-The host checks both ids on dispatch and again on delivery.
+Each document context owns a private table of monotonically numbered routes.
+The route itself identifies the document generation. A fresh document cannot
+look up an old pipe. The view and its frames share counters on their wake hub.
+One sleeping thread per admitted worker runs a new Boa event loop with its own
+microtask queue. No network thread waits for worker scripts. The host rotates
+through the document's routes, taking one startup or reply at a time. Busy
+workers schedule a 5 ms pump fallback, and a response wakes the view directly.
+Idle workers do not hold page load open.
 
-Create a fresh JS context on its owning thread with a private job queue. Install a
-small worker global with messaging, close and event handling. Do not install page
-bindings, cookies, navigation, storage, fetch, dynamic imports, importScripts or
-nested workers. Disable string compilation if the inherited policy blocks eval.
-Pass only validated owned clone data between contexts. Reject transfer lists,
-unsupported values and shared memory before enqueueing. Do not call into a page
-while holding the message queue or the blob store lock.
+The worker global provides `self`, the creator's serialized `origin`, message
+listeners, `onmessage`, `postMessage`, `close` and microtasks. There is no DOM,
+page storage, network host, timer service, nested worker or module resolver.
+An uncaught worker failure ends that worker and delivers a generic error.
+Termination and document teardown invalidate the route and discard its queues
+without joining a thread. Closing from the worker preserves already posted
+replies. The worker releases its reservation after dropping the context,
+including on an unwind. A failed startup returns its reservation as well.
 
-Termination marks the route dead synchronously. Discard its pending work, wake
-the executor and release its reservation once the context has been dropped.
-A worker calling close may finish its current turn. On navigation, frame removal,
-context poisoning or view destruction invalidate all affected routes, including
-pending startups. Never wait for page code to cooperate with teardown on the UI
-thread. A worker panic poisons that worker and drops its queue.
+## Limits
 
-## Proposed limits
-
-Count starting and stopping workers as live. Allow at most four per view across
-all frames. Apply the tighter of the creator's script limits and the defaults of
-`lode_js::Limits` to parsing and every turn, including drained jobs. Require a
-finite deadline of at most one second. A view rotates through ready workers,
-one task per worker per round. Bound source bytes at 1 MiB per worker, with the
-document blob store's own quotas still enforced. Allow 64 queued messages and
-1 MiB of serialized messages in aggregate per view, both directions combined.
-Charge by encoded size before copying or allocating an input buffer. Release
-the charge on delivery, cancellation or failure. Reject overflow without
-evicting existing messages. Bound clone traversal by the existing node, depth
-and byte limits even for cycles and repeated references.
+- Four live workers per view across frames, including starting and stopping
+  workers. Each executor requests a 64 MiB stack. Up to 1024 message listeners
+  per worker. The URL uses the existing 16 KiB URL bound.
+- 1 MiB UTF-8 source, checked before decoding. Each turn, including its
+  microtasks, uses the tighter of the creator's limits and the defaults of
+  `lode_js::Limits` with a finite deadline capped at one second.
+- 64 queued messages and 1 MiB of clone data across the entire view in both
+  directions combined. The sender reserves space before following getters
+  and returns unused space immediately. Delivery, cancellation and errors
+  return the charge. The existing clone graph limits are 64 KiB per message,
+  2048 entries and 64 levels. The graph contains owned data and indices.
+  BigInts cross as hexadecimal digits. Transfer lists and shared memory
+  are unsupported.
 
 Boa's interrupt checks cannot guarantee a heap ceiling or interrupt every native
 operation. These budgets do not replace the renderer sandbox required by D12.

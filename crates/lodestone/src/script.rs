@@ -872,6 +872,7 @@ impl ScriptHost {
 
     /// Gives up every script and module fetch of the page.
     pub(crate) fn cancel_loads(&mut self, doc: &mut Document) {
+        self.cancel_workers();
         if let Some(loader) = &mut self.loader {
             loader.cancel(doc);
         }
@@ -881,6 +882,24 @@ impl ScriptHost {
             }
         }
         self.deferred.clear();
+    }
+
+    /// Worker tasks keep the pump active without delaying the load event.
+    pub(crate) fn pending_tasks(&self) -> usize {
+        self.pending_loads() + usize::from(self.worker_delay().is_some())
+    }
+
+    fn worker_delay(&self) -> Option<Duration> {
+        if self.disabled {
+            return None;
+        }
+        self.el.as_ref()?.js().worker_delay()
+    }
+
+    fn cancel_workers(&self) {
+        if let Some(el) = &self.el {
+            el.js().cancel_workers();
+        }
     }
 
     /// Script and module loads that have not finished.
@@ -893,10 +912,14 @@ impl ScriptHost {
     pub(crate) fn load_deadline(&self) -> Option<Instant> {
         let a = self.loader.as_ref().and_then(Loader::deadline);
         let b = self.modules.as_ref().and_then(Modules::deadline);
-        match (a, b) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [
+            a,
+            b,
+            self.worker_delay().map(|delay| Instant::now() + delay),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn report_blocked_modules(&mut self) {
@@ -1010,6 +1033,20 @@ impl ScriptHost {
                     request.finish(loaded)
                 }
                 self.run_task(doc, false, "", EventLoop::resume_imports);
+            } else if self.worker_delay().is_some() {
+                use lode_js::dom::workers::Step;
+                let policy = self.refresh_policy(doc);
+                let Some(el) = self.el.as_ref() else { break };
+                let step = el.js().poll_workers(|url| {
+                    self.fetch
+                        .as_ref()?
+                        .worker_source(&self.url()?, url, &policy)
+                });
+                match step {
+                    Step::Idle => break,
+                    Step::Started => continue,
+                    Step::Deliver => self.run_task(doc, false, "", EventLoop::deliver_worker),
+                }
             } else {
                 break;
             }
@@ -1115,7 +1152,10 @@ impl ScriptHost {
                 .and_then(|()| el.js_mut().attach_document(self.cell.clone()))
                 .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()))
                 .and_then(|()| match &self.fetch {
-                    Some(host) => el.js_mut().attach_fetch(host.clone()),
+                    Some(host) => el
+                        .js_mut()
+                        .attach_fetch(host.clone())
+                        .and_then(|()| host.attach_workers(el.js_mut())),
                     None => Ok(()),
                 })
                 .and_then(|()| match &self.storage {
@@ -1209,6 +1249,7 @@ impl ScriptHost {
             Ok(TaskReport { result, .. }) => result,
             Err(QueueError::Poisoned | _) => {
                 self.disabled = true;
+                self.cancel_workers();
                 return;
             }
         };
@@ -1261,6 +1302,7 @@ impl ScriptHost {
             match runaway {
                 Some(why) => {
                     self.disabled = true;
+                    self.cancel_workers();
                     report(
                         &self.out,
                         format!("script stopped: {why}; scripting is disabled for this page"),
@@ -1268,6 +1310,7 @@ impl ScriptHost {
                 }
                 None if poisoned => {
                     self.disabled = true;
+                    self.cancel_workers();
                     report(
                         &self.out,
                         format!("script stopped: {e}; scripting is disabled for this page"),
@@ -1321,6 +1364,7 @@ impl ScriptHost {
     fn check_budget(&mut self) {
         if !self.disabled && self.spent > MAX_PAGE_SCRIPT_TIME {
             self.disabled = true;
+            self.cancel_workers();
             self.out.error(format!(
                 "script stopped: the page used up its script time budget of {} s; scripting is \
                  disabled for this page",

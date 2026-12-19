@@ -94,6 +94,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             (&global, "MessageEvent", lazy::HIDDEN),
         ],
     )?;
+    ctx.insert_data(crate::dom::workers::Messages(ensure.clone()));
     lazy::delivery(ctx, DELIVER, ensure)
 }
 

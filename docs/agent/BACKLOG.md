@@ -3133,13 +3133,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 
 ## Engine work, part 18 (Claude sessions)
 
-- [ ] (claude session) Worker support and `blob:` workers (separate from part 17).
-  The execution, lifetime and isolation proposal is in `docs/design/DEDICATED_WORKERS.md`. The engine
-  currently has no dedicated, module or shared workers, `importScripts` or CSP `worker-src`.
-  Resolve a `blob:` worker only in its creator's store, preserve the creator's origin
-  (opaque stays opaque) and inherit its CSP. Apply `worker-src` -> `child-src` ->
-  `script-src` -> `default-src` with `blob:` only by explicit scheme source. Test a
-  revoked, foreign or forged URL firing an error event without running any code.
+- [x] (claude session) Classic dedicated workers from document-owned `blob:` URLs.
+  See `docs/design/DEDICATED_WORKERS.md`. Startup resolves the creator's store
+  and checks its origin and current enforced CSP, including explicit scheme
+  permission and the worker directive fallback chain. Revoked, foreign and forged
+  URLs produce one asynchronous error. Network, shared and module workers
+  and `importScripts` remain outside this scope.
 
 - [x] (claude session) Release node wrappers retained after an uncaught exception
   crosses a JavaScript call frame in Boa 0.22. See the pin test in `JS_GATE.md`.

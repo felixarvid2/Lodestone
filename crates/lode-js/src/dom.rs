@@ -142,6 +142,7 @@ pub use trusted::{
 };
 pub(crate) mod web;
 pub mod windows;
+pub mod workers;
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;
