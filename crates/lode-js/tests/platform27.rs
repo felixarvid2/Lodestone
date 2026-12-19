@@ -860,6 +860,23 @@ fn xpath_expanded_names_attributes_functions_and_order() {
 }
 
 #[test]
+fn web36_table_span_parsing() {
+    check(
+        r###"
+const cell=d.createElement("th");
+cell.setAttribute("rowspan","\u00a012");
+cell.setAttribute("colspan","\v9");
+ok(cell.rowSpan===1&&cell.colSpan===1,"non-HTML whitespace");
+cell.setAttribute("rowspan"," \t+0x");
+cell.setAttribute("colspan","\n+1234px");
+ok(cell.rowSpan===0&&cell.colSpan===1000,"prefixes");
+cell.setAttribute("rowspan","-12");
+ok(cell.rowSpan===1,"negative");
+"###,
+    );
+}
+
+#[test]
 fn regression_observer_thresholds() {
     check(
         r###"
