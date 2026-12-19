@@ -187,6 +187,8 @@ mod iframes_selection;
 mod image_documents;
 #[path = "image_orientation.rs"]
 mod image_orientation;
+#[path = "image_url_sources.rs"]
+mod image_url_sources;
 #[path = "images.rs"]
 mod images;
 #[path = "incremental_relayout.rs"]

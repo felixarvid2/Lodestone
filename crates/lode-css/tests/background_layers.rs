@@ -639,11 +639,13 @@ fn invalid_url_values_are_rejected() {
 }
 
 #[test]
-fn url_values_reset_and_mask_image_stays_invalid() {
+fn url_values_reset_and_mask_image_takes_urls() {
     let s = one("background-image: url(a.png); background-image: none");
     assert!(urls(&s).iter().all(Option::is_none));
     let s = one("background-image: url(a.png); background-image: initial");
     assert!(urls(&s).iter().all(Option::is_none));
     let s = one("mask-image: url(a.png)");
-    assert!(s.mask.is_empty());
+    assert_eq!(s.mask.len(), 1);
+    assert_eq!(s.mask[0].url.as_deref(), Some("a.png"));
+    assert!(s.mask[0].image.is_none());
 }

@@ -371,8 +371,9 @@ fn opacity_applies_to_the_border_image() {
 }
 
 #[test]
-fn invalid_source_keeps_the_border_style() {
-    // `url()` is invalid, so the green border stays.
+fn unloaded_url_source_keeps_the_border_style() {
+    // A `url()` whose image is not loaded (here there is no fetcher) paints nothing, so the
+    // green border stays.
     let f = frame("border:20px solid #0f0;border-image:url(a.png) 20");
     at(&f, 25, 50, LIME);
     let f = frame("border:20px solid #0f0;border-image-source:url(a.png)");

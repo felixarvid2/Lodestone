@@ -3,19 +3,20 @@
 //!
 //! Every property is a comma-separated list with one entry per mask layer, at most
 //! [`crate::MAX_BACKGROUND_LAYERS`], parsed with the background layer code (positions, sizes,
-//! repeat styles and boxes mean the same). Deliberate limits: Lodestone loads no images, so a
-//! `mask-image` is `none` or a gradient; `url()` (an image, or a reference to an SVG `<mask>`)
-//! makes the declaration invalid, as do `image()`, `cross-fade()` and the like. The SVG boxes
-//! (`fill-box`, `stroke-box`, `view-box`) and `margin-box` are invalid for `mask-origin` and
-//! `mask-clip`. The `mask-border-*` properties and `mask-type` are not supported; the `mask`
-//! shorthand therefore does not reset them. The `-webkit-mask-*` aliases are not supported.
+//! repeat styles and boxes mean the same). A `mask-image` layer is `none`, a gradient or a
+//! `url()` (an image; no SVG `<mask>` reference); `image()`, `cross-fade()`, `image-set()` and
+//! the like make the declaration invalid. The SVG boxes (`fill-box`, `stroke-box`, `view-box`)
+//! and `margin-box` are invalid for `mask-origin` and `mask-clip`. The `mask-border-*`
+//! properties and `mask-type` are not supported; the `mask` shorthand therefore does not reset
+//! them. The `-webkit-mask-*` aliases are not supported.
 
 use crate::background::{
     self, SpecBgSize, SpecDim, box_keyword, ident_lc, is_position_token, is_size_token, layers_of,
-    parse_repeat_layer, parse_size_layer, repeat_style,
+    parse_repeat_layer, parse_size_layer, repeat_style, url_at,
 };
+use crate::border_image::SpecSource;
 use crate::gradient::{
-    SpecAxis, SpecGradient, SpecPoint, is_gradient_function, parse_gradient_call, parse_position,
+    SpecAxis, SpecPoint, is_gradient_function, parse_gradient_call, parse_position,
 };
 use crate::tokenizer::Token;
 use crate::{BackgroundBox, BackgroundRepeat, BackgroundRepeatStyle, MaskComposite, MaskMode};
@@ -69,9 +70,21 @@ pub(crate) fn parse_clip(toks: &[Token]) -> Option<Vec<Option<BackgroundBox>>> {
         .collect()
 }
 
-/// `mask-image`: `none` or a gradient per layer (no `url()`).
-pub(crate) fn parse_image(toks: &[Token]) -> Option<Vec<Option<SpecGradient>>> {
-    crate::gradient::parse_background_image(toks)
+/// `mask-image`: `none`, a gradient or a `url()` per layer.
+pub(crate) fn parse_image(toks: &[Token]) -> Option<Vec<Option<SpecSource>>> {
+    layers_of(toks)?
+        .into_iter()
+        .map(|l| match l {
+            [Token::Ident(i)] if i.eq_ignore_ascii_case("none") => Some(None),
+            _ => {
+                if let Some((u, end)) = url_at(l, 0) {
+                    return (end == l.len()).then_some(Some(SpecSource::Url(u)));
+                }
+                let (g, end) = parse_gradient_call(l, 0)?;
+                (end == l.len()).then_some(Some(SpecSource::Gradient(g)))
+            }
+        })
+        .collect()
 }
 
 /// `mask-position`.
@@ -81,7 +94,7 @@ pub(crate) fn parse_position_list(toks: &[Token]) -> Option<Vec<SpecPoint>> {
 
 /// One layer of the `mask` shorthand.
 pub(crate) struct Layer {
-    pub(crate) image: Option<SpecGradient>,
+    pub(crate) image: Option<SpecSource>,
     pub(crate) position: SpecPoint,
     pub(crate) size: SpecBgSize,
     pub(crate) repeat: BackgroundRepeat,
@@ -91,11 +104,12 @@ pub(crate) struct Layer {
     pub(crate) composite: MaskComposite,
 }
 
-/// `<mask-layer>` parts in any order, each at most once: `none` or a gradient, `<position>
-/// [ / <size> ]?`, `<repeat-style>`, one or two boxes (one sets origin and clip, two set
-/// origin then clip) or `no-clip` (which sets the clip only), a compositing operator and a mode.
+/// `<mask-layer>` parts in any order, each at most once: `none`, a gradient or a `url()`,
+/// `<position> [ / <size> ]?`, `<repeat-style>`, one or two boxes (one sets origin and clip, two
+/// set origin then clip) or `no-clip` (which sets the clip only), a compositing operator and a
+/// mode.
 fn parse_layer(toks: &[Token]) -> Option<Layer> {
-    let mut image: Option<Option<SpecGradient>> = None;
+    let mut image: Option<Option<SpecSource>> = None;
     let mut position: Option<SpecPoint> = None;
     let mut size: Option<SpecBgSize> = None;
     let mut repeat: Option<BackgroundRepeat> = None;
@@ -113,7 +127,15 @@ fn parse_layer(toks: &[Token]) -> Option<Layer> {
                     return None;
                 }
                 let (g, end) = parse_gradient_call(toks, i)?;
-                image = Some(Some(g));
+                image = Some(Some(SpecSource::Gradient(g)));
+                i = end;
+            }
+            Token::Function(_) | Token::Url(_) if url_at(toks, i).is_some() => {
+                if image.is_some() {
+                    return None;
+                }
+                let (u, end) = url_at(toks, i)?;
+                image = Some(Some(SpecSource::Url(u)));
                 i = end;
             }
             _ if word.as_deref() == Some("none") => {
@@ -186,7 +208,7 @@ fn parse_layer(toks: &[Token]) -> Option<Layer> {
                     i = end;
                 }
             }
-            // `url()`, other functions and unknown words.
+            // Other functions and unknown words.
             _ => return None,
         }
     }

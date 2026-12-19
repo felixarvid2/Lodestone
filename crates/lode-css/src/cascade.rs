@@ -608,19 +608,33 @@ fn compute_mask(
         }
     }
     let pm = &parent.mask;
-    let images: Vec<Option<Gradient>> = mask_list(
+    // Each layer's image: its gradient, or the URL of an image reference.
+    type MaskImage = (Option<Gradient>, Option<std::sync::Arc<str>>);
+    let images: Vec<MaskImage> = mask_list(
         cascaded,
         Prop::MaskImage,
-        || pm.iter().map(|l| l.image.clone()).collect(),
+        || {
+            pm.iter()
+                .map(|l| (l.image.clone(), l.url.clone()))
+                .collect()
+        },
         |v| match v {
-            Value::BackgroundImage(l) => l
+            Value::MaskImage(l) => l
                 .iter()
-                .map(|g| g.as_ref().map(|g| g.compute(ctx, color, dark)))
+                .map(|s| match s {
+                    None => (None, None),
+                    Some(crate::border_image::SpecSource::Gradient(g)) => {
+                        (Some(g.compute(ctx, color, dark)), None)
+                    }
+                    Some(crate::border_image::SpecSource::Url(u)) => {
+                        (None, Some(std::sync::Arc::from(u.as_str())))
+                    }
+                })
                 .collect(),
             _ => Vec::new(),
         },
     );
-    if images.iter().all(Option::is_none) {
+    if images.iter().all(|(g, u)| g.is_none() && u.is_none()) {
         return Vec::new();
     }
     let modes = mask_list(
@@ -707,8 +721,9 @@ fn compute_mask(
     images
         .into_iter()
         .enumerate()
-        .map(|(i, image)| MaskLayerStyle {
+        .map(|(i, (image, url))| MaskLayerStyle {
             image,
+            url,
             mode: at(&modes, i, MaskMode::MatchSource),
             size: at(
                 &sizes,
@@ -937,10 +952,17 @@ fn compute_border_image(
 ) -> BorderImage {
     let mut b = BorderImage::default();
     match act(cascaded, Prop::BorderImageSource) {
-        Act::Inherit => b.source = parent.border_image.source.clone(),
-        Act::Value(Value::BorderImageSource(g)) => {
-            b.source = g.as_ref().map(|g| g.compute(ctx, color, dark));
+        Act::Inherit => {
+            b.source = parent.border_image.source.clone();
+            b.source_url = parent.border_image.source_url.clone();
         }
+        Act::Value(Value::BorderImageSource(s)) => match s {
+            Some(crate::border_image::SpecSource::Gradient(g)) => {
+                b.source = Some(g.compute(ctx, color, dark));
+            }
+            Some(crate::border_image::SpecSource::Url(u)) => b.source_url = Some(u.as_str().into()),
+            None => {}
+        },
         _ => {}
     }
     match act(cascaded, Prop::BorderImageSlice) {

@@ -58,6 +58,22 @@ fn backgrounds_keep_layer_order_and_url_quoting() {
     );
 }
 #[test]
+fn url_image_sources_serialize_as_urls() {
+    check(
+        r#"border-image-source: url('pic.png');
+        mask-image: url("m.png"), none, linear-gradient(#000,#fff);
+        mask-size: contain"#,
+        &[
+            ("border-image-source", r#"url("pic.png")"#),
+            (
+                "mask-image",
+                r#"url("m.png"), none, linear-gradient(rgb(0, 0, 0), rgb(255, 255, 255))"#,
+            ),
+            ("mask-size", "contain, contain, contain"),
+        ],
+    );
+}
+#[test]
 fn shadows_and_filter_lists_keep_current_color() {
     check("color:blue;box-shadow:inset 1px 2px 3px -4px, red 5px 6px;text-shadow:1px -2px;
         filter:blur(3px) contrast(75%) brightness(1.5) hue-rotate(.5turn) grayscale(10%) invert(.25) opacity(.5) saturate(2) sepia(1) drop-shadow(4px 5px);",&[

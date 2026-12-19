@@ -2457,8 +2457,13 @@ pub enum BorderImageRepeat {
 /// bottom, left order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BorderImage {
-    /// `border-image-source`; `None` is `none`. Gradients are the only image type.
+    /// `border-image-source`: the gradient, if the source is a gradient. `None` is `none` or a
+    /// `url()` (see [`BorderImage::source_url`]).
     pub source: Option<Gradient>,
+    /// `border-image-source`: the `url()` when the source is an image reference (the URL as
+    /// written, resolved against the sheet's base URL when it had one). Never set together
+    /// with [`BorderImage::source`].
+    pub source_url: Option<std::sync::Arc<str>>,
     pub slice: [BorderImageSlice; 4],
     /// The `fill` keyword of `border-image-slice`.
     pub fill: bool,
@@ -2471,6 +2476,7 @@ pub struct BorderImage {
 /// The initial `border-image`: `none 100% / 1 / 0 stretch`.
 static INITIAL_BORDER_IMAGE: BorderImage = BorderImage {
     source: None,
+    source_url: None,
     slice: [BorderImageSlice::Percent(100.0); 4],
     fill: false,
     width: [const { BorderImageWidth::Number(1.0) }; 4],
@@ -2565,12 +2571,16 @@ pub enum MaskComposite {
     Exclude,
 }
 
-/// One computed mask layer (CSS Masking 1 §6). Lodestone has no image sources, so the image is
-/// a gradient or `none` (a transparent black layer). The position is `percent * (area - image)
-/// + px` as for backgrounds.
+/// One computed mask layer (CSS Masking 1 §6). The image is a gradient, a `url()` image
+/// reference or `none` (a transparent black layer); at most one of `image` and `url` is set,
+/// and neither is a `none` layer. The position is `percent * (area - image) + px` as for
+/// backgrounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskLayerStyle {
     pub image: Option<Gradient>,
+    /// The `url()` of a layer whose image is an image reference (the URL as written, resolved
+    /// against the sheet's base URL when it had one); `None` for a gradient or `none`.
+    pub url: Option<std::sync::Arc<str>>,
     pub mode: MaskMode,
     pub size: BackgroundSize,
     pub position: GradientPoint,

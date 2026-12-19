@@ -7078,14 +7078,16 @@ fn mask_shorthand_parses_layers_and_resets_longhands() {
 #[test]
 fn mask_invalid_values_are_rejected() {
     for bad in [
-        "mask-image: url(a.png)",
-        "mask-image: url(\"a.png\")",
-        "mask-image: url(#m)",
-        "mask-image: none, url(a.svg#m)",
+        "mask-image: url()",
+        "mask-image: url('')",
+        "mask-image: url('a.png' x)",
+        "mask-image: url(a b.png)",
+        "mask-image: url(a.png) none",
         "mask-image: image-set(\"a.png\" 1x)",
+        "mask-image: image(\"a.png\")",
+        "mask: url(a.svg#m) url(b.svg#m)",
         "mask-image: linear-gradient(#000)",
         "mask-image: bogus",
-        "mask: url(a.svg#m) alpha",
         "mask: none none",
         "mask: no-clip border-box",
         "mask: border-box no-clip",
@@ -7123,6 +7125,41 @@ fn mask_invalid_values_are_rejected() {
     assert!(one(&format!("mask-image: {many}")).mask.is_empty());
     let many = vec![G1; 16].join(",");
     assert_eq!(one(&format!("mask-image: {many}")).mask.len(), 16);
+    // A URL over the length cap is invalid, too.
+    let long = "a".repeat(9000);
+    let s = one(&format!("mask-image: {G1}; mask-image: url({long})"));
+    assert_eq!(s.mask.len(), 1);
+    assert!(s.mask[0].image.is_some());
+}
+
+#[test]
+fn mask_image_accepts_urls() {
+    use lode_css::MaskMode as M;
+    let s = one("mask-image: url(a.png), none, url(\"b.png\")");
+    assert_eq!(s.mask.len(), 3);
+    assert_eq!(s.mask[0].url.as_deref(), Some("a.png"));
+    assert!(s.mask[0].image.is_none());
+    assert!(s.mask[1].url.is_none() && s.mask[1].image.is_none());
+    assert_eq!(s.mask[2].url.as_deref(), Some("b.png"));
+    // A `url(#id)` is an image reference as written (no SVG `<mask>` support).
+    let s = one("mask-image: url(#m)");
+    assert_eq!(s.mask[0].url.as_deref(), Some("#m"));
+    // The shorthand takes a `url()` layer too, with its other parts.
+    let s = one("mask: url(a.png) alpha 10px 20px / 30px 40px no-repeat, none");
+    assert_eq!(s.mask.len(), 2);
+    assert_eq!(s.mask[0].url.as_deref(), Some("a.png"));
+    assert_eq!(s.mask[0].mode, M::Alpha);
+    assert_eq!(
+        s.mask[0].size,
+        BackgroundSize::Dims(BackgroundSizeDim::Px(30.0), BackgroundSizeDim::Px(40.0))
+    );
+    assert!(s.mask[1].url.is_none() && s.mask[1].image.is_none());
+    // `inherit` keeps a URL layer.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "mask-image: url(m.png)")]);
+    let inh = el(&mut d, outer, "div", &[("style", "mask-image: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inh).unwrap().mask[0].url.as_deref(), Some("m.png"));
 }
 
 #[test]
@@ -7145,7 +7182,7 @@ fn mask_is_not_inherited_but_inherit_works() {
 }
 
 #[test]
-fn mask_properties_are_true_in_supports_except_urls() {
+fn mask_properties_are_true_in_supports() {
     let v = vp(800.0, 600.0);
     let red = |q: &str| {
         p_color(
@@ -7154,10 +7191,11 @@ fn mask_properties_are_true_in_supports_except_urls() {
         ) == RED
     };
     assert!(red(&format!("(mask-image: {G1})")));
+    assert!(red("(mask-image: url(a.png))"));
     assert!(red("(mask-mode: luminance)"));
     assert!(red("(mask-composite: exclude)"));
     assert!(red("(mask-clip: no-clip)"));
-    assert!(!red("(mask-image: url(a.png))"));
+    assert!(!red("(mask-image: image-set('a.png' 1x))"));
     assert!(!red("(mask-composite: xor)"));
 }
 
