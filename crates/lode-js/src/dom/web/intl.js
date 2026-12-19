@@ -231,13 +231,26 @@
     }
     class PluralRules{
         constructor(l,o={__proto__:null}){
-            put(this,PluralRules,{__proto__:null,locale:locale(l),type:choice(o.type,/^(ordinal|cardinal)$/,"cardinal")});
+            const lang=locale(l),type=choice(o.type,/^(ordinal|cardinal)$/,"cardinal");
+            const min=digits(o.minimumFractionDigits,0),max=digits(o.maximumFractionDigits,min>3?min:3);
+            if(max<min)invalid();
+            put(this,PluralRules,{__proto__:null,locale:lang,type,minimumFractionDigits:min,maximumFractionDigits:max});
         }
         select(n){
             const s=get(this,PluralRules).options;
             n=abs(+n);
-            if(s.type!=="ordinal")return n===1?"one":"other";
+            if(!P.isFinite(n))return "other";
+            n=+P.fixed(n,s.maximumFractionDigits);
+            if(s.type!=="ordinal")return !s.minimumFractionDigits&&n===1?"one":"other";
             return n%100>=11&&n%100<=13?"other":n%10===1?"one":n%10===2?"two":n%10===3?"few":"other";
+        }
+        selectRange(start,end){
+            get(this,PluralRules);
+            if(start===undefined||end===undefined)illegal();
+            const a=+start,b=+end;
+            if(a!==a||b!==b)invalid();
+            // The English plural range table always selects other.
+            return "other";
         }
     }
     class RelativeTimeFormat{
@@ -318,7 +331,11 @@
     function setup(C,action){
         def(C,"supportedLocalesOf",{__proto__:null,configurable:true,writable:true,value:supported});
         def(C.prototype,"resolvedOptions",{__proto__:null,configurable:true,writable:true,
-            value:function resolvedOptions(){return {...get(this,C).options}}});
+            value:function resolvedOptions(){
+                const s=get(this,C).options;
+                if(C===PluralRules)return {...s,pluralCategories:s.type==="ordinal"?["few","one","two","other"]:["one","other"]};
+                return {...s};
+            }});
         if(action)def(C.prototype,action,{__proto__:null,configurable:true,get(){return get(this,C).action}});
     }
     setup(NumberFormat,"format");setup(DateTimeFormat,"format");setup(Collator,"compare");

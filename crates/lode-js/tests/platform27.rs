@@ -44,6 +44,21 @@ fn created_documents_and_doctypes_are_inert() {
     );
 }
 #[test]
+fn web35_plural_ranges() {
+    check(
+        r###"
+const p=new Intl.PluralRules("en",{maximumFractionDigits:0});
+ok(p.select(1.25)==="one"&&p.selectRange(1,1)==="other","rounded");
+ok(new Intl.PluralRules("en",{minimumFractionDigits:1}).select(1)==="other","decimal");
+const categories=p.resolvedOptions().pluralCategories;
+categories.length=0;ok(p.resolvedOptions().pluralCategories.join()==="one,other","independent");
+throws("TypeError",()=>p.selectRange(1));
+throws("RangeError",()=>p.selectRange(NaN,1));
+"###,
+    );
+}
+
+#[test]
 fn move_preserves_live_selection_text_and_focus() {
     check(
         r###"
