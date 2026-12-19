@@ -49,8 +49,12 @@
 //! the view's [`Fetcher`] through `lode_net::redirect::fetch_with_redirects`. A network response
 //! must be 2xx and, if it names a type, `text/css`. Sheets are at most
 //! `limits::MAX_STYLESHEET_BYTES`, and the sheets of one page at most
-//! `limits::MAX_SUBRESOURCE_TOTAL_BYTES` together. The text is UTF-8 (a BOM is removed, bad
-//! bytes become U+FFFD); the HTTP charset and `@charset` are not used.
+//! `limits::MAX_SUBRESOURCE_TOTAL_BYTES` together. The bytes are decoded by the CSS Syntax
+//! rules (CSS Syntax 3 §3.2, see [`decode`]): a BOM, then the response's `charset` parameter (or
+//! the MIME type of a `data:` URL or blob), then a `@charset "..."` rule at the very start,
+//! then the environment encoding (the `charset` attribute of the `<link>`, else the referring
+//! document's encoding; for an `@import`, the importing sheet's encoding), then UTF-8. Unknown
+//! or malformed labels are ignored at every step.
 //!
 //! Results (text or failure) are kept per page by URL, so a restyle after a DOM mutation does
 //! not fetch again. Pending fetches are cancelled when the page is dropped (a new navigation
@@ -73,6 +77,7 @@ use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_red
 use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, ReferrerPolicy};
 use url::Url;
 
+use crate::Encoding;
 use crate::crossorigin::CrossOrigin;
 use crate::net::{
     Job, PoolPoll, PoolWait, ResourceDecision, ResourcePolicy, ResourceRequest, SubmitError,
@@ -132,7 +137,12 @@ pub(crate) enum FetchMode {
 /// A sheet that arrived, with the result of its fetch (see [`SheetCache::link_sheet`]).
 #[derive(Debug)]
 pub(crate) struct LoadedSheet {
-    pub(crate) text: Arc<str>,
+    /// The response bytes, before decoding: the text depends on the environment encoding of
+    /// each use (see [`LoadedSheet::text`]).
+    bytes: Arc<[u8]>,
+    /// The encoding the transport names: the `charset` parameter of the HTTP `Content-Type`,
+    /// the MIME type of a `data:` URL or a blob's type. `None` for `file:` sheets.
+    transport: Option<Encoding>,
     /// The URL of the response after redirects (fragment removed).
     pub(crate) final_url: Url,
     /// Whether the response is CORS-same-origin with the document URL's origin: every URL of
@@ -183,9 +193,15 @@ impl SheetResult {
 }
 
 enum SheetOutcome {
-    /// The body, the final URL, the origin-clean flag (see [`LoadedSheet::clean`]) and the
-    /// Resource Timing of the fetch.
-    Bytes(Vec<u8>, Url, bool, Box<lode_net::timing::ResourceTiming>),
+    /// The body, the final URL, the origin-clean flag (see [`LoadedSheet::clean`]), the
+    /// transport encoding (see [`LoadedSheet::transport`]) and the Resource Timing of the fetch.
+    Bytes(
+        Vec<u8>,
+        Url,
+        bool,
+        Option<Encoding>,
+        Box<lode_net::timing::ResourceTiming>,
+    ),
     Failed,
     /// The resource policy blocked the request or a redirect hop.
     Blocked,
@@ -239,6 +255,9 @@ pub(crate) struct SheetCache {
     /// The document's `blob:` URL store and its real origin, the requester of every lookup
     /// (see `lode_net::blob`); `None`: `blob:` sheets fail.
     pub(crate) blobs: Option<(lode_net::blob::SharedBlobStore, lode_net::Origin)>,
+    /// The encoding the document was decoded with: the environment encoding of its `<link>`
+    /// and `<style>` `@import` sheets when the element and the importing sheet name none.
+    pub(crate) encoding: Encoding,
     /// The `blob:` sheets each `<link>` used at the last collection: a link keeps the sheet of
     /// a URL revoked since, any other new use of a revoked URL fails.
     blob_uses: HashMap<NodeId, HashSet<Key>>,
@@ -279,6 +298,7 @@ impl SheetCache {
             wait: PoolWait::default(),
             overrides: HashMap::new(),
             blobs: None,
+            encoding: Encoding::Utf8,
             blob_uses: HashMap::new(),
         }
     }
@@ -345,7 +365,7 @@ impl SheetCache {
         self.in_flight = self.in_flight.saturating_sub(1);
         let fetched = match result.outcome {
             // The workers ran in parallel, so the page budget is checked here.
-            SheetOutcome::Bytes(bytes, final_url, clean, timing)
+            SheetOutcome::Bytes(bytes, final_url, clean, transport, timing)
                 if self.bytes.saturating_add(bytes.len() as u64)
                     <= limits::MAX_SUBRESOURCE_TOTAL_BYTES =>
             {
@@ -354,7 +374,7 @@ impl SheetCache {
                     self.timings
                         .push(crate::net::timing_record(&result.url, "link", &timing));
                 }
-                loaded(&bytes, final_url, clean)
+                loaded(&bytes, final_url, clean, transport)
             }
             SheetOutcome::Bytes(..) | SheetOutcome::Failed => Fetched::Failed,
             SheetOutcome::Blocked => {
@@ -496,6 +516,10 @@ pub(crate) struct SheetServices<'a> {
     /// The page's Content Security Policy: filters the `<style>` elements (the URL loads are
     /// checked by `policy`, which the page wraps).
     pub csp: &'a lode_net::Csp,
+    /// The encoding the referring document was decoded with: the environment encoding of the
+    /// sheets of its `<link>` elements and `<style>` `@import` rules when nothing above it
+    /// (`charset` attribute, importing sheet) applies.
+    pub document_encoding: Encoding,
 }
 
 /// The author sheets of a page, in cascade order.
@@ -651,6 +675,14 @@ fn link_key(el: &lode_dom::ElementData, base: &Url) -> Option<Key> {
     Some((url, CrossOrigin::from_attr(el.attr("crossorigin"))))
 }
 
+impl LoadedSheet {
+    /// The sheet text decoded with the environment encoding `environment` (see [`decode`]),
+    /// and the encoding that was used (the environment encoding of the sheets it imports).
+    fn text(&self, environment: Encoding) -> (Arc<str>, Encoding) {
+        decode(&self.bytes, self.transport, environment)
+    }
+}
+
 impl SheetCache {
     /// The text of the stylesheet `<link>` `node` if script in a document of origin `origin`
     /// may read it (CSSOM): the sheet has arrived, is origin-clean ([`LoadedSheet::clean`]) and
@@ -670,18 +702,20 @@ impl SheetCache {
             return None;
         }
         let key = link_key(el, base)?;
-        self.clean_text(node, &key)
+        let environment = link_environment(el, self.encoding);
+        self.clean_text(node, &key, environment)
     }
 
     /// The text of the sheet of `key` for the link `node` when that sheet arrived and is clean:
-    /// the CSSOM's replacement text if it made one for this key, else the fetched text.
-    fn clean_text(&self, node: NodeId, key: &Key) -> Option<Arc<str>> {
+    /// the CSSOM's replacement text if it made one for this key, else the fetched bytes decoded
+    /// for the link's environment encoding `environment` (see [`decode`]).
+    fn clean_text(&self, node: NodeId, key: &Key, environment: Encoding) -> Option<Arc<str>> {
         match self.results.get(key)? {
             Fetched::Text(sheet) if sheet.clean => Some(
                 self.overrides
                     .get(&node)
                     .filter(|(k, _)| k == key)
-                    .map_or_else(|| sheet.text.clone(), |(_, t)| t.clone()),
+                    .map_or_else(|| sheet.text(environment).0, |(_, t)| t.clone()),
             ),
             _ => None,
         }
@@ -767,12 +801,18 @@ impl Loader<'_, '_> {
         {
             self.cache.overrides.remove(&node);
         }
+        let environment = link_environment(el, self.services.document_encoding);
         self.link_text = self
             .cache
             .overrides
             .get(&node)
             .filter(|(k, _)| *k == (url.clone(), cors))
-            .and_then(|_| self.cache.clean_text(node, &(url.clone(), cors)));
+            .is_some()
+            .then(|| {
+                self.cache
+                    .clean_text(node, &(url.clone(), cors), environment)
+            })
+            .flatten();
         let gates = vec![MediaCondition::parse(el.attr("media").unwrap_or(""))];
         let referrer = NavReferrer {
             source: self.services.document_url.clone(),
@@ -786,6 +826,7 @@ impl Loader<'_, '_> {
             0,
             (&mut Vec::new(), &referrer),
             cors,
+            environment,
             &mut out,
         );
         self.holder = None;
@@ -802,13 +843,22 @@ impl Loader<'_, '_> {
             source: self.services.document_url.clone(),
             policy: self.services.referrer_policy,
         };
+        let environment = self.services.document_encoding;
         for import in sheet.imports() {
             let Some(target) = resolve(self.services.base_url, &import.href) else {
                 continue;
             };
             let gates = [import.media.clone()];
             let none = CrossOrigin::None;
-            self.load_sheet(&target, &gates, 1, (&mut stack, &referrer), none, &mut out);
+            self.load_sheet(
+                &target,
+                &gates,
+                1,
+                (&mut stack, &referrer),
+                none,
+                environment,
+                &mut out,
+            );
         }
         out
     }
@@ -816,6 +866,10 @@ impl Loader<'_, '_> {
     /// Loads `url`, then its imports, and appends the sheets in cascade order (imports first).
     /// `stack` holds the URLs of the import chain above, for cycle detection. A pending sheet
     /// adds nothing, and neither do its imports (they are unknown until it arrives).
+    /// `environment` is the sheet's environment encoding: the `charset` attribute of its
+    /// `<link>` (else the referring document's encoding), or the importing sheet's encoding
+    /// for an `@import`; its own imports inherit the encoding this sheet resolves to.
+    #[allow(clippy::too_many_arguments)]
     fn load_sheet(
         &mut self,
         url: &Url,
@@ -823,6 +877,7 @@ impl Loader<'_, '_> {
         depth: usize,
         (stack, referrer): (&mut Vec<Url>, &NavReferrer),
         cors: CrossOrigin,
+        environment: Encoding,
         out: &mut Vec<Stylesheet>,
     ) {
         if stack.contains(url) || self.stats.applied + self.pending_uses >= MAX_SHEETS_PER_PAGE {
@@ -849,9 +904,10 @@ impl Loader<'_, '_> {
         // `url()` and `@import` in the sheet resolve against the sheet's location: the URL of
         // its response, after redirects (CSSOM, "location").
         let base = &loaded.final_url;
+        let (fetched, encoding) = loaded.text(environment);
         let text = match self.link_text.take() {
             Some(t) if depth == 0 && loaded.clean => t,
-            _ => loaded.text.clone(),
+            _ => fetched,
         };
         let sheet = lode_css::parse_stylesheet_with_base(&text, Origin::Author, gates, Some(base));
         stack.push(url.clone());
@@ -870,8 +926,17 @@ impl Loader<'_, '_> {
                 source: url.clone(),
                 policy: self.services.referrer_policy,
             };
-            // An import of a CORS-enabled sheet is fetched in the same mode.
-            self.load_sheet(&target, &nested, depth + 1, (stack, &from_sheet), cors, out);
+            // An import of a CORS-enabled sheet is fetched in the same mode. The environment
+            // encoding of an imported sheet is the encoding of the importing sheet.
+            self.load_sheet(
+                &target,
+                &nested,
+                depth + 1,
+                (stack, &from_sheet),
+                cors,
+                encoding,
+                out,
+            );
         }
         stack.pop();
         out.push(sheet);
@@ -904,7 +969,7 @@ impl Loader<'_, '_> {
         let result = self.fetch_uncached(url, cors, referrer);
         match &result {
             Fetched::Text(t) => {
-                self.cache.bytes += t.text.len() as u64;
+                self.cache.bytes += t.bytes.len() as u64;
             }
             Fetched::Blocked => self.cache.blocked.push(url.clone()),
             Fetched::Failed => {}
@@ -938,20 +1003,25 @@ impl Loader<'_, '_> {
         if !policy_allows(policy, (doc, &initiator), &fetch_url, false, cors) {
             return Fetched::Blocked;
         }
-        let (bytes, final_url, clean, timing) = match fetch_url.scheme() {
+        let (bytes, final_url, clean, transport, timing) = match fetch_url.scheme() {
             // Fetch: a `data:` response is basic (same-origin), so the sheet is clean.
+            // The `charset` parameter of its MIME type is the transport encoding.
             "data" => {
                 match lode_net::data_url::decode_data_url(&fetch_url, limits::MAX_STYLESHEET_BYTES)
                 {
-                    Ok(d) => (d.body, fetch_url.clone(), true, None),
+                    Ok(d) => {
+                        let transport = d.mime.parameter("charset").and_then(Encoding::from_label);
+                        (d.body, fetch_url.clone(), true, transport, None)
+                    }
                     Err(_) => return Fetched::Failed,
                 }
             }
             // A `file:` response has no CORS headers: a CORS-enabled request for it fails.
-            // `file:` origins are opaque: the sheet is never clean (fail closed).
+            // `file:` origins are opaque: the sheet is never clean (fail closed). No header,
+            // so no transport encoding either.
             "file" if self.services.allow_file && !cors.is_cors() => {
                 match lode_net::file::read_file(&fetch_url, limits::MAX_STYLESHEET_BYTES) {
-                    Ok(b) => (b, fetch_url.clone(), false, None),
+                    Ok(b) => (b, fetch_url.clone(), false, None, None),
                     Err(_) => return Fetched::Failed,
                 }
             }
@@ -968,7 +1038,9 @@ impl Loader<'_, '_> {
                     Some(remaining),
                     (CancelToken::new(), referrer, cors),
                 ) {
-                    Ok((b, final_url, clean, timing)) => (b, final_url, clean, Some(timing)),
+                    Ok((b, final_url, clean, transport, timing)) => {
+                        (b, final_url, clean, transport, Some(timing))
+                    }
                     Err(true) => return Fetched::Blocked,
                     Err(false) => return Fetched::Failed,
                 }
@@ -986,7 +1058,7 @@ impl Loader<'_, '_> {
                 .timings
                 .push(crate::net::timing_record(url, "link", &timing));
         }
-        loaded(&bytes, final_url, clean)
+        loaded(&bytes, final_url, clean, transport)
     }
 }
 
@@ -1016,15 +1088,17 @@ impl Loader<'_, '_> {
         {
             return Fetched::Failed;
         }
-        loaded(&entry.bytes, url.clone(), true)
+        let transport = content_type.and_then(crate::net::charset_from_content_type);
+        loaded(&entry.bytes, url.clone(), true, transport)
     }
 }
 
-/// A [`Fetched::Text`] from the response bytes.
-fn loaded(bytes: &[u8], mut final_url: Url, clean: bool) -> Fetched {
+/// A [`Fetched::Text`] from the response bytes, with the encoding its transport names.
+fn loaded(bytes: &[u8], mut final_url: Url, clean: bool, transport: Option<Encoding>) -> Fetched {
     final_url.set_fragment(None);
     Fetched::Text(Arc::new(LoadedSheet {
-        text: decode(bytes),
+        bytes: Arc::from(bytes),
+        transport,
         final_url,
         clean,
     }))
@@ -1086,8 +1160,8 @@ fn sheet_job(
                 None,
                 (cancel.clone(), &referrer, cors),
             ) {
-                Ok((bytes, final_url, clean, timing)) => {
-                    SheetOutcome::Bytes(bytes, final_url, clean, timing)
+                Ok((bytes, final_url, clean, transport, timing)) => {
+                    SheetOutcome::Bytes(bytes, final_url, clean, transport, timing)
                 }
                 Err(true) => SheetOutcome::Blocked,
                 Err(false) => SheetOutcome::Failed,
@@ -1170,18 +1244,78 @@ fn fetch_network_body(
                 .iter()
                 .chain([&response.url])
                 .all(|u| lode_net::Origin::of(u) == *initiator));
+    // The `charset` parameter of the response's Content-Type is the transport encoding (CSS
+    // Syntax "decode"); malformed, unknown or missing labels give none.
+    let transport = response
+        .content_type()
+        .and_then(crate::net::charset_from_content_type);
     let body = response.read_body().map_err(|_| false)?;
     let timing = Box::new(response.timing().clone());
-    Ok((body, response.url, clean, timing))
+    Ok((body, response.url, clean, transport, timing))
 }
 
-/// The body, final URL, origin-clean flag and Resource Timing of a network sheet.
-type NetworkSheet = (Vec<u8>, Url, bool, Box<lode_net::timing::ResourceTiming>);
+/// The body, final URL, origin-clean flag, transport encoding and Resource Timing of a
+/// network sheet.
+type NetworkSheet = (
+    Vec<u8>,
+    Url,
+    bool,
+    Option<Encoding>,
+    Box<lode_net::timing::ResourceTiming>,
+);
 
-/// Sheet bytes as text: UTF-8 without a BOM, bad sequences replaced.
-fn decode(bytes: &[u8]) -> Arc<str> {
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    Arc::from(String::from_utf8_lossy(bytes).as_ref())
+/// The bytes `@charset` lookahead reads (CSS Syntax "decode").
+const CHARSET_SCAN_BYTES: usize = 1024;
+
+/// The encoding a `@charset "...";` rule names at the very start of `bytes` (CSS Syntax 3
+/// §3.2 "decode"): the exact bytes `@charset "` (one space, one quote, case-sensitive), an
+/// ASCII label, then `";`, all within the first [`CHARSET_SCAN_BYTES`] bytes. A UTF-16 label
+/// means UTF-8 (the spec treats such a stream as ASCII-compatible). `None` for anything else.
+fn charset_rule(bytes: &[u8]) -> Option<Encoding> {
+    let head = &bytes[..bytes.len().min(CHARSET_SCAN_BYTES)];
+    let rest = head.strip_prefix(b"@charset \"")?;
+    let end = rest.windows(2).position(|w| w == b"\";")?;
+    // A label is ASCII; any other byte makes it invalid.
+    let label = std::str::from_utf8(&rest[..end]).ok()?;
+    match Encoding::from_label(label)? {
+        Encoding::Utf16Le | Encoding::Utf16Be => Some(Encoding::Utf8),
+        e => Some(e),
+    }
+}
+
+/// Decodes sheet bytes by the CSS Syntax fallback rules (CSS Syntax 3 §3.2): a BOM (UTF-8,
+/// UTF-16LE or UTF-16BE, removed from the text), then `transport` (the `charset` parameter of
+/// an HTTP Content-Type, a `data:` URL's MIME type or a blob's type), then a `@charset "..."`
+/// rule at the very start ([`charset_rule`]), then `environment` (the `charset` attribute of
+/// the `<link>`, the importing sheet's encoding or the referring document's encoding, which is
+/// UTF-8 for a document loaded from text), then UTF-8. Never fails: malformed input becomes
+/// U+FFFD. Returns the text and the encoding that was used.
+fn decode(
+    bytes: &[u8],
+    transport: Option<Encoding>,
+    environment: Encoding,
+) -> (Arc<str>, Encoding) {
+    let (bom, bom_len) = match bytes {
+        [0xEF, 0xBB, 0xBF, ..] => (Some(Encoding::Utf8), 3),
+        [0xFF, 0xFE, ..] => (Some(Encoding::Utf16Le), 2),
+        [0xFE, 0xFF, ..] => (Some(Encoding::Utf16Be), 2),
+        _ => (None, 0),
+    };
+    let encoding = bom
+        .or(transport)
+        .or_else(|| charset_rule(bytes))
+        .unwrap_or(environment);
+    let text = lode_html::encoding::decode_as(&bytes[bom_len..], encoding);
+    (Arc::from(text), encoding)
+}
+
+/// The environment encoding of the sheet of `<link>` element `el` when the referring document
+/// was decoded with `document` (HTML: the `charset` attribute when it is a valid encoding
+/// label, else the document's encoding).
+fn link_environment(el: &lode_dom::ElementData, document: Encoding) -> Encoding {
+    el.attr("charset")
+        .and_then(Encoding::from_label)
+        .unwrap_or(document)
 }
 
 #[cfg(test)]
@@ -1322,9 +1456,128 @@ mod tests {
     }
 
     #[test]
-    fn decode_removes_the_bom_and_replaces_bad_bytes() {
-        assert_eq!(&*decode(b"\xEF\xBB\xBFa{}"), "a{}");
-        assert_eq!(&*decode(b"a\xFF{}"), "a\u{FFFD}{}");
+    fn decode_follows_the_css_syntax_precedence() {
+        let w = Encoding::Windows1252;
+        let u = Encoding::Utf8;
+        // The environment encoding applies when nothing above it does.
+        let (text, enc) = decode(b"a\xE9{}", None, w);
+        assert_eq!(enc, w);
+        assert_eq!(&*text, "a\u{e9}{}");
+        let (text, enc) = decode(b"a\xFF{}", None, u);
+        assert_eq!(enc, u);
+        assert_eq!(&*text, "a\u{FFFD}{}");
+        // The transport encoding wins over @charset and the environment.
+        let bytes = b"@charset \"utf-8\";a\xE9{}";
+        assert_eq!(decode(bytes, Some(w), u).1, w);
+        assert_eq!(
+            &*decode(bytes, Some(w), u).0,
+            "@charset \"utf-8\";a\u{e9}{}"
+        );
+        // @charset at the very start wins over the environment; its rule stays in the text
+        // (the parser skips @charset rules).
+        assert_eq!(decode(bytes, None, u).1, u);
+        let bytes = b"@charset \"windows-1252\";a\xE9{}";
+        let (text, enc) = decode(bytes, None, u);
+        assert_eq!(enc, w);
+        assert_eq!(&*text, "@charset \"windows-1252\";a\u{e9}{}");
+        // A UTF-16 label in @charset means UTF-8.
+        for label in ["utf-16le", "utf-16be", "utf-16", "ucs-2"] {
+            let css = format!("@charset \"{label}\";caf\u{e9}{{}}");
+            let (text, enc) = decode(css.as_bytes(), None, w);
+            assert_eq!(enc, u, "{label}");
+            assert_eq!(&*text, css, "{label}");
+        }
+        // A BOM wins over the transport encoding, the environment and @charset, and is removed.
+        let mut utf8 = vec![0xEF, 0xBB, 0xBF];
+        utf8.extend_from_slice(b"@charset \"windows-1252\";a\xC3\xA9{}");
+        let (text, enc) = decode(&utf8, Some(w), w);
+        assert_eq!(enc, u);
+        assert_eq!(&*text, "@charset \"windows-1252\";a\u{e9}{}");
+        let mut le = vec![0xFF, 0xFE];
+        le.extend_from_slice(&[b'a', 0, b'{', 0, b'}', 0]);
+        let (text, enc) = decode(&le, Some(w), w);
+        assert_eq!(enc, Encoding::Utf16Le);
+        assert_eq!(&*text, "a{}");
+        let mut be = vec![0xFE, 0xFF];
+        be.extend_from_slice(&[0, b'a', 0, b'{', 0, b'}']);
+        let (text, enc) = decode(&be, Some(w), w);
+        assert_eq!(enc, Encoding::Utf16Be);
+        assert_eq!(&*text, "a{}");
+    }
+
+    #[test]
+    fn charset_rule_only_matches_at_the_very_start() {
+        let w = Encoding::Windows1252;
+        assert_eq!(charset_rule(b"@charset \"windows-1252\";"), Some(w));
+        assert_eq!(charset_rule(b"@charset \" iso-8859-1 \";"), Some(w));
+        assert_eq!(charset_rule(b"@charset \"UTF-8\";"), Some(Encoding::Utf8));
+        assert_eq!(
+            charset_rule(b"@charset \"utf-16le\";"),
+            Some(Encoding::Utf8)
+        );
+        assert_eq!(
+            charset_rule(b"@charset \"utf-16be\";"),
+            Some(Encoding::Utf8)
+        );
+        for bad in [
+            &b" @charset \"windows-1252\";"[..],
+            b"\n@charset \"windows-1252\";",
+            b"/* c */@charset \"windows-1252\";",
+            b"p{}@charset \"windows-1252\";",
+            b"@CHARSET \"windows-1252\";",
+            b"@charset  \"windows-1252\";",
+            b"@charset\"windows-1252\";",
+            b"@charset 'windows-1252';",
+            b"@charset \"windows-1252\" ;",
+            b"@charset \"windows-1252\"",
+            b"@charset \"windows-1252; ",
+            b"@charset \"\";",
+            b"@charset \"x-bogus\";",
+            b"@charset \"windows-1252\xE9\";",
+            b"@charset \"0123456789012345678901234567890123456789\";",
+            b"",
+        ] {
+            assert_eq!(
+                charset_rule(bad),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        // The closing `";` must be within the first 1024 bytes.
+        let mut long = b"@charset \"windows-1252".to_vec();
+        long.extend_from_slice(&vec![b' '; CHARSET_SCAN_BYTES]);
+        long.extend_from_slice(b"\";");
+        assert_eq!(charset_rule(&long), None);
+        // The scan stops at the limit: a label that ends just inside it still counts.
+        let mut fits = b"@charset \"windows-1252".to_vec();
+        fits.extend_from_slice(&vec![b' '; CHARSET_SCAN_BYTES - 2 - fits.len()]);
+        assert_eq!(fits.len(), CHARSET_SCAN_BYTES - 2);
+        fits.extend_from_slice(b"\";");
+        assert_eq!(fits.len(), CHARSET_SCAN_BYTES);
+        assert_eq!(charset_rule(&fits), Some(w));
+        // A valid rule followed by a large sheet works.
+        let mut ok = b"@charset \"windows-1252\";".to_vec();
+        ok.extend_from_slice(&vec![b'a'; 4000]);
+        assert_eq!(charset_rule(&ok), Some(w));
+    }
+
+    #[test]
+    fn charset_scan_is_bounded_on_hostile_input() {
+        let rule = b"@charset \"windows-1252\";";
+        for n in 0..=rule.len() {
+            assert_eq!(charset_rule(&rule[..n]).is_some(), n == rule.len(), "{n}");
+        }
+        let mut quotes = b"@charset \"".to_vec();
+        quotes.extend_from_slice(&vec![b'"'; 100_000]);
+        assert_eq!(charset_rule(&quotes), None);
+        let mut semi = b"@charset \"".to_vec();
+        semi.extend_from_slice(&vec![b';'; 100_000]);
+        assert_eq!(charset_rule(&semi), None);
+        let mut spaces = b"@charset \"".to_vec();
+        spaces.extend_from_slice(&vec![b' '; 100_000]);
+        spaces.extend_from_slice(b"\";");
+        assert_eq!(charset_rule(&spaces), None);
     }
 
     /// A fetcher that sleeps, to test the blocking budget without a network.
@@ -1385,6 +1638,7 @@ mod tests {
             policy: None,
             referrer_policy: ReferrerPolicy::Default,
             csp: &csp,
+            document_encoding: Encoding::Utf8,
         };
         let mut cache = SheetCache::new(&doc_url, None);
         let page = author_sheets(
@@ -1453,6 +1707,7 @@ mod tests {
             policy: None,
             referrer_policy: ReferrerPolicy::Default,
             csp: &csp,
+            document_encoding: Encoding::Utf8,
         };
         let mut cache = SheetCache::new(&doc_url, None);
         author_sheets(
@@ -1515,6 +1770,7 @@ mod tests {
             policy: None,
             referrer_policy: ReferrerPolicy::Default,
             csp: &csp,
+            document_encoding: Encoding::Utf8,
         };
         // The budget covers the first fetch and is gone for the second.
         let page = author_sheets(

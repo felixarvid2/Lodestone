@@ -4606,11 +4606,32 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   `crates/lodestone/tests/encoding.rs` (`http_charset_decodes_a_page_without_meta`,
   `bom_overrides_http_charset`, `http_charset_overrides_meta_and_unknown_labels_are_ignored`,
   `http_charset_decodes_a_frame_and_wins_over_its_meta`).
-- [ ] (claimed: claude) Stylesheet encodings
+- [x] (claimed: claude) Stylesheet encodings
   Decode `<link>` and `@import` sheets by the CSS Syntax rules: BOM, then the HTTP charset, then
   `@charset "…";` at the very start, then the `charset` attribute of `<link>`, then the referring
   document's encoding, with UTF-16 labels in `@charset` treated as UTF-8. Tests for a
   windows-1252 sheet chosen by each source and for an `@charset` that is not the first rule.
+  Done: a fetched sheet keeps its raw bytes and the encoding its transport names (the `charset`
+  parameter of the HTTP `Content-Type`, the MIME type of a `data:` URL or a blob's type; none for
+  `file:`); the text depends on the environment encoding of each use, so it is decoded in
+  `lodestone::stylesheets::decode` by CSS Syntax 3 §3.2: a UTF-8/UTF-16 BOM (stripped), then the
+  transport charset, then `@charset "..."` only as the exact first bytes of the sheet
+  (`@charset "` then an ASCII label then `";`, all within the first 1024 bytes; a UTF-16 label
+  reads as UTF-8), then the environment encoding (the `<link charset>` attribute when it is a
+  valid label, else the referring document's encoding; for an `@import`, the importing sheet's
+  resolved encoding, which its own imports inherit), then UTF-8. Unknown, empty, non-ASCII or
+  malformed labels are ignored at every step, and an `@charset` that is not at the very start
+  (after whitespace or a comment, different case or spacing) is ignored; the parser skips
+  `@charset` rules as before. `SheetServices::document_encoding` carries the page's encoding (and
+  a frame document's own encoding, now kept on `frames::Loaded`/`FrameDoc`);
+  `SheetCache::encoding` keeps it for CSSOM reads, which decode the same way. No deviation from
+  the encoding rules is known; encoders are still not supported (as before). Tests:
+  `lodestone::stylesheets` unit tests (`decode_follows_the_css_syntax_precedence`,
+  `charset_rule_only_matches_at_the_very_start`, `charset_scan_is_bounded_on_hostile_input`),
+  `crates/lodestone/tests/stylesheets.rs` (`http_charset_decodes_a_link_sheet`,
+  `bom_overrides_the_http_charset_of_a_sheet`, `at_charset_at_the_start_decides_a_sheet`,
+  `link_charset_attribute_decides_a_sheet`, `referring_document_encoding_decides_a_sheet`,
+  `imported_sheets_take_the_importing_sheets_encoding`, `at_charset_not_at_the_start_is_ignored`).
 - [ ] (claimed: claude) `@import layer()` and `supports()`
   `@import url(...) layer;`, `layer(<name>)` and `supports(<condition>)` with a media list, in
   that order: the imported rules go in the named or anonymous cascade layer, and a false
