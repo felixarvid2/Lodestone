@@ -241,7 +241,9 @@
         }
         static fromQuad(q=empty){return new DOMQuad(q.p1,q.p2,q.p3,q.p4)}
         static fromRect(r=empty){
-            const x=+(r.x??0),y=+(r.y??0),u=x+(r.width??0)*1,v=y+(r.height??0)*1;
+            if(r!=null&&typeof r!=="object"&&typeof r!=="function")throw new T("Expected a rectangle dictionary");
+            const height=+(r?.height??0),width=+(r?.width??0);
+            const x=+(r?.x??0),y=+(r?.y??0),u=x+width,v=y+height;
             return new DOMQuad({__proto__:null,x,y},{__proto__:null,x:u,y},
                 {__proto__:null,x:u,y:v},{__proto__:null,x,y:v});
         }
