@@ -154,6 +154,19 @@ ok(target.getImageData(1,1,1,1).data[0]===255,"copy");
     );
 }
 #[test]
+fn web37_collator_punctuation() {
+    check(
+        r###"
+const c=new Intl.Collator("en",{ignorePunctuation:true,numeric:true});
+ok(c.compare("v-02","v 2")===0&&c.resolvedOptions().ignorePunctuation,"numeric");
+ok("a.b".localeCompare("ab","en",{ignorePunctuation:true})===0,"localeCompare");
+ok(c.compare("a+b","ab")!==0&&new Intl.Collator().compare("a-b","ab")!==0,"significant");
+throws("RangeError",()=>c.compare("-".repeat(65537),""));
+"###,
+    );
+}
+
+#[test]
 fn grouping_rules_and_supports() {
     check(
         r#"
