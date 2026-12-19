@@ -45,6 +45,23 @@ ok(!matrix.is2D&&matrix.m41===7&&matrix.f===8,"aliases");
 }
 
 #[test]
+fn web35_datetime_format_parts() {
+    check(
+        r###"
+const f=new Intl.DateTimeFormat("en",{dateStyle:"full",timeStyle:"long"});
+const parts=f.formatToParts(0);
+ok(parts.map(x=>x.value).join("")===f.format(0),"roundtrip");
+const field=k=>parts.find(x=>x.type===k).value;
+ok(field("weekday")==="Thursday"&&field("month")==="January"&&field("dayPeriod")==="AM"&&field("timeZoneName")==="UTC","fields");
+const y=new Intl.DateTimeFormat("en",{year:"numeric"});
+ok(y.formatToParts(0)[0].value==="1970","year");
+throws("RangeError",()=>f.formatToParts(NaN));
+throws("TypeError",()=>f.formatToParts.call({}));
+"###,
+    );
+}
+
+#[test]
 fn created_documents_and_doctypes_are_inert() {
     check(
         r###"
