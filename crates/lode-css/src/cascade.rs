@@ -1567,6 +1567,11 @@ fn compute_element_into(
         Act::Value(Value::AnchorScope(v)) => v.clone(),
         Act::Initial | Act::Value(_) => crate::AnchorScope::None,
     };
+    s.position_area = match act(cascaded, Prop::PositionArea) {
+        Act::Inherit => parent.position_area.clone(),
+        Act::Value(Value::PositionArea(v)) => v.clone(),
+        Act::Initial | Act::Value(_) => crate::PositionArea::None,
+    };
     s.pointer_events = match act(cascaded, Prop::PointerEvents) {
         Act::Inherit => parent.pointer_events,
         Act::Initial => PointerEvents::Auto,

@@ -269,6 +269,127 @@ fn anchor_size_text(a: &crate::AnchorSizeFunction) -> String {
     out
 }
 
+fn position_area_text(a: &crate::PositionArea) -> String {
+    use crate::PositionArea as P;
+    use crate::PositionAreaAxis as A;
+    let short = |v: A, own: bool| match v {
+        A::Start => {
+            if own {
+                "self-start"
+            } else {
+                "start"
+            }
+        }
+        A::End => {
+            if own {
+                "self-end"
+            } else {
+                "end"
+            }
+        }
+        A::SpanStart => {
+            if own {
+                "span-self-start"
+            } else {
+                "span-start"
+            }
+        }
+        A::SpanEnd => {
+            if own {
+                "span-self-end"
+            } else {
+                "span-end"
+            }
+        }
+        A::Center => "center",
+        _ => "",
+    };
+    let long_block = |v: A, own: bool| match (v, own) {
+        (A::Start, false) => "block-start",
+        (A::End, false) => "block-end",
+        (A::SpanStart, false) => "span-block-start",
+        (A::SpanEnd, false) => "span-block-end",
+        (A::Start, true) => "self-block-start",
+        (A::End, true) => "self-block-end",
+        (A::SpanStart, true) => "span-self-block-start",
+        (A::SpanEnd, true) => "span-self-block-end",
+        _ => "",
+    };
+    let long_inline = |v: A, own: bool| match (v, own) {
+        (A::Start, false) => "inline-start",
+        (A::End, false) => "inline-end",
+        (A::SpanStart, false) => "span-inline-start",
+        (A::SpanEnd, false) => "span-inline-end",
+        (A::Start, true) => "self-inline-start",
+        (A::End, true) => "self-inline-end",
+        (A::SpanStart, true) => "span-self-inline-start",
+        (A::SpanEnd, true) => "span-self-inline-end",
+        _ => "",
+    };
+    let logical_text = |block: A, inline: A, own: bool| -> String {
+        match (block, inline) {
+            (A::SpanAll, A::SpanAll) => "span-all".into(),
+            (A::SpanAll, A::Center) => "span-all center".into(),
+            (A::Center, A::SpanAll) => "center span-all".into(),
+            (A::SpanAll, _) => long_inline(inline, own).into(),
+            (_, A::SpanAll) => long_block(block, own).into(),
+            _ => {
+                let b = short(block, own);
+                let i = short(inline, own);
+                if b == i { b.into() } else { format!("{b} {i}") }
+            }
+        }
+    };
+    let xy_name = |v: A| -> &'static str {
+        match v {
+            A::Center => "center",
+            A::SpanAll => "span-all",
+            A::Left => "left",
+            A::Right => "right",
+            A::SpanLeft => "span-left",
+            A::SpanRight => "span-right",
+            A::XStart => "x-start",
+            A::XEnd => "x-end",
+            A::SpanXStart => "span-x-start",
+            A::SpanXEnd => "span-x-end",
+            A::SelfXStart => "self-x-start",
+            A::SelfXEnd => "self-x-end",
+            A::SpanSelfXStart => "span-self-x-start",
+            A::SpanSelfXEnd => "span-self-x-end",
+            A::Top => "top",
+            A::Bottom => "bottom",
+            A::SpanTop => "span-top",
+            A::SpanBottom => "span-bottom",
+            A::YStart => "y-start",
+            A::YEnd => "y-end",
+            A::SpanYStart => "span-y-start",
+            A::SpanYEnd => "span-y-end",
+            A::SelfYStart => "self-y-start",
+            A::SelfYEnd => "self-y-end",
+            A::SpanSelfYStart => "span-self-y-start",
+            A::SpanSelfYEnd => "span-self-y-end",
+            _ => "",
+        }
+    };
+    match a {
+        P::None => "none".into(),
+        P::Physical {
+            horizontal,
+            vertical,
+        } => match (horizontal, vertical) {
+            (A::SpanAll, A::SpanAll) => "span-all".into(),
+            (A::SpanAll, A::Center) => "span-all center".into(),
+            (A::Center, A::SpanAll) => "center span-all".into(),
+            (A::SpanAll, _) => xy_name(*vertical).into(),
+            (_, A::SpanAll) => xy_name(*horizontal).into(),
+            (A::Center, A::Center) => "center".into(),
+            _ => format!("{} {}", xy_name(*horizontal), xy_name(*vertical)),
+        },
+        P::Logical { block, inline } => logical_text(*block, *inline, false),
+        P::SelfLogical { block, inline } => logical_text(*block, *inline, true),
+    }
+}
+
 fn lpa(v: LengthPercentageAuto) -> String {
     match v {
         LengthPercentageAuto::Px(p) => px(p),
@@ -1228,6 +1349,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             .as_ref()
             .map_or_else(|| "auto".into(), |n| ident(n))
     }),
+    ("position-area", |s, _| position_area_text(&s.position_area)),
     ("quotes", |s, _| text::quotes(s)),
     ("right", |s, u| inset(s, u, 1)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
@@ -1812,6 +1934,7 @@ mod tests {
             ("mask-size", "auto"),
             ("object-position", "50% 50%"),
             ("overflow-clip-margin", "0px"),
+            ("position-area", "none"),
             ("position-anchor", "auto"),
             ("quotes", "auto"),
             ("scroll-margin-bottom", "0px"),

@@ -60,8 +60,9 @@
 //! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
 
 use lode_css::{
-    AnchorScope, BoxSizing, Clear, ComputedStyle, Direction, Display, Float, LengthPercentage,
-    LengthPercentageAuto, Overflow, Position, SizeKeyword, StyledDocument, WritingMode,
+    AlignItems, AnchorScope, BoxSizing, Clear, ComputedStyle, Direction, Display, Float,
+    LengthPercentage, LengthPercentageAuto, Overflow, Position, PositionArea, PositionAreaAxis,
+    SizeKeyword, StyledDocument, WritingMode,
 };
 use lode_dom::{Document, NodeId};
 use std::cell::Cell;
@@ -486,6 +487,8 @@ pub(crate) struct AbsVertical {
     /// Vertical padding and borders.
     vedges: f32,
     align: Option<StaticAlign>,
+    /// The `position-area` alignment of the box, if any (CSS Anchor Positioning 1 §4.1).
+    area: Option<AreaAlign>,
     /// The static position's top (absolute px).
     static_y: f32,
 }
@@ -496,6 +499,17 @@ impl AbsVertical {
     fn margin_top(&self, h: f32) -> f32 {
         let (mt, mb) = self.margins;
         let outer = mt + self.vedges + h + mb;
+        if let Some(a) = self.area {
+            return match a {
+                AreaAlign::Fraction(f) => {
+                    let (t, b) = (self.top.unwrap_or(0.0), self.bottom.unwrap_or(0.0));
+                    let free = self.cb_height - t - b - outer;
+                    finite(t + f * free)
+                }
+                AreaAlign::AnchorCenter(y) => finite(y - self.cb_y - outer / 2.0),
+                AreaAlign::Stretch => finite(self.top.unwrap_or(0.0)),
+            };
+        }
         match (self.top, self.bottom) {
             (Some(t), _) => t,
             (None, Some(bt)) => self.cb_height - bt - outer,
@@ -1475,6 +1489,238 @@ fn resolve_anchor_side(
             }
         }
         other => other,
+    }
+}
+
+/// The alignment of a `position-area` box in one axis (CSS Anchor Positioning 1 §4.1):
+/// a fraction of the free space of the inset-modified containing block (0 its physical
+/// start edge, 1 its end), or centring the margin box over the default anchor box.
+#[derive(Copy, Clone, Debug)]
+enum AreaAlign {
+    Stretch,
+    Fraction(f32),
+    /// The anchor box's centre in the axis, in document px.
+    AnchorCenter(f32),
+}
+
+/// How a `position-area` keyword selects tracks along a physical axis, in the logical
+/// order of the containing block's writing mode.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum AreaTrack {
+    Start,
+    Center,
+    End,
+    SpanStart,
+    SpanEnd,
+    SpanAll,
+}
+
+/// A resolved `position-area` (CSS Anchor Positioning 1 §3.1.1): the area of the
+/// position-area grid that is the positioned box's containing block, the selected tracks
+/// and the default anchor box (all in document px).
+#[derive(Copy, Clone, Debug)]
+struct AreaPlacement {
+    rect: Rect,
+    anchor: Rect,
+    horizontal: AreaTrack,
+    vertical: AreaTrack,
+    cb_mode: (WritingMode, Direction),
+}
+
+/// Whether the logical start side of the physical `axis` is its minimum (left/top) physical
+/// edge, in `mode`.
+fn area_start_is_min(axis: AnchorAxis, mode: (WritingMode, Direction)) -> bool {
+    let (wm, dir) = mode;
+    let inline = (axis == AnchorAxis::Horizontal) != wm.is_vertical();
+    if inline {
+        dir == Direction::Ltr
+    } else {
+        matches!(wm, WritingMode::HorizontalTb | WritingMode::VerticalLr)
+    }
+}
+
+/// Converts a physical side (`min`: left/top vs right/bottom) and span of one physical
+/// axis to the containing block's logical track.
+fn area_track(
+    axis: AnchorAxis,
+    min: bool,
+    span: bool,
+    cb_mode: (WritingMode, Direction),
+) -> AreaTrack {
+    let start = min == area_start_is_min(axis, cb_mode);
+    match (start, span) {
+        (true, false) => AreaTrack::Start,
+        (true, true) => AreaTrack::SpanStart,
+        (false, false) => AreaTrack::End,
+        (false, true) => AreaTrack::SpanEnd,
+    }
+}
+
+/// The track selected by one keyword of the physical/x/y family along `axis`.
+fn area_xy_track(
+    k: PositionAreaAxis,
+    axis: AnchorAxis,
+    cb_mode: (WritingMode, Direction),
+    own_mode: (WritingMode, Direction),
+) -> AreaTrack {
+    use PositionAreaAxis as A;
+    let side = |min: bool, span: bool| area_track(axis, min, span, cb_mode);
+    let selected = |k: PositionAreaAxis, min: bool, span: bool| match k {
+        A::XStart | A::YStart | A::SpanXStart | A::SpanYStart => side(min, span),
+        A::XEnd | A::YEnd | A::SpanXEnd | A::SpanYEnd => side(!min, span),
+        A::SelfXStart | A::SelfYStart | A::SpanSelfXStart | A::SpanSelfYStart => {
+            let m = area_start_is_min(axis, own_mode);
+            side(m, span)
+        }
+        A::SelfXEnd | A::SelfYEnd | A::SpanSelfXEnd | A::SpanSelfYEnd => {
+            let m = area_start_is_min(axis, own_mode);
+            side(!m, span)
+        }
+        _ => side(min, span),
+    };
+    match k {
+        A::Center => AreaTrack::Center,
+        A::SpanAll => AreaTrack::SpanAll,
+        A::Left if axis == AnchorAxis::Horizontal => side(true, false),
+        A::Right if axis == AnchorAxis::Horizontal => side(false, false),
+        A::SpanLeft if axis == AnchorAxis::Horizontal => side(true, true),
+        A::SpanRight if axis == AnchorAxis::Horizontal => side(false, true),
+        A::Top if axis == AnchorAxis::Vertical => side(true, false),
+        A::Bottom if axis == AnchorAxis::Vertical => side(false, false),
+        A::SpanTop if axis == AnchorAxis::Vertical => side(true, true),
+        A::SpanBottom if axis == AnchorAxis::Vertical => side(false, true),
+        A::XStart | A::XEnd | A::SpanXStart | A::SpanXEnd => {
+            let min = area_start_is_min(axis, cb_mode);
+            let start = matches!(k, A::XStart | A::SpanXStart);
+            let span = matches!(k, A::SpanXStart | A::SpanXEnd);
+            selected(k, if start { min } else { !min }, span)
+        }
+        A::YStart | A::YEnd | A::SpanYStart | A::SpanYEnd => {
+            let min = area_start_is_min(axis, cb_mode);
+            let start = matches!(k, A::YStart | A::SpanYStart);
+            let span = matches!(k, A::SpanYStart | A::SpanYEnd);
+            selected(k, if start { min } else { !min }, span)
+        }
+        A::SelfXStart
+        | A::SelfXEnd
+        | A::SpanSelfXStart
+        | A::SpanSelfXEnd
+        | A::SelfYStart
+        | A::SelfYEnd
+        | A::SpanSelfYStart
+        | A::SpanSelfYEnd => {
+            let start = matches!(
+                k,
+                A::SelfXStart | A::SpanSelfXStart | A::SelfYStart | A::SpanSelfYStart
+            );
+            let span = matches!(
+                k,
+                A::SpanSelfXStart | A::SpanSelfXEnd | A::SpanSelfYStart | A::SpanSelfYEnd
+            );
+            let min = area_start_is_min(axis, own_mode);
+            selected(k, if start { min } else { !min }, span)
+        }
+        _ => AreaTrack::Center,
+    }
+}
+
+/// The track selected by a logical block/inline keyword (already normalized to its edge
+/// name) along the physical `axis`.
+fn area_logical_track(
+    k: PositionAreaAxis,
+    axis: AnchorAxis,
+    mode: (WritingMode, Direction),
+    cb_mode: (WritingMode, Direction),
+) -> AreaTrack {
+    use PositionAreaAxis as A;
+    let min = area_start_is_min(axis, mode);
+    match k {
+        A::Center => AreaTrack::Center,
+        A::SpanAll => AreaTrack::SpanAll,
+        A::Start => area_track(axis, min, false, cb_mode),
+        A::End => area_track(axis, !min, false, cb_mode),
+        A::SpanStart => area_track(axis, min, true, cb_mode),
+        A::SpanEnd => area_track(axis, !min, true, cb_mode),
+        _ => AreaTrack::Center,
+    }
+}
+
+/// The physical interval of `track` in the position-area grid along one axis
+/// (CSS Anchor Positioning 1 §3.1.1).
+fn area_interval(
+    cb_min: f32,
+    cb_max: f32,
+    a_min: f32,
+    a_max: f32,
+    axis: AnchorAxis,
+    cb_mode: (WritingMode, Direction),
+    track: AreaTrack,
+) -> (f32, f32) {
+    let (line0, line1, line2, line3) = if area_start_is_min(axis, cb_mode) {
+        (cb_min.min(a_min), a_min, a_max, cb_max.max(a_max))
+    } else {
+        (cb_max.max(a_max), a_max, a_min, cb_min.min(a_min))
+    };
+    let pair = |p: f32, q: f32| (p.min(q), p.max(q));
+    match track {
+        AreaTrack::Start => pair(line0, line1),
+        AreaTrack::Center => pair(line1, line2),
+        AreaTrack::End => pair(line2, line3),
+        AreaTrack::SpanStart => pair(line0, line2),
+        AreaTrack::SpanEnd => pair(line1, line3),
+        AreaTrack::SpanAll => pair(line0, line3),
+    }
+}
+
+/// The `position-area` alignment of one physical axis: the user's self-alignment property
+/// if set, else the area-specific default alignment (CSS Anchor Positioning 1 §4.1). With
+/// only one auto inset the alignment is towards the non-auto inset's edge.
+fn area_align_axis(
+    style: &ComputedStyle,
+    axis: AnchorAxis,
+    track: AreaTrack,
+    cb_mode: (WritingMode, Direction),
+    auto_start: bool,
+    auto_end: bool,
+    anchor_center: f32,
+) -> AreaAlign {
+    let start_fraction = if area_start_is_min(axis, cb_mode) {
+        0.0
+    } else {
+        1.0
+    };
+    if auto_start != auto_end {
+        // Exactly one inset is auto: align towards the non-auto inset's edge.
+        return AreaAlign::Fraction(if auto_start { 1.0 } else { 0.0 });
+    }
+    let inline_axis = if cb_mode.0.is_vertical() {
+        AnchorAxis::Vertical
+    } else {
+        AnchorAxis::Horizontal
+    };
+    let user = if axis == inline_axis {
+        style.justify_self
+    } else {
+        style.align_self
+    };
+    if let Some(a) = user {
+        return match a {
+            AlignItems::Stretch => AreaAlign::Stretch,
+            AlignItems::Center => AreaAlign::Fraction(0.5),
+            AlignItems::Start
+            | AlignItems::FlexStart
+            | AlignItems::FlowStart
+            | AlignItems::Baseline => AreaAlign::Fraction(start_fraction),
+            AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => {
+                AreaAlign::Fraction(1.0 - start_fraction)
+            }
+        };
+    }
+    match track {
+        AreaTrack::Center => AreaAlign::Fraction(0.5),
+        AreaTrack::SpanAll => AreaAlign::AnchorCenter(anchor_center),
+        AreaTrack::Start | AreaTrack::SpanStart => AreaAlign::Fraction(1.0 - start_fraction),
+        AreaTrack::End | AreaTrack::SpanEnd => AreaAlign::Fraction(start_fraction),
     }
 }
 
@@ -3341,7 +3587,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             };
             // The anchor index is built only when a box with `anchor()` or `anchor-size()`
             // is resolved.
-            if (has_anchor_inset(&p.node.style) || has_anchor_size(&p.node.style))
+            if (has_anchor_inset(&p.node.style)
+                || has_anchor_size(&p.node.style)
+                || p.node.style.position_area != PositionArea::None)
                 && index.is_none()
                 && let ClaimTarget::Box(root) = &target
             {
@@ -3402,7 +3650,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if known_y.is_none() {
             // `bottom` with an auto height: the height is known only now.
             let h = r.layout.dimensions.content.height;
-            let dy = finite(cb.y + vertical.margin_top(h) - r.layout.dimensions.margin_box().y);
+            let dy =
+                finite(vertical.cb_y + vertical.margin_top(h) - r.layout.dimensions.margin_box().y);
             if dy != 0.0 {
                 translate(&mut r.layout, 0.0, dy);
                 for q in &mut r.abs {
@@ -3411,6 +3660,122 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
         Some(r)
+    }
+
+    /// Resolves `position-area` (CSS Anchor Positioning 1 §3.1) for the positioned box
+    /// `style` in the pre-modification containing block `cb`: the default anchor from
+    /// `position-anchor` and the region of the position-area grid selected by the
+    /// keywords. `None` when the property is `none`, there is no acceptable default
+    /// anchor, or no anchors are indexed.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_position_area(
+        &self,
+        style: &ComputedStyle,
+        cb: Rect,
+        owner: Option<NodeId>,
+        anchors: Option<&AnchorIndex>,
+        pos_node: Option<NodeId>,
+        pos_order: u32,
+    ) -> Option<AreaPlacement> {
+        let area = &style.position_area;
+        if *area == PositionArea::None
+            || !matches!(style.position, Position::Absolute | Position::Fixed)
+        {
+            return None;
+        }
+        let index = anchors?;
+        if index.owner != owner {
+            return None;
+        }
+        let name = style.position_anchor.as_ref()?;
+        let anchor = index.find(
+            name,
+            pos_node,
+            pos_order,
+            self.doc,
+            self.styles,
+            &self.anchor_work,
+        )?;
+        let cb_mode = owner
+            .and_then(|n| self.styles.get(n))
+            .map_or((WritingMode::HorizontalTb, Direction::Ltr), |s| {
+                (s.writing_mode, s.direction)
+            });
+        let own_mode = (style.writing_mode, style.direction);
+        let cb_vertical = cb_mode.0.is_vertical();
+        let own_vertical = own_mode.0.is_vertical();
+        let (horizontal, vertical) = match area {
+            PositionArea::None => return None,
+            PositionArea::Physical {
+                horizontal,
+                vertical,
+            } => (
+                area_xy_track(*horizontal, AnchorAxis::Horizontal, cb_mode, own_mode),
+                area_xy_track(*vertical, AnchorAxis::Vertical, cb_mode, own_mode),
+            ),
+            PositionArea::Logical { block, inline } => {
+                let (ba, ia) = if cb_vertical {
+                    (AnchorAxis::Horizontal, AnchorAxis::Vertical)
+                } else {
+                    (AnchorAxis::Vertical, AnchorAxis::Horizontal)
+                };
+                let bt = area_logical_track(*block, ba, cb_mode, cb_mode);
+                let it = area_logical_track(*inline, ia, cb_mode, cb_mode);
+                if ba == AnchorAxis::Horizontal {
+                    (bt, it)
+                } else {
+                    (it, bt)
+                }
+            }
+            PositionArea::SelfLogical { block, inline } => {
+                let (ba, ia) = if own_vertical {
+                    (AnchorAxis::Horizontal, AnchorAxis::Vertical)
+                } else {
+                    (AnchorAxis::Vertical, AnchorAxis::Horizontal)
+                };
+                let bt = area_logical_track(*block, ba, own_mode, cb_mode);
+                let it = area_logical_track(*inline, ia, own_mode, cb_mode);
+                if ba == AnchorAxis::Horizontal {
+                    (bt, it)
+                } else {
+                    (it, bt)
+                }
+            }
+        };
+        let (cb_x0, cb_x1) = (cb.x, cb.x + cb.width);
+        let (cb_y0, cb_y1) = (cb.y, cb.y + cb.height);
+        let (ax0, ax1) = (anchor.x, anchor.x + anchor.width);
+        let (ay0, ay1) = (anchor.y, anchor.y + anchor.height);
+        let (x0, x1) = area_interval(
+            cb_x0,
+            cb_x1,
+            ax0,
+            ax1,
+            AnchorAxis::Horizontal,
+            cb_mode,
+            horizontal,
+        );
+        let (y0, y1) = area_interval(
+            cb_y0,
+            cb_y1,
+            ay0,
+            ay1,
+            AnchorAxis::Vertical,
+            cb_mode,
+            vertical,
+        );
+        Some(AreaPlacement {
+            rect: Rect {
+                x: finite(x0),
+                y: finite(y0),
+                width: non_negative(finite(x1 - x0)),
+                height: non_negative(finite(y1 - y0)),
+            },
+            anchor,
+            horizontal,
+            vertical,
+            cb_mode,
+        })
     }
 
     /// Resolves one `anchor()` function in the inset `side` of an absolutely positioned box
@@ -3633,6 +3998,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let node = p.node;
         let pos_node = p.node.node;
         let pos_order = p.node.order;
+        let pa = self.resolve_position_area(&node.style, cb, owner, anchors, pos_node, pos_order);
+        let cb = pa.as_ref().map_or(cb, |a| a.rect);
         let resolved = self.resolved_anchor_sizes(&node.style, owner, anchors, pos_node, pos_order);
         let style: &ComputedStyle = match &resolved {
             Some(s) => s,
@@ -3646,10 +4013,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let bw = style.border_width;
         let hedges = pl + pr + non_negative(bw.left) + non_negative(bw.right);
         let vedges = pt + pb + non_negative(bw.top) + non_negative(bw.bottom);
-        let ml = resolve_margin(&style.margin.left, cbw);
-        let mr = resolve_margin(&style.margin.right, cbw);
-        let mt = resolve_margin(&style.margin.top, cbw);
-        let mb = resolve_margin(&style.margin.bottom, cbw);
+        let (mut ml, mut mr, mut mt, mut mb) = (
+            resolve_margin(&style.margin.left, cbw),
+            resolve_margin(&style.margin.right, cbw),
+            resolve_margin(&style.margin.top, cbw),
+            resolve_margin(&style.margin.bottom, cbw),
+        );
         let resolve_in = |v: &LengthPercentageAuto, side: InsetSide, base: f32| -> Option<f32> {
             match v {
                 LengthPercentageAuto::Anchor(a) => self.resolve_anchor(
@@ -3658,14 +4027,56 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 _ => resolve_inset(v, Some(base)),
             }
         };
-        let (left, right) = (
+        let (mut left, mut right) = (
             resolve_in(&style.inset.left, InsetSide::Left, cbw),
             resolve_in(&style.inset.right, InsetSide::Right, cbw),
         );
-        let (top, bottom) = (
+        let (mut top, mut bottom) = (
             resolve_in(&style.inset.top, InsetSide::Top, cbh),
             resolve_in(&style.inset.bottom, InsetSide::Bottom, cbh),
         );
+        let auto_l = matches!(style.inset.left, LengthPercentageAuto::Auto);
+        let auto_r = matches!(style.inset.right, LengthPercentageAuto::Auto);
+        let auto_t = matches!(style.inset.top, LengthPercentageAuto::Auto);
+        let auto_b = matches!(style.inset.bottom, LengthPercentageAuto::Auto);
+        if pa.is_some() {
+            // CSS Anchor Positioning 1 §3.1: auto insets and margins resolve to 0.
+            left = Some(left.unwrap_or(0.0));
+            right = Some(right.unwrap_or(0.0));
+            top = Some(top.unwrap_or(0.0));
+            bottom = Some(bottom.unwrap_or(0.0));
+            ml = Some(ml.unwrap_or(0.0));
+            mr = Some(mr.unwrap_or(0.0));
+            mt = Some(mt.unwrap_or(0.0));
+            mb = Some(mb.unwrap_or(0.0));
+        }
+        let align = pa.as_ref().map(|a| {
+            let h_center = a.anchor.x + a.anchor.width / 2.0;
+            let v_center = a.anchor.y + a.anchor.height / 2.0;
+            (
+                area_align_axis(
+                    style,
+                    AnchorAxis::Horizontal,
+                    a.horizontal,
+                    a.cb_mode,
+                    auto_l,
+                    auto_r,
+                    h_center,
+                ),
+                area_align_axis(
+                    style,
+                    AnchorAxis::Vertical,
+                    a.vertical,
+                    a.cb_mode,
+                    auto_t,
+                    auto_b,
+                    v_center,
+                ),
+            )
+        });
+        let stretch_h = matches!(align, Some((AreaAlign::Stretch, _)));
+        let stretch_v = matches!(align, Some((_, AreaAlign::Stretch)));
+        let (ins_l, ins_r) = (left.unwrap_or(0.0), right.unwrap_or(0.0));
 
         // Horizontal (§10.3.7, with the §10.4 min/max re-runs).
         let wsz = |v| content_size(v, Some(cbw), hedges, style.box_sizing);
@@ -3673,7 +4084,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let intrinsic: Option<Intrinsic> = (k.width.is_intrinsic()
             || k.min_width.is_intrinsic()
             || k.max_width.is_intrinsic()
-            || (wsz(&style.width).is_none() && !(left.is_some() && right.is_some())))
+            || (wsz(&style.width).is_none() && !(left.is_some() && right.is_some()))
+            || (pa.is_some() && !stretch_h && wsz(&style.width).is_none()))
         .then(|| self.box_intrinsic(node));
         // Static left edge, relative to the containing block.
         let static_left = finite(p.x - cb.x);
@@ -3771,7 +4183,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .as_ref()
                 .map(|_| crate::replaced::used_size(style, r.natural(), Some(cbw), Some(cbh)).0)
         });
-        let mut solved = solve_h(replaced_width.or(ratio_width).or(width_value));
+        let fit_width = (pa.is_some() && !stretch_h && width_value.is_none())
+            .then(|| shrink(cbw - ins_l - ins_r - ml.unwrap_or(0.0) - mr.unwrap_or(0.0) - hedges));
+        let mut solved = solve_h(replaced_width.or(ratio_width).or(width_value).or(fit_width));
         if let Some(max) = wsz(&style.max_width).or_else(|| keyword(&k.max_width))
             && solved.1 > max
         {
@@ -3784,9 +4198,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             solved = solve_h(Some(min));
         }
         let (mut left, width, ml, mr) = solved;
+        if let Some((ah, _)) = &align {
+            match ah {
+                AreaAlign::Stretch => {}
+                AreaAlign::Fraction(f) => {
+                    let free = cbw - ins_l - ins_r - hedges - ml - mr - width;
+                    left = finite(ins_l + f * free);
+                }
+                AreaAlign::AnchorCenter(cx) => {
+                    let mw = ml + hedges + width + mr;
+                    left = finite(cx - cb.x - mw / 2.0);
+                }
+            }
+        }
         // The static position of a flex or grid container's child: aligned in the container's
         // content box (Flexbox §4.1, Grid §9.2).
-        if let Some(a) = p.align
+        if pa.is_none()
+            && let Some(a) = p.align
             && style.inset.left == LengthPercentageAuto::Auto
             && style.inset.right == LengthPercentageAuto::Auto
         {
@@ -3823,8 +4251,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         if let (None, Some(t), Some(bt)) = (height, top, bottom)
             && !height_kw
+            && (pa.is_none() || stretch_v)
         {
-            // Auto height between two offsets stretches to fill the containing block.
+            // Auto height between two offsets stretches to fill the containing block
+            // (or the position-area with `align-self: stretch`).
             height = Some(clamp_h(non_negative(cbh - t - bt - mt - mb - vedges)));
         }
         let vertical = AbsVertical {
@@ -3835,10 +4265,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             margins: (mt, mb),
             vedges,
             align: p.align,
+            area: align.as_ref().map(|(_, v)| *v),
             static_y: p.y,
         };
         let needs_height = p.align.is_some_and(|a| a.y != 0.0) && top.is_none() && bottom.is_none();
-        let known = (top.is_some() || bottom.is_none() || height.is_some())
+        let known = (pa.is_none() || height.is_some())
+            && (top.is_some() || bottom.is_none() || height.is_some())
             && (height.is_some() || !needs_height);
         let known_y = known.then(|| finite(cb.y + vertical.margin_top(height.unwrap_or(0.0))));
         let flow = Flow::Abs(AbsFlow {

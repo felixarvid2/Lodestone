@@ -267,9 +267,10 @@ pub(crate) enum Prop {
     AnchorName,
     PositionAnchor,
     AnchorScope,
+    PositionArea,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::AnchorScope as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::PositionArea as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -493,6 +494,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::AnchorName,
     Prop::PositionAnchor,
     Prop::AnchorScope,
+    Prop::PositionArea,
 ];
 
 /// The `border-image` longhands.
@@ -810,6 +812,8 @@ pub(crate) enum Value {
     PositionAnchor(Option<Arc<str>>),
     /// `anchor-scope` (CSS Anchor Positioning 1 §3.3).
     AnchorScope(crate::AnchorScope),
+    /// `position-area` (CSS Anchor Positioning 1 §3.1).
+    PositionArea(crate::PositionArea),
     PointerEvents(PointerEvents),
     Cursor(Cursor),
     UserSelect(UserSelect),
@@ -1255,6 +1259,259 @@ fn parse_anchor_scope(toks: &[Token]) -> Option<crate::AnchorScope> {
     parse_dashed_ident_list(toks).map(crate::AnchorScope::Names)
 }
 
+/// The coordinate family of one `<position-area>` keyword. `None` for `center` and
+/// `span-all`, which every family accepts.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum AreaFamily {
+    /// Physical/x/y keywords (`left`, `x-start`, `self-y-end`, ...).
+    Xy,
+    /// `block-*` / `inline-*` keywords (relative to the containing block).
+    Logical,
+    /// `self-block-*` / `self-inline-*` keywords (relative to the positioned box).
+    SelfLogical,
+    /// Short logical keywords (`start`, `span-end`, ...).
+    ShortLogical,
+    /// Short self-logical keywords (`self-start`, `span-self-end`, ...).
+    ShortSelf,
+}
+
+/// One `<position-area>` keyword, classified for grammar validation.
+#[derive(Copy, Clone)]
+struct AreaToken {
+    family: Option<AreaFamily>,
+    /// The physical or logical axis of an unambiguous keyword; `None` for `center`,
+    /// `span-all` and the short logical keywords (whose axis is resolved by position).
+    axis: Option<AreaAxis>,
+    /// The canonical keyword stored in [`crate::PositionAreaAxis`].
+    value: crate::PositionAreaAxis,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum AreaAxis {
+    Horizontal,
+    Vertical,
+    Block,
+    Inline,
+}
+
+/// The `<position-area>` token for one keyword (CSS Anchor Positioning 1 §3.1.2).
+fn area_token(tok: &Token) -> Option<AreaToken> {
+    use crate::PositionAreaAxis as A;
+    let k = kw(tok)?;
+    let xy = |axis, value| {
+        Some(AreaToken {
+            family: Some(AreaFamily::Xy),
+            axis: Some(axis),
+            value,
+        })
+    };
+    let logical = |family, axis, value| {
+        Some(AreaToken {
+            family: Some(family),
+            axis: Some(axis),
+            value,
+        })
+    };
+    let short = |family, value| {
+        Some(AreaToken {
+            family: Some(family),
+            axis: None,
+            value,
+        })
+    };
+    match k.as_str() {
+        "center" => Some(AreaToken {
+            family: None,
+            axis: None,
+            value: A::Center,
+        }),
+        "span-all" => Some(AreaToken {
+            family: None,
+            axis: None,
+            value: A::SpanAll,
+        }),
+        "left" => xy(AreaAxis::Horizontal, A::Left),
+        "right" => xy(AreaAxis::Horizontal, A::Right),
+        "span-left" => xy(AreaAxis::Horizontal, A::SpanLeft),
+        "span-right" => xy(AreaAxis::Horizontal, A::SpanRight),
+        "x-start" => xy(AreaAxis::Horizontal, A::XStart),
+        "x-end" => xy(AreaAxis::Horizontal, A::XEnd),
+        "span-x-start" => xy(AreaAxis::Horizontal, A::SpanXStart),
+        "span-x-end" => xy(AreaAxis::Horizontal, A::SpanXEnd),
+        "self-x-start" => xy(AreaAxis::Horizontal, A::SelfXStart),
+        "self-x-end" => xy(AreaAxis::Horizontal, A::SelfXEnd),
+        "span-self-x-start" => xy(AreaAxis::Horizontal, A::SpanSelfXStart),
+        "span-self-x-end" => xy(AreaAxis::Horizontal, A::SpanSelfXEnd),
+        "top" => xy(AreaAxis::Vertical, A::Top),
+        "bottom" => xy(AreaAxis::Vertical, A::Bottom),
+        "span-top" => xy(AreaAxis::Vertical, A::SpanTop),
+        "span-bottom" => xy(AreaAxis::Vertical, A::SpanBottom),
+        "y-start" => xy(AreaAxis::Vertical, A::YStart),
+        "y-end" => xy(AreaAxis::Vertical, A::YEnd),
+        "span-y-start" => xy(AreaAxis::Vertical, A::SpanYStart),
+        "span-y-end" => xy(AreaAxis::Vertical, A::SpanYEnd),
+        "self-y-start" => xy(AreaAxis::Vertical, A::SelfYStart),
+        "self-y-end" => xy(AreaAxis::Vertical, A::SelfYEnd),
+        "span-self-y-start" => xy(AreaAxis::Vertical, A::SpanSelfYStart),
+        "span-self-y-end" => xy(AreaAxis::Vertical, A::SpanSelfYEnd),
+        "block-start" => logical(AreaFamily::Logical, AreaAxis::Block, A::Start),
+        "block-end" => logical(AreaFamily::Logical, AreaAxis::Block, A::End),
+        "span-block-start" => logical(AreaFamily::Logical, AreaAxis::Block, A::SpanStart),
+        "span-block-end" => logical(AreaFamily::Logical, AreaAxis::Block, A::SpanEnd),
+        "inline-start" => logical(AreaFamily::Logical, AreaAxis::Inline, A::Start),
+        "inline-end" => logical(AreaFamily::Logical, AreaAxis::Inline, A::End),
+        "span-inline-start" => logical(AreaFamily::Logical, AreaAxis::Inline, A::SpanStart),
+        "span-inline-end" => logical(AreaFamily::Logical, AreaAxis::Inline, A::SpanEnd),
+        "self-block-start" => logical(AreaFamily::SelfLogical, AreaAxis::Block, A::Start),
+        "self-block-end" => logical(AreaFamily::SelfLogical, AreaAxis::Block, A::End),
+        "span-self-block-start" => logical(AreaFamily::SelfLogical, AreaAxis::Block, A::SpanStart),
+        "span-self-block-end" => logical(AreaFamily::SelfLogical, AreaAxis::Block, A::SpanEnd),
+        "self-inline-start" => logical(AreaFamily::SelfLogical, AreaAxis::Inline, A::Start),
+        "self-inline-end" => logical(AreaFamily::SelfLogical, AreaAxis::Inline, A::End),
+        "span-self-inline-start" => {
+            logical(AreaFamily::SelfLogical, AreaAxis::Inline, A::SpanStart)
+        }
+        "span-self-inline-end" => logical(AreaFamily::SelfLogical, AreaAxis::Inline, A::SpanEnd),
+        "start" => short(AreaFamily::ShortLogical, A::Start),
+        "end" => short(AreaFamily::ShortLogical, A::End),
+        "span-start" => short(AreaFamily::ShortLogical, A::SpanStart),
+        "span-end" => short(AreaFamily::ShortLogical, A::SpanEnd),
+        "self-start" => short(AreaFamily::ShortSelf, A::Start),
+        "self-end" => short(AreaFamily::ShortSelf, A::End),
+        "span-self-start" => short(AreaFamily::ShortSelf, A::SpanStart),
+        "span-self-end" => short(AreaFamily::ShortSelf, A::SpanEnd),
+        _ => None,
+    }
+}
+
+/// `position-area`: `none | <position-area>` (CSS Anchor Positioning 1 §3.1). The
+/// unambiguous keywords of the accepted family get one axis, the ambiguous one takes the
+/// opposite axis; two ambiguous keywords are block-axis then inline-axis; a single
+/// unambiguous keyword gets `span-all` on the other axis and a single ambiguous one is
+/// repeated. Only one keyword of each axis is accepted.
+fn parse_position_area(toks: &[Token]) -> Option<crate::PositionArea> {
+    use crate::PositionArea as P;
+    use crate::PositionAreaAxis as A;
+    if toks.is_empty() || toks.len() > 2 {
+        return None;
+    }
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(P::None);
+    }
+    let a = area_token(&toks[0])?;
+    if toks.len() == 1 {
+        return Some(match a.family {
+            None => P::Logical {
+                block: a.value,
+                inline: a.value,
+            },
+            Some(AreaFamily::Xy) => match a.axis {
+                Some(AreaAxis::Horizontal) => P::Physical {
+                    horizontal: a.value,
+                    vertical: A::SpanAll,
+                },
+                Some(AreaAxis::Vertical) => P::Physical {
+                    horizontal: A::SpanAll,
+                    vertical: a.value,
+                },
+                _ => return None,
+            },
+            Some(AreaFamily::Logical) => match a.axis {
+                Some(AreaAxis::Block) => P::Logical {
+                    block: a.value,
+                    inline: A::SpanAll,
+                },
+                Some(AreaAxis::Inline) => P::Logical {
+                    block: A::SpanAll,
+                    inline: a.value,
+                },
+                _ => return None,
+            },
+            Some(AreaFamily::SelfLogical) => match a.axis {
+                Some(AreaAxis::Block) => P::SelfLogical {
+                    block: a.value,
+                    inline: A::SpanAll,
+                },
+                Some(AreaAxis::Inline) => P::SelfLogical {
+                    block: A::SpanAll,
+                    inline: a.value,
+                },
+                _ => return None,
+            },
+            Some(AreaFamily::ShortLogical) => P::Logical {
+                block: a.value,
+                inline: a.value,
+            },
+            Some(AreaFamily::ShortSelf) => P::SelfLogical {
+                block: a.value,
+                inline: a.value,
+            },
+        });
+    }
+    let b = area_token(&toks[1])?;
+    // The family a pair belongs to: the explicit family of a token; `center` and
+    // `span-all` fit every family; short logical and short self keywords are both
+    // ambiguous about their axis and belong to their own family.
+    let family = match (a.family, b.family) {
+        (None, None) => AreaFamily::ShortLogical,
+        (None, Some(f)) | (Some(f), None) => f,
+        (Some(f), Some(g)) if f == g => f,
+        _ => return None,
+    };
+    let logical = |block, inline| {
+        if family == AreaFamily::Logical {
+            P::Logical { block, inline }
+        } else {
+            P::SelfLogical { block, inline }
+        }
+    };
+    match family {
+        AreaFamily::Xy => {
+            let (h, v) = match (a.axis, b.axis) {
+                (Some(AreaAxis::Horizontal), Some(AreaAxis::Vertical)) => (a.value, b.value),
+                (Some(AreaAxis::Vertical), Some(AreaAxis::Horizontal)) => (b.value, a.value),
+                (Some(AreaAxis::Horizontal), None) => (a.value, b.value),
+                (None, Some(AreaAxis::Horizontal)) => (b.value, a.value),
+                (Some(AreaAxis::Vertical), None) => (b.value, a.value),
+                (None, Some(AreaAxis::Vertical)) => (a.value, b.value),
+                // Two keywords on the same axis.
+                _ => return None,
+            };
+            Some(P::Physical {
+                horizontal: h,
+                vertical: v,
+            })
+        }
+        AreaFamily::Logical | AreaFamily::SelfLogical => {
+            // One keyword per axis: an explicit keyword takes its axis and the other
+            // (ambiguous, or the explicit keyword of the other axis) the remaining one.
+            let (block, inline) = match (a.axis, b.axis) {
+                (Some(AreaAxis::Block), Some(AreaAxis::Inline)) => (a.value, b.value),
+                (Some(AreaAxis::Inline), Some(AreaAxis::Block)) => (b.value, a.value),
+                (Some(AreaAxis::Block), None) => (a.value, b.value),
+                (None, Some(AreaAxis::Block)) => (b.value, a.value),
+                (Some(AreaAxis::Inline), None) => (b.value, a.value),
+                (None, Some(AreaAxis::Inline)) => (a.value, b.value),
+                _ => return None,
+            };
+            Some(logical(block, inline))
+        }
+        AreaFamily::ShortLogical | AreaFamily::ShortSelf => {
+            // Both are ambiguous about the axis: the first is the block axis and the
+            // second the inline axis.
+            let block = a.value;
+            let inline = b.value;
+            Some(if family == AreaFamily::ShortLogical {
+                P::Logical { block, inline }
+            } else {
+                P::SelfLogical { block, inline }
+            })
+        }
+    }
+}
+
 /// `container-type`: `normal | size | inline-size`. (`scroll-state` is not supported.)
 fn parse_container_type(tok: &Token) -> Option<crate::ContainerType> {
     Some(match kw(tok)?.as_str() {
@@ -1535,6 +1792,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "anchor-name" => vec![Prop::AnchorName],
         "position-anchor" => vec![Prop::PositionAnchor],
         "anchor-scope" => vec![Prop::AnchorScope],
+        "position-area" => vec![Prop::PositionArea],
         "padding" => all(Prop::padding),
         "padding-top" => vec![Prop::PaddingTop],
         "padding-right" => vec![Prop::PaddingRight],
@@ -4340,6 +4598,11 @@ fn parse_specified(
             out,
             Prop::AnchorScope,
             Value::AnchorScope(parse_anchor_scope(toks)?),
+        ),
+        "position-area" => spec(
+            out,
+            Prop::PositionArea,
+            Value::PositionArea(parse_position_area(toks)?),
         ),
         "border-top-left-radius"
         | "border-top-right-radius"
