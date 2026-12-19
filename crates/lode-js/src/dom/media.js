@@ -64,13 +64,26 @@
     function landscape(){return coarse(0)>coarse(1)}
     let last=null;
     const handlers=new P.WeakMap();
+    function check(value,expected){
+        if(value!==expected)throw new ErrorCtor("Illegal invocation");
+    }
     class ScreenOrientation extends Target{
-        get angle(){return landscape()?90:0}
-        get type(){return landscape()?"landscape-primary":"portrait-primary"}
-        async lock(){throw new Exception("Unavailable","NotSupportedError")}
-        unlock(){}
-        get onchange(){return get(handlers,this)??null}
+        constructor(){throw new ErrorCtor("Illegal constructor")}
+        get angle(){check(this,orientation);return landscape()?90:0}
+        get type(){check(this,orientation);return landscape()?"landscape-primary":"portrait-primary"}
+        async lock(value){
+            check(this,orientation);
+            const mode=stringify(value);
+            if(mode!=="any"&&mode!=="natural"&&mode!=="portrait"&&mode!=="landscape"&&
+                mode!=="portrait-primary"&&mode!=="portrait-secondary"&&
+                mode!=="landscape-primary"&&mode!=="landscape-secondary")
+                throw new ErrorCtor("Invalid orientation");
+            throw new Exception("Unavailable","NotSupportedError");
+        }
+        unlock(){check(this,orientation)}
+        get onchange(){check(this,orientation);return get(handlers,this)??null}
         set onchange(v){
+            check(this,orientation);
             const previous=get(handlers,this),next=typeof v==="function"?v:null;
             if(previous)remove(this,"change",previous);
             if(next)listen(this,"change",next);
@@ -79,15 +92,16 @@
     }
     const orientation=setPrototype(new Target(),ScreenOrientation.prototype);
     class Screen{
-        get width(){return coarse(0)}
-        get height(){return coarse(1)}
-        get availWidth(){return coarse(0)}
-        get availHeight(){return coarse(1)}
-        get colorDepth(){return 24}
-        get pixelDepth(){return 24}
-        get orientation(){if(last===null){last=landscape();watch()}return orientation}
+        constructor(){throw new ErrorCtor("Illegal constructor")}
+        get width(){check(this,screen);return coarse(0)}
+        get height(){check(this,screen);return coarse(1)}
+        get availWidth(){check(this,screen);return coarse(0)}
+        get availHeight(){check(this,screen);return coarse(1)}
+        get colorDepth(){check(this,screen);return 24}
+        get pixelDepth(){check(this,screen);return 24}
+        get orientation(){check(this,screen);if(last===null){last=landscape();watch()}return orientation}
     }
-    const screen=new Screen();
+    const screen=P.create(Screen.prototype);
     share(P.global,"screen",{__proto__:null,get:()=>screen,configurable:true});
     publish("Screen",Screen);
     publish("ScreenOrientation",ScreenOrientation);
