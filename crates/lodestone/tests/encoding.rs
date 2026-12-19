@@ -1,10 +1,13 @@
-//! Encoding sniffing through the public API: `file:` documents are decoded by BOM, then the
-//! `<meta>` prescan, then UTF-8, and the chosen encoding is reported.
+//! Encoding sniffing through the public API: documents are decoded by BOM, then an HTTP
+//! `charset`, then the `<meta>` prescan, then UTF-8, and the chosen encoding is reported.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
-use lodestone::{AllowAll, Encoding, Engine, EngineConfig, Url, View, ViewConfig};
+use lode_net::MockFetcher;
+use lodestone::{AllowAll, Encoding, Engine, EngineConfig, Url, View, ViewConfig, ViewServices};
 
 fn temp_file(bytes: &[u8]) -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -192,4 +195,175 @@ fn multi_byte_pages_render_the_right_text() {
     let v = load_bytes(b"<meta charset=iso-2022-kr><title>a</title>");
     assert_eq!(v.document_encoding(), Some(Encoding::Replacement));
     assert_eq!(v.html_source(), Some("\u{FFFD}"));
+}
+
+/// A view that loads `https://example.test/page`, served by `mock` with `content_type` and
+/// `body`; it pumps once so a deferred load completes.
+fn fetch_page(mock: &Arc<MockFetcher>, content_type: &str, body: &[u8]) -> View {
+    let url = "https://example.test/page";
+    mock.respond(url, 200, &[("Content-Type", content_type)], body);
+    let engine = Engine::new(EngineConfig::default());
+    let mut v = engine.create_view_with(
+        ViewConfig {
+            width: 200,
+            height: 80,
+            scale_factor: 1.0,
+        },
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock.clone()),
+            policy: None,
+        },
+    );
+    v.load_url(url);
+    v.pump(Instant::now());
+    v
+}
+
+#[test]
+fn http_charset_decodes_a_page_without_meta() {
+    let mock = Arc::new(MockFetcher::new());
+    let mut bytes = b"<!DOCTYPE html><title>caf".to_vec();
+    bytes.push(0xE9);
+    bytes.extend_from_slice(b"</title><p>caf");
+    bytes.push(0xE9);
+    bytes.push(0x80); // euro sign
+    let v = fetch_page(&mock, "text/html; charset=windows-1252", &bytes);
+    assert_eq!(v.document_encoding(), Some(Encoding::Windows1252));
+    assert_eq!(v.title().as_deref(), Some("café"));
+    assert!(v.html_source().unwrap().ends_with("<p>café\u{20AC}"));
+
+    // A quoted label, other parameters before it, and a case-insensitive name and value.
+    let mock = Arc::new(MockFetcher::new());
+    let v = fetch_page(
+        &mock,
+        "Text/HTML; x=y; CHARSET=\"ISO-8859-1\"",
+        b"<title>caf\xE9</title>",
+    );
+    assert_eq!(v.document_encoding(), Some(Encoding::Windows1252));
+    assert_eq!(v.title().as_deref(), Some("café"));
+
+    // Plain text takes the header charset too.
+    let mock = Arc::new(MockFetcher::new());
+    let v = fetch_page(&mock, "text/plain; charset=windows-1252", b"caf\xE9");
+    assert_eq!(v.document_encoding(), Some(Encoding::Windows1252));
+    assert!(v.html_source().unwrap().contains("café"));
+
+    // XHTML: the header charset wins over the XML declaration (and over its absence).
+    let mock = Arc::new(MockFetcher::new());
+    let v = fetch_page(
+        &mock,
+        "application/xhtml+xml; charset=windows-1252",
+        b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+          <html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>caf\xE9</title></head><body/></html>",
+    );
+    assert_eq!(v.document_encoding(), Some(Encoding::Windows1252));
+    assert_eq!(v.title().as_deref(), Some("café"));
+}
+
+#[test]
+fn bom_overrides_http_charset() {
+    // The UTF-8 BOM wins over `charset=windows-1252`, which would decode "é" as "Ã©".
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice("<title>é</title>".as_bytes());
+    let mock = Arc::new(MockFetcher::new());
+    let v = fetch_page(&mock, "text/html; charset=windows-1252", &bytes);
+    assert_eq!(v.document_encoding(), Some(Encoding::Utf8));
+    assert_eq!(v.title().as_deref(), Some("é"));
+}
+
+#[test]
+fn http_charset_overrides_meta_and_unknown_labels_are_ignored() {
+    // The header wins over a conflicting `<meta charset>`.
+    let mock = Arc::new(MockFetcher::new());
+    let v = fetch_page(
+        &mock,
+        "text/html; charset=windows-1252",
+        b"<meta charset=utf-8><title>caf\xE9</title>",
+    );
+    assert_eq!(v.document_encoding(), Some(Encoding::Windows1252));
+    assert_eq!(v.title().as_deref(), Some("café"));
+
+    // An unknown label is ignored: the `<meta>` prescan still decides.
+    let mock = Arc::new(MockFetcher::new());
+    let v = fetch_page(
+        &mock,
+        "text/html; charset=x-bogus",
+        b"<meta charset=windows-1252><title>caf\xE9</title>",
+    );
+    assert_eq!(v.document_encoding(), Some(Encoding::Windows1252));
+    assert_eq!(v.title().as_deref(), Some("café"));
+
+    // An unknown label and no meta: UTF-8.
+    let mock = Arc::new(MockFetcher::new());
+    let v = fetch_page(
+        &mock,
+        "text/html; charset=x-bogus",
+        b"<title>\xC3\xA9\xE9</title>",
+    );
+    assert_eq!(v.document_encoding(), Some(Encoding::Utf8));
+    assert_eq!(v.title().as_deref(), Some("é\u{FFFD}"));
+
+    // A malformed `Content-Type` has no charset either.
+    let mock = Arc::new(MockFetcher::new());
+    let v = fetch_page(&mock, "charset=windows-1252", b"<title>caf\xC3\xA9</title>");
+    assert_eq!(v.document_encoding(), Some(Encoding::Utf8));
+    assert_eq!(v.title().as_deref(), Some("café"));
+}
+
+#[test]
+fn http_charset_decodes_a_frame_and_wins_over_its_meta() {
+    let mock = Arc::new(MockFetcher::new());
+    let page = b"<!DOCTYPE html><style>body{margin:0}iframe{border:0;width:100px;\
+                 height:60px;display:block}</style>\
+                 <iframe src=\"https://example.test/frame\"></iframe>";
+    mock.respond(
+        "https://example.test/page",
+        200,
+        &[("Content-Type", "text/html")],
+        page,
+    );
+    // The frame has its own `<meta charset=utf-8>`, which conflicts with the header. Only if
+    // the header wins does the id decode to "café" and match the UTF-8 stylesheet selector.
+    let frame = b"<!DOCTYPE html><meta charset=utf-8>\
+                  <link rel=stylesheet href=/frame.css>\
+                  <body style=margin:0><div id=caf\xE9 style=height:60px></div>";
+    mock.respond(
+        "https://example.test/frame",
+        200,
+        &[("Content-Type", "text/html; charset=windows-1252")],
+        frame,
+    );
+    mock.respond(
+        "https://example.test/frame.css",
+        200,
+        &[("Content-Type", "text/css")],
+        "#café{background:#f00}".as_bytes(),
+    );
+    let engine = Engine::new(EngineConfig::default());
+    let mut v = engine.create_view_with(
+        ViewConfig {
+            width: 200,
+            height: 80,
+            scale_factor: 1.0,
+        },
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock),
+            policy: None,
+        },
+    );
+    v.load_url("https://example.test/page");
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        v.pump(Instant::now());
+        let f = v.render();
+        let i = ((5 * f.width + 5) * 4) as usize;
+        let got = [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]];
+        if got == [255, 0, 0, 255] {
+            break;
+        }
+        assert!(Instant::now() < end, "the frame is not red: {got:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }

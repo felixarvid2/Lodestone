@@ -46,9 +46,9 @@
 //! # Not supported (yet)
 //! * SVG and MathML layout and rendering (the elements are parsed but laid out
 //!   as ordinary boxes).
-//! * Encoding sniffing is partial, see [`encoding`]: BOM and `<meta>` prescan for UTF-8, UTF-16,
-//!   the WHATWG single-byte and multi-byte encodings (decoders only, no encoders); HTTP charsets
-//!   and the late "change the encoding" algorithm are not supported.
+//! * Encoding sniffing is partial, see [`encoding`]: BOM, HTTP charset (`decode_with_encoding_hint`)
+//!   and `<meta>` prescan for UTF-8, UTF-16, the WHATWG single-byte and multi-byte encodings
+//!   (decoders only, no encoders); the late "change the encoding" algorithm is not supported.
 //! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in
 //!   the arena, the template element's only child, rather than a fragment with
 //!   its own owner document.
@@ -76,13 +76,14 @@ mod tokenizer;
 mod tree_builder;
 mod xhtml;
 
-pub use encoding::{Encoding, decode};
+pub use encoding::{Encoding, decode, decode_with_encoding_hint};
 pub use lode_dom::Document;
 pub use serialize::{serialize_html5lib, serialize_html5lib_fragment};
 pub use tokenizer::{AttributeStart, TextState, Token, Tokenizer};
 pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_OPEN_ELEMENTS};
 pub use xhtml::{
-    MAX_XML_DEPTH, MAX_XML_NODES, XmlError, decode_xml, is_xhtml_document, parse_xhtml,
+    MAX_XML_DEPTH, MAX_XML_NODES, XmlError, decode_xml, decode_xml_with_encoding_hint,
+    is_xhtml_document, parse_xhtml,
 };
 
 use std::fmt;

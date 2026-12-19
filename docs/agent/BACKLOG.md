@@ -4543,11 +4543,25 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   update the target, the fragment of an iframe `src` is dropped by the frame loader (as
   before), and `:target` is not stored for documents without `:target` rules (as `:hover`).
   Tests: `crates/lode-css/tests/target.rs` (4), `crates/lodestone/tests/target.rs` (6).
-- [ ] (claimed: claude) The HTTP `charset` decides a document's encoding
+- [x] (claimed: claude) The HTTP `charset` decides a document's encoding
   The `Content-Type` charset parameter of the response comes between the BOM and the `<meta>`
   prescan (WHATWG Encoding sniffing algorithm, confidence "certain"), for top-level documents and
   frames. Unknown labels are ignored. Tests through a `Fetcher` stub for a windows-1252 page
   without `<meta>`, a BOM overriding the header and the header overriding `<meta>`.
+  Done: `lode_html::decode_with_encoding_hint(bytes, hint)` adds the loader's encoding between
+  the BOM and the prescan (a UTF-16 label from the header stays UTF-16); `decode` calls it with
+  `None`. `lode_html::decode_xml_with_encoding_hint` puts it between the BOM (or a 16-bit `<`)
+  and the XML declaration; `decode_xml` calls it with `None`. The charset is read by
+  `lode_net::data_url::parse_mime_type` and `Encoding::from_label`, so quoted values, other
+  parameters and unknown, empty or malformed labels are ignored. Used for top-level `http(s)`
+  pages (HTML, plain text and XHTML) in `lodestone::net::decode_document` and for frames
+  (`http(s)` in `frames::run_fetch`, plus the `charset` of `data:` and blob MIME types). Frames
+  and pages report the result in `View::document_encoding`. Not supported: other header
+  parameters, the late `<meta>` re-decoding, encoders. Tests:
+  `crates/lode-html/src/encoding.rs` (`encoding_hint_between_bom_and_prescan`),
+  `crates/lodestone/tests/encoding.rs` (`http_charset_decodes_a_page_without_meta`,
+  `bom_overrides_http_charset`, `http_charset_overrides_meta_and_unknown_labels_are_ignored`,
+  `http_charset_decodes_a_frame_and_wins_over_its_meta`).
 - [ ] (claimed: claude) Stylesheet encodings
   Decode `<link>` and `@import` sheets by the CSS Syntax rules: BOM, then the HTTP charset, then
   `@charset "…";` at the very start, then the `charset` attribute of `<link>`, then the referring

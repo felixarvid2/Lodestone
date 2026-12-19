@@ -1,10 +1,13 @@
 //! Encoding sniffing and decoding: bytes in, `String` out, for the HTML parser.
 //!
 //! [`decode`] follows the "determine the character encoding" steps of WHATWG HTML 13.2.3.1 as far
-//! as the loader has information: a byte order mark wins and is stripped; otherwise the
-//! "prescan a byte stream to determine its encoding" algorithm (13.2.3.2) looks at the first
-//! 1024 bytes for `<meta charset>` / `<meta http-equiv="content-type" content="...charset=...">`;
-//! otherwise the document is UTF-8.
+//! as a document without transport information allows: a byte order mark wins and is stripped;
+//! otherwise the "prescan a byte stream to determine its encoding" algorithm (13.2.3.2) looks at
+//! the first 1024 bytes for `<meta charset>` / `<meta http-equiv="content-type"
+//! content="...charset=...">`; otherwise the document is UTF-8. [`decode_with_encoding_hint`]
+//! adds the encoding the loader knows from the transport (the `charset` parameter of an HTTP
+//! `Content-Type`): it comes before the prescan with confidence "certain", and a UTF-16 label
+//! there stays UTF-16 (unlike the prescan, where it means UTF-8).
 //!
 //! # Supported encodings
 //! UTF-8, UTF-16LE, UTF-16BE and the WHATWG single-byte encodings: IBM866, ISO-8859-2 to -8,
@@ -29,10 +32,8 @@
 //!
 //! # Not supported
 //! * Encoders (this module only decodes).
-//! * The default without BOM and meta is UTF-8; real browsers use a locale-dependent default or
-//!   statistical detection.
-//! * An HTTP `Content-Type` charset (it would take precedence over the prescan): the engine has
-//!   no networking, and `file:` loads have no headers.
+//! * The default without BOM, HTTP charset and meta is UTF-8; real browsers use a
+//!   locale-dependent default or statistical detection.
 //! * The "change the encoding" algorithm for a `<meta charset>` found after the first 1024 bytes
 //!   during parsing; such a meta is ignored (the document stays in the encoding chosen here).
 //! * Per spec, a UTF-16 label found by the prescan means UTF-8 (the bytes are evidently ASCII
@@ -532,7 +533,18 @@ fn from_label_bytes(label: &[u8]) -> Option<Encoding> {
 /// Decodes `bytes` as an HTML document: BOM, then meta prescan, then UTF-8. Returns the text and
 /// the encoding that was used. Never fails: malformed input becomes U+FFFD.
 pub fn decode(bytes: &[u8]) -> (String, Encoding) {
-    let (encoding, bom_len) = sniff(bytes);
+    decode_with_encoding_hint(bytes, None)
+}
+
+/// Decodes `bytes` as an HTML document with the encoding the transport names (the `charset`
+/// parameter of an HTTP `Content-Type`, from Encoding "get an encoding"): a BOM, then `hint`,
+/// then the meta prescan, then UTF-8. Returns the text and the encoding that was used. Never
+/// fails: malformed input becomes U+FFFD.
+pub fn decode_with_encoding_hint(bytes: &[u8], hint: Option<Encoding>) -> (String, Encoding) {
+    let (bom, bom_len) = sniff_bom(bytes);
+    let encoding = bom.or(hint).unwrap_or_else(|| {
+        prescan(&bytes[..bytes.len().min(PRESCAN_LIMIT)]).unwrap_or(Encoding::Utf8)
+    });
     (decode_as(&bytes[bom_len..], encoding), encoding)
 }
 
@@ -556,14 +568,22 @@ pub fn decode_as(body: &[u8], encoding: Encoding) -> String {
 
 /// The encoding for `bytes` and the length of the BOM to skip (0 when there is none).
 pub fn sniff(bytes: &[u8]) -> (Encoding, usize) {
-    match bytes {
-        [0xEF, 0xBB, 0xBF, ..] => (Encoding::Utf8, 3),
-        [0xFF, 0xFE, ..] => (Encoding::Utf16Le, 2),
-        [0xFE, 0xFF, ..] => (Encoding::Utf16Be, 2),
-        _ => (
+    match sniff_bom(bytes) {
+        (Some(encoding), len) => (encoding, len),
+        (None, _) => (
             prescan(&bytes[..bytes.len().min(PRESCAN_LIMIT)]).unwrap_or(Encoding::Utf8),
             0,
         ),
+    }
+}
+
+/// The BOM encoding of `bytes` (`None` without a BOM) and the length of the BOM to skip.
+fn sniff_bom(bytes: &[u8]) -> (Option<Encoding>, usize) {
+    match bytes {
+        [0xEF, 0xBB, 0xBF, ..] => (Some(Encoding::Utf8), 3),
+        [0xFF, 0xFE, ..] => (Some(Encoding::Utf16Le), 2),
+        [0xFE, 0xFF, ..] => (Some(Encoding::Utf16Be), 2),
+        _ => (None, 0),
     }
 }
 
@@ -932,6 +952,40 @@ mod tests {
         assert_eq!(dec(b""), (String::new(), Encoding::Utf8));
         assert_eq!(dec(b"plain"), ("plain".into(), Encoding::Utf8));
         assert_eq!(dec("é".as_bytes()), ("é".into(), Encoding::Utf8));
+    }
+
+    #[test]
+    fn encoding_hint_between_bom_and_prescan() {
+        use super::decode_with_encoding_hint;
+        let w = Some(Encoding::Windows1252);
+        // The hint wins over the meta prescan.
+        assert_eq!(
+            decode_with_encoding_hint(b"<meta charset=utf-8>caf\xE9", w),
+            ("<meta charset=utf-8>café".into(), Encoding::Windows1252)
+        );
+        // A BOM wins over the hint and is stripped.
+        assert_eq!(
+            decode_with_encoding_hint(b"\xEF\xBB\xBFcaf\xC3\xA9", w),
+            ("café".into(), Encoding::Utf8)
+        );
+        // Without a hint the prescan decides.
+        assert_eq!(
+            decode_with_encoding_hint(b"<meta charset=koi8-r>\xD0\xD2", None),
+            ("<meta charset=koi8-r>пр".into(), Encoding::Koi8R)
+        );
+        // A UTF-16 hint stays UTF-16 (the prescan maps a UTF-16 label to UTF-8).
+        let mut utf16 = Vec::new();
+        for u in "aé".encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(
+            decode_with_encoding_hint(&utf16, Some(Encoding::Utf16Le)),
+            ("aé".into(), Encoding::Utf16Le)
+        );
+        assert_eq!(
+            decode_with_encoding_hint(b"", w),
+            (String::new(), Encoding::Windows1252)
+        );
     }
 
     #[test]

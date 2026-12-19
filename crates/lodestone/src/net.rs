@@ -358,6 +358,9 @@ pub(crate) struct FetchedDocument {
     pub url: Url,
     /// What the response is, after sniffing.
     pub kind: DocumentType,
+    /// The encoding named by the `charset` parameter of the response `Content-Type`, when it is
+    /// a label of a supported encoding.
+    pub encoding_hint: Option<Encoding>,
     pub body: Vec<u8>,
     /// The `Refresh` response header, unparsed (see the `refresh` module).
     pub refresh: Option<String>,
@@ -697,6 +700,7 @@ pub(crate) fn fetch_document(
             status: response.response.status,
             url: response.url.clone(),
             kind: DocumentType::Other(mime.clone().unwrap_or_default()),
+            encoding_hint: None,
             body: Vec::new(),
             refresh: None,
             modified: None,
@@ -706,16 +710,18 @@ pub(crate) fn fetch_document(
             download: Some(download_of(mime)),
         });
     }
+    let encoding_hint = response.content_type().and_then(charset_from_content_type);
     let body = response.read_body().map_err(load_error_of_fetch)?;
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
     let refresh = response.response.header("refresh").map(str::to_string);
     // A type only the body sniff found (no usable declared type) that cannot be rendered.
     if let DocumentType::Other(m) = &kind
-        && (is_download_type(m) || xml_is_not_xhtml(m, &body))
+        && (is_download_type(m) || xml_is_not_xhtml_with_hint(m, &body, encoding_hint))
     {
         return Ok(FetchedDocument {
             status: response.response.status,
             url: response.url.clone(),
+            encoding_hint,
             body: Vec::new(),
             refresh: None,
             modified: None,
@@ -730,6 +736,7 @@ pub(crate) fn fetch_document(
         status: response.response.status,
         url: response.url.clone(),
         kind,
+        encoding_hint,
         body,
         refresh,
         document_referrer: response.referrer,
@@ -751,7 +758,7 @@ fn is_download_type(mime: &str) -> bool {
 
 /// The types parsed as XML documents: `application/xhtml+xml` always, `application/xml` and
 /// `text/xml` only when the root element is `html` in the XHTML namespace
-/// ([`xml_is_not_xhtml`] decides that once the body is read).
+/// ([`xml_is_not_xhtml_with_hint`] decides that once the body is read).
 pub(crate) fn is_xml_mime(mime: &str) -> bool {
     matches!(
         mime,
@@ -759,11 +766,20 @@ pub(crate) fn is_xml_mime(mime: &str) -> bool {
     )
 }
 
+/// The encoding named by the `charset` parameter of a `Content-Type` value (MIME Sniffing "parse
+/// a MIME type", then Encoding "get an encoding"), if it is a label of a supported encoding.
+/// `None` for an absent, malformed or unknown parameter.
+pub(crate) fn charset_from_content_type(content_type: &str) -> Option<Encoding> {
+    let mime = lode_net::data_url::parse_mime_type(content_type)?;
+    Encoding::from_label(mime.parameter("charset")?)
+}
+
 /// An `application/xml` or `text/xml` body that is not an XHTML document: not renderable, so a
 /// download. (`application/xhtml+xml` always renders: a broken document gets the error page.)
-pub(crate) fn xml_is_not_xhtml(mime: &str, body: &[u8]) -> bool {
+/// Decoded with the HTTP charset `hint` (see [`charset_from_content_type`]).
+pub(crate) fn xml_is_not_xhtml_with_hint(mime: &str, body: &[u8], hint: Option<Encoding>) -> bool {
     matches!(mime, "application/xml" | "text/xml")
-        && !lode_html::is_xhtml_document(&lode_html::decode_xml(body).0)
+        && !lode_html::is_xhtml_document(&lode_html::decode_xml_with_encoding_hint(body, hint).0)
 }
 
 /// Whether a `file:` URL names an XHTML file by its extension (`.xht`, `.xhtml`).
@@ -878,20 +894,29 @@ pub(crate) fn error_page_html(failed_url: &str, error: &LoadError) -> String {
 /// `<pre>` document, everything else is `NotRenderable` (images are handled before, see
 /// `image_document`; other types are downloads, see `fetch_document`, so in practice they never
 /// get here). XHTML (and `application/xml` with an XHTML root) is decoded by its XML
-/// declaration ([`lode_html::decode_xml`]). The charset parameter of the header is not used yet:
-/// the encoding is sniffed from the bytes (BOM, then `<meta>` prescan, then UTF-8) as for `file:`.
+/// declaration or the HTTP charset ([`lode_html::decode_xml_with_encoding_hint`]). HTML, plain
+/// text and XHTML are decoded with the charset parameter of the response `Content-Type`, then
+/// the BOM, the `<meta>` prescan (HTML) or XML declaration (XHTML), then UTF-8
+/// ([`lode_html::decode_with_encoding_hint`]).
 pub(crate) fn decode_document(doc: &FetchedDocument) -> Result<(String, Encoding), LoadError> {
     match &doc.kind {
-        DocumentType::Html => Ok(lode_html::decode(&doc.body)),
+        DocumentType::Html => Ok(lode_html::decode_with_encoding_hint(
+            &doc.body,
+            doc.encoding_hint,
+        )),
         DocumentType::PlainText => {
-            let (text, encoding) = lode_html::decode(&doc.body);
+            let (text, encoding) =
+                lode_html::decode_with_encoding_hint(&doc.body, doc.encoding_hint);
             Ok((plain_text_document(&text), encoding))
         }
         DocumentType::Other(mime) if is_xml_mime(mime) => {
-            if xml_is_not_xhtml(mime, &doc.body) {
+            if xml_is_not_xhtml_with_hint(mime, &doc.body, doc.encoding_hint) {
                 return Err(LoadError::NotRenderable { mime: mime.clone() });
             }
-            Ok(lode_html::decode_xml(&doc.body))
+            Ok(lode_html::decode_xml_with_encoding_hint(
+                &doc.body,
+                doc.encoding_hint,
+            ))
         }
         DocumentType::Other(mime) => Err(LoadError::NotRenderable { mime: mime.clone() }),
         // `DocumentType` is non_exhaustive.

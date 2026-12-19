@@ -2662,7 +2662,11 @@ fn load_url(
                 return failed;
             };
             let kind = sniff_document(Some(&data.mime.essence()), false, &data.body);
-            let Some((html, xml)) = document_text(&kind, &data.body) else {
+            let hint = data
+                .mime
+                .parameter("charset")
+                .and_then(crate::Encoding::from_label);
+            let Some((html, xml)) = document_text(&kind, &data.body, hint) else {
                 return failed;
             };
             Loaded {
@@ -2775,7 +2779,8 @@ fn load_blob(
     }
     let content_type = (!entry.content_type.is_empty()).then_some(entry.content_type.as_str());
     let kind = sniff_document(content_type, false, &entry.bytes);
-    let Some((html, xml)) = document_text(&kind, &entry.bytes) else {
+    let hint = content_type.and_then(crate::net::charset_from_content_type);
+    let Some((html, xml)) = document_text(&kind, &entry.bytes, hint) else {
         return Outcome::Failed;
     };
     Outcome::Doc(Box::new(Loaded {
@@ -2797,17 +2802,22 @@ fn chain_checked(loaded: Loaded, chain: &[Url]) -> Outcome {
 }
 
 /// The text of a document body of kind `kind` and whether it is XML: HTML as is, plain text as a
-/// `<pre>` document, XHTML decoded by its XML declaration.
-fn document_text(kind: &DocumentType, body: &[u8]) -> Option<(String, bool)> {
+/// `<pre>` document, XHTML decoded by its XML declaration. `hint` is the encoding named by the
+/// transport (the `charset` parameter of a `data:` or blob MIME type or an HTTP `Content-Type`).
+fn document_text(
+    kind: &DocumentType,
+    body: &[u8],
+    hint: Option<crate::Encoding>,
+) -> Option<(String, bool)> {
     match kind {
-        DocumentType::Html => Some((lode_html::decode(body).0, false)),
+        DocumentType::Html => Some((lode_html::decode_with_encoding_hint(body, hint).0, false)),
         DocumentType::PlainText => Some((
-            crate::net::plain_text_document(&lode_html::decode(body).0),
+            crate::net::plain_text_document(&lode_html::decode_with_encoding_hint(body, hint).0),
             false,
         )),
         DocumentType::Other(mime) if crate::net::is_xml_mime(mime) => {
-            (!crate::net::xml_is_not_xhtml(mime, body))
-                .then(|| (lode_html::decode_xml(body).0, true))
+            (!crate::net::xml_is_not_xhtml_with_hint(mime, body, hint))
+                .then(|| (lode_html::decode_xml_with_encoding_hint(body, hint).0, true))
         }
         _ => None,
     }
@@ -3000,7 +3010,10 @@ fn run_fetch(
         return Outcome::Failed;
     };
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
-    let Some((html, xml)) = document_text(&kind, &body) else {
+    let hint = response
+        .content_type()
+        .and_then(crate::net::charset_from_content_type);
+    let Some((html, xml)) = document_text(&kind, &body, hint) else {
         return Outcome::Failed;
     };
     Outcome::Doc(Box::new(Loaded {
