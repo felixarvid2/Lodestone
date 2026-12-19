@@ -1,6 +1,7 @@
 //! Worker admission and delivery through the page, with the same mock
 //! transport and event loop as the module tests.
-use super::*;
+use super::script_modules::{big_stack, console, errors, page, run, start};
+use std::time::{Duration, Instant};
 
 fn check(source: &str, policy: &str, expected: &[&str]) {
     let html = format!(
