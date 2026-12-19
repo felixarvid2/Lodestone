@@ -657,7 +657,11 @@ pub(super) fn install(
         (input, "type", RW),
         (button, "type", RW),
     ]);
-    for target in [input, area] {
+    for (target, multiline) in [(input, false), (area, true)] {
+        surface.extend([(target, "textLength", RO), (target, "dirName", RW)]);
+        if multiline {
+            surface.push((target, "wrap", RW));
+        }
         surface.extend([
             (target, "placeholder", RW),
             (target, "setRangeText", METHOD),
