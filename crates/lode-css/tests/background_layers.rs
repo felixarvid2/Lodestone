@@ -525,6 +525,8 @@ fn reported_by_supports() {
         "(background-origin: content-box)",
         "(background-clip: padding-box)",
         "(background-attachment: fixed, local)",
+        "(background-blend-mode: multiply)",
+        "(background-blend-mode: multiply, screen)",
         "(background: linear-gradient(red, blue) 0 0 / 10px no-repeat padding-box)",
     ] {
         assert!(red(ok), "{ok}");
@@ -535,6 +537,7 @@ fn reported_by_supports() {
         "(background-repeat: repeat-x repeat)",
         "(background-clip: margin-box)",
         "(background-attachment: sticky)",
+        "(background-blend-mode: plus-lighter)",
         "(background: 0 0 / 10px 10px 10px)",
     ] {
         assert!(!red(bad), "{bad}");
@@ -646,4 +649,140 @@ fn url_values_reset_and_mask_image_stays_invalid() {
     assert!(urls(&s).iter().all(Option::is_none));
     let s = one("mask-image: url(a.png)");
     assert!(s.mask.is_empty());
+}
+
+#[test]
+fn background_blend_mode_values() {
+    use BlendMode::*;
+    let modes = [
+        ("normal", Normal),
+        ("multiply", Multiply),
+        ("screen", Screen),
+        ("overlay", Overlay),
+        ("darken", Darken),
+        ("lighten", Lighten),
+        ("color-dodge", ColorDodge),
+        ("color-burn", ColorBurn),
+        ("hard-light", HardLight),
+        ("soft-light", SoftLight),
+        ("difference", Difference),
+        ("exclusion", Exclusion),
+        ("hue", Hue),
+        ("saturation", Saturation),
+        ("color", Color),
+        ("luminosity", Luminosity),
+    ];
+    for (kw, mode) in modes {
+        for decl in [
+            format!("background-blend-mode: {kw}"),
+            format!("background-blend-mode: {kw}, {kw}"),
+        ] {
+            let s = one(&decl);
+            assert_eq!(layer(&s, 0).blend_mode, mode, "{decl}");
+        }
+    }
+    // Invalid values leave the earlier declaration in place, and `plus-lighter` is invalid.
+    for bad in [
+        "plus-lighter",
+        "MULTIPLY2",
+        "multiply screen",
+        "multiply,",
+        ",multiply",
+        "multiply, plus-lighter",
+        "bogus",
+        "",
+    ] {
+        let s = one(&format!(
+            "background-blend-mode: screen; background-blend-mode: {bad}"
+        ));
+        assert_eq!(layer(&s, 0).blend_mode, BlendMode::Screen, "{bad}");
+    }
+    // At most 16 values.
+    let many = vec!["multiply"; MAX_BACKGROUND_LAYERS + 1].join(", ");
+    let s = one(&format!(
+        "background-blend-mode: screen; background-blend-mode: {many}"
+    ));
+    assert_eq!(layer(&s, 0).blend_mode, BlendMode::Screen);
+    let ok = vec!["multiply"; MAX_BACKGROUND_LAYERS].join(", ");
+    let imgs = vec!["linear-gradient(red,red)"; MAX_BACKGROUND_LAYERS].join(", ");
+    let s = one(&format!(
+        "background-image: {imgs}; background-blend-mode: {ok}"
+    ));
+    assert_eq!(s.background_layers.len(), MAX_BACKGROUND_LAYERS);
+    assert_eq!(
+        layer(&s, MAX_BACKGROUND_LAYERS - 1).blend_mode,
+        BlendMode::Multiply
+    );
+}
+
+#[test]
+fn background_blend_mode_lists_repeat_and_truncate() {
+    // One value repeats over every image layer.
+    let s = one(
+        "background-image: linear-gradient(red,red), linear-gradient(blue,blue), none;\
+         background-blend-mode: multiply",
+    );
+    assert_eq!(s.background_layers.len(), 3);
+    for i in 0..3 {
+        assert_eq!(layer(&s, i).blend_mode, BlendMode::Multiply);
+    }
+    // A list repeats over more layers, and is truncated to the layer count.
+    let s = one(
+        "background-image: linear-gradient(red,red), linear-gradient(blue,blue);\
+         background-blend-mode: multiply, screen, difference",
+    );
+    assert_eq!(s.background_layers.len(), 2);
+    assert_eq!(layer(&s, 0).blend_mode, BlendMode::Multiply);
+    assert_eq!(layer(&s, 1).blend_mode, BlendMode::Screen);
+    let s = one(
+        "background-image: linear-gradient(red,red), linear-gradient(blue,blue);\
+         background-blend-mode: multiply, screen, difference, hue",
+    );
+    assert_eq!(layer(&s, 0).blend_mode, BlendMode::Multiply);
+    assert_eq!(layer(&s, 1).blend_mode, BlendMode::Screen);
+    // Without an image the one (none) layer takes the first value.
+    let s = one("background-blend-mode: luminosity, multiply");
+    assert_eq!(layer(&s, 0).blend_mode, BlendMode::Luminosity);
+}
+
+#[test]
+fn background_blend_mode_is_not_inherited_and_the_shorthand_resets_it() {
+    let s = one("background-blend-mode: multiply; background-blend-mode: inherit");
+    assert_eq!(layer(&s, 0).blend_mode, BlendMode::Normal);
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let body = d.create_element("body", vec![]);
+    d.append_child(html, body).unwrap();
+    let parent = d.create_element(
+        "div",
+        vec![Attribute::new("style", "background-blend-mode: multiply")],
+    );
+    d.append_child(body, parent).unwrap();
+    let child = d.create_element("div", vec![]);
+    d.append_child(parent, child).unwrap();
+    let inherited = d.create_element(
+        "div",
+        vec![Attribute::new("style", "background-blend-mode: inherit")],
+    );
+    d.append_child(parent, inherited).unwrap();
+    let styles = compute_styles(&d, &[]);
+    assert_eq!(
+        styles.get(parent).unwrap().background_layers[0].blend_mode,
+        BlendMode::Multiply
+    );
+    assert_eq!(
+        styles.get(child).unwrap().background_layers[0].blend_mode,
+        BlendMode::Normal
+    );
+    assert_eq!(
+        styles.get(inherited).unwrap().background_layers[0].blend_mode,
+        BlendMode::Multiply
+    );
+    // The `background` shorthand resets it; the longhand resets `background-image`.
+    let s = one("background-blend-mode: multiply; background: red");
+    assert_eq!(layer(&s, 0).blend_mode, BlendMode::Normal);
+    let s = one("background-blend-mode: multiply; background-blend-mode: initial");
+    assert_eq!(layer(&s, 0).blend_mode, BlendMode::Normal);
 }

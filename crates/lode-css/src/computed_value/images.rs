@@ -1,14 +1,14 @@
 //! Computed gradients, layers, filters, shadows and basic shapes.
 //! Each image layer follows the cascade's resolved parallel lists. A URL
 //! occupies a layer but consumes no entry of the compact gradient list.
-use super::{color, lp, pair, percent, px, quad, scalar, string, url};
+use super::{blend, color, lp, pair, percent, px, quad, scalar, string, url};
 use crate::{
     BackgroundAttachment, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
-    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BasicShape, BorderImageOutset,
-    BorderImageRepeat, BorderImageSlice, BorderImageWidth, Color, ComputedStyle, FilterFunction,
-    GeometryBox, Gradient, GradientDirection, GradientItem, GradientKind, GradientPoint,
-    GradientPosition, MaskComposite, MaskLayerStyle, MaskMode, RadialExtent, RadialSize,
-    ShapeRadius,
+    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BasicShape, BlendMode,
+    BorderImageOutset, BorderImageRepeat, BorderImageSlice, BorderImageWidth, Color, ComputedStyle,
+    FilterFunction, GeometryBox, Gradient, GradientDirection, GradientItem, GradientKind,
+    GradientPoint, GradientPosition, MaskComposite, MaskLayerStyle, MaskMode, RadialExtent,
+    RadialSize, ShapeRadius,
 };
 
 fn axis(p: f32, x: f32) -> String {
@@ -181,6 +181,7 @@ pub(super) enum Layer {
     Origin,
     Clip,
     Attachment,
+    BlendMode,
     Mode,
     Composite,
     All,
@@ -209,6 +210,7 @@ pub(super) fn background(style: &ComputedStyle, part: Layer) -> String {
         clip: style.background_color_clip,
         origin: BackgroundBox::PaddingBox,
         attachment: BackgroundAttachment::Scroll,
+        blend_mode: BlendMode::Normal,
     };
     let layers = if style.background_layers.is_empty() {
         std::slice::from_ref(&default)
@@ -249,6 +251,7 @@ pub(super) fn background(style: &ComputedStyle, part: Layer) -> String {
                 Layer::Clip => bounds(l.clip).into(),
                 Layer::Origin => bounds(l.origin).into(),
                 Layer::Attachment => attachment(l.attachment).into(),
+                Layer::BlendMode => blend(l.blend_mode).into(),
                 Layer::All => {
                     let c = if i + 1 == layers.len() {
                         format!("{} ", color(style.background_color))
@@ -332,7 +335,9 @@ pub(super) fn mask(s: &ComputedStyle, part: Layer) -> String {
                     composite(l.composite),
                     mask_mode(l.mode)
                 ),
-                Layer::PositionX | Layer::PositionY | Layer::Attachment => unreachable!(),
+                Layer::PositionX | Layer::PositionY | Layer::Attachment | Layer::BlendMode => {
+                    unreachable!()
+                }
             }
         })
         .collect::<Vec<_>>()

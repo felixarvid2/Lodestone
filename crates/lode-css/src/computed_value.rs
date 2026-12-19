@@ -964,6 +964,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("background-attachment", |s, _| {
         images::background(s, images::Layer::Attachment)
     }),
+    ("background-blend-mode", |s, _| {
+        images::background(s, images::Layer::BlendMode)
+    }),
     ("background-clip", |s, _| {
         images::background(s, images::Layer::Clip)
     }),
@@ -2024,6 +2027,7 @@ mod tests {
             ("appearance", "none"),
             ("aspect-ratio", "auto"),
             ("background-attachment", "scroll"),
+            ("background-blend-mode", "normal"),
             ("background-clip", "border-box"),
             ("background-image", "none"),
             ("background-origin", "padding-box"),

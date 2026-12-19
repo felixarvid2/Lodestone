@@ -2544,6 +2544,9 @@ pub struct BackgroundLayerStyle {
     pub origin: BackgroundBox,
     pub clip: BackgroundBox,
     pub attachment: BackgroundAttachment,
+    /// `background-blend-mode` of this layer (Compositing and Blending 1 §7.1): how the
+    /// layer blends with the background colour and the layers below it (not inherited).
+    pub blend_mode: BlendMode,
 }
 
 /// `mask-mode` of one layer (CSS Masking 1 §6.2). For a gradient image `match-source` is the
@@ -4405,6 +4408,7 @@ impl StyledDocument {
                 | Prop::BackgroundOrigin
                 | Prop::BackgroundClip
                 | Prop::BackgroundAttachment
+                | Prop::BackgroundBlendMode
                 | Prop::BackgroundPositionX
                 | Prop::BackgroundPositionY => background = true,
                 Prop::MarginTop => s.margin.top = fl.margin.top.clone(),

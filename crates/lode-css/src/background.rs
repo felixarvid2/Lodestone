@@ -13,7 +13,7 @@ use crate::tokenizer::Token;
 use crate::values::{ColorValue, Ctx, Length, finite, parse_color};
 use crate::{
     BackgroundAttachment, BackgroundBox, BackgroundRepeat, BackgroundRepeatStyle, BackgroundSize,
-    BackgroundSizeDim, MAX_BACKGROUND_LAYERS,
+    BackgroundSizeDim, BlendMode, MAX_BACKGROUND_LAYERS,
 };
 
 /// One dimension of a specified `background-size`.
@@ -190,6 +190,17 @@ pub(crate) fn parse_attachment(toks: &[Token]) -> Option<Vec<BackgroundAttachmen
         .into_iter()
         .map(|l| match l {
             [t] => attachment_keyword(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `background-blend-mode`: `[<blend-mode>]#` (Compositing and Blending 1 §7.1).
+pub(crate) fn parse_blend_modes(toks: &[Token]) -> Option<Vec<BlendMode>> {
+    layers_of(toks)?
+        .into_iter()
+        .map(|l| match l {
+            [t] => BlendMode::from_keyword(&ident_lc(t)?),
             _ => None,
         })
         .collect()

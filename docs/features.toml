@@ -630,6 +630,12 @@ note = "all 16 blend modes except plus-lighter (rejected); a blended or isolated
 demo = "grid"
 
 [[category.feature]]
+name = "`background-blend-mode`"
+status = "supported"
+note = "all 16 separable and non-separable blend modes (plus-lighter rejected), up to 16 values, the list repeating or truncating to the background image layers; each image layer blends with the background colour and the layers below it inside an isolated offscreen group, never with the content behind the element; not inherited; the background shorthand resets it; the root/body canvas background blends against its propagated colour (not against the white canvas when it has no colour); past the layer caps the layers paint with normal blending (no blending with the backdrop)"
+demo = "paint"
+
+[[category.feature]]
 name = "`aspect-ratio`"
 status = "partial"
 note = "`auto`, `<ratio>`, `auto && <ratio>` for block, inline-block, flex and grid items: derives the height from the width (or an inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. A block with an auto width and definite height takes the width from the ratio; out-of-flow boxes use it too; a flex item's auto cross size follows its main size and a content `flex-basis` with a definite cross size takes the base size from the ratio (single-line containers); a grid item's auto row takes its height from the ratio; `auto && <ratio>` applies to the content box; tables ignore it; no content-based minimum width"

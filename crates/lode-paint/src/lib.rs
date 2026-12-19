@@ -603,6 +603,22 @@ pub enum DisplayItem {
     },
     /// Ends the innermost open [`DisplayItem::PushBlend`] (groups share one stack).
     PopBlend,
+    /// Starts a background blend group (Compositing and Blending 1 §7.1): everything painted
+    /// until the matching [`DisplayItem::PopBackgroundBlend`] is painted into an offscreen
+    /// surface that isolates the box's background from the element's backdrop, so each image
+    /// layer blends with the background colour and the layers below it. With `copy` (the
+    /// root box's background propagated to the canvas), the surface starts with the pixels
+    /// behind the group (the canvas colour) instead of transparent. `bounds` covers
+    /// everything the group paints; the surface covers `bounds` limited to the visible
+    /// region. A group that would exceed [`MAX_LAYER_PIXELS`] or [`MAX_LAYER_DEPTH`] paints
+    /// its layers with normal blending straight into the surface below, and the blend groups
+    /// of its layers are suppressed too. An empty group paints nothing.
+    PushBackgroundBlend {
+        bounds: Rect,
+        copy: bool,
+    },
+    /// Ends the innermost open [`DisplayItem::PushBackgroundBlend`] (groups share one stack).
+    PopBackgroundBlend,
     /// Starts a clip-path group: everything painted until the matching
     /// [`DisplayItem::PopClipPath`] is painted into an offscreen surface (covering `bounds`
     /// limited to the shape's bounding box and the visible region), multiplied by the coverage
@@ -945,6 +961,14 @@ impl ListBuilder {
         });
     }
 
+    fn push_background_blend(&mut self, copy: bool) {
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushBackgroundBlend {
+            bounds: Rect::default(),
+            copy,
+        });
+    }
+
     /// Opens a clip-path group. Hit testing sees the shape as a clip around the group.
     fn push_clip_path(&mut self, shape: ClipShape) {
         // A text clip (`background-clip: text`) only cuts a background; the box's hit area stays.
@@ -1240,6 +1264,14 @@ impl ListBuilder {
             Some(DisplayItem::PushBlend { bounds, .. }) => {
                 *bounds = e.rect();
                 self.items.push(DisplayItem::PopBlend);
+                if let Some(parent) = self.open.last_mut() {
+                    parent.1 = Some(parent.1.map_or(e, |t| t.union(e)));
+                }
+                return;
+            }
+            Some(DisplayItem::PushBackgroundBlend { bounds, .. }) => {
+                *bounds = e.rect();
+                self.items.push(DisplayItem::PopBackgroundBlend);
                 if let Some(parent) = self.open.last_mut() {
                     parent.1 = Some(parent.1.map_or(e, |t| t.union(e)));
                 }
@@ -2542,6 +2574,26 @@ fn paint_backgrounds(
         return;
     }
     let boxes = BackgroundBoxes::of(dims, rect, radii);
+    // A layer with `background-blend-mode` other than `normal` that paints an image blends
+    // with the background colour and the layers below it inside an isolated group, so the
+    // element's backdrop (the content behind it, or the canvas colour on the root box) never
+    // takes part. `copy` starts that surface with the canvas colour behind the root box.
+    let blended = b.style.background_layers.iter().enumerate().any(|(i, l)| {
+        l.blend_mode != lode_css::BlendMode::Normal
+            && (l.has_image
+                || b.style
+                    .background_urls
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|url| images.contains_key(url)))
+    });
+    if blended {
+        // The root box's colour is painted behind its box by the canvas background (the
+        // display list background): start the group with those pixels (the canvas colour)
+        // when the root has one, and transparent when it has only image layers.
+        let copy = canvas.is_some() && !b.style.background_color.is_transparent();
+        out.push_background_blend(copy);
+    }
     // A `local` layer of a scroll container is painted in the scrollable area, not under
     // the border (CSS Backgrounds 3 §3.10): its painting area is cut to the padding box.
     let scroller = b.node.is_some() && lode_layout::scrollable_area(b, frame, (0.0, 0.0)).is_some();
@@ -2604,7 +2656,14 @@ fn paint_backgrounds(
         }
     };
     let (crect, cradii) = area(color_clip);
-    if !b.style.background_color.is_transparent() && crect.width > 0.0 && crect.height > 0.0 {
+    // When the root box has image layers, its colour is the canvas background (already
+    // painted behind its items); do not paint it again inside the root box.
+    let root_image = canvas.is_some() && lode_css::paints_background_image(&b.style);
+    if !root_image
+        && !b.style.background_color.is_transparent()
+        && crect.width > 0.0
+        && crect.height > 0.0
+    {
         let color = b.style.background_color;
         let text = color_clip == lode_css::BackgroundBox::Text && canvas.is_none();
         if !text || open_text_clip(out, &runs) {
@@ -2673,6 +2732,10 @@ fn paint_backgrounds(
             (None, None) => None,
         };
         if let Some(item) = item {
+            let blend = layer.blend_mode != lode_css::BlendMode::Normal;
+            if blend {
+                out.push_blend(layer.blend_mode);
+            }
             let text = layer.clip == lode_css::BackgroundBox::Text && canvas.is_none();
             if !text || open_text_clip(out, &runs) {
                 out.push(item, Extent::of_rect(clip));
@@ -2680,7 +2743,13 @@ fn paint_backgrounds(
                     out.pop_group();
                 }
             }
+            if blend {
+                out.pop_group();
+            }
         }
+    }
+    if blended {
+        out.pop_group();
     }
 }
 
@@ -2991,6 +3060,7 @@ fn default_layer() -> lode_css::BackgroundLayerStyle {
         origin: lode_css::BackgroundBox::PaddingBox,
         clip: lode_css::BackgroundBox::BorderBox,
         attachment: lode_css::BackgroundAttachment::Scroll,
+        blend_mode: lode_css::BlendMode::Normal,
     }
 }
 
@@ -4551,6 +4621,8 @@ enum Group {
     Flat(f32),
     /// Paints nothing (opacity 0 or an empty clip).
     Skip,
+    /// A background blend group that did not fit the layer limits: blends are suppressed.
+    Muted,
 }
 
 struct LayerStack {
@@ -4564,6 +4636,9 @@ struct LayerStack {
     filter_work: u64,
     /// Mask work (pixel passes) spent in this frame, against [`MAX_MASK_WORK`].
     mask_work: u64,
+    /// Background blend groups that did not fit the layer limits: the blend groups of their
+    /// layers paint with normal blending straight into the surface below.
+    blend_suppressed: usize,
 }
 
 impl Default for LayerStack {
@@ -4576,6 +4651,7 @@ impl Default for LayerStack {
             live_pixels: 0,
             filter_work: 0,
             mask_work: 0,
+            blend_suppressed: 0,
         }
     }
 }
@@ -4690,6 +4766,11 @@ impl LayerStack {
             self.skip();
             return;
         }
+        if self.blend_suppressed > 0 {
+            // An enclosing background blend group did not fit: paint unblended.
+            self.groups.push(Group::Flat(self.flat));
+            return;
+        }
         let (px0, py0, px1, py1) = match self.surfaces.last() {
             Some(s) => (
                 s.ox,
@@ -4743,6 +4824,105 @@ impl LayerStack {
         } else {
             self.groups.push(Group::Flat(self.flat));
         }
+    }
+
+    /// Opens a background blend group: an offscreen surface covering `bounds` inside the
+    /// surface below and the clip, composited onto the surface below with normal blending.
+    /// When `copy` is set the surface starts with the pixels behind it (the canvas colour of
+    /// a root background); otherwise it starts transparent. A group that does not fit the
+    /// layer caps is flattened and suppresses the blend groups of its layers (so they paint
+    /// unblended, never with what is behind the element).
+    fn push_background_blend(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        copy: bool,
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+    ) {
+        if self.skipping > 0 {
+            self.skip();
+            return;
+        }
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite());
+        let (x0, y0, x1, y1) = if finite {
+            let dx = |v: f32| ((v - scroll.0) * scale).clamp(-1e9, 1e9);
+            let dy = |v: f32| ((v - scroll.1) * scale).clamp(-1e9, 1e9);
+            (
+                (dx(bounds.x).floor() as i32).max(px0),
+                (dy(bounds.y).floor() as i32).max(py0),
+                (dx(bounds.x + bounds.width).ceil() as i32).min(px1),
+                (dy(bounds.y + bounds.height).ceil() as i32).min(py1),
+            )
+        } else {
+            (px0, py0, px1, py1)
+        };
+        if x1 <= x0 || y1 <= y0 {
+            self.skip();
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        let Some(mut pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
+            self.blend_suppressed += 1;
+            self.groups.push(Group::Muted);
+            return;
+        };
+        if copy {
+            let (pox, poy, tw) = match self.surfaces.last() {
+                Some(s) => (s.ox, s.oy, s.pm.width()),
+                None => (0, 0, main.width()),
+            };
+            let parent = match self.surfaces.last() {
+                Some(s) => s.pm.data(),
+                None => main.data(),
+            };
+            let (prx, pry) = (x0 - pox, y0 - poy);
+            let row_bytes = w as usize * 4;
+            let ok = prx >= 0
+                && pry >= 0
+                && (prx as usize + w as usize) <= tw as usize
+                && (pry as usize + h as usize) <= parent.len() / (tw as usize * 4);
+            if ok {
+                for row in 0..h as usize {
+                    let src = ((pry as usize + row) * tw as usize + prx as usize) * 4;
+                    let dst = row * row_bytes;
+                    pm.data_mut()[dst..dst + row_bytes]
+                        .copy_from_slice(&parent[src..src + row_bytes]);
+                }
+            }
+        }
+        self.live_pixels += pixels;
+        self.surfaces.push(Surface {
+            pm,
+            ox: x0,
+            oy: y0,
+            opacity: 1.0,
+            composite: None,
+            filter: None,
+            blend: tiny_skia::BlendMode::SourceOver,
+            clip_path: None,
+            mask: None,
+        });
+        self.groups.push(Group::Layer);
     }
 
     /// Opens a clip-path group: a surface covering `bounds` inside the surface below and the
@@ -5289,6 +5469,10 @@ impl LayerStack {
             }
             Some(Group::Flat(prev)) => {
                 self.flat = prev;
+                true
+            }
+            Some(Group::Muted) => {
+                self.blend_suppressed = self.blend_suppressed.saturating_sub(1);
                 true
             }
             Some(Group::Layer) => {
@@ -6535,6 +6719,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopBackdropFilter
         | DisplayItem::PushBlend { .. }
         | DisplayItem::PopBlend
+        | DisplayItem::PushBackgroundBlend { .. }
+        | DisplayItem::PopBackgroundBlend
         | DisplayItem::PushClipPath { .. }
         | DisplayItem::PopClipPath
         | DisplayItem::PushMask { .. }
@@ -6958,6 +7144,11 @@ fn rasterize_inner(
                 layers.push_blend(&pm, *bounds, *mode, scale, (sx, sy), clip);
                 continue;
             }
+            DisplayItem::PushBackgroundBlend { bounds, copy } => {
+                let clip = clips.current(layers.surfaces.len());
+                layers.push_background_blend(&pm, *bounds, *copy, scale, (sx, sy), clip);
+                continue;
+            }
             DisplayItem::PushClipPath { bounds, shape } => {
                 let clip = clips.current(layers.surfaces.len());
                 // The glyph outlines of a text clip need the fonts: built here.
@@ -7011,7 +7202,8 @@ fn rasterize_inner(
             | DisplayItem::PopBackdropFilter
             | DisplayItem::PopClipPath
             | DisplayItem::PopMask
-            | DisplayItem::PopBlend => {
+            | DisplayItem::PopBlend
+            | DisplayItem::PopBackgroundBlend => {
                 let restore = layers.view_to_restore();
                 layers.pop(&mut pm);
                 clips.close_to(layers.surfaces.len());
@@ -7124,6 +7316,8 @@ fn rasterize_inner(
             | DisplayItem::PopBackdropFilter
             | DisplayItem::PushBlend { .. }
             | DisplayItem::PopBlend
+            | DisplayItem::PushBackgroundBlend { .. }
+            | DisplayItem::PopBackgroundBlend
             | DisplayItem::PushClipPath { .. }
             | DisplayItem::PopClipPath
             | DisplayItem::PushMask { .. }
@@ -7848,6 +8042,8 @@ mod tests {
                 DisplayItem::PopBackdropFilter => "popbackdropfilter".into(),
                 DisplayItem::PushBlend { .. } => "pushblend".into(),
                 DisplayItem::PopBlend => "popblend".into(),
+                DisplayItem::PushBackgroundBlend { .. } => "pushbgblend".into(),
+                DisplayItem::PopBackgroundBlend => "popbgblend".into(),
                 DisplayItem::PushClipPath { .. } => "pushclippath".into(),
                 DisplayItem::PopClipPath => "popclippath".into(),
                 DisplayItem::PushMask { .. } => "pushmask".into(),

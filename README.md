@@ -248,7 +248,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid; `outline-style: auto` draws a two-pixel focus ring in the UA focus colour
   `#1A73E8` following `border-radius`, whatever its width and colour). Rounded corners, opacity, `filter`, `backdrop-filter` (blur, drop-shadow and the colour functions; no `url()`), `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style`, `-thickness` and `-skip-ink`) and `overflow: hidden` clipping (to the
-  padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not. The straight
+  padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not, and `background-blend-mode` blends each background image layer with the background colour and the layers below it (never with the content behind the element). The straight
   edges of backgrounds, borders (inner edges too), decoration lines and background painting areas
   snap to device pixels, and a computed `border-width` and `outline-width` snap as a line width
   (the cascade does it, so layout uses the widths paint draws), so boxes that abut do not blend at
