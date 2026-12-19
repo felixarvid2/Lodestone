@@ -441,7 +441,10 @@
             const cloneChunk=arguments[0]===token?arguments[1]:null;
             const finish=byte?finishByte:finishDefault,enqueue=byte?enqueueByte:enqueueDefault,error=byte?failByte:failDefault;
             const r=new ReadableStreamDefaultReader(this),controllers=bare([],null),cancelled=bare([false,false],null),reasons=[undefined,undefined];
-            if(cloneChunk)original.privateResults=true;
+            // Neither branch receives the internal reader's result record.
+            original.privateResults=true;
+            const cancelledTogether=deferred();
+            owned(cancelledTogether.promise);
             // A tee with a BYOB consumer needs to pass read demand to
             // pull-only byte sources. Use fresh storage so neither branch
             // can hold the other branch's buffer across cancellation.
@@ -453,7 +456,10 @@
             }
             let pending,ended=false;
             function forward(item){
-                pending=null;ended=item.done;
+                pending=null;
+                if(ended)return;
+                ended=item.done;
+                if(ended)cancelledTogether.yes();
                 let second;
                 if(!ended&&!cancelled[0]&&!cancelled[1]){
                     if(byte){second=new Bytes(len(item.value));writeBytes(second,item.value)}
@@ -464,11 +470,19 @@
                     else enqueue(controllers[j],j&&second?second:item.value);
                 }
             }
-            function abortBranches(e){
+            function failBranches(e){
+                if(ended)return;
                 ended=true;
                 for(let j=0;j<2;j++)if(!cancelled[j])error(controllers[j],e);
-                return inputCancel(r,e);
+                cancelledTogether.yes();
             }
+            function abortBranches(e){
+                if(ended)return;
+                failBranches(e);
+                if(original.status!=="error")return inputCancel(r,e);
+            }
+            // An idle byte stream can error before either branch pulls.
+            then(owned(original.lock.closed.promise),undefined,failBranches);
             const source=i=>({__proto__:null,type:byte?"bytes":undefined,
                 start(c){controllers[i]=c},
                 pull(){
@@ -479,7 +493,16 @@
                     }
                     return pending;
                 },
-                cancel(e){cancelled[i]=true;reasons[i]=e;if(cancelled[1-i]){ended=true;return owned(inputCancel(r,reasons))}}
+                cancel(e){
+                    cancelled[i]=true;reasons[i]=e;
+                    // The first branch waits for its sibling or for EOF.
+                    // Both cancellations share the single source outcome.
+                    if(cancelled[1-i]&&!ended){
+                        ended=true;
+                        then(owned(inputCancel(r,reasons)),cancelledTogether.yes,cancelledTogether.no);
+                    }
+                    return cancelledTogether.promise;
+                }
             });
             return [new ReadableStream(source(0)),new ReadableStream(source(1))];
         }

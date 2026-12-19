@@ -2154,6 +2154,9 @@ A zero high water mark therefore stops pulls by the pipe, even on an empty queue
 Strategy weights cannot override the chunk or backing-store limits. Internal pipes
 observe both ends while blocked and keep their read results off page prototypes.
 Cancellation and abort use the original stream operations and release both locks.
+A tee keeps internal reads private. Cancelling one branch waits for its sibling or
+for the stream to end. Cancelling both forwards their reasons in branch order and
+settles both promises from a single cancellation of the source.
 
 ### Canvas 2D
 

@@ -390,3 +390,51 @@ check(failure?.name==="QuotaExceededError"&&cancelled===failure&&calls===0,"full
 check(!source.locked&&!dest.locked,"released on quota");
 "#);
 }
+
+#[test]
+fn cancelling_one_tee_branch_waits_for_the_other_and_adopts_source_failure() {
+    run(r#"
+for(const type of [undefined,"bytes"]){
+    const reason={},failure={};
+    let sent,done=false;
+    const source=new ReadableStream({type,cancel(reasons){sent=reasons;throw failure}});
+    const [a,b]=source.tee();
+    const first=a.cancel(reason);
+    const checked=rejects(first,failure).then(()=>{done=true});
+    await 0;await 0;await 0;
+    check(!done&&!sent,"must wait for both branches");
+    await rejects(b.cancel(2),failure);
+    await checked;
+    check(done&&sent[0]===reason&&sent[1]===2,"reasons in branch order");
+}
+"#);
+}
+
+#[test]
+fn cancelling_a_tee_branch_observes_idle_source_completion_and_errors() {
+    run(r#"
+for(const failed of [false,true]){
+    const failure={};
+    let controller;
+    const [a,b]=new ReadableStream({type:"bytes",start(c){controller=c}}).tee();
+    const cancelled=a.cancel();
+    if(failed)controller.error(failure);else controller.close();
+    const r=b.getReader();
+    if(failed)await rejects(r.closed,failure);else check((await r.read()).done,"closed branch");
+    await cancelled;
+}
+"#);
+}
+
+#[test]
+fn piping_through_a_tee_keeps_internal_read_records_private() {
+    run(r#"
+const [a,b]=new ReadableStream({start(c){c.enqueue("ok");c.close()}}).tee();
+let traps=0,value;
+const out=new WritableStream({write(chunk){value=chunk}});
+Object.defineProperty(Object.prototype,"then",{configurable:true,get(){traps++}});
+try{await a.pipeTo(out)}finally{delete Object.prototype.then}
+check(!traps&&value==="ok","private records");
+check((await b.getReader().read()).value==="ok","last chunk retained");
+"#);
+}
