@@ -13,6 +13,22 @@ fn check(src: &'static str) {
     }).unwrap().join().unwrap();
 }
 #[test]
+fn web35_number_format_parts() {
+    check(
+        r###"
+const f=new Intl.NumberFormat("en",{style:"currency",currency:"USD"});
+const p=f.formatToParts(-1234.5);
+ok(p.map(x=>x.type).join()==="minusSign,currency,integer,group,integer,decimal,fraction","types");
+ok(p.map(x=>x.value).join("")===f.format(-1234.5),"roundtrip");
+const pct=Intl.NumberFormat("en",{style:"percent"});
+ok(pct.formatToParts(-0)[0].type==="minusSign"&&pct.formatToParts(.5)[1].type==="percentSign","percent");
+ok(f.formatToParts(NaN)[1].type==="nan"&&f.formatToParts(Infinity)[1].type==="infinity","special");
+throws("TypeError",()=>f.formatToParts.call({}));
+"###,
+    );
+}
+
+#[test]
 fn regression_matrix_dictionaries() {
     check(
         r###"

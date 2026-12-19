@@ -123,6 +123,34 @@
         const s=numberOptions(l,o);
         put(this,NumberFormat,s,x=>formatNumber(s,x));
     }
+    def(NumberFormat.prototype,"formatToParts",{__proto__:null,configurable:true,writable:true,
+        value:function formatToParts(value){
+            const s=get(this,NumberFormat).options,formatted=formatNumber(s,value),result=[];
+            let i=0;
+            function take(type,n){
+                push(result,{type,value:cut(formatted,i,i+n)});
+                i+=n;
+            }
+            if(formatted[i]==="-")take("minusSign",1);
+            if(s.style==="currency"){
+                take("currency",(symbols[s.currency]??s.currency).length);
+                if(formatted[i]===" ")take("literal",1);
+            }
+            while(i<formatted.length){
+                const c=formatted[i];
+                if(c==="∞")take("infinity",1);
+                else if(c==="N")take("nan",3);
+                else if(c===",")take("group",1);
+                else if(c==="%")take("percentSign",1);
+                else if(c===".")take("decimal",1);
+                else{
+                    let j=i+1;
+                    while(j<formatted.length&&formatted[j]>="0"&&formatted[j]<="9")j++;
+                    take(formatted[i-1]==="."?"fraction":"integer",j-i);
+                }
+            }
+            return result;
+        }});
     const months=["January","February","March","April","May","June","July","August","September","October","November","December"];
     const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
     function dateOptions(l,o={__proto__:null},usage="format"){
