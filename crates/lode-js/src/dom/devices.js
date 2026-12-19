@@ -61,9 +61,17 @@
         const key=id>>>0, w=read(watches,key);
         if(w){del(watches,key);if(w.timer!==null)clear(w.timer)}
     }
+    function duration(value,fallback){
+        if(value===undefined)return fallback;
+        const n=clamp(value),i=P.floor(n);
+        return n-i>0.5||(n-i===0.5&&i%2)?i+1:i;
+    }
     function position(success,error,options,watch){
         if(typeof success!=="function")throw new Type("A success callback is required");
-        const high=!!options?.enableHighAccuracy,timeout=clamp(options?.timeout??4294967295),age=clamp(options?.maximumAge);
+        if(error!=null&&typeof error!=="function")throw new Type("Invalid error callback");
+        if(options!=null&&typeof options!=="object"&&typeof options!=="function")throw new Type("Invalid options");
+        const high=!!options?.enableHighAccuracy,age=duration(options?.maximumAge,0);
+        const timeout=duration(options?.timeout,4294967295);
         if(watch&&size(watches)>=16)fail("QuotaExceededError");
         const id=watch?next++:0,w={__proto__:null,timer:null};
         if(watch)write(watches,id,w);
