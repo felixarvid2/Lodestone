@@ -1692,19 +1692,74 @@ pub(crate) fn container<'b, T: TextSystem>(
     let Some(id) = b.node else {
         return pass();
     };
-    let at = y.to_bits();
-    let plain = container_root(engine, b);
-    // The entry matches but for the position: the result there is added to it.
-    let mut elsewhere = false;
-    {
-        let mut guard = blocks.borrow_mut();
-        let store = &mut *guard;
-        let Store {
-            entries,
-            containers,
-            ..
-        } = &mut *store;
-        if let Some(e) = containers.get_mut(&id)
+    let request = Lookup {
+        id,
+        placement,
+        at: y.to_bits(),
+        plain: container_root(engine, b),
+    };
+    let elsewhere = match request.find(engine, blocks, b) {
+        Ok(hit) => return hit,
+        Err(elsewhere) => elsewhere,
+    };
+    // Only the small request and input state stay on the recursive stack.
+    let before = Before::capture(engine);
+    let result = pass();
+    request.store(engine, blocks, b, before, elsewhere, result)
+}
+
+struct Before {
+    before: usize,
+    budget: usize,
+    incoming: crate::block::Floats,
+    retries: usize,
+}
+
+impl Before {
+    #[inline(never)]
+    fn capture<T: TextSystem>(engine: &BlockLayout<'_, T>) -> Self {
+        Self {
+            before: engine.block_layouts.get(),
+            budget: engine.inline_box_budget.get(),
+            incoming: engine.floats.borrow().clone(),
+            retries: engine.float_relayouts.get(),
+        }
+    }
+}
+
+struct Lookup {
+    id: NodeId,
+    placement: Placement,
+    at: u32,
+    plain: bool,
+}
+
+impl Lookup {
+    /// A miss records whether only the vertical position changed.
+    #[inline(never)]
+    fn find<'b, T: TextSystem>(
+        &self,
+        engine: &BlockLayout<'_, T>,
+        blocks: &RefCell<Store>,
+        b: &'b BoxNode,
+    ) -> Result<Box<BlockResult<'b>>, bool> {
+        let Self {
+            id,
+            placement,
+            at,
+            plain,
+        } = *self;
+        // The entry matches but for the position: the result there is added to it.
+        let mut elsewhere = false;
+        {
+            let mut guard = blocks.borrow_mut();
+            let store = &mut *guard;
+            let Store {
+                entries,
+                containers,
+                ..
+            } = &mut *store;
+            if let Some(e) = containers.get_mut(&id)
             && e.placement == placement
             // A fresh layout would create every fragment it did (see `Container::inline_boxes`).
             && engine.inline_box_budget.get() >= e.inline_boxes
@@ -1759,188 +1814,208 @@ pub(crate) fn container<'b, T: TextSystem>(
                 }) && keys.next().is_none()
                     && counts.next().is_none()
                     && marks.next().is_none()
-            }
-        {
-            e.used = true;
-            if let Some(r) = e.at[0].as_ref().filter(|r| r.y == at) {
-                if let Some(key) = &e.exact {
-                    key.replay(engine);
-                }
-                engine
-                    .block_layouts
-                    .set(engine.block_layouts.get().saturating_add(e.work));
-                engine
-                    .inline_box_budget
-                    .set(engine.inline_box_budget.get() - e.inline_boxes);
-                let hit = Box::new(BlockResult {
-                    layout: r.layout.clone(),
-                    baseline: r.baseline,
-                    first_baseline: r.first_baseline,
-                    last_baseline: r.last_baseline,
-                    margin_out: e.margin_out,
-                    collapsed_through: e.collapsed_through,
-                    abs: vec![],
-                });
-                let leaves = e.own;
-                let mut nested = Vec::new();
-                keep_below(entries, &hit.layout, &mut nested);
-                for n in nested {
-                    if let Some(c) = containers.get_mut(&n) {
-                        c.used = true;
+            } {
+                e.used = true;
+                if let Some(r) = e.at[0].as_ref().filter(|r| r.y == at) {
+                    if let Some(key) = &e.exact {
+                        key.replay(engine);
                     }
+                    engine
+                        .block_layouts
+                        .set(engine.block_layouts.get().saturating_add(e.work));
+                    engine
+                        .inline_box_budget
+                        .set(engine.inline_box_budget.get() - e.inline_boxes);
+                    let hit = Box::new(BlockResult {
+                        layout: r.layout.clone(),
+                        baseline: r.baseline,
+                        first_baseline: r.first_baseline,
+                        last_baseline: r.last_baseline,
+                        margin_out: e.margin_out,
+                        collapsed_through: e.collapsed_through,
+                        abs: vec![],
+                    });
+                    let leaves = e.own;
+                    let mut nested = Vec::new();
+                    keep_below(entries, &hit.layout, &mut nested);
+                    for n in nested {
+                        if let Some(c) = containers.get_mut(&n) {
+                            c.used = true;
+                        }
+                    }
+                    store.hits = store.hits.saturating_add(leaves);
+                    store.container_hits = store.container_hits.saturating_add(1);
+                    return Ok(hit);
                 }
-                store.hits = store.hits.saturating_add(leaves);
-                store.container_hits = store.container_hits.saturating_add(1);
-                return hit;
+                elsewhere = true;
+            } else if let Some(old) = store.containers.remove(&id) {
+                store.bytes -= old.bytes;
             }
-            elsewhere = true;
-        } else if let Some(old) = store.containers.remove(&id) {
+        }
+
+        Err(elsewhere)
+    }
+
+    #[inline(never)]
+    fn store<'b, T: TextSystem>(
+        &self,
+        engine: &BlockLayout<'_, T>,
+        blocks: &RefCell<Store>,
+        b: &'b BoxNode,
+        input: Before,
+        elsewhere: bool,
+        mut result: Box<BlockResult<'b>>,
+    ) -> Box<BlockResult<'b>> {
+        let Self {
+            id,
+            placement,
+            at,
+            plain,
+        } = *self;
+        let Before {
+            before,
+            budget,
+            incoming,
+            retries,
+        } = input;
+        let mut guard = blocks.borrow_mut();
+        let store = &mut *guard;
+        let work = engine.block_layouts.get() - before;
+        let left = engine.inline_box_budget.get();
+        // Every inline box of the subtree got the fragments it paints (see `Container::inline_boxes`).
+        let unbounded = left > 0;
+        let inline_boxes = budget - left;
+        if elsewhere
+            && result.abs.is_empty()
+            && unbounded
+            && let Some(e) = store.containers.get_mut(&id)
+            && e.work == work
+            && e.inline_boxes == inline_boxes
+            && e.margin_out == result.margin_out
+            && e.collapsed_through == result.collapsed_through
+        {
+            // The same subtree with the same inputs (checked above) at another `y`: the structure of
+            // the result is the stored one's, so it is kept next to the latest one (already charged
+            // for, see `container_cost`).
+            adopt(&mut store.entries, &mut result.layout);
+            let latest = e.at[0].take();
+            e.at = [
+                Some(Box::new(AtY {
+                    y: at,
+                    layout: result.layout.clone(),
+                    baseline: result.baseline,
+                    first_baseline: result.first_baseline,
+                    last_baseline: result.last_baseline,
+                })),
+                latest,
+            ];
+            return result;
+        }
+        if let Some(old) = store.containers.remove(&id) {
             store.bytes -= old.bytes;
         }
-    }
-    // Never hold the cache borrow across a call back into layout.
-    let before = engine.block_layouts.get();
-    let budget = engine.inline_box_budget.get();
-    let incoming = engine.floats.borrow().clone();
-    let retries = engine.float_relayouts.get();
-    let mut result = pass();
-    let mut guard = blocks.borrow_mut();
-    let store = &mut *guard;
-    let work = engine.block_layouts.get() - before;
-    let left = engine.inline_box_budget.get();
-    // Every inline box of the subtree got the fragments it paints (see `Container::inline_boxes`).
-    let unbounded = left > 0;
-    let inline_boxes = budget - left;
-    if elsewhere
-        && result.abs.is_empty()
-        && unbounded
-        && let Some(e) = store.containers.get_mut(&id)
-        && e.work == work
-        && e.inline_boxes == inline_boxes
-        && e.margin_out == result.margin_out
-        && e.collapsed_through == result.collapsed_through
-    {
-        // The same subtree with the same inputs (checked above) at another `y`: the structure of
-        // the result is the stored one's, so it is kept next to the latest one (already charged
-        // for, see `container_cost`).
-        adopt(&mut store.entries, &mut result.layout);
-        let latest = e.at[0].take();
-        e.at = [
-            Some(Box::new(AtY {
-                y: at,
-                layout: result.layout.clone(),
-                baseline: result.baseline,
-                first_baseline: result.first_baseline,
-                last_baseline: result.last_baseline,
-            })),
-            latest,
-        ];
-        return result;
-    }
-    if let Some(old) = store.containers.remove(&id) {
-        store.bytes -= old.bytes;
-    }
-    if store.containers.len() < MAX_CONTAINERS
-        && result.abs.is_empty()
-        && unbounded
-        && !too_many_boxes(b)
-    {
-        let mut items = Vec::new();
-        let mut blocks = Vec::new();
-        let mut own = 0;
-        let mut text_blocks = 0usize;
-        // The styles and images charged so far (see `text_block_cost`).
-        let mut held = Held::default();
-        let mut markers = Vec::new();
-        let mut marker_bytes = 0usize;
-        let boxes = if plain {
-            walk(
-                engine,
-                b,
-                &mut result.layout,
-                |block, l| {
-                    let start = items.len();
-                    if !push_keys(engine.doc, block.items, &mut items)
-                        || !atomics_pair(l, block.items)
-                    {
-                        return false;
-                    }
-                    let (Ok(count), Some(bytes)) = (
-                        u32::try_from(block.items.len()),
-                        text_block_cost(l, block.own.is_some(), &items[start..], &mut held),
-                    ) else {
-                        return false;
-                    };
-                    blocks.push(count);
-                    own += u64::from(block.own.is_some());
-                    text_blocks = text_blocks.saturating_add(bytes);
-                    true
-                },
-                |m| {
-                    markers.push(m.map(|(spec, style)| {
-                        marker_bytes = marker_bytes.saturating_add(marker_cost(spec, style));
-                        MarkerKey {
-                            spec: spec.clone(),
-                            style: style.clone(),
+        if store.containers.len() < MAX_CONTAINERS
+            && result.abs.is_empty()
+            && unbounded
+            && !too_many_boxes(b)
+        {
+            let mut items = Vec::new();
+            let mut blocks = Vec::new();
+            let mut own = 0;
+            let mut text_blocks = 0usize;
+            // The styles and images charged so far (see `text_block_cost`).
+            let mut held = Held::default();
+            let mut markers = Vec::new();
+            let mut marker_bytes = 0usize;
+            let boxes = if plain {
+                walk(
+                    engine,
+                    b,
+                    &mut result.layout,
+                    |block, l| {
+                        let start = items.len();
+                        if !push_keys(engine.doc, block.items, &mut items)
+                            || !atomics_pair(l, block.items)
+                        {
+                            return false;
                         }
-                    }));
-                    true
-                },
-            )
-        } else {
-            None
-        };
-        let (exact, bytes) = if let Some(boxes) = boxes {
-            (
-                None,
-                container_cost(boxes, text_blocks.saturating_add(marker_bytes)),
-            )
-        } else if let Some((snapshot, bytes)) =
-            exact::Snapshot::capture(engine, b, &result.layout, incoming, retries)
-        {
-            items = Vec::new();
-            blocks = Vec::new();
-            markers = Vec::new();
-            own = 0;
-            (Some(Box::new(snapshot)), Some(bytes))
-        } else {
-            return result;
-        };
-        if let Some(bytes) = bytes
-            && bytes <= MAX_BYTES - store.bytes
-        {
-            adopt(&mut store.entries, &mut result.layout);
-            store.bytes += bytes;
-            store.containers.insert(
-                id,
-                Box::new(Container {
-                    exact,
-                    used: true,
-                    placement,
-                    at: [
-                        Some(Box::new(AtY {
-                            y: at,
-                            layout: result.layout.clone(),
-                            baseline: result.baseline,
-                            first_baseline: result.first_baseline,
-                            last_baseline: result.last_baseline,
-                        })),
-                        None,
-                    ],
-                    items,
-                    blocks,
-                    markers,
-                    own,
-                    inline_boxes,
-                    margin_out: result.margin_out,
-                    collapsed_through: result.collapsed_through,
-                    work,
-                    bytes,
-                }),
-            );
+                        let (Ok(count), Some(bytes)) = (
+                            u32::try_from(block.items.len()),
+                            text_block_cost(l, block.own.is_some(), &items[start..], &mut held),
+                        ) else {
+                            return false;
+                        };
+                        blocks.push(count);
+                        own += u64::from(block.own.is_some());
+                        text_blocks = text_blocks.saturating_add(bytes);
+                        true
+                    },
+                    |m| {
+                        markers.push(m.map(|(spec, style)| {
+                            marker_bytes = marker_bytes.saturating_add(marker_cost(spec, style));
+                            MarkerKey {
+                                spec: spec.clone(),
+                                style: style.clone(),
+                            }
+                        }));
+                        true
+                    },
+                )
+            } else {
+                None
+            };
+            let (exact, bytes) = if let Some(boxes) = boxes {
+                (
+                    None,
+                    container_cost(boxes, text_blocks.saturating_add(marker_bytes)),
+                )
+            } else if let Some((snapshot, bytes)) =
+                exact::Snapshot::capture(engine, b, &result.layout, incoming, retries)
+            {
+                items = Vec::new();
+                blocks = Vec::new();
+                markers = Vec::new();
+                own = 0;
+                (Some(Box::new(snapshot)), Some(bytes))
+            } else {
+                return result;
+            };
+            if let Some(bytes) = bytes
+                && bytes <= MAX_BYTES - store.bytes
+            {
+                adopt(&mut store.entries, &mut result.layout);
+                store.bytes += bytes;
+                store.containers.insert(
+                    id,
+                    Box::new(Container {
+                        exact,
+                        used: true,
+                        placement,
+                        at: [
+                            Some(Box::new(AtY {
+                                y: at,
+                                layout: result.layout.clone(),
+                                baseline: result.baseline,
+                                first_baseline: result.first_baseline,
+                                last_baseline: result.last_baseline,
+                            })),
+                            None,
+                        ],
+                        items,
+                        blocks,
+                        markers,
+                        own,
+                        inline_boxes,
+                        margin_out: result.margin_out,
+                        collapsed_through: result.collapsed_through,
+                        work,
+                        bytes,
+                    }),
+                );
+            }
         }
+        result
     }
-    result
 }
 
 #[cfg(test)]
