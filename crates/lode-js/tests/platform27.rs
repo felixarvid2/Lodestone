@@ -392,6 +392,22 @@ t.src="data:text/vtt,"+"a".repeat(65537);throws("QuotaExceededError",()=>t.track
     );
 }
 #[test]
+fn web35_transform_depth_defaults() {
+    check(
+        r###"
+const x=CSS.px(3),y=CSS.px(4),z=CSS.px(9);
+CSS.px=CSS.number=()=>{throw Error("unexpected factory")};
+const t=new CSSTranslate(x,y),s=new CSSScale(2,3);
+ok(t.is2D&&t.z instanceof CSSUnitValue&&t.z.value===0&&t.z.unit==="px","translate");
+ok(s.is2D&&s.z instanceof CSSUnitValue&&s.z.value===1&&s.z.unit==="number","scale");
+t.is2D=s.is2D=false;
+ok(String(t)==="translate3d(3px, 4px, 0px)"&&String(s)==="scale3d(2, 3, 1)","serialize");
+ok(new CSSTranslate(x,y,z).z===z,"explicit");
+"###,
+    );
+}
+
+#[test]
 fn regression_cue_settings() {
     check(
         r###"

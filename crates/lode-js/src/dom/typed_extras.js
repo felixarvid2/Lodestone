@@ -1,6 +1,6 @@
 // Public lists iterate user input. Parser results are copied by index so a
 // replaced Array iterator or superclass never receives a private array.
-(function(P,share,base){
+(function(P,share,base,numbers){
     "use strict";
     const {CSSStyleValue,put,expose,fail,limit}=base;
     const str=P.String,def=P.defineProperty;
@@ -65,11 +65,19 @@
         toMatrix(){return P.matrix().create(this.toString())}
     }
     class CSSTranslate extends Component{
-        constructor(x,y,z){super();this.x=x;this.y=y;this.z=z;this.is2D=z===undefined}
+        constructor(x,y,z=undefined){
+            super();
+            this.x=x;this.y=y;this.is2D=z===undefined;
+            this.z=this.is2D?numbers.parse(0,"px"):z;
+        }
         toString(){return this.is2D?"translate("+this.x+", "+this.y+")":"translate3d("+this.x+", "+this.y+", "+this.z+")"}
     }
     class CSSScale extends Component{
-        constructor(x,y,z){super();this.x=x;this.y=y;this.z=z;this.is2D=z===undefined}
+        constructor(x,y,z=undefined){
+            super();
+            this.x=x;this.y=y;this.is2D=z===undefined;
+            this.z=this.is2D?numbers.parse(1,"number"):z;
+        }
         toString(){return this.is2D?"scale("+this.x+", "+this.y+")":"scale3d("+this.x+", "+this.y+", "+this.z+")"}
     }
     class CSSRotate extends Component{

@@ -36,7 +36,7 @@
     expose(CSSStyleValue);expose(CSSKeywordValue);
     const base={__proto__:null,CSSStyleValue,put,expose,fail,limit};
     const numbers=numericBinding(P,share,base);
-    const extra=extraBinding(P,share,base);
+    const extra=extraBinding(P,share,base,numbers);
 
     const custom=k=>k[0]==="-"&&k[1]==="-";
     function typed(k,v){
