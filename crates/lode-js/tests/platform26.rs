@@ -78,6 +78,21 @@ fn custom_control_participates_in_validation_and_reset() {
     );
 }
 #[test]
+fn web37_matrix_scale_origin() {
+    check(
+        r###"
+let order="";const v=n=>({valueOf(){order+=n;return n}});
+const origin=new DOMMatrix();
+const s=origin.scale(v(2),v(3),v(4),v(5),v(6),v(7));
+ok(order==="234567"&&s.e===-5&&s.f===-12&&s.m43===-21,"scale order");
+order="";
+throws("TypeError",()=>origin.scaleSelf(1,2,3,v(4),Symbol(),v(6)));
+ok(order==="4"&&origin.isIdentity,"atomic conversion");
+"###,
+    );
+}
+
+#[test]
 fn calendar_units_step_base_and_sanitization() {
     check(
         r###"
