@@ -11,6 +11,7 @@
     const dispatch = bind(EventTarget.prototype.dispatchEvent);
     const Exception = DOMException, EventCtor = Event, timer = globalThis.setTimeout;
     const typeError = TypeError, rangeError = RangeError, finite = Number.isFinite;
+    const trunc = Math.trunc;
     const bare = Object.setPrototypeOf;
     const Group = Set, add = bind(Set.prototype.add), del = bind(Set.prototype.delete);
     const each = bind(Set.prototype.forEach);
@@ -76,8 +77,10 @@
             return signal;
         }
         static timeout(ms) {
-            const delay = +ms;
-            if (!finite(delay) || delay < 0 || delay > 2147483647) {
+            const delay = trunc(+ms);
+            if (!finite(delay) || delay < 0 || delay > 9007199254740991)
+                throw new typeError("Expected unsigned milliseconds");
+            if (delay > 2147483647) {
                 throw new rangeError("Invalid signal timeout");
             }
             const signal = makeSignal();
