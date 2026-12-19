@@ -1282,6 +1282,23 @@ ok(new DOMException("","ValidationError").code===0&&new DOMException("","AbortEr
 }
 
 #[test]
+fn web36_form_control_sizes() {
+    check(
+        r###"
+const i=d.createElement("input"),s=d.createElement("select"),t=d.createElement("textarea");
+ok(i.size===20&&s.size===0&&t.rows===2&&t.cols===20,"defaults");
+i.size=9;s.size=4;t.rows=5;t.cols=18;
+ok(i.getAttribute("size")==="9"&&s.getAttribute("size")==="4"&&t.getAttribute("rows")==="5"&&t.cols===18,"write");
+throws("IndexSizeError",()=>i.size=0);
+ok(i.size===9,"unchanged");
+t.setAttribute("rows"," +12px");t.setAttribute("cols","-3");s.removeAttribute("size");
+ok(t.rows===12&&t.cols===20&&s.size===0,"live");
+throws("TypeError",()=>Reflect.get(HTMLTextAreaElement.prototype,"rows",i));
+"###,
+    );
+}
+
+#[test]
 fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
     check(
         r###"

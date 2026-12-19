@@ -624,6 +624,10 @@ pub(super) fn install(
         surface.push((target, "multiple", RW));
     }
     surface.extend([
+        (input, "size", RW),
+        (select, "size", RW),
+        (area, "rows", RW),
+        (area, "cols", RW),
         (button, "value", RW),
         (form, "name", RW),
         (form, "target", RW),
