@@ -1143,6 +1143,24 @@ const sub=[1];ok(K.only([sub,sub]).includes([[1],[1]]),"sibling");
 }
 
 #[test]
+fn web36_canvas_image_data_shape() {
+    check(
+        r###"
+throws("InvalidStateError",()=>new ImageData(new Uint8ClampedArray(0),1));
+throws("InvalidStateError",()=>new ImageData(new Uint8ClampedArray(5),1));
+throws("IndexSizeError",()=>new ImageData(new Uint8ClampedArray(8),3));
+throws("TypeError",()=>new ImageData(1));
+const bytes=new Uint8ClampedArray(12);
+Object.defineProperty(bytes,"length",{get(){throw Error("shadowed length")}});
+const image=new ImageData(bytes,1,{colorSpace:"srgb"});
+ok(image.height===3&&image.data===bytes,"derived dimensions");
+ok(image.colorSpace==="srgb"&&image.pixelFormat==="rgba-unorm8","format");
+throws("QuotaExceededError",()=>new ImageData(16385,1));
+"###,
+    );
+}
+
+#[test]
 fn vtt_limits_hold_for_inline_and_programmatic_tracks() {
     check(
         r###"
