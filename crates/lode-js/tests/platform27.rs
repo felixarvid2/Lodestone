@@ -261,6 +261,18 @@ ok(p.labels[0]===label,"progress label");label.setAttribute("for","m");ok(meter.
     );
 }
 #[test]
+fn web35_observer_margin_units() {
+    check(
+        r###"
+const margin=rootMargin=>new IntersectionObserver(()=>{},{rootMargin}).rootMargin;
+ok(margin("1IN 3pt -2pc 2.5e1%")==="96px 4px -32px 25%","units");
+ok(margin(".5in 3E1px")==="48px 30px 48px 30px","repeat");
+for(const invalid of ["1em","auto","2e307in",null])throws("SyntaxError",()=>margin(invalid));
+"###,
+    );
+}
+
+#[test]
 fn regression_numeric_equality() {
     check(
         r###"
