@@ -148,6 +148,21 @@ fn byte_streams_fill_views_clone_branches_and_limit_slow_consumers() {
     );
 }
 #[test]
+fn web37_html_translation() {
+    check(
+        r###"
+ok(a.translate,"default");m.setAttribute("translate","NO");
+a.setAttribute("translate","invalid");ok(!a.translate,"inherit");
+a.translate=true;ok(a.translate&&a.getAttribute("translate")==="yes","override");
+a.removeAttribute("translate");Object.defineProperty(a,"parentElement",{value:null});
+ok(!a.translate,"private parent");
+d.body.append(a);ok(a.translate,"reparent");
+m.translate=false;ok(m.getAttribute("translate")==="no","write");
+"###,
+    );
+}
+
+#[test]
 fn stream_from_async_iteration_pipe_options_and_cancellation() {
     check(
         r###"
