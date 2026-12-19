@@ -246,8 +246,9 @@ pub(crate) enum Logical {
 
 /// `:hover` and `:active` read the interaction state the page keeps in the document
 /// ([`Document::hover`], [`Document::active`]); `:focus`, `:focus-visible` and `:focus-within`
-/// read [`Document::focus`]; `:link` and `:any-link` match `a` and `area`
-/// elements with an `href` (no history, so nothing is `:visited`).
+/// read [`Document::focus`]; `:target` and `:target-within` read [`Document::target`]; `:link`
+/// and `:any-link` match `a` and `area` elements with an `href` (no history, so nothing is
+/// `:visited`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum State {
     Defined,
@@ -256,6 +257,10 @@ pub(crate) enum State {
     Fullscreen,
     Hover,
     Active,
+    /// The document's fragment target ([`Document::target`]).
+    Target,
+    /// The target element and its ancestors ([`Document::target`]).
+    TargetWithin,
     Link,
     /// The focused element ([`Document::focus`]).
     Focus,
@@ -308,7 +313,8 @@ pub(crate) enum Pseudo {
     /// matched against the element's content language with the extended filtering algorithm of
     /// RFC 4647 §3.3.2.
     Lang(Vec<String>),
-    /// A state pseudo-class: `:hover`, `:active`, `:link` / `:any-link`, the focus ones.
+    /// A state pseudo-class: `:hover`, `:active`, `:target`, `:target-within`, `:link` /
+    /// `:any-link`, the focus ones.
     State(State),
     /// The nesting selector `&` (CSS Nesting 1). Only a parse-time marker: it is replaced by
     /// `:is(<parent list>)` (nested rule) or `:root` (top level) before a [`Selector`] leaves
@@ -485,6 +491,8 @@ fn parse_compound(
                         "defined" => Some(Pseudo::State(State::Defined)),
                         "hover" => Some(Pseudo::State(State::Hover)),
                         "active" => Some(Pseudo::State(State::Active)),
+                        "target" => Some(Pseudo::State(State::Target)),
+                        "target-within" => Some(Pseudo::State(State::TargetWithin)),
                         "link" | "any-link" => Some(Pseudo::State(State::Link)),
                         "focus" => Some(Pseudo::State(State::Focus)),
                         "focus-visible" => Some(Pseudo::State(State::FocusVisible)),
@@ -744,6 +752,33 @@ impl Selector {
     pub(crate) fn uses_pointer_state(&self) -> bool {
         complex_uses_pointer_state(&self.parts)
     }
+
+    /// Whether matching depends on the document's target (`:target` or `:target-within`).
+    pub(crate) fn uses_target_state(&self) -> bool {
+        complex_uses_target_state(&self.parts)
+    }
+}
+
+/// Whether the compound mentions `:target` or `:target-within` anywhere, also inside arguments.
+fn compound_uses_target_state(c: &Compound) -> bool {
+    c.pseudos.iter().any(|p| match p {
+        Pseudo::State(State::Target | State::TargetWithin) => true,
+        Pseudo::State(_) => false,
+        Pseudo::Has(rels) => rels.iter().any(|r| complex_uses_target_state(&r.parts)),
+        Pseudo::Logical(_, args) => args.iter().any(|a| complex_uses_target_state(a)),
+        Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_uses_target_state(a)),
+        Pseudo::Nth(_)
+        | Pseudo::Only { .. }
+        | Pseudo::Nesting
+        | Pseudo::CustomState(_)
+        | Pseudo::Lang(_) => false,
+    })
+}
+
+fn complex_uses_target_state(parts: &[Part]) -> bool {
+    parts
+        .iter()
+        .any(|p| compound_uses_target_state(&p.compound))
 }
 
 /// Names an element's change can matter through, for one relationship (ancestor or sibling).
@@ -2261,6 +2296,8 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         Pseudo::State(State::Defined) => el.doc.is_defined(el.node),
         Pseudo::State(State::Hover) => el.doc.in_chain_of(el.node, el.doc.hover()),
         Pseudo::State(State::Active) => el.doc.in_chain_of(el.node, el.doc.active()),
+        Pseudo::State(State::Target) => el.doc.target() == Some(el.node),
+        Pseudo::State(State::TargetWithin) => el.doc.in_chain_of(el.node, el.doc.target()),
         Pseudo::State(State::Focus) => el.doc.focus() == Some(el.node),
         Pseudo::State(State::FocusVisible) => {
             el.doc.focus_visible() && el.doc.focus() == Some(el.node)

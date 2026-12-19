@@ -325,6 +325,8 @@ mod tables_minmax;
 mod tables_part3;
 #[path = "tables_wpt.rs"]
 mod tables_wpt;
+#[path = "target.rs"]
+mod target;
 #[path = "text_box_trim.rs"]
 mod text_box_trim;
 #[path = "text_decoration_skip_ink.rs"]

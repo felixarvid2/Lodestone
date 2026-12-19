@@ -981,6 +981,9 @@ struct Page {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the pointer's
     /// position stored in the document (and restyles the page).
     pointer_rules: bool,
+    /// An author sheet has a rule that mentions `:target` or `:target-within`: only then is the
+    /// document's target stored (and a fragment change restyles the page).
+    target_rules: bool,
     /// The pointer or focus state of a frame's document changed: the next rendering update
     /// restyles and lays out that frame (see the `frames` module).
     frames_stale: bool,
@@ -3980,6 +3983,19 @@ impl View {
             sheet_mode,
         );
         let author = loaded.sheets;
+        // The document's `:target` is the element the URL fragment names, set before the first
+        // styles are computed (and only when a sheet styles `:target` or `:target-within`).
+        let target_rules = author.iter().any(|s| s.uses_target_state());
+        if target_rules {
+            let target = url
+                .fragment()
+                .filter(|f| !f.is_empty())
+                .and_then(|f| crate::fragment::indicated_element(&document, f));
+            if document.set_target(target) {
+                // The first styles include the target: the state change needs no restyle.
+                let _ = document.take_mutations();
+            }
+        }
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
         let mut image_net = self.net.image_net();
@@ -4106,6 +4122,7 @@ impl View {
             smooth: Default::default(),
             offsets: Default::default(),
             pointer_rules,
+            target_rules,
             frames_stale: false,
             held_sheets: Vec::new(),
             dirty: DirtySet::default(),
@@ -4472,6 +4489,25 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             let batch = page.document.take_mutations();
             page.dirty.absorb(&page.document, &page.styles, &batch);
             transitions::note_inserted(page, &batch);
+        }
+        let target_rules = page.author.iter().any(|s| s.uses_target_state());
+        if target_rules != page.target_rules {
+            // The sheets started (or stopped) styling `:target`: set the document's target from
+            // the URL fragment (or forget it) and take that change in too.
+            page.target_rules = target_rules;
+            let target = if target_rules {
+                page.url
+                    .fragment()
+                    .filter(|f| !f.is_empty())
+                    .and_then(|f| crate::fragment::indicated_element(&page.document, f))
+            } else {
+                None
+            };
+            if page.document.set_target(target) {
+                let batch = page.document.take_mutations();
+                page.dirty.absorb(&page.document, &page.styles, &batch);
+                transitions::note_inserted(page, &batch);
+            }
         }
     }
     if let (Some(nav), false) = (page.nav, blocked.is_empty()) {

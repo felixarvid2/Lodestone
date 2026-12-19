@@ -4519,11 +4519,30 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   `<image>`/`<transform-function>` types, multipliers and substitution inside attribute
   values. Tests: `crates/lode-css/src/attr.rs` (6), `crates/lode-css/tests/attr.rs` (9),
   `crates/lodestone/tests/attr_pixels.rs` (3).
-- [ ] (claimed: claude) `:target` and `:target-within`
+- [x] (claimed: claude) `:target` and `:target-within`
   The document's target element is the one the fragment named at load, after a same-document
   fragment navigation, `location.hash` and `history` traversal; `:target-within` matches it and
   its ancestors. Restyle through the mutation log like `:hover`. Tests for each way the target
   changes and for no match when the fragment names nothing.
+  Done: the document holds its target (`lode-dom`: `Document::target` / `set_target`), set to
+  the element the URL fragment names (the same `indicated_element` the scroll uses: `id`, then
+  percent-decoded `id`, then the first `a[name]`) at load before the first styles, and on every
+  same-document navigation: fragment link clicks and `load_url` with a new fragment,
+  `location.hash` (through script navigation), back/forward between entries of the same
+  document (also to an entry without a fragment), and `#fragment` links inside `<iframe>`
+  documents. An empty fragment or one that names nothing sets no target. `set_target` logs
+  `Mutation::State` for the symmetric difference of the old and new ancestor chains, like
+  `set_hover`; the incremental restyle handles the logged elements and the rules that read
+  them (`:target + p`, `:target-within > p` included). Moving or detaching a target logs the
+  chains it leaves and enters too. Selectors `:target` and `:target-within` match
+  `Document::target`, also inside `:is()`, `:not()`, `:has()` and `:nth-child(.. of S)`;
+  functional forms are selector errors. `Stylesheet::uses_target_state` gates storing the
+  target and restyling, like `uses_pointer_state` for `:hover`: a page or frame with no such
+  rule is not restyled on fragment changes (`@scope` counts as using it). Not supported (in
+  `docs/features.toml`): `history.pushState` / `replaceState` with a new fragment does not
+  update the target, the fragment of an iframe `src` is dropped by the frame loader (as
+  before), and `:target` is not stored for documents without `:target` rules (as `:hover`).
+  Tests: `crates/lode-css/tests/target.rs` (4), `crates/lodestone/tests/target.rs` (6).
 - [ ] (claimed: claude) The HTTP `charset` decides a document's encoding
   The `Content-Type` charset parameter of the response comes between the BOM and the `<meta>`
   prescan (WHATWG Encoding sniffing algorithm, confidence "certain"), for top-level documents and

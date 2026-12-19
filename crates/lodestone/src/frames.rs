@@ -812,6 +812,9 @@ pub(crate) struct FrameDoc {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the
     /// pointer's position stored in the document (and restyles the frame).
     pointer_rules: bool,
+    /// An author sheet has a rule that mentions `:target` or `:target-within`: only then is the
+    /// document's target stored (and a fragment change restyles the frame).
+    target_rules: bool,
     /// `:hover`, `:active` or focus changed, or an image or a font arrived: the next refresh
     /// styles and lays out the whole document again.
     restyle: bool,
@@ -3801,6 +3804,17 @@ impl FrameDoc {
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
         let mut transitions = lode_css::Transitions::new();
+        // The frame document's `:target` is set before its first styles are computed, and only
+        // when a sheet styles `:target` or `:target-within`.
+        let target_rules = author.iter().any(|s| s.uses_target_state());
+        if target_rules {
+            let target = loaded
+                .url
+                .fragment()
+                .filter(|f| !f.is_empty())
+                .and_then(|f| crate::fragment::indicated_element(&document, f));
+            document.set_target(target);
+        }
         let (styles, layout) = style_with_fonts(
             &document,
             &sheets,
@@ -3871,6 +3885,7 @@ impl FrameDoc {
             path,
             stale: true,
             pointer_rules,
+            target_rules,
             restyle: false,
             dirty: crate::dirty::DirtySet::default(),
             show_scrollbars: env.show_scrollbars,
@@ -3902,6 +3917,24 @@ impl FrameDoc {
             self.restyle = true;
         }
         changed
+    }
+
+    /// Updates the document's `:target` element to the one `fragment` names (`None` for no
+    /// fragment, an empty one or one that names nothing) when an author sheet uses `:target` or
+    /// `:target-within`. Returns whether the target changed (the frame must then be restyled).
+    fn update_target(&mut self, fragment: Option<&str>) -> bool {
+        if !self.target_rules {
+            return false;
+        }
+        let wanted = fragment
+            .filter(|f| !f.is_empty())
+            .and_then(|f| crate::fragment::indicated_element(&self.document, f));
+        if self.document.set_target(wanted) {
+            self.restyle = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// Sets the focused element (see [`Document::set_focus`]). Returns whether the document
@@ -4028,6 +4061,15 @@ impl FrameDoc {
         sheets_changed |= self.dirty.sheets_dirty();
         if sheets_changed {
             self.collect_sheets(cx.env);
+            // The sheets may have started (or stopped) styling `:target`: set the target from
+            // the URL fragment (or forget it).
+            let fragment = self.url.fragment().map(str::to_owned);
+            if self.update_target(fragment.as_deref()) {
+                let more = self.document.take_mutations();
+                if !more.records.is_empty() || more.overflowed {
+                    self.dirty.absorb(&self.document, &self.styles, &more);
+                }
+            }
         }
         let full = std::mem::take(&mut self.restyle) || resized || sheets_changed;
         // As on the page: a script may have inserted an `<img>`, changed a source (a `blob:`
@@ -4284,6 +4326,7 @@ impl FrameDoc {
         self.author = collected.sheets;
         self.blocked_sheets.extend(collected.newly_blocked);
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());
+        self.target_rules = self.author.iter().any(|s| s.uses_target_state());
         self.layout_cache = lode_layout::LayoutCache::new();
     }
 
@@ -4602,6 +4645,7 @@ impl FrameDoc {
     /// Scrolls to the element a fragment names (the top for an empty, `top` or unknown one, as
     /// for the page; see the `fragment` module).
     fn scroll_to_fragment(&mut self, fragment: &str) {
+        self.update_target(Some(fragment));
         let y = crate::fragment::fragment_target(&self.document, &self.layout, fragment)
             .map_or(0.0, |(_, y)| y);
         let to = if y.is_finite() {

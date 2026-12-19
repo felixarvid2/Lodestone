@@ -361,10 +361,11 @@ pub enum Mutation {
     Text {
         node: NodeId,
     },
-    /// The interaction state of the element `node` (`:hover`, `:active` or the focus pseudo-classes,
-    /// see [`Document::set_hover`], [`Document::set_focus`]) changed. Also logged for the
-    /// ancestors of a `:hover`, `:active` or `:focus` target whose subtree is moved or
-    /// detached: the chain of ancestors that match those pseudo-classes changes.
+    /// The interaction state of the element `node` (`:hover`, `:active`, the focus pseudo-classes
+    /// or the document's `:target`, see [`Document::set_hover`], [`Document::set_focus`],
+    /// [`Document::set_target`]) changed. Also logged for the ancestors of a `:hover`, `:active`,
+    /// `:focus` or `:target` element whose subtree is moved or detached: the chain of ancestors
+    /// that match those pseudo-classes changes.
     State {
         node: NodeId,
     },
@@ -438,6 +439,9 @@ pub struct Document {
     hover: Option<NodeId>,
     /// The innermost element being pressed; it and its ancestors match `:active`.
     active: Option<NodeId>,
+    /// The document's fragment target: it matches `:target`, and it and its ancestors match
+    /// `:target-within`.
+    target: Option<NodeId>,
     /// The focused element (`:focus`; it and its ancestors match `:focus-within`).
     focus: Option<NodeId>,
     /// Focus came from the keyboard, so the focused element matches `:focus-visible`.
@@ -503,6 +507,7 @@ impl Document {
             log: MutationLog::default(),
             hover: None,
             active: None,
+            target: None,
             focus: None,
             focus_visible: false,
             form: forms::FormState::default(),
@@ -710,6 +715,21 @@ impl Document {
         self.log_state_change(old, node)
     }
 
+    /// The document's target element: the one the URL fragment names. It matches `:target`, and
+    /// it and its ancestors match `:target-within`.
+    pub fn target(&self) -> Option<NodeId> {
+        self.target
+    }
+
+    /// Sets the target element (the fragment's indicated element, or `None` when the fragment
+    /// names nothing). Returns whether it changed; every element whose `:target` or
+    /// `:target-within` state changed (the symmetric difference of the old and new ancestor
+    /// chains) is logged as [`Mutation::State`], like [`Document::set_hover`].
+    pub fn set_target(&mut self, node: Option<NodeId>) -> bool {
+        let old = std::mem::replace(&mut self.target, node);
+        self.log_state_change(old, node)
+    }
+
     /// The focused element (`:focus`; it and its ancestors match `:focus-within`).
     pub fn focus(&self) -> Option<NodeId> {
         self.focus
@@ -754,10 +774,10 @@ impl Document {
         false
     }
 
-    /// The `:hover`, `:active` and `:focus` targets that `subtree` contains (itself or a
-    /// descendant): moving such a subtree changes the targets' ancestor chains.
-    fn targets_in(&self, subtree: NodeId) -> [Option<NodeId>; 3] {
-        [self.hover, self.active, self.focus].map(|t| {
+    /// The `:hover`, `:active`, `:focus` and `:target` elements that `subtree` contains (itself
+    /// or a descendant): moving such a subtree changes the targets' ancestor chains.
+    fn targets_in(&self, subtree: NodeId) -> [Option<NodeId>; 4] {
+        [self.hover, self.active, self.focus, self.target].map(|t| {
             let t = t?;
             self.is_inclusive_ancestor(subtree, t).then_some(t)
         })

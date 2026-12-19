@@ -4756,6 +4756,18 @@ impl Stylesheet {
                 .iter()
                 .any(|r| r.selectors.iter().any(|s| s.uses_pointer_state()))
     }
+
+    /// Whether any rule can match differently when the document's fragment target changes
+    /// (`:target` or `:target-within` somewhere in a selector). `@scope` blocks count as using
+    /// it (their start selectors are not inspected). A page without such rules needs no restyle
+    /// when the fragment changes.
+    pub fn uses_target_state(&self) -> bool {
+        !self.scopes.is_empty()
+            || self
+                .rules
+                .iter()
+                .any(|r| r.selectors.iter().any(|s| s.uses_target_state()))
+    }
 }
 
 impl Stylesheet {
