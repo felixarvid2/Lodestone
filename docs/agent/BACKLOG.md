@@ -4294,10 +4294,21 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   `crates/lode-css/tests/anchor.rs` and `crates/lode-layout/src/tests/anchor.rs`. Not
   supported: overflow safe-alignment shifting, `anchor-center` in `justify-self`/
   `align-self`, and implicit anchor elements.
-- [ ] (after: anchor-5) Anchor positioning, step 6: `position-try-fallbacks`
+- [x] (after: anchor-5) Anchor positioning, step 6: `position-try-fallbacks`
   `flip-block`, `flip-inline`, `flip-start` and `@position-try` rules: the first fallback that
   fits the containing block is used, ordered by `position-try-order`. Tests for a box that flips
   when it would overflow, and for each order keyword.
+  Done: `position-try-fallbacks` (`none | [<dashed-ident> || <try-tactic>]#`, at most 16
+  items), `position-try-order` (`normal | most-width | most-height | most-block-size |
+  most-inline-size`), the `position-try` shorthand and `@position-try <dashed-ident>` rules
+  (at most 1024 per sheet) parse, compute and serialize; the cascade computes up to 4096
+  fallback styles per pass with the rule's declarations applied and the try tactics
+  (flip-block, flip-inline, flip-start) flipping insets, margins, anchor() sides,
+  position-area and align/justify-self; layout tries the fallback styles when the base
+  border box overflows its containing block (at most 1024 fallback layouts per pass),
+  picking the first fitting option or the largest fitting one for `most-*`, else the last
+  fallback. Tests in `crates/lode-css/tests/anchor.rs` and
+  `crates/lode-layout/src/tests/anchor.rs`.
 - [ ] `@starting-style`: rules at top level and nested in style rules, used as the before-change
   style when an element first gets a style or changes from `display: none`, so transitions run
   from them (`lodestone/src/transitions.rs`), together with `transition-behavior: allow-discrete`

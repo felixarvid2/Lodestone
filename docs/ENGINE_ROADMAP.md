@@ -577,11 +577,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and applies the area default alignment (centre, anchor-centre over the anchor box, or
   towards the non-specified side; towards the non-auto inset when only one inset is auto)
   and explicit `justify-self` / `align-self` of positioned boxes with `position-area`
-  (`stretch` fills auto sizes). Not supported: `anchor-size()` in the inset properties or
-  inside `calc()`/`min()`/`max()`/`clamp()` (or as a fallback), `position-try-fallbacks`,
-  implicit anchor elements (popovers), `match-parent`, percentage sides resolved against
-  the writing mode, overflow safe-alignment shifting and `anchor-center` in
-  `justify-self`/`align-self`. Tests in `crates/lode-css/tests/anchor.rs`,
+  (`stretch` fills auto sizes). `position-try-fallbacks` (`none | [<dashed-ident> ||
+  <try-tactic>]#`, at most 16 items), `position-try-order` (`normal | most-width |
+  most-height | most-block-size | most-inline-size`), the `position-try` shorthand and
+  `@position-try <dashed-ident>` rules (at most 1024 per sheet) parse, compute and
+  serialize; the cascade computes up to 4096 fallback styles per pass with the rule's
+  declarations applied and `flip-block` / `flip-inline` / `flip-start` flipping insets,
+  margins, `anchor()` sides, `position-area` and `align-self`/`justify-self` in the box's
+  writing mode. Layout tries the fallback styles when the base border box overflows its
+  containing block (at most 1024 fallback layouts per pass), using the first fitting option,
+  or the largest fitting option for `most-width`/`most-height`/`most-block-size`/
+  `most-inline-size`, else the last fallback. Not supported: `anchor-size()` in the inset
+  properties or inside `calc()`/`min()`/`max()`/`clamp()` (or as a fallback), implicit
+  anchor elements (popovers), `match-parent`, percentage sides resolved against the writing
+  mode, overflow safe-alignment shifting and `anchor-center` in `justify-self`/`align-self`;
+  fallback declarations are applied to the positioned box only (descendants keep the base
+  style's inherited values) and not to generated boxes (`::before`/`::after`), and `flip-start`
+  flips both axes. Tests in `crates/lode-css/tests/anchor.rs`,
   `crates/lode-layout/src/tests/anchor.rs` and
   `crates/lodestone/tests/anchor_position.rs`. Caps in
   [SECURITY_MODEL.md](SECURITY_MODEL.md).

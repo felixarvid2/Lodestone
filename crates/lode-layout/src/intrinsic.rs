@@ -142,11 +142,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     pub(crate) fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
         let key = std::ptr::from_ref(b) as usize;
-        if let Some(i) = self.intrinsics.borrow().get(&key) {
+        if !self.overridden(b)
+            && let Some(i) = self.intrinsics.borrow().get(&key)
+        {
             return *i;
         }
         let i = self.content_intrinsic_uncached(b);
-        self.intrinsics.borrow_mut().insert(key, i);
+        if !self.overridden(b) {
+            self.intrinsics.borrow_mut().insert(key, i);
+        }
         i
     }
 
