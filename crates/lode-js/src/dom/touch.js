@@ -6,18 +6,27 @@
     const points=new P.WeakMap(),lists=new P.WeakMap();
     const get=P.weakMapGet, set=P.weakMapSet, Type=P.TypeError;
     const put=(o,k,v)=>define(o,k,{__proto__:null,value:v,enumerable:true});
-    const fields=["clientX","clientY","screenX","screenY","pageX","pageY","radiusX","radiusY","rotationAngle","force"];
+    const fields=["clientX","clientY","force","identifier","pageX","pageY","radiusX","radiusY","rotationAngle","screenX","screenY"];
     const flags=["ctrlKey","shiftKey","altKey","metaKey"];
     class Touch {
         constructor(o){
-            const target=o?.target, identifier=o?.identifier;
-            if(!target||identifier==null)throw new Type("Touch needs a target and identifier");
-            put(this,"target",target);
-            put(this,"identifier",identifier|0);
             for(let i=0;i<fields.length;i++){
-                const k=fields[i];
-                put(this,k,+(o[k]??0));
+                const k=fields[i],raw=o?.[k];
+                if(k==="identifier"){
+                    if(raw===undefined)throw new Type("Missing touch identifier");
+                    put(this,k,raw|0);
+                }else{
+                    const n=raw===undefined?0:+raw;
+                    if(!P.isFinite(n))throw new Type("Non-finite touch field");
+                    put(this,k,n);
+                }
             }
+            const target=o.target;
+            if(target==null)throw new Type("Missing touch target");
+            // A null listener checks the native EventTarget brand without
+            // reading or modifying any listener list.
+            P.removeEventListener(target,"",null);
+            put(this,"target",target);
             set(points,this,true);
             freeze(this);
         }

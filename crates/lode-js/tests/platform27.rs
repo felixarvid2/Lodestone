@@ -557,6 +557,22 @@ fn xpath_result_kinds_and_resolver_callbacks() {
 }
 
 #[test]
+fn regression_touch_init() {
+    check(
+        r###"
+let order="";
+const p=new Touch({get target(){order+="t";return a},get identifier(){order+="i";return null},
+    get clientX(){order+="x";return 1.25}});
+ok(p.identifier===0&&p.clientX===1.25&&order==="xit",order);
+throws("TypeError",()=>new Touch({identifier:1,target:{}}));
+throws("TypeError",()=>new Touch({target:a}));
+for(const k of ["clientY","radiusX","rotationAngle","force"])
+    throws("TypeError",()=>new Touch({identifier:1,target:d,[k]:Infinity}));
+"###,
+    );
+}
+
+#[test]
 fn text_tracks_and_cues_stay_live_across_edits_without_a_clock() {
     check(
         r###"
