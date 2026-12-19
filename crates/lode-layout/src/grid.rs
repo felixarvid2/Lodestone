@@ -103,13 +103,19 @@
 //!   `end` overflow on the start side ("unsafe"); `space-between` with one track and every
 //!   `space-*` value without positive free space behave as `start`.
 //! - Baseline alignment: `align-items` / `align-self: baseline` (`first baseline`) forms one
-//!   first-baseline sharing group per start row. Items spanning rows join the group of their
-//!   start row; items with an auto block margin are not members. Each member is shifted down by
-//!   (largest baseline offset in the group minus its own); an item without a baseline uses the
-//!   bottom of its border box. The shift is added to the item's row contributions (all four), so
-//!   the row grows by it, but the group's extra space is not modelled as a separate §11.5 pass.
-//!   `last baseline` is invalid at parse time, so that deviation covers both the items and
-//!   the container (a regular grid's last baseline set is not generated either).
+//!   first-baseline sharing group per start row, and `last baseline` forms one last-baseline
+//!   group per start row (CSS Box Alignment 3 §9.2: different preferences are separate groups).
+//!   Items spanning rows join the group of their start row; items with an auto block margin are
+//!   not members. A first-baseline member is shifted down by (largest first-baseline offset in
+//!   the group minus its own) and sits against the row's block start; a last-baseline member
+//!   sits against the row's block end: the group's largest distance between a member's last
+//!   baseline and the bottom of its margin box is found, and each member is placed so that
+//!   distance holds. An item without a baseline uses the bottom of its border box. The shift
+//!   is added to the item's row contributions (all four), so the row grows by it, but the
+//!   group's extra space is not modelled as a separate §11.5 pass. The grid container's first
+//!   baseline is that of its first item in row-major order, its last baseline that of its last
+//!   item (a regular grid; row lanes generate only first baselines). `grid-lanes` takes
+//!   `last baseline` but aligns those items at the start (no last-baseline group).
 //!   `justify-items` / `justify-self` do not accept `baseline` (it would need vertical
 //!   writing modes, and the stacking-axis baseline set of a lanes container is not
 //!   generated). `flex-start` / `flex-end` act as `start` / `end`. Overflowing items are
@@ -2079,6 +2085,12 @@ struct GItem<'b> {
     /// row's first-baseline sharing group, and the shift (from the area's top) that lines it up.
     base: Option<f32>,
     shift: f32,
+    /// The item's last baseline offset from the top of its margin box when it takes part in its
+    /// start row's last-baseline sharing group, and that group's largest distance from a
+    /// member's last baseline to the bottom of its margin box (the group sits against the
+    /// row's block end).
+    last_base: Option<f32>,
+    last_group_after: f32,
     /// Content height of the item's layout at its used width with an auto height.
     natural: f32,
     /// That layout, unless it was measured earlier in the pass (see
@@ -2229,8 +2241,9 @@ fn lanes_dense_path(
 }
 
 /// The free space an item moves by in the stacking axis (CSS Grid 3 §6.4): `flow-start` /
-/// `flow-end` follow the fill direction, `center` takes half of it, and `stretch` / `baseline`
-/// stay at the start of the fill direction (`baseline` is not supported in the stacking axis).
+/// `flow-end` follow the fill direction, `center` takes half of it, and `stretch` / `baseline` /
+/// `last baseline` stay at the start of the fill direction (no baseline alignment in the
+/// stacking axis).
 /// The space is measured from the fill start, so `start` and `end` swap with
 /// `fill-reverse`.
 fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
@@ -2251,7 +2264,10 @@ fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
                 free
             }
         }
-        AlignItems::FlowStart | AlignItems::Stretch | AlignItems::Baseline => 0.0,
+        AlignItems::FlowStart
+        | AlignItems::Stretch
+        | AlignItems::Baseline
+        | AlignItems::LastBaseline => 0.0,
     }
 }
 
@@ -2706,6 +2722,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             children: Vec::with_capacity(setup.items.len()),
             height: non_negative(rows.height),
             first_baseline: None,
+            last_baseline: None,
             abs: Vec::new(),
             abs_areas: grid_abs_areas(
                 &setup.abs_lines,
@@ -3004,6 +3021,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             children: Vec::with_capacity(setup.items.len()),
             height: non_negative(height),
             first_baseline: None,
+            last_baseline: None,
             abs: Vec::new(),
             abs_areas: vec![[None; 4]; container.abs.len()],
         };
@@ -3310,6 +3328,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             children: Vec::with_capacity(items.len()),
             height: non_negative(height),
             first_baseline: None,
+            last_baseline: None,
             abs: Vec::new(),
             abs_areas: vec![[None; 4]; container.abs.len()],
         };
@@ -3869,6 +3888,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 || is_pct(st.max_height.clone()),
             base: None,
             shift: 0.0,
+            last_base: None,
+            last_group_after: 0.0,
             natural: 0.0,
             measured: None,
         }
@@ -4468,14 +4489,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let natural = non_negative(size.height);
         it.natural = natural;
         it.row = row_contribution(&it.node.style, natural, it.pv, it.margin_sum(0, 2));
-        // First-baseline sharing (Box Alignment 3 §9.3): an item with `align-self: baseline`
-        // and no auto block margins joins the group of its start row. Without a baseline of
-        // its own it uses the bottom of its border box (as flex items do).
-        if it.align == AlignItems::Baseline && it.margins[0].is_some() && it.margins[2].is_some() {
-            it.base = Some(
-                size.baseline
-                    .map_or_else(|| finite(size.border_bottom), finite),
-            );
+        // Baseline sharing (Box Alignment 3 §9.3): an item with `align-self: baseline` or
+        // `last baseline` and no auto block margins joins the group of its start row. Without
+        // a baseline of its own it uses the bottom of its border box (as flex items do).
+        if it.margins[0].is_some() && it.margins[2].is_some() {
+            match it.align {
+                AlignItems::Baseline => {
+                    it.base = Some(
+                        size.baseline
+                            .map_or_else(|| finite(size.border_bottom), finite),
+                    );
+                }
+                AlignItems::LastBaseline => {
+                    it.last_base = Some(
+                        size.last_baseline
+                            .map_or_else(|| finite(size.border_bottom), finite),
+                    );
+                }
+                _ => {}
+            }
         }
         it.measured = m;
     }
@@ -4492,22 +4524,38 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         for it in items.iter_mut() {
             self.grid_measure_item(it, col_sizes, col_pos, env);
         }
-        // The largest baseline offset per start row; every member is shifted down to it, and its
-        // row contribution grows by that shift so the row is tall enough (§11.5 "baseline-shared").
+        // The largest first-baseline offset per start row; every member is shifted down to it,
+        // and its row contribution grows by that shift so the row is tall enough (§11.5
+        // "baseline-shared"). The last-baseline group of the row is sized the same way from its
+        // block end: a member's row contribution grows by the largest distance between a
+        // member's last baseline and the bottom of its margin box, minus the member's own.
         let rows = items.iter().map(|i| i.area.row + 1).max().unwrap_or(0);
         let mut group = vec![0.0f32; rows];
+        let mut last_group = vec![0.0f32; rows];
+        let outer = |it: &GItem| finite(non_negative(it.natural) + it.pv + it.margin_sum(0, 2));
         for it in items.iter() {
             if let Some(b) = it.base {
                 group[it.area.row] = group[it.area.row].max(b);
             }
+            if let Some(b) = it.last_base {
+                last_group[it.area.row] = last_group[it.area.row].max(finite(outer(it) - b));
+            }
         }
         for it in items.iter_mut() {
+            let mut shift = 0.0f32;
             if let Some(b) = it.base {
                 it.shift = non_negative(group[it.area.row] - b);
-                it.row.min_content = finite(it.row.min_content + it.shift);
-                it.row.max_content = finite(it.row.max_content + it.shift);
-                it.row.minimum_auto = finite(it.row.minimum_auto + it.shift);
-                it.row.minimum_other = finite(it.row.minimum_other + it.shift);
+                shift = shift.max(it.shift);
+            }
+            if let Some(b) = it.last_base {
+                it.last_group_after = last_group[it.area.row];
+                shift = shift.max(non_negative(last_group[it.area.row] - (outer(it) - b)));
+            }
+            if shift > 0.0 {
+                it.row.min_content = finite(it.row.min_content + shift);
+                it.row.max_content = finite(it.row.max_content + shift);
+                it.row.minimum_auto = finite(it.row.minimum_auto + shift);
+                it.row.minimum_other = finite(it.row.minimum_other + shift);
             }
         }
     }
@@ -4526,6 +4574,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         env: &SubgridEnv<'_>,
     ) {
         let mut first: Option<((usize, usize), f32)> = None;
+        let mut last: Option<((usize, usize), f32)> = None;
         for it in items.iter_mut() {
             let (cx, aw) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
             let (ry, ah) = extent(row_sizes, row_pos, it.area.row, it.area.rows);
@@ -4554,6 +4603,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             );
             if it.base.is_some() {
                 oy = it.shift;
+            } else if let Some(b) = it.last_base {
+                // Last-baseline group of the start row: anchored at the row's block end.
+                let row_h = row_sizes.get(it.area.row).copied().unwrap_or(0.0);
+                oy = finite(row_h - it.last_group_after - b);
             }
             // A row subgrid needs the parent's rows, which are only known now; a column subgrid
             // already had them while it was measured.
@@ -4598,12 +4651,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 };
                 first = Some((key, baseline));
             }
+            if last.is_none_or(|(k, _)| key > k) {
+                let baseline = match m.last_baseline {
+                    Some(b) => finite(b + dy),
+                    None => {
+                        let bb = m.layout.dimensions.border_box();
+                        finite(bb.y + bb.height)
+                    }
+                };
+                last = Some((key, baseline));
+            }
             out.abs.append(&mut m.abs);
             let mut layout: LayoutBox = m.layout;
             apply_relative(&mut layout, child_cb);
             out.children.push(layout);
         }
         out.first_baseline = first.map(|(_, b)| b);
+        out.last_baseline = last.map(|(_, b)| b);
     }
 
     /// The item's final layout: the measured one unless its height is forced to something else

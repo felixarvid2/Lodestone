@@ -77,11 +77,17 @@
 //!   does). A stretched item (§9.8: its used height is definite for its descendants) is laid
 //!   out again when a block-level descendant among its first [`PCT_WALK_BUDGET`] boxes has a
 //!   percentage height, so that the percentage resolves against it.
-//! - Baseline alignment applies in rows only (a column falls back to `flex-start`); an item
-//!   without a baseline of its own uses the bottom of its border box. `last baseline` does not
-//!   exist.
+//! - Baseline alignment: `baseline` / `first baseline` align first baselines, `last baseline`
+//!   aligns last baselines, as separate baseline-sharing groups per line (CSS Box Alignment 3
+//!   §9.2). A first-baseline group is anchored at the line's cross start, a last-baseline group
+//!   at its cross end; `wrap-reverse` inverts both. An item without a baseline of its own uses
+//!   the bottom of its border box. In a column the cross axis is the inline axis: a
+//!   horizontal-writing item has no baseline there, so one is synthesized from its border box
+//!   (CSS Box Alignment 3 §9.1: assumed `vertical-lr` for `ltr`, `vertical-rl` for `rtl`), the
+//!   border edge on the line-under side (the right edge for `ltr`, the left one for `rtl`).
 //! - The first baseline of a flex container is that of its first baseline-aligned item, else of
-//!   its first item.
+//!   its first item; the last baseline is that of the last item aligned on `last baseline`
+//!   (or else the endmost item) of the endmost line.
 
 use lode_css::{
     AlignContent, AlignItems, ComputedStyle, FlexBasis, FlexDirection, FlexWrap, Gap,
@@ -210,8 +216,11 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 1.0
             }
         }
-        // `stretch` and `baseline` fall back to `flex-start`.
-        AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Baseline => {
+        // `stretch` and the baseline values fall back to `flex-start`.
+        AlignItems::FlexStart
+        | AlignItems::Stretch
+        | AlignItems::Baseline
+        | AlignItems::LastBaseline => {
             if row {
                 if wrap_reverse { 1.0 } else { 0.0 }
             } else if start_left {
@@ -284,6 +293,8 @@ pub(crate) struct FlexOutput<'b> {
     /// The used content height of the container.
     pub height: f32,
     pub first_baseline: Option<f32>,
+    /// Baseline of the last item (or the last `last baseline` item) of the endmost line.
+    pub last_baseline: Option<f32>,
     /// The out-of-flow descendants of the items, and the container's own out-of-flow children are
     /// added by the caller.
     pub abs: Vec<PendingAbs<'b>>,
@@ -307,6 +318,8 @@ pub(crate) struct Measured<'b> {
     pub layout: LayoutBox,
     /// First baseline relative to the margin box's top edge.
     pub baseline: Option<f32>,
+    /// Last baseline relative to the margin box's top edge.
+    pub last_baseline: Option<f32>,
     /// Out-of-flow descendants nobody inside the item claimed (static positions relative to the
     /// item's current place).
     pub abs: Vec<PendingAbs<'b>>,
@@ -320,6 +333,8 @@ pub(crate) struct ItemSize {
     pub height: f32,
     /// Its first baseline relative to the margin box's top edge.
     pub baseline: Option<f32>,
+    /// Its last baseline relative to the margin box's top edge.
+    pub last_baseline: Option<f32>,
     /// The bottom of its border box relative to the margin box's top edge (not made finite).
     pub border_bottom: f32,
 }
@@ -495,6 +510,9 @@ struct Frame {
     /// and the largest extent below the baseline.
     baseline_before: f32,
     baseline_after: f32,
+    /// The same for the items aligned on `last baseline`.
+    last_baseline_before: f32,
+    last_baseline_after: f32,
     /// What each auto main margin gets.
     auto_share: f32,
     lead: f32,
@@ -512,20 +530,58 @@ struct Placement {
     /// Resolved margins.
     margin: crate::EdgeSizes,
     outer_main: f32,
-    baseline_aligned: bool,
+    /// Which baseline the item aligns on (`None`: it takes no part in baseline alignment).
+    baseline: Option<BaselineKind>,
 }
 
-/// An item's first baseline measured from the top of its margin box (the bottom of its border
-/// box when it has none).
-fn baseline_offset(it: &Item) -> f32 {
+/// The baseline alignment preference shared by the items of one baseline-sharing group.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum BaselineKind {
+    /// `baseline` / `first baseline`.
+    First,
+    /// `last baseline`.
+    Last,
+}
+
+/// Whether `it` takes part in baseline alignment (it has no auto cross margins) and which
+/// baseline it uses.
+fn baseline_kind(it: &Item) -> Option<BaselineKind> {
+    if it.auto_cross() {
+        return None;
+    }
+    match it.align {
+        AlignItems::Baseline => Some(BaselineKind::First),
+        AlignItems::LastBaseline => Some(BaselineKind::Last),
+        _ => None,
+    }
+}
+
+/// The baseline `it` aligns on, measured from the cross-start edge of its margin box.
+///
+/// A row item uses its first or last baseline in the container's cross axis (its block axis);
+/// without one it uses the bottom of its border box. A column's cross axis is its inline axis,
+/// where a horizontal-writing item has no baseline, so one is synthesized from its border box
+/// (CSS Box Alignment 3 §9.1): the baseline is the border edge on the line-under side of the
+/// assumed axis-compatible writing mode (`vertical-lr` for `ltr`: the right edge; `vertical-rl`
+/// for `rtl`: the left edge).
+fn baseline_offset(it: &Item, axis: Axis, kind: BaselineKind) -> f32 {
+    if !axis.row {
+        let ltr = it.node.style.direction == lode_css::Direction::Ltr;
+        let cs = it.margins.cs.unwrap_or(0.0);
+        return if ltr != axis.rtl {
+            finite(cs + it.cross + it.cross_pb)
+        } else {
+            cs
+        };
+    }
     let Some(s) = it.size else {
         return 0.0;
     };
-    s.baseline.unwrap_or_else(|| finite(s.border_bottom))
-}
-
-fn aligns_baseline(axis: Axis, it: &Item) -> bool {
-    axis.row && it.align == AlignItems::Baseline && !it.auto_cross()
+    let b = match kind {
+        BaselineKind::First => s.baseline,
+        BaselineKind::Last => s.last_baseline,
+    };
+    b.unwrap_or_else(|| finite(s.border_bottom))
 }
 
 /// A flex line: items `start..end` of the (ordered) item list.
@@ -535,9 +591,12 @@ struct Line {
     end: usize,
     /// The line's cross size.
     cross: f32,
-    /// The baseline group's extent above and below the baseline.
+    /// The first-baseline group's extent above and below the baseline.
     before: f32,
     after: f32,
+    /// The last-baseline group's extent above and below the baseline.
+    last_before: f32,
+    last_after: f32,
     /// The physical offset of the line from the content box's cross start.
     pos: f32,
 }
@@ -584,25 +643,35 @@ fn hypothetical_line_size(items: &[Item], gap: f32) -> f32 {
     finite(sum + gap * items.len().saturating_sub(1) as f32)
 }
 
-/// A line's content cross size and its baseline group's extent above and below the baseline.
+/// A line's content cross size and the extents of its two baseline groups above and below
+/// their baselines (CSS Flexbox 1 §9.4: each baseline-sharing group is sized on its own).
 #[inline(never)]
 fn line_geometry(items: &[Item], axis: Axis) -> Line {
-    let (mut before, mut after, mut other) = (0.0f32, 0.0f32, 0.0f32);
+    let (mut before, mut after, mut last_before, mut last_after, mut other) =
+        (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for it in items {
-        if aligns_baseline(axis, it) {
-            let off = baseline_offset(it);
-            before = before.max(off);
-            after = after.max(it.outer_cross() - off);
-        } else {
-            other = other.max(it.outer_cross());
+        match baseline_kind(it) {
+            Some(BaselineKind::First) => {
+                let off = baseline_offset(it, axis, BaselineKind::First);
+                before = before.max(off);
+                after = after.max(it.outer_cross() - off);
+            }
+            Some(BaselineKind::Last) => {
+                let off = baseline_offset(it, axis, BaselineKind::Last);
+                last_before = last_before.max(off);
+                last_after = last_after.max(it.outer_cross() - off);
+            }
+            None => other = other.max(it.outer_cross()),
         }
     }
     Line {
         start: 0,
         end: 0,
-        cross: finite(other.max(before + after)),
+        cross: finite(other.max(before + after).max(last_before + last_after)),
         before,
         after,
+        last_before,
+        last_after,
         pos: 0.0,
     }
 }
@@ -733,15 +802,25 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             AlignItems::FlowStart => {}
             AlignItems::FlowEnd => cross_offset = free_cross,
             AlignItems::Center => cross_offset = free_cross / 2.0,
-            AlignItems::Baseline => {
-                if axis.row {
-                    cross_offset = if f.flip {
-                        // Flush against the line's cross end (its physical top).
-                        finite(f.line_cross - f.baseline_after - baseline_offset(it))
-                    } else {
-                        f.baseline_before - baseline_offset(it)
-                    };
-                }
+            AlignItems::Baseline | AlignItems::LastBaseline => {
+                let kind = if it.align == AlignItems::LastBaseline {
+                    BaselineKind::Last
+                } else {
+                    BaselineKind::First
+                };
+                let off = baseline_offset(it, axis, kind);
+                let (before, after) = match kind {
+                    BaselineKind::First => (f.baseline_before, f.baseline_after),
+                    BaselineKind::Last => (f.last_baseline_before, f.last_baseline_after),
+                };
+                // A first-baseline group sits against the line's cross start and a
+                // last-baseline group against its cross end; `wrap-reverse` swaps the two
+                // physical sides.
+                cross_offset = if (kind == BaselineKind::First) != f.flip {
+                    before - off
+                } else {
+                    finite(f.line_cross - after - off)
+                };
             }
         }
     }
@@ -786,14 +865,15 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             left: ml,
         },
         outer_main,
-        baseline_aligned: aligns_baseline(axis, it),
+        baseline: baseline_kind(it),
     }
 }
 
 /// Moves a laid-out item (margin box at the origin, auto margins 0) to its place and records
-/// its resolved margins. Returns the item's first baseline in absolute coordinates.
+/// its resolved margins. Returns the item's first and last baselines in absolute coordinates
+/// (the bottom of its border box when it has none).
 #[inline(never)]
-fn place_item(m: &mut Measured<'_>, p: &Placement) -> f32 {
+fn place_item(m: &mut Measured<'_>, p: &Placement) -> (f32, f32) {
     let old = m.layout.dimensions.margin;
     let (dx, dy) = (p.x + p.margin.left - old.left, p.y + p.margin.top - old.top);
     translate(&mut m.layout, dx, dy);
@@ -801,20 +881,25 @@ fn place_item(m: &mut Measured<'_>, p: &Placement) -> f32 {
         a.shift(dx, dy);
     }
     m.layout.dimensions.margin = p.margin;
-    match m.baseline {
-        Some(b) => finite(b + dy),
-        None => {
-            let bb = m.layout.dimensions.border_box();
-            finite(bb.y + bb.height)
-        }
-    }
+    let bottom = {
+        let bb = m.layout.dimensions.border_box();
+        finite(bb.y + bb.height)
+    };
+    (
+        m.baseline.map_or(bottom, |b| finite(b + dy)),
+        m.last_baseline.map_or(bottom, |b| finite(b + dy)),
+    )
 }
 
 /// An item laid out and placed by [`BlockLayout::flex_final`].
 struct FinalItem<'b> {
     measured: Box<Measured<'b>>,
     baseline: f32,
+    last_baseline: f32,
+    /// The item aligns on the first baselines of its line.
     baseline_aligned: bool,
+    /// The item aligns on the last baselines of its line.
+    last_aligned: bool,
     /// Where the next item of the line starts along the main axis.
     next_offset: f32,
 }
@@ -876,6 +961,7 @@ fn into_measured(r: Box<crate::block::BlockResult<'_>>) -> Box<Measured<'_>> {
     Box::new(Measured {
         layout: r.layout,
         baseline: r.first_baseline.map(finite),
+        last_baseline: r.last_baseline.map(finite),
         abs: r.abs,
     })
 }
@@ -948,6 +1034,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let size = ItemSize {
             height: m.layout.dimensions.content.height,
             baseline: m.baseline,
+            last_baseline: m.last_baseline,
             border_bottom: bb.y + bb.height,
         };
         self.item_sizes.borrow_mut().insert(key, size);
@@ -1041,8 +1128,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let mut children = Vec::with_capacity(fl.items.len());
         let mut first_baseline = None;
+        let mut last_baseline = None;
         let mut abs = Vec::new();
         let mut baseline_found = false;
+        let mut last_found = false;
+        let last_line = fl.lines.len().saturating_sub(1);
         for line_idx in 0..fl.lines.len() {
             let (start, end) = (fl.lines[line_idx].start, fl.lines[line_idx].end);
             let frame = Self::flex_frame(&fl, line_idx, cs, area);
@@ -1055,6 +1145,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         baseline_found = true;
                     } else if idx == 0 && !baseline_found {
                         first_baseline = Some(f.baseline);
+                    }
+                }
+                if line_idx == last_line {
+                    if f.last_aligned && !last_found {
+                        last_baseline = Some(f.last_baseline);
+                        last_found = true;
+                    } else if idx == end - start - 1 && !last_found {
+                        last_baseline = Some(f.last_baseline);
                     }
                 }
                 offset = f.next_offset;
@@ -1070,6 +1168,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 fl.main_size
             }),
             first_baseline,
+            last_baseline,
             abs,
             abs_areas: Vec::new(),
         }
@@ -1105,11 +1204,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> FinalItem<'b> {
         let p = plan_item(it, frame, offset);
         let mut measured = self.final_item(it, &p, area.width, area.height);
-        let baseline = place_item(&mut measured, &p);
+        let (baseline, last_baseline) = place_item(&mut measured, &p);
         FinalItem {
             measured,
             baseline,
-            baseline_aligned: p.baseline_aligned,
+            last_baseline,
+            baseline_aligned: p.baseline == Some(BaselineKind::First),
+            last_aligned: p.baseline == Some(BaselineKind::Last),
             next_offset: finite(offset + p.outer_main + frame.between),
         }
     }
@@ -1229,6 +1330,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 cross: 0.0,
                 before: 0.0,
                 after: 0.0,
+                last_before: 0.0,
+                last_after: 0.0,
                 pos: 0.0,
             })
             .collect();
@@ -1287,11 +1390,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             Margins { ms, me, cs, ce }
         };
         let (main_pb, cross_pb) = if axis.row { (ph, pv) } else { (pv, ph) };
-        let align = match st.align_self.unwrap_or(container.align_items) {
-            // Baseline alignment applies along the row axis only.
-            AlignItems::Baseline if !axis.row => AlignItems::FlexStart,
-            a => a,
-        };
+        let align = st.align_self.unwrap_or(container.align_items);
 
         // Column: the cross size (width) needs no layout.
         let mut cross = 0.0;
@@ -1485,6 +1584,8 @@ fn main_axis_frame(
         flip: cs.flex_wrap == FlexWrap::WrapReverse,
         baseline_before: line.before,
         baseline_after: line.after,
+        last_baseline_before: line.last_before,
+        last_baseline_after: line.last_after,
         auto_share,
         lead: finite(lead),
         between: finite(between + gap),

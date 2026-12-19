@@ -1,5 +1,5 @@
-//! End to end: grid baseline alignment (`align-items: baseline`) through parse, cascade, layout
-//! and paint.
+//! End to end: grid baseline alignment (`align-items: baseline` / `last baseline`) through
+//! parse, cascade, layout and paint.
 
 use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, ViewConfig};
 
@@ -89,10 +89,17 @@ fn start_alignment_leaves_the_boxes_at_the_top() {
 }
 
 #[test]
-fn last_baseline_is_invalid_and_ignored() {
+fn last_baseline_aligns_the_bottom_edges() {
     let f = render(
         "<div style='display:grid;grid-template-columns:100px 100px;align-items:last baseline'>\
          <div class=r style='height:20px'></div><div class=g style='height:50px'></div></div>",
     );
-    assert_eq!(rows(&f, [255, 0, 0], 0, 100), Some((0, 19)));
+    let red = rows(&f, [255, 0, 0], 0, 100).unwrap();
+    let green = rows(&f, [0, 255, 0], 100, 200).unwrap();
+    assert_eq!(green, (0, 49), "the taller box stays at the top");
+    assert_eq!(
+        red,
+        (30, 49),
+        "the shorter box's last baseline (its bottom edge) is shared"
+    );
 }

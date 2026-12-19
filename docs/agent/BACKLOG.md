@@ -4660,20 +4660,83 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   `import_base_layer_past_the_cap_drops_the_sheet`), `crates/lodestone/tests/stylesheets.rs`
   (`import_layer_and_supports_through_the_loader`, `import_supports_false_is_never_fetched`,
   updated `import_media_and_inherited_link_media`).
-- [ ] (claimed: claude) Animated GIFs
+- [x] (claimed: claude) Animated GIFs
   Decode every frame of a GIF (disposal methods, delays with the browsers' 10 ms minimum for
   delays under 20 ms, the loop count) under a frame and pixel budget, and advance the frame on
   `pump()` from the view's clock, repainting only the image's area. A GIF in a hidden or
   `display: none` element does not schedule frames. Tests with a fake clock for the frame shown at
   given times, a loop count of 1, and the budget cutting a huge GIF down to its first frame.
-- [ ] (claimed: claude) `line-clamp: auto`
+  Done: `lode-image` decodes every frame of an animated GIF (`decode_gif`): at most
+  `MAX_ANIMATION_FRAMES` (1024) frames and one `ImageLimits::max_pixels` over all frames' full
+  screens (over the budget, or a frame of another size, gives the first frame only); frames are
+  composited by disposal method (keep, restore to background as transparent, restore to previous)
+  and transparency; a delay under 20 ms is 10 ms; the loop count is read from the NETSCAPE2.0
+  block by a bounded block walk (`gif_loop_extension`): no block plays once (`Times(1)`), 0 loops
+  forever, wire N repeats N times after the first play (`Times(N + 1)`). `DecodedImage` shares its
+  frames (`frame_count`, `is_animated`, `current_frame`, `set_current_frame`, `frame_delay`,
+  `loop_count`, `animation_frame_at`, `rgba()` of the shown frame; `byte_len` counts every frame).
+  `lodestone`: `View::pump(now)` advances painted animated images from its clock (the first pump
+  that paints one starts it at frame 0), queues `FrameInvalidated` only on a frame change, sets
+  `next_wakeup` to the earliest next change, and keeps the layout and display list (no restyle,
+  layout or display-list build). The display list decides what is painted: `display: none`,
+  `hidden`, `visibility: hidden`, `opacity: 0`, a removed element or a hidden iframe schedules
+  nothing; painted again it restarts from frame 0 (not pause/resume). Not supported: damage
+  rectangles (the engine has none; the embedder repaints the whole frame), animated WebP and APNG
+  (first frame), an opaque background for restore-to-background (transparent), pause/resume.
+  Tests: `crates/lode-image/src/tests.rs` (6 GIF tests), `crates/lodestone/tests/animated_images.rs`
+  (5 tests), and the `lode-fuzz` image fuzz target checks the frame API invariants.
+- [x] (claimed: claude) `line-clamp: auto`
   With a definite `max-height` or `height`, the block clamps after the last line that fits, with
   the same ellipsis and box-skipping rules as `line-clamp: <integer>`. Layout tests for the clamped
   line with different heights and for nested blocks.
-- [ ] (claimed: claude) `last baseline` in flex and grid
+  Done: `line-clamp: auto` parses as `Value::LineClampAuto` and computes to `line-clamp: auto`
+  (`ComputedStyle::line_clamp_auto`, `effective_line_clamp_auto()`; same block-container displays as
+  `line-clamp: N`); `-webkit-line-clamp: auto` stays invalid and `line-clamp: <integer> auto` is
+  not supported. Layout clamps after the last line whose bottom edge is inside the content box's
+  definite `height` or `max-height` (the content-box size, so `box-sizing` and padding/border count;
+  `min-height` can raise the limit; no `height`/`max-height`, or an indefinite percentage, does not
+  clamp): `lode-layout/src/line_clamp.rs` (`clamp_auto`, `fitting`, `FIT_EPSILON` 0.01 px); the cut
+  uses the same ellipsis and box-skipping rules as `line-clamp: <integer>` via `trim`. When no line
+  fits, the clamp point is the start of the block: all in-flow content is hidden, out-of-flow boxes
+  stay, and there is no ellipsis (no first baseline either). Auto height ends at the last shown
+  line; a definite height is kept. Not supported: `line-clamp: <integer> auto`, block-ellipsis and
+  percentage forms, vertical writing modes, lines in tables, flex or grid items, inline-blocks and
+  floats after the cut. Robustness: the auto scan is linear in the counted lines, stops at the first
+  line past the limit and caps the count at `MAX_LINE_CLAMP`; blocks clamped with `line-clamp: auto`
+  are excluded from the block cache and from vertical-mode conversion like `line-clamp: N`. Tests:
+  `crates/lode-css/tests/text_wrap.rs` (parser/cascade rules extended),
+  `crates/lode-css/src/computed_value/specified.rs` (`line-clamp: auto` serializes as `auto`),
+  `crates/lodestone/tests/line_clamp.rs` (10 new layout tests: max-height multiples, definite
+  height, no line fits, no constraint/indefinite percentage/min-height alone, min-height, box-sizing,
+  following content, nested blocks, prefixed/flex).
+- [x] (claimed: claude) `last baseline` in flex and grid
   `align-items` / `align-self: last baseline` in flex rows and grid rows, and baseline alignment
   in flex columns (`justify-content` stays out); `first baseline` as the explicit form. Layout
   tests for item offsets with several lines and different font sizes.
+  Done: `align-items` / `align-self` accept `first baseline` (computes to `baseline`) and
+  `last baseline` (`AlignItems::LastBaseline`; serialized `last baseline`); `justify-items` /
+  `justify-self` still reject both, `place-items` / `place-self` accept the two-word value as one
+  component. Flex rows and grid rows form separate first- and last-baseline sharing groups per
+  line / start row: a first-baseline group sits at the cross start, a last-baseline group at the
+  cross end (grid: against the row's block end; `wrap-reverse` swaps flex sides), the line/row
+  grows to hold each group, an item without a baseline uses the bottom of its border box, and
+  items with auto block margins stay out of grid groups. Flex columns align baselines on the
+  inline axis from the synthesized line-under border edge (`vertical-lr` assumed for `ltr`: right
+  edge; `vertical-rl` for `rtl`: left edge), first-baseline group at the inline start and
+  last-baseline group at the inline end. Blocks, tables, flex, grid and grid-lanes containers
+  record their last baseline (`BlockResult`, `block cache`, `TableOut`, `FlexOutput`, `GridOutput`)
+  for nesting. Not supported: `justify-content: baseline` / `justify-items` / `justify-self`
+  baselines, `align-content` baselines, grid-lanes last-baseline groups (a `last baseline` item
+  aligns at the start), last baseline sets of regular grids are the last item's own (no
+  multi-item set generation), vertical writing-mode items. Robustness: the parser changes only
+  accept keywords (bounded token count checks unchanged); baseline groups are linear in items.
+  Tests: `crates/lode-css/tests/css.rs` (valid/invalid forms), `crates/lode-css/tests/logical.rs`
+  (`place-items` / `place-self`), `crates/lode-css/src/computed_value/specified.rs`
+  (`baseline_alignments_serialize`), `crates/lode-layout/src/tests.rs` (flex:
+  `column_baseline_aligns_the_line_under_edges`, `last_baseline_aligns_the_last_lines_in_a_row`,
+  `align_self_last_baseline_is_a_separate_group`),
+  `crates/lode-layout/src/tests/grid_baseline.rs` (2 new tests),
+  `crates/lodestone/tests/grid_baseline.rs` (`last_baseline_aligns_the_bottom_edges` pixels).
 - [ ] (claimed: claude) `url()` sources in `border-image` and `mask-image`
   Load the images through the same path as `background-image: url()` (asynchronous with the
   view's `Fetcher`, CSP and mixed content checked, restyle on arrival) and draw them with the

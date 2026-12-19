@@ -36,3 +36,4 @@ unicode-segmentation.workspace = true
 [dev-dependencies]
 image.workspace = true
 png.workspace = true
+gif = "0.14"

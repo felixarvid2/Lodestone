@@ -68,6 +68,16 @@ fn place_items_one_and_two_values() {
     let s = one("place-items: baseline center");
     assert_eq!(s.align_items, AlignItems::Baseline);
     assert_eq!(s.justify_items, AlignItems::Center);
+    let s = one("place-items: first baseline center");
+    assert_eq!(s.align_items, AlignItems::Baseline);
+    assert_eq!(s.justify_items, AlignItems::Center);
+    let s = one("place-items: last baseline center");
+    assert_eq!(s.align_items, AlignItems::LastBaseline);
+    assert_eq!(s.justify_items, AlignItems::Center);
+    // `last baseline` is still not a `justify-items` value.
+    let s = one("place-items: center; place-items: center last baseline");
+    assert_eq!(s.align_items, AlignItems::Center);
+    assert_eq!(s.justify_items, AlignItems::Center);
 }
 
 #[test]
@@ -115,6 +125,9 @@ fn place_self_accepts_auto() {
     assert_eq!(s.justify_self, None);
     let s = one("place-self: auto end");
     assert_eq!(s.align_self, None);
+    assert_eq!(s.justify_self, Some(AlignItems::End));
+    let s = one("place-self: last baseline end");
+    assert_eq!(s.align_self, Some(AlignItems::LastBaseline));
     assert_eq!(s.justify_self, Some(AlignItems::End));
 }
 
