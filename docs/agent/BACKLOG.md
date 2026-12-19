@@ -4453,3 +4453,89 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   `math-style` and the UA sheet rules of MathML Core that set `math-depth` on `msup`, `msub` and
   `mfrac` children. Tests for computed font sizes of nested scripts and a pixel test of a
   superscript.
+
+## Freebuff, part 29
+
+Fifteen tasks for the Freebuff agent. Each is marked `(claimed: claude)` so the DeepSeek agent
+skips them; Freebuff works from the top, one task per branch and pull request, and ticks the task
+(`- [x]`, with a `Done:` note) in the same pull request. They stay clear of DeepSeek's open tasks
+in part 28 and of the JavaScript API areas Astra works on. The rules of part 16 apply: parsing and
+computed-value tests in `lode-css`, layout or pixel tests where the feature draws, a robustness
+test for every new parser path, bounded work on adversarial input, an entry in
+`docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a task
+that grows past about 800 changed lines. Do not touch the test-count lines in `README.md` and
+`docs/ENGINE_TESTING.md`.
+
+- [ ] (claimed: claude) `env()` in any property
+  `env(<custom-ident> <integer>*, <fallback>?)` with the UA variables of CSS Environment
+  Variables: `safe-area-inset-*` and `safe-area-max-inset-*` (0 by default, set by the embedder
+  through a `View` setting), `titlebar-area-*` and `keyboard-inset-*` (unset, so the fallback
+  applies). Substituted at computed-value time like `var()`, valid in media queries' values too.
+  Tests for each variable, the fallback, nesting inside `calc()` and `var()`, and a cap on depth.
+- [ ] (claimed: claude) Typed `attr()` outside `content`
+  CSS Values 5 `attr(<attr-name> <attr-type>?, <fallback>?)` in any property: `type(<syntax>)`,
+  `raw-string` and the dimension units (`attr(w px)`), substituted at computed-value time like
+  `var()`. An `attr()` value never becomes a `url()` (the spec's security rule): test that
+  `background-image: url(attr(x))` and `image(attr(x))` are invalid at computed-value time.
+  Tests for lengths, numbers, colours, the fallback and an attribute change restyling the element.
+- [ ] (claimed: claude) `:target` and `:target-within`
+  The document's target element is the one the fragment named at load, after a same-document
+  fragment navigation, `location.hash` and `history` traversal; `:target-within` matches it and
+  its ancestors. Restyle through the mutation log like `:hover`. Tests for each way the target
+  changes and for no match when the fragment names nothing.
+- [ ] (claimed: claude) The HTTP `charset` decides a document's encoding
+  The `Content-Type` charset parameter of the response comes between the BOM and the `<meta>`
+  prescan (WHATWG Encoding sniffing algorithm, confidence "certain"), for top-level documents and
+  frames. Unknown labels are ignored. Tests through a `Fetcher` stub for a windows-1252 page
+  without `<meta>`, a BOM overriding the header and the header overriding `<meta>`.
+- [ ] (claimed: claude) Stylesheet encodings
+  Decode `<link>` and `@import` sheets by the CSS Syntax rules: BOM, then the HTTP charset, then
+  `@charset "…";` at the very start, then the `charset` attribute of `<link>`, then the referring
+  document's encoding, with UTF-16 labels in `@charset` treated as UTF-8. Tests for a
+  windows-1252 sheet chosen by each source and for an `@charset` that is not the first rule.
+- [ ] (claimed: claude) `@import layer()` and `supports()`
+  `@import url(...) layer;`, `layer(<name>)` and `supports(<condition>)` with a media list, in
+  that order: the imported rules go in the named or anonymous cascade layer, and a false
+  `supports()` skips the import (no fetch). Tests for layer order against `@layer` blocks and for
+  the skipped fetch.
+- [ ] (claimed: claude) Animated GIFs
+  Decode every frame of a GIF (disposal methods, delays with the browsers' 10 ms minimum for
+  delays under 20 ms, the loop count) under a frame and pixel budget, and advance the frame on
+  `pump()` from the view's clock, repainting only the image's area. A GIF in a hidden or
+  `display: none` element does not schedule frames. Tests with a fake clock for the frame shown at
+  given times, a loop count of 1, and the budget cutting a huge GIF down to its first frame.
+- [ ] (claimed: claude) `line-clamp: auto`
+  With a definite `max-height` or `height`, the block clamps after the last line that fits, with
+  the same ellipsis and box-skipping rules as `line-clamp: <integer>`. Layout tests for the clamped
+  line with different heights and for nested blocks.
+- [ ] (claimed: claude) `last baseline` in flex and grid
+  `align-items` / `align-self: last baseline` in flex rows and grid rows, and baseline alignment
+  in flex columns (`justify-content` stays out); `first baseline` as the explicit form. Layout
+  tests for item offsets with several lines and different font sizes.
+- [ ] (claimed: claude) `url()` sources in `border-image` and `mask-image`
+  Load the images through the same path as `background-image: url()` (asynchronous with the
+  view's `Fetcher`, CSP and mixed content checked, restyle on arrival) and draw them with the
+  existing nine-slice and mask code. Pixel tests with `data:` PNGs for a border image and a mask,
+  and a test that a failed load draws nothing.
+- [ ] (claimed: claude) `object-view-box` on replaced elements
+  `object-view-box: none | <basic-shape-rect>` (`inset()`, `rect()`, `xywh()`) crops the natural
+  image before `object-fit` and `object-position` apply, and changes the natural size. Pixel tests
+  for `<img>` with each shape and with `object-fit: cover`.
+- [ ] (claimed: claude) `<?xml-stylesheet?>` in XML documents
+  Processing instructions before the root element with `type="text/css"`, `href`, `media`,
+  `title` and `alternate` load as stylesheets in document order (the same loader and limits as
+  `<link>`). Tests for an XHTML file styled only by the instruction, a `media` that does not
+  match, and an alternate sheet not applied.
+- [ ] (claimed: claude) Text decorations and `text-emphasis` in vertical writing modes
+  Underline, overline and line-through drawn along the vertical line (on the right for `over` in
+  `vertical-rl`), with `text-underline-position: left | right`; emphasis marks beside each
+  character. Pixel tests for each decoration line in `vertical-rl` and `vertical-lr`.
+- [ ] (claimed: claude) Inline-blocks and floats in vertical writing modes
+  An `inline-block` on a vertical line, and `float: left | right` (and the logical values) in a
+  vertical block container, laid out in the container's axes. Layout tests for positions in
+  `vertical-rl` and `vertical-lr`, with an orthogonal (horizontal) inline-block.
+- [ ] (claimed: claude) COLR v0 colour glyphs and `font-palette`
+  Draw COLR v0 glyph layers with the CPAL palette that `font-palette` and `@font-palette-values`
+  choose (overrides applied), falling back to the monochrome glyph when a face has no COLR table.
+  Bundle a small test font with a COLR v0 glyph. Pixel tests for the normal palette, a named
+  palette with an override, and `currentColor` layers (palette index 0xFFFF).
