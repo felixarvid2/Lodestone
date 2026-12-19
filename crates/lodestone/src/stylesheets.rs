@@ -8,6 +8,18 @@
 //! and the cascade evaluates the query against the current viewport, so a resize or a changed
 //! window applies it without a reload.
 //!
+//! In an XHTML (XML) document, `<?xml-stylesheet?>` processing instructions before the root
+//! element also contribute sheets, in document order before the `<style>` and `<link>` sheets
+//! and through the same loader, limits, policy checks and cache. The pseudo-attributes are those
+//! of the XML style sheet recommendation: `href` is required; `type` is advisory (absent, empty
+//! or `text/css` ASCII case-insensitively; other types drop the instruction); `media` gates the
+//! sheet like a `<link media>` attribute; `charset` is the environment encoding like
+//! `<link charset>`; `title` is accepted but has no effect (there is no alternate style sheet
+//! selection); `alternate="yes"` (case-sensitive) marks a style sheet that is not applied. A
+//! malformed or duplicate pseudo-attribute drops the instruction. Instructions after the root
+//! element or inside an element do not apply, and an `xml-stylesheet` sheet has no CORS mode.
+//! [`StylesheetStats::links`] counts `<link>` elements only.
+//!
 //! A loaded sheet contributes its `@import` sheets first (in rule order, each gated by the
 //! media list of its import and of everything above it), then its own rules, so the cascade
 //! order of a link is the order of the flattened import tree. Imports nest at most
@@ -70,7 +82,7 @@ use std::time::{Duration, Instant};
 
 use crate::referrer::NavReferrer;
 use lode_css::{ImportLayer, MediaCondition, Origin, Stylesheet};
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeData, NodeId};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
@@ -105,7 +117,8 @@ pub const MAX_LINK_OVERRIDE_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 /// [`crate::View::stylesheet_stats`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct StylesheetStats {
-    /// `<link>` elements that are stylesheet links (rel, type, `disabled` and `href` checked).
+    /// `<link>` elements that are stylesheet links (rel, type, `disabled` and `href` checked);
+    /// `<?xml-stylesheet?>` processing instructions are not counted.
     pub links: usize,
     /// External sheets applied, links and imports, each use counted.
     pub applied: usize,
@@ -556,13 +569,18 @@ pub(crate) fn author_sheets(
     let base = services.base_url;
     // The loader is used by both callbacks, one after the other, never at the same time.
     let loader = std::cell::RefCell::new(loader);
-    let mut sheets = lode_css::author_stylesheets_gated(
+    // `<?xml-stylesheet?>` instructions before the root element come first in document order.
+    let mut sheets = Vec::new();
+    for data in xml_stylesheet_pis(document) {
+        sheets.extend(loader.borrow_mut().xml_stylesheet(data));
+    }
+    sheets.extend(lode_css::author_stylesheets_gated(
         document,
         Some(base),
         |node| loader.borrow_mut().link(document, node),
         |sheet| loader.borrow_mut().style_imports(sheet),
         |node| crate::csp::style_element_allowed(services.csp, document, node),
-    );
+    ));
     append_constructed(&mut sheets, document, services.csp, Some(base));
     let mut loader = loader.into_inner();
     // Replacement text survives only for the links this collection saw (connected ones).
@@ -640,6 +658,174 @@ fn resolve(base: &Url, reference: &str) -> Option<Url> {
     let mut url = lode_net::join_url(base, reference)?;
     url.set_fragment(None);
     Some(url)
+}
+
+/// The data of the `xml-stylesheet` processing instructions that are children of the document
+/// before its root element, in document order.
+fn xml_stylesheet_pis(document: &Document) -> impl Iterator<Item = &str> + '_ {
+    document
+        .children(document.root())
+        .take_while(|&n| document.element(n).is_none())
+        .filter_map(|n| match document.data(n) {
+            NodeData::ProcessingInstruction { target, data } if target == "xml-stylesheet" => {
+                Some(data.as_str())
+            }
+            _ => None,
+        })
+}
+
+/// The pseudo-attributes of an `xml-stylesheet` processing instruction (XML style sheet
+/// recommendation §3), from the instruction data after the target. `href`, `type`, `media`,
+/// `alternate` and `charset` are kept; `title` and other names are accepted and ignored.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct XmlStylesheetPi {
+    href: Option<String>,
+    ty: Option<String>,
+    media: Option<String>,
+    alternate: Option<String>,
+    charset: Option<String>,
+}
+
+/// Parses the pseudo-attributes of an `xml-stylesheet` processing instruction. `None` when the
+/// data does not match the `PseudoAtts` grammar (unquoted value, junk between pseudo-attributes,
+/// a `<` or an unknown reference in a value, an unterminated value, no `=`): the parsing result
+/// is an error and the instruction is dropped. A name that appears more than once is an error
+/// too. Linear in `data`.
+fn parse_xml_stylesheet(data: &str) -> Option<XmlStylesheetPi> {
+    let b = data.as_bytes();
+    let mut i = 0;
+    let mut pi = XmlStylesheetPi::default();
+    let mut names: HashSet<&str> = HashSet::new();
+    loop {
+        i = skip_xml_ws(b, i);
+        if i >= b.len() {
+            return Some(pi);
+        }
+        // Name ::= (letter | '_' | ':' | non-ASCII) (letter | digit | '.' | '-' | '_' | ':' |
+        // non-ASCII)*
+        let start = i;
+        let first = b[i];
+        if !(first.is_ascii_alphabetic() || matches!(first, b'_' | b':') || first >= 0x80) {
+            return None;
+        }
+        i += 1;
+        while i < b.len() {
+            let c = b[i];
+            if c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b':') || c >= 0x80 {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let name = &data[start..i];
+        if !names.insert(name) {
+            return None;
+        }
+        i = skip_xml_ws(b, i);
+        if b.get(i) != Some(&b'=') {
+            return None;
+        }
+        i = skip_xml_ws(b, i + 1);
+        let quote = match b.get(i) {
+            Some(&q @ (b'"' | b'\'')) => q,
+            _ => return None,
+        };
+        i += 1;
+        let mut value = String::new();
+        loop {
+            let Some(&c) = b.get(i) else {
+                return None; // unterminated value
+            };
+            if c == quote {
+                i += 1;
+                break;
+            }
+            if c == b'<' {
+                return None;
+            }
+            if c == b'&' {
+                let (ch, next) = xml_reference(data, i)?;
+                value.push(ch);
+                i = next;
+            } else {
+                let ch = data[i..].chars().next()?;
+                value.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        // XML whitespace separates pseudo-attributes.
+        if i < b.len() && !is_xml_ws(b[i]) {
+            return None;
+        }
+        match name {
+            "href" => pi.href = Some(value),
+            "type" => pi.ty = Some(value),
+            "media" => pi.media = Some(value),
+            "alternate" => pi.alternate = Some(value),
+            "charset" => pi.charset = Some(value),
+            // `title` and unknown pseudo-attributes are accepted and have no effect.
+            _ => {}
+        }
+    }
+}
+
+fn is_xml_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+fn skip_xml_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && is_xml_ws(b[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// The character of the reference at `data[i..]` (which starts with `&`): a numeric character
+/// reference or one of the five predefined entities, and the position after it. `None` for
+/// anything else or a code point that is not an XML `Char`.
+fn xml_reference(data: &str, i: usize) -> Option<(char, usize)> {
+    let rest = &data[i + 1..];
+    if let Some(num) = rest.strip_prefix('#') {
+        let (radix, digits) = match num.strip_prefix(['x', 'X']) {
+            Some(hex) => (16, hex),
+            None => (10, num),
+        };
+        let len = digits
+            .bytes()
+            .take(9)
+            .take_while(|b| (*b as char).is_digit(radix))
+            .count();
+        if len == 0 || len > 8 || digits.as_bytes().get(len) != Some(&b';') {
+            return None;
+        }
+        let n = u32::from_str_radix(&digits[..len], radix).ok()?;
+        let c = char::from_u32(n)?;
+        if !is_xml_char(c) {
+            return None;
+        }
+        let hex = usize::from(radix == 16);
+        return Some((c, i + 2 + hex + len + 1));
+    }
+    for (name, c) in [
+        ("amp;", '&'),
+        ("lt;", '<'),
+        ("gt;", '>'),
+        ("quot;", '"'),
+        ("apos;", '\''),
+    ] {
+        if rest.starts_with(name) {
+            return Some((c, i + 1 + name.len()));
+        }
+    }
+    None
+}
+
+/// Whether `c` is an XML 1.0 `Char` (XML 1.0 §2.2).
+fn is_xml_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
+    )
 }
 
 /// Whether `node` is in the document's tree (its ancestors reach the root).
@@ -778,6 +964,55 @@ impl SheetCache {
 }
 
 impl Loader<'_, '_> {
+    /// The sheets of one `xml-stylesheet` processing instruction before the root element, through
+    /// the same loader as a `<link>` (no CORS mode; the `charset` pseudo-attribute is the sheet's
+    /// environment encoding like `<link charset>`). None when the pseudo-attributes are malformed,
+    /// `href` is missing or empty, `type` is not CSS, or it is an alternate style sheet.
+    fn xml_stylesheet(&mut self, data: &str) -> Vec<Stylesheet> {
+        let Some(pi) = parse_xml_stylesheet(data) else {
+            return Vec::new();
+        };
+        if pi.ty.as_deref().is_some_and(|ty| {
+            let ty = ty.trim_matches(|c: char| c.is_ascii_whitespace());
+            !ty.is_empty() && !ty.eq_ignore_ascii_case("text/css")
+        }) {
+            return Vec::new();
+        }
+        // An alternate style sheet is not applied, like `<link rel="alternate stylesheet">`.
+        if pi.alternate.as_deref() == Some("yes") {
+            return Vec::new();
+        }
+        let Some(url) = pi
+            .href
+            .as_deref()
+            .and_then(|h| resolve(self.services.base_url, h))
+        else {
+            return Vec::new();
+        };
+        let gates = vec![MediaCondition::parse(pi.media.as_deref().unwrap_or(""))];
+        let referrer = NavReferrer {
+            source: self.services.document_url.clone(),
+            policy: self.services.referrer_policy,
+        };
+        let environment = pi
+            .charset
+            .as_deref()
+            .and_then(Encoding::from_label)
+            .unwrap_or(self.services.document_encoding);
+        let mut out = Vec::new();
+        self.load_sheet(
+            &url,
+            &gates,
+            0,
+            (&mut Vec::new(), &referrer),
+            CrossOrigin::None,
+            environment,
+            None,
+            &mut out,
+        );
+        out
+    }
+
     /// The sheets of one `<link>` element (none if it is not a usable stylesheet link).
     fn link(&mut self, document: &Document, node: NodeId) -> Vec<Stylesheet> {
         let Some(el) = document.element(node) else {
@@ -1455,6 +1690,87 @@ mod tests {
         assert!(!rel_is_stylesheet("stylesheets"));
         assert!(!rel_is_stylesheet(""));
         assert!(!rel_is_stylesheet("icon"));
+    }
+
+    #[test]
+    fn xml_stylesheet_pseudo_attributes() {
+        let pi = parse_xml_stylesheet("href=\"a.css\"").unwrap();
+        assert_eq!(pi.href.as_deref(), Some("a.css"));
+        assert_eq!(pi.ty, None);
+        let pi = parse_xml_stylesheet(
+            " type = 'text/css' href=\"s.css\"  media=\"screen and (min-width: 10px)\" \
+             title=\"T\" alternate=\"no\" charset=\"windows-1252\" lang=\"en\" ",
+        )
+        .unwrap();
+        assert_eq!(pi.ty.as_deref(), Some("text/css"));
+        assert_eq!(pi.href.as_deref(), Some("s.css"));
+        assert_eq!(pi.media.as_deref(), Some("screen and (min-width: 10px)"));
+        assert_eq!(pi.alternate.as_deref(), Some("no"));
+        assert_eq!(pi.charset.as_deref(), Some("windows-1252"));
+        // References in values are decoded: predefined entities and numeric character references.
+        let pi = parse_xml_stylesheet("href=\"a.css?x=1&amp;y=2\" title=\"a&#x42;&#67;&#x1F600;\"")
+            .unwrap();
+        assert_eq!(pi.href.as_deref(), Some("a.css?x=1&y=2"));
+        // Pseudo-attribute names are case-sensitive: `HREF` is another (unknown) name.
+        let pi = parse_xml_stylesheet("href=\"a.css\" HREF=\"b.css\"").unwrap();
+        assert_eq!(pi.href.as_deref(), Some("a.css"));
+        // Empty data: no pseudo-attributes at all (the instruction is dropped for its missing href).
+        assert_eq!(
+            parse_xml_stylesheet("   \t\n").unwrap(),
+            XmlStylesheetPi::default()
+        );
+    }
+
+    #[test]
+    fn xml_stylesheet_malformed_and_hostile_data() {
+        for bad in [
+            "href",
+            "href=",
+            "href=a.css",
+            "href=\"a.css",
+            "href='a.css\"",
+            "href=\"a.css\"media=\"screen\"",
+            "href=\"a.css\" junk",
+            "href=\"a.css\" =\"x\"",
+            "1href=\"a.css\"",
+            "href=\"a.css\" href=\"b.css\"",
+            "href=\"a<b.css\"",
+            "href=\"a&bogus;b.css\"",
+            "href=\"a&#;b.css\"",
+            "href=\"a&#0;b.css\"",
+            "href=\"a&#x110000;b.css\"",
+            "href=\"a&#99999999;b.css\"",
+            "href=\"a&notaref\"",
+        ] {
+            assert_eq!(parse_xml_stylesheet(bad), None, "{bad:?}");
+        }
+        // Bounded work on hostile input: long whitespace, names, values and repeats.
+        let long = " ".repeat(1 << 20);
+        assert_eq!(
+            parse_xml_stylesheet(&long),
+            Some(XmlStylesheetPi::default())
+        );
+        let value = format!("href=\"{}\"", "a".repeat(1 << 20));
+        assert_eq!(
+            parse_xml_stylesheet(&value).unwrap().href.map(|h| h.len()),
+            Some(1 << 20)
+        );
+        let mut many = String::new();
+        for i in 0..4096 {
+            many.push_str(&format!("a{i}=\"x\" "));
+        }
+        many.push_str("href=\"ok.css\"");
+        assert_eq!(
+            parse_xml_stylesheet(&many).unwrap().href.as_deref(),
+            Some("ok.css")
+        );
+        let unterminated = format!("href=\"{}", "&".repeat(1 << 16));
+        assert_eq!(parse_xml_stylesheet(&unterminated), None);
+        let long_name = format!("{}x=\"y\"", "n".repeat(1 << 16));
+        assert_eq!(
+            parse_xml_stylesheet(&long_name),
+            Some(XmlStylesheetPi::default())
+        );
     }
 
     #[test]

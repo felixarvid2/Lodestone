@@ -13,6 +13,9 @@
 //! * CDATA sections (as text), the five predefined entities, numeric character references,
 //!   internal DTD entities (with `roxmltree`'s loop and expansion limits), attributes with
 //!   prefixes (`xml:lang`, `xlink:href`), `template` contents, a DOCTYPE node.
+//! * Comments and processing instructions are kept as DOM nodes (a processing instruction keeps
+//!   its target and the data after the target). An `xml-stylesheet` instruction before the root
+//!   element is applied as a style sheet by the loader (`lodestone`); see [`parse_xhtml`].
 //! * The named references of the HTML entity table (`&nbsp;`, `&copy;` ...) when the document has
 //!   an XHTML DOCTYPE or none, standing in for the XHTML DTD's entity files (which are never
 //!   fetched). In any other document an undeclared reference is a well-formedness error.
@@ -23,7 +26,9 @@
 //!   shows an error page, never a partially built document.
 //!
 //! # Not supported
-//! * Processing instructions are ignored (`<?xml-stylesheet?>` is not applied). Comments are kept.
+//! * Processing instructions have no effect in this crate: `xml-stylesheet` is read by the
+//!   loader (`lodestone`), only before the root element; the old `xml:stylesheet` target and any
+//!   other target do nothing, and no XSLT is applied.
 //! * The tree is not corrected as the HTML tree builder does (no implied `head`, `body` or
 //!   `tbody`), as in browsers.
 //! * After a named reference was rewritten, the column of a later error on the same line is
@@ -256,7 +261,13 @@ fn build(tree: &roxmltree::Document<'_>, doctype: Option<&Doctype>) -> Result<Do
                 let c = doc.create_comment(node.text().unwrap_or(""));
                 let _ = doc.append_child(parent_target, c);
             }
-            // Processing instructions are ignored; the root is the document itself.
+            roxmltree::NodeType::PI => {
+                if let Some(pi) = node.pi() {
+                    let p = doc.create_processing_instruction(pi.target, pi.value.unwrap_or(""));
+                    let _ = doc.append_child(parent_target, p);
+                }
+            }
+            // The root is the document itself.
             _ => {}
         }
     }
@@ -709,19 +720,57 @@ mod tests {
     }
 
     #[test]
-    fn comments_are_kept_and_processing_instructions_ignored() {
+    fn comments_and_processing_instructions_are_kept_as_nodes() {
         let doc = parse(&format!(
-            "<?xml version=\"1.0\"?><?xml-stylesheet href=\"a.css\"?><!--c--><html {NS}><?pi x?><!--d--></html>"
+            "<?xml version=\"1.0\"?><?xml-stylesheet href=\"a.css\"?><!--c--><html {NS}><?pi x?><!--d--></html><?after?>"
         ));
         let html = doc.document_element().unwrap();
-        assert!(
-            doc.children(html)
-                .all(|c| matches!(doc.data(c), NodeData::Comment(_)))
+        let inside: Vec<String> = doc
+            .children(html)
+            .map(|c| match doc.data(c) {
+                NodeData::Comment(t) => format!("comment:{t}"),
+                NodeData::ProcessingInstruction { target, data } => {
+                    format!("pi:{target}:{data}")
+                }
+                _ => "other".to_string(),
+            })
+            .collect();
+        assert_eq!(inside, ["pi:pi:x", "comment:d"]);
+        let prolog: Vec<String> = doc
+            .children(doc.root())
+            .filter_map(|c| match doc.data(c) {
+                NodeData::ProcessingInstruction { target, data } => {
+                    Some(format!("pi:{target}:{data}"))
+                }
+                NodeData::Comment(t) => Some(format!("comment:{t}")),
+                NodeData::Element(_) => Some("element".to_string()),
+                _ => None,
+            })
+            .collect();
+        // The XML declaration is consumed by the parser, not a node; PIs before and after the
+        // root element keep their place and names.
+        assert_eq!(
+            prolog,
+            [
+                "pi:xml-stylesheet:href=\"a.css\"",
+                "comment:c",
+                "element",
+                "pi:after:"
+            ]
         );
-        assert!(
-            doc.children(doc.root())
-                .all(|c| !matches!(doc.data(c), NodeData::ProcessingInstruction { .. }))
-        );
+    }
+
+    #[test]
+    fn processing_instructions_in_robustness_inputs() {
+        for s in [
+            "<?xml-stylesheet?>",
+            "<?xml-stylesheet href=\"a.css\"",
+            "<?xml-stylesheet href=\"a.css\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"/>",
+            "<?pi?><a/><?pi x?>",
+            "<a><?pi <?pi x?></a>",
+        ] {
+            let _ = parse_xhtml(s);
+        }
     }
 
     #[test]
