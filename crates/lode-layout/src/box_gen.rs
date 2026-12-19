@@ -495,13 +495,15 @@ type KeptCheck<'s, 'b> = (NodeId, &'s SharedStyle, usize, &'b mut BoxNode);
 
 /// An inline element around the walk of [`Builder::same_inline_content`]: the element, its
 /// style, the opacity of the inline elements around its text, the depth `collect` gets for it,
-/// its children not yet walked, and whether it has an inline box.
+/// its children not yet walked, whether it has an inline box and whether a pseudo-element
+/// opened a counter frame for its children.
 type InlineFrame<'s> = (
     NodeId,
     &'s SharedStyle,
     f32,
     usize,
     lode_dom::Children<'s>,
+    bool,
     bool,
 );
 
@@ -2015,13 +2017,20 @@ impl Builder<'_> {
         // The element whose children are walked: (element, style, the opacity of the inline
         // elements around its text, the depth `collect` gets for it, its children not yet
         // walked, whether it has an inline box). A block's text has opacity 1 and no box.
-        let mut cur = (el, cs, 1.0f32, depth, kids, false);
+        let mut cur = (el, cs, 1.0f32, depth, kids, false, false);
         // Whether the next items are those of the `::before` or `::after` of an element (see
         // `generated_text`). The lookup is inline: most elements have none.
         macro_rules! same_generated {
-            ($el:expr, $which:expr, $alpha:expr) => {
+            ($el:expr, $which:expr, $alpha:expr, $frame:expr) => {
                 if let Some(ps) = self.styles.pseudo_shared($el, $which) {
-                    match self.generated_text($el, $which, ps, $alpha) {
+                    let boxed = ps.content.is_some() && ps.display == Display::Inline && has_inline_box(ps);
+                    if boxed && !matches!(items.next(), Some(InlineItem::Open(o))
+                        if o.node == $el && SharedStyle::ptr_eq(&o.style, ps)
+                        && o.alpha.to_bits() == ($alpha * ps.opacity.clamp(0.0, 1.0)).to_bits()
+                        && o.first_line.is_none() && o.abs.is_none()) {
+                        return None;
+                    }
+                    let matched = match self.generated_text($el, $which, ps, $alpha, &mut $frame) {
                         None => false,
                         Some(None) => true,
                         Some(Some((text, a))) => match items.next() {
@@ -2032,23 +2041,27 @@ impl Builder<'_> {
                             }
                             None => false,
                         },
-                    }
+                    };
+                    matched && (!boxed || matches!(items.next(), Some(InlineItem::Close)))
                 } else {
                     true
                 }
             };
         }
         // A container's `::before` is the start of its first run.
-        if first && !same_generated!(el, PseudoElement::Before, 1.0) {
+        if first && !same_generated!(el, PseudoElement::Before, 1.0, cur.6) {
             return None;
         }
         // `open` holds the inline elements around `cur` (allocated once per kept subtree).
         loop {
             let Some(ch) = cur.4.next() else {
-                if !same_generated!(cur.0, PseudoElement::After, cur.2)
+                if !same_generated!(cur.0, PseudoElement::After, cur.2, cur.6)
                     || (cur.5 && !matches!(items.next(), Some(InlineItem::Close)))
                 {
                     return None;
+                }
+                if cur.6 {
+                    self.counters.borrow_mut().exit_frame();
                 }
                 match open.pop() {
                     Some(up) => cur = up,
@@ -2168,10 +2181,19 @@ impl Builder<'_> {
                             _ => return None,
                         }
                     }
-                    if !same_generated!(ch, PseudoElement::Before, alpha) {
+                    let mut frame = false;
+                    if !same_generated!(ch, PseudoElement::Before, alpha, frame) {
                         return None;
                     }
-                    let inner = (ch, ccs, alpha, cur.3 + 1, self.doc.children(ch), boxed);
+                    let inner = (
+                        ch,
+                        ccs,
+                        alpha,
+                        cur.3 + 1,
+                        self.doc.children(ch),
+                        boxed,
+                        frame,
+                    );
                     open.push(std::mem::replace(&mut cur, inner));
                 }
                 _ => {}
@@ -2219,14 +2241,14 @@ impl Builder<'_> {
     /// What [`Builder::generated`] pushes for the `which` pseudo-element of `el` (with style
     /// `ps`), whose inline content has opacity `alpha`, as far as a kept block's check goes:
     /// `Some(None)` when it generates nothing, `Some(Some((text, opacity)))` for an inline text
-    /// run with no inline box and no first-line style (and counter properties of its own only
+    /// run (possibly between Open and Close) with no first-line style (and counter properties of its own only
     /// where [`Builder::counter_ops`] applies them), which
     /// is one text item of the element with the style derived from `ps` with that opacity (see
     /// [`same_generated_item`]), `None` for anything else. The text is computed now, as
     /// [`Builder::generated`] computes it, from the counter and quote state at this point and
     /// the element's attributes: `content` may hold strings, `attr()`, `counter()` and
     /// `counters()` of counters in scope (whose reading instantiates nothing, so it does not
-    /// depend on the counter frames, which the check does not enter; and the kept subtree
+    /// depend on any omitted counter frames; and the kept subtree
     /// changes no counter but through the counter properties of pseudo-elements in the root's
     /// own content, so the values are those at its place), and quotes in the walk of the
     /// kept root's own inline content ([`Builder::in_root_content`]), which is in tree order: a quote
@@ -2241,6 +2263,7 @@ impl Builder<'_> {
         which: PseudoElement,
         ps: &SharedStyle,
         alpha: f32,
+        frame: &mut bool,
     ) -> Option<Option<(String, f32)>> {
         let Some(content) = ps.content.as_ref() else {
             return Some(None);
@@ -2248,16 +2271,13 @@ impl Builder<'_> {
         if ps.display == Display::None || self.doc.element(el).is_some_and(|e| e.name == "br") {
             return Some(None);
         }
-        if ps.display != Display::Inline
-            || has_inline_box(ps)
-            || self.styles.first_line_pseudo(el, which).is_some()
-        {
+        if ps.display != Display::Inline || self.styles.first_line_pseudo(el, which).is_some() {
             return None;
         }
         let ops = !ps.counter_reset.is_empty()
             || !ps.counter_increment.is_empty()
             || !ps.counter_set.is_empty();
-        if ops && !self.counter_ops(el, ps) {
+        if ops && !self.counter_ops(el, ps, frame) {
             return None;
         }
         let mut state = self.counters.borrow_mut();
@@ -2308,23 +2328,22 @@ impl Builder<'_> {
     /// check of a kept box, as [`Builder::generated`] applies them at that point, when that can
     /// be done exactly: in the walk of the kept root's own inline content
     /// ([`Builder::in_root_content`], in tree order, which is the order they change the
-    /// counters in), with `counter-reset` only on the root's own pseudo-elements (whose counter
-    /// frame, that of the root's children, the check enters here once and
-    /// [`Builder::reused`] leaves; an inline element's frame is not entered), and every counter
+    /// counters in). A reset opens a frame lazily. An inline element closes it after its
+    /// `::after`, the root after the last run. This requires every counter
     /// that `counter-increment` and `counter-set` name in scope after the reset (else applying
     /// them instantiates one in the current frame). The counter state before the first such
     /// change in a check is saved ([`Builder::saved_counters`]) and put back if the check fails.
     /// `false` (nothing applied) when the properties cannot be applied so.
     #[cold]
     #[inline(never)]
-    fn counter_ops(&self, el: NodeId, ps: &SharedStyle) -> bool {
+    fn counter_ops(&self, el: NodeId, ps: &SharedStyle, frame: &mut bool) -> bool {
         if let Some(kept) = self.kept
             && let Ok(mut kept) = kept.try_borrow_mut()
         {
             kept.quotes = true;
         }
         let root = self.kept_root.get() == Some(el);
-        if !self.in_root_content(el) || (!ps.counter_reset.is_empty() && !root) {
+        if !self.in_root_content(el) {
             return false;
         }
         let reset = |n: &str| ps.counter_reset.iter().any(|o| &*o.name == n);
@@ -2343,7 +2362,13 @@ impl Builder<'_> {
             }
         }
         let mut state = self.counters.borrow_mut();
-        if !ps.counter_reset.is_empty() && !self.root_frame.replace(true) {
+        if !ps.counter_reset.is_empty()
+            && !(if root {
+                self.root_frame.replace(true)
+            } else {
+                std::mem::replace(frame, true)
+            })
+        {
             state.enter_frame();
         }
         // `ListInfo` of an inline pseudo-element: no implicit `list-item` change.
@@ -2360,9 +2385,20 @@ impl Builder<'_> {
     /// [`Builder::generated_text`]), at the end of a run of its children that has no anonymous
     /// block: its first run, for `::before`, or its last, for `::after`.
     fn generates_nothing(&self, el: NodeId, which: PseudoElement) -> bool {
-        self.styles
-            .pseudo_shared(el, which)
-            .is_none_or(|ps| matches!(self.generated_text(el, which, ps, 1.0), Some(None)))
+        self.styles.pseudo_shared(el, which).is_none_or(|ps| {
+            if has_inline_box(ps) {
+                return false;
+            }
+            match self.generated_text(el, which, ps, 1.0, &mut false) {
+                Some(None) => true,
+                Some(Some((text, _))) => {
+                    ps.white_space_collapse == WhiteSpaceCollapse::Collapse
+                        && ps.wraps()
+                        && text.chars().all(is_collapsible_ws)
+                }
+                None => false,
+            }
+        })
     }
 
     /// Whether the element `el`, whose generated text the check of a kept box computes, is the

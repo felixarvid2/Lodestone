@@ -472,10 +472,31 @@ out with the same containing block, incoming margin, adjoining edges and vertica
 no float in its formatting context, and box for box the same nodes, styles, texts, text
 styles and Greek upper-casing (`block_cache::container`). Nothing inside such a subtree reads
 or writes state outside it, so the stored result is the fresh one bit for bit. The entry
-keeps the results at the last two positions. A container that moves somewhere new is laid
-out again (its text blocks are still reused): the layout algorithms still compute in
-document coordinates, and laying containers out in their own frame would change the
-arithmetic of every full layout. See `docs/ENGINE_TESTING.md` for the measurement.
+can keep two results at different positions for blocks that need document coordinates.
+
+**Moving containers.** A self-contained normal-flow block subtree now starts at y = 0.
+The cache key still includes the containing block (including its width and horizontal
+position), incoming collapsed margin and adjoining edges. After a hit or a fresh pass,
+`block_cache::place` translates the geometry and both baselines by the actual y. The
+normal and cached paths make the same choice before layout. This changes rounding in
+full layouts too. Repeated movement always starts at the same local origin, so it
+cannot accumulate rounding error.
+
+The eligibility walk uses the existing 256-box and 1,024-item limits, counting atomic
+inlines too. Larger subtrees, escaping floats, out-of-flow descendants, vertical writing,
+columns and relative inline offsets retain the document-coordinate path. An ordinary
+container reached by an external float still requires fresh layout. A formatting
+context can reuse its own layout beside such a float once the parent has resolved
+clearance and the available width. The surrounding floats are restored for the next
+sibling. The tests vary fractional positions, reorder sections, change float width
+and compare geometry, painting and scroll frames to a fresh pass.
+
+**Generated content.** The box check validates both edges of an inline pseudo-element's
+box, including style identity and opacity. A counter reset opens a frame at its first
+use on that inline element. The frame survives through its `::after` and closes before
+walking the next sibling. A failed check restores the saved counter state before box
+generation starts over. A missing anonymous block at a container edge remains valid
+when its generated text is collapsible white space and its style wraps.
 
 **Text blocks laid out in place (2026-12-14).** A reused container may also hold blocks with
 the box conditions of a plain text block whose inline content is no item (an empty element)

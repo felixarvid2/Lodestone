@@ -305,12 +305,12 @@ fn unchanged_containers_are_reused_and_edited_ones_laid_out() {
     // A block appended to the first section, after everything it held.
     let p = d.el(s1, "p", block());
     d.text(p, "appended");
-    assert_eq!(containers_reused(&d, &cache, 150.), 1);
+    assert_eq!(containers_reused(&d, &cache, 150.), 2);
     assert_eq!(containers_reused(&d, &cache, 150.), 1);
 }
 
 #[test]
-fn moved_and_reordered_containers_are_laid_out_again() {
+fn moved_containers_reuse_local_geometry_but_check_adjoining_margins() {
     let mut d = Doc::new();
     let (body, [s1, _], _) = two_sections(&mut d, block(), block());
     let cache = LayoutCache::with_block_reuse();
@@ -323,19 +323,15 @@ fn moved_and_reordered_containers_are_laid_out_again() {
     d.styles.set(empty, block());
     assert_eq!(containers_reused(&d, &cache, 200.), 2);
     assert_eq!(containers_reused(&d, &cache, 200.), 1);
-    // It grows: both sections move down, and back up, and down again: the entries hold the
-    // results at the last two positions.
-    d.styles.set(empty, sized(13.));
-    assert_eq!(containers_reused(&d, &cache, 200.), 0);
-    d.styles.set(empty, block());
-    assert_eq!(containers_reused(&d, &cache, 200.), 2);
-    d.styles.set(empty, sized(13.));
-    assert_eq!(containers_reused(&d, &cache, 200.), 2);
-    d.styles.set(empty, sized(14.));
-    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    // Each new position reuses both sections, including positions never seen before.
+    for height in [13., 0., 13., 14., 19.71, 23.125, 5801.17] {
+        d.styles
+            .set(empty, if height == 0. { block() } else { sized(height) });
+        assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    }
     // A section moves to the end.
     d.doc.append_child(body, s1).unwrap();
-    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
     assert_eq!(containers_reused(&d, &cache, 200.), 1);
 }
 
@@ -504,13 +500,13 @@ fn nested_containers_are_reused_below_an_edited_ancestor() {
     d.doc.set_text(texts[2], "other words");
     assert_eq!(containers_reused(&d, &cache, 120.), 2);
     assert_eq!(containers_reused(&d, &cache, 120.), 1);
-    // The first one grows: the others move and are laid out again, their text blocks reused.
+    // The first one grows: the others move and are reused whole.
     let hits = cache.reused_blocks();
     d.doc.set_text(
         texts[0],
         "some more words in a longer paragraph than before",
     );
-    assert_eq!(containers_reused(&d, &cache, 120.), 0);
+    assert_eq!(containers_reused(&d, &cache, 120.), 2);
     assert_eq!(cache.reused_blocks() - hits, 2);
     // Back to where they were before.
     d.doc.set_text(texts[0], "some words in a paragraph");
@@ -1401,7 +1397,7 @@ fn anonymous_blocks_are_reused_in_place() {
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     // The loose text goes, and the section holds blocks only.
     d.doc.detach(loose);
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
     // A float at the start of the section, next to the text after it: not reused.
     let mut floating = block();
     floating.float = lode_css::Float::Left;
@@ -1510,7 +1506,8 @@ fn floats_in_flow_root_containers_are_reused_whole() {
             |d, c, _| {
                 d.styles.set(c[0], block());
             },
-            [0, 0],
+            // The second container isolates its floats and still fits.
+            [1, 1],
         ),
         (
             "the clipping container stops clipping",
@@ -1654,8 +1651,9 @@ fn clipping_containers_are_reused_whole() {
     assert_eq!(layout(&d, &cache), 4);
     // The `hidden` container stops clipping: its float reaches the content after it.
     d.styles.set(roots[0], block());
-    assert_eq!(layout(&d, &cache), 0);
-    assert_eq!(layout(&d, &cache), 0);
+    // The next scroll root is narrowed. The last still fits at full width.
+    assert_eq!(layout(&d, &cache), 1);
+    assert_eq!(layout(&d, &cache), 2);
 }
 
 /// The first `p` child of `el`.
@@ -1747,4 +1745,36 @@ fn containers_with_list_items_are_reused_with_their_markers() {
     assert!(d.doc.set_text(t, "an edited item "));
     assert_eq!(containers_reused(&d, &cache, 200.), 2);
     assert_eq!(containers_reused(&d, &cache, 200.), 3);
+}
+
+#[test]
+fn a_scroll_root_beside_a_float_checks_the_narrowed_width_and_restores_the_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let f = d.el(body, "div", block());
+    let root = d.el(
+        body,
+        "section",
+        with(|s| {
+            s.overflow_x = lode_css::Overflow::Auto;
+            s.overflow_y = lode_css::Overflow::Auto;
+        }),
+    );
+    for parent in [root, body] {
+        let p = d.el(parent, "p", block());
+        d.text(p, "text that wraps at a different width beside each float");
+    }
+    let cache = LayoutCache::with_block_reuse();
+    for width in [30., 80., 17.5] {
+        d.styles.set(
+            f,
+            with(|s| {
+                s.float = lode_css::Float::Left;
+                s.width = LPA::Px(width);
+                s.height = LPA::Px(500.);
+            }),
+        );
+        assert_eq!(containers_reused(&d, &cache, 200.), 0);
+        assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    }
 }
