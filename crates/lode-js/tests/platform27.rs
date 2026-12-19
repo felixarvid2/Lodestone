@@ -728,6 +728,26 @@ fn intl_locale_lists_and_formatter_slots_are_bounded() {
 }
 
 #[test]
+fn web36_canvas_dirty_rectangle() {
+    check(
+        r###"
+const c=d.createElement("canvas");c.width=5;c.height=4;
+const g=c.getContext("2d"),src=new ImageData(3,2);
+src.data.fill(255);
+g.translate(4,4);
+g.putImageData(src,1,1,3,2,-2,-1);
+const alpha=(x,y)=>g.getImageData(x,y,1,1).data[3];
+ok(alpha(1,1)===0&&alpha(2,1)===0&&alpha(2,2)===255&&alpha(3,2)===255,"negative extent");
+g.putImageData(src,0,0,-1,-1,2,2);
+ok(alpha(0,0)===255&&alpha(1,0)===0,"clipped");
+g.putImageData(src,0,0,0,0,0,10);
+ok(alpha(1,0)===0,"empty");
+throws("TypeError",()=>g.putImageData(src,0,0,2));
+"###,
+    );
+}
+
+#[test]
 fn regression_dom_exception_strings() {
     check(
         r###"
