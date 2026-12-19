@@ -273,6 +273,22 @@ fn stream_from_async_iteration_pipe_options_and_cancellation() {
     );
 }
 #[test]
+fn web37_table_presentation() {
+    check(
+        r###"
+const table=d.createElement("table"),body=table.createTBody(),row=body.insertRow(),cell=row.insertCell();
+for(const el of [table,body,row,cell]){
+    el.align="right";ok(el.getAttribute("align")==="right","align");
+    if(el!==table){el.setAttribute("valign","top");ok(el.vAlign==="top","vertical")}
+}
+table.cellPadding=3;table.cellSpacing=null;cell.bgColor=null;
+ok(table.getAttribute("cellpadding")==="3"&&table.getAttribute("cellspacing")===""&&cell.getAttribute("bgcolor")==="","legacy null");
+throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLTableRowElement.prototype,"align").get.call(cell));
+"###,
+    );
+}
+
+#[test]
 fn encoding_streams_keep_boundary_state_and_reject_bad_bytes() {
     check(
         r###"

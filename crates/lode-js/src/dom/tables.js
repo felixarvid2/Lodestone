@@ -32,6 +32,20 @@
         prop(p,k,current);
         return current;
     }
+    function presentation(p,key,empty=false){
+        const name=P.lower(key);
+        prop(p,key,el=>P.attr(el,name)??"",(el,v)=>{
+            if(typeof v==="symbol")throw new Invalid("Expected string");
+            P.attribute(el,name,empty&&v===null?"":v);
+        });
+    }
+    presentation(table,"align");presentation(table,"bgColor",true);
+    presentation(table,"cellPadding",true);presentation(table,"cellSpacing",true);
+    function aligned(p){
+        presentation(p,"align");presentation(p,"vAlign");
+    }
+    aligned(section);aligned(row);presentation(row,"bgColor",true);
+    aligned(cell);presentation(cell,"bgColor",true);
     const rows=live(table,"rows",3),sectionRows=live(section,"rows",4);
     const bodies=live(table,"tBodies",5),cells=live(row,"cells",6);
     const make=(o,tag)=>P.createElement(C.owner(o),tag);
