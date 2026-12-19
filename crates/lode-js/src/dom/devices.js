@@ -26,9 +26,14 @@
         }
         constructor(title,options=token){
             super();
-            const t=str(title),body=str(options.body??""),tag=str(options.tag??"");
+            if(!arguments.length||typeof title==="symbol")throw new Type("Expected notification title");
+            if(options==null)options=token;
+            if(typeof options!=="object"&&typeof options!=="function")throw new Type("Invalid notification options");
+            const t=str(title),body=str(options.body??""),raw=options.data,tag=str(options.tag??"");
             if(t.length+body.length+tag.length>8192||size(notices)>=16)fail("QuotaExceededError");
+            const data=raw===undefined?null:P.structuredClone(raw);
             const id=next++;
+            def(this,"data",{__proto__:null,value:data});
             def(this,"title",{__proto__:null,value:t});
             def(this,"body",{__proto__:null,value:body});
             def(this,"tag",{__proto__:null,value:tag});

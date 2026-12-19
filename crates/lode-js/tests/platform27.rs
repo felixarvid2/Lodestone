@@ -1018,6 +1018,22 @@ fn xpath_result_kinds_and_resolver_callbacks() {
 }
 
 #[test]
+fn web36_notification_data() {
+    check(
+        r###"
+const input={items:["before"]};input.self=input;
+const n=new Notification("test",{data:input});
+input.items[0]="after";
+ok(n.data!==input&&n.data.self===n.data&&n.data.items[0]==="before","snapshot");
+ok(new Notification("other",null).data===null,"null options");
+throws("DataCloneError",()=>new Notification("bad",{data:()=>{}}));
+throws("TypeError",()=>new Notification());
+ok(Notification.permission==="denied","denial");
+"###,
+    );
+}
+
+#[test]
 fn regression_touch_init() {
     check(
         r###"
