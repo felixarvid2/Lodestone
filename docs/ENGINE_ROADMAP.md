@@ -577,11 +577,30 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and applies the area default alignment (centre, anchor-centre over the anchor box, or
   towards the non-specified side; towards the non-auto inset when only one inset is auto)
   and explicit `justify-self` / `align-self` of positioned boxes with `position-area`
-  (`stretch` fills auto sizes). Not supported: `anchor-size()` in the inset properties or
-  inside `calc()`/`min()`/`max()`/`clamp()` (or as a fallback), `position-try-fallbacks`,
-  implicit anchor elements (popovers), `match-parent`, percentage sides resolved against
-  the writing mode, overflow safe-alignment shifting and `anchor-center` in
-  `justify-self`/`align-self`. Tests in `crates/lode-css/tests/anchor.rs`,
+  (`stretch` fills auto sizes). `position-try-fallbacks` (`none | [<dashed-ident> ||
+  <try-tactic>]#`, at most 16 items), `position-try-order` (`normal | most-width |
+  most-height | most-block-size | most-inline-size`), the `position-try` shorthand and
+  `@position-try <dashed-ident>` rules (at most 1024 per sheet) parse, compute and
+  serialize; the cascade computes up to 4096 fallback styles per pass with the rule's
+  accepted properties applied (insets, margins, sizing, self-alignment, `position-anchor`
+  and `position-area`; other declarations and `!important` are ignored, and unknown rule
+  names add no option) and `flip-block` / `flip-inline` mirroring and `flip-start`
+  swapping diagonally the insets, margins, `anchor()` sides (including `start`/`end` on
+  both axes), `position-area` and `align-self`/`justify-self` in the box's writing mode. Layout tries the fallback styles
+  when the base margin box overflows its inset-modified containing block (at most 1024
+  fallback layouts per pass), using the first fitting option, or the largest available
+  inset-modified containing block size for `most-width`/`most-height`/`most-block-size`/
+  `most-inline-size` (the base style is one of the options, sorted stably), else the last
+  fallback tried. Not supported: `anchor-size()` in the inset
+  properties or inside `calc()`/`min()`/`max()`/`clamp()` (or as a fallback), implicit
+  anchor elements (popovers), `match-parent`, percentage sides resolved against the writing
+  mode, overflow safe-alignment shifting and `anchor-center` in `justify-self`/`align-self`;
+  fallback declarations are applied to the positioned box only (descendants keep the base
+  style's inherited values) and not to generated boxes (`::before`/`::after`);
+  `@position-try` custom properties are also accepted to resolve `var()` there (a deviation
+  from the accepted-property list of §6.4), and `flip-start` swaps the start sides
+  diagonally (top↔left, bottom↔right; top↔right, bottom↔left in `vertical-rl`) without
+  taking `direction` into account. Tests in `crates/lode-css/tests/anchor.rs`,
   `crates/lode-layout/src/tests/anchor.rs` and
   `crates/lodestone/tests/anchor_position.rs`. Caps in
   [SECURITY_MODEL.md](SECURITY_MODEL.md).

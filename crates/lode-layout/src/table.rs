@@ -750,10 +750,10 @@ impl<'b> Rows<'b> {
 /// `<col>` or `<colgroup>` is (a collapsed group collapses its columns whatever they say). A
 /// table that itself computes to `collapse` (inherited from an ancestor, so that it only acts
 /// as `hidden`) collapses nothing.
-fn collapsed_tracks(b: &BoxNode, g: &Grid<'_>, columns: usize) -> (Vec<bool>, Vec<bool>) {
+fn collapsed_tracks(style: &ComputedStyle, g: &Grid<'_>, columns: usize) -> (Vec<bool>, Vec<bool>) {
     let mut colc = vec![false; columns];
     let mut rowc = vec![false; g.rows];
-    if b.style.visibility == Visibility::Collapse {
+    if style.visibility == Visibility::Collapse {
         return (colc, rowc);
     }
     let is = |n: &BoxNode| n.style.visibility == Visibility::Collapse;
@@ -897,11 +897,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// The column metrics of table `b`, measured once.
     pub(crate) fn table_metrics(&self, b: &BoxNode) -> Rc<TableMetrics> {
         let key = std::ptr::from_ref(b) as usize;
-        if let Some(m) = self.table_cache.borrow().get(&key) {
+        if !self.overridden(b)
+            && let Some(m) = self.table_cache.borrow().get(&key)
+        {
             return Rc::clone(m);
         }
         let m = Rc::new(self.measure_table(b));
-        self.table_cache.borrow_mut().insert(key, Rc::clone(&m));
+        if !self.overridden(b) {
+            self.table_cache.borrow_mut().insert(key, Rc::clone(&m));
+        }
         m
     }
 
@@ -925,12 +929,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             };
         };
         let g = grid_of(boxes, self.doc);
-        if fixed_applies(&b.style) {
-            return fixed_metrics_of(&b.style, &g);
+        let own = self.style_of(b);
+        let style = &*own;
+        if fixed_applies(style) {
+            return fixed_metrics_of(style, &g);
         }
         let cells = self.measure_cells(&g);
         let captions = self.measure_captions(&g);
-        table_metrics_of(&b.style, &g, &cells, captions)
+        table_metrics_of(style, &g, &cells, captions)
     }
 
     /// The width bounds of every placed cell of `g`, in grid order.
@@ -968,7 +974,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// style sheet sets), or shrink-to-fit when `auto`, never below the minimum content width,
     /// then clamped by `min-width` / `max-width` (again not below the minimum).
     pub(crate) fn table_width(&self, b: &BoxNode, cbw: f32) -> f32 {
-        let style = &b.style;
+        let own = self.style_of(b);
+        let style = &*own;
         let edges = horizontal_edges(style, cbw);
         let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)
             + resolve_margin(&style.margin.right, cbw).unwrap_or(0.0);
@@ -992,7 +999,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn table_ctx<'b>(&self, b: &BoxNode, boxes: &'b [BoxNode], area: TableArea) -> TableCtx<'b> {
         let metrics = self.table_metrics(b);
         let g = grid_of(boxes, self.doc);
-        let (sx, sy) = spacing_of(&b.style);
+        let own = self.style_of(b);
+        let style = &*own;
+        let (sx, sy) = spacing_of(style);
         let columns = metrics.columns.len();
         let colw = distribute(
             &metrics,
@@ -1006,9 +1015,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x = finite(x + w + sx);
         }
         colx.push(finite(x - sx));
-        let (colc, rowc) = collapsed_tracks(b, &g, columns);
+        let (colc, rowc) = collapsed_tracks(style, &g, columns);
         let (col_w, mut col_x, narrow) = collapse_columns(&colw, &colc, grid_x, sx, area);
-        let rtl = b.style.direction == lode_css::Direction::Rtl;
+        let rtl = style.direction == lode_css::Direction::Rtl;
         if rtl {
             mirror_columns(&colw, &mut colx, grid_x);
             mirror_columns(&col_w, &mut col_x, grid_x);
@@ -1016,7 +1025,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         TableCtx {
             g,
             sy,
-            collapse: b.style.border_collapse == BorderCollapse::Collapse,
+            collapse: style.border_collapse == BorderCollapse::Collapse,
             sx,
             colw,
             colx,
@@ -1026,8 +1035,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             rowc,
             narrow,
             grid_x,
-            outer: if b.style.border_collapse == BorderCollapse::Collapse {
-                b.style.border_width
+            outer: if style.border_collapse == BorderCollapse::Collapse {
+                style.border_width
             } else {
                 Edges::all(0.0)
             },

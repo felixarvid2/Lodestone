@@ -269,6 +269,45 @@ fn anchor_size_text(a: &crate::AnchorSizeFunction) -> String {
     out
 }
 
+/// `position-try-fallbacks`: the serialized list, or `none`.
+fn position_try_fallbacks_text(list: &[crate::PositionTryFallback]) -> String {
+    if list.is_empty() {
+        return "none".into();
+    }
+    list.iter()
+        .map(|f| {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(n) = &f.name {
+                parts.push(ident(n));
+            }
+            if f.tactic.flip_block {
+                parts.push("flip-block".into());
+            }
+            if f.tactic.flip_inline {
+                parts.push("flip-inline".into());
+            }
+            if f.tactic.flip_start {
+                parts.push("flip-start".into());
+            }
+            parts.join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `position-try-order`.
+fn position_try_order_text(o: crate::PositionTryOrder) -> String {
+    use crate::PositionTryOrder as O;
+    match o {
+        O::Normal => "normal",
+        O::MostWidth => "most-width",
+        O::MostHeight => "most-height",
+        O::MostBlockSize => "most-block-size",
+        O::MostInlineSize => "most-inline-size",
+    }
+    .into()
+}
+
 fn position_area_text(a: &crate::PositionArea) -> String {
     use crate::PositionArea as P;
     use crate::PositionAreaAxis as A;
@@ -1350,6 +1389,12 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             .map_or_else(|| "auto".into(), |n| ident(n))
     }),
     ("position-area", |s, _| position_area_text(&s.position_area)),
+    ("position-try-fallbacks", |s, _| {
+        position_try_fallbacks_text(&s.position_try_fallbacks)
+    }),
+    ("position-try-order", |s, _| {
+        position_try_order_text(s.position_try_order)
+    }),
     ("quotes", |s, _| text::quotes(s)),
     ("right", |s, u| inset(s, u, 1)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
@@ -1936,6 +1981,8 @@ mod tests {
             ("overflow-clip-margin", "0px"),
             ("position-area", "none"),
             ("position-anchor", "auto"),
+            ("position-try-fallbacks", "none"),
+            ("position-try-order", "normal"),
             ("quotes", "auto"),
             ("scroll-margin-bottom", "0px"),
             ("scroll-margin-left", "0px"),

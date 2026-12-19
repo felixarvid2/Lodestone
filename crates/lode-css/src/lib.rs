@@ -3137,7 +3137,16 @@ pub struct ComputedStyle {
     /// `position-area` (CSS Anchor Positioning 1 §3.1, not inherited): the region of the
     /// position-area grid a positioned box is laid out in. `None` for `none`.
     pub position_area: PositionArea,
+    /// `position-try-fallbacks` (CSS Anchor Positioning 1 §4.1, not inherited): the position
+    /// try fallback options, in source order. Empty for `none`.
+    pub position_try_fallbacks: Vec<PositionTryFallback>,
+    /// `position-try-order` (CSS Anchor Positioning 1 §4.4, not inherited).
+    pub position_try_order: PositionTryOrder,
 }
+
+/// Most items of one `position-try-fallbacks` value or names of a `@position-try` rule; a
+/// longer list makes the declaration invalid.
+pub const MAX_POSITION_TRY_FALLBACKS: usize = 16;
 
 /// Longest `<dashed-ident>` of `anchor-name`, `position-anchor` and `anchor-scope`, in bytes.
 pub const MAX_ANCHOR_NAME_BYTES: usize = 256;
@@ -3220,6 +3229,57 @@ pub enum PositionArea {
         block: PositionAreaAxis,
         inline: PositionAreaAxis,
     },
+}
+
+/// `position-try-order` (CSS Anchor Positioning 1 §4.4): the order in which position try
+/// fallback options are tried. Not inherited.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum PositionTryOrder {
+    /// `normal`: the list order of `position-try-fallbacks`.
+    #[default]
+    Normal,
+    /// `most-width`: the largest inset-modified containing block width first.
+    MostWidth,
+    /// `most-height`: the largest inset-modified containing block height first.
+    MostHeight,
+    /// `most-block-size`: the largest inset-modified containing block block size first.
+    MostBlockSize,
+    /// `most-inline-size`: the largest inset-modified containing block inline size first.
+    MostInlineSize,
+}
+
+/// The try tactics of one `position-try-fallbacks` item (CSS Anchor Positioning 1 §4.1):
+/// `flip-block || flip-inline || flip-start`. `flip-start` is not an axis mirror: it swaps the
+/// start sides diagonally (block-start with inline-start, block-end with inline-end).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct PositionTryTactic {
+    pub flip_block: bool,
+    pub flip_inline: bool,
+    pub flip_start: bool,
+}
+
+impl PositionTryTactic {
+    /// Whether the block axis is mirrored (`flip-block`).
+    pub fn flips_block(&self) -> bool {
+        self.flip_block
+    }
+    /// Whether the inline axis is mirrored (`flip-inline`).
+    pub fn flips_inline(&self) -> bool {
+        self.flip_inline
+    }
+    /// Whether any tactic is set.
+    pub fn is_none(&self) -> bool {
+        !self.flip_block && !self.flip_inline && !self.flip_start
+    }
+}
+
+/// One item of `position-try-fallbacks` (CSS Anchor Positioning 1 §4.1): a `@position-try`
+/// rule name, a try tactic, or both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PositionTryFallback {
+    /// The `@position-try` rule name, if any.
+    pub name: Option<Arc<str>>,
+    pub tactic: PositionTryTactic,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -3435,6 +3495,8 @@ impl Default for ComputedStyle {
             position_anchor: None,
             anchor_scope: AnchorScope::None,
             position_area: PositionArea::None,
+            position_try_fallbacks: Vec::new(),
+            position_try_order: PositionTryOrder::Normal,
         }
     }
 }
@@ -3665,6 +3727,9 @@ pub struct StyledDocument {
     /// its custom properties. Kept for [`restyle`], which compares them with the new ones.
     extras: Vec<Option<(u32, cascade::Extra)>>,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
+    /// The computed styles of the position try fallback options of each element (in the order
+    /// of its `position-try-fallbacks`), tagged with the node generation.
+    try_styles: Vec<Option<(u32, Vec<SharedStyle>)>>,
     /// What the walk that made this document knew, for [`restyle`].
     inc: Option<cascade::IncState>,
     /// The after-change values that animated values replaced, per element with running
@@ -3859,6 +3924,7 @@ impl StyledDocument {
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
             vars: vec![None; node_count],
+            try_styles: Vec::new(),
             inc: None,
             anim_base: HashMap::new(),
             pseudo_anim_base: HashMap::new(),
@@ -4437,6 +4503,30 @@ impl StyledDocument {
         )
     }
 
+    /// Stores the position try fallback styles of `id` (`None` clears them).
+    pub(crate) fn set_try_styles(&mut self, id: NodeId, styles: Option<Vec<SharedStyle>>) {
+        let i = id.index();
+        if i >= self.try_styles.len() {
+            if styles.is_none() {
+                return;
+            }
+            self.try_styles.resize(i + 1, None);
+        }
+        match styles {
+            Some(s) => {
+                self.try_styles[i] = Some((id.generation(), s));
+            }
+            None => self.try_styles[i] = None,
+        }
+    }
+
+    /// The computed position try fallback styles of `id`, in the order of its
+    /// `position-try-fallbacks` (`None` when it has none).
+    pub fn position_try_styles(&self, id: NodeId) -> Option<&[SharedStyle]> {
+        let (g, s) = self.try_styles.get(id.index())?.as_ref()?;
+        (*g == id.generation()).then_some(s.as_slice())
+    }
+
     /// Drops everything stored for nodes that no longer exist in `doc` (freed by
     /// `Document::collect`). Lookups never return such entries anyway (they are keyed by or
     /// tagged with the generation); this releases their memory.
@@ -4464,6 +4554,11 @@ impl StyledDocument {
             }
         }
         for (i, e) in self.extras.iter_mut().enumerate() {
+            if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
+                *e = None;
+            }
+        }
+        for (i, e) in self.try_styles.iter_mut().enumerate() {
             if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
                 *e = None;
             }
@@ -4576,6 +4671,8 @@ pub struct Stylesheet {
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
     /// The valid `@font-face` rules in source order.
     pub(crate) font_faces: Vec<font_face::SheetFontFace>,
+    /// The valid `@position-try` rules in source order.
+    pub(crate) position_tries: Vec<parser::SheetPositionTry>,
     pages: Vec<PageRule>,
     palettes: Vec<FontPaletteValues>,
     /// The valid `@property` rules in source order.
@@ -4624,6 +4721,7 @@ impl Default for Stylesheet {
             scope_owner: None,
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
+            position_tries: Vec::new(),
             pages: Vec::new(),
             palettes: Vec::new(),
             properties: Vec::new(),
@@ -4741,6 +4839,10 @@ impl Stylesheet {
     pub fn rule_count(&self) -> usize {
         self.rules.len()
     }
+    /// Number of valid `@position-try` rules that were kept.
+    pub fn position_try_rule_count(&self) -> usize {
+        self.position_tries.len()
+    }
 }
 
 /// Declarations parsed from a declaration list (e.g. a `style` attribute value).
@@ -4847,6 +4949,7 @@ pub fn parse_stylesheet_with_base(
         scope_owner: None,
         counter_styles: parsed.counter_styles,
         font_faces: parsed.font_faces,
+        position_tries: parsed.position_tries,
         pages: parsed.pages,
         palettes: parsed.palettes,
         properties: parsed.properties,

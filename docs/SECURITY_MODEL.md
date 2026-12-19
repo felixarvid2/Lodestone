@@ -317,7 +317,20 @@ In place or being built:
     containing-block chain) each stop after `MAX_ANCHOR_DOM` (1 024) DOM steps or
     `MAX_ANCHOR_CHAIN` (256) chain boxes, and the scope checks spend the same
     `MAX_ANCHOR_WORK` budget. Indices and chains are bounded by allocation, so no anchor()
-    or anchor-size() lookup is quadratic in the document.
+    or anchor-size() lookup is quadratic in the document. `position-try-fallbacks` takes at
+    most `lode_css::MAX_POSITION_TRY_FALLBACKS` (16) comma-separated items, each a
+    `<dashed-ident>` name (at most 256 bytes) and/or try tactic keywords (each once); the
+    token count (at most 79) is checked before splitting, so a longer or malformed value
+    makes the declaration invalid. `position-try-order` takes one keyword with no allocation.
+    Each stylesheet keeps at most `MAX_POSITION_TRY_RULES` (1024) `@position-try` rules
+    (later ones are dropped); a rule's name must be a `<dashed-ident>` of at most 256 bytes
+    and its declarations are parsed like any declaration block. A style pass computes at
+    most `MAX_POSITION_TRY_STYLES_PER_PASS` (4096) fallback styles (each one more style
+    computed from the element's cascade values with a fallback's declarations, bounded by
+    the custom property and `var()` budgets), and layout tries at most
+    `MAX_POSITION_TRY_LAYOUTS` (1024) fallback layouts per document; past either cap the
+    element keeps/uses its base layout. Fallback layouts reuse the anchor index and work
+    budget above.
   - `@scope`: nesting shares the 16-level cap and is also capped at 8 `@scope` levels; 64 blocks
     per stylesheet (later ones dropped with a diagnostic) and 256 tracked per style computation
     (rules of the others never match). Per element and scope at most 8 scoping roots are
