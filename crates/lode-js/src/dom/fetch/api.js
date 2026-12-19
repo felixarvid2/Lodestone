@@ -442,16 +442,24 @@
             signal:init.signal,headers:get(headerData,h).list,body};
         const raw=new RawRequest(previous ? previous.raw : input,options);
         // Option getters and conversions can consume or lock the source.
-        if(inherit&&unavailable(previous))throw new Type("Body already used");
+        if(inherit&&(get(requests,input)!==previous||unavailable(previous)))throw new Type("Body already used");
+        if(supplied&&(locked(stream)||streamApi().disturbed(stream)))throw new Type("Invalid request stream");
         if(stream&&raw.mode==="no-cors")throw new Type("Stream needs CORS mode");
         if(stream&&!supplied&&clone){
             const branches=streamApi().tee(stream,cloneChunk);previous.stream=branches[0];stream=branches[1];
         }
+        const headers=requestHeaders(raw);
         if(inherit&&body!==null&&!clone){
-            if(previous.streaming)previous.used=true;
-            else usedBuffer(previous);
+            // Move the entire record. A previously exposed byte stream has
+            // pull/cancel closures bound to it. Its new owner must observe
+            // those reads, and the old owner must never get the stream back.
+            set(requests,input,{__proto__:null,...previous,used:true,transferred:true,
+                body:null,controller:null,stream:null,streaming:false});
+            previous.raw=raw;previous.headers=headers;previous.keepalive=keepalive;
+            set(requests,target,previous);
+            return;
         }
-        set(requests,target,{__proto__:null,raw,headers:requestHeaders(raw),body,stream,streaming:!!stream,used:false,keepalive});
+        set(requests,target,{__proto__:null,raw,headers,body,stream,streaming:!!stream,used:false,keepalive});
     }
     class Request {
         constructor(input,init = undefined) {
@@ -580,6 +588,8 @@
         // A consumed body still has a stream even if this is its first
         // access. Only a null body should return null.
         if(s.used)api.finishConsumed(s.controller);
+        // A transferred request exposes a separate disturbed, locked stream.
+        if(s.transferred)api.reader(s.stream);
         return s.stream;
     }
     // The shared byte buffer is never exposed. A clone can be consumed independently.
@@ -676,6 +686,11 @@
             const payload=(await owned(bufferStream(state))).data;
             checkAbort(raw.signal);
             raw=new RawRequest(raw,{__proto__:null,body:payload});
+        }else if(state.stream){
+            // The host has the bytes already. An exposed stream now belongs
+            // to fetch and must not provide a second copy to a saved reader.
+            usedBuffer(state);
+            streamApi().reader(state.stream);
         }
         // XHR passes a private record: its progress sink and its upload listener flag.
         const hooks=arguments[2]===xhrToken?arguments[3]:null;

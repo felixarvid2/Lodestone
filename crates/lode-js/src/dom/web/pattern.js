@@ -1,7 +1,7 @@
 // Installed lazily (lazy.rs): until the function returns, read built-ins only from the
 // primordials record `P`, define on shared objects only through `share`, use descriptors without
 // prototype and index own elements instead of iterating.
-(function(P,share,match,parse){
+(function(P,share,match,parse,canonical){
     "use strict";
     const keys=["protocol","username","password","hostname","port","pathname","search","hash"];
     const slots=new P.WeakMap(),def=P.defineProperty,str=P.String,wget=P.weakMapGet,wset=P.weakMapSet,bare=P.setPrototypeOf;
@@ -171,9 +171,7 @@
                 const directory=slice(b.pathname,0,last(b.pathname,"/")+1);
                 v=(p?literal(directory):directory)+v;
             }
-            if(k==="pathname"&&!execRe(/[:*{}()\\?+]/,v)&&slice(v,0,1)==="/")v=url("https://a.test"+v).pathname;
-            if(k==="hostname"&&!execRe(/[:*{}()\\?+]/,v)&&v)v=url("https://"+v).hostname;
-            if(k==="protocol"&&!execRe(/[:*{}()\\?+]/,v))v=P.toLower(v);
+            v=canonical(k,v,p);
             if(k==="port"&&v&&v===defaults[obj.protocol])v="";
             obj[k]=v;
         }

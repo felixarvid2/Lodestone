@@ -2,7 +2,15 @@
 
 ## Status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-19
+
+- JavaScript compatibility, part 30 (2026-12-19). All five groups in
+  `tests/compat/part30.js` passed with Chromium 156.0.8078.79 using
+  `python3 -B tests/compat/chromium.py`. The reference runner uses Python Playwright,
+  a local Chromium or Google Chrome and an intercepted HTTPS page in a fresh context.
+  Run the same fixture in Lodestone with
+  `cargo test -p lodestone --test integration script_storage::part_30_against_chromium`.
+  This integration test uses the local mock transport and requires no browser.
 
 - Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3722 passed,
   0 failed, 0 ignored.

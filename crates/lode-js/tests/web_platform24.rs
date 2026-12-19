@@ -292,3 +292,21 @@ fn web_crypto_rejects_borrowed_methods_invalid_jwk_usages_and_oversized_inputs()
     "#,
     );
 }
+
+#[test]
+fn pattern_normalization_does_not_rewrite_capture_names_or_expand_the_budget() {
+    check(
+        r###"
+const mixed=new URLPattern({hostname:":Name.EXAMPLE.org",pathname:"/å/:Id([a-z]+)"});
+const r=mixed.exec({hostname:"SHOP.EXAMPLE.ORG",pathname:"/å/test"});
+ok(r.hostname.groups.Name==="shop"&&r.pathname.groups.Id==="test","captures");
+ok(mixed.hostname===":Name.example.org"&&mixed.pathname==="/%C3%A5/:Id([a-z]+)","fixed text");
+ok(!mixed.test({hostname:"shop.example.org",pathname:"/å/TEST"}),"regexp case");
+const escaped=new URLPattern({pathname:"/x/\\:literal/:name"});
+ok(escaped.test("https://a.test/x/:literal/name")&&!escaped.test("https://a.test/x/not-literal/name"),"escape");
+throws("TypeError",()=>new URLPattern({pathname:"/å".repeat(900)}));
+throws("TypeError",()=>new URLPattern({port:"65536"}));
+ok(!mixed.test({port:"65536",hostname:"shop.example.org",pathname:"/å/test"}),"invalid input");
+"###,
+    );
+}

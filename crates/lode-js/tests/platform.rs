@@ -3084,3 +3084,26 @@ fn transfer_writable_file_references_cannot_be_spoofed_by_public_getters() {
     "#,
     );
 }
+
+#[test]
+fn namespace_methods_use_real_nodes_and_observe_current_ancestry() {
+    check(
+        r###"
+const doc=new DOMParser().parseFromString(
+    '<root xmlns:P="urn:upper"><a xmlns:p="urn:one"><b><!--comment--></b></a><c xmlns:p="urn:two"/></root>',
+    "text/xml");
+const child=doc.documentElement.firstChild.firstChild,comment=child.firstChild;
+ok(comment.lookupNamespaceURI("p")==="urn:one"&&child.lookupPrefix("urn:upper")==="P","initial");
+doc.documentElement.lastChild.appendChild(child);
+ok(comment.lookupNamespaceURI("p")==="urn:two"&&child.lookupPrefix("urn:one")===null,"moved");
+let reads=0;
+const uri={toString(){reads++;return "urn:two"}};
+throws("TypeError",()=>Node.prototype.lookupPrefix.call({},uri));
+ok(!reads&&comment.lookupPrefix(uri)==="p"&&reads===1,"conversion");
+child.remove();
+ok(comment.lookupNamespaceURI("p")===null&&child.isDefaultNamespace(null),"detached");
+const dt=document.implementation.createDocumentType("example");
+ok(dt.lookupPrefix("urn:upper")===null&&dt.lookupNamespaceURI(null)===null,"doctype");
+"###,
+    );
+}

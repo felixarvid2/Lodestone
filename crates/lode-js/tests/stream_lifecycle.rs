@@ -438,3 +438,40 @@ check(!traps&&value==="ok","private records");
 check((await b.getReader().read()).value==="ok","last chunk retained");
 "#);
 }
+
+#[test]
+fn iterator_return_serializes_with_reads_and_releases_before_cancel_settles() {
+    run(r#"
+const pending=gate(),started=gate();
+const stream=new ReadableStream({cancel(){started.release();return pending.promise}});
+const it=stream.values();
+const end=it.return(7);
+await started.promise;
+check(!stream.locked,"cancel must not hold the lock");
+pending.release();
+check((await end).value===7,"reason");
+const source=new ReadableStream({start(c){c.enqueue(1);c.enqueue(2);c.close()}});
+const iter=source.values({preventCancel:true});
+const one=iter.next(),stop=iter.return("stop"),late=iter.next();
+check((await one).value===1&&(await stop).done&&(await late).done,"order");
+check((await source.getReader().read()).value===2,"preventCancel");
+"#);
+}
+
+#[test]
+fn iterator_releases_on_error_and_bounds_pending_operations() {
+    run(r#"
+let ctrl;
+const source=new ReadableStream({start(c){ctrl=c}}),it=source.values();
+const reason=new Error("failed");
+const first=it.next(),last=it.next();
+ctrl.error(reason);
+await rejects(first,reason);
+check((await last).done&&!source.locked,"failed read cleanup");
+const blocked=new ReadableStream(),reader=blocked.values();
+for(let i=0;i<1024;i++)reader.next();
+let message;
+try{await reader.next()}catch(e){message=e.name}
+check(message==="QuotaExceededError","queue cap");
+"#);
+}
