@@ -123,6 +123,22 @@
         if(s)obj.pathname=s;
         return obj;
     }
+    function scalar(value){
+        if(typeof value==="symbol")bad();
+        return P.wellFormed(str(value));
+    }
+    // Conversion can run page code. Keep it outside the URL parse failure
+    // path, and retain only converted members for the public inputs list.
+    const members=["baseURL","hash","hostname","password","pathname","port","protocol","search","username"];
+    function convert(input){
+        if(input!==null&&typeof input!=="object"&&typeof input!=="function")return scalar(input);
+        const out={__proto__:null};
+        for(let i=0;i<members.length;i++){
+            const k=members[i],v=input?.[k];
+            if(v!==undefined)out[k]=scalar(v);
+        }
+        return out;
+    }
     function parts(input,base,p){
         if(typeof input==="string"){
             if(!p)return url(input,base);
@@ -153,7 +169,7 @@
     class URLPattern{
         constructor(input={},base,options){
             if(base!==null&&typeof base==="object"){options=base;base=undefined}
-            const values=parts(input,base,true),ic=!!options?.ignoreCase;
+            const values=parts(convert(input),base===undefined?undefined:scalar(base),true),ic=!!options?.ignoreCase;
             const state={__proto__:null,ic,values,hasRegExpGroups:false};
             let n=0;
             for(let j=0;j<keys.length;j++){
@@ -170,10 +186,16 @@
     }
     function exec(self,input,base){
         const s=wget(slots,self);
-        if(!s||typeof input!=="string"&&base!==undefined)bad();
+        if(!s)bad();
+        input=convert(input);
+        if(base!==undefined){
+            base=scalar(base);
+            if(typeof input!=="string")bad();
+        }
         let data;
         try{data=parts(input,base,false)}catch{return null}
-        const result={inputs:base===undefined?[input]:[input,base]};
+        const snapshot=typeof input==="string"?input:{...input};
+        const result={inputs:base===undefined?[snapshot]:[snapshot,base]};
         for(let j=0;j<keys.length;j++){
             const k=keys[j],r=s[k],v=match(r.source,s.ic,data[k]);
             if(!v)return null;

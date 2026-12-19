@@ -22,7 +22,7 @@
     const removeAt = (a, i) => { for (let j = i; j < a.length - 1; ++j) a[j] = a[j + 1]; a.length--; };
     const keys=P.keys, create=P.create, define=P.defineProperty;
     const apply=P.reflectApply, iterator=P.iterator, tag=P.toStringTag;
-    const Type=P.TypeError, Range=P.RangeError, finite=P.isFinite;
+    const Type=P.TypeError, Range=P.RangeError;
     const stringify=P.stringify, parse=P.parse, exec=P.regexpExec;
     const token = (re, value) => exec(re, value) !== null;
     const encode=C.encode, Decoder=C.Decoder, decode=C.decode, Bytes=P.Uint8Array;
@@ -490,10 +490,11 @@
         return obj;
     }
     function initResponse(target,body,init,json) {
-        const status=+(init?.status ?? 200);
-        if (!finite(status) || status<200 || status>599 || status%1) throw new Range("Invalid status");
-        const statusText=str(init?.statusText ?? "");
-        if (statusText.length>65536 || token(/[^\t\x20-\x7e]/,statusText)) throw new Type("Invalid status text");
+        if(init!=null&&typeof init!=="object"&&typeof init!=="function")throw new Type("Expected ResponseInit");
+        const raw=init?.status, status=raw===undefined?200:(+raw & 0xffff);
+        const reason=init?.statusText, statusText=reason===undefined?"":domString(reason);
+        if (statusText.length>65536 || token(/[^\t\x20-\x7e\x80-\xff]/,statusText)) throw new Type("Invalid status text");
+        if (status<200 || status>599) throw new Range("Invalid status");
         if (body!=null && (status===204 || status===205 || status===304)) throw new Type("Status forbids a body");
         const headers=responseHeaders(init?.headers,false);
         if (json && find(headers,"content-type")===null) edit(headers,"content-type","application/json","set");
@@ -544,7 +545,7 @@
                 headers:responseHeaders(undefined,true),body:null,used:false});
         }
         static redirect(url,status=302){
-            status=+status;
+            status=+status & 0xffff;
             if (!(status===301 || status===302 || status===303 || status===307 || status===308))
                 throw new Range("Invalid redirect status");
             const location=new RawRequest(url).url;

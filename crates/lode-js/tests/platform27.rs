@@ -74,6 +74,20 @@ fn text_control_modes_and_coalesced_selection() {
     );
 }
 #[test]
+fn regression_decoder_snapshot() {
+    check(
+        r###"
+const dec=new TextDecoder(), data=new Uint8Array([0,65,0]);
+let reads=0;
+const opts={get stream(){reads++;data[1]=0xac;dec.decode(new Uint8Array([0xe2,0x82]),{stream:true});return false}};
+throws("TypeError",()=>dec.decode({},opts));
+ok(reads===0,"brand first");
+ok(dec.decode(new DataView(data.buffer,1,1),opts)==="€"&&reads===1,"snapshot");
+"###,
+    );
+}
+
+#[test]
 fn button_invokers_and_custom_commands() {
     check(
         r###"
@@ -86,6 +100,24 @@ fn button_invokers_and_custom_commands() {
 "###,
     );
 }
+#[test]
+fn regression_queue_strategies() {
+    check(
+        r###"
+const C=CountQueuingStrategy,B=ByteLengthQueuingStrategy;
+for(const K of [C,B])throws("TypeError",()=>new K({}));
+const q=new B({highWaterMark:"4"}),c=new C({highWaterMark:0});
+ok(!(q instanceof C)&&c.highWaterMark===0&&!Reflect.set(q,"highWaterMark",0),"slots");
+throws("TypeError",()=>Object.getOwnPropertyDescriptor(B.prototype,"size").get.call(c));
+const size=q.size;
+ok(size===new B({highWaterMark:1}).size&&size(new Uint8Array(3))===3,"shared");
+let controller;
+new ReadableStream({start(x){controller=x;x.enqueue(new Uint8Array(3))}},q);
+ok(controller.desiredSize===1,"pressure");
+"###,
+    );
+}
+
 #[test]
 fn xpath_snapshot_iterator_and_predicates() {
     check(
@@ -104,6 +136,22 @@ fn xpath_snapshot_iterator_and_predicates() {
     );
 }
 #[test]
+fn regression_pattern_inputs() {
+    check(
+        r###"
+let order="";
+const p=new URLPattern({pathname:"/:key"});
+const input={get pathname(){order+="p";return "/one"},get baseURL(){order+="b";return "https://a.test/"}};
+const hit=p.exec(input);
+ok(order==="bp"&&hit.inputs[0]!==input&&hit.inputs[0].pathname==="/one"&&order==="bp","snapshot "+order);
+throws("RangeError",()=>p.test({get hostname(){throw new RangeError()}}));
+throws("TypeError",()=>p.exec({pathname:Symbol()}));
+ok(!p.test("not an absolute URL"),"parse");
+"###,
+    );
+}
+
+#[test]
 fn intl_uses_fixed_locale_and_utf16_breaks() {
     check(
         r###"
@@ -117,6 +165,24 @@ fn intl_uses_fixed_locale_and_utf16_breaks() {
 "###,
     );
 }
+#[test]
+fn regression_lock_options() {
+    check(
+        r###"
+const locks=navigator.locks, failed=e=>e.name;
+for(const opts of [{mode:null},{signal:false,steal:true},1])
+    ok(await locks.request("x",opts,()=>0).catch(failed)==="TypeError","invalid options");
+ok(await locks.request(Symbol(),()=>0).catch(failed)==="TypeError","symbol");
+let order="";
+const opts={get ifAvailable(){order+="i"},get mode(){order+="m";return "shared"},
+    get signal(){order+="s"},get steal(){order+="t"}};
+ok(await locks.request("x",opts,l=>l.mode)==="shared"&&order==="imst",order);
+const fn=()=>0;fn.mode="shared";
+ok(await locks.request("x",fn,l=>l.mode)==="shared","callable");
+"###,
+    );
+}
+
 #[test]
 fn unsupported_media_and_inline_webvtt() {
     check(
@@ -136,6 +202,25 @@ t.src="https://e.test/track";ok(t.readyState===3,"no request");
 t.src="data:text/vtt,"+"a".repeat(65537);throws("QuotaExceededError",()=>t.track);"###,
     );
 }
+#[test]
+fn regression_cue_settings() {
+    check(
+        r###"
+const c=new VTTCue(0,1,"abc");
+ok(c.size===100&&c.align==="center"&&c.vertical==="","defaults");
+c.align="start";c.size=0;c.vertical="rl";
+throws("IndexSizeError",()=>c.size=101);
+throws("TypeError",()=>c.align="middle");
+ok(c.size===0&&c.align==="start"&&c.vertical==="rl","updates");
+const el=d.createElement("track");
+el.textContent="WEBVTT\n\n00:01.000 --> 00:02.000 size:42.5% align:end vertical:lr size:120%\nabc";
+el.track.mode="hidden";
+const parsed=el.track.cues[0];
+ok(parsed.size===42.5&&parsed.vertical==="lr"&&parsed.align==="end","parsed");
+"###,
+    );
+}
+
 #[test]
 fn html_interface_reflection_matrix() {
     check(

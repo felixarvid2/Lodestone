@@ -19,7 +19,7 @@
     function cue(o){return state(o,VTTCue)}
     function resetCue(o,start,end,text,id){
         if(id.length+text.length>65536)limit();
-        return save(o,{__proto__:null,type:VTTCue,id,start,end,text,track:null});
+        return save(o,{__proto__:null,type:VTTCue,id,start,end,text,track:null,size:100,vertical:"",align:"center"});
     }
     function order(a,b){
         const x=cue(a),y=cue(b);
@@ -44,6 +44,31 @@
         }
         s[k]=text;
     }
+    function valid(k,v){
+        return k==="vertical"?v===""||v==="rl"||v==="lr":
+            v==="start"||v==="center"||v==="end"||v==="left"||v==="right";
+    }
+    function keyword(o,k,v){
+        const s=cue(o);v=str(v);
+        if(!valid(k,v))illegal();
+        s[k]=v;
+    }
+    function settings(c,line,i){
+        const s=cue(c);
+        while(i<line.length){
+            while(line[i]===" "||line[i]==="\t")i++;
+            const start=i;
+            while(i<line.length&&line[i]!==" "&&line[i]!=="\t")i++;
+            const token=cut(line,start,i),p=index(token,":");
+            if(p<0)continue;
+            const key=cut(token,0,p),v=cut(token,p+1);
+            if(key==="size"&&P.regexpExec(/^\d+(?:\.\d+)?%$/,v)){
+                const n=+cut(v,0,-1);
+                if(n<=100)s.size=n;
+            }else if((key==="align"||key==="vertical")&&v&&valid(key,v))s[key]=v;
+        }
+        return c;
+    }
     class VTTCue extends P.EventTarget{
         constructor(start,end,text){
             super();
@@ -51,6 +76,16 @@
             resetCue(this,finite(start),finite(end),bounded(text),"");
         }
         get track(){return ownerOf(cue(this))}
+        get align(){return cue(this).align}
+        set align(v){keyword(this,"align",v)}
+        get vertical(){return cue(this).vertical}
+        set vertical(v){keyword(this,"vertical",v)}
+        get size(){return cue(this).size}
+        set size(v){
+            const s=cue(this);v=finite(v);
+            if(v<0||v>100)throw new P.DOMException("Invalid cue size","IndexSizeError");
+            s.size=v;
+        }
         get id(){return cue(this).id}
         set id(v){setString(this,"id",v)}
         get startTime(){return cue(this).start}
@@ -127,7 +162,7 @@
             if(!m)continue;
             const a=time(m[1]),b=time(m[2]);if(!(a<b))continue;
             if(out.length>=512)limit();
-            out[out.length]=resetCue(target(VTTCue),a,b,text,id);
+            out[out.length]=settings(resetCue(target(VTTCue),a,b,text,id),h,m[0].length);
         }
         return P.sort(out,order);
     }
