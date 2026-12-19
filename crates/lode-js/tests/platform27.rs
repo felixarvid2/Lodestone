@@ -448,6 +448,23 @@ throws("TypeError",()=>a.classList.supports("active"));
 }
 
 #[test]
+fn web36_idb_version_event() {
+    check(
+        r###"
+let order="";
+const e=new IDBVersionChangeEvent("versionchange",{
+    get oldVersion(){order+="o";return "4.9"},get newVersion(){order+="n";return 7.1}});
+ok(order==="no"&&e.oldVersion===4&&e.newVersion===7,"conversion");
+const empty=new IDBVersionChangeEvent("x",null);
+ok(empty.oldVersion===0&&empty.newVersion===null,"defaults");
+const wrap=new IDBVersionChangeEvent("x",{oldVersion:2**64,newVersion:Infinity});
+ok(wrap.oldVersion===0&&wrap.newVersion===0,"wrap");
+throws("TypeError",()=>new IDBVersionChangeEvent("x",{newVersion:1n}));
+"###,
+    );
+}
+
+#[test]
 fn aria_references_are_scoped_and_notifications_bounded() {
     check(
         r###"
