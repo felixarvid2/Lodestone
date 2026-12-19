@@ -102,17 +102,18 @@ fn inert_parsing_and_xml_serialization_of_html() {
     );
 }
 #[test]
-fn web37_control_size_attributes() {
+fn web37_input_image_reflection() {
     check(
         r###"
-const field=d.createElement("input"),area=d.createElement("textarea");
-ok(field.size===20&&area.cols===20&&area.rows===2,"defaults");
-for(const [el,key] of [[field,"size"],[area,"cols"],[area,"rows"]]){
-    el.setAttribute(key," +14px");ok(el[key]===14,"integer prefix");
-    el[key]=7.5;throws("IndexSizeError",()=>{el[key]=0});
-    ok(el.getAttribute(key)==="7","atomic");
-}
-area.wrap="hard";ok(area.getAttribute("wrap")==="hard","wrap");
+const button=d.createElement("input");button.type="image";
+ok(button.alt===""&&button.src==="","defaults");
+button.alt="Send";button.src="https://example.org/a/../b";
+ok(button.getAttribute("alt")==="Send"&&button.getAttribute("src")==="https://example.org/a/../b","attributes");
+ok(button.src==="https://example.org/b","resolved");
+button.setAttribute("alt","Next");button.removeAttribute("src");
+ok(button.alt==="Next"&&button.src==="","live");
+throws("TypeError",()=>{button.src=Symbol()});
+throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"src").get.call(a));
 "###,
     );
 }
