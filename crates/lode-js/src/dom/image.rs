@@ -75,6 +75,10 @@ pub(super) fn install(
         ctx,
         &PLAYBACK,
         &[
+            (video, "width", RW),
+            (video, "height", RW),
+            (source, "width", RW),
+            (source, "height", RW),
             (video, "playsInline", RW),
             (source, "type", RW),
             (source, "media", RW),

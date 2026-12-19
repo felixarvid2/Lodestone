@@ -24,6 +24,18 @@
         prop(p,k,el=>bool?get(el,name)!==null:get(el,name)??"",
             (el,v)=>{if(bool)C.toggle(el,name,!!v);else set(el,name,v)});
     }
+    function dimension(p,k){
+        prop(p,k,el=>{
+            const m=P.regexpExec(/^[\t\n\f\r ]*\+?([0-9]+)/,get(el,k)??"");
+            const n=m?+m[1]:0;
+            return n<=2147483647?n:0;
+        },(el,v)=>{
+            const n=v>>>0;
+            set(el,k,n<=2147483647?n:0);
+        });
+    }
+    dimension(video,"width");dimension(video,"height");
+    dimension(source,"width");dimension(source,"height");
     reflect(video,"playsInline",true);
     reflect(source,"type");reflect(source,"media");reflect(source,"srcset");reflect(source,"sizes");
     reflect(track,"srclang");reflect(track,"label");
