@@ -29,6 +29,7 @@
         playEffect(type,options={__proto__:null}){return pulse(this,type,options)}
         reset(){return pulse(this,"dual-rumble",{__proto__:null,duration:0})}
     }
+    const pads=new P.WeakMap(),eventPads=new P.WeakMap();
     class Gamepad{
         constructor(k,row,connected,actuator){
             assert(k);
@@ -38,15 +39,21 @@
             for(let i=0;i<row[4].length;i++)put(axes,i,clamp(row[4][i]));
             for(let i=0;i<row[5].length;i++)put(buttons,i,new GamepadButton(key,row[5][i]));
             put(this,"axes",freeze(axes));put(this,"buttons",freeze(buttons));
-            put(this,"vibrationActuator",actuator);freeze(this);
+            put(this,"vibrationActuator",actuator);save(pads,this,true);freeze(this);
         }
     }
     class GamepadEvent extends P.Event{
-        constructor(type,init){super(type,init);put(this,"gamepad",init.gamepad)}
+        constructor(type,init){
+            super(type,init);
+            const pad=init?.gamepad;
+            if(!read(pads,pad))illegal();
+            save(eventPads,this,pad);
+        }
+        get gamepad(){return read(eventPads,this)??illegal()}
     }
     function notifyPad(type,pad){
         const event=P.setPrototypeOf(new P.Event(type),GamepadEvent.prototype);
-        put(event,"gamepad",pad);
+        save(eventPads,event,pad);
         P.sendWindow(event);
     }
     function getGamepads(){
