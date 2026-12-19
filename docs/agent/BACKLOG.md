@@ -4737,11 +4737,34 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   `align_self_last_baseline_is_a_separate_group`),
   `crates/lode-layout/src/tests/grid_baseline.rs` (2 new tests),
   `crates/lodestone/tests/grid_baseline.rs` (`last_baseline_aligns_the_bottom_edges` pixels).
-- [ ] (claimed: claude) `url()` sources in `border-image` and `mask-image`
+- [x] (claimed: claude) `url()` sources in `border-image` and `mask-image`
   Load the images through the same path as `background-image: url()` (asynchronous with the
   view's `Fetcher`, CSP and mixed content checked, restyle on arrival) and draw them with the
   existing nine-slice and mask code. Pixel tests with `data:` PNGs for a border image and a mask,
   and a test that a failed load draws nothing.
+  Done: `border-image-source` and `mask-image` layers take a `url()` (`lode-css/src/border_image.rs`
+  `SpecSource`, `mask.rs` `parse_image`/`parse_layer`), resolved against the sheet base URL and kept
+  in `BorderImage::source_url` / `MaskLayerStyle::url` (computed, inherited, serialized as
+  `url("...")`); `image-set()`, `image()`, `cross-fade()`, malformed and over-long URLs stay invalid,
+  and `url(#id)` is accepted as an image reference (no SVG `<mask>`). `lode-layout::background_urls`
+  collects the border-image source and mask-image URLs with the background ones, so
+  `lodestone/src/images.rs` loads them through the same resource map and policy (data:, file:,
+  async http(s) with the view's Fetcher, mixed content upgraded, CSP and ResourcePolicy, restyle on
+  arrival, one load per URL). Paint uses the nine-slice code (`DisplayItem::BorderImageUrl`,
+  `BorderImageImageDraw`, geometry from the image's natural pixel size, bilinear, failed/missing
+  load paints nothing so the border style shows) and the mask code (`MaskImage`, alpha or
+  luminance, background placement and tiling, missing/failed image is a transparent black layer).
+  Not supported (in `docs/features.toml`): SVG `<mask>` references, `image-set()`/`image()`/
+  `cross-fade()` and other image functions, `mask-border`; inline elements and ::first-letter as
+  before. Tests: `crates/lode-css/tests/border_image.rs` (URL parsing, base resolution, shorthand),
+  `crates/lode-css/tests/css.rs` (`mask_image_accepts_urls` and invalid values),
+  `crates/lode-css/tests/background_layers.rs`, `crates/lode-css/src/computed_value/specified.rs`
+  (`url_image_sources_serialize_as_urls`), `crates/lode-paint/src/border_image_tests.rs`
+  (`image_geometry_uses_the_natural_size_and_auto_widths`), `crates/lodestone/tests/image_url_sources.rs`
+  (7: nine slices, percentages/auto widths, mask alpha, mask luminance, failed loads,
+  async http load and restyle, CSP `img-src 'none'`), `crates/lodestone/tests/mask.rs` (URL cases
+  removed from the invalid list), `crates/lodestone/tests/border_image.rs`
+  (`unloaded_url_source_keeps_the_border_style`).
 - [ ] (claimed: claude) `object-view-box` on replaced elements
   `object-view-box: none | <basic-shape-rect>` (`inset()`, `rect()`, `xywh()`) crops the natural
   image before `object-fit` and `object-position` apply, and changes the natural size. Pixel tests

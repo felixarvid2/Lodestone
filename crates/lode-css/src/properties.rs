@@ -11,7 +11,7 @@ use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
-use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, split_commas};
+use crate::gradient::{SpecAxis, SpecPoint, split_commas};
 use crate::mask;
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
@@ -935,7 +935,7 @@ pub(crate) enum Value {
     TextEmphasisStyle(crate::TextEmphasisStyle),
     TextEmphasisPosition(crate::TextEmphasisPosition),
     /// `border-image-source`: `None` is `none`.
-    BorderImageSource(Option<SpecGradient>),
+    BorderImageSource(Option<border_image::SpecSource>),
     BorderImageSlice(SpecSlice),
     BorderImageWidth([SpecWidth; 4]),
     BorderImageOutset([SpecOutset; 4]),
@@ -1009,8 +1009,8 @@ pub(crate) enum Value {
     GridLanesDirection(crate::GridLanesDirection),
     FitTolerance(SpecFitTolerance),
     GridLine(GridLine),
-    /// `mask-image` layers, top-most first; `None` is a `none` layer (gradients only).
-    BackgroundImage(Vec<Option<SpecGradient>>),
+    /// `mask-image` layers, top-most first; `None` is a `none` layer.
+    MaskImage(Vec<Option<border_image::SpecSource>>),
     /// `background-image` layers, top-most first; `None` is a `none` layer.
     BgImage(Vec<Option<background::SpecImg>>),
     /// `background-size` layers.
@@ -5563,7 +5563,7 @@ fn parse_specified(
         "mask-image" => spec(
             out,
             Prop::MaskImage,
-            Value::BackgroundImage(mask::parse_image(toks)?),
+            Value::MaskImage(mask::parse_image(toks)?),
         ),
         "mask-mode" => spec(
             out,
@@ -5605,7 +5605,7 @@ fn parse_specified(
             spec(
                 out,
                 Prop::MaskImage,
-                Value::BackgroundImage(l.iter().map(|x| x.image.clone()).collect()),
+                Value::MaskImage(l.iter().map(|x| x.image.clone()).collect()),
             );
             spec(
                 out,

@@ -113,7 +113,9 @@ pub use filter::{
     filter_bounds, filter_growth,
 };
 pub use gradient::{ColorStop, GradientShape};
-pub use mask::{MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskGradient, MaskLayer};
+pub use mask::{
+    MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskGradient, MaskImage, MaskLayer,
+};
 pub use transform::Matrix;
 
 use std::collections::HashMap;
@@ -449,6 +451,20 @@ pub enum DisplayItem {
         shape: GradientShape,
         gradient_repeat: bool,
         stops: Vec<ColorStop>,
+    },
+    /// A `border-image` with a `url()` image source (CSS Backgrounds 3 §6): `rect` is the
+    /// border image area, `slice` the slice offsets in image px and `widths` the used
+    /// border-image widths (px, already scaled to fit); `image` is the decoded image, whose
+    /// natural size is its pixel size. The nine parts are drawn as for
+    /// [`DisplayItem::BorderImage`], with each slice of the image scaled onto its piece.
+    /// Not clipped by `border-radius`.
+    BorderImageUrl {
+        rect: Rect,
+        slice: [f32; 4],
+        widths: [f32; 4],
+        fill: bool,
+        repeat: [lode_css::BorderImageRepeat; 2],
+        image: std::sync::Arc<lode_image::DecodedImage>,
     },
     /// A replaced element's image (`<img>`), drawn at `dest` and clipped to `rect` (the
     /// element's content box, in document px); `dest` is the image's place inside the box from
@@ -1722,9 +1738,10 @@ pub fn build_display_list_with_hits(tree: &lode_layout::LayoutTree) -> (DisplayL
     build_display_list_with_images(tree, &BackgroundImages::new())
 }
 
-/// The decoded images of `background-image: url()` layers, keyed by the URL string as it is in
-/// [`lode_css::ComputedStyle::background_urls`]. A layer whose URL is not in the map (not
-/// loaded, broken) paints nothing.
+/// The decoded images of `url()` image references (`background-image`, `border-image` and
+/// `mask-image`), keyed by the URL string as it is in [`lode_css::ComputedStyle::background_urls`]
+/// and the other URL lists. A reference whose URL is not in the map (not loaded, broken)
+/// paints nothing.
 pub type BackgroundImages = HashMap<std::sync::Arc<str>, std::sync::Arc<lode_image::DecodedImage>>;
 
 /// The painted nested document of an `<iframe>` (a replaced box with
@@ -1888,7 +1905,7 @@ fn build_lists(
                 let mask = if b.style.mask.is_empty() {
                     None
                 } else {
-                    match mask_layers(b, &d) {
+                    match mask_layers(b, &d, images) {
                         Some(m) => Some(m),
                         None => continue,
                     }
@@ -2174,15 +2191,18 @@ fn paint_head<'a>(
     let w = b.style.border_width;
     let styles = b.style.border_style;
     let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
-    // A gradient border image replaces the border styles' painting (the widths still lay out).
+    // A `border-image` (gradient or loaded `url()` image) replaces the border styles' painting
+    // (the widths still lay out).
     let border_image = if has_area {
-        border_image_item(b, rect)
+        border_image_item(b, rect, images)
     } else {
         None
     };
     if let Some(item) = border_image {
         let extent = match &item {
-            DisplayItem::BorderImage { rect, .. } => Extent::of_rect(*rect),
+            DisplayItem::BorderImage { rect, .. } | DisplayItem::BorderImageUrl { rect, .. } => {
+                Extent::of_rect(*rect)
+            }
             _ => None,
         };
         out.push(item, extent);
@@ -2947,6 +2967,7 @@ fn image_layer_item(
 fn mask_layers(
     b: &lode_layout::LayoutBox,
     d: &lode_layout::Dimensions,
+    images: &BackgroundImages,
 ) -> Option<(Option<Rect>, Vec<MaskLayer>)> {
     let rect = d.border_box();
     let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
@@ -2954,29 +2975,43 @@ fn mask_layers(
     let mut area: Option<Extent> = None;
     let mut unbounded = false;
     let mut any = false;
+    // Unions the painting area of one layer with the ones before it; `false` when the
+    // clipping box has no area (the layer paints nowhere).
+    let mut bound = |clip: Option<Rect>| -> bool {
+        match clip.and_then(Extent::of_rect) {
+            Some(e) => {
+                area = Some(area.map_or(e, |a| a.union(e)));
+                true
+            }
+            None if clip.is_none() => {
+                unbounded = true;
+                true
+            }
+            None => false,
+        }
+    };
     let layers: Vec<MaskLayer> = b
         .style
         .mask
         .iter()
         .map(|l| {
+            let (origin, _) = boxes.get(l.origin);
+            let (clip, clip_radii) = match l.clip {
+                Some(c) => {
+                    let (r, ra) = boxes.get(c);
+                    (Some(r), ra)
+                }
+                None => (None, CornerRadii::ZERO),
+            };
+            let visible_box = !clip.is_some_and(|c| !(c.width > 0.0 && c.height > 0.0));
             let gradient = l.image.as_ref().and_then(|g| {
-                let (origin, _) = boxes.get(l.origin);
-                let (clip, clip_radii) = match l.clip {
-                    Some(c) => {
-                        let (r, ra) = boxes.get(c);
-                        (Some(r), ra)
-                    }
-                    None => (None, CornerRadii::ZERO),
-                };
-                if clip.is_some_and(|c| !(c.width > 0.0 && c.height > 0.0)) {
+                if !visible_box {
                     return None;
                 }
                 let p = background::place(l.size, l.position, l.repeat, origin)?;
                 let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
-                match clip.and_then(Extent::of_rect) {
-                    Some(e) => area = Some(area.map_or(e, |a| a.union(e))),
-                    None if clip.is_none() => unbounded = true,
-                    None => return None,
+                if !bound(clip) {
+                    return None;
                 }
                 any = true;
                 Some(MaskGradient {
@@ -2989,10 +3024,39 @@ fn mask_layers(
                     stops: r.stops,
                 })
             });
+            // A `url()` layer exists even before its image has arrived (or when it failed): it
+            // then paints as a transparent black layer, it does not leave the box unmasked.
+            let image = if gradient.is_none() && visible_box {
+                l.url.as_ref().and_then(|url| {
+                    if !bound(clip) {
+                        return None;
+                    }
+                    any = true;
+                    let img = images.get(url)?;
+                    let intrinsic = (img.width() as f32, img.height() as f32);
+                    let p = background::place_image(
+                        l.size,
+                        l.position,
+                        l.repeat,
+                        origin,
+                        Some(intrinsic),
+                    )?;
+                    Some(MaskImage {
+                        rect: clip,
+                        radii: clip_radii,
+                        tile: p.tile,
+                        tiling: p.tiling,
+                        image: std::sync::Arc::clone(img),
+                    })
+                })
+            } else {
+                None
+            };
             MaskLayer {
                 luminance: l.mode == lode_css::MaskMode::Luminance,
                 composite: l.composite,
                 gradient,
+                image,
             }
         })
         .collect();
@@ -3009,10 +3073,33 @@ fn mask_layers(
     ))
 }
 
-/// The [`DisplayItem::BorderImage`] of a box with border box `rect`, if its `border-image-source`
-/// is a gradient that has a size. It ignores `border-radius`.
-fn border_image_item(b: &lode_layout::LayoutBox, rect: Rect) -> Option<DisplayItem> {
+/// The [`DisplayItem::BorderImage`] (gradient) or [`DisplayItem::BorderImageUrl`] (loaded
+/// `url()` image) of a box with border box `rect`, when its `border-image-source` has a size.
+/// A `url()` whose image has not loaded (or failed) gives `None`, so the border styles paint
+/// as for `border-image-source: none`. It ignores `border-radius`.
+fn border_image_item(
+    b: &lode_layout::LayoutBox,
+    rect: Rect,
+    images: &BackgroundImages,
+) -> Option<DisplayItem> {
     let style = &b.style.border_image;
+    if let Some(url) = &style.source_url {
+        let image = images.get(url)?;
+        let g = border_image::geometry_with_image(
+            style,
+            rect,
+            b.dimensions.border,
+            (image.width() as f32, image.height() as f32),
+        )?;
+        return Some(DisplayItem::BorderImageUrl {
+            rect: g.area,
+            slice: g.slice,
+            widths: g.widths,
+            fill: g.fill,
+            repeat: g.repeat,
+            image: std::sync::Arc::clone(image),
+        });
+    }
     let source = style.source.as_ref()?;
     let g = border_image::geometry(style, rect, b.dimensions.border)?;
     let (shape, gradient_repeat, stops) = border_image::resolve_source(source, &g)?;
@@ -6734,6 +6821,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::RoundedBorder { rect, .. }
         | DisplayItem::Gradient { rect, .. }
         | DisplayItem::BorderImage { rect, .. }
+        | DisplayItem::BorderImageUrl { rect, .. }
         | DisplayItem::BackgroundImage { rect, .. }
         | DisplayItem::Image { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
@@ -7686,13 +7774,15 @@ fn rasterize_inner(
                 {
                     continue;
                 }
+                // The border image area is the border box grown by the outset: a box edge, so
+                // it snaps like the border ring inside it, and so do the widths of its pieces
+                // (they are the border widths). The slices keep their places in the image,
+                // which for a gradient is sized to the area.
+                let area = snap.rect(*rect);
                 let g = border_image::BorderImageDraw {
                     geometry: border_image::Geometry {
-                        // The border image area is the border box grown by the outset: a box
-                        // edge, so it snaps like the border ring inside it, and so do the
-                        // widths of its pieces (they are the border widths). The slices keep
-                        // their places in the image.
-                        area: snap.rect(*rect),
+                        area,
+                        image: (area.width, area.height),
                         slice: *slice,
                         widths: snap.sides(*widths),
                         fill: *fill,
@@ -7701,6 +7791,41 @@ fn rasterize_inner(
                     shape: *shape,
                     repeat: *gradient_repeat,
                     stops,
+                    flat,
+                };
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => g.draw(target, ts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        g.draw(pm, ts);
+                    }),
+                }
+            }
+            DisplayItem::BorderImageUrl {
+                rect,
+                slice,
+                widths,
+                fill,
+                repeat,
+                image,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let g = border_image::BorderImageImageDraw {
+                    geometry: border_image::Geometry {
+                        // As for the gradient arm: the area and the piece widths snap.
+                        area: snap.rect(*rect),
+                        image: (image.width() as f32, image.height() as f32),
+                        slice: *slice,
+                        widths: snap.sides(*widths),
+                        fill: *fill,
+                        repeat: *repeat,
+                    },
+                    image,
                     flat,
                 };
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
@@ -8032,6 +8157,7 @@ mod tests {
                 DisplayItem::BoxShadow { .. } => "shadow".into(),
                 DisplayItem::Gradient { .. } => "gradient".into(),
                 DisplayItem::BorderImage { .. } => "border-image".into(),
+                DisplayItem::BorderImageUrl { .. } => "border-image-url".into(),
                 DisplayItem::PushTransform { .. } => "pushtransform".into(),
                 DisplayItem::PopTransform => "poptransform".into(),
                 DisplayItem::PushFixed => "pushfixed".into(),

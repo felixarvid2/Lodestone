@@ -2,12 +2,12 @@
 //! turned into coverage (the alpha, or the luminance times the alpha), combined with
 //! `mask-composite` from the bottom layer up, and the result multiplies the masked group.
 //!
-//! Lodestone has gradient sources only; a `none` layer is a transparent black layer. Painting
-//! areas (`mask-clip`) and image placement (`mask-origin`, `-size`, `-position`, `-repeat`) are
-//! resolved when the display list is built, with the background code. Memory and time are
-//! bounded: a group over [`MAX_MASK_PIXELS`] pixels, or one that would take the frame's mask
-//! work past [`MAX_MASK_WORK`], paints nothing (never unmasked content), and a layer paints at
-//! most [`MAX_MASK_TILES`] tiles of its image.
+//! A layer's source is a gradient or a `url()` image; a `none` layer (or one whose image is
+//! missing) is a transparent black layer. Painting areas (`mask-clip`) and image placement
+//! (`mask-origin`, `-size`, `-position`, `-repeat`) are resolved when the display list is built,
+//! with the background code. Memory and time are bounded: a group over [`MAX_MASK_PIXELS`]
+//! pixels, or one that would take the frame's mask work past [`MAX_MASK_WORK`], paints nothing
+//! (never unmasked content), and a layer paints at most [`MAX_MASK_TILES`] tiles of its image.
 
 use lode_css::MaskComposite;
 use tiny_skia::{Pixmap, Transform};
@@ -39,6 +39,20 @@ pub struct MaskGradient {
     pub stops: Vec<ColorStop>,
 }
 
+/// The `url()` image of one mask layer, placed like a background image layer (its natural
+/// size is the decoded pixel size).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskImage {
+    /// The painting area (`mask-clip`), rounded by `radii`; `None` is `no-clip`: the whole
+    /// group.
+    pub rect: Option<Rect>,
+    pub radii: CornerRadii,
+    /// The first tile and how it repeats.
+    pub tile: Rect,
+    pub tiling: Tiling,
+    pub image: std::sync::Arc<lode_image::DecodedImage>,
+}
+
 /// One mask layer, in a [`crate::DisplayItem::PushMask`] top-most first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskLayer {
@@ -46,8 +60,11 @@ pub struct MaskLayer {
     pub luminance: bool,
     /// How the layer combines with the ones below it; ignored for the last layer.
     pub composite: MaskComposite,
-    /// `None` is a transparent black layer.
+    /// The gradient source, if any. A layer has a gradient or an image; neither (or both
+    /// `None`) paints as a transparent black layer.
     pub gradient: Option<MaskGradient>,
+    /// The `url()` image source, if any.
+    pub image: Option<MaskImage>,
 }
 
 /// Luminance-to-alpha coefficients (`feColorMatrix` `luminanceToAlpha`).
@@ -62,25 +79,43 @@ fn layer_coverage(
     view: Rect,
     cov: &mut [f32],
 ) {
-    let Some(g) = &layer.gradient else {
-        cov.fill(0.0);
-        return;
-    };
-    scratch.fill(tiny_skia::Color::TRANSPARENT);
-    GradientDraw {
-        rect: g.rect.unwrap_or(view),
-        tile: g.tile,
-        tiling: g.tiling,
-        radii: &g.radii,
-        shape: g.shape,
-        repeat: g.repeat,
-        stops: &g.stops,
-        flat: 1.0,
-        max_tiles: MAX_MASK_TILES,
-        // A mask layer is not a box edge: its edges are anti-aliased as drawn.
-        snap: None,
+    match (&layer.gradient, &layer.image) {
+        (Some(g), _) => {
+            scratch.fill(tiny_skia::Color::TRANSPARENT);
+            GradientDraw {
+                rect: g.rect.unwrap_or(view),
+                tile: g.tile,
+                tiling: g.tiling,
+                radii: &g.radii,
+                shape: g.shape,
+                repeat: g.repeat,
+                stops: &g.stops,
+                flat: 1.0,
+                max_tiles: MAX_MASK_TILES,
+                // A mask layer is not a box edge: its edges are anti-aliased as drawn.
+                snap: None,
+            }
+            .draw(scratch, ts);
+        }
+        (None, Some(img)) => {
+            scratch.fill(tiny_skia::Color::TRANSPARENT);
+            crate::background_image::draw(
+                scratch,
+                ts,
+                img.rect.unwrap_or(view),
+                img.tile,
+                img.tiling,
+                &img.image,
+                &img.radii,
+                1.0,
+                None,
+            );
+        }
+        (None, None) => {
+            cov.fill(0.0);
+            return;
+        }
     }
-    .draw(scratch, ts);
     for (c, px) in cov.iter_mut().zip(scratch.data().chunks_exact(4)) {
         // Premultiplied: the luminance of the premultiplied colour is luminance times alpha.
         *c = if layer.luminance {

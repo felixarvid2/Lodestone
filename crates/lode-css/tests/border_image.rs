@@ -54,31 +54,95 @@ fn source_accepts_none_and_gradients() {
 }
 
 #[test]
-fn source_url_and_other_images_are_invalid() {
+fn source_accepts_urls_and_other_images_are_invalid() {
+    // A `url()` source: the computed style keeps the URL and no gradient.
+    for decl in ["url(a.png)", "url('a.png')", "URL( \"a.png\" )"] {
+        let b = bi(&format!("border-image-source: {decl}"));
+        assert_eq!(b.source_url.as_deref(), Some("a.png"), "{decl}");
+        assert!(b.source.is_none(), "{decl}");
+    }
+    // The shorthand takes a `url()` too, and the other parts still apply.
+    let b = bi("border-image: url(a.png) 5 fill / 2 / 1px space round");
+    assert_eq!(b.source_url.as_deref(), Some("a.png"));
+    assert!(b.source.is_none());
+    assert_eq!(b.slice, [Number(5.0); 4]);
+    assert!(b.fill);
+    assert_eq!(b.repeat, [Space, Round]);
+    // `none` and another source clear a URL.
+    let b = bi("border-image-source: url(a.png); border-image-source: none");
+    assert!(b.source_url.is_none());
+    let b = bi(&format!(
+        "border-image-source: url(a.png); border-image-source: {G}"
+    ));
+    assert!(b.source_url.is_none() && b.source.is_some());
+    // Other image functions and malformed URLs are invalid: the earlier source stays.
     for bad in [
-        "url(a.png)",
-        "url('a.png')",
         "image-set('a.png' 1x)",
+        "image('a.png')",
+        "cross-fade(url(a.png), url(b.png))",
         "linear-gradient(red)",
         "red",
         "none none",
         "linear-gradient(red, blue) none",
+        "url(a.png) none",
+        "url()",
+        "url('')",
+        "url('a.png' x)",
+        "url(a b.png)",
         "",
     ] {
-        // The invalid declaration is dropped, so the earlier valid one stays.
         let b = bi(&format!(
             "border-image-source: {G}; border-image-source: {bad}"
         ));
-        assert!(b.source.is_some(), "{bad}");
+        assert!(b.source.is_some() && b.source_url.is_none(), "{bad}");
         let b = bi(&format!("border-image-source: {bad}"));
-        assert!(b.source.is_none(), "{bad}");
+        assert!(b.source.is_none() && b.source_url.is_none(), "{bad}");
     }
-    // The shorthand with `url()` is invalid as a whole.
+    // A URL over the length cap is invalid (bounded work).
+    let long = format!("url({})", "a".repeat(9000));
     let b = bi(&format!(
-        "border-image: {G} 10 round; border-image: url(a.png) 5 space"
+        "border-image-source: {G}; border-image-source: {long}"
     ));
-    assert_eq!(b.slice, [Number(10.0); 4]);
-    assert_eq!(b.repeat, [Round, Round]);
+    assert!(b.source.is_some());
+    assert!(
+        bi(&format!("border-image-source: {long}"))
+            .source_url
+            .is_none()
+    );
+}
+
+#[test]
+fn urls_resolve_against_the_sheet_base() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let body = d.create_element("body", vec![]);
+    d.append_child(html, body).unwrap();
+    let div = d.create_element("div", vec![Attribute::new("class", "a")]);
+    d.append_child(body, div).unwrap();
+    let sheet = parse_stylesheet_with_base(
+        ".a{border-image: url(img/b.png) 10; mask-image: url(img/m.png)}",
+        Origin::Author,
+        &[],
+        Some(&url::Url::parse("http://x.test/css/s.css").unwrap()),
+    );
+    let s = compute_styles(&d, &[&sheet]).get(div).unwrap().clone();
+    assert_eq!(
+        s.border_image.source_url.as_deref(),
+        Some("http://x.test/css/img/b.png")
+    );
+    assert!(s.border_image.source.is_none());
+    assert_eq!(s.mask.len(), 1);
+    assert_eq!(
+        s.mask[0].url.as_deref(),
+        Some("http://x.test/css/img/m.png")
+    );
+    assert!(s.mask[0].image.is_none());
+    // Without a base the URL stays as written.
+    let sheet = parse_stylesheet(".a{border-image-source: url(img/b.png)}", Origin::Author);
+    let s = compute_styles(&d, &[&sheet]).get(div).unwrap().clone();
+    assert_eq!(s.border_image.source_url.as_deref(), Some("img/b.png"));
 }
 
 #[test]
@@ -289,8 +353,10 @@ fn shorthand_resets_omitted_longhands() {
 #[test]
 fn shorthand_invalid() {
     for bad in [
-        "url(a.png)",
-        "url(a.png) 30",
+        "url() 10",
+        "url('a.png' x) 10",
+        "image-set('a.png' 1x) 10",
+        "url(a.png) 10 url(a.png)",
         "10 20 30 40 50",
         "10 / -1",
         "10 / 5px / 5%",
@@ -383,34 +449,26 @@ fn huge_values_are_finite() {
 
 #[test]
 fn supports_border_image_source() {
-    // `url()` fails the feature test, a gradient passes.
+    // A gradient and a `url()` pass the feature test; other image functions do not.
     let sheet =
         |v: &str| format!("@supports (border-image-source: {v}) {{ div {{ color: red }} }}");
     let mut d = Document::new();
     let root = d.root();
     let div = d.create_element("div", vec![]);
     d.append_child(root, div).unwrap();
-    let on = parse_stylesheet(&sheet(G), Origin::Author);
-    let off = parse_stylesheet(&sheet("url(a.png)"), Origin::Author);
-    let color = |s: &Stylesheet| compute_styles(&d, &[s]).get(div).unwrap().color;
-    assert_eq!(
-        color(&on),
-        Color {
-            r: 255,
-            g: 0,
-            b: 0,
-            a: 255
-        }
-    );
-    assert_ne!(
-        color(&off),
-        Color {
-            r: 255,
-            g: 0,
-            b: 0,
-            a: 255
-        }
-    );
+    let red = Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    let color = |v: &str| {
+        let s = parse_stylesheet(&sheet(v), Origin::Author);
+        compute_styles(&d, &[&s]).get(div).unwrap().color
+    };
+    assert_eq!(color(G), red);
+    assert_eq!(color("url(a.png)"), red);
+    assert_ne!(color("image-set('a.png' 1x)"), red);
 }
 
 #[test]

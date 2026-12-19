@@ -1,6 +1,8 @@
 //! Tests for the border image layout: [`geometry`] (§6.3, §6.4) and [`pieces`] (§6.5).
 
-use crate::border_image::{Geometry, MAX_BORDER_IMAGE_TILES, Piece, geometry, pieces};
+use crate::border_image::{
+    Geometry, MAX_BORDER_IMAGE_TILES, Piece, geometry, geometry_with_image, pieces,
+};
 use lode_css::BorderImageRepeat::{Repeat, Round, Space, Stretch};
 use lode_css::{
     BorderImage, BorderImageOutset, BorderImageRepeat, BorderImageSlice, BorderImageWidth,
@@ -26,6 +28,7 @@ fn geom(
 ) -> Geometry {
     Geometry {
         area: rect(10.0, 20.0, w, h),
+        image: (w, h),
         slice,
         widths,
         fill: false,
@@ -304,6 +307,57 @@ fn geometry_outset_widths_and_slices() {
     assert_eq!(g.slice, [7.0, 12.5, 63.0, 125.0]);
     // Widths: 2 x 10; 10% of the width; auto = the border width; 4.
     assert_eq!(g.widths, [20.0, 12.5, 10.0, 4.0]);
+}
+
+#[test]
+fn image_geometry_uses_the_natural_size_and_auto_widths() {
+    let s = BorderImage {
+        slice: [
+            BorderImageSlice::Number(10.0),
+            BorderImageSlice::Number(5.0),
+            BorderImageSlice::Percent(20.0),
+            BorderImageSlice::Number(8.0),
+        ],
+        width: [const { BorderImageWidth::Auto }; 4],
+        ..BorderImage::default()
+    };
+    // Image 100 x 50: number slices are image px, the percentage is of the image's height
+    // (20% of 50 = 10), `auto` widths are the slice sizes (not the border widths).
+    let g =
+        geometry_with_image(&s, rect(0.0, 0.0, 200.0, 100.0), edges(2.0), (100.0, 50.0)).unwrap();
+    assert_eq!(g.image, (100.0, 50.0));
+    assert_eq!(g.slice, [10.0, 5.0, 10.0, 8.0]);
+    assert_eq!(g.widths, [10.0, 5.0, 10.0, 8.0]);
+    // The pieces cut the image's 100 x 50 space, not the area: the top edge is image x 8..95.
+    let ps = pieces(&g);
+    let top = of(&ps, rect(8.0, 0.0, 87.0, 10.0));
+    assert_eq!(top.len(), 1);
+    assert_eq!(top[0].dst, rect(8.0, 0.0, 187.0, 10.0));
+    let bottom = of(&ps, rect(8.0, 40.0, 87.0, 10.0));
+    assert_eq!(bottom.len(), 1);
+    // A slice past the image's side is clamped to that side.
+    let s = BorderImage {
+        slice: [BorderImageSlice::Number(1e9); 4],
+        ..BorderImage::default()
+    };
+    let g =
+        geometry_with_image(&s, rect(0.0, 0.0, 200.0, 100.0), edges(2.0), (100.0, 50.0)).unwrap();
+    assert_eq!(g.slice, [50.0, 100.0, 50.0, 100.0]);
+    // Percentage widths are of the border image area.
+    let s = BorderImage {
+        width: [const { BorderImageWidth::Length(LengthPercentage::Percent(10.0)) }; 4],
+        slice: [BorderImageSlice::Number(0.0); 4],
+        ..BorderImage::default()
+    };
+    let g =
+        geometry_with_image(&s, rect(0.0, 0.0, 200.0, 100.0), edges(4.0), (10.0, 10.0)).unwrap();
+    assert_eq!(g.widths, [10.0, 20.0, 10.0, 20.0]);
+    // A degenerate natural size is rejected.
+    let s = BorderImage::default();
+    assert!(geometry_with_image(&s, rect(0.0, 0.0, 10.0, 10.0), edges(1.0), (0.0, 5.0)).is_none());
+    assert!(
+        geometry_with_image(&s, rect(0.0, 0.0, 10.0, 10.0), edges(1.0), (f32::NAN, 5.0)).is_none()
+    );
 }
 
 #[test]
