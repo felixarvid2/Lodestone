@@ -5005,7 +5005,7 @@ impl MediaCondition {
     }
 }
 
-pub use parser::{ImportRule, MAX_IMPORTS_PER_SHEET};
+pub use parser::{ImportLayer, ImportRule, MAX_IMPORTS_PER_SHEET};
 
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
@@ -5040,8 +5040,24 @@ pub fn parse_stylesheet_with_base(
     gates: &[MediaCondition],
     base: Option<&url::Url>,
 ) -> Stylesheet {
+    parse_stylesheet_with_base_and_layer(source, origin, gates, base, None)
+}
+
+/// [`parse_stylesheet_with_base`] for an `@import` sheet that its import rule places in a
+/// cascade layer (CSS Cascade 5 §2.3): `layer` is the `layer` or `layer(<name>)` of the import
+/// (`ImportRule::layer`). All the sheet's top-level rules and its own `@layer` blocks then sit
+/// inside that layer; `ImportLayer::Anonymous` creates a new anonymous layer for this call and
+/// `ImportLayer::Named` joins the named chain (created if it does not exist yet). `None` parses
+/// the sheet unlayered.
+pub fn parse_stylesheet_with_base_and_layer(
+    source: &str,
+    origin: Origin,
+    gates: &[MediaCondition],
+    base: Option<&url::Url>,
+    layer: Option<&ImportLayer>,
+) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let parsed = parser::parse_rules(source, &mut diagnostics, gates, base);
+    let parsed = parser::parse_rules(source, &mut diagnostics, gates, base, layer);
     Stylesheet {
         origin,
         svg_presentation: (origin == Origin::Author

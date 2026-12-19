@@ -69,7 +69,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use crate::referrer::NavReferrer;
-use lode_css::{MediaCondition, Origin, Stylesheet};
+use lode_css::{ImportLayer, MediaCondition, Origin, Stylesheet};
 use lode_dom::{Document, NodeId};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
@@ -827,6 +827,7 @@ impl Loader<'_, '_> {
             (&mut Vec::new(), &referrer),
             cors,
             environment,
+            None,
             &mut out,
         );
         self.holder = None;
@@ -857,6 +858,7 @@ impl Loader<'_, '_> {
                 (&mut stack, &referrer),
                 none,
                 environment,
+                import.layer.as_ref(),
                 &mut out,
             );
         }
@@ -869,6 +871,8 @@ impl Loader<'_, '_> {
     /// `environment` is the sheet's environment encoding: the `charset` attribute of its
     /// `<link>` (else the referring document's encoding), or the importing sheet's encoding
     /// for an `@import`; its own imports inherit the encoding this sheet resolves to.
+    /// `layer` is the cascade layer the `@import` rule places the sheet (and its imports) in:
+    /// `None` for a `<link>` sheet.
     #[allow(clippy::too_many_arguments)]
     fn load_sheet(
         &mut self,
@@ -878,6 +882,7 @@ impl Loader<'_, '_> {
         (stack, referrer): (&mut Vec<Url>, &NavReferrer),
         cors: CrossOrigin,
         environment: Encoding,
+        layer: Option<&ImportLayer>,
         out: &mut Vec<Stylesheet>,
     ) {
         if stack.contains(url) || self.stats.applied + self.pending_uses >= MAX_SHEETS_PER_PAGE {
@@ -909,7 +914,13 @@ impl Loader<'_, '_> {
             Some(t) if depth == 0 && loaded.clean => t,
             _ => fetched,
         };
-        let sheet = lode_css::parse_stylesheet_with_base(&text, Origin::Author, gates, Some(base));
+        let sheet = lode_css::parse_stylesheet_with_base_and_layer(
+            &text,
+            Origin::Author,
+            gates,
+            Some(base),
+            layer,
+        );
         stack.push(url.clone());
         for import in sheet.imports() {
             let Some(target) = resolve(base, &import.href) else {
@@ -935,6 +946,7 @@ impl Loader<'_, '_> {
                 (stack, &from_sheet),
                 cors,
                 encoding,
+                import.layer.as_ref(),
                 out,
             );
         }

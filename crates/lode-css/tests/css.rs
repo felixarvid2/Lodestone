@@ -7485,10 +7485,91 @@ fn imports_are_recorded_in_order_with_their_media() {
          @import ; p { color: red } @import url(late.css);",
     );
     let hrefs: Vec<&str> = s.imports().iter().map(|i| i.href.as_str()).collect();
-    assert_eq!(hrefs, ["a.css", "b.css"]);
+    assert_eq!(hrefs, ["a.css", "b.css", "d.css"]);
     assert_eq!(s.rule_count(), 1);
-    // layer(), a misplaced supports(), a missing URL and a late @import are diagnostics.
-    assert!(s.diagnostics().len() >= 4, "{:?}", s.diagnostics());
+    assert_eq!(
+        s.imports()[2].layer,
+        Some(ImportLayer::Named(vec!["x".into()]))
+    );
+    // A supports() before the URL, a missing URL and a late @import are diagnostics.
+    assert_eq!(s.diagnostics().len(), 3, "{:?}", s.diagnostics());
+}
+
+#[test]
+fn import_layer_forms_are_recorded() {
+    let s = author(
+        "@import 'plain.css';\n\
+         @import 'anon.css' layer;\n\
+         @import 'named.css' layer(x);\n\
+         @import 'dotted.css' LAYER(a.b) supports(display: grid) screen;\n\
+         @import 'decl.css' layer(m) supports(display: grid);",
+    );
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    let layers: Vec<Option<ImportLayer>> = s.imports().iter().map(|i| i.layer.clone()).collect();
+    assert_eq!(
+        layers,
+        [
+            None,
+            Some(ImportLayer::Anonymous),
+            Some(ImportLayer::Named(vec!["x".into()])),
+            Some(ImportLayer::Named(vec!["a".into(), "b".into()])),
+            Some(ImportLayer::Named(vec!["m".into()])),
+        ]
+    );
+}
+
+#[test]
+fn import_layer_and_supports_must_be_in_order_and_valid() {
+    let s = author(
+        "@import 'a.css' supports(display: grid) layer(x);\n\
+         @import 'b.css' layer(x) layer(y);\n\
+         @import 'c.css' layer();\n\
+         @import 'd.css' layer(a, b);\n\
+         @import 'e.css' layer(a b);\n\
+         @import 'g.css' layer(x) supports(foo: bar);\n\
+         @import 'h.css' layer(x) screen and (min-width: 1px);",
+    );
+    let hrefs: Vec<&str> = s.imports().iter().map(|i| i.href.as_str()).collect();
+    assert_eq!(hrefs, ["h.css"], "{:?}", s.diagnostics());
+    assert_eq!(s.diagnostics().len(), 6, "{:?}", s.diagnostics());
+    assert_eq!(
+        s.imports()[0].layer,
+        Some(ImportLayer::Named(vec!["x".into()]))
+    );
+    // A false supports() drops the import even when it names a layer.
+    let s = author("@import 'a.css' layer(x) supports(not (display: grid));");
+    assert!(s.imports().is_empty(), "{:?}", s.diagnostics());
+    // An unclosed layer() drops the import.
+    let s = author("@import 'a.css' layer(unclosed;");
+    assert!(s.imports().is_empty(), "{:?}", s.diagnostics());
+    assert!(
+        s.diagnostics()
+            .iter()
+            .any(|d| d.contains("unclosed layer()")),
+        "{:?}",
+        s.diagnostics()
+    );
+}
+
+#[test]
+fn import_layer_names_are_bounded() {
+    // A component over 256 bytes.
+    let long = "a".repeat(300);
+    let s = author(&format!("@import 'a.css' layer({long});"));
+    assert!(s.imports().is_empty(), "{:?}", s.diagnostics());
+    // More components than the layer cap of a sheet (1024).
+    let deep = vec!["a"; 1100].join(".");
+    let s = author(&format!("@import 'a.css' layer({deep});"));
+    assert!(s.imports().is_empty(), "{:?}", s.diagnostics());
+    assert!(
+        s.diagnostics().iter().any(|d| d.contains("1024")),
+        "{:?}",
+        s.diagnostics()
+    );
+    // A long list of valid imports stays bounded by the per-sheet cap.
+    let css = "@import 'a.css' layer(x);".repeat(MAX_IMPORTS_PER_SHEET + 5);
+    let s = author(&css);
+    assert_eq!(s.imports().len(), MAX_IMPORTS_PER_SHEET);
 }
 
 #[test]

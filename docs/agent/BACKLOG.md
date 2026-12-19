@@ -4632,11 +4632,34 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   `bom_overrides_the_http_charset_of_a_sheet`, `at_charset_at_the_start_decides_a_sheet`,
   `link_charset_attribute_decides_a_sheet`, `referring_document_encoding_decides_a_sheet`,
   `imported_sheets_take_the_importing_sheets_encoding`, `at_charset_not_at_the_start_is_ignored`).
-- [ ] (claimed: claude) `@import layer()` and `supports()`
+- [x] (claimed: claude) `@import layer()` and `supports()`
   `@import url(...) layer;`, `layer(<name>)` and `supports(<condition>)` with a media list, in
   that order: the imported rules go in the named or anonymous cascade layer, and a false
   `supports()` skips the import (no fetch). Tests for layer order against `@layer` blocks and for
   the skipped fetch.
+  Done: `ImportRule` gains `layer: Option<ImportLayer>` (`Anonymous` for the bare `layer`
+  keyword, `Named(Vec<String>)` for `layer(<name>)`, one entry per dotted component), and
+  `lode_css::parse_stylesheet_with_base_and_layer` parses an imported sheet inside that layer
+  (`parse_stylesheet_with_base` calls it with `None`): the sheet's top-level rules and its own
+  `@layer` blocks sit in the named chain (created if needed) or in a new anonymous layer, and
+  the base layer's order event is in the import's media gates, so a gate that does not match
+  establishes no layer. A base layer past the 1024-layer cap drops the sheet's rules instead of
+  applying them unlayered. The `@import` prelude is parsed in the spec's order: URL, optional
+  `layer` / `layer(<name>)` (`<ident> ('.' <ident>)*`, at most 256 bytes a component and 1024
+  components, one name), optional `supports(<condition> | <declaration>)`, then the media list;
+  anything out of order or invalid drops the import with a diagnostic. `supports()` keeps its
+  parse-time evaluation: a false or invalid condition drops the import, so the loader never
+  sees it and never fetches it. The loader passes `import.layer.as_ref()` into `load_sheet` (the
+  imports of an imported sheet keep the layer of their own import rules). Not supported: an
+  `@layer` statement rule before an `@import` (the import is ignored, as before); `@import`
+  inside a `@layer` block or other rule. Tests: `crates/lode-css/tests/css.rs`
+  (`imports_are_recorded_in_order_with_their_media`, `import_layer_forms_are_recorded`,
+  `import_layer_and_supports_must_be_in_order_and_valid`, `import_layer_names_are_bounded`),
+  `crates/lode-css/tests/layer.rs` (`import_layer_puts_the_imported_rules_in_a_layer`,
+  `import_layer_anonymous_is_a_new_layer_in_order`,
+  `import_base_layer_past_the_cap_drops_the_sheet`), `crates/lodestone/tests/stylesheets.rs`
+  (`import_layer_and_supports_through_the_loader`, `import_supports_false_is_never_fetched`,
+  updated `import_media_and_inherited_link_media`).
 - [ ] (claimed: claude) Animated GIFs
   Decode every frame of a GIF (disposal methods, delays with the browsers' 10 ms minimum for
   delays under 20 ms, the loop count) under a frame and pixel budget, and advance the frame on
