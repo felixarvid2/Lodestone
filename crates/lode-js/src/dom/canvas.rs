@@ -246,6 +246,23 @@ fn index(i: usize, stride: u32, x: i32, y: i32, w: u32, h: u32) -> Option<usize>
     (px < w && py < h).then(|| (py as usize * w as usize + px as usize) * 4)
 }
 
+fn owner_svg(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let owner = {
+        let doc = s.doc()?;
+        doc.ancestors(id).find(|&node| {
+            doc.is_element(node, "svg")
+                && doc
+                    .element(node)
+                    .is_some_and(|el| el.namespace == lode_dom::Namespace::Svg)
+        })
+    };
+    match owner {
+        Some(node) => super::wrap(&s, node),
+        None => Ok(JsValue::null()),
+    }
+}
+
 fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
     let doc = s.doc()?;
@@ -278,7 +295,7 @@ pub(super) fn install(
     super::platform::factory(
         ctx,
         include_str!("svg.js"),
-        &[bbox, super::reflection::receiver],
+        &[bbox, super::reflection::receiver, owner_svg],
     )?;
     bitmap::install(ctx);
     let global = ctx.global_object();

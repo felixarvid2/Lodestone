@@ -1461,6 +1461,25 @@ fn text_control_selection_uses_the_original_interface() {
 }
 
 #[test]
+fn web36_svg_owner_element() {
+    check(
+        r###"
+const svg=name=>d.createElementNS("http://www.w3.org/2000/svg",name);
+const outer=svg("svg"),inner=svg("svg"),group=svg("g"),circle=svg("circle");
+outer.append(inner);inner.append(group);group.append(circle);
+ok(outer.ownerSVGElement===null&&inner.ownerSVGElement===outer,"roots");
+ok(circle.ownerSVGElement===inner,"nearest");
+Object.defineProperty(group,"parentNode",{get(){throw Error("override")}});
+outer.append(group);
+ok(circle.ownerSVGElement===outer,"move");
+d.createElement("svg").append(group);
+ok(circle.ownerSVGElement===null,"namespace");
+throws("TypeError",()=>Reflect.get(SVGElement.prototype,"ownerSVGElement",a));
+"###,
+    );
+}
+
+#[test]
 fn typed_lists_keep_top_level_components_and_check_the_receiver() {
     check(
         r###"

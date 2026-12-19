@@ -1,4 +1,4 @@
-(function(bounds,check){
+(function(bounds,check,ownerSvg){
     "use strict";
     const bind=fn=>Function.call.bind(fn),get=bind(WeakMap.prototype.get),save=bind(WeakMap.prototype.set);
     const attr=bind(Element.prototype.getAttribute),put=bind(Element.prototype.setAttribute);
@@ -22,6 +22,10 @@
             let value=get(names,this);
             if(!value){value=new SVGAnimatedString(key,this);save(names,this,value)}
             return value;
+        }},
+        ownerSVGElement:{__proto__:null,configurable:true,enumerable:true,get(){
+            check(this,"svg-element");
+            return ownerSvg(this);
         }},
         getBBox:{__proto__:null,configurable:true,writable:true,value:function getBBox(){
             const b=bounds(this);
