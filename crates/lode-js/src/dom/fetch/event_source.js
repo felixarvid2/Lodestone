@@ -12,13 +12,19 @@
     }
     function state(source) { return slot(sources, source) }
 
+    function eventString(value) {
+        if (value === undefined) return "";
+        if (typeof value === "symbol") throw new P.TypeError("Expected string");
+        return str(value);
+    }
     class MessageEvent extends P.Event {
         constructor(type, init = null) {
             if (!arguments.length) throw new P.TypeError("Expected event type");
             super(type, init);
-            const data = init?.data;
+            const data = init?.data, lastEventId = eventString(init?.lastEventId);
+            const origin = P.wellFormed(eventString(init?.origin));
             set(messages, this, {__proto__:null, data: data === undefined ? null : data,
-                origin: str(init?.origin ?? ""), lastEventId: str(init?.lastEventId ?? ""),
+                origin, lastEventId,
                 source: init?.source ?? null, ports: P.freeze([])});
         }
         get data() { return slot(messages, this).data }
