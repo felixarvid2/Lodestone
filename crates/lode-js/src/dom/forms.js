@@ -101,6 +101,21 @@
     prop(option,"defaultSelected",function () { return has(this,"selected"); },
         function (value) { toggle(this,"selected",!!value); });
     prop(area,"type",() => "textarea");
+    reflected(area,"wrap");
+    function positive(p,k,fallback){
+        prop(p,k,function(){
+            const match=P.regexpExec(/^[\t\n\f\r ]*\+?([0-9]+)/,get(this,k)??"");
+            const n=match?+match[1]:0;
+            return n>0&&n<=2147483647?n:fallback;
+        },function(value){
+            const n=value>>>0;
+            if(!n)throw new Err("Expected a positive size","IndexSizeError");
+            set(this,k,n>2147483647?fallback:n);
+        });
+    }
+    positive(input,"size",20);
+    positive(area,"rows",2);
+    positive(area,"cols",20);
     prop(select,"type",function () { return has(this,"multiple") ? "select-multiple" : "select-one"; });
     // The specialized options and elements objects are installed by elements.js.
     prop(form,"length",function () { return count(this); });
