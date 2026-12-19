@@ -690,6 +690,8 @@ impl Geometry {
             | lode_css::CalcSizeBasis::MaxContent
             | lode_css::CalcSizeBasis::FitContent => content,
             lode_css::CalcSizeBasis::Stretch => self.stretch_height().unwrap_or(content),
+            // `any` is a definite size: the calculation cannot use `size`.
+            lode_css::CalcSizeBasis::Any => 0.0,
             lode_css::CalcSizeBasis::Length(l) => {
                 let vedges = self.pt + self.pb + self.bt + self.bb;
                 content_size(&lp_to_lpa(l), self.cb_height, vedges, self.box_sizing)
@@ -2045,6 +2047,8 @@ fn calc_size_width(
         lode_css::CalcSizeBasis::FitContent => avail.map_or(c.max, fit),
         // The parser rejects `stretch` as a width basis.
         lode_css::CalcSizeBasis::Stretch => return None,
+        // `any` is a definite size: the calculation cannot use `size`.
+        lode_css::CalcSizeBasis::Any => 0.0,
         lode_css::CalcSizeBasis::Length(l) => content_size(&lp_to_lpa(l), base, edges, sizing)?,
         lode_css::CalcSizeBasis::CalcSize(inner) => {
             calc_size_width(inner, c, avail, base, edges, sizing, depth + 1)?

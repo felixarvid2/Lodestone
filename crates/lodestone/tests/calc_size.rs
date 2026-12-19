@@ -3,6 +3,8 @@
 //! side have a min-content width of 40px and a max-content width of 80px; a 40px tall child
 //! gives a 40px content height.
 
+use std::time::{Duration, Instant};
+
 use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig};
 
 fn render(html: &str) -> Frame {
@@ -26,6 +28,63 @@ fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn view(html: &str) -> View {
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 400,
+            height: 400,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(html, Url::parse("https://example.test/").unwrap());
+    view.drain_events();
+    view
+}
+
+fn set_style(view: &mut View, id: &str, style: &str) {
+    view.mutate(|d| {
+        let el = d.element_by_id(id).unwrap();
+        assert!(d.set_attribute(el, "style", style));
+    });
+}
+
+fn red_width_of(f: &Frame) -> u32 {
+    (0..f.width).take_while(|&x| px(f, x, 1) == RED).count() as u32
+}
+
+fn red_height_of(f: &Frame) -> u32 {
+    (0..f.height).take_while(|&y| px(f, 10, y) == RED).count() as u32
+}
+
+/// A red block holding two 40x10 inline-blocks in a 200px container, with `extra` CSS.
+fn width_transition_page(extra: &str, style: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         .b{{background:red;font-size:0;line-height:0}}\
+         .i{{display:inline-block;width:40px;height:10px;vertical-align:top}}\
+         {extra}</style>\
+         <div style='width:200px'><div id=b class=b style='{style}'>\
+         <span class=i></span><span class=i></span></div></div>"
+    )
+}
+
+/// A red block holding a 40px tall child in a 200px tall wrapper, with `extra` CSS.
+fn height_transition_page(extra: &str, style: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         .b{{background:red;font-size:0;line-height:0}}\
+         {extra}</style>\
+         <div style='width:200px;height:200px'><div id=b class=b style='{style}'>\
+         <div style='height:40px'></div></div></div>"
+    )
+}
 
 /// A red block (`style` on it) holding two 40x10 inline-blocks, in a 200px wide container.
 fn width_page(style: &str) -> String {
@@ -82,6 +141,14 @@ fn width_calc_size_with_each_basis() {
     assert_eq!(red_width("width:calc-size(auto, max(size / 4, 60px))"), 60);
     // A negative result is clamped to 0.
     assert_eq!(red_width("width:calc-size(min-content, size - 100px)"), 0);
+}
+
+#[test]
+fn width_calc_size_with_any_basis() {
+    // `any` takes the calculation as a definite length; percentages in it are of the
+    // containing block width (200px).
+    assert_eq!(red_width("width:calc-size(any, size)"), 200);
+    assert_eq!(red_width("width:calc-size(any, 100px + 10%)"), 120);
 }
 
 #[test]
@@ -178,4 +245,268 @@ fn inline_block_and_line_flow_use_calc_size_width() {
     assert_eq!(px(&f, 20, 5), RED);
     assert_eq!(px(&f, 20, 15), RED);
     assert_eq!(px(&f, 20, 25), WHITE);
+}
+
+// ---------- transitions ----------
+
+#[test]
+fn a_length_transitions_to_and_from_auto_with_allow_keywords() {
+    let extra = ":root { interpolate-size: allow-keywords }";
+    for (from, to, half) in [
+        ("width:100px", "width:auto", 150),
+        ("width:auto", "width:100px", 150),
+    ] {
+        let mut v = view(&width_transition_page(
+            extra,
+            &format!("{from};transition:width 1s linear"),
+        ));
+        let t0 = Instant::now();
+        assert_eq!(
+            red_width_of(&v.render()),
+            if from.contains("auto") { 200 } else { 100 }
+        );
+        v.pump(t0);
+        set_style(&mut v, "b", &format!("{to};transition:width 1s linear"));
+        v.pump(t0);
+        assert_eq!(
+            red_width_of(&v.render()),
+            if from.contains("auto") { 200 } else { 100 }
+        );
+        v.pump(t0 + ms(500));
+        assert_eq!(red_width_of(&v.render()), half, "{from} -> {to}");
+        v.pump(t0 + ms(1000));
+        assert_eq!(
+            red_width_of(&v.render()),
+            if to.contains("auto") { 200 } else { 100 }
+        );
+    }
+}
+
+#[test]
+fn a_length_transitions_to_intrinsic_width_keywords_with_allow_keywords() {
+    let extra = ":root { interpolate-size: allow-keywords }";
+    // min-content is 40px, max-content 80px and fit-content 80px (in 200px).
+    for (to, half, end) in [
+        ("width:min-content", 70, 40),
+        ("width:max-content", 90, 80),
+        ("width:fit-content", 90, 80),
+    ] {
+        let mut v = view(&width_transition_page(
+            extra,
+            "width:100px;transition:width 1s linear",
+        ));
+        let t0 = Instant::now();
+        v.pump(t0);
+        set_style(&mut v, "b", &format!("{to};transition:width 1s linear"));
+        v.pump(t0);
+        assert_eq!(red_width_of(&v.render()), 100, "{to}");
+        v.pump(t0 + ms(500));
+        assert_eq!(red_width_of(&v.render()), half, "{to}");
+        v.pump(t0 + ms(1000));
+        assert_eq!(red_width_of(&v.render()), end, "{to}");
+    }
+}
+
+#[test]
+fn a_length_transitions_to_and_from_auto_height_with_allow_keywords() {
+    let extra = ":root { interpolate-size: allow-keywords }";
+    let mut v = view(&height_transition_page(
+        extra,
+        "height:100px;transition:height 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "b", "height:auto;transition:height 1s linear");
+    v.pump(t0);
+    assert_eq!(red_height_of(&v.render()), 100);
+    // Half way between 100px and the 40px content height.
+    v.pump(t0 + ms(500));
+    assert_eq!(red_height_of(&v.render()), 70);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_height_of(&v.render()), 40);
+
+    let mut v = view(&height_transition_page(
+        extra,
+        "height:auto;transition:height 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "b", "height:100px;transition:height 1s linear");
+    v.pump(t0);
+    assert_eq!(red_height_of(&v.render()), 40);
+    v.pump(t0 + ms(500));
+    assert_eq!(red_height_of(&v.render()), 70);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_height_of(&v.render()), 100);
+}
+
+#[test]
+fn numeric_only_keeps_the_discrete_jump() {
+    // Without `allow-discrete`, a keyword and a length do not transition: the new value
+    // applies at once.
+    let mut v = view(&width_transition_page(
+        "",
+        "width:100px;transition:width 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "b", "width:auto;transition:width 1s linear");
+    v.pump(t0);
+    assert_eq!(red_width_of(&v.render()), 200);
+    v.pump(t0 + ms(500));
+    assert_eq!(red_width_of(&v.render()), 200);
+    assert_eq!(v.pump(t0 + ms(1000)).next_wakeup, None);
+
+    // With `allow-discrete` it flips half way.
+    let style = "transition:width 1s linear allow-discrete";
+    let mut v = view(&width_transition_page("", &format!("width:100px;{style}")));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "b", &format!("width:auto;{style}"));
+    v.pump(t0);
+    assert_eq!(red_width_of(&v.render()), 100);
+    v.pump(t0 + ms(400));
+    assert_eq!(red_width_of(&v.render()), 100);
+    v.pump(t0 + ms(600));
+    assert_eq!(red_width_of(&v.render()), 200);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_width_of(&v.render()), 200);
+}
+
+#[test]
+fn calc_size_interpolates_with_lengths_regardless_of_interpolate_size() {
+    // A `calc-size()` and a length interpolate with numeric-only: half way 50px.
+    let mut v = view(&width_transition_page(
+        "",
+        "width:calc-size(min-content, 0px);transition:width 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "b", "width:100px;transition:width 1s linear");
+    v.pump(t0);
+    assert_eq!(red_width_of(&v.render()), 0);
+    v.pump(t0 + ms(500));
+    assert_eq!(red_width_of(&v.render()), 50);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_width_of(&v.render()), 100);
+
+    // A keyword and a compatible `calc-size()`: min-content (40px) to twice it (80px),
+    // half way 60px, also with numeric-only.
+    let mut v = view(&width_transition_page(
+        "",
+        "width:min-content;transition:width 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(
+        &mut v,
+        "b",
+        "width:calc-size(min-content, size * 2);transition:width 1s linear",
+    );
+    v.pump(t0);
+    assert_eq!(red_width_of(&v.render()), 40);
+    v.pump(t0 + ms(500));
+    assert_eq!(red_width_of(&v.render()), 60);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_width_of(&v.render()), 80);
+
+    // `calc-size(auto, size / 2)` (100px in a 200px container) to 50px: half way 75px.
+    let mut v = view(&width_transition_page(
+        "",
+        "width:calc-size(auto, size / 2);transition:width 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "b", "width:50px;transition:width 1s linear");
+    v.pump(t0);
+    assert_eq!(red_width_of(&v.render()), 100);
+    v.pump(t0 + ms(500));
+    assert_eq!(red_width_of(&v.render()), 75);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_width_of(&v.render()), 50);
+}
+
+#[test]
+fn the_after_change_interpolate_size_is_used_and_later_changes_do_not_stop_it() {
+    // The after-change style sets `allow-keywords` together with `width: auto`: the transition
+    // starts and interpolates.
+    let mut v = view(&width_transition_page(
+        "",
+        "interpolate-size:numeric-only;width:100px;transition:width 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(
+        &mut v,
+        "b",
+        "interpolate-size:allow-keywords;width:auto;transition:width 1s linear",
+    );
+    v.pump(t0);
+    assert_eq!(red_width_of(&v.render()), 100);
+    // Changing `interpolate-size` during the transition does not stop or change it.
+    set_style(
+        &mut v,
+        "b",
+        "interpolate-size:numeric-only;width:auto;transition:width 1s linear",
+    );
+    v.pump(t0 + ms(500));
+    assert_eq!(red_width_of(&v.render()), 150);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_width_of(&v.render()), 200);
+}
+
+#[test]
+fn min_and_max_width_transitions_through_calc_size() {
+    let extra = ":root { interpolate-size: allow-keywords }";
+    // min-width: 10px to min-content (40px): half way 25px.
+    let mut v = view(&width_transition_page(
+        extra,
+        "width:10px;min-width:10px;transition:min-width 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(
+        &mut v,
+        "b",
+        "width:10px;min-width:min-content;transition:min-width 1s linear",
+    );
+    v.pump(t0);
+    assert_eq!(red_width_of(&v.render()), 10);
+    v.pump(t0 + ms(500));
+    assert_eq!(red_width_of(&v.render()), 25);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_width_of(&v.render()), 40);
+
+    // max-width: max-content (80px) to 40px: half way 60px.
+    let mut v = view(&width_transition_page(
+        extra,
+        "max-width:max-content;transition:max-width 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "b", "max-width:40px;transition:max-width 1s linear");
+    v.pump(t0);
+    assert_eq!(red_width_of(&v.render()), 80);
+    v.pump(t0 + ms(500));
+    assert_eq!(red_width_of(&v.render()), 60);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_width_of(&v.render()), 40);
+}
+
+#[test]
+fn calc_size_with_a_percentage_basis_transitions_to_a_length() {
+    // `calc-size(50%, size)` is 100px in the 200px container; to 60px, half way is 80px.
+    let mut v = view(&width_transition_page(
+        "",
+        "width:calc-size(50%, size);transition:width 1s linear",
+    ));
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "b", "width:60px;transition:width 1s linear");
+    v.pump(t0);
+    assert_eq!(red_width_of(&v.render()), 100);
+    v.pump(t0 + ms(500));
+    assert_eq!(red_width_of(&v.render()), 80);
+    v.pump(t0 + ms(1000));
+    assert_eq!(red_width_of(&v.render()), 60);
 }

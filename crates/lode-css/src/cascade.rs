@@ -1315,6 +1315,15 @@ fn resolve_calc_size_value(
             CalcSizeBasis::MaxContent => (LengthPercentageAuto::Auto, SizeKeyword::MaxContent),
             CalcSizeBasis::FitContent => (LengthPercentageAuto::Auto, SizeKeyword::FitContent),
             CalcSizeBasis::Stretch => (LengthPercentageAuto::Auto, SizeKeyword::Stretch),
+            // `calc-size(any, size)` is rejected at parse time and no transition produces
+            // it: keep it as a `calc-size()` (it resolves with a zero basis).
+            CalcSizeBasis::Any => (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::CalcSize(Arc::new(CalcSize {
+                    basis: CalcSizeBasis::Any,
+                    calc: spec.calc.clone(),
+                })),
+            ),
             CalcSizeBasis::Length(l) => (length_to_lpa(l), SizeKeyword::None),
             CalcSizeBasis::CalcSize(inner) => {
                 (LengthPercentageAuto::Auto, SizeKeyword::CalcSize(inner))
@@ -1390,6 +1399,16 @@ fn resolve_calc_size(spec: &SpecCalcSize, ctx: &Ctx) -> (LengthPercentageAuto, S
         SpecCalcSizeBasis::MaxContent => resolve_calc_size_kw(spec, CalcSizeBasis::MaxContent, ctx),
         SpecCalcSizeBasis::FitContent => resolve_calc_size_kw(spec, CalcSizeBasis::FitContent, ctx),
         SpecCalcSizeBasis::Stretch => resolve_calc_size_kw(spec, CalcSizeBasis::Stretch, ctx),
+        SpecCalcSizeBasis::Any => {
+            let calc = resolve_units_scalc(&spec.calc, ctx);
+            (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::CalcSize(Arc::new(CalcSize {
+                    basis: CalcSizeBasis::Any,
+                    calc,
+                })),
+            )
+        }
     }
 }
 

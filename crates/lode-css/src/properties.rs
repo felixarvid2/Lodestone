@@ -692,6 +692,7 @@ pub(crate) enum SpecCalcSizeBasis {
     MaxContent,
     FitContent,
     Stretch,
+    Any,
     Length(Lp),
     CalcSize(Box<SpecCalcSize>),
 }
@@ -739,12 +740,17 @@ fn parse_calc_size(toks: &[Token], block: bool, depth: usize) -> Option<SpecCalc
             "max-content" => SpecCalcSizeBasis::MaxContent,
             "fit-content" => SpecCalcSizeBasis::FitContent,
             "stretch" if block => SpecCalcSizeBasis::Stretch,
+            "any" => SpecCalcSizeBasis::Any,
             _ => SpecCalcSizeBasis::Length(parse_lp(basis_toks, false)?),
         }
     } else {
         SpecCalcSizeBasis::Length(parse_lp(basis_toks, false)?)
     };
     let calc = crate::calc::parse_calc_size_sum(calc_toks)?;
+    // `any` cannot use the `size` keyword in its calculation.
+    if matches!(basis, SpecCalcSizeBasis::Any) && calc.has_size() {
+        return None;
+    }
     Some(SpecCalcSize { basis, calc })
 }
 

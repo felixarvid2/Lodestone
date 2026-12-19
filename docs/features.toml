@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-18"
+updated = "2026-12-19"
 
 [[category]]
 name = "HTML parsing"
@@ -151,7 +151,7 @@ demo = "boxmodel"
 [[category.feature]]
 name = "`calc-size()` and `interpolate-size`"
 status = "partial"
-note = "`calc-size(<basis>, <calc>)` in width, height and their min-/max- forms (and the logical size properties), with `size` in the calculation standing for the basis: `auto`, `min-content`, `max-content`, `fit-content`, `<length-percentage>`, a nested `calc-size()` (8 deep) and `stretch` on the block axis. A length basis and a calculation without `size` simplify at computed-value time; keyword bases stay a `calc-size()` and are resolved in block layout against the content, available width or stretch-fit size. Percentages resolve against the property's percentage basis and `size` against the basis. `interpolate-size: numeric-only | allow-keywords` (inherited) is parsed, computed and serialized; transitions to and from sizing keywords through `calc-size()` are not implemented yet. Flex, grid, table and replaced boxes treat the keyword bases as `auto` / none, and `stretch` is invalid as a width basis"
+note = "`calc-size(<basis>, <calc>)` in width, height and their min-/max- forms (and the logical size properties), with `size` in the calculation standing for the basis: `auto`, `min-content`, `max-content`, `fit-content`, `<length-percentage>`, a nested `calc-size()` (8 deep), `stretch` on the block axis and `any` (which cannot use `size` in the calculation). A length basis and a calculation without `size` simplify at computed-value time; keyword bases stay a `calc-size()` and are resolved in block layout against the content, available width or stretch-fit size. Percentages resolve against the property's percentage basis and `size` against the basis. `interpolate-size: numeric-only | allow-keywords` (inherited) is parsed, computed and serialized. Transitions interpolate a `<length-percentage>` and a sizing keyword (`auto`, `min-content`, `max-content`, `fit-content`, or `stretch` on the block axis) through `calc-size()` when the after-change style has `allow-keywords`, and a `calc-size()` with a length-percentage or compatible keyword regardless of `interpolate-size`; different keywords stay discrete. Preparation folds nested bases, substitutes length bases as `any` and de-percentifies percentage bases to `100%`; bounded or `round()`-like calculations and `fit-content()` / `stretch()` keyword values are discrete. Flex, grid, table and replaced boxes treat the keyword bases as `auto` / none, and `stretch` is invalid as a width basis"
 demo = "boxmodel"
 
 [[category.feature]]
