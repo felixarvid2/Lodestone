@@ -602,6 +602,7 @@ fn indexeddb_upgrades_indexes_cursors_abort_and_origin_lifetime() {
  };
  req.onsuccess=()=>{
    const db=req.result;console.log(db.version,db.objectStoreNames.contains("items"));
+   db.onversionchange=()=>db.close();
    const tx=db.transaction("items"),s=tx.objectStore("items");
    s.index("tags").count("b").onsuccess=e=>console.log(e.target.result);
    s.index("name").get("first").onsuccess=e=>console.log(e.target.result.id,e.target.result.data.get("k"));
@@ -1227,6 +1228,93 @@ open.onerror=()=>console.log(open.error.name);
             "SyntaxError ConstraintError",
             "TransactionInactiveError TransactionInactiveError 0",
             "AbortError",
+        ],
+    );
+}
+
+#[test]
+fn part_30_against_chromium() {
+    check_handles(
+        include_str!("../../../tests/compat/part30.js"),
+        &[
+            "pass patterns",
+            "pass namespaces",
+            "pass bodies",
+            "pass iteration",
+            "pass versions",
+        ],
+    );
+}
+
+#[test]
+fn blocked_upgrade_preserves_order_but_allows_old_writes_and_other_databases() {
+    check_handles(
+        r#"
+const first=indexedDB.open("queue");
+first.onupgradeneeded=()=>first.result.createObjectStore("rows");
+first.onsuccess=()=>{
+    const old=first.result, upgrade=indexedDB.open("queue",2);
+    const later=indexedDB.open("queue",1);
+    old.onversionchange=e=>console.log("change",e.oldVersion,e.newVersion);
+    upgrade.onblocked=e=>{
+        console.log("blocked",e.oldVersion,e.newVersion,attempt(()=>upgrade.result));
+        const other=indexedDB.open("other");
+        other.onsuccess=()=>{
+            other.result.close();
+            const t=old.transaction("rows","readwrite");
+            t.objectStore("rows").put("committed",1);
+            old.close();
+            console.log("other",attempt(()=>old.transaction("rows")));
+            t.oncomplete=()=>console.log("complete");
+        };
+    };
+    upgrade.onupgradeneeded=()=>{
+        upgrade.transaction.objectStore("rows").get(1).onsuccess=e=>console.log(e.target.result);
+    };
+    upgrade.onsuccess=()=>{console.log("opened",upgrade.result.version);upgrade.result.close()};
+    later.onerror=()=>console.log(later.error.name);
+};
+"#,
+        &[
+            "change 1 2",
+            "blocked 1 2 InvalidStateError",
+            "other InvalidStateError",
+            "complete",
+            "committed",
+            "opened 2",
+            "VersionError",
+        ],
+    );
+}
+
+#[test]
+fn blocked_delete_resumes_once_and_connections_release_their_quota() {
+    check_handles(
+        r#"
+const live=[];
+function add(){
+    const q=indexedDB.open("held","1");
+    q.onsuccess=()=>{live.push(q.result);add()};
+    q.onerror=()=>{
+        console.log("limit",live.length,q.error.name);
+        for(let i=1;i<live.length;i++)live[i].close();
+        const del=indexedDB.deleteDatabase("held"),next=indexedDB.open("held");
+        del.onblocked=e=>{
+            console.log("blocked",e.oldVersion,e.newVersion);
+            live[0].close();live[0].close();
+        };
+        del.onsuccess=e=>console.log("deleted",e.oldVersion,e.newVersion);
+        next.onupgradeneeded=e=>console.log("fresh",e.oldVersion,e.newVersion);
+        next.onsuccess=()=>next.result.close();
+    };
+}
+add();
+"#,
+        &[
+            "limit 64 QuotaExceededError",
+            "blocked 1 null",
+            "deleted 1 null",
+            "fresh 0 1",
         ],
     );
 }

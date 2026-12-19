@@ -1042,6 +1042,12 @@ A consumed buffered body keeps a closed, disturbed stream, even on first access 
 reading. Local buffered reads leave it unlocked. A null body still has no stream.
 An explicit replacement body can be supplied for a request with a locked or used
 body. An attempt to inherit that body fails before transport.
+For a usable body, `new Request(original)` moves the existing stream to the new request.
+The original exposes a distinct locked, disturbed stream. Fetch also locks any saved view
+of the uploaded buffer. A clone keeps two independently readable bodies.
+Readable stream iterators serialize `next()` and `return()`. Returning waits for earlier
+reads, starts cancellation unless `preventCancel` is set and releases the reader before
+waiting for cancellation to settle.
 Constructed responses support `Response.json`, `Response.redirect` and `Response.error`.
 An HTTP error status resolves normally. A network or access failure rejects with TypeError.
 
@@ -1511,12 +1517,16 @@ Algorithm and usage snapshots are frozen. JWK export returns its own usage array
 
 URLPattern supports URL and dictionary inputs, named, optional, repeated and wildcard
 groups, case folding and bounded regular expressions in the regex-lite subset. The URL
-constructor canonicalizes URL inputs. Full URLPattern canonicalization and JavaScript
-regular expression extensions are outside this subset.
+constructor canonicalizes URL inputs. Fixed parts of patterns and dictionary inputs use
+URL component encoding, including IDNA hosts, numeric ports and path normalization.
+Parameter names and regular expressions keep their spelling. Full canonicalization of
+opaque URLs and JavaScript regular expression extensions remain outside this subset.
 
 DOMParser builds inert XMLDocument trees for XML, XHTML and SVG MIME types. XMLSerializer
 keeps qualified names and uses the existing HTML serializer for HTML. XML creation accepts
-a namespace and a qualified name. Doctype import is unsupported. ARIA strings reflect
+a namespace and a qualified name. Node namespace queries use the current document
+element or element ancestry. Fragments and doctypes have no namespace context.
+Doctype import is unsupported. ARIA strings reflect
 nullable attributes. Reference lists use the same tree and internals provide separate defaults.
 
 Typed OM installs on first use of a unit factory, typed value or style map. Numeric
@@ -1539,7 +1549,11 @@ ranges, cursors and scoped transactions use the part 22 structured clone codec. 
 serialized in the realm's microtask queue. Returning false from a request's onerror
 handler cancels the error's default abort action. An abort rolls back schema and record edits.
 Concurrent writes from different realms use revision checks and the stale writer aborts.
-Cross-connection blocked/versionchange coordination and durable persistence are unsupported.
+In one realm, upgrades and deletions dispatch `versionchange` to open connections.
+If connections remain, the request fires `blocked` once. It resumes after they close and
+pending transactions finish. Requests for the same database keep their order. Other
+databases can proceed during the wait. Call `close()` to release a connection.
+Cross-realm notifications and durable persistence remain unsupported.
 
 ### Canvas paths and inline vector images
 

@@ -4648,3 +4648,16 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   choose (overrides applied), falling back to the monochrome glyph when a face has no COLR table.
   Bundle a small test font with a COLR v0 glyph. Pixel tests for the normal palette, a named
   palette with an override, and `currentColor` layers (palette index 0xFFFF).
+
+## JavaScript and web compatibility, part 30 (Astra)
+
+- [x] (claimed: claude) Canonicalize fixed URLPattern components alongside named groups,
+  wildcards and expressions. Test IDNA, escaping, numeric ports and encoded size limits.
+- [x] (claimed: claude) Coordinate IndexedDB upgrades and deletions in the same realm.
+  Test versionchange, blocked, close with pending writes and independent database queues.
+- [x] (claimed: claude) Transfer Fetch request bodies and serialize async stream iteration.
+  Test saved stream identity, cancellation, reentrant option getters and pending reads.
+- [x] (claimed: claude) Install namespace queries on Node for HTML and inert XML trees.
+  Cover documents, moved nodes, prefix aliases and default namespace resets.
+- [x] (claimed: claude) Run shared JavaScript probes in Lodestone and Chromium.
+  See [Engine testing](../ENGINE_TESTING.md) for reproduction.

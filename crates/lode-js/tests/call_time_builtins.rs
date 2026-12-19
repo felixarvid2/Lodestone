@@ -1017,6 +1017,7 @@ fn indexeddb_requests_transactions_and_snapshots_stay_private() {
                     const check=db.transaction("records");
                     check.objectStore("records").count().onsuccess=e=>report+=":"+e.target.result;
                     check.oncomplete=()=>{
+                        db.close();
                         indexedDB.deleteDatabase("private").onsuccess=e=>{
                             __rec.stop();report+=":"+e.oldVersion;
                         };

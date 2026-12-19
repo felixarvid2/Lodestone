@@ -81,9 +81,19 @@
     });
     share(E,"namespaceURI",{__proto__:null,get(){return op("uri",this)}});
     share(E,"prefix",{__proto__:null,get(){return op("prefix",this)}});
-    method(E,"lookupNamespaceURI",function(prefix){
-        op("element",this);
-        return op("lookup",this,string(prefix??""));
+    function lookup(node,count,value,kind){
+        C.kind(node);
+        if(!count)throw new Invalid("Expected namespace argument");
+        return op(kind,node,string(value??""));
+    }
+    method(C.node,"lookupNamespaceURI",function(prefix){
+        return lookup(this,arguments.length,prefix,"lookup");
+    });
+    method(C.node,"lookupPrefix",function(ns){
+        return lookup(this,arguments.length,ns,"lookupPrefix");
+    });
+    method(C.node,"isDefaultNamespace",function(ns){
+        return lookup(this,arguments.length,ns,"defaultNamespace");
     });
     method(E,"hasAttributeNS",function(ns,local){
         op("element",this);

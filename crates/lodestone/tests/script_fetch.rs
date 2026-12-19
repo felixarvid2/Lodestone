@@ -2870,11 +2870,11 @@ fn buffered_request_checks_body_again_after_option_conversion_and_before_transpo
                 reader.releaseLock();
                 const view=c.body, copy=new Request(c);
                 console.log(failure1,await read,failure2,await b.text(),c.bodyUsed,
-                    c.body===view,(await view.getReader().read()).done,await copy.text());
+                    c.body!==view,c.body.locked,copy.body===view,await copy.text());
             })().catch(e=>console.log(e.name,e.message));
         "#,
         );
-        assert_eq!(out, ["TypeError old TypeError old true true true old"]);
+        assert_eq!(out, ["TypeError old TypeError old true true true true old"]);
         assert_eq!(mock.calls().len(), 1);
     });
 }
@@ -3159,5 +3159,66 @@ fn signal_handler_replacement_during_dispatch_and_quota_failure_are_atomic() {
         "#,
         );
         assert_eq!(log, ["QuotaExceededError,true,current"]);
+    });
+}
+
+#[test]
+fn transferring_a_request_is_atomic_during_option_conversion_and_cancellation() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+        (async()=>{
+            let moved,reason;
+            const source=new ReadableStream({cancel(e){reason=e}});
+            const r=new Request("/send",{method:"POST",body:source,duplex:"half"});
+            try{new Request(r,{get method(){moved=new Request(r);return "POST"}})}
+            catch(e){console.log(e.name,r.bodyUsed,r.body.locked,moved.body===source)}
+            await moved.body.cancel("stop");
+            console.log(reason,moved.bodyUsed);
+            const bytes=new Request("/send",{method:"POST",body:"x"});
+            const before=bytes.body;
+            const second=new Request(bytes),third=new Request(second);
+            console.log(third.body===before,bytes.body.locked,second.body.locked,
+                (await before.getReader().read()).value[0],third.bodyUsed);
+            const late=new ReadableStream();
+            let hold;
+            try{new Request("/send",{body:late,duplex:"half",get method(){
+                hold=late.getReader();return "POST";
+            }})}catch(e){console.log(e.name)}
+            hold.releaseLock();
+        })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            out,
+            [
+                "TypeError true true true",
+                "stop true",
+                "true true true 120 true",
+                "TypeError"
+            ]
+        );
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn fetching_a_buffered_request_locks_the_saved_stream_too() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/send", 200, &[], b"ok");
+        let out = run(
+            &mut v,
+            r#"
+            const r=new Request("/send",{method:"POST",body:"x"}),saved=r.body;
+            const pending=fetch(r),locked=saved.locked;
+            pending.then(response=>response.text()).then(text=>
+                console.log(text,locked,saved.locked,r.body.locked,r.body!==saved,r.bodyUsed));
+        "#,
+        );
+        assert_eq!(out, ["ok true true true true true"]);
+        assert_eq!(mock.calls().len(), 2);
     });
 }
