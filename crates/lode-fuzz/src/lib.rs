@@ -596,6 +596,7 @@ letter-spacing 20ms steps(3), visibility 30ms, margin-left 15ms ease-in }
 div::before, p::after, li::marker { content: 'x'; transition: color 30ms linear, \
 letter-spacing 20ms steps(3), opacity 25ms 5ms, width 20ms }
 .a::before, .a::after, .a::marker { color: blue; letter-spacing: 2px; opacity: .5 }
+li.c::marker { display: none; transition: display 30ms allow-discrete, color 25ms }
 .b::before, .b::marker { content: none } .c::after { display: none } #a::before { width: 9px }
 .c.a::after { opacity: 0; transition: display 30ms allow-discrete, opacity 25ms }
 @starting-style { div, p { color: red; opacity: .1 } div::before, li::marker { letter-spacing: \

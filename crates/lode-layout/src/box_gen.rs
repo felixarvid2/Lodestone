@@ -1186,6 +1186,11 @@ impl Builder<'_> {
         ordinal: i32,
     ) -> Option<(MarkerSpec, Option<SharedStyle>)> {
         let pseudo = self.styles.pseudo_shared(el, PseudoElement::Marker);
+        // Keep the marker style for transitions and computed style. A hidden
+        // marker suppresses the default bullet and list image as well as text.
+        if pseudo.is_some_and(|m| m.display == Display::None) {
+            return None;
+        }
         let image = pseudo.and_then(|m| m.content_image()).or_else(|| {
             pseudo
                 .is_none_or(|m| m.content.is_none())

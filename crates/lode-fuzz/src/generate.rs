@@ -1815,6 +1815,7 @@ visibility 30ms, margin-left 15ms }
 color: blue; letter-spacing: 3px } }
 span { @starting-style { letter-spacing: 3px; padding: 2px } }
 .none { transition: display 30ms allow-discrete, opacity 25ms }
+li.low::marker { display:none; transition: display 30ms allow-discrete, color 25ms }
 .bef.op0::before, .aft.op0::after { display: none; opacity: 0; transition: display 30ms \
 allow-discrete, opacity 25ms }
 .ovh { content-visibility: hidden; transition: content-visibility 30ms allow-discrete, width 40ms }
