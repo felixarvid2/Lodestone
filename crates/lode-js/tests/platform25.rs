@@ -389,6 +389,22 @@ fn form_collections_brand_before_coercion_and_skip_non_radios() {
 }
 
 #[test]
+fn web37_offscreen_dimension_range() {
+    check(
+        r###"
+throws("TypeError",()=>new OffscreenCanvas(2));
+const o=new OffscreenCanvas(4.5,2);
+for(const n of [NaN,Infinity,-1,2**32+1]){
+    throws("TypeError",()=>new OffscreenCanvas(n,1));
+    throws("TypeError",()=>{o.height=n});
+}
+throws("QuotaExceededError",()=>{o.width=16385});
+ok(o.width===4&&o.height===2,"atomic resize");
+"###,
+    );
+}
+
+#[test]
 fn specialized_collections_keep_their_own_receiver_on_symbol_lookups() {
     check(
         r###"
