@@ -57,6 +57,23 @@
     });
     each([input,area,select],p=>reflected(p,"required",true));
     each([input,select],p=>reflected(p,"multiple",true));
+    function dimension(p,name,fallback){
+        prop(p,name,function(){
+            const raw=get(this,name);
+            if(raw===null)return fallback;
+            const m=P.regexpExec(/^[\t\n\f\r ]*\+?([0-9]+)/,raw);
+            const n=m?+m[1]:0;
+            return n>0&&n<=2147483647?n:fallback;
+        },function(value){
+            const n=value>>>0;
+            if(p===input&&!n)throw new P.DOMException("Invalid input size","IndexSizeError");
+            set(this,name,n);
+        });
+    }
+    dimension(input,"size",20);
+    dimension(select,"size",0);
+    dimension(area,"rows",2);
+    dimension(area,"cols",20);
     reflected(button,"value");
     reflected(form,"name");
     reflected(form,"target");
