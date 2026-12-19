@@ -184,6 +184,23 @@ ok(await locks.request("x",fn,l=>l.mode)==="shared","callable");
 }
 
 #[test]
+fn web35_media_rate_state() {
+    check(
+        r###"
+const v=d.createElement("video"),audio=new Audio();
+ok(v.playbackRate===1&&v.defaultPlaybackRate===1&&v.preservesPitch,"defaults");
+let events=0;
+v.addEventListener("ratechange",()=>++events);
+v.playbackRate=1.5;v.playbackRate="1.5";v.defaultPlaybackRate=2;v.preservesPitch=0;
+throws("TypeError",()=>v.playbackRate=Infinity);
+ok(!events&&v.playbackRate===1.5&&v.defaultPlaybackRate===2&&!v.preservesPitch,"state");
+await 0;
+ok(events===2&&audio.playbackRate===1&&audio.preservesPitch&&v.paused,"events");
+"###,
+    );
+}
+
+#[test]
 fn unsupported_media_and_inline_webvtt() {
     check(
         r###"
