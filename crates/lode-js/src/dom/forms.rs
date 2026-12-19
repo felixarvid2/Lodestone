@@ -657,6 +657,8 @@ pub(super) fn install(
     surface.extend([
         (option, "defaultSelected", RW),
         (area, "type", RO),
+        (input, "alt", RW),
+        (input, "src", RW),
         (select, "type", RO),
         (form, "length", RO),
         (input, "type", RW),

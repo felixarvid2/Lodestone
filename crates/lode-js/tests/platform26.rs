@@ -176,6 +176,23 @@ fn inert_parsing_and_xml_serialization_of_html() {
     );
 }
 #[test]
+fn web37_input_image_reflection() {
+    check(
+        r###"
+const button=d.createElement("input");button.type="image";
+ok(button.alt===""&&button.src==="","defaults");
+button.alt="Send";button.src="https://example.org/a/../b";
+ok(button.getAttribute("alt")==="Send"&&button.getAttribute("src")==="https://example.org/a/../b","attributes");
+ok(button.src==="https://example.org/b","resolved");
+button.setAttribute("alt","Next");button.removeAttribute("src");
+ok(button.alt==="Next"&&button.src==="","live");
+throws("TypeError",()=>{button.src=Symbol()});
+throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"src").get.call(a));
+"###,
+    );
+}
+
+#[test]
 fn byte_stream_controller_and_readers() {
     check(
         r###"

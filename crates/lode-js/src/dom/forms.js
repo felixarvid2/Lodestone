@@ -128,6 +128,12 @@
     prop(option,"defaultSelected",function () { return has(this,"selected"); },
         function (value) { toggle(this,"selected",!!value); });
     prop(area,"type",() => "textarea");
+    reflected(input,"alt");
+    prop(input,"src",function(){
+        const raw=get(this,"src");
+        if(raw===null)return "";
+        try{return C.href(new C.URL(raw,C.base(this)))}catch{return raw}
+    },function(value){set(this,"src",P.wellFormed(domString(value)))});
     prop(select,"type",function () { return has(this,"multiple") ? "select-multiple" : "select-one"; });
     // The specialized options and elements objects are installed by elements.js.
     prop(form,"length",function () { return count(this); });
