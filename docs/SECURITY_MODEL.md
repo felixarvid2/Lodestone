@@ -295,21 +295,24 @@ In place or being built:
     ancestors (no container found: the viewport) and add no budget of their own. Style + layout
     runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a document without `@container`
     rules or `cq` units), so the work is at most four times that of one pass.
-  - Anchor positioning (`anchor-name`, `position-anchor`, `anchor-scope`): `anchor-name` and
+  - Anchor positioning (`anchor-name`, `position-anchor`, `anchor-scope`, `position-area`): `anchor-name` and
     `anchor-scope` take at most `lode_css::MAX_ANCHOR_NAMES` (16) comma-separated
     `<dashed-ident>` names of at most `MAX_ANCHOR_NAME_BYTES` (256) bytes each; a longer list
     or name makes the declaration invalid, so no names are stored. The token count is checked
     before splitting at commas (at most 31 tokens for a valid list), so the work is linear in
     the declaration and bounded by allocation for the names stored. `position-anchor` takes one
-    name (at most 256 bytes). `anchor()` (in an inset property) and `anchor-size()` (in a
-    sizing or margin property) are resolved by layout only for an absolutely or fixed
+    name (at most 256 bytes). `position-area` takes at most two keywords (the token count is
+    checked before parsing) and no allocation. `anchor()` (in an inset property),
+    `anchor-size()` (in a sizing or margin property) and `position-area` (on a positioned
+    box with a default anchor) are resolved by layout only for an absolutely or fixed
     positioned box; each takes one optional name (at most 256 bytes) and a `<length-percentage>`
     fallback. The anchor index of a containing block is built only when such a box is resolved,
     indexes at most `MAX_ANCHOR_BOXES` (16 384) element boxes and at most `MAX_ANCHOR_ENTRIES`
     (1 024) anchors, and one layout pass spends at most `MAX_ANCHOR_WORK` (1 048 576) box and
     ancestor steps across all anchor lookups; an exhausted budget makes the lookup use its
     fallback. Resolving an `anchor-size()` value copies the box's style once (it is not resolved
-    recursively) and shares the same index and budget. The ancestor walks of a lookup (the DOM
+    recursively) and shares the same index and budget; `position-area` uses the same index
+    and lookup budget. The ancestor walks of a lookup (the DOM
     parents of the anchor and positioned element, the `anchor-scope` ancestors of both, and the
     containing-block chain) each stop after `MAX_ANCHOR_DOM` (1 024) DOM steps or
     `MAX_ANCHOR_CHAIN` (256) chain boxes, and the scope checks spend the same

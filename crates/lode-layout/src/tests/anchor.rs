@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use lode_css::{
-    AnchorFunction, AnchorScope, AnchorSide, AnchorSize, AnchorSizeFunction, Direction, WritingMode,
+    AlignItems, AnchorFunction, AnchorScope, AnchorSide, AnchorSize, AnchorSizeFunction, Direction,
+    PositionArea, PositionAreaAxis as PA, WritingMode,
 };
 
 use super::*;
@@ -780,4 +781,250 @@ fn anchor_size_respects_anchor_scope() {
     assert_eq!(rect(&tree, in_scope).width, 10.0);
     // A sibling outside the scope cannot match it: the fallback 7 px applies.
     assert_eq!(rect(&tree, outside).width, 7.0);
+}
+
+// ---------- position-area (CSS Anchor Positioning 1 §3.1) ----------
+
+/// The border box of a 10 x 10 absolutely positioned box with `position-anchor: --a`
+/// and `position_area`, in the 200 x 100 containing block whose anchor `#a` covers
+/// x 20..60, y 30..50.
+fn area_rect(cb: &ComputedStyle, style: impl FnOnce(&mut ComputedStyle)) -> Rect {
+    let mut s = ComputedStyle {
+        position: Position::Absolute,
+        width: px(10.0),
+        height: px(10.0),
+        position_anchor: Some(Arc::from("--a")),
+        ..block()
+    };
+    style(&mut s);
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(body, "div", cb.clone());
+    d.el(c, "div", anchor_style());
+    let t = d.el(c, "div", s);
+    let tree = d.layout();
+    rect(&tree, t)
+}
+
+fn area(a: PositionArea) -> Rect {
+    area_rect(&relative_cb(), |s| s.position_area = a)
+}
+
+#[test]
+fn position_area_physical_keywords_select_the_grid_tracks() {
+    // Grid lines: x 0, 20, 60, 200 and y 0, 30, 50, 100.
+    let physical = |h, v| PositionArea::Physical {
+        horizontal: h,
+        vertical: v,
+    };
+    // `top left`: area (0..20, 0..30); the default alignment is towards the anchor
+    // (end of both tracks), so the 10 x 10 box sits at (10, 20).
+    let r = area(physical(PA::Left, PA::Top));
+    assert_eq!((r.x, r.y, r.width, r.height), (10.0, 20.0, 10.0, 10.0));
+    // `bottom right`: area (60..200, 50..100), aligned to its start (60, 50).
+    let r = area(physical(PA::Right, PA::Bottom));
+    assert_eq!((r.x, r.y), (60.0, 50.0));
+    // `center center`: the anchor box (20..60, 30..50), centred: (35, 35).
+    let r = area(physical(PA::Center, PA::Center));
+    assert_eq!((r.x, r.y), (35.0, 35.0));
+    // `top` spans the horizontal axis (span-all) and centres over the anchor box
+    // (anchor-center): x = 40 - 5.
+    let r = area(physical(PA::SpanAll, PA::Top));
+    assert_eq!((r.x, r.y), (35.0, 20.0));
+    let r = area(physical(PA::Left, PA::SpanAll));
+    assert_eq!((r.x, r.y), (10.0, 35.0));
+    let r = area(physical(PA::Center, PA::SpanAll));
+    assert_eq!((r.x, r.y), (35.0, 35.0));
+    let r = area(physical(PA::SpanAll, PA::Center));
+    assert_eq!((r.x, r.y), (35.0, 35.0));
+}
+
+#[test]
+fn position_area_spans_include_the_center_track() {
+    let physical = |h, v| PositionArea::Physical {
+        horizontal: h,
+        vertical: v,
+    };
+    // `span-left`: x 0..60, y centre 30..50; aligned to the end (50, 35).
+    let r = area(physical(PA::SpanLeft, PA::Center));
+    assert_eq!((r.x, r.y), (50.0, 35.0));
+    // `span-right`: x 20..200, y centre; aligned to the start (20, 35).
+    let r = area(physical(PA::SpanRight, PA::Center));
+    assert_eq!((r.x, r.y), (20.0, 35.0));
+    // `span-top`: y 0..50, x centre; aligned to the end (35, 40).
+    let r = area(physical(PA::Center, PA::SpanTop));
+    assert_eq!((r.x, r.y), (35.0, 40.0));
+    // `span-bottom`: y 30..100, x centre; aligned to the start (35, 30).
+    let r = area(physical(PA::Center, PA::SpanBottom));
+    assert_eq!((r.x, r.y), (35.0, 30.0));
+    // `span-all`: the whole grid (0..200, 0..100); `anchor-center` places the box
+    // over the anchor box's centre (40, 40).
+    let r = area(physical(PA::SpanAll, PA::SpanAll));
+    assert_eq!((r.x, r.y), (35.0, 35.0));
+}
+
+#[test]
+fn position_area_logical_keywords_use_the_containing_blocks_writing_mode() {
+    // In horizontal-tb rtl the inline axis starts on the right: grid x tracks are
+    // start 60..200, centre 20..60, end 0..20; the block axis starts at the top.
+    let cb = ComputedStyle {
+        writing_mode: WritingMode::HorizontalTb,
+        direction: Direction::Rtl,
+        ..relative_cb()
+    };
+    let logical = |b, i| PositionArea::Logical {
+        block: b,
+        inline: i,
+    };
+    // `start start`: block-start top (aligned end: y 20), inline-start right
+    // (aligned end, which is the left edge of 60..200: x 60).
+    let r = area_rect(&cb, |s| s.position_area = logical(PA::Start, PA::Start));
+    assert_eq!((r.x, r.y), (60.0, 20.0));
+    // `block-end inline-start`: bottom track (aligned start: y 50), right track
+    // (x 60).
+    let r = area_rect(&cb, |s| s.position_area = logical(PA::End, PA::Start));
+    assert_eq!((r.x, r.y), (60.0, 50.0));
+    // `inline-end` alone spans the block axis: the end track (0..20) is aligned
+    // towards its start (rtl: the right edge, x 10), and spanning all three
+    // block tracks centres over the anchor box (y 40 - 5).
+    let r = area_rect(&cb, |s| {
+        s.position_area = PositionArea::Logical {
+            block: PA::SpanAll,
+            inline: PA::End,
+        }
+    });
+    assert_eq!((r.x, r.y), (10.0, 35.0));
+}
+
+#[test]
+fn position_area_x_and_self_keywords_follow_their_writing_modes() {
+    // Containing block vertical-lr/ltr: the block axis is left to right, the inline
+    // axis top to bottom. x-start is block-start (left); y-start is inline-start (top).
+    let cb = ComputedStyle {
+        writing_mode: WritingMode::VerticalLr,
+        direction: Direction::Ltr,
+        ..relative_cb()
+    };
+    // `x-start y-start`: left track 0..20 (aligned end: x 10), top track 0..30
+    // (aligned end: y 20).
+    let r = area_rect(&cb, |s| {
+        s.position_area = PositionArea::Physical {
+            horizontal: PA::XStart,
+            vertical: PA::YStart,
+        }
+    });
+    assert_eq!((r.x, r.y), (10.0, 20.0));
+    // The positioned box is horizontal-tb/ltr: its own block start is top, inline
+    // start is left; `self start` (short self) selects top-left in its own axes,
+    // mapped to the containing block's tracks: vertical top 0..30 -> y 20,
+    // horizontal left 0..20 -> x 10.
+    let own = |s: &mut ComputedStyle| {
+        s.writing_mode = WritingMode::HorizontalTb;
+        s.direction = Direction::Ltr;
+        s.position_area = PositionArea::SelfLogical {
+            block: PA::Start,
+            inline: PA::Start,
+        };
+    };
+    let r = area_rect(&cb, own);
+    assert_eq!((r.x, r.y), (10.0, 20.0));
+    // Own vertical-rl: inline-start is top, block-start is right. In the
+    // containing block (vertical-lr/ltr), right is block-end (aligned start:
+    // x 60), top is inline-start (aligned end: y 20).
+    let r = area_rect(&cb, |s| {
+        s.writing_mode = WritingMode::VerticalRl;
+        s.direction = Direction::Ltr;
+        s.position_area = PositionArea::SelfLogical {
+            block: PA::Start,
+            inline: PA::Start,
+        };
+    });
+    assert_eq!((r.x, r.y), (60.0, 20.0));
+}
+
+#[test]
+fn position_area_insets_shrink_the_alignment_area() {
+    // `center center` area (20..60, 30..50); insets left 2, right 3, top 1, bottom 4
+    // leave (22..57, 31..46); the 10 x 10 box is centred: x 22 + 12.5, y 31 + 2.5.
+    let r = area_rect(&relative_cb(), |s| {
+        s.position_area = PositionArea::Physical {
+            horizontal: PA::Center,
+            vertical: PA::Center,
+        };
+        s.inset = Edges {
+            top: px(1.0),
+            right: px(3.0),
+            bottom: px(4.0),
+            left: px(2.0),
+        };
+    });
+    assert_eq!((r.x, r.y), (34.5, 33.5));
+    // `top left` with `justify-self: start` and `align-self: start` in its area
+    // (0..20, 0..30): (0, 0).
+    let r = area_rect(&relative_cb(), |s| {
+        s.position_area = PositionArea::Physical {
+            horizontal: PA::Left,
+            vertical: PA::Top,
+        };
+        s.justify_self = Some(AlignItems::Start);
+        s.align_self = Some(AlignItems::Start);
+    });
+    assert_eq!((r.x, r.y), (0.0, 0.0));
+    // With only `left: 3` (right auto), the box sits at the left inset; with only
+    // `right: 3`, its right edge is 3 px from the area's right edge.
+    let r = area_rect(&relative_cb(), |s| {
+        s.position_area = PositionArea::Physical {
+            horizontal: PA::Left,
+            vertical: PA::Top,
+        };
+        s.inset.left = px(3.0);
+    });
+    assert_eq!(r.x, 3.0);
+    let r = area_rect(&relative_cb(), |s| {
+        s.position_area = PositionArea::Physical {
+            horizontal: PA::Left,
+            vertical: PA::Top,
+        };
+        s.inset.right = px(3.0);
+    });
+    assert_eq!(r.x, 7.0);
+}
+
+#[test]
+fn position_area_stretch_fills_the_area() {
+    // Auto width and height with `stretch` self-alignment fill the top-left area
+    // (0..20, 0..30).
+    let r = area_rect(&relative_cb(), |s| {
+        s.position_area = PositionArea::Physical {
+            horizontal: PA::Left,
+            vertical: PA::Top,
+        };
+        s.width = AUTO;
+        s.height = AUTO;
+        s.justify_self = Some(AlignItems::Stretch);
+        s.align_self = Some(AlignItems::Stretch);
+    });
+    assert_eq!((r.x, r.y, r.width, r.height), (0.0, 0.0, 20.0, 30.0));
+}
+
+#[test]
+fn position_area_has_no_effect_without_a_default_anchor() {
+    // `position-anchor: auto` has no default anchor: `position-area` has no effect
+    // and the box uses its normal inset placement (left/top 0).
+    let r = area_rect(&relative_cb(), |s| {
+        s.position_area = PositionArea::Physical {
+            horizontal: PA::Right,
+            vertical: PA::Bottom,
+        };
+        s.position_anchor = None;
+        s.inset = Edges {
+            top: AUTO,
+            right: AUTO,
+            bottom: AUTO,
+            left: AUTO,
+        };
+    });
+    // Static position after the anchor (which is 40 x 20 at (20, 30), with 30 px
+    // top and 20 px left margins): the box is at the flow position below it.
+    assert_eq!((r.x, r.y), (0.0, 50.0));
 }

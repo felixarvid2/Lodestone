@@ -929,3 +929,180 @@ fn anchor_size_parser_is_bounded() {
         assert_eq!(s.margin.top, LengthPercentageAuto::Px(4.0), "{:.60}", css);
     }
 }
+
+// ---------- position-area (CSS Anchor Positioning 1 §3.1) ----------
+
+/// The computed serialization of `position-area` for `css` (or `None` when invalid,
+/// keeping `none`).
+fn area_value(css: &str) -> String {
+    let s = one(&format!("position-area: {css}"));
+    computed_property_value(&s, "position-area", None).unwrap()
+}
+
+#[test]
+fn position_area_defaults_to_none_and_is_not_inherited() {
+    assert_eq!(one("").position_area, PositionArea::None);
+    assert_eq!(area_value("none"), "none");
+    let (p, c) = pair("position-area: top left", "");
+    assert_eq!(
+        p.position_area,
+        PositionArea::Physical {
+            horizontal: PositionAreaAxis::Left,
+            vertical: PositionAreaAxis::Top,
+        }
+    );
+    assert_eq!(c.position_area, PositionArea::None);
+    let (_, c) = pair("position-area: span-all", "");
+    assert_eq!(area_value("span-all"), "span-all");
+    assert_eq!(c.position_area, PositionArea::None);
+}
+
+#[test]
+fn position_area_serializes_each_keyword_family_as_computed() {
+    // Single keywords: an unambiguous keyword spans the other axis; an ambiguous one
+    // is repeated.
+    for (spec, want) in [
+        ("center", "center"),
+        ("span-all", "span-all"),
+        ("left", "left"),
+        ("top", "top"),
+        ("span-left", "span-left"),
+        ("x-start", "x-start"),
+        ("self-y-end", "self-y-end"),
+        ("block-start", "block-start"),
+        ("inline-end", "inline-end"),
+        ("span-self-block-start", "span-self-block-start"),
+        ("start", "start"),
+        ("end", "end"),
+        ("span-start", "span-start"),
+        ("self-start", "self-start"),
+        ("span-self-end", "span-self-end"),
+    ] {
+        assert_eq!(area_value(spec), want, "{spec}");
+    }
+    // Physical pairs serialize horizontal then vertical, with `span-all` omitted
+    // whenever the other keyword is unambiguous.
+    for (spec, want) in [
+        ("top left", "left top"),
+        ("left top", "left top"),
+        ("bottom right", "right bottom"),
+        ("center left", "left center"),
+        ("left center", "left center"),
+        ("top center", "center top"),
+        ("center top", "center top"),
+        ("x-start y-end", "x-start y-end"),
+        ("y-end x-start", "x-start y-end"),
+        ("left span-all", "left"),
+        ("span-all top", "top"),
+        ("span-x-end span-y-start", "span-x-end span-y-start"),
+        ("self-x-start self-y-end", "self-x-start self-y-end"),
+        ("center span-all", "center span-all"),
+        ("span-all center", "span-all center"),
+        ("span-all span-all", "span-all"),
+        ("center center", "center"),
+    ] {
+        assert_eq!(area_value(spec), want, "{spec}");
+    }
+    // The long logical keywords compute to their short forms; a single long
+    // keyword serializes in its long form.
+    for (spec, want) in [
+        ("block-start inline-start", "start"),
+        ("block-start inline-end", "start end"),
+        ("inline-start block-end", "end start"),
+        ("block-start span-inline-start", "start span-start"),
+        ("block-start center", "start center"),
+        ("center block-start", "start center"),
+        ("inline-start center", "center start"),
+        ("center inline-start", "center start"),
+        ("block-start span-all", "block-start"),
+        ("span-all inline-start", "inline-start"),
+        ("block-start span-all span-all", "block-start"),
+        ("self-block-start self-inline-start", "self-start"),
+        ("self-block-start self-inline-end", "self-start self-end"),
+        ("self-block-start center", "self-start center"),
+        ("center self-inline-start", "center self-start"),
+        ("self-inline-start span-all", "self-inline-start"),
+        ("start start", "start"),
+        ("start end", "start end"),
+        ("end start", "end start"),
+        ("span-start span-end", "span-start span-end"),
+        ("start span-all", "block-start"),
+        ("span-all start", "inline-start"),
+        ("center start", "center start"),
+        ("start center", "start center"),
+        ("self-start self-start", "self-start"),
+        ("self-start self-end", "self-start self-end"),
+        ("span-all self-start", "self-inline-start"),
+        ("self-start span-all", "self-block-start"),
+    ] {
+        // Limited to two keywords: `block-start span-all span-all` is invalid.
+        if spec.split_whitespace().count() > 2 {
+            let s = one("position-area: top; position-area: block-start span-all span-all");
+            assert_eq!(
+                computed_property_value(&s, "position-area", None).as_deref(),
+                Some("top"),
+                "{spec}"
+            );
+        } else {
+            assert_eq!(area_value(spec), want, "{spec}");
+        }
+    }
+}
+
+#[test]
+fn position_area_invalid_values_are_ignored() {
+    for bad in [
+        "",
+        "foobar",
+        "left right",
+        "top bottom",
+        "inline-start inline-end",
+        "block-start block-end",
+        "self-inline-start self-inline-end",
+        "left inline-start",
+        "top block-start",
+        "x-start y-start inline-start",
+        "start end top",
+        "none none",
+        "none start",
+        "top none",
+        "block-start start",
+        "start self-start",
+        "inline-start self-block-start",
+        "left self-x-start",
+        "left left",
+        "x-start span-left",
+        "span-all span-left span-top",
+        "center top left",
+        "1px",
+        "url(top)",
+    ] {
+        let s = one(&format!(
+            "position-area: bottom right; position-area: {bad}"
+        ));
+        assert_eq!(
+            computed_property_value(&s, "position-area", None).as_deref(),
+            Some("right bottom"),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn position_area_parses_through_var_and_is_bounded() {
+    let s = one("--a: top left; position-area: var(--a)");
+    assert_eq!(
+        computed_property_value(&s, "position-area", None).as_deref(),
+        Some("left top")
+    );
+    // A list of many tokens (far more than two keywords) is rejected without
+    // allocation proportional to the input.
+    let long = std::iter::repeat_n("top", 20_000)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let s = one(&format!("position-area: span-all; position-area: {long}"));
+    assert_eq!(
+        computed_property_value(&s, "position-area", None).as_deref(),
+        Some("span-all")
+    );
+}

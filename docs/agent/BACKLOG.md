@@ -4278,9 +4278,22 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   `crates/lode-layout/src/tests/anchor.rs` and `crates/lodestone/tests/anchor_position.rs`;
   `anchor-size()` in inset properties, inside `calc()`/`min()` and as a fallback is not
   supported, and inline anchors are not indexed.
-- [ ] (tag: anchor-5) (after: anchor-4) Anchor positioning, step 5: `position-area`
+- [x] (tag: anchor-5) (after: anchor-4) Anchor positioning, step 5: `position-area`
   The 3x3 grid keywords, spans and logical forms of `position-area`, which set the containing
   block of a positioned box from its anchor. Layout tests for each keyword family.
+  Done: `position-area: none | <position-area>` parses, computes (logical long keywords to
+  their short forms) and serializes the physical, `x-*`/`y-*`, `block`/`inline`,
+  `self-block`/`self-inline` and short logical/self keyword families, rejecting mixed
+  families and two tracks on one axis. Layout finds the default anchor through
+  `position-anchor` and the acceptable-anchor rules, builds the 3x3 grid from the
+  pre-modification containing block and anchor box in the containing block's writing mode,
+  makes the selected region the containing block, resolves auto insets and margins to 0, and
+  applies the area default alignment (centre, anchor-centre over the anchor box, or towards
+  the non-specified side; towards the non-auto inset when only one is auto) and explicit
+  `justify-self`/`align-self` (`stretch` fills auto sizes). Tests in
+  `crates/lode-css/tests/anchor.rs` and `crates/lode-layout/src/tests/anchor.rs`. Not
+  supported: overflow safe-alignment shifting, `anchor-center` in `justify-self`/
+  `align-self`, and implicit anchor elements.
 - [ ] (after: anchor-5) Anchor positioning, step 6: `position-try-fallbacks`
   `flip-block`, `flip-inline`, `flip-start` and `@position-try` rules: the first fallback that
   fits the containing block is used, ordered by `position-try-order`. Tests for a box that flips

@@ -3134,6 +3134,9 @@ pub struct ComputedStyle {
     /// `anchor-scope` (CSS Anchor Positioning 1 §3.3, not inherited): the names scoped to
     /// this element's subtree, and limiting its descendants to anchors in the subtree.
     pub anchor_scope: AnchorScope,
+    /// `position-area` (CSS Anchor Positioning 1 §3.1, not inherited): the region of the
+    /// position-area grid a positioned box is laid out in. `None` for `none`.
+    pub position_area: PositionArea,
 }
 
 /// Longest `<dashed-ident>` of `anchor-name`, `position-anchor` and `anchor-scope`, in bytes.
@@ -3154,6 +3157,69 @@ pub enum AnchorScope {
     All,
     /// A comma-separated list of `<dashed-ident>` names, in source order.
     Names(Vec<Arc<str>>),
+}
+
+/// One axis keyword of a computed `position-area` value (CSS Anchor Positioning 1 §3.1).
+/// Logical keywords are normalized to their short edge names (`Start`, `End`, `SpanStart`,
+/// `SpanEnd`), with `Center` and `SpanAll` shared by all axes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PositionAreaAxis {
+    Start,
+    End,
+    SpanStart,
+    SpanEnd,
+    Center,
+    SpanAll,
+    Left,
+    Right,
+    SpanLeft,
+    SpanRight,
+    XStart,
+    XEnd,
+    SpanXStart,
+    SpanXEnd,
+    SelfXStart,
+    SelfXEnd,
+    SpanSelfXStart,
+    SpanSelfXEnd,
+    Top,
+    Bottom,
+    SpanTop,
+    SpanBottom,
+    YStart,
+    YEnd,
+    SpanYStart,
+    SpanYEnd,
+    SelfYStart,
+    SelfYEnd,
+    SpanSelfYStart,
+    SpanSelfYEnd,
+}
+
+/// `position-area` (CSS Anchor Positioning 1 §3.1): the region of the position-area grid
+/// (the 3×3 grid of the containing block and the default anchor box) that a positioned box
+/// is laid out in. Not inherited.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PositionArea {
+    /// `none`: the property has no effect.
+    #[default]
+    None,
+    /// Physical-axis keywords (including the `x-*`, `y-*` and `self-x-*`/`self-y-*` forms).
+    Physical {
+        horizontal: PositionAreaAxis,
+        vertical: PositionAreaAxis,
+    },
+    /// Logical block/inline keywords, resolved in the containing block's writing mode.
+    Logical {
+        block: PositionAreaAxis,
+        inline: PositionAreaAxis,
+    },
+    /// `self-block-*` / `self-inline-*` keywords, resolved in the positioned box's own
+    /// writing mode.
+    SelfLogical {
+        block: PositionAreaAxis,
+        inline: PositionAreaAxis,
+    },
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -3368,6 +3434,7 @@ impl Default for ComputedStyle {
             anchor_name: Vec::new(),
             position_anchor: None,
             anchor_scope: AnchorScope::None,
+            position_area: PositionArea::None,
         }
     }
 }
