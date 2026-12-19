@@ -162,11 +162,95 @@ fn backdrop_filter_opacity_fades_the_filtered_backdrop_too() {
     assert!(near(px(&f, 80, 80), [154, 27, 27]), "{:?}", px(&f, 80, 80));
 }
 
+/// A red strip 2 px wide at the left edge of the box and blue for the rest of it, green
+/// outside it, and a box with no background and the given `filter` style.
+fn mirror_scene(filter: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         #outside{{position:absolute;left:0;top:0;width:200px;height:200px;background:#0f0}}\
+         #r{{position:absolute;left:50px;top:50px;width:2px;height:60px;background:red}}\
+         #b{{position:absolute;left:52px;top:50px;width:58px;height:60px;background:blue}}\
+         #box{{position:absolute;left:50px;top:50px;width:60px;height:60px;{filter}}}\
+         </style><div id=outside></div><div id=r></div><div id=b></div><div id=box></div>"
+    )
+}
+
 #[test]
-fn invalid_spatial_backdrop_filters_leave_the_backdrop_unfiltered() {
+fn blur_filters_the_backdrop_behind_a_translucent_box() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #l{position:absolute;left:50px;top:50px;width:30px;height:60px;background:red}\
+         #r{position:absolute;left:80px;top:50px;width:30px;height:60px;background:blue}\
+         #box{position:absolute;left:50px;top:50px;width:60px;height:60px;\
+         background:rgba(255,255,255,0.5);backdrop-filter:blur(6px)}\
+         </style><div id=l></div><div id=r></div><div id=box></div>",
+    );
+    // Across the red/blue boundary the backdrop is mixed, then half of white is painted over.
+    assert!(
+        near(px(&f, 80, 80), [188, 128, 196]),
+        "{:?}",
+        px(&f, 80, 80)
+    );
+    assert!(
+        near(px(&f, 76, 80), [219, 128, 164]),
+        "{:?}",
+        px(&f, 76, 80)
+    );
+    // Far from the boundary the backdrop is unchanged by the blur.
+    assert!(
+        near(px(&f, 55, 80), [255, 128, 128]),
+        "{:?}",
+        px(&f, 55, 80)
+    );
+    assert!(
+        near(px(&f, 105, 80), [128, 128, 255]),
+        "{:?}",
+        px(&f, 105, 80)
+    );
+}
+
+#[test]
+fn blur_samples_the_backdrop_with_mirror_at_the_border_box() {
+    let f = render(&mirror_scene("backdrop-filter:blur(4px)"));
+    // The 2 px red strip reflects into the left edge (and blue from inside the box does too),
+    // rather than sampling the green outside the border box or transparent black.
+    assert!(near(px(&f, 50, 80), [96, 0, 159]), "{:?}", px(&f, 50, 80));
+    assert!(near(px(&f, 51, 80), [92, 0, 163]), "{:?}", px(&f, 51, 80));
+    // Outside the box is untouched.
+    assert_eq!(px(&f, 49, 80), [0, 255, 0, 255]);
+}
+
+#[test]
+fn a_list_of_backdrop_functions_applies_in_order() {
+    let f = render(&mirror_scene("backdrop-filter:blur(4px) invert(1)"));
+    // Blur mixes the red strip and blue to (96, 0, 159); invert then gives (159, 255, 96).
+    assert!(near(px(&f, 50, 80), [159, 255, 96]), "{:?}", px(&f, 50, 80));
+    assert!(near(px(&f, 51, 80), [163, 255, 92]), "{:?}", px(&f, 51, 80));
+}
+
+#[test]
+fn drop_shadow_casts_the_backdrop_alpha_below_it() {
+    // The parent backdrop root's surface is opaque only inside its border box (20..60); the
+    // child at 50..90 sticks out past it. Its backdrop image has opaque white at 50..60 and
+    // transparent elsewhere, so its red drop shadow shows to the right at 60..70.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #p{position:absolute;left:20px;top:20px;width:40px;height:40px;\
+         backdrop-filter:grayscale(0)}\
+         #c{position:absolute;left:30px;top:0;width:40px;height:40px;color:red;\
+         backdrop-filter:drop-shadow(10px 0px)}\
+         </style><div id=p><div id=c></div></div>",
+    );
+    assert_eq!(px(&f, 65, 30), [255, 0, 0, 255]);
+    assert_eq!(px(&f, 55, 30), [255, 255, 255, 255]);
+    assert_eq!(px(&f, 85, 30), [255, 255, 255, 255]);
+}
+
+#[test]
+fn invalid_backdrop_filters_leave_the_backdrop_unfiltered() {
     for decl in [
-        "blur(4px)",
-        "drop-shadow(2px 2px)",
+        "blur(-1px)",
+        "drop-shadow(2px 3px -4px)",
         "url(#f)",
         "grayscale(-1)",
     ] {
@@ -185,6 +269,9 @@ fn hostile_backdrop_filters_render() {
         "backdrop-filter:grayscale(1e30)",
         "backdrop-filter:brightness(1e30) contrast(1e30) saturate(1e30)",
         "backdrop-filter:hue-rotate(1e30deg)",
+        "backdrop-filter:blur(1e30px)",
+        "backdrop-filter:drop-shadow(1e30px -1e30px 1e30px red)",
+        "backdrop-filter:blur(4px) drop-shadow(2px 2px 4px red)",
     ] {
         let f = render(&overlay(decl));
         assert_eq!((f.width, f.height), (200, 200), "{decl}");

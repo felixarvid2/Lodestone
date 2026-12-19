@@ -28,8 +28,9 @@
 //! `PushBackdropFilter`/`PopBackdropFilter` (outermost of its groups). The rasterizer paints
 //! the group into an offscreen surface whose inside is first filled, in the box's border box
 //! cut by an anti-aliased mask of `border-radius`, with the backdrop of the surface below
-//! run through the colour functions (Filter Effects 2); the box's background, border and
-//! content then paint over it. The group's opacity fades the whole result and the surface is
+//! run through the filter functions (Filter Effects 2), spatial ones sampling with the mirror
+//! edge mode at the border box; the box's background, border and content then paint over it.
+//! The group's opacity fades the whole result and the surface is
 //! a backdrop root for descendants' backdrop filters; clips outside the group apply to its
 //! result. Hit testing is unaffected.
 //!
@@ -571,8 +572,9 @@ pub enum DisplayItem {
     /// Starts a `backdrop-filter` group (Filter Effects 2 §3): an offscreen surface covering
     /// `bounds` (the content extent and `rect`). Before anything paints into it, the surface is
     /// filled inside `rect`, clipped to the rounded corners `radii`, with the parent surface
-    /// behind it run through `filters` (the per-pixel colour functions; the backdrop root
-    /// image); everything painted until the matching [`DisplayItem::PopBackdropFilter`] then
+    /// behind it run through `filters` (the backdrop root image; spatial filters sample it
+    /// with the mirror edge mode at `rect`); everything painted until the matching
+    /// [`DisplayItem::PopBackdropFilter`] then
     /// paints over that result. `opacity` fades the whole group, filtered backdrop included.
     /// Clips opened before the group apply to its result (and the backdrop is read only within
     /// them). The surface is also a backdrop root: a descendant's `backdrop-filter` samples the
@@ -1387,11 +1389,9 @@ fn is_item_container(b: &lode_layout::LayoutBox) -> bool {
     b.style.is_grid_layout() || matches!(b.style.display, Display::Flex | Display::InlineFlex)
 }
 
-/// The box's `filter` chain with `currentcolor` drop shadows resolved to the box's `color`.
-fn resolved_filters(b: &lode_layout::LayoutBox) -> Vec<FilterFunction> {
-    b.style
-        .filter
-        .iter()
+/// A filter chain with `currentcolor` drop shadows resolved to the box's `color`.
+fn resolved_filters(list: &[FilterFunction], own_color: Color) -> Vec<FilterFunction> {
+    list.iter()
         .map(|f| match *f {
             FilterFunction::DropShadow {
                 offset_x,
@@ -1402,7 +1402,7 @@ fn resolved_filters(b: &lode_layout::LayoutBox) -> Vec<FilterFunction> {
                 offset_x,
                 offset_y,
                 blur,
-                color: Some(color.unwrap_or(b.style.color)),
+                color: Some(color.unwrap_or(own_color)),
             },
             other => other,
         })
@@ -1893,7 +1893,8 @@ fn build_lists(
                     let rect = d.border_box();
                     let radii =
                         CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
-                    out.push_backdrop_filter(rect, radii, b.style.backdrop_filter.clone(), opacity);
+                    let filters = resolved_filters(&b.style.backdrop_filter, b.style.color);
+                    out.push_backdrop_filter(rect, radii, filters, opacity);
                     stack.push(Work::PopBackdropFilter);
                 }
                 let mode = b.style.mix_blend_mode;
@@ -1924,7 +1925,7 @@ fn build_lists(
                 // The filter is innermost: it runs in the box's own coordinates, before the
                 // transform moves the result and the opacity fades it (Filter Effects 1 §2).
                 if !b.style.filter.is_empty() {
-                    out.push_filter(resolved_filters(b));
+                    out.push_filter(resolved_filters(&b.style.filter, b.style.color));
                     stack.push(Work::PopFilter);
                 }
                 paint_head(
@@ -5205,7 +5206,21 @@ impl LayerStack {
                         ok
                     };
                     if copied {
-                        filter::apply(&mut temp, filters, scale);
+                        // Filter Effects 2 §3: the backdrop image is the border box,
+                        // sampled with the mirror edge mode. A tile clipped by an outer
+                        // clip has the border box's missing pixels clamped to its edge.
+                        let bb = d.rounded();
+                        let mirror = [
+                            (
+                                (bb.x0 as i64 - i64::from(region.x0)).min(0),
+                                (bb.x1 as i64 - i64::from(region.x0)).max(i64::from(sw)),
+                            ),
+                            (
+                                (bb.y0 as i64 - i64::from(region.y0)).min(0),
+                                (bb.y1 as i64 - i64::from(region.y0)).max(i64::from(sh)),
+                            ),
+                        ];
+                        filter::apply_backdrop(&mut temp, filters, scale, mirror);
                         if let Some(mut mask) = Mask::new(sw, sh) {
                             let ts = Transform::from_scale(scale, scale)
                                 .pre_translate(-scroll.0, -scroll.1)

@@ -4405,10 +4405,19 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   fades the whole group, hit testing is unaffected, and the backdrop is left unfiltered over
   2^24 pixels or past the frame's filter work budget. Tests in `lode-css` (`tests/css.rs`,
   `computed_value/specified.rs`) and `lodestone/tests/backdrop_filter.rs`.
-- [ ] (after: backdrop) `backdrop-filter`: `blur()` and `drop-shadow()`
+- [x] (after: backdrop) `backdrop-filter`: `blur()` and `drop-shadow()`
   The spatial filter functions in `backdrop-filter`, sampling the backdrop with the edge mode the
   spec gives (mirror at the border box). Pixel tests for `blur()` behind a translucent box and a
   list of functions.
+  Done: `backdrop-filter` accepts `blur()` and `drop-shadow()` with the same caps and computed
+  form as `filter` (still no `url()`); the backdrop image is sampled with the mirror edge
+  mode at the border box (whole-sample mirror, a tile clipped by an outer clip clamped to its
+  edge): `blur()` blurs the premultiplied backdrop and `drop-shadow()` blurs the alpha before
+  offsetting, both through box passes with prefix-sum windows (linear in the pixels, never
+  quadratic in the radius). Tests in `lode-css` (`tests/css.rs`, `computed_value/specified.rs`),
+  `lode-paint` (`filter_tests.rs`) and `lodestone/tests/backdrop_filter.rs` (blur behind a
+  translucent box, mirror at the border box, a list of functions, drop-shadow and hostile
+  values).
 - [ ] `background-blend-mode` (all sixteen separable and non-separable modes): each background
   layer blends with the layers below it and the background colour, never with content behind the
   element. Pixel tests for `multiply`, `screen`, `difference` and `luminosity` against known
