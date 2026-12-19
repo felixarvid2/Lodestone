@@ -707,3 +707,152 @@ fn filter_work_past_the_frame_budget_paints_nothing() {
     assert!(close(at(fit / 2), [0, 255, 255]));
     assert_eq!(at(groups - 1), WHITE_PX, "last group is over the budget");
 }
+
+// ---------- backdrop spatial filters ----------
+
+fn mirror_ref(i: i64, lo: i64, hi: i64, len: usize) -> usize {
+    let n = hi - lo;
+    let p = 2 * n;
+    let mut y = (i - lo).rem_euclid(p);
+    if y >= n {
+        y = p - 1 - y;
+    }
+    (lo + y).clamp(0, len as i64 - 1) as usize
+}
+
+fn brute_blur_mirror(
+    pixels: &[[u8; 4]],
+    w: usize,
+    h: usize,
+    sigma: f32,
+    x: (i64, i64),
+    y: (i64, i64),
+) -> Vec<[u8; 4]> {
+    let mut cur = pixels.to_vec();
+    for r in box_blur_radii(sigma) {
+        if r == 0 {
+            continue;
+        }
+        let n = (2 * r + 1) as u32;
+        let mut next = vec![[0u8; 4]; w * h];
+        for row in 0..h {
+            for col in 0..w {
+                let mut sum = [0u32; 4];
+                for d in -(r as i64)..=(r as i64) {
+                    let sx = mirror_ref(col as i64 + d, x.0, x.1, w);
+                    for (s, v) in sum.iter_mut().zip(cur[row * w + sx]) {
+                        *s += u32::from(v);
+                    }
+                }
+                for (o, s) in next[row * w + col].iter_mut().zip(sum) {
+                    *o = ((s + n / 2) / n) as u8;
+                }
+            }
+        }
+        cur = next;
+        let mut next = vec![[0u8; 4]; w * h];
+        for row in 0..h {
+            for col in 0..w {
+                let mut sum = [0u32; 4];
+                for d in -(r as i64)..=(r as i64) {
+                    let sy = mirror_ref(row as i64 + d, y.0, y.1, h);
+                    for (s, v) in sum.iter_mut().zip(cur[sy * w + col]) {
+                        *s += u32::from(v);
+                    }
+                }
+                for (o, s) in next[row * w + col].iter_mut().zip(sum) {
+                    *o = ((s + n / 2) / n) as u8;
+                }
+            }
+        }
+        cur = next;
+    }
+    cur
+}
+
+#[test]
+fn backdrop_blur_matches_mirrored_box_passes() {
+    let (w, h) = (5usize, 4usize);
+    let pixels: Vec<[u8; 4]> = (0..w * h)
+        .map(|i| {
+            [
+                (i * 37 % 256) as u8,
+                (i * 71 % 256) as u8,
+                (i * 113 % 256) as u8,
+                (i * 19 + 40).min(255) as u8,
+            ]
+        })
+        .collect();
+    for (mirror, sigma) in [
+        ([(0, 5), (0, 4)], 2.0),
+        ([(-2, 7), (0, 4)], 3.0),
+        ([(0, 5), (-1, 6)], 1.0),
+        ([(0, 5), (0, 4)], 9.0),
+    ] {
+        let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+        for (dst, src) in pm.data_mut().chunks_exact_mut(4).zip(&pixels) {
+            dst.copy_from_slice(src);
+        }
+        filter::apply_backdrop(&mut pm, &[F::Blur(sigma)], 1.0, mirror);
+        let got: Vec<[u8; 4]> = pm
+            .data()
+            .chunks_exact(4)
+            .map(|p| [p[0], p[1], p[2], p[3]])
+            .collect();
+        let want = brute_blur_mirror(&pixels, w, h, sigma, mirror[0], mirror[1]);
+        assert_eq!(got, want, "{mirror:?} sigma {sigma}");
+    }
+}
+
+#[test]
+fn backdrop_drop_shadow_blurs_the_mirrored_alpha_first() {
+    // A transparent strip with one opaque white pixel, then a red drop shadow shifted
+    // right by 1 with a 2 px blur.
+    let w = 6usize;
+    let mut pm = tiny_skia::Pixmap::new(w as u32, 1).unwrap();
+    let source = [0u8, 255, 0, 0, 0, 0];
+    for (i, px) in pm.data_mut().chunks_exact_mut(4).enumerate() {
+        let a = source[i];
+        px.copy_from_slice(&[a, a, a, a]);
+    }
+    let sigma = 2.0;
+    filter::apply_backdrop(
+        &mut pm,
+        &[F::DropShadow {
+            offset_x: 1.0,
+            offset_y: 0.0,
+            blur: sigma,
+            color: Some(Color::rgb(255, 0, 0)),
+        }],
+        1.0,
+        [(0, w as i64), (0, 1)],
+    );
+    // Blur the alpha in the reference with the same box passes, mirroring at the edges.
+    let mut alpha: Vec<u8> = source.to_vec();
+    for r in box_blur_radii(sigma).into_iter().filter(|&r| r > 0) {
+        let n = (2 * r + 1) as u32;
+        let mut next = vec![0u8; w];
+        for x in 0..w {
+            let sum: u32 = (-(r as i64)..=(r as i64))
+                .map(|d| u32::from(alpha[mirror_ref(x as i64 + d, 0, w as i64, w)]))
+                .sum();
+            next[x] = ((sum + n / 2) / n) as u8;
+        }
+        alpha = next;
+    }
+    // Then shift right by 1 and composite the red shadow below the source pixels.
+    for x in 0..w {
+        let shadow = if x == 0 { 0 } else { alpha[x - 1] };
+        let src = source[x];
+        let behind = (255 - u32::from(src)) * u32::from(shadow) / 255;
+        let want = [
+            (u32::from(src) + behind).min(255) as u8,
+            src,
+            src,
+            (u32::from(src) + behind).min(255) as u8,
+        ];
+        let p = &pm.data()[x * 4..x * 4 + 4];
+        let got = [p[0], p[1], p[2], p[3]];
+        assert_eq!(got, want, "x={x}");
+    }
+}

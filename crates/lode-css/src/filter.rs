@@ -111,12 +111,10 @@ pub(crate) fn parse_filter(toks: &[Token]) -> Option<Vec<SpecFilter>> {
         .collect()
 }
 
-/// `backdrop-filter: none | <filter-function>+`, with only the per-pixel colour functions
-/// (`blur()` and `drop-shadow()` are the spatial functions, which are not supported yet and
-/// make the declaration invalid). `none` is the empty list.
+/// `backdrop-filter: none | <filter-function>+` (Filter Effects 2 §3), with the same
+/// functions and limits as `filter` (`url()` is invalid; `blur()` and `drop-shadow()` are the
+/// spatial functions and sample the backdrop with the mirror edge mode). `none` is the empty
+/// list.
 pub(crate) fn parse_backdrop_filter(toks: &[Token]) -> Option<Vec<SpecFilter>> {
-    let list = parse_filter(toks)?;
-    list.iter()
-        .all(|f| matches!(f, SpecFilter::Plain(_)))
-        .then_some(list)
+    parse_filter(toks)
 }

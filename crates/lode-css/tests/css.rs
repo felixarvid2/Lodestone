@@ -5169,7 +5169,7 @@ fn backdrop(decl: &str) -> Vec<FilterFunction> {
 }
 
 #[test]
-fn backdrop_filter_initial_none_not_inherited_and_only_colour_functions() {
+fn backdrop_filter_initial_none_not_inherited_and_parse_functions() {
     use FilterFunction as F;
     assert!(one("color: red").backdrop_filter.is_empty());
     assert!(backdrop("none").is_empty());
@@ -5189,6 +5189,27 @@ fn backdrop_filter_initial_none_not_inherited_and_only_colour_functions() {
             F::Saturate(1.5),
             F::HueRotate(90.0),
             F::Opacity(0.4),
+        ]
+    );
+    assert_eq!(backdrop("blur(4px)"), vec![F::Blur(4.0)]);
+    assert_eq!(backdrop("blur()"), vec![F::Blur(0.0)]);
+    assert_eq!(backdrop("blur(2em)"), vec![F::Blur(32.0)]);
+    assert_eq!(
+        backdrop("blur(3px) grayscale(1) drop-shadow(red 2px -3px 4px)"),
+        vec![
+            F::Blur(3.0),
+            F::Grayscale(1.0),
+            F::DropShadow {
+                offset_x: 2.0,
+                offset_y: -3.0,
+                blur: 4.0,
+                color: Some(Color {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                }),
+            },
         ]
     );
     let (mut d, _, _, body) = skeleton("");
@@ -5218,12 +5239,12 @@ fn backdrop_filter_initial_none_not_inherited_and_only_colour_functions() {
 }
 
 #[test]
-fn backdrop_filter_rejects_spatial_functions_and_invalid_values() {
+fn backdrop_filter_rejects_invalid_values() {
     for bad in [
-        "blur(4px)",
-        "drop-shadow(2px 2px)",
-        "grayscale(1) blur(2px)",
         "url(#f)",
+        "grayscale(1) url(#f)",
+        "blur(-1px)",
+        "drop-shadow(2px 3px -4px)",
         "grayscale(-1)",
         "grayscale(1 2)",
         "gray",
