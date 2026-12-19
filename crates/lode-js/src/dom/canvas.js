@@ -54,14 +54,23 @@
     async function createImageBitmap(o,...args){
         if(args.length>5||args.length===2||args.length===3)throw new T("Invalid crop");
         const crop=args.length>=4,options=(args.length>(crop?4:0)?args[crop?4:0]:undefined)??NONE;
-        const w=options.resizeWidth??0,h=options.resizeHeight??0;
-        if(options.resizeWidth!==undefined&&!(w>0)||options.resizeHeight!==undefined&&!(h>0))
-            throw new RangeError("Empty bitmap");
+        const box=fresh();
+        for(let i=0;i<4;i++)box[i]=crop?args[i]|0:0;
+        if(typeof options!=="object"&&typeof options!=="function")throw new T("Invalid bitmap options");
+        function dimension(value){
+            if(value===undefined)return 0;
+            const n=+value;
+            if(!finite(n)||n<=-1||n>=4294967296)throw new T("Invalid bitmap dimension");
+            const size=n>>>0;
+            if(!size)throw new P.RangeError("Empty bitmap");
+            return size;
+        }
+        const h=dimension(options.resizeHeight),w=dimension(options.resizeWidth);
         const call=(...head)=>{
             const a=bare(head);
             push(a,crop);
-            for(let i=0;i<4;i++)push(a,crop?Number(args[i]):0);
-            push(a,+w);push(a,+h);
+            for(let i=0;i<4;i++)push(a,box[i]);
+            push(a,w);push(a,h);
             return P.reflectApply(bitmap,undefined,a);
         };
         let r;
