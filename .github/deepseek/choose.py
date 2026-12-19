@@ -24,10 +24,12 @@ Usage:
   choose.py verify BASE AGENT_OUT
       Check the staged backlog and PR metadata. Print the task for the PR marker.
   choose.py decide --backlog BACKLOG.md --prs prs.json [--cap N] [--has-key true|false]
-                   [--lane NAME --lanes NAME,NAME]
+                   [--lane NAME --lanes NAME,NAME] [--busy BUSY.txt --max-busy N]
       Print `mode=deepseek|claude|idle` and `task=...` lines (also appended to $GITHUB_OUTPUT).
       prs.json is `gh pr list --label deepseek --state all --json
       number,state,mergedAt,labels,body,createdAt`.
+      BUSY.txt lists the first lines of the tasks earlier runs of this lane are still publishing
+      (their PR waits for CI): they are skipped, and with N or more of them the lane is idle.
 """
 
 import argparse
@@ -90,8 +92,10 @@ def eligible_tasks(backlog_text):
         yield normalize(line)
 
 
-def first_open_task(backlog_text, lane=None, lanes=()):
-    return next((t for t in eligible_tasks(backlog_text) if in_lane(t, lane, lanes)), None)
+def first_open_task(backlog_text, lane=None, lanes=(), busy=()):
+    busy = {task_key(b) for b in busy}
+    return next((t for t in eligible_tasks(backlog_text)
+                 if in_lane(t, lane, lanes) and task_key(t) not in busy), None)
 
 
 def full_description(backlog, task):
@@ -179,9 +183,15 @@ def parse_time(s):
         return None
 
 
-def decide(backlog_text, prs, has_key, cap, now=None, lane=None, lanes=()):
+def decide(backlog_text, prs, has_key, cap, now=None, lane=None, lanes=(), busy=(), max_busy=2):
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    task = first_open_task(backlog_text, lane, lanes)
+    busy = [b for b in busy if b.strip()]
+    if busy and len(busy) >= max_busy:
+        return "idle", ""
+    task = first_open_task(backlog_text, lane, lanes, busy)
+    if not task and busy and first_open_task(backlog_text, lane, lanes):
+        # The lane's tasks are all being published: wait rather than refill the queue.
+        return "idle", ""
     if not task and lane and len(lanes) > 1:
         # Nothing for this lane: the other lanes' tasks are theirs, and only the first lane refills an
         # empty queue, so parallel agents never do the same work.
@@ -221,6 +231,8 @@ def main(argv=None):
     d.add_argument("--has-key", default="false")
     d.add_argument("--lane", default="")
     d.add_argument("--lanes", default="")
+    d.add_argument("--busy", default="")
+    d.add_argument("--max-busy", type=int, default=2)
     args = ap.parse_args(argv)
 
     if args.cmd == "key":
@@ -247,8 +259,16 @@ def main(argv=None):
             prs = []
     except (OSError, ValueError):
         prs = []
+    busy = []
+    if args.busy:
+        try:
+            with open(args.busy, encoding="utf-8") as f:
+                busy = f.read().splitlines()
+        except OSError:
+            busy = []
     mode, task = decide(backlog, prs, args.has_key == "true", args.cap,
-                        lane=args.lane or None, lanes=parse_lanes(args.lanes))
+                        lane=args.lane or None, lanes=parse_lanes(args.lanes),
+                        busy=busy, max_busy=args.max_busy)
     task = task.replace("\n", " ")[:500]
     lines = f"mode={mode}\ntask={task}\n"
     sys.stdout.write(lines)

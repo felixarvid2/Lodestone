@@ -20,16 +20,18 @@ def pick(runs):
 
 
 class PickTest(unittest.TestCase):
-    def test_last_failed_runs_of_the_lane_up_to_a_success(self):
+    def test_last_failed_runs_of_the_lane_past_successes(self):
+        # Runs overlap: a success in between can be another task's.
         runs = [run(5, "failure"), run(4, "failure", event="schedule"), run(3, "success"),
-                run(2, "failure"), run(9, None, status="in_progress")]
-        self.assertEqual(pick(runs), [5, 4])
+                run(2, "failure"), run(9, None, status="in_progress"),
+                run(6, None, status="in_progress")]
+        self.assertEqual(pick(runs), [5, 4, 2])
 
     def test_at_most_three(self):
         self.assertEqual(pick([run(i, "failure") for i in range(1, 9)]), [8, 7, 6])
 
-    def test_success_means_nothing_to_resume(self):
-        self.assertEqual(pick([run(5, "success"), run(4, "failure")]), [])
+    def test_successes_alone_mean_nothing_to_resume(self):
+        self.assertEqual(pick([run(5, "success"), run(4, "success")]), [])
 
     def test_cancelled_other_lanes_and_branches_are_passed_over(self):
         runs = [run(8, "cancelled"), run(7, "failure", lane="runcomputer"),
@@ -46,6 +48,16 @@ class PickTest(unittest.TestCase):
 
     def test_only_runs_before_the_current_one(self):
         self.assertEqual(pick([run(10, "failure")]), [])
+
+
+class BusyTest(unittest.TestCase):
+    def test_the_lanes_unfinished_runs_other_than_this_one(self):
+        runs = [run(9, None, status="in_progress"), run(7, None, status="in_progress"),
+                run(6, None, status="queued"), run(5, "failure"),
+                run(4, None, status="in_progress", lane="runcomputer"),
+                run(3, None, status="in_progress", event="pull_request"),
+                run(2, None, status="in_progress", head="fork/repo")]
+        self.assertEqual(previous.busy(runs, "openscale", 9, REPO), [6, 7])
 
 
 class MatchTest(unittest.TestCase):

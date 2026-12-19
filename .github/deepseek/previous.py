@@ -7,11 +7,16 @@ of the same lane takes the same task, the agent job applies that change on top o
 the agent continues from it.
 
   previous.py pick --runs RUNS.json --lane LANE --current RUN_ID --repo OWNER/NAME
-      Print the ids of the lane's last failed runs before RUN_ID (newest first, up to three, and
-      stopping at a run that succeeded). Cancelled and skipped runs are passed over, and so is
+      Print the ids of the lane's last failed runs before RUN_ID (newest first, up to three).
+      Runs of the lane overlap (one publishes while the next works on another task), so a
+      success in between does not end the search; `match` keeps only a change for the task.
+      Cancelled and skipped runs are passed over, and so is
       every run that this repository's own schedule or dispatch of this workflow did not start
       (a fork's pull request can run a workflow file of its own under the same name).
       RUNS.json is the workflow runs API response.
+  previous.py busy --runs RUNS.json --lane LANE --current RUN_ID --repo OWNER/NAME
+      Print the ids of the lane's other runs that have not finished (an earlier run publishing its
+      change while this one starts the next task).
   previous.py match --task TASK --dir DIR
       Exit 0 when DIR (a downloaded agent-out) holds a non-empty change for TASK: the task the
       run was assigned (assigned-task.txt), or else the one its agent ticked (TASK.txt).
@@ -61,11 +66,20 @@ def pick(runs, lane, current, repo):
         if run.get("conclusion") in PASSED_OVER:
             continue
         if run.get("conclusion") != "failure":
-            break
+            continue
         found.append(run["id"])
         if len(found) == MOST:
             break
     return found
+
+
+def busy(runs, lane, current, repo):
+    """The ids of the lane's runs other than `current` that have not finished."""
+    return sorted(
+        r["id"] for r in runs
+        if isinstance(r, dict) and isinstance(r.get("id"), int) and r["id"] != current
+        and ours(r, repo) and r.get("head_branch") == "main"
+        and r.get("status") != "completed" and lane_of_title(r.get("display_title")) == lane)
 
 
 def match(task, directory):
@@ -88,14 +102,20 @@ def main(argv=None):
     a.add_argument("--lane", required=True)
     a.add_argument("--current", required=True, type=int)
     a.add_argument("--repo", required=True)
+    c = sub.add_parser("busy")
+    c.add_argument("--runs", required=True)
+    c.add_argument("--lane", required=True)
+    c.add_argument("--current", required=True, type=int)
+    c.add_argument("--repo", required=True)
     b = sub.add_parser("match")
     b.add_argument("--task", required=True)
     b.add_argument("--dir", required=True)
     args = p.parse_args(argv)
-    if args.cmd == "pick":
+    if args.cmd in ("pick", "busy"):
         data = json.loads(Path(args.runs).read_text())
         runs = data.get("workflow_runs", []) if isinstance(data, dict) else data
-        for run in pick(runs, args.lane, args.current, args.repo):
+        find = pick if args.cmd == "pick" else busy
+        for run in find(runs, args.lane, args.current, args.repo):
             print(run)
         return 0
     return 0 if match(args.task, args.dir) else 1

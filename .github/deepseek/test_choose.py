@@ -37,6 +37,24 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(choose.task_key("- [ ]  " + TASK + "  "), choose.task_key(TASK))
         self.assertEqual(len(choose.task_key(TASK)), 16)
 
+    def test_tasks_still_being_published_are_skipped(self):
+        busy = ["- [ ] " + TASK]
+        self.assertEqual(choose.decide(BACKLOG, [], False, 3, now=NOW, busy=busy),
+                         ("deepseek", "Fragment parsing."))
+        # Nothing else to do: wait instead of refilling the queue from the roadmap.
+        both = busy + ["Fragment parsing."]
+        self.assertEqual(choose.decide(BACKLOG, [], False, 3, now=NOW, busy=both, max_busy=3),
+                         ("idle", ""))
+        # At most max_busy changes in flight per lane.
+        self.assertEqual(choose.decide(BACKLOG, [], False, 3, now=NOW, busy=both), ("idle", ""))
+        self.assertEqual(choose.decide(BACKLOG, [], False, 3, now=NOW, busy=["", " "]),
+                         ("deepseek", TASK))
+
+    def test_a_task_after_one_being_published_waits(self):
+        backlog = "# B\n\n- [ ] (tag: a) First.\n- [ ] (after: a) Second.\n- [ ] Third.\n"
+        self.assertEqual(choose.decide(backlog, [], False, 3, now=NOW, busy=["- [ ] (tag: a) First."]),
+                         ("deepseek", "Third."))
+
     def test_claimed_tasks_are_skipped(self):
         backlog = BACKLOG.replace("- [ ] `template`", "- [ ] (claimed: claude) `template`")
         self.assertEqual(choose.first_open_task(backlog), "Fragment parsing.")
