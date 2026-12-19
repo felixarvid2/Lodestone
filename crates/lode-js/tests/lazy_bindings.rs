@@ -1135,6 +1135,28 @@ fn typed_factories_keep_their_names_order_and_units() {
 }
 
 #[test]
+fn web37_headers_iterator() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+function throws(name,f){try{f()}catch(e){if(e.name===name)return;throw e}throw Error("missing "+name)}
+let reads=0, closed=false;
+const init={get [Symbol.iterator](){reads++;return function*(){
+    ok(this===init,"receiver");
+    try{yield ["x","a"];yield ["x"]}finally{closed=true}
+}}};
+throws("TypeError",()=>new Headers(init));
+ok(reads===1&&closed,"single lookup and iterator close");
+ok(new Headers({x:"b",[Symbol.iterator]:null}).get("x")==="b","record");
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn regression_font_set_iteration() {
     on_big_stack(|| {
         let mut page = context(false, Limits::default());
