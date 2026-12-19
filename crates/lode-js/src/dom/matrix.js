@@ -204,8 +204,12 @@
     const ops={__proto__:null,multiply:init,translate:translation,scale,
         scale3d(s=1,x,y,z){s=+s;return scale(s,s,s,x,y,z)},rotateAxisAngle:axis,
         rotate(x=0,y,z){if(y===undefined&&z===undefined)return axis(0,0,1,x);
+            x=+x;y=y===undefined?0:+y;z=z===undefined?0:+z;
             return mul(mul(axis(0,0,1,z),axis(0,1,0,y)),axis(1,0,0,x))},
-        rotateFromVector:(x=0,y=0)=>axis(0,0,1,atan2(y,x)/rad),skewX:skew,skewY:x=>skew(0,x)};
+        rotateFromVector(x=0,y=0){
+            x=+x;y=+y;
+            return x===0&&y===0?unit():axis(0,0,1,atan2(y,x)/rad);
+        },skewX:x=>skew(x),skewY:x=>skew(0,x)};
     const expose=(o,k,value)=>def(o,k,{__proto__:null,value,configurable:true,writable:true});
     const operations=P.keys(ops);
     for(let i=0;i<operations.length;i++){
