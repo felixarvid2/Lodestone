@@ -9,10 +9,12 @@ on:
   workflow_dispatch:
 
 # A new push to a pull request's branch cancels the run for the commit it replaces, so a busy PR
-# does not keep stale runs in the queue. Pushes to main and the DeepSeek agent's dispatched runs
-# (which publish.sh waits for) each get a group of their own and are never cancelled.
+# does not keep stale runs in the queue. Pushes to main share one group without cancelling: the
+# running one finishes, and only the newest waiting one runs after it (a burst of merges queued 62
+# runs on 2026-12-19). The DeepSeek agent's dispatched runs (which publish.sh waits for) each get
+# a group of their own and are never cancelled.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
