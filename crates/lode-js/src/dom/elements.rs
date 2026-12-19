@@ -50,6 +50,12 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
             (&extra["progress"], "max", RW),
             (&extra["progress"], "value", RW),
             (&extra["progress"], "position", RO),
+            (&extra["meter"], "min", RW),
+            (&extra["meter"], "max", RW),
+            (&extra["meter"], "low", RW),
+            (&extra["meter"], "high", RW),
+            (&extra["meter"], "optimum", RW),
+            (&extra["meter"], "value", RW),
         ],
         Some(captured),
     )?;

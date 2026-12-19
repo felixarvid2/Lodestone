@@ -190,6 +190,21 @@ fn encoding_streams_keep_boundary_state_and_reject_bad_bytes() {
     );
 }
 #[test]
+fn web37_meter_ranges() {
+    check(
+        r###"
+const g=d.createElement("meter");
+ok(g.min===0&&g.max===1&&g.low===0&&g.high===1&&g.optimum===0.5&&g.value===0,"defaults");
+g.min=4;g.max=10;g.low=9;g.high=2;g.value=15;
+ok(g.high===9&&g.value===10&&g.optimum===7&&g.getAttribute("value")==="15","bounds");
+g.setAttribute("min","2e1");ok(g.max===20&&g.low===20&&g.optimum===20,"reversed");
+throws("TypeError",()=>{g.value=Infinity});
+ok(g.getAttribute("value")==="15","unchanged");
+"###,
+    );
+}
+
+#[test]
 fn custom_control_budgets_use_internal_file_metadata() {
     check(
         r###"
