@@ -7,7 +7,7 @@
     const get=P.weakMapGet, set=P.weakMapSet, Type=P.TypeError;
     const put=(o,k,v)=>define(o,k,{__proto__:null,value:v,enumerable:true});
     const fields=["clientX","clientY","force","identifier","pageX","pageY","radiusX","radiusY","rotationAngle","screenX","screenY"];
-    const flags=["ctrlKey","shiftKey","altKey","metaKey"];
+    const flags=["altKey","ctrlKey","metaKey","shiftKey"];
     class Touch {
         constructor(o){
             for(let i=0;i<fields.length;i++){
@@ -51,7 +51,12 @@
             }
             finish(this,i);
         }
-        item(n){const len=size(this);n=n>>>0;return n<len?this[n]:null}
+        item(n){
+            const len=size(this);
+            if(!arguments.length)throw new Type("Missing touch index");
+            n=n>>>0;
+            return n<len?this[n]:null;
+        }
         [P.iterator](){size(this);return P.arrayValues(this)}
     }
     function modifiers(e,o){
@@ -59,12 +64,14 @@
     }
     class TouchEvent extends UI{
         constructor(t,o={}){
+            if(o==null)o={__proto__:null};
+            if(typeof o!=="object"&&typeof o!=="function")throw new Type("Invalid touch options");
             super(t,o);
             setProto(this,new.target.prototype);
-            put(this,"touches",new TouchList(o.touches));
+            modifiers(this,o);
             put(this,"changedTouches",new TouchList(o.changedTouches));
             put(this,"targetTouches",new TouchList(o.targetTouches));
-            modifiers(this,o);
+            put(this,"touches",new TouchList(o.touches));
         }
     }
     const classes=[Touch,TouchList,TouchEvent];

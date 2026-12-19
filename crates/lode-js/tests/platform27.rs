@@ -275,6 +275,23 @@ throws("TypeError",()=>v.equals(0,Symbol()));
 }
 
 #[test]
+fn web35_touch_init_conversion() {
+    check(
+        r###"
+const p=new Touch({identifier:1,target:a});
+let order="";
+const e=new TouchEvent("touchstart",{get ctrlKey(){order+="c";return 1},
+    get touches(){order+="t";return [p]},get changedTouches(){order+="d";return [p]},
+    get targetTouches(){order+="a";return [p]}});
+ok(order==="cdat"&&e.ctrlKey&&e.touches.item(0)===p,order);
+ok(!new TouchEvent("touchend",null).touches.length,"null");
+throws("TypeError",()=>e.touches.item());
+throws("TypeError",()=>new TouchEvent("touchmove",{changedTouches:[{}],get touches(){throw Error("late")}}));
+"###,
+    );
+}
+
+#[test]
 fn canvas_filters_shadows_conic_text_and_reset() {
     check(
         r###"
