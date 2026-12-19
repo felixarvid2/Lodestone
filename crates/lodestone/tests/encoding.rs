@@ -334,10 +334,12 @@ fn http_charset_decodes_a_frame_and_wins_over_its_meta() {
         &[("Content-Type", "text/html; charset=windows-1252")],
         frame,
     );
+    // The sheet is UTF-8 by its HTTP charset: the frame is windows-1252, so the sheet's
+    // environment encoding alone would read its UTF-8 é as "Ã©".
     mock.respond(
         "https://example.test/frame.css",
         200,
-        &[("Content-Type", "text/css")],
+        &[("Content-Type", "text/css; charset=utf-8")],
         "#café{background:#f00}".as_bytes(),
     );
     let engine = Engine::new(EngineConfig::default());

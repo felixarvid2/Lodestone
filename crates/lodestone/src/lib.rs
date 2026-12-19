@@ -3961,6 +3961,7 @@ impl View {
         let mut sheet_net = self.net.sheet_net();
         sheet_net.policy = policy.clone();
         let mut sheet_cache = stylesheets::SheetCache::new(&url, Some(sheet_net));
+        sheet_cache.encoding = encoding;
         // `blob:` sheets resolve in the store of the document's script context, like images.
         sheet_cache.blobs = script
             .as_ref()
@@ -3978,6 +3979,7 @@ impl View {
                 policy: policy.as_ref(),
                 referrer_policy,
                 csp: &csp,
+                document_encoding: encoding,
             },
             &mut sheet_cache,
             sheet_mode,
@@ -4466,6 +4468,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 policy: page.policy.as_ref(),
                 referrer_policy: page.referrer_policy,
                 csp: &page.csp,
+                document_encoding: page.encoding,
             },
             &mut page.sheet_cache,
             sheet_mode,
