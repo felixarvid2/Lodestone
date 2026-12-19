@@ -2495,8 +2495,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   also judges its initiator (cross-site or opaque: no cookies), a cross-site top-level `POST`
   withholds Lax cookies (`SiteContext::CrossSiteUnsafeNavigation`), and a key on a frame
   element a script focused is not a user activation (`Page::user_frame_focus`).
-  Tests: `form_frames.rs`, `form_targets.rs`. Remaining: editing, toggling, reset and labels
-  inside frame documents; file selections in frame forms; user activation for script
+  Tests: `form_frames.rs`, `form_targets.rs`. Editing, toggling, reset and labels now work
+  inside frame documents. Remaining: file selections in frame forms; user activation for script
   submissions in frames (#417's mechanism is not consulted: a click handler's `requestSubmit()`
   is treated as unactivated, so `allow-top-navigation-by-user-activation` does not reach the
   view from it); a script submission into an ancestor frame by name or `_parent` from a
@@ -2641,8 +2641,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   module map, cycles, and import maps. Tests for load order, cycles and errors.
   Done: `WebModuleLoader` in `lode-js` and the graph fetcher in
   `lodestone/src/script_modules.rs`, tests in `tests/script_modules.rs`. See `docs/design/JS_GATE.md`.
-- [ ] (claude session) Frames and security: a separate script context per iframe document with
-  same-origin `contentWindow`/`contentDocument`/`parent`/`top` access and cross-origin blocking,
+- [x] (claude session) Frames and security: a separate script context per iframe document with
+  isolated `contentWindow`/`parent`/`top` proxies and cross-origin blocking under D18,
   `sandbox` without `allow-scripts` disables scripting, `postMessage` with origin checks, and
   `javascript:` URLs (blocked or run under CSP, decided and documented). Update the threat model in
   `docs/SECURITY_MODEL.md` and review the change with the `ferrite-security` checklist. Tests.
@@ -2653,9 +2653,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Input events inside frames: mouse, key and focus events in the frame document's own context
   with frame-viewport coordinates, nothing to the page (`lodestone/src/dom_events.rs`,
   `tests/iframe_input.rs`).
-  Open: form controls inside frames (no toggling, editing or submission there), scroll keys in a
-  frame document focused without a focused element; synchronous same-origin access is not
-  planned (D18).
+  Done: frame-local control edits, cancellation, selection, toggles, labels, reset and
+  submission via the existing form and navigation policies. Scroll keys follow the focused
+  frame document even on a background click. See `iframe_input.rs`, `form_frames.rs` and the
+  frame input review in `SECURITY_MODEL.md`. Synchronous cross-realm DOM access remains
+  outside the design (D18).
 - [x] (claude session) Add the `lode-fuzz` script target of part 20 to the libFuzzer list in
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
   Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable
@@ -2769,7 +2771,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   container query), the parent's after-change value for inherited properties (no restart each
   frame under an animating parent), a `TransitionEvent` interface, and transition styles in the
   relayout and restyle fuzzers (which found a missed own-dirty root, now fixed).
-- [ ] (claude session) Transitions follow-ups: transitions in frame documents and on
+- [x] (claude session) Transitions follow-ups: transitions in frame documents and on
   pseudo-elements, `@starting-style` and `display` with `allow-discrete`. A test for a
   container query that flips during a transition (the settle path has none). Removed elements
   past the 65 536 noted per update can transition from their old style when they come back.
@@ -2796,9 +2798,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   to `::marker`; the per-element cap applies to each box and the document cap counts them;
   generated boxes in the restyle and relayout fuzzers.
   `@starting-style` and `content-visibility` with `allow-discrete`: done under the separate
-  `@starting-style` item. Remaining: a `::marker` set to `display: none` is not kept
-  rendered by a `display` transition with `allow-discrete`, and the `::first-line` style of a
-  box is not animated. (Elements inside a `display: none` subtree that is shown have no before-change
+  `@starting-style` item. Done: `::marker` stays visible
+  through a discrete transition to `display: none`. Generated text on the first line uses
+  the same animated values as the rest of the box. Pixel tests in `transitions.rs` cover
+  both marker positions and both generated boxes. (Elements inside a `display: none` subtree
+  that is shown have no before-change
   style and start from their starting styles: done under the `@starting-style` follow-ups.)
   Done (claude session, transitions follow-ups 2): a transition cancelled or reversed by a style
   change outside a frame (a resize, whose rendering update and full restyle run outside
@@ -2924,15 +2928,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   ancestor sits above a same-origin parent. See `an_opaque_ancestor_above_a_same_origin_parent_still_counts`
   and `a_sandboxed_frames_own_frames_are_cross_origin_to_it` in `iframes_resources.rs`,
   the CSP fuzz target and `docs/SECURITY_MODEL.md`.
-- [ ] (claude session) Review `X-Frame-Options: SAMEORIGIN` for chains of HTTP(S)
-  documents with different tuple origins. With A embedding B embedding B, Chromium 156
-  refuses the innermost B. Lodestone currently checks the immediate parent's origin and
-  rejects opaque ancestors at any depth. Keep enforced `frame-ancestors` precedence.
+- [x] (claude session) Review `X-Frame-Options: SAMEORIGIN` for chains of HTTP(S)
+  documents with different tuple origins. As in Chromium 156, A embedding B embedding B
+  blocks the innermost B. Compare every ancestor to the final response origin, preserving
+  enforced `frame-ancestors` precedence. Tested with distinct hosts and ports in
+  `iframes_resources.rs` in immediate and deferred modes.
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
-- [ ] (claude session) `blob:` follow-ups: `blob:` for scripts, stylesheets, fonts, frames and
-  workers (each with its own origin and CSP check), and `Blob` request bodies for `fetch` and XHR.
+- [x] (claude session) `blob:` follow-ups: `blob:` for scripts, stylesheets, fonts and frames
+  (each with its own origin and CSP check), and `Blob` request bodies for `fetch` and XHR.
   From the review of the frame work: the comment on `FrameSheets.base` goes stale when a
   frame's `<base>` changes, and image fetches can start again after `View::stop`.
   Done (claude session): `Blob`/`File` request bodies were already in place (type default,
@@ -2957,13 +2962,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   transport: nothing to do, no document there has a tuple origin (`load_html` is opaque,
   `file:` origins are opaque, `http(s)` needs the fetcher), so no `blob:` URL can exist there
   (the old note that sheets, fonts and images work there was wrong); a test pins it.
-  Remaining: `blob:` workers, blocked: the engine has no `Worker` (no dedicated, module or
-  shared workers, no `importScripts`, no `worker-src` in the CSP parser), so workers come
-  first as a feature of their own. When they exist, a `blob:` worker should resolve in the
-  creator's own store only, take the creator's origin (opaque stays opaque) and inherit its
-  CSP, be checked under `worker-src` -> `child-src` -> `script-src` -> `default-src` with
-  `blob:` only by an explicit scheme source, and fire an error event (no run) for a revoked,
-  foreign or forged URL. Frame navigation to `blob:` by a link or form (claude session):
+  Workers remain excluded from part 17 by scope decision. See the separate engine task
+  in part 18. Frame navigation to `blob:` by a link or form (claude session):
   done. A frame navigation records the document that started it (the page, or the frame
   document whose link or form it is). A link with a frame `target`, a link inside the frame
   and a `GET` form into a frame resolve the URL when the navigation starts, in that
@@ -3131,6 +3131,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   FormData and native form submission. Layout and the core scan are unchanged.
 
 ## Engine work, part 18 (Claude sessions)
+
+- [ ] (claude session) Worker support and `blob:` workers (separate from part 17).
+  Design the execution limits, lifetimes and isolation for workers first. The engine
+  currently has no dedicated, module or shared workers, `importScripts` or CSP `worker-src`.
+  Resolve a `blob:` worker only in its creator's store, preserve the creator's origin
+  (opaque stays opaque) and inherit its CSP. Apply `worker-src` -> `child-src` ->
+  `script-src` -> `default-src` with `blob:` only by explicit scheme source. Test a
+  revoked, foreign or forged URL firing an error event without running any code.
 
 - [x] (claude session) Release node wrappers retained after an uncaught exception
   crosses a JavaScript call frame in Boa 0.22. See the pin test in `JS_GATE.md`.
@@ -4350,9 +4358,8 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   pending at the build is part of the document's first styles: the transition records,
   running transitions, events and before-change styles of the build are dropped, the styles
   are computed again with the new sheets and a starting style applies (tests in
-  `async_stylesheets.rs`). A `::before` / `::after` box set to
-  `display: none` is now kept rendered by `allow-discrete` (see the transitions item; not
-  `::marker`). Fixed (transitions follow-ups 2): a hide with `display`
+  `async_stylesheets.rs`). A `::before` / `::after` / `::marker` box set to
+  `display: none` is now kept rendered by `allow-discrete` (see the transitions item). Fixed (transitions follow-ups 2): a hide with `display`
   and `allow-discrete` reversed half way by a viewport resize snapped to its end. No
   before-change style was lost: the resize styles outside a pump (no `now`), where a reversed
   transition was measured as not started, so its shortened duration was zero; it is now
