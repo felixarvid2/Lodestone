@@ -133,6 +133,20 @@ throws("SyntaxError",()=>new DOMMatrix("translate(1em)"));"#,
     );
 }
 #[test]
+fn web37_intl_hour_cycle() {
+    check(
+        r###"
+for(const [hourCycle,mid,noon] of [["h11","00","00"],["h12","12","12"],["h23","00","12"],["h24","24","12"]]){
+    const f=new Intl.DateTimeFormat("en",{hour:"2-digit",hourCycle});
+    ok(f.resolvedOptions().hourCycle===hourCycle&&f.formatToParts(0)[0].value===mid&&f.formatToParts(43200000)[0].value===noon,hourCycle);
+}
+ok(new Date(0).toLocaleTimeString("en",{hourCycle:"h24",hour12:false,hour:"2-digit"})==="00","precedence");
+throws("RangeError",()=>new Intl.DateTimeFormat("en",{hourCycle:"h10"}));
+"###,
+    );
+}
+
+#[test]
 fn offscreen_and_matrix() {
     check(
         r#"
