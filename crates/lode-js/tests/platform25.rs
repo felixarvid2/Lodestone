@@ -303,6 +303,24 @@ throws("TypeError",()=>DOMMatrix.fromMatrix({m13:1,is2D:true}));
 }
 
 #[test]
+fn web37_gradient_stops() {
+    check(
+        r###"
+const g=d.createElement("canvas").getContext("2d").createLinearGradient(0,0,1,1);
+let reads=0;const bad={toString(){reads++;return "red"}};
+throws("TypeError",()=>g.addColorStop(Infinity,bad));
+throws("TypeError",()=>g.addColorStop.call({},0,bad));
+ok(!reads,"early rejection");
+throws("TypeError",()=>g.addColorStop(0));
+throws("TypeError",()=>g.addColorStop(0,Symbol()));
+throws("IndexSizeError",()=>g.addColorStop(1.1,"red"));
+throws("SyntaxError",()=>g.addColorStop(1,"not-a-color"));
+g.addColorStop(1,bad);ok(reads===1,"valid stop");
+"###,
+    );
+}
+
+#[test]
 fn form_lookups_and_radios_use_the_real_control_state() {
     check(
         r###"

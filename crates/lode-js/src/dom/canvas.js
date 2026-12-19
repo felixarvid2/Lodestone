@@ -180,10 +180,14 @@
             set(gradients,this,{__proto__:null,args,matrix,stops:fresh()});
         }
         addColorStop(n,value){
-            n=+n;value=str(value);
-            if(!(n>=0&&n<=1))fail("IndexSizeError");
+            const gradient=get(gradients,this);
+            if(!gradient||arguments.length<2)throw new T("Expected gradient, offset and color");
+            n=+n;
+            if(!finite(n)||typeof value==="symbol")throw new T("Invalid color stop");
+            value=str(value);
+            if(n<0||n>1)fail("IndexSizeError");
             if(!valid(value))fail("SyntaxError");
-            const stops=get(gradients,this).stops;
+            const stops=gradient.stops;
             if(stops.length>=256)quota();
             // In offset order; a stop goes after those with the same offset.
             let i=stops.length;
