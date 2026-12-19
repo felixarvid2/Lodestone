@@ -4661,3 +4661,110 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   Cover documents, moved nodes, prefix aliases and default namespace resets.
 - [x] (claimed: claude) Run shared JavaScript probes in Lodestone and Chromium.
   See [Engine testing](../ENGINE_TESTING.md) for reproduction.
+
+## Freebuff, part 31
+
+Twenty more tasks for the Freebuff agent, under the same rules as part 29: each is marked
+`(claimed: claude)` so the DeepSeek agent skips them; Freebuff works from the top, one task per
+branch and pull request, and ticks the task (`- [x]`, with a `Done:` note) in the same pull
+request. A task marked `(after: NAME)` waits for the task tagged `(tag: NAME)`. Parsing and
+computed-value tests in `lode-css`, layout or pixel tests where the feature draws, a robustness
+test for every new parser path, bounded work on adversarial input (caps in
+`docs/SECURITY_MODEL.md`), an entry in `docs/features.toml`, and a plain note of what is not
+supported instead of a stub. Split a task that grows past about 800 changed lines. Do not touch
+the test-count lines in `README.md` and `docs/ENGINE_TESTING.md`.
+
+- [ ] (claimed: claude) (tag: text-stroke) `-webkit-text-stroke`
+  `-webkit-text-stroke-width` (`<length>` or `thin | medium | thick`), `-webkit-text-stroke-color`
+  (`currentcolor` initial) and the `-webkit-text-stroke` shorthand, inherited, and
+  `-webkit-text-fill-color`. Glyph outlines are stroked centred on the outline, after the fill.
+  Pixel tests for a stroked glyph, a transparent fill with a stroke, and zero width drawing
+  nothing extra.
+- [ ] (claimed: claude) (after: text-stroke) `paint-order` for text
+  `paint-order: normal | [fill || stroke || markers]` (inherited) decides whether a text stroke
+  is drawn under or over the fill; `markers` is accepted and has no effect on HTML text. Pixel test
+  of a thick stroke under and over the fill, and serialization of the shortest form.
+- [ ] (claimed: claude) `font-variant-alternates` and `@font-feature-values`
+  `@font-feature-values <family-name>#` with `@stylistic`, `@styleset`, `@character-variant`,
+  `@swash`, `@ornaments` and `@annotation` blocks, and `font-variant-alternates` (`normal`,
+  `historical-forms`, `stylistic()`, `styleset()`, `character-variant()`, `swash()`,
+  `ornaments()`, `annotation()`) mapped to OpenType features through the named values. Caps on
+  the number of names and values. Tests for the feature tags produced and a shaping test with a
+  bundled font that has `salt` or `ss01`.
+- [ ] (claimed: claude) `font-variant-east-asian` and `font-variant-position`
+  The keywords of both properties (and their place in the `font-variant` shorthand) turned into
+  OpenType features (`jp78`, `jp83`, `jp90`, `jp04`, `smpl`, `trad`, `fwid`, `pwid`, `ruby`,
+  `sups`, `subs`); `font-variant-position` does not synthesize when the font lacks the feature
+  (documented). Computed-value and serialization tests, and the feature list passed to shaping.
+- [ ] (claimed: claude) `font-variant-emoji`
+  `normal | text | emoji | unicode` (inherited): `text` and `emoji` append VS15 / VS16 to
+  emoji-capable code points before font fallback, so the monochrome or colour face is chosen.
+  Tests for the face picked for U+2764 with each value.
+- [ ] (claimed: claude) `font-optical-sizing`
+  `auto | none` (inherited): with `auto`, a variable font with an `opsz` axis gets the used font
+  size in CSS px, unless `font-variation-settings` sets `opsz` itself. Tests for the axis value
+  passed to the font for both values and for an explicit `opsz` winning.
+- [ ] (claimed: claude) `@font-face` metric overrides
+  `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`) replace
+  the face's metrics for line height and baseline placement. Layout tests for the line box of a
+  bundled face with and without overrides, and a cap on extreme percentages.
+- [ ] (claimed: claude) `text-combine-upright`
+  `none | all` in vertical writing modes: the text of the element is set horizontally inside one
+  em of the vertical line (compressed when wider than 1em, as UAs do with a scale), and `digits`
+  is parsed and documented as not supported. Layout and pixel tests in `vertical-rl` for two and
+  four digits.
+- [ ] (claimed: claude) `text-autospace` and `text-spacing-trim`
+  `text-autospace: normal | no-autospace` adds 1/8 em between ideographs and non-ideographic
+  letters or digits; `text-spacing-trim: normal | space-all | space-first | trim-start` trims the
+  blank half of fullwidth punctuation at the start of a line and between adjacent punctuation.
+  Layout tests with a bundled CJK-capable font or the test text system's metrics.
+- [ ] (claimed: claude) (tag: ruby) Ruby layout
+  `display: ruby`, `ruby-base`, `ruby-text`, `ruby-base-container` and `ruby-text-container` in
+  the UA sheet for `<ruby>`, `<rb>`, `<rt>`, `<rtc>` (and `<rp>` hidden), with the annotation set
+  centred above its base in a smaller font and the line height grown to fit. Box-generation
+  tests for the anonymous ruby boxes of the HTML examples, and layout and pixel tests of one and
+  several bases.
+- [ ] (claimed: claude) (after: ruby) `ruby-position` and `ruby-align`
+  `ruby-position: alternate | over | under | inter-character` (the last parsed and documented as
+  not supported) and `ruby-align: start | center | space-between | space-around`. Layout tests
+  for each value, and ruby in `vertical-rl` placed to the right of the base.
+- [ ] (claimed: claude) (tag: breaks) `break-before`, `break-after` and `break-inside` in multicol
+  Parse the properties (with the legacy `page-break-*` aliases) and honour them in multi-column
+  layout: `column`/`always` forces a column break, `avoid` and `avoid-column` keep a box in one
+  column when it fits. `page` values are parsed and documented as having no effect without
+  paged media. Layout tests for forced and avoided breaks.
+- [ ] (claimed: claude) (after: breaks) `orphans` and `widows` in multicol
+  Line breaks between columns keep at least `orphans` lines at the bottom of a column and
+  `widows` at the top of the next (inherited, initial 2), giving up the rule when a block cannot
+  satisfy it. Layout tests with a paragraph split across two columns.
+- [ ] (claimed: claude) `mask-border`
+  `mask-border-source`, `-slice`, `-width`, `-outset`, `-repeat` and `-mode` and the shorthand
+  (plus the `-webkit-mask-box-image` alias), drawn with the nine-slice code of `border-image` into
+  the mask of the box. Pixel tests with a gradient source and with `data:` PNG sources.
+- [ ] (claimed: claude) (tag: scroll-timeline) Scroll-driven animations: `scroll()`
+  `animation-timeline: auto | none | scroll(<scroller>? <axis>?)` and named `scroll-timeline`
+  (`-name`, `-axis`) on scroll containers: the animation's progress follows the scroll offset of
+  the scroller instead of time, updated on every scroll. Tests with a scripted scroll offset
+  checking the animated value at 0 %, 50 % and 100 %, and an inactive timeline.
+- [ ] (claimed: claude) (after: scroll-timeline) Scroll-driven animations: `view()`
+  `animation-timeline: view(<axis>? <view-timeline-inset>?)`, named `view-timeline` and
+  `animation-range` (`cover`, `contain`, `entry`, `exit` with percentages): progress follows the
+  subject's position in its scrollport. Tests for each range at several scroll offsets.
+- [ ] (claimed: claude) `sibling-index()` and `sibling-count()`
+  The tree-counting functions of CSS Values 5 as integers in `calc()` (and anywhere a number or
+  integer is valid), resolved at computed-value time per element; elements using them are never
+  style-shared, and a sibling insertion restyles the siblings. Tests for computed values in a
+  list and after inserting and removing a child.
+- [ ] (claimed: claude) `if()`
+  CSS Values 5 `if(<condition>: <value>; ... ; else: <value>)` with `style()`, `media()` and
+  `supports()` tests, substituted at computed-value time like `var()` (shared depth and token
+  caps). Tests for each condition kind, the `else` branch, no matching branch, and nesting.
+- [ ] (claimed: claude) `progress()`
+  CSS Values 5 `progress(<value>, <start>, <end>)` as a number in `calc()`, clamped to 0..1, with
+  lengths, percentages and numbers of matching types; a zero range gives 0. Computed-value tests
+  and invalid type mixes.
+- [ ] (claimed: claude) `shape()` in `clip-path`
+  CSS Shapes 2 `shape(from <position>, <command>#)` with `move`, `line`, `hline`, `vline`,
+  `curve`, `smooth`, `arc` and `close` (by and to), in `clip-path` with the reference box, and
+  interpolated in transitions when the commands match. Caps on the command count. Pixel tests
+  for a triangle and an arc, and parser robustness tests.
