@@ -431,6 +431,20 @@ ok(CSS.in(1).add(CSS.px(4)).toSum("px").values[0].value===100,"sum");"###,
     );
 }
 #[test]
+fn web36_gamepad_event_brand() {
+    check(
+        r###"
+for(const gamepad of [undefined,null,{},Object.create(Gamepad.prototype)])
+    throws("TypeError",()=>new GamepadEvent("gamepadconnected",{gamepad}));
+let read=0;
+throws("TypeError",()=>new GamepadEvent("x",{get gamepad(){read++;return {}}}));
+ok(read===1,"read once");
+throws("TypeError",()=>Reflect.get(GamepadEvent.prototype,"gamepad",{}));
+"###,
+    );
+}
+
+#[test]
 fn regression_rel_supports() {
     check(
         r###"
