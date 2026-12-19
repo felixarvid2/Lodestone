@@ -135,8 +135,14 @@
         store(points,p,[+x,+y,+z,+w]);
         return p;
     }
+    function pointInit(p){
+        if(p!=null&&typeof p!=="object"&&typeof p!=="function")throw new T("Expected a point dictionary");
+        const raw=p?.w,w=raw===undefined?1:+raw;
+        return {__proto__:null,w,x:+(p?.x??0),y:+(p?.y??0),z:+(p?.z??0)};
+    }
     function fromPoint(p=empty,cls=DOMPoint){
-        return makePoint(p?.x,p?.y,p?.z,p?.w,cls);
+        const {x,y,z,w}=pointInit(p);
+        return makePoint(x,y,z,w,cls);
     }
     function typed(cls,input,name){
         if(C.typedName(input)!==name)throw new T("Wrong matrix array type");
@@ -152,7 +158,7 @@
         return true;
     }
     function point(a,p){
-        const x=+(p?.x??0),y=+(p?.y??0),z=+(p?.z??0),w=+(p?.w??1);
+        const {x,y,z,w}=pointInit(p);
         const row=i=>a[i]*x+a[i+4]*y+a[i+8]*z+a[i+12]*w;
         return makePoint(row(0),row(1),row(2),row(3));
     }
