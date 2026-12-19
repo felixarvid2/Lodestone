@@ -21,6 +21,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -413,15 +414,100 @@ def fmt_dur(sec):
     return "%dm %02ds" % (m, sec) if m else "%ds" % sec
 
 
+ASSETS = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(ASSETS, "style.css"), encoding="utf-8") as stylesheet:
+    CSS = stylesheet.read()
+
+LOGO = """<svg class="logo" viewBox="0 0 34 40" fill="currentColor" aria-hidden="true">
+<path d="M21 1 6 15 3 28 13 22Z M23 3 16 21 29 14Z M30 16 16 24 12 39 28 26Z M4 30 13 25 10 37Z"/>
+</svg>"""
+ICONS = {
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "commit": '<circle cx="12" cy="12" r="5"/><path d="M2 12h5m10 0h5"/>',
+    "github": ('<path fill="currentColor" stroke="none" d="M12 .7a11.5 11.5 0 0 0-3.63 22.42'
+               'c.58.1.79-.25.79-.56v-2.23c-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68'
+               '-1.04-.71.08-.7.08-.7 1.16.08 1.76 1.19 1.76 1.19 1.03 1.75 2.69 1.24 3.35.95'
+               '.1-.74.4-1.24.73-1.53-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1'
+               '-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.16 1.18a11 11 0 0 1 5.76 0'
+               'c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1'
+               ' 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14v3.23c0 .31.21.67.79.56'
+               'A11.5 11.5 0 0 0 12 .7z"/>'),
+    "arrow": '<path d="M6 18 18 6M6 6h12v12"/>',
+    "code": '<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>',
+    "chip": ('<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9z'
+             'M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>'),
+    "layers": '<path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>',
+    "tick": '<path d="m5 12 4 4L19 6"/><circle cx="12" cy="12" r="10"/>',
+}
+
+
+def icon(name):
+    return ('<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" '
+            'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+            'stroke-linejoin="round">%s</svg>' % ICONS[name])
+
+
+def header(d):
+    sha = d["commit"]["sha"]
+    repo = "https://github.com/" + REPO_SLUG
+    commit = link(repo + "/commit/" + sha, icon("commit") + E(sha[:7])) if sha else ""
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#081517">
+<meta name="description" content="Track Lodestone’s browser engine development, feature support, test results and rendering examples.">
+<title>Lodestone — Engine progress</title><style>{CSS}</style></head>
+<body id="top"><header><div class="wrap mast">
+<a class="brand" href="#top">{LOGO}Lodestone</a>
+<nav aria-label="Project"><a href="#progress">Progress</a><a href="#gallery">Gallery</a>
+<a href="#features">Features</a><a href="#activity">Activity</a></nav>
+<a class="github" href="{E(repo)}">{icon("github")} GitHub {icon("arrow")}</a>
+</div></header>
+<main><div class="hero"><img fetchpriority="high" src="lodestone.webp" alt="">
+<div class="wrap intro">
+<p class="eyebrow">In development</p><h1>Lodestone</h1>
+<p class="tagline">An independent browser engine written in Rust.</p>
+<div class="meta"><span>{icon("clock")} Updated {E(fmt_dt(d["generated_at"]))}</span>{commit}</div>
+</div></div><div class="wrap content">"""
+
+
 def bar(label, done, total, big=False):
-    pct = round(100 * done / total) if total else 0
-    return (
-        '<div class="%s"><div class="barhead"><span>%s</span><span>%d / %d (%d%%)</span></div>'
-        '<div class="track" role="progressbar" aria-label="%s" aria-valuemin="0" '
-        'aria-valuemax="%d" aria-valuenow="%d" aria-valuetext="%d of %d tasks"><div class="fill" '
-        'style="width:%d%%"></div></div></div>'
-        % ("bar big" if big else "bar", E(label), done, total, pct, E(label), total, done,
-           done, total, pct))
+    if not total:
+        return unknown(label)
+    pct = round(100 * done / total)
+    track = (f'<div class="track" role="progressbar" aria-label="{E(label)}" aria-valuemin="0" '
+             f'aria-valuemax="{total}" aria-valuenow="{done}" aria-valuetext="{done} of {total} tasks">'
+             f'<div style="width:{100 * done / total:.3f}%"></div></div>')
+    if big:
+        return (f'<div class="overall"><strong>{pct}%</strong><div><div class="barhead">'
+                f'<h2>Overall progress</h2><span>{done} / {total} backlog tasks</span>'
+                f'</div>{track}</div></div>')
+    title, _, part = re.sub(r" \(Claude sessions\)$", "", label).partition(", part ")
+    symbol = "code" if "JavaScript" in title else "chip" if "Engine" in title else "layers"
+    subtitle = ("Part " + E(part) + " &middot; ") if part else ""
+    return (f'<div class="area {symbol}"><div class="barhead"><span class="symbol">{icon(symbol)}</span>'
+            f'<div><h3>{E(title)}</h3><span>{subtitle}{done} / {total} tasks</span></div>'
+            f'<strong>{pct}%</strong></div>{track}</div>')
+
+
+def render_progress(b):
+    h = ['<section id="progress" aria-label="Backlog progress">']
+    if b["total"]:
+        h.append(bar("Backlog tasks done", b["done"], b["total"], big=True))
+        complete, active = [], []
+        for s in b["sections"]:
+            group = complete if s["done"] == s["total"] else active
+            group.append(bar(s["name"], s["done"], s["total"]))
+        if active:
+            h.append('<h2>In progress</h2><div class="areas">%s</div>' % "".join(active))
+        if complete:
+            h.append('<details class="finished"><summary>%sCompleted areas (%d)</summary>'
+                     '<div class="areas">%s</div></details>' %
+                     (icon("tick"), len(complete), "".join(complete)))
+    else:
+        h.append(unknown("Backlog"))
+    h.append("</section>")
+    return "".join(h)
 
 
 def badge(text, kind="neutral"):
@@ -446,70 +532,6 @@ def link(url, text):
     if url.startswith("https://"):
         return '<a href="%s">%s</a>' % (E(url, quote=True), text)
     return text
-
-
-CSS = """
-:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--muted:#57606a;--line:#d0d7de;
---accent:#0b5cad;--ok:#0f6b2e;--okbg:#dcf5e3;--bad:#a1160a;--badbg:#fde3e0;--warn:#7a4a00;
---warnbg:#fff0cc;--plan:#43318f;--planbg:#e8e3fb;--track:#e1e5ea;--fill:#0b5cad}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1317;--card:#171c22;--fg:#e6e9ed;--muted:#a3adb8;
---line:#2d353e;--accent:#6cb2ff;--ok:#7ee0a0;--okbg:#14351f;--bad:#ff9d94;--badbg:#45161a;
---warn:#ffd27a;--warnbg:#3d2d08;--plan:#c4b8ff;--planbg:#2a2350;--track:#2a323b;--fill:#4c9aff}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",
-Roboto,sans-serif}
-a{color:var(--accent)}
-header,main{max-width:68rem;margin:0 auto;padding:1rem}
-header h1{margin:.5rem 0 .2rem;font-size:2rem}
-header p{margin:.2rem 0;color:var(--muted)}
-.grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,30rem),1fr))}
-.grid section{margin-bottom:0}
-section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem 1.2rem;
-margin-bottom:1rem}
-section h2{margin:0 0 .6rem;font-size:1.25rem}
-section h3{margin:.8rem 0 .3rem;font-size:1rem;color:var(--muted)}
-.bar{margin:.5rem 0}.barhead{display:flex;justify-content:space-between;gap:1rem;font-size:.95rem}
-.big .barhead{font-size:1.1rem;font-weight:600}
-.track{height:.8rem;background:var(--track);border-radius:.4rem;overflow:hidden}
-.big .track{height:1.2rem}
-.fill{height:100%;background:var(--fill)}
-ol,ul{padding-left:1.4rem;margin:.3rem 0}li{margin:.35rem 0}
-code{font:.9em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--track);padding:.05em .3em;
-border-radius:4px}
-table{border-collapse:collapse;width:100%}
-th,td{text-align:left;padding:.35rem .5rem;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:.85rem;color:var(--muted)}
-td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
-.tablewrap{overflow-x:auto}
-.badge{display:inline-block;padding:0 .5rem;border-radius:1rem;font-size:.8rem;font-weight:600;
-border:1px solid currentColor;white-space:nowrap}
-.badge.ok{color:var(--ok);background:var(--okbg)}.badge.bad{color:var(--bad);background:var(--badbg)}
-.badge.warn{color:var(--warn);background:var(--warnbg)}
-.badge.plan{color:var(--plan);background:var(--planbg)}
-.badge.neutral{color:var(--muted)}
-.alert{border:2px solid var(--bad);background:var(--badbg);color:var(--bad);border-radius:8px;
-padding:.6rem .9rem;margin:.5rem 0;font-weight:600}
-.unknown{color:var(--muted);font-style:italic}
-.note{color:var(--muted);font-size:.92rem}
-details summary{cursor:pointer;font-weight:600;margin:.3rem 0}
-.fsum{margin:.2rem 0 .6rem}
-.stack{display:flex;height:.9rem;border-radius:.45rem;overflow:hidden;background:var(--track);
-margin:.4rem 0 .8rem}
-.stack span{display:block;height:100%}
-.s-ok{background:var(--ok)}.s-warn{background:#d98e04}.s-plan{background:#7c66d9}
-.s-bad{background:var(--bad)}.s-neutral{background:var(--muted)}
-.cat{border-top:1px solid var(--line);padding-top:.2rem}
-.cat summary{font-size:1.02rem}
-.cat .count{font-weight:400;color:var(--muted);font-size:.9rem}
-.cat table{table-layout:fixed}.cat td{overflow-wrap:anywhere}.cat th:nth-child(1){width:36%}.cat th:nth-child(2){width:8.5rem}
-.gallery{display:grid;align-items:start;gap:1rem;grid-template-columns:repeat(auto-fill,minmax(min(100%,22rem),1fr))}
-.gallery figure{margin:0;border:1px solid var(--line);border-radius:8px;padding:.6rem;
-background:var(--bg)}
-.gallery img{display:block;max-width:100%;height:auto;background:#fff;border:1px solid var(--line)}
-.gallery figcaption{margin-top:.4rem;font-size:.92rem}
-.gallery .missing{padding:2rem 1rem;text-align:center;border:1px dashed var(--line)}
-footer{max-width:68rem;margin:0 auto;padding:1rem;color:var(--muted);font-size:.85rem}
-"""
 
 
 def unknown(what):
@@ -544,12 +566,14 @@ def render_features(f, rendered):
         return "".join(h)
     c = f["counts"]
     kinds = FEATURE_STATUSES + ["unknown"]
-    parts = ["%d %s" % (c[k], STATUS_LABEL[k]) for k in kinds if c[k] or k != "unknown"]
-    h.append('<p class="fsum"><strong>%s</strong>%s</p>' % (
-        E(" \u00b7 ".join(parts)),
-        (' <span class="note">(updated %s)</span>' % E(f["updated"])) if f["updated"] else ""))
-    h.append('<div class="stack" role="img" aria-label="%s">%s</div>' % (
-        E("Feature status: " + ", ".join(parts), quote=True),
+    parts = {k: "%d %s" % (c[k], STATUS_LABEL[k]) for k in kinds if c[k] or k != "unknown"}
+    h.append('<p class="fsum">')
+    for k, label in parts.items():
+        h.append('<span><i class="s-%s"></i>%s</span>' % (FEATURE_KIND[k], E(label)))
+    if f["updated"]:
+        h.append('<span class="note">Updated %s</span>' % E(f["updated"]))
+    h.append('</p><div class="stack" role="img" aria-label="%s">%s</div>' % (
+        E("Feature status: " + " · ".join(parts.values()), quote=True),
         "".join('<span class="s-%s" style="width:%.2f%%"></span>' % (
             FEATURE_KIND[k], 100.0 * c[k] / f["total"]) for k in kinds if c[k] and f["total"])))
     for cat in f["categories"]:
@@ -562,7 +586,7 @@ def render_features(f, rendered):
             rows.append("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (
                 inline_md(x["name"]), badge(STATUS_LABEL[x["status"]], FEATURE_KIND[x["status"]]),
                 note.strip()))
-        h.append('<details class="cat" open><summary>%s <span class="count">%d of %d supported'
+        h.append('<details class="cat"><summary>%s <span class="count">%d of %d supported'
                  "</span></summary>%s</details>" % (
                      E(cat["name"]), n_ok, len(cat["features"]),
                      table(["Feature", "Status", "Notes"], rows)))
@@ -573,83 +597,65 @@ def render_features(f, rendered):
 def render_gallery(demos, sha):
     h = ['<section id="gallery"><h2>Rendered by Lodestone</h2>']
     if not demos:
-        h.append('<p class="unknown">No demo pages found.</p></section>')
-        return "".join(h)
-    h.append('<p class="note">Demo pages drawn by Lodestone itself (<code>lode-shell</code>), '
-             "not by another browser. Rendered in CI by lode-shell at commit %s.</p>" % (
-                 "<code>%s</code>" % E(sha[:7]) if sha else "unknown"))
+        return h[0] + '<p class="unknown">No demo pages found.</p></section>'
+    h.append('<p class="note">Rendered in CI by lode-shell at commit %s.</p>' % (
+        "<code>%s</code>" % E(sha[:7]) if sha else "unknown"))
     h.append('<div class="gallery">')
-    for x in demos:
+    featured = ["paint", "grid", "layout"]
+    ordered = sorted(demos, key=lambda x: (
+        not x["rendered"], featured.index(x["name"]) if x["name"] in featured else len(featured)))
+    for i, x in enumerate(ordered):
+        if i == 3:
+            h.append('</div><details><summary>More renders (%d)</summary><div class="gallery">'
+                     % (len(ordered) - 3))
         n = E(x["name"], quote=True)
         if x["rendered"]:
             body = ('<a href="demo/%s.png"><img src="demo/%s.png" loading="lazy" width="400" '
                     'alt="%s, rendered by Lodestone"></a>' % (n, n, E(x["title"], quote=True)))
         else:
             body = '<div class="missing unknown">render failed</div>'
-        h.append('<figure id="demo-%s">%s<figcaption><strong>%s</strong> &middot; '
+        h.append('<figure id="demo-%s">%s<figcaption><strong>%s</strong>'
                  '<a href="demo/%s.html">source</a></figcaption></figure>' % (
                      n, body, E(x["title"]), n))
-    h.append("</div></section>")
+    h.append("</div>")
+    if len(ordered) > 3:
+        h.append("</details>")
+    h.append("</section>")
     return "".join(h)
 
 
 def render(d):
-    h = []
-    sha = d["commit"]["sha"]
-    sha_html = (link("https://github.com/%s/commit/%s" % (REPO_SLUG, sha),
-                     "<code>%s</code>" % E(sha[:7]))
-                if sha else '<span class="unknown">unknown</span>')
-    h.append('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
-             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-             "<title>Lodestone progress</title><style>%s</style></head><body>" % CSS)
-    h.append("<header><h1>Lodestone</h1><p>%s</p><p>Last updated: %s &middot; commit %s &middot; "
-             "%s</p></header><main>" % (
-                 E(d["description"]), E(fmt_dt(d["generated_at"])), sha_html,
-                 link("https://github.com/" + REPO_SLUG, "repository")))
-
+    h = [header(d), render_progress(d["backlog"])]
     t = d["tests"]
     if t and (t["failed"] or t["compile_error"] or t["failures"]):
         msg = "Tests are failing: %d failed" % t["failed"]
         if t["compile_error"]:
             msg += " (a crate did not compile)"
-        h.append('<div class="alert" role="alert">%s</div>' % E(msg))
+        h.append('<a href="#tests" class="alert" role="alert">%s</a>' % E(msg))
 
-    b = d["backlog"]
-    h.append("<section><h2>Overall progress</h2>")
-    if b["total"]:
-        h.append(bar("Backlog tasks done", b["done"], b["total"], big=True))
-        for sec in b["sections"]:
-            h.append(bar(sec["name"], sec["done"], sec["total"]))
-    else:
-        h.append(unknown("Backlog"))
-    h.append("</section>")
-
+    h.append(render_gallery(d["demos"], d["commit"]["sha"]))
     h.append(render_features(d["features"], {x["name"] for x in d["demos"] if x["rendered"]}))
 
-    h.append('<div class="grid"><section><h2>Up next</h2>')
+    b = d["backlog"]
+    h.append('<section id="activity"><h2>Project activity</h2>')
     if b["total"]:
         if b["next"]:
-            h.append('<p class="note">The agent\'s next picks, in file order.</p><ol>')
-            for t_ in b["next"]:
-                h.append("<li><strong>%s</strong>: %s</li>" % (E(t_["section"]), inline_md(t_["text"])))
-            h.append("</ol>")
-        else:
-            h.append("<p>All backlog tasks are done.</p>")
+            h.append("<details><summary>Up next</summary><ol>")
+            for task in b["next"]:
+                h.append("<li><strong>%s</strong> %s</li>" % (
+                    E(task["section"]), inline_md(task["text"])))
+            h.append("</ol></details>")
+        if b["completed"]:
+            h.append('<details><summary>Completed tasks (%d)</summary><ul>' % len(b["completed"]))
+            for task in b["completed"]:
+                note = ('<div class="note">%s</div>' % inline_md(task["note"])) if task["note"] else ""
+                h.append("<li><strong>%s</strong> %s%s</li>" % (
+                    E(task["section"]), inline_md(task["text"]), note))
+            h.append("</ul></details>")
     else:
         h.append(unknown("Backlog"))
-    h.append("</section><section><h2>Recently completed</h2>")
-    if b["total"]:
-        h.append("<details><summary>%d completed tasks</summary><ul>" % len(b["completed"]))
-        for t_ in b["completed"]:
-            note = ('<div class="note">Done: %s</div>' % inline_md(t_["note"])) if t_["note"] else ""
-            h.append("<li><strong>%s</strong>: %s%s</li>" % (
-                E(t_["section"]), inline_md(t_["text"]), note))
-        h.append("</ul></details>")
-    else:
-        h.append(unknown("Backlog"))
-    h.append("</section></div>")
 
-    h.append("<section><h2>Roadmap phases</h2>")
+    h.append('<details class="phases"><summary>Roadmap phases</summary>')
     if d["phases"]:
         rows = []
         for p in d["phases"]:
@@ -660,11 +666,9 @@ def render(d):
         h.append(table(["Phase", "Name", "Status"], rows))
     else:
         h.append(unknown("Roadmap"))
-    h.append("</section>")
-
-    h.append("<section><h2>Tests</h2>")
+    h.append('</details><details id="tests"><summary>Tests</summary>')
     if t:
-        bad = bool(t["failed"] or t["compile_error"])
+        bad = bool(t["failed"] or t["compile_error"] or t["failures"])
         h.append("<p>%s %d passed, %d failed, %d ignored</p>" % (
             badge("failing" if bad else "passing", "bad" if bad else "ok"),
             t["passed"], t["failed"], t["ignored"]))
@@ -686,9 +690,7 @@ def render(d):
         h.append(table(["Crate", "Passed", "Failed", "Ignored"], rows, num_from=1))
     else:
         h.append(unknown("Test results"))
-    h.append("</section>")
-
-    h.append("<section><h2>DeepSeek agent</h2>")
+    h.append('</details><details class="runs"><summary>DeepSeek agent</summary>')
     runs = d["agent_runs"]
     if runs is None:
         h.append(unknown("Agent runs"))
@@ -705,19 +707,15 @@ def render(d):
             h.append(table(["Run", "Result", "Started", "Duration"], rows))
         else:
             h.append("<p>No runs yet.</p>")
-    h.append("</section>")
-
-    h.append("<section><h2>Activity</h2><h3>Merged pull requests</h3>")
+    h.append('</details><details class="prs"><summary>Pull requests</summary><h3>Merged</h3>')
     pm = d["prs"]["merged"]
     h.append(unknown("Merged PRs") if pm is None else
              pr_table(pm, "merged_at", "merged ") if pm else "<p>None yet.</p>")
-    h.append("<h3>Open pull requests</h3>")
+    h.append("<h3>Open</h3>")
     po = d["prs"]["open"]
     h.append(unknown("Open PRs") if po is None else
              pr_table(po, "created_at", "opened ") if po else "<p>None open.</p>")
-    h.append("</section>")
-
-    h.append("<section><h2>Code size</h2>")
+    h.append("</details><details><summary>Code size</summary>")
     if d["code"]:
         fmt = "{:,}".format
         rows = ['<tr><td>%s</td><td class="num">%s</td></tr>' % (E(c["name"]), fmt(c["lines"]))
@@ -727,10 +725,9 @@ def render(d):
         h.append(table(["Crate", "Lines of Rust"], rows, num_from=1))
     else:
         h.append(unknown("Code size"))
-    h.append("</section>")
-    h.append(render_gallery(d["demos"], sha))
-    h.append('</main><footer>Generated by <code>.github/pages/build.py</code>. '
-             'Raw data: <a href="data.json">data.json</a>.</footer></body></html>\n')
+    h.append('</details></section></div></main><footer class="wrap">'
+             '<a href="#top">Back to top &uarr;</a><a href="data.json">data.json</a>'
+             '</footer></body></html>\n')
     return "".join(h)
 
 
@@ -795,6 +792,7 @@ def build(repo, data_dir, out_dir, now=None, features_path=None, demo_dir=None):
         "demos": list_demos(demo_dir or os.path.join(repo, ".github", "pages", "demo"), out_dir),
     }
     os.makedirs(out_dir, exist_ok=True)
+    shutil.copyfile(os.path.join(ASSETS, "lodestone.webp"), os.path.join(out_dir, "lodestone.webp"))
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write(render(d))
     with open(os.path.join(out_dir, "data.json"), "w", encoding="utf-8") as f:

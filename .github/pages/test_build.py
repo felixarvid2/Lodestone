@@ -128,6 +128,24 @@ class Rendering(unittest.TestCase):
         self.assertNotIn("<script", page.lower())
         self.assertNotIn("http://", page.replace("http://www.w3.org", ""))
 
+    def test_backlog_overview_keeps_every_percentage(self):
+        sections = [{"name": "CSS", "done": 2, "total": 2},
+                    {"name": "Engine work, part 18 (Claude sessions)", "done": 1, "total": 3}]
+        page = build.render_progress({"total": 5, "done": 3, "sections": sections})
+        self.assertEqual(page.count('role="progressbar"'), 3)
+        visible, completed = page.split('<details class="finished">')
+        self.assertIn("60%", visible)
+        self.assertIn("33%", visible)
+        self.assertIn("Part 18", visible)
+        self.assertIn("100%", completed)
+        self.assertIn('aria-label="CSS"', completed)
+
+    def test_hero_is_in_build_output(self):
+        with tempfile.TemporaryDirectory() as out:
+            build.build(REPO, FIXTURES, out)
+            self.assertIn('src="lodestone.webp"', read(os.path.join(out, "index.html")))
+            self.assertGreater(os.path.getsize(os.path.join(out, "lodestone.webp")), 0)
+
     def test_escaping(self):
         _, page = self.build(FIXTURES)
         self.assertIn("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;", page)
@@ -156,7 +174,7 @@ class Rendering(unittest.TestCase):
             self.assertEqual(d["backlog"]["total"], 0)
             with open(os.path.join(tmp, "out", "index.html"), encoding="utf-8") as f:
                 self.assertIn("unknown", f.read())
-            json.load(open(os.path.join(tmp, "out", "data.json")))
+            json.loads(read(os.path.join(tmp, "out", "data.json")))
 
     def test_odd_json_shapes(self):
         self.assertIsNone(build.parse_runs({"workflow_runs": "x"}))
@@ -214,7 +232,7 @@ class Features(unittest.TestCase):
         self.assertIn("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;", page)
         self.assertNotIn("<script", page)
         self.assertIn("<code>:nth-child()</code>", page)
-        self.assertIn('<details class="cat" open>', page)
+        self.assertIn('<details class="cat">', page)
         self.assertIn('href="#demo-selectors">see render', page)
         self.assertNotIn('href="#demo-variables"', page)  # no image rendered for that one
 
