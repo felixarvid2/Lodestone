@@ -345,6 +345,23 @@ fn form_lookups_and_radios_use_the_real_control_state() {
 }
 
 #[test]
+fn web37_gradient_coordinates() {
+    check(
+        r###"
+const ctx=d.createElement("canvas").getContext("2d");
+let trace="";const v=n=>({valueOf(){trace+=n;return n}});
+ctx.createRadialGradient(v(0),v(1),v(2),v(3),v(4),v(5));
+ok(trace==="012345","order");
+throws("TypeError",()=>ctx.createLinearGradient(0,NaN,v(6),0));
+throws("TypeError",()=>ctx.createConicGradient(Infinity,v(7),1));
+throws("TypeError",()=>ctx.createRadialGradient(0,0,-1,0,0,Infinity));
+ok(trace==="012345","early stop");
+throws("IndexSizeError",()=>ctx.createRadialGradient(0,0,-1,0,0,1));
+"###,
+    );
+}
+
+#[test]
 fn form_collections_brand_before_coercion_and_skip_non_radios() {
     check(
         r###"
