@@ -299,6 +299,22 @@ fn pipe_cancellation_uses_private_signal_state_and_releases_both_locks() {
 }
 
 #[test]
+fn web37_media_attribute_dimensions() {
+    check(
+        r###"
+for(const tag of ["video","source"]){
+    const el=d.createElement(tag);
+    ok(el.width===0&&el.height===0,"defaults");
+    el.width=80.9;el.setAttribute("height"," +64px");
+    ok(el.getAttribute("width")==="80"&&el.height===64,"dimensions");
+    el.setAttribute("width","-2");ok(el.width===0,"negative");
+    if(tag==="video")ok(el.videoHeight===0,"intrinsic");
+}
+"###,
+    );
+}
+
+#[test]
 fn builtin_transforms_use_original_controllers_and_private_readers() {
     check(
         r###"
