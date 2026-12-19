@@ -1,0 +1,36 @@
+<!doctype html>
+<script type="importmap">
+{"imports":{"one":"./one.js","data":"./item.json"},"scopes":{"./":{"theme":"./theme.css"}}}
+</script>
+<script type="importmap">
+{"imports":{"one":"./wrong.js","lazy":"./lazy.js"},"scopes":{"./":{"two":"./two.js"}}}
+</script>
+<script type="module">
+import {one} from "one";
+import {two} from "two";
+import data from "data" with {type:"json"};
+import sheet from "theme" with {type:"css"};
+const check = (v, name) => { if (!v) throw Error(name); console.log("pass " + name); };
+async function probe() {
+    check(one === 1 && two === 2, "maps");
+    const id = ["la", "zy"].join("");
+    const [a,b] = await Promise.all([import(id), import(id)]);
+    check(a === b && a.default === 3 && globalThis.calls === 1, "computed");
+    const opts = {with:{type:"json"}};
+    const json = await import("./item.json", opts);
+    check(data === json.default && Object.keys(json).join() === "default"
+        && data.value[0] === 42 && Object.hasOwn(data,"__proto__"), "json");
+    document.adoptedStyleSheets = [sheet];
+    check(sheet instanceof CSSStyleSheet && sheet.ownerNode === null &&
+        sheet.cssRules.length === 1 && sheet.cssRules[0].selectorText === "body" &&
+        document.adoptedStyleSheets[0] === (await import("theme",{with:{type:"css"}})).default, "css");
+    let refused = 0;
+    for (const [url, options] of [["./item.json",undefined],["./one.js",opts],
+        ["./theme.css",opts],["./one.js",{with:{type:"unknown"}}]]) {
+        try { await import(url, options); }
+        catch(e) { if(e.name === "TypeError") refused++; }
+    }
+    check(refused === 4, "types");
+}
+probe().catch(e=>console.log("fail " + e)).finally(()=>globalThis.finished=true);
+</script>

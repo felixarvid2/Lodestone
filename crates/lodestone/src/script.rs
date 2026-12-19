@@ -15,7 +15,7 @@
 //! | no `type` (or empty), a JavaScript MIME type, or no `type` and no or a JavaScript `language` | runs (inline) |
 //! | the same with a `src` attribute | fetched on HTTP(S) pages with a transport, blocking unless `async` or `defer` |
 //! | `type=module` | a module graph (the `script_modules` module): deferred unless `async` |
-//! | `type=importmap` (inline) | the page's import map if it is the first, before any module |
+//! | `type=importmap` (inline) | merge new rules into the page's import map |
 //! | `nomodule` on a classic script, any other type (a data block) | not run, silently |
 //!
 //! XHTML
@@ -670,7 +670,7 @@ impl ScriptHost {
     }
 
     /// An inline `<script type=importmap>`: the first one before any module script is the
-    /// page's import map. An external one, or one too late, fires `error`.
+    /// page's import map. An external one fires `error`.
     fn import_map(
         &mut self,
         doc: &mut Document,
@@ -693,14 +693,6 @@ impl ScriptHost {
         let (Some(modules), Some((_, base))) = (&mut self.modules, urls) else {
             return;
         };
-        if !modules.import_map_allowed() {
-            self.out.console(
-                ConsoleLevel::Warn,
-                "import map ignored: only the first one, before any module script, counts".into(),
-            );
-            self.script_event(doc, script, "error");
-            return;
-        }
         match modules.set_import_map(&text, &base) {
             Ok(warnings) => {
                 for w in warnings {
@@ -907,8 +899,7 @@ impl ScriptHost {
         }
     }
 
-    /// A module graph settled: run it, or fire `error` at its script.
-    fn module_settled(&mut self, doc: &mut Document, (id, settled): (NodeId, Settled)) {
+    fn report_blocked_modules(&mut self) {
         if let Some(modules) = &mut self.modules {
             for url in modules.take_blocked() {
                 self.out
@@ -917,6 +908,11 @@ impl ScriptHost {
                     .push(ScriptEvent::ExternalBlocked(url));
             }
         }
+    }
+
+    /// A module graph settled: run it, or fire `error` at its script.
+    fn module_settled(&mut self, doc: &mut Document, (id, settled): (NodeId, Settled)) {
+        self.report_blocked_modules();
         match settled {
             Settled::Failed => self.script_event(doc, id, "error"),
             Settled::Preloaded => self.script_event(doc, id, "load"),
@@ -944,12 +940,23 @@ impl ScriptHost {
         sources: Vec<(String, String, Rc<str>)>,
         start: Option<ScriptStart>,
     ) {
-        let base = self.document_urls(doc).map(|(_, base)| base);
-        let resolver = self.modules.as_ref().map(Modules::resolver);
-        if self.event_loop().is_none() {
+        if !self.install_sources(sources) {
             return;
         }
-        let Some(el) = self.el.as_ref() else { return };
+        self.run_task(doc, false, meta, |el| match start {
+            Some(at) => el.run_module_at(root, meta, at.line, at.column),
+            None => el.run_module_now(root, meta),
+        });
+    }
+
+    /// Share the page's script count and byte budget across both entry paths.
+    fn install_sources(&mut self, sources: Vec<(String, String, Rc<str>)>) -> bool {
+        if self.event_loop().is_none() {
+            return false;
+        }
+        let Some(el) = self.el.as_mut() else {
+            return false;
+        };
         let new: usize = sources
             .iter()
             .filter(|(k, _, _)| !el.js().has_module_source(k))
@@ -964,31 +971,28 @@ impl ScriptHost {
                      and {MAX_SCRIPT_BYTES_PER_PAGE} bytes of script"
                 ));
             }
-            return;
+            return false;
         }
         self.scripts += 1;
         self.bytes += new;
-        self.run_task(doc, false, meta, |el| {
-            let js = el.js_mut();
-            for (key, url, source) in &sources {
-                js.add_module_source_at(key, url, source);
-            }
-            if let (Some(resolver), Some(base)) = (resolver, base)
-                && !js.has_module_resolver()
-            {
-                js.set_module_resolver(base.as_str(), resolver);
-            }
-            match start {
-                Some(at) => el.run_module_at(root, meta, at.line, at.column),
-                None => el.run_module_now(root, meta),
-            }
-        });
+        for (key, url, source) in sources {
+            el.js_mut().add_module_source_at(&key, &url, &source);
+        }
+        true
     }
 
     pub(crate) fn run_async(&mut self, doc: &mut Document, budget: Duration) -> bool {
         let start = Instant::now();
         let mut ran = false;
         while !self.disabled && start.elapsed() < budget {
+            if self.modules.as_ref().is_some_and(Modules::submitted)
+                && let Some(document) = self.url()
+            {
+                let policy = self.refresh_policy(doc);
+                if let Some(modules) = &mut self.modules {
+                    modules.start_imports(doc, &document, &policy);
+                }
+            }
             if let Some(done) = self.loader.as_mut().and_then(Loader::next) {
                 // A `<meta>` policy parsed (or added) since the last script applies here too.
                 self.refresh_policy(doc);
@@ -996,6 +1000,16 @@ impl ScriptHost {
             } else if let Some(done) = self.modules.as_mut().and_then(Modules::next) {
                 self.refresh_policy(doc);
                 self.module_settled(doc, done);
+            } else if let Some((requests, sources)) =
+                self.modules.as_mut().and_then(Modules::next_import)
+            {
+                self.refresh_policy(doc);
+                self.report_blocked_modules();
+                let loaded = sources.is_some_and(|sources| self.install_sources(sources));
+                for request in requests {
+                    request.finish(loaded)
+                }
+                self.run_task(doc, false, "", EventLoop::resume_imports);
             } else {
                 break;
             }
@@ -1132,6 +1146,11 @@ impl ScriptHost {
             el.js_mut().set_document_charset(self.charset);
             el.js_mut()
                 .set_document_referrer(self.document_referrer.as_ref());
+            if let (Some(modules), Some(document)) = (&self.modules, self.url()) {
+                el.js_mut()
+                    .set_module_resolver(document.as_str(), modules.resolver());
+                el.enable_imports(modules.import_host());
+            }
             self.el = Some(el);
         }
         self.el.as_mut()
@@ -1166,10 +1185,14 @@ impl ScriptHost {
         filename: &str,
         task: impl FnOnce(&mut EventLoop) -> Result<TaskReport, QueueError>,
     ) {
+        let base = self.document_urls(doc).map(|(_, base)| base);
         let cell = self.cell.clone();
         let eval = self.observed_csp.allows_eval();
         let inline = self.inline_ok;
         let Some(el) = self.event_loop() else { return };
+        if let Some(base) = base {
+            el.js_mut().set_module_base(base.as_str())
+        }
         el.js_mut().set_eval_allowed(eval);
         el.js_mut().set_inline_handlers_allowed(inline);
         let start = Instant::now();

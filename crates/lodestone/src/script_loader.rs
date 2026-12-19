@@ -61,11 +61,22 @@ pub(crate) struct Request {
     pub(crate) nonce: Option<String>,
     pub(crate) hashes: Vec<String>,
     pub(crate) mode: RequestMode,
-    /// A module script: the response must have a JavaScript MIME type (no type fails too).
-    pub(crate) module: bool,
+    /// Only classic scripts may load without a MIME type.
+    pub(crate) module: Option<lode_js::modules::ModuleType>,
 }
 
 impl Request {
+    fn accepts(&self, ty: &str) -> bool {
+        use lode_js::modules::ModuleType;
+        match self.module {
+            Some(ModuleType::Json) => {
+                matches!(ty, "application/json" | "text/json") || ty.ends_with("+json")
+            }
+            Some(ModuleType::Css) => ty == "text/css",
+            _ => is_javascript_type(ty),
+        }
+    }
+
     fn allowed(&self, url: &Url, redirected: bool) -> bool {
         valid_url(url) && self.permitted(url, redirected)
     }
@@ -141,12 +152,12 @@ impl Request {
                 .chain(std::iter::once(&result.url))
                 .any(|url| Origin::of(url) != self.origin);
         // No integrity oracle on opaque responses. Accept an absent type only
-        // without nosniff, and never for a module. A supplied type must be a JavaScript MIME type.
+        // without nosniff, and never for a module. Check the requested type before decoding any body.
         if !(200..300).contains(&result.response.status)
             || (muted && !self.hashes.is_empty())
             || match result.content_type() {
-                Some(ty) => !mime_essence(ty).is_some_and(|s| is_javascript_type(&s)),
-                None => self.module || result.nosniff(),
+                Some(ty) => !mime_essence(ty).is_some_and(|s| self.accepts(&s)),
+                None => self.module.is_some() || result.nosniff(),
             }
         {
             return Outcome::Failed;
@@ -170,7 +181,7 @@ impl Request {
     /// origin: a URL of another document or origin, or one revoked, fails like a network
     /// error. CSP (`blob:` only by an explicit scheme source: `'self'` and `*` do not match
     /// it), the embedder's policy, the source cap, the type rule of the network path (a
-    /// classic script may have no type, a module needs a JavaScript type) and SRI apply. The
+    /// classic script may have no type, a module needs its declared type) and SRI apply. The
     /// script is same-origin with the document (never muted).
     pub(crate) fn blob(&self, url: &Url, blobs: Option<&SharedBlobStore>) -> Outcome {
         let mut url = url.clone();
@@ -191,9 +202,9 @@ impl Request {
             return Outcome::Failed;
         };
         let typed = if entry.content_type.is_empty() {
-            !self.module
+            self.module.is_none()
         } else {
-            mime_essence(&entry.content_type).is_some_and(|s| is_javascript_type(&s))
+            mime_essence(&entry.content_type).is_some_and(|s| self.accepts(&s))
         };
         if !typed || !script_integrity::matches(&self.hashes, &entry.bytes) {
             return Outcome::Failed;
@@ -315,7 +326,7 @@ impl Loader {
             nonce: el.attr("nonce").map(str::to_owned),
             hashes: script_integrity::parse(el.attr("integrity").unwrap_or("")).ok_or(())?,
             mode: req.mode,
-            module: false,
+            module: None,
         };
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
         let ordered = inserted == Some(false) && el.attr("async").is_none();

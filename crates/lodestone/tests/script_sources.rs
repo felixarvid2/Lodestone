@@ -685,7 +685,7 @@ fn a_nonce_does_not_authorize_string_compilation_or_handlers() {
 }
 
 #[test]
-fn classic_imports_of_unfetched_modules_reject_and_modules_use_cors() {
+fn classic_imports_share_the_module_graph_and_enforce_cors() {
     big_stack(|| {
         let mock = setup(
             r#"
@@ -698,14 +698,18 @@ fn classic_imports_of_unfetched_modules_reject_and_modules_use_cors() {
             <script src=code></script>"#,
             "",
         );
-        // The classic script runs while parsing; the deferred module after it.
-        check(
-            mock.clone(),
-            &["sync", "TypeError", "TypeError", "ok", "ok"],
-        );
+        let events = settle(&mut view(mock.clone(), None));
+        let mut output = lines(&events);
+        assert_eq!(output.first(), Some(&"sync"));
+        output.sort_unstable();
+        assert_eq!(output, ["TypeError", "ok", "ok", "sync"]);
         let calls = mock.calls();
-        assert_eq!(calls.len(), 3);
-        assert!(calls[1..].iter().all(|c| c.url.as_str() == SOURCE));
+        assert_eq!(calls.len(), 4);
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.url.as_str() == CDN && c.mode == RequestMode::Cors)
+        );
         let modes: Vec<_> = calls[1..].iter().map(|c| c.mode).collect();
         assert!(modes.contains(&RequestMode::Cors) && modes.contains(&RequestMode::NoCors));
     });

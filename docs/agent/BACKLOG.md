@@ -4660,6 +4660,9 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
 
 ## JavaScript and web compatibility, part 30 (Astra)
 
+The module follow-up, [Astra part 32](../design/JS_GATE.md#javascript-modules-part-32),
+covers import expressions, maps, JSON, CSS and Chromium tests.
+
 - [x] (claimed: claude) Canonicalize fixed URLPattern components alongside named groups,
   wildcards and expressions. Test IDNA, escaping, numeric ports and encoded size limits.
 - [x] (claimed: claude) Coordinate IndexedDB upgrades and deletions in the same realm.
