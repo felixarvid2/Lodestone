@@ -86,7 +86,9 @@
 //!   (arrows move in logical order, a mixed-direction value highlights in logical order), IME,
 //!   undo and redo, spellcheck, drag and drop of text, `input` / `change` events for scripts.
 
+mod frame;
 use lode_dom::{Document, NodeId, forms as f};
+use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect, TextFragment, TextSelection};
 use lode_paint::DisplayItem;
 
@@ -292,6 +294,144 @@ fn clean_insert(text: &str, multiline: bool, number: bool) -> String {
         .collect()
 }
 
+fn text_event(kind: &str, data: Option<&str>, before: bool) -> HostEvent {
+    HostEvent {
+        kind: HostEventKind::Input,
+        input: Some((kind.into(), data.map(str::to_owned))),
+        ..HostEvent::new(if before { "beforeinput" } else { "input" }, true, before)
+    }
+}
+
+fn key_edit(key: Key, multiline: bool) -> Option<Edit> {
+    Some(match key {
+        Key::Backspace => Edit::Backspace,
+        Key::Delete => Edit::Delete,
+        Key::ArrowLeft => Edit::Left,
+        Key::ArrowRight => Edit::Right,
+        Key::Home => Edit::Home,
+        Key::End => Edit::End,
+        Key::ArrowUp => Edit::Up,
+        Key::ArrowDown => Edit::Down,
+        Key::Space => Edit::Insert(" ".to_owned()),
+        Key::Enter if multiline => Edit::Insert("\n".to_owned()),
+        _ => return None,
+    })
+}
+
+fn edit_input<'a>(edit: &'a Edit, kind: &'a str) -> Option<(&'a str, Option<&'a str>)> {
+    match edit {
+        Edit::Insert(s) => Some((kind, (kind != "insertLineBreak").then_some(s.as_str()))),
+        Edit::Delete => Some(("deleteContentForward", None)),
+        Edit::Backspace => Some((
+            if kind == "deleteByCut" {
+                kind
+            } else {
+                "deleteContentBackward"
+            },
+            None,
+        )),
+        _ => None,
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Edited {
+    Value,
+    Selection,
+    Unchanged,
+}
+
+fn edit_field(doc: &mut Document, node: NodeId, edit: &Edit, extend: bool) -> Edited {
+    let value = f::current_text(doc, node);
+    let caret = doc.control_caret(node);
+    let anchor = doc.control_anchor(node);
+    let sel = doc.control_selection(node);
+    let limit = max_length(doc, node)
+        .unwrap_or(f::MAX_CONTROL_CHARS)
+        .min(f::MAX_CONTROL_CHARS);
+    let changes = matches!(edit, Edit::Insert(_) | Edit::Backspace | Edit::Delete);
+    let (new, new_caret) = match sel {
+        Some((s, e)) if changes => {
+            let base = remove_chars(&value, s, e);
+            if matches!(edit, Edit::Insert(_)) {
+                apply_edit(&base, s, edit, limit)
+            } else {
+                (base, s)
+            }
+        }
+        Some((s, _)) if !extend && *edit == Edit::Left => (value.clone(), s),
+        Some((_, e)) if !extend && *edit == Edit::Right => (value.clone(), e),
+        _ => apply_edit(&value, caret, edit, limit),
+    };
+    let new_anchor = extend.then_some(anchor);
+    if new != value {
+        doc.mark_text_edit(node, value);
+        doc.set_control_value(node, &new);
+        doc.set_control_caret(node, new_caret);
+        Edited::Value
+    } else if new_caret != caret || new_anchor.unwrap_or(new_caret) != anchor {
+        doc.set_control_caret(node, new_caret);
+        doc.set_control_anchor(node, new_anchor);
+        Edited::Selection
+    } else {
+        Edited::Unchanged
+    }
+}
+
+fn toggle_control(doc: &mut Document, node: NodeId, control: Control) -> bool {
+    let now = f::checkedness(doc, node);
+    let want = control == Control::Radio || !now;
+    want != now && doc.set_control_checked(node, want)
+}
+
+fn range_target(doc: &Document, node: NodeId, key: Key) -> Option<f64> {
+    let d = doc.element(node)?;
+    let cur = f::range_value(doc, node)?;
+    let p = f::range_params(d);
+    let span = p.max - p.min;
+    // One step (1% of the range for `any`) and a page (10% of the range in whole steps).
+    let unit = p.step.unwrap_or(span / 100.0);
+    let page_step = match p.step {
+        Some(s) => (span * 0.1 / s).round().max(1.0) * s,
+        None => span / 10.0,
+    };
+    let target = match key {
+        Key::ArrowRight | Key::ArrowUp => cur + unit,
+        Key::ArrowLeft | Key::ArrowDown => cur - unit,
+        Key::PageUp => cur + page_step,
+        Key::PageDown => cur - page_step,
+        Key::Home => p.min,
+        Key::End => p.max,
+        _ => return None,
+    };
+
+    Some(target)
+}
+
+fn step_number(d: &mut Document, node: NodeId, key: Key) -> bool {
+    let Some(e) = d.element(node) else {
+        return false;
+    };
+    let mut scale = lode_dom::numeric::Scale::new(e, "number");
+    scale.step.get_or_insert(1.);
+    let old = f::current_text(d, node);
+    if let Some(value) = scale
+        .advance(
+            f::parse_float(&old),
+            if key == Key::ArrowUp { 1 } else { -1 },
+        )
+        .and_then(|v| lode_dom::numeric::format("number", v))
+        && value != old
+    {
+        d.commit_text_edit(node);
+        d.set_control_value(node, &value);
+
+        true
+    } else {
+        false
+    }
+}
+
 impl View {
     fn handle_id(&self, node: NodeHandle) -> Option<NodeId> {
         node.resolve(&self.page.as_ref()?.document)
@@ -420,15 +560,7 @@ impl View {
     }
 
     fn input_event(&mut self, id: NodeId, kind: &str, data: Option<&str>, before: bool) -> bool {
-        use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
-        self.dom_dispatch(
-            HostTarget::Node(id),
-            &HostEvent {
-                kind: HostEventKind::Input,
-                input: Some((kind.into(), data.map(str::to_owned))),
-                ..HostEvent::new(if before { "beforeinput" } else { "input" }, true, before)
-            },
-        )
+        self.dom_dispatch(HostTarget::Node(id), &text_event(kind, data, before))
     }
 
     fn control_event(&mut self, node: NodeId, ty: &str) {
@@ -544,23 +676,7 @@ impl View {
                 let Some(page) = self.page.as_mut() else {
                     return false;
                 };
-                let d = &mut page.document;
-                let Some(e) = d.element(node) else {
-                    return false;
-                };
-                let mut scale = lode_dom::numeric::Scale::new(e, "number");
-                scale.step.get_or_insert(1.);
-                let old = f::current_text(d, node);
-                if let Some(value) = scale
-                    .advance(
-                        f::parse_float(&old),
-                        if key == Key::ArrowUp { 1 } else { -1 },
-                    )
-                    .and_then(|v| lode_dom::numeric::format("number", v))
-                    && value != old
-                {
-                    d.commit_text_edit(node);
-                    d.set_control_value(node, &value);
+                if step_number(&mut page.document, node, key) {
                     self.control_changed(node);
                 }
                 true
@@ -572,18 +688,8 @@ impl View {
                     self.implicit_submit(node);
                     return true;
                 }
-                let edit = match key {
-                    Key::Backspace => Edit::Backspace,
-                    Key::Delete => Edit::Delete,
-                    Key::ArrowLeft => Edit::Left,
-                    Key::ArrowRight => Edit::Right,
-                    Key::Home => Edit::Home,
-                    Key::End => Edit::End,
-                    Key::ArrowUp => Edit::Up,
-                    Key::ArrowDown => Edit::Down,
-                    Key::Space => Edit::Insert(" ".to_owned()),
-                    Key::Enter if multiline => Edit::Insert("\n".to_owned()),
-                    _ => return false,
+                let Some(edit) = key_edit(key, multiline) else {
+                    return false;
                 };
                 // Moving (and selecting with Shift) is allowed in a read-only field.
                 let moves = !matches!(edit, Edit::Insert(_) | Edit::Backspace | Edit::Delete);
@@ -624,19 +730,7 @@ impl View {
     /// otherwise a selection is replaced by an insertion, removed by Backspace or Delete,
     /// collapsed by Left and Right, and dropped by the other moves.
     fn edit_text(&mut self, node: NodeId, edit: &Edit, extend: bool, kind: &str) {
-        let input = match edit {
-            Edit::Insert(s) => Some((kind, (kind != "insertLineBreak").then_some(s.as_str()))),
-            Edit::Delete => Some(("deleteContentForward", None)),
-            Edit::Backspace => Some((
-                if kind == "deleteByCut" {
-                    kind
-                } else {
-                    "deleteContentBackward"
-                },
-                None,
-            )),
-            _ => None,
-        };
+        let input = edit_input(edit, kind);
         // Listeners can change the selection, value, editability and focus.
         // Re-read them after dispatch before applying the default edit.
         if self.dom_listening()
@@ -650,48 +744,24 @@ impl View {
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        let doc = &mut page.document;
-        let value = f::current_text(doc, node);
-        let caret = doc.control_caret(node);
-        let anchor = doc.control_anchor(node);
-        let sel = doc.control_selection(node);
-        let limit = max_length(doc, node)
-            .unwrap_or(f::MAX_CONTROL_CHARS)
-            .min(f::MAX_CONTROL_CHARS);
-        let changes = matches!(edit, Edit::Insert(_) | Edit::Backspace | Edit::Delete);
-        let (new, new_caret) = match sel {
-            Some((s, e)) if changes => {
-                let base = remove_chars(&value, s, e);
-                if matches!(edit, Edit::Insert(_)) {
-                    apply_edit(&base, s, edit, limit)
-                } else {
-                    (base, s)
+        match edit_field(&mut page.document, node, edit, extend) {
+            Edited::Unchanged => {}
+            Edited::Value => {
+                page.reveal = Some(node);
+                self.notify_control(node, input);
+                self.control_event(node, "selectionchange");
+            }
+            Edited::Selection => {
+                page.reveal = Some(node);
+                if extend {
+                    self.clear_selection();
                 }
+                self.caret_moved();
+                if extend {
+                    self.control_event(node, "select");
+                }
+                self.control_event(node, "selectionchange");
             }
-            Some((s, _)) if !extend && *edit == Edit::Left => (value.clone(), s),
-            Some((_, e)) if !extend && *edit == Edit::Right => (value.clone(), e),
-            _ => apply_edit(&value, caret, edit, limit),
-        };
-        let new_anchor = extend.then_some(anchor);
-        if new != value {
-            doc.mark_text_edit(node, value);
-            doc.set_control_value(node, &new);
-            doc.set_control_caret(node, new_caret);
-            page.reveal = Some(node);
-            self.notify_control(node, input);
-            self.control_event(node, "selectionchange");
-        } else if new_caret != caret || new_anchor.unwrap_or(new_caret) != anchor {
-            doc.set_control_caret(node, new_caret);
-            doc.set_control_anchor(node, new_anchor);
-            page.reveal = Some(node);
-            if extend {
-                self.clear_selection();
-            }
-            self.caret_moved();
-            if extend {
-                self.control_event(node, "select");
-            }
-            self.control_event(node, "selectionchange");
         }
     }
 
@@ -787,9 +857,7 @@ impl View {
             return;
         };
         let doc = &mut page.document;
-        let now = f::checkedness(doc, node);
-        let want = control == Control::Radio || !now;
-        if want != now && doc.set_control_checked(node, want) {
+        if toggle_control(doc, node, control) {
             self.control_changed(node);
         }
     }
@@ -800,25 +868,8 @@ impl View {
             return false;
         };
         let doc = &page.document;
-        let (Some(d), Some(cur)) = (doc.element(node), f::range_value(doc, node)) else {
+        let Some(target) = range_target(doc, node, key) else {
             return false;
-        };
-        let p = f::range_params(d);
-        let span = p.max - p.min;
-        // One step (1% of the range for `any`) and a page (10% of the range in whole steps).
-        let unit = p.step.unwrap_or(span / 100.0);
-        let page_step = match p.step {
-            Some(s) => (span * 0.1 / s).round().max(1.0) * s,
-            None => span / 10.0,
-        };
-        let target = match key {
-            Key::ArrowRight | Key::ArrowUp => cur + unit,
-            Key::ArrowLeft | Key::ArrowDown => cur - unit,
-            Key::PageUp => cur + page_step,
-            Key::PageDown => cur - page_step,
-            Key::Home => p.min,
-            Key::End => p.max,
-            _ => return false,
         };
         self.set_range(node, target);
         true
@@ -830,10 +881,7 @@ impl View {
             return;
         };
         let doc = &mut page.document;
-        let before = f::control_value(doc, node);
-        if doc.set_control_range(node, &f::format_number(value))
-            && f::control_value(doc, node) != before
-        {
+        if change_range(doc, node, value) {
             self.control_changed(node);
         }
     }
@@ -844,27 +892,11 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let Some(d) = page.document.element(node) else {
-            return;
-        };
-        let p = f::range_params(d);
-        let Some(content) = page.with_paint_tree(scroll_y, |t| {
-            find_node_box(t.root.as_ref()?, node, Point::default()).map(|(b, own)| Rect {
-                x: own.x,
-                y: own.y,
-                ..b.dimensions.content
-            })
-        }) else {
-            return;
-        };
-        let r = content.height.min(content.width) / 2.0;
-        let track = content.width - 2.0 * r;
-        let frac = if track > 0.0 && x.is_finite() {
-            f64::from(((x - content.x - r) / track).clamp(0.0, 1.0))
-        } else {
-            0.0
-        };
-        self.set_range(node, p.min + frac * (p.max - p.min));
+        if let Some(value) =
+            page.with_paint_tree(scroll_y, |t| range_at(&page.document, t, node, x))
+        {
+            self.set_range(node, value);
+        }
     }
 
     /// A primary press at the element `target` (after focus moved) at the viewport point
@@ -909,15 +941,13 @@ impl View {
         let text = f::current_text(doc, t);
         let len = text.chars().count();
         let (boundary, cell) = page.caret_at(self.scroll_y, t, x, y).unwrap_or((len, len));
-        let (anchor, caret) = match clicks {
-            2 => word_range(&text, cell),
-            3 if f::text_control(doc, t) == Some(true) => {
-                let (s, e) = line_around(&text, byte_of(&text, cell));
-                (text[..s].chars().count(), text[..e].chars().count())
-            }
-            3 => (0, len),
-            _ => (boundary, boundary),
-        };
+        let (anchor, caret) = field_click(
+            &text,
+            f::text_control(doc, t) == Some(true),
+            clicks,
+            boundary,
+            cell,
+        );
         if clicks == 1 {
             self.pointer.field_drag = Some(t);
         }
@@ -957,13 +987,7 @@ impl View {
             return;
         };
         let doc = &mut page.document;
-        let changed = if modifiers.shift {
-            doc.set_control_range_selected(select, option)
-        } else if modifiers.ctrl || modifiers.meta {
-            doc.toggle_control_selected(select, option)
-        } else {
-            doc.click_control_selected(select, option)
-        };
+        let changed = choose_option(doc, select, option, modifiers);
         if changed {
             self.control_changed(select);
         }
@@ -1327,39 +1351,8 @@ impl Page {
         select: NodeId,
         y: f32,
     ) -> Option<NodeId> {
-        let dy = y + scroll_y;
-        if !dy.is_finite() {
-            return None;
-        }
-        let doc = &self.document;
-        let sd = doc.element(select)?;
-        if sd.namespace != lode_dom::Namespace::Html
-            || sd.name != "select"
-            || !f::select_is_list_box(sd)
-        {
-            return None;
-        }
-        let shown: Vec<NodeId> = f::list_box_rows(doc, select)
-            .into_iter()
-            .filter(|row| option_shown(doc, &self.styles, row.option))
-            .map(|row| row.option)
-            .collect();
-        if shown.is_empty() {
-            return None;
-        }
         self.with_paint_tree(scroll_y, |tree| {
-            let (bx, own) = find_box(tree.root.as_ref()?, select, Point::default())?;
-            let at = bx.lines.iter().position(|line| {
-                let top = own.y + line.rect.y;
-                dy >= top && dy < top + line.rect.height
-            })?;
-            shown
-                .get(if at < shown.len() {
-                    at
-                } else {
-                    at * shown.len() / bx.lines.len().max(1)
-                })
-                .copied()
+            list_option(&self.document, &self.styles, tree, select, y + scroll_y)
         })
     }
 
@@ -1372,68 +1365,8 @@ impl Page {
         x: f32,
         y: f32,
     ) -> Option<(usize, usize)> {
-        let shown = shown_text(&self.document, node);
-        if shown.is_empty() {
-            return Some((0, 0));
-        }
-        let (dx, dy) = (x, y + scroll_y);
-        if !(dx.is_finite() && dy.is_finite()) {
-            return None;
-        }
         self.with_paint_tree(scroll_y, |tree| {
-            let (bx, own) = find_box(tree.root.as_ref()?, node, Point::default())?;
-            let list = spans(&shown, bx, node, own);
-            // The line under the point (else the nearest), then the nearest fragment of it.
-            let dist = |sp: &Span| {
-                let (top, bottom) = (sp.line.y, sp.line.y + sp.line.height);
-                let v = if dy < top {
-                    top - dy
-                } else if dy > bottom {
-                    dy - bottom
-                } else {
-                    0.0
-                };
-                let h = sp.at.map_or(0.0, |(li, fi)| {
-                    let fr = &bx.lines[li].fragments[fi];
-                    let (l, r) = (own.x + fr.origin.x, own.x + fr.origin.x + fr.width);
-                    if dx < l {
-                        l - dx
-                    } else if dx > r {
-                        dx - r
-                    } else {
-                        0.0
-                    }
-                });
-                (v, h)
-            };
-            let sp = list.iter().min_by(|a, b| {
-                dist(a)
-                    .partial_cmp(&dist(b))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })?;
-            let before = shown[..sp.start].chars().count();
-            let (near, cell) = match sp.at {
-                Some((li, fi)) => {
-                    let fr = &bx.lines[li].fragments[fi];
-                    let bounds = boundaries(fr);
-                    let local = dx - (own.x + fr.origin.x);
-                    let len = fr.text.chars().count();
-                    (
-                        before + nearest_boundary(&bounds, local).min(len),
-                        before + char_at(&bounds, local).min(len.saturating_sub(1)),
-                    )
-                }
-                None => (before, before),
-            };
-            let n = shown.chars().count();
-            let near = snap_to_cluster(&shown, near.min(n));
-            // The cluster under the point starts at the boundary at or before it.
-            let b = byte_of(&shown, cell.min(n));
-            let start = lode_text::grapheme_boundaries(&shown)
-                .into_iter()
-                .rfind(|&x| x <= b)
-                .unwrap_or(0);
-            Some((near, shown[..start].chars().count()))
+            field_point(&self.document, tree, node, x, y + scroll_y)
         })
     }
 
@@ -1446,92 +1379,269 @@ impl Page {
         if self.document.focus() != Some(node) {
             return;
         }
-        let Some(g) = caret_geometry(&self.document, &self.layout, node) else {
-            return;
-        };
-        let (ox, oy) = self.offset(node);
-        let c = g.content;
-        let x = g.x.round();
-        let nx = if x - ox < c.x {
-            x - c.x
-        } else if x - ox > c.x + c.width - 1.0 {
-            x - (c.x + c.width - 1.0)
-        } else {
-            ox
-        };
-        let area = f::text_control(&self.document, node) == Some(true);
-        let ny = if !area {
-            oy
-        } else if g.y - oy < c.y {
-            g.y - c.y
-        } else if g.y + g.height - oy > c.y + c.height {
-            g.y + g.height - (c.y + c.height)
-        } else {
-            oy
-        };
-        if (nx, ny) != (ox, oy) {
-            self.set_offset(node, (nx, ny));
+        if let Some(to) = reveal_offset(&self.document, &self.layout, node, self.offset(node)) {
+            self.set_offset(node, to);
         }
     }
 
     /// Marks the fragments of the focused field's selected chars for the painter (the
     /// highlight of document selection) and clears the marks of the last call.
     pub(crate) fn apply_field_marks(&mut self) {
-        let doc = &self.document;
-        let want = doc
-            .focus()
-            .filter(|&n| matches!(classify(doc, n), Some(Control::Text { .. })))
-            .and_then(|n| doc.control_selection(n).map(|s| (n, s)));
-        if want.is_none() && self.field_marked.is_none() {
-            return;
+        mark_field(
+            &self.document,
+            &self.styles,
+            &mut self.layout,
+            &mut self.field_marked,
+        );
+    }
+}
+
+pub(crate) fn list_option(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    tree: &LayoutTree,
+    select: NodeId,
+    dy: f32,
+) -> Option<NodeId> {
+    if !dy.is_finite() {
+        return None;
+    }
+
+    let sd = doc.element(select)?;
+    if sd.namespace != lode_dom::Namespace::Html
+        || sd.name != "select"
+        || !f::select_is_list_box(sd)
+    {
+        return None;
+    }
+    let shown: Vec<NodeId> = f::list_box_rows(doc, select)
+        .into_iter()
+        .filter(|row| option_shown(doc, styles, row.option))
+        .map(|row| row.option)
+        .collect();
+    if shown.is_empty() {
+        return None;
+    }
+
+    let (bx, own) = find_box(tree.root.as_ref()?, select, Point::default())?;
+    let at = bx.lines.iter().position(|line| {
+        let top = own.y + line.rect.y;
+        dy >= top && dy < top + line.rect.height
+    })?;
+    shown
+        .get(if at < shown.len() {
+            at
+        } else {
+            at * shown.len() / bx.lines.len().max(1)
+        })
+        .copied()
+}
+
+fn choose_option(doc: &mut Document, select: NodeId, option: NodeId, modifiers: Modifiers) -> bool {
+    if modifiers.shift {
+        doc.set_control_range_selected(select, option)
+    } else if modifiers.ctrl || modifiers.meta {
+        doc.toggle_control_selected(select, option)
+    } else {
+        doc.click_control_selected(select, option)
+    }
+}
+
+pub(crate) fn range_at(doc: &Document, t: &LayoutTree, node: NodeId, x: f32) -> Option<f64> {
+    let p = f::range_params(doc.element(node)?);
+    let content = find_node_box(t.root.as_ref()?, node, Point::default()).map(|(b, own)| Rect {
+        x: own.x,
+        y: own.y,
+        ..b.dimensions.content
+    })?;
+    let r = content.height.min(content.width) / 2.0;
+    let track = content.width - 2.0 * r;
+    let frac = if track > 0.0 && x.is_finite() {
+        f64::from(((x - content.x - r) / track).clamp(0.0, 1.0))
+    } else {
+        0.0
+    };
+    Some(p.min + frac * (p.max - p.min))
+}
+
+fn change_range(doc: &mut Document, node: NodeId, value: f64) -> bool {
+    let before = f::control_value(doc, node);
+    doc.set_control_range(node, &f::format_number(value)) && f::control_value(doc, node) != before
+}
+
+fn field_click(
+    text: &str,
+    multiline: bool,
+    clicks: u32,
+    boundary: usize,
+    cell: usize,
+) -> (usize, usize) {
+    match clicks {
+        2 => word_range(text, cell),
+        3 if multiline => {
+            let (s, e) = line_around(text, byte_of(text, cell));
+            (text[..s].chars().count(), text[..e].chars().count())
         }
-        if let Some(old) = self.field_marked.take()
-            && let Some(bx) = self.layout.root.as_mut().and_then(|r| find_box_mut(r, old))
-        {
-            for fr in bx.lines.iter_mut().flat_map(|l| l.fragments.iter_mut()) {
-                fr.selection = None;
-            }
-        }
-        let Some((node, (s, e))) = want else {
-            return;
+        3 => (0, text.chars().count()),
+        _ => (boundary, boundary),
+    }
+}
+
+pub(crate) fn field_point(
+    doc: &Document,
+    tree: &LayoutTree,
+    node: NodeId,
+    dx: f32,
+    dy: f32,
+) -> Option<(usize, usize)> {
+    let shown = shown_text(doc, node);
+    if shown.is_empty() {
+        return Some((0, 0));
+    }
+
+    if !(dx.is_finite() && dy.is_finite()) {
+        return None;
+    }
+
+    let (bx, own) = find_box(tree.root.as_ref()?, node, Point::default())?;
+    let list = spans(&shown, bx, node, own);
+    // The line under the point (else the nearest), then the nearest fragment of it.
+    let dist = |sp: &Span| {
+        let (top, bottom) = (sp.line.y, sp.line.y + sp.line.height);
+        let v = if dy < top {
+            top - dy
+        } else if dy > bottom {
+            dy - bottom
+        } else {
+            0.0
         };
-        let shown = shown_text(&self.document, node);
-        let (sb, eb) = (byte_of(&shown, s), byte_of(&shown, e));
-        let (background, color) = self.highlight_from(Some(node));
-        let Some(bx) = self
-            .layout
-            .root
-            .as_mut()
-            .and_then(|r| find_box_mut(r, node))
-        else {
-            return;
-        };
-        let mut marked = false;
-        // Only the text ranges are used here, not the positions.
-        for sp in spans(&shown, bx, node, Point::default()) {
-            let (lo, hi) = (sb.max(sp.start), eb.min(sp.end));
-            let Some((li, fi)) = sp.at else { continue };
-            if lo >= hi {
-                continue;
+        let h = sp.at.map_or(0.0, |(li, fi)| {
+            let fr = &bx.lines[li].fragments[fi];
+            let (l, r) = (own.x + fr.origin.x, own.x + fr.origin.x + fr.width);
+            if dx < l {
+                l - dx
+            } else if dx > r {
+                dx - r
+            } else {
+                0.0
             }
-            let fr: &mut TextFragment = &mut bx.lines[li].fragments[fi];
+        });
+        (v, h)
+    };
+    let sp = list.iter().min_by(|a, b| {
+        dist(a)
+            .partial_cmp(&dist(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })?;
+    let before = shown[..sp.start].chars().count();
+    let (near, cell) = match sp.at {
+        Some((li, fi)) => {
+            let fr = &bx.lines[li].fragments[fi];
             let bounds = boundaries(fr);
-            let at = |b: usize| {
-                let k = shown[sp.start..b].chars().count();
-                bounds[k.min(bounds.len() - 1)]
-            };
-            let (p, q) = (at(lo), at(hi));
-            fr.selection = Some(TextSelection {
-                start: p.min(q),
-                end: p.max(q),
-                background,
-                color,
-            });
-            marked = true;
+            let local = dx - (own.x + fr.origin.x);
+            let len = fr.text.chars().count();
+            (
+                before + nearest_boundary(&bounds, local).min(len),
+                before + char_at(&bounds, local).min(len.saturating_sub(1)),
+            )
         }
-        if marked {
-            self.field_marked = Some(node);
+        None => (before, before),
+    };
+    let n = shown.chars().count();
+    let near = snap_to_cluster(&shown, near.min(n));
+    // The cluster under the point starts at the boundary at or before it.
+    let b = byte_of(&shown, cell.min(n));
+    let start = lode_text::grapheme_boundaries(&shown)
+        .into_iter()
+        .rfind(|&x| x <= b)
+        .unwrap_or(0);
+    Some((near, shown[..start].chars().count()))
+}
+
+pub(crate) fn reveal_offset(
+    doc: &Document,
+    tree: &LayoutTree,
+    node: NodeId,
+    (ox, oy): (f32, f32),
+) -> Option<(f32, f32)> {
+    let g = caret_geometry(doc, tree, node)?;
+    let c = g.content;
+    let x = g.x.round();
+    let nx = if x - ox < c.x {
+        x - c.x
+    } else if x - ox > c.x + c.width - 1.0 {
+        x - (c.x + c.width - 1.0)
+    } else {
+        ox
+    };
+    let area = f::text_control(doc, node) == Some(true);
+    let ny = if !area {
+        oy
+    } else if g.y - oy < c.y {
+        g.y - c.y
+    } else if g.y + g.height - oy > c.y + c.height {
+        g.y + g.height - (c.y + c.height)
+    } else {
+        oy
+    };
+
+    ((nx, ny) != (ox, oy)).then_some((nx, ny))
+}
+
+pub(crate) fn mark_field(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    layout: &mut LayoutTree,
+    field_marked: &mut Option<NodeId>,
+) {
+    let want = doc
+        .focus()
+        .filter(|&n| matches!(classify(doc, n), Some(Control::Text { .. })))
+        .and_then(|n| doc.control_selection(n).map(|s| (n, s)));
+    if want.is_none() && field_marked.is_none() {
+        return;
+    }
+    if let Some(old) = field_marked.take()
+        && let Some(bx) = layout.root.as_mut().and_then(|r| find_box_mut(r, old))
+    {
+        for fr in bx.lines.iter_mut().flat_map(|l| l.fragments.iter_mut()) {
+            fr.selection = None;
         }
+    }
+    let Some((node, (s, e))) = want else {
+        return;
+    };
+    let shown = shown_text(doc, node);
+    let (sb, eb) = (byte_of(&shown, s), byte_of(&shown, e));
+    let (background, color) = crate::selection::highlight_colors(doc, styles, Some(node));
+    let Some(bx) = layout.root.as_mut().and_then(|r| find_box_mut(r, node)) else {
+        return;
+    };
+    let mut marked = false;
+    // Only the text ranges are used here, not the positions.
+    for sp in spans(&shown, bx, node, Point::default()) {
+        let (lo, hi) = (sb.max(sp.start), eb.min(sp.end));
+        let Some((li, fi)) = sp.at else { continue };
+        if lo >= hi {
+            continue;
+        }
+        let fr: &mut TextFragment = &mut bx.lines[li].fragments[fi];
+        let bounds = boundaries(fr);
+        let at = |b: usize| {
+            let k = shown[sp.start..b].chars().count();
+            bounds[k.min(bounds.len() - 1)]
+        };
+        let (p, q) = (at(lo), at(hi));
+        fr.selection = Some(TextSelection {
+            start: p.min(q),
+            end: p.max(q),
+            background,
+            color,
+        });
+        marked = true;
+    }
+    if marked {
+        *field_marked = Some(node);
     }
 }
 

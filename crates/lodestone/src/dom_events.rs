@@ -51,19 +51,18 @@
 //! go to the context of the document that lost or got the focus; `relatedTarget` is set only
 //! when both are in the same document. Key events go to the focused element of the focused
 //! frame document, else to the `<body>` (or root element) of the frame document a press inside
-//! it focused (the scroll keys then still act on the page: a documented gap). A canceled
+//! it focused. Scroll keys use the same frame path. A canceled
 //! `mousedown` in a frame keeps the press from moving focus or selecting, a canceled `click`
 //! keeps a frame link from being followed (Enter on a focused frame link dispatches the `click`
 //! too), and a canceled `keydown` keeps the key's scrolling or link activation from happening.
 //!
 //! A frame document that runs no scripts (scripting off, `sandbox` without `allow-scripts`,
-//! past `frame_script::MAX_SCRIPTED_FRAMES`, its scripts not started yet or ended for a
-//! runaway) gets nothing dispatched and cancels nothing; its default actions run. Dispatching
+//! past `frame_script::MAX_SCRIPTED_FRAMES`, its scripts ended for a
+//! runaway) gets nothing dispatched and cancels nothing. Pending listeners block edits. Dispatching
 //! needs the page out of the page lease, so input can never run a frame's listener inside
-//! another context's script; it is bounded like the page's (one event per input, the frame
-//! context's own per-document script time limit). Not done in frames: form controls (no
-//! toggling or editing there at all), `PointerEvent`s and `wheel` events (the page has none
-//! either), and Tab into a frame document that has no focusable element.
+//! another context's script; it is bounded like the page's (a fixed sequence of events per input, the frame
+//! context's own per-document script time limit). Native form edits and changes stay in that
+//! document. A remaining gap is Tab into a frame document that has no focusable element.
 //!
 //! Everything here is a no-op, one `Option` check, for a page without a script host (scripting
 //! off, XHTML, or no script and no `on*` attribute). After a dispatch the page's document may have
@@ -479,6 +478,19 @@ impl View {
             .or_else(|| doc.document_element())
     }
 
+    /// A frame with element focus, or the document whose background was pressed.
+    pub(crate) fn frame_key_target(&self) -> Option<FocusPosition> {
+        self.page
+            .as_ref()
+            .filter(|p| p.document.focus().is_none())
+            .and_then(|p| {
+                p.subframes.focused_position().or_else(|| {
+                    let path = p.focused_frame.as_ref()?;
+                    Some((path.clone(), p.subframes.key_root(path)?))
+                })
+            })
+    }
+
     /// `keydown` or `keyup` for `key`. Returns false when a `keydown` was canceled (the caller
     /// skips the key's own action). A canceled `keydown` also swallows the key's text until the
     /// `keyup`.
@@ -491,16 +503,7 @@ impl View {
     ) -> bool {
         // A frame's document has the focus: its context gets the key, the page nothing. That is
         // the frame's focused element, else the `<body>` of the frame a press focused.
-        let in_frame = self
-            .page
-            .as_ref()
-            .filter(|p| p.document.focus().is_none())
-            .and_then(|p| {
-                p.subframes.focused_position().or_else(|| {
-                    let path = p.focused_frame.as_ref()?;
-                    Some((path.clone(), p.subframes.key_root(path)?))
-                })
-            });
+        let in_frame = self.frame_key_target();
         // Track keys for one page and bound the set even if a host misses releases.
         let repeat = self.page.as_mut().is_some_and(|page| {
             if !pressed {
@@ -516,12 +519,8 @@ impl View {
             false
         });
         if let Some((path, node)) = in_frame {
-            // Text typed while a frame has focus goes to no field of the page.
-            if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
-                host.text_suppressed = false;
-            }
             let event = key_event(key, modifiers, pressed, repeat, location);
-            return self.frame_dispatch(&path, HostTarget::Node(node), &event);
+            return self.frame_dispatch_ready(&path, HostTarget::Node(node), &event) == Some(true);
         }
         if !self.dom_listening() {
             return true;
@@ -543,18 +542,7 @@ impl View {
             event.type_ = "keypress".into();
             allowed = self.dom_dispatch(HostTarget::Node(target), &event);
         }
-        if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
-            host.text_suppressed = pressed && !allowed;
-        }
         allowed
-    }
-
-    /// Whether typed text is dropped because its `keydown` was canceled.
-    pub(crate) fn dom_text_suppressed(&self) -> bool {
-        self.page
-            .as_ref()
-            .and_then(|p| p.script.as_ref())
-            .is_some_and(|h| h.text_suppressed)
     }
 
     /// Focus moved from `old` to `new`, each in the page or in a frame's document: `blur` at
@@ -582,6 +570,8 @@ impl View {
         if let Some((path, o)) = &old {
             if path.is_empty() {
                 self.commit_edit(*o);
+            } else {
+                self.commit_frame_edit(path, *o);
             }
             for ty in ["blur", "focusout"] {
                 self.dom_event_at(path, *o, &event(ty, new.as_ref().map(|n| n.1)));

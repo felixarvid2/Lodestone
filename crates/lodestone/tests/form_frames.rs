@@ -63,6 +63,7 @@ fn mock(body: &str, extra: &[Served<'_>]) -> Arc<MockFetcher> {
         "https://a.test/result?x=1",
         "https://b.test/result",
         "https://b.test/result?x=1",
+        "https://b.test/result?x=Zabc%21",
     ] {
         mock.respond(url, 200, &html, solid("blue").as_bytes());
     }
@@ -847,4 +848,29 @@ fn a_key_on_a_button_a_frame_script_focused_is_not_a_user_activation() {
             assert_eq!(url(&v), want, "user focus {user_focus}");
         }
     });
+}
+
+#[test]
+fn editing_without_script_keeps_the_frames_submission_policy() {
+    for sandbox in ["", "sandbox", "sandbox=allow-forms"] {
+        let body = doc(
+            "<body style='background:red'><form action=/result><input name=x value=abcd style='display:block;width:100px;height:40px;padding:0;border:0'></form>",
+        );
+        let (mut v, mock) = framed(sandbox, "https://b.test/frame", body);
+        click(&mut v, 1., 10.);
+        v.send_input(InputEvent::Text { text: "Z".into() });
+        key(&mut v, Key::End);
+        key(&mut v, Key::Backspace);
+        v.send_input(InputEvent::Paste { text: "!".into() });
+        key(&mut v, Key::Enter);
+        let ev = events(&mut v);
+        let calls = calls_to(&mock, "/result");
+        if sandbox == "sandbox" {
+            assert!(calls.is_empty());
+            assert_eq!(blocked(&ev), [SubmissionBlocked::Sandboxed]);
+        } else {
+            assert_eq!(calls.len(), 1, "{sandbox} {ev:?}");
+            assert_eq!(calls[0].url.as_str(), "https://b.test/result?x=Zabc%21");
+        }
+    }
 }

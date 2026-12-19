@@ -267,11 +267,6 @@ impl Page {
     }
 }
 
-/// Whether the page's own document, not a frame's, has keyboard focus.
-fn page_focused(page: &Page) -> bool {
-    page.document.focus().is_some()
-}
-
 impl View {
     /// Send a physical key with its UI Events location (0 standard, 1 left,
     /// 2 right, 3 numeric keypad). Other values fall back to standard.
@@ -281,21 +276,24 @@ impl View {
             return;
         }
         // Script sees the key first (`keydown`, `keyup`); a canceled `keydown` is the whole key.
-        if !self.dom_key(key, modifiers, pressed, location) || !pressed {
+        let allowed = self.dom_key(key, modifiers, pressed, location);
+        if let Some(page) = self.page.as_mut() {
+            page.text_suppressed = pressed && !allowed;
+        }
+        if !allowed || !pressed {
             return;
         }
         // A frame's document focused by the keyboard takes the keys (part 3c); only one
         // document has focus. Selection keys act on the document that has a selection or the
         // focus (Ctrl or Meta + A and + C), then the frame takes the rest.
-        if self
-            .page
-            .as_ref()
-            .is_some_and(|p| !page_focused(p) && p.subframes.has_focus())
-        {
+        if let Some((path, node)) = self.frame_key_target() {
+            if self.frame_control_key(&path, node, key, modifiers) {
+                return;
+            }
             if self.selection_key(key, modifiers) {
                 return;
             }
-            self.frame_key(key, modifiers);
+            self.frame_key(&path, key, modifiers);
             return;
         }
         if let Key::Char(c) = key
@@ -356,7 +354,7 @@ impl View {
     /// to the page's containers around the `<iframe>` and then the page (Home and End never
     /// chain). Enter activates the frame's focused link like a click there; Tab visits the
     /// page's and every frame's focusables in one sequence.
-    fn frame_key(&mut self, key: Key, modifiers: Modifiers) {
+    fn frame_key(&mut self, path: &[NodeId], key: Key, modifiers: Modifiers) {
         if !modifiers.ctrl
             && !modifiers.alt
             && !modifiers.meta
@@ -378,35 +376,37 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let page_px = page.subframes.key_page_px().unwrap_or(0.0);
+        let page_px = page.subframes.key_page_px(path).unwrap_or(0.0);
         match key {
-            Key::ArrowDown => self.frame_scroll_by(LINE_PX),
-            Key::ArrowUp => self.frame_scroll_by(-LINE_PX),
-            Key::ArrowRight => self.frame_scroll_by_x(LINE_PX),
-            Key::ArrowLeft => self.frame_scroll_by_x(-LINE_PX),
-            Key::PageDown => self.frame_scroll_by(page_px),
-            Key::PageUp => self.frame_scroll_by(-page_px),
-            Key::Space => self.frame_scroll_by(if modifiers.shift { -page_px } else { page_px }),
-            Key::Home => self.frame_scroll_edge(false),
-            Key::End => self.frame_scroll_edge(true),
+            Key::ArrowDown => self.frame_scroll_by(path, LINE_PX),
+            Key::ArrowUp => self.frame_scroll_by(path, -LINE_PX),
+            Key::ArrowRight => self.frame_scroll_by_x(path, LINE_PX),
+            Key::ArrowLeft => self.frame_scroll_by_x(path, -LINE_PX),
+            Key::PageDown => self.frame_scroll_by(path, page_px),
+            Key::PageUp => self.frame_scroll_by(path, -page_px),
+            Key::Space => {
+                self.frame_scroll_by(path, if modifiers.shift { -page_px } else { page_px })
+            }
+            Key::Home => self.frame_scroll_edge(path, false),
+            Key::End => self.frame_scroll_edge(path, true),
             _ => {}
         }
     }
 
     /// Scrolls the focused frame by `dy`; what is left after the frame's containers and its
     /// own scroll chains to the page's containers around the `<iframe>` and then the page.
-    fn frame_scroll_by(&mut self, dy: f32) {
+    fn frame_scroll_by(&mut self, path: &[NodeId], dy: f32) {
         let (rest, changed, iframe) = {
             let Some(page) = self.page.as_mut() else {
                 return;
             };
-            let Some((rest, changed)) = page.subframes.key_scroll_by(dy) else {
+            let Some((rest, changed)) = page.subframes.key_scroll_by(path, dy) else {
                 return;
             };
             if changed {
                 page.frames_stale = true;
             }
-            (rest, changed, page.subframes.outermost_iframe())
+            (rest, changed, path.first().copied())
         };
         if changed {
             self.invalidate_frame();
@@ -424,18 +424,18 @@ impl View {
     /// containers and its own `scroll_x` goes to the page's containers around the
     /// `<iframe>` (which may scroll horizontally; the page itself never does, so whatever is
     /// still left is dropped).
-    fn frame_scroll_by_x(&mut self, dx: f32) {
+    fn frame_scroll_by_x(&mut self, path: &[NodeId], dx: f32) {
         let (rest, changed, iframe) = {
             let Some(page) = self.page.as_mut() else {
                 return;
             };
-            let Some((rest, changed)) = page.subframes.key_scroll_by_x(dx) else {
+            let Some((rest, changed)) = page.subframes.key_scroll_by_x(path, dx) else {
                 return;
             };
             if changed {
                 page.frames_stale = true;
             }
-            (rest, changed, page.subframes.outermost_iframe())
+            (rest, changed, path.first().copied())
         };
         if changed {
             self.invalidate_frame();
@@ -451,9 +451,9 @@ impl View {
 
     /// Home / End in a frame: its innermost user-scrollable container jumps, or its own
     /// scroll; never the page.
-    fn frame_scroll_edge(&mut self, end: bool) {
+    fn frame_scroll_edge(&mut self, path: &[NodeId], end: bool) {
         let changed = match self.page.as_mut() {
-            Some(page) => page.subframes.key_scroll_edge(end).unwrap_or(false),
+            Some(page) => page.subframes.key_scroll_edge(path, end).unwrap_or(false),
             None => false,
         };
         if changed {
@@ -558,6 +558,7 @@ impl View {
                     )
             });
         if key == Key::Enter && field {
+            self.commit_frame_edit(&path, node);
             self.frame_implicit_submit(&path, node, activated);
             return true;
         }

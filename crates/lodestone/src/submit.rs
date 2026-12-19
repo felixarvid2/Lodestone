@@ -40,7 +40,8 @@
 //! (press and release on it), on Enter or Space while it has focus, and Enter in a one-line
 //! field, checkbox or radio button there is implicit submission (the same default-button rule);
 //! a frame script's `form.submit()` and `requestSubmit()` are planned in the frame and carried
-//! out at the next pump. Reset buttons, labels and toggles of a frame do nothing. In order: the
+//! out at the next pump. Reset buttons, labels and toggles act in the owning frame.
+//! For a submission, the
 //! frame's sandbox must have `allow-forms` (else `FormSubmissionBlocked` with `Sandboxed`, and
 //! no validation or `submit` event), static validation (an invalid form does not submit; no
 //! `invalid` event, no message), the cancelable `submit` event in the frame's context (nothing
@@ -104,8 +105,7 @@
 //! without `for`, the first labelable descendant. A checkbox toggles and a radio is checked, a
 //! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
 //! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
-//! labeled elements; editing, toggling, reset and labels inside frame documents (their forms
-//! submit what the attributes and scripts set); `<input type=image>` coordinates; `dirname`; file names of file controls in
+//! labeled elements; `<input type=image>` coordinates; `dirname`; file names of file controls in
 //! the urlencoded and `text/plain` encodings (left out there); charsets other than UTF-8.
 
 use lode_dom::forms::{self as f, FormEnctype, FormMethod};
@@ -715,8 +715,7 @@ impl View {
     }
 
     /// A click (or Enter or Space) on the button `node` of the frame document at `path`: a
-    /// submit button submits its form (see the module documentation). Reset and plain buttons
-    /// do nothing in a frame. `activated`: the user's own action (a click, or a key on an
+    /// submit button submits its form, a reset button restores the defaults in this document. `activated`: the user's own action (a click, or a key on an
     /// element the user focused); otherwise the rules of a script's submission apply.
     pub(crate) fn activate_frame_button(&mut self, path: &[NodeId], node: NodeId, activated: bool) {
         let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
@@ -726,10 +725,22 @@ impl View {
         if f::is_disabled(doc, node) {
             return;
         }
-        if let (Some(ButtonKind::Submit), Some(form_node)) =
-            (button_kind(doc, node), f::form_owner(doc, node))
-        {
-            self.submit_frame_form(path, form_node, Some(node), activated);
+        let (Some(kind), Some(form_node)) = (button_kind(doc, node), f::form_owner(doc, node))
+        else {
+            return;
+        };
+        match kind {
+            ButtonKind::Submit => self.submit_frame_form(path, form_node, Some(node), activated),
+            ButtonKind::Reset => {
+                use lode_js::dom::{HostEvent, HostTarget};
+                let reset = HostEvent::new("reset", true, true);
+                if self.frame_dispatch_ready(path, HostTarget::Node(form_node), &reset)
+                    == Some(true)
+                {
+                    self.update_frame_control(path, |d| d.reset_form(form_node) > 0);
+                }
+            }
+            ButtonKind::Plain => {}
         }
     }
 
