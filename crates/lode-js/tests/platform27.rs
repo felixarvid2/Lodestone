@@ -611,6 +611,23 @@ fn text_tracks_and_cues_stay_live_across_edits_without_a_clock() {
 }
 
 #[test]
+fn regression_indexed_key_errors() {
+    check(
+        r###"
+const K=IDBKeyRange, r=K.only(1);
+for(const f of [()=>K.only(),()=>K.bound(1),()=>K.upperBound(),()=>K.lowerBound(),
+                ()=>r.includes(),()=>indexedDB.cmp(1)])throws("TypeError",f);
+throws("DataError",()=>K.only(undefined));
+let seen=0;const cycle=[];
+Object.defineProperty(cycle,0,{get(){seen++;return cycle}});
+throws("DataError",()=>K.only(cycle));
+ok(seen===1,"read once");
+const sub=[1];ok(K.only([sub,sub]).includes([[1],[1]]),"sibling");
+"###,
+    );
+}
+
+#[test]
 fn vtt_limits_hold_for_inline_and_programmatic_tracks() {
     check(
         r###"

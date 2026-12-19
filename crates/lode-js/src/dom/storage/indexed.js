@@ -86,13 +86,17 @@
             return P.typedBuffer(copy);
         }catch{dataError()}
     }
-    function key(v,depth=0,budget={__proto__:null,left:256,bytes:8192}){
+    function key(v,depth=0,budget={__proto__:null,left:256,bytes:8192,path:list()}){
         if(--budget.left<0)quota();
         if(depth>8)dataError();
         if(typeof v==="number"&&v===v)return v;
         if(typeof v==="string"){if((budget.bytes-=v.length*2)<0)quota();return v}
         if(!v||typeof v!=="object")dataError();
         if(P.isArray(v)){
+            // Reject cycles before revisiting indexed getters. Siblings may
+            // refer to the same subarray, so only check the current path.
+            for(let i=0;i<depth;i++)if(budget.path[i]===v)dataError();
+            budget.path[depth]=v;
             const n=v.length,a=list();
             if(!P.isInteger(n)||n<0)dataError();
             if(n>32)quota();
@@ -138,11 +142,11 @@
         get upper(){return clone(rangeOf(this).u)}
         get lowerOpen(){return rangeOf(this).lo}
         get upperOpen(){return rangeOf(this).uo}
-        includes(value){return contains(rangeOf(this),key(value))}
-        static only(v){const k=key(v);return keyRange(k,k,false,false)}
-        static bound(a,b,l=false,u=false){return keyRange(key(a),key(b),l,u)}
-        static lowerBound(v,o=false){return keyRange(key(v),undefined,o,true)}
-        static upperBound(v,o=false){return keyRange(undefined,key(v),true,o)}
+        includes(value){if(!arguments.length)illegal();return contains(rangeOf(this),key(value))}
+        static only(v){if(!arguments.length)illegal();const k=key(v);return keyRange(k,k,false,false)}
+        static bound(a,b,l=false,u=false){if(arguments.length<2)illegal();return keyRange(key(a),key(b),l,u)}
+        static lowerBound(v,o=false){if(!arguments.length)illegal();return keyRange(key(v),undefined,o,true)}
+        static upperBound(v,o=false){if(!arguments.length)illegal();return keyRange(undefined,key(v),true,o)}
     }
     function range(q,all){
         if(q==null&&all)return null;
@@ -630,7 +634,7 @@
             get(this,IDBFactory);
             return project(store("list"),entry=>({name:entry[0],version:entry[1]}));
         }
-        cmp(a,b){get(this,IDBFactory);return cmp(key(a),key(b))}
+        cmp(a,b){get(this,IDBFactory);if(arguments.length<2)illegal();return cmp(key(a),key(b))}
     }
     const classes=[IDBKeyRange,IDBFactory,IDBVersionChangeEvent,IDBDatabase,IDBTransaction,IDBObjectStore,IDBIndex,IDBRequest,
         IDBOpenDBRequest,IDBCursor,IDBCursorWithValue];
