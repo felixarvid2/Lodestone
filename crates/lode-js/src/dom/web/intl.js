@@ -304,18 +304,39 @@
         constructor(l,o={__proto__:null}){
             put(this,RelativeTimeFormat,{__proto__:null,locale:locale(l),numeric:choice(o.numeric,/^(auto|always)$/,"always")});
         }
-        format(n,u){
-            const s=get(this,RelativeTimeFormat).options;
-            n=+n;u=text(u);if(!P.isFinite(n)||!P.regexpExec(/^(second|minute|hour|day|week|month|quarter|year)s?$/,u))invalid();
-            if(u[u.length-1]==="s")u=cut(u,0,-1);
-            if(s.numeric==="auto"&&n%1===0&&abs(n)<=1){
-                if(u==="day")return n<0?"yesterday":n>0?"tomorrow":"today";
-                if(u==="second"&&!n)return "now";
-                if(!n&&(u==="hour"||u==="minute"))return "this "+u;
-                if(u!=="second"&&u!=="minute"&&u!=="hour")return (n<0?"last ":n>0?"next ":"this ")+u;
-            }
-            const v=abs(n)+" "+u+(abs(n)===1?"":"s");return n<0||1/n===-Infinity?v+" ago":"in "+v;
+        format(n,u){return relative(this,n,u,false)}
+        formatToParts(n,u){return relative(this,n,u,true)}
+    }
+    function relative(self,n,u,parts){
+        const s=get(self,RelativeTimeFormat).options;
+        const literal=value=>parts?[{type:"literal",value}]:value;
+        n=+n;u=text(u);if(!P.isFinite(n)||!P.regexpExec(/^(second|minute|hour|day|week|month|quarter|year)s?$/,u))invalid();
+        if(u[u.length-1]==="s")u=cut(u,0,-1);
+        if(s.numeric==="auto"&&n%1===0&&abs(n)<=1){
+            if(u==="day")return literal(n<0?"yesterday":n>0?"tomorrow":"today");
+            if(u==="second"&&!n)return literal("now");
+            if(!n&&(u==="hour"||u==="minute"))return literal("this "+u);
+            if(u!=="second"&&u!=="minute"&&u!=="hour")return literal((n<0?"last ":n>0?"next ":"this ")+u);
         }
+        const past=n<0||1/n===-Infinity;
+        const digits=formatNumber(numberOptions(s.locale),abs(n));
+        const end=" "+u+(digits==="1"?"":"s")+(past?" ago":"");
+        if(!parts)return (past?"":"in ")+digits+end;
+        const out=[];
+        if(!past)push(out,{type:"literal",value:"in "});
+        for(let i=0;i<digits.length;){
+            const start=i,c=digits[i++];
+            let type;
+            if(c===",")type="group";
+            else if(c===".")type="decimal";
+            else{
+                type=digits[start-1]==="."?"fraction":"integer";
+                while(i<digits.length&&digits[i]!==","&&digits[i]!==".")i++;
+            }
+            push(out,{type,value:cut(digits,start,i),unit:u});
+        }
+        push(out,{type:"literal",value:end});
+        return out;
     }
     class ListFormat{
         constructor(l,o={__proto__:null}){
