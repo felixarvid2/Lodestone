@@ -13,6 +13,22 @@ fn check(src: &'static str) {
     }).unwrap().join().unwrap();
 }
 #[test]
+fn regression_matrix_dictionaries() {
+    check(
+        r###"
+let order="";
+const input={get a(){order+="a";return 2},get m11(){order+="m";return 3},
+    get is2D(){order+="i"},get m13(){order+="z"}};
+throws("TypeError",()=>DOMMatrix.fromMatrix(input));
+ok(order==="amiz",order);
+throws("TypeError",()=>new DOMMatrix().multiply(4));
+const matrix=DOMMatrixReadOnly.fromMatrix({e:7,m42:8,is2D:false});
+ok(!matrix.is2D&&matrix.m41===7&&matrix.f===8,"aliases");
+"###,
+    );
+}
+
+#[test]
 fn created_documents_and_doctypes_are_inert() {
     check(
         r###"
