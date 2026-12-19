@@ -167,7 +167,34 @@
         for(let i=0;i<a.values.length;i++)if(!equal(a.values[i],b.values[i]))return false;
         return true;
     }
+    function dimensions(t){
+        const out={__proto__:null};
+        if(get(magnitudes,t)!==undefined){
+            const type=spec(t.unit).type;
+            if(type!=="number"){
+                const key=type==="fr"?"flex":type==="percent"||type==="angle"||type==="time"||
+                    type==="frequency"||type==="resolution"?type:"length";
+                out[key]=1;
+            }
+            return out;
+        }
+        if(!get(costs,t))fail();
+        const op=t.operator,values=t.values;
+        for(let i=0;i<values.length;i++){
+            const item=dimensions(values[i]),keys=P.keys(item);
+            const additive=i>0&&op!=="product";
+            if(additive&&keys.length!==P.keys(out).length)fail();
+            for(let j=0;j<keys.length;j++){
+                const k=keys[j];
+                if(additive){if(out[k]!==item[k])fail();continue}
+                const power=(out[k]??0)+(op==="invert"?-item[k]:item[k]);
+                if(power)out[k]=power;else delete out[k];
+            }
+        }
+        return out;
+    }
     class CSSNumericValue extends CSSStyleValue{
+        type(){return {...dimensions(this)}}
         equals(...values){
             if(!cost(this))fail();
             let same=true;
