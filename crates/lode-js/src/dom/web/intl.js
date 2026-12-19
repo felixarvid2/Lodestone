@@ -85,12 +85,14 @@
         const code=o.currency,currency=code===undefined?undefined:P.toUpper(choice(code,/^[a-zA-Z]{3}$/));
         if(style==="currency"&&!currency)illegal();
         const places=style==="currency"&&currency!=="JPY"?2:0;
+        const width=o.minimumIntegerDigits,integer=width===undefined?1:+width;
+        if(!(integer>=1&&integer<=21))invalid();
         const min=digits(o.minimumFractionDigits),max=digits(o.maximumFractionDigits);
         const a=min??(max!==undefined&&max<places?max:places),base=style==="decimal"?3:places;
         const b=max??(a>base?a:base);
         if(b<a)invalid();
         const options={__proto__:null,locale:lang,style,useGrouping:o.useGrouping!==false,
-            minimumFractionDigits:a,maximumFractionDigits:b,numberingSystem:"latn"};
+            minimumIntegerDigits:P.floor(integer),minimumFractionDigits:a,maximumFractionDigits:b,numberingSystem:"latn"};
         if(style==="currency")options.currency=currency;
         return options;
     }
@@ -113,7 +115,8 @@
         }
         while(places>s.minimumFractionDigits&&v[v.length-1]==="0"){places--;v=cut(v,0,-1)}
         if(v[v.length-1]===".")v=cut(v,0,-1);
-        const len=v.length-(places?places+1:0);
+        let len=v.length-(places?places+1:0);
+        while(len<s.minimumIntegerDigits){v="0"+v;len++}
         let r=sign+prefix;
         for(let i=0;i<v.length;i++){if(s.useGrouping&&i>0&&i<len&&(len-i)%3===0)r+=",";r+=v[i]}
         return r+suffix;
