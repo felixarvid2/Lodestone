@@ -1207,3 +1207,26 @@ first.onsuccess=()=>{
         ],
     );
 }
+
+#[test]
+fn indexeddb_create_store_checks_upgrade_state_and_name_in_spec_order() {
+    check_handles(
+        r#"
+const open=indexedDB.open("checks");
+open.onupgradeneeded=()=>{
+    const db=open.result,tx=open.transaction;
+    db.createObjectStore("taken");
+    console.log(attempt(()=>db.createObjectStore("taken",{keyPath:"-"})),
+                attempt(()=>db.createObjectStore("taken",{autoIncrement:true,keyPath:""})));
+    console.log(attempt(()=>db.createObjectStore("late",{keyPath:{toString(){tx.abort();return "key"}}})),
+                attempt(()=>db.createObjectStore("later",{keyPath:"-"})),db.objectStoreNames.length);
+};
+open.onerror=()=>console.log(open.error.name);
+"#,
+        &[
+            "SyntaxError ConstraintError",
+            "TransactionInactiveError TransactionInactiveError 0",
+            "AbortError",
+        ],
+    );
+}

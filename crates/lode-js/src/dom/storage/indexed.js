@@ -636,10 +636,13 @@
             const tx=dbOf(this).upgrade;
             if(!tx)fail("InvalidStateError");
             name=nameOf(name);
-            const p=path(options.keyPath),auto=!!options.autoIncrement;
-            if(auto&&(p===""||P.isArray(p)))fail("InvalidAccessError");
-            const t=upgrade(tx);
+            const auto=!!options?.autoIncrement,k=options?.keyPath;
+            // An inactive upgrade takes precedence over key path syntax.
+            // Converting the path can run page code, so check again after it.
+            upgrade(tx);
+            const p=path(k),t=upgrade(tx);
             if(named(t.schema,name)>=0)fail("ConstraintError");
+            if(auto&&(p===""||P.isArray(p)))fail("InvalidAccessError");
             if(t.schema.length>=16)quota();
             const info={__proto__:null,name,keyPath:p,autoIncrement:auto,counter:1,indexes:list()};
             push(t.schema,info);P.mapSet(t.rows,name,list());push(t.scope,name);
