@@ -219,8 +219,20 @@
         const e=P.setPrototypeOf(new EventCtor(type,{__proto__:null}),IDBVersionChangeEvent.prototype);
         return versions(e,oldVersion,newVersion);
     }
+    function eventVersion(input){
+        const n=+input;
+        if(!P.isFinite(n)||!n)return 0;
+        const whole=n<0?-P.floor(-n):P.floor(n);
+        const value=whole%18446744073709551616;
+        return value<0?value+18446744073709551616:value||0;
+    }
     class IDBVersionChangeEvent extends EventCtor{
-        constructor(type,init={}){super(type,init);versions(this,init.oldVersion??0,init.newVersion??null)}
+        constructor(type,init=undefined){
+            super(type,init);
+            const next=init?.newVersion;
+            const value=next==null?null:eventVersion(next);
+            versions(this,eventVersion(init?.oldVersion),value);
+        }
     }
     class IDBRequest extends Target{
         constructor(){illegal()}
