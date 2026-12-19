@@ -2086,6 +2086,23 @@ fn timeline_drop_counts_survive_take_records_and_ignore_page_setters() {
 }
 
 #[test]
+fn web37_signal_timeout() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+function throws(name,f){try{f()}catch(e){if(e.name===name)return;throw e}throw Error("missing "+name)}
+for(const ms of [-1,NaN,Infinity,2**53,undefined])throws("TypeError",()=>AbortSignal.timeout(ms));
+throws("RangeError",()=>AbortSignal.timeout(2**31));
+ok(!AbortSignal.timeout(-0.9).aborted,"zero runs asynchronously");
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn progress_handlers_retain_position_and_are_separate_from_listener_registrations() {
     on_big_stack(|| {
         let mut page = context(false, Limits::default());
