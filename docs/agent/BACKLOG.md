@@ -671,7 +671,8 @@ Networking, the JavaScript foundation, Ferrite integration and public API breaks
   Done: `PseudoElement::Marker` (selector `::marker`, double colon only; `:marker`, `::marker::before`
   and pseudo-classes on it are invalid), cascaded for `display: list-item` elements with only
   `color`, `font-*`, `white-space`, `text-transform`, `letter-spacing`, `content` and custom
-  properties (`cascade::MARKER_PROPS`). `content: none` now computes to an empty list (no box for
+  properties (`cascade::MARKER_PROPS`). Part 17 adds a narrow `display: none` exception
+  for hiding a marker. Other display values remain ignored. `content: none` now computes to an empty list (no box for
   `::before` / `::after`, no marker for `::marker`); `box_gen::marker_for` renders string and
   counter content at the item, before its children. Outside markers honour colour and font only
   (no `white-space` / `text-transform` / `letter-spacing` / `word-spacing`); `direction` and

@@ -133,11 +133,31 @@ fn font_size_changes_the_marker_width_and_bullet_size() {
 }
 
 #[test]
+fn display_none_suppresses_markers_without_resetting_ordinals() {
+    // When no transition is running, both default and generated markers
+    // disappear immediately. The hidden item still participates in numbering.
+    let items = "<ol><li class=n>a</li><li>b</li></ol>";
+    for position in ["inside", "outside"] {
+        for content in ["", "content:'custom'"] {
+            let css = format!(
+                "{PLAIN}li{{list-style-position:{position}}}li.n::marker{{display:none;{content}}}"
+            );
+            let expected: &[&str] = if position == "inside" {
+                &["a", "2. b"]
+            } else {
+                &["a", "[2. ]", "b"]
+            };
+            assert_eq!(texts(&css, items), expected, "{position} {content}");
+        }
+    }
+}
+
+#[test]
 fn ignored_properties_do_not_change_the_marker() {
     let plain = first_marker(PLAIN, "<ol><li>a</li></ol>");
     let css = format!(
         "{PLAIN}li::marker{{background:red;margin-left:30px;padding:9px;width:200px;\
-         position:absolute;display:none;text-align:right;opacity:0.1}}"
+         position:absolute;display:block;text-align:right;opacity:0.1}}"
     );
     assert_eq!(first_marker(&css, "<ol><li>a</li></ol>"), plain);
 }
