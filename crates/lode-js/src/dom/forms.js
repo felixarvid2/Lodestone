@@ -235,4 +235,9 @@
     }
     method(html,"focus",function (options) { move(this,true,!!options?.preventScroll); });
     method(html,"blur",function () { move(this,false); });
+    prop(form,"autocomplete",function(){
+        return lower(get(this,"autocomplete")??"")==="off"?"off":"on";
+    },function(v){set(this,"autocomplete",domString(v))});
+    prop(form,"acceptCharset",function(){return get(this,"accept-charset")??""},
+        function(v){set(this,"accept-charset",domString(v))});
 })

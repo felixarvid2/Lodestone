@@ -123,6 +123,21 @@ fn byte_stream_controller_and_readers() {
     );
 }
 #[test]
+fn web37_form_autocomplete() {
+    check(
+        r###"
+const form=d.createElement("form");
+ok(form.autocomplete==="on"&&form.acceptCharset==="","defaults");
+form.autocomplete="OfF";form.acceptCharset="UTF-8";
+ok(form.getAttribute("autocomplete")==="OfF"&&form.autocomplete==="off","keyword");
+ok(form.getAttribute("accept-charset")==="UTF-8","charset");
+form.setAttribute("autocomplete","custom");ok(form.autocomplete==="on","invalid");
+throws("TypeError",()=>Object.getOwnPropertyDescriptor(HTMLFormElement.prototype,"autocomplete").get.call(a));
+"###,
+    );
+}
+
+#[test]
 fn byte_streams_fill_views_clone_branches_and_limit_slow_consumers() {
     check(
         r###"
