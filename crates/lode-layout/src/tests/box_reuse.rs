@@ -1368,11 +1368,11 @@ fn list_items_are_kept_and_get_their_markers_anew() {
     let (ol, items, ul, inside) = two_lists(&mut d);
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
-    // Every item; the lists themselves hold list items and are generated again.
-    assert_eq!(reused(&d, &cache), 5);
+    // Both lists, including every item.
+    assert_eq!(reused(&d, &cache), 7);
     // An item removed: the others are reused and renumbered.
     d.doc.detach(items[0]);
-    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 5);
     assert_eq!(marker_text(&d, items[1]), "1. ");
     assert_eq!(marker_text(&d, items[2]), "2. ");
     // An item inserted in front: the others are reused and numbered after it.
@@ -1383,9 +1383,9 @@ fn list_items_are_kept_and_get_their_markers_anew() {
         list_item(|s| s.list_style_type = lode_css::ListStyleType::Decimal),
     );
     d.text(li, "new");
-    assert_eq!(reused(&d, &cache), 4);
-    assert_eq!(marker_text(&d, items[2]), "3. ");
     assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(marker_text(&d, items[2]), "3. ");
+    assert_eq!(reused(&d, &cache), 7);
     // An inside marker is the start of the item's first line, put back on the reused box.
     assert!(marker_text(&d, inside[0]).starts_with('\u{2022}'));
     let li = d.doc.create_element("li", vec![]);
@@ -1398,8 +1398,8 @@ fn list_items_are_kept_and_get_their_markers_anew() {
         }),
     );
     d.text(li, "last");
-    assert_eq!(reused(&d, &cache), 5);
     assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(reused(&d, &cache), 8);
 }
 
 /// Edits that change a list item's marker or box: the item is generated again, or reused with
@@ -1416,7 +1416,7 @@ fn changed_list_items_are_not_reused() {
                     list_item(|s| s.list_style_type = lode_css::ListStyleType::UpperRoman),
                 );
             },
-            4,
+            5,
         ),
         (
             "list-style-position",
@@ -1429,7 +1429,7 @@ fn changed_list_items_are_not_reused() {
                     }),
                 );
             },
-            4,
+            5,
         ),
         (
             "a counter-reset on the list",
@@ -1446,7 +1446,7 @@ fn changed_list_items_are_not_reused() {
                     }),
                 );
             },
-            5,
+            6,
         ),
         (
             "a ::marker style",
@@ -1455,19 +1455,19 @@ fn changed_list_items_are_not_reused() {
                 s.color = Color::rgb(200, 0, 0);
                 d.styles.set_pseudo(inside[0], PseudoElement::Marker, s);
             },
-            5,
+            7,
         ),
         (
             "an item that is no longer a list item",
             |d, items, _| d.styles.set(items[0], block()),
-            4,
+            5,
         ),
         (
             "a block in an item with an inside marker",
             |d, _, inside| {
                 d.el(inside[0], "div", block());
             },
-            4,
+            5,
         ),
     ];
     for (what, edit, after) in edits {
@@ -1475,7 +1475,7 @@ fn changed_list_items_are_not_reused() {
         let (_, items, _, inside) = two_lists(&mut d);
         let cache = LayoutCache::with_block_reuse();
         reused(&d, &cache);
-        assert_eq!(reused(&d, &cache), 5, "{what}");
+        assert_eq!(reused(&d, &cache), 7, "{what}");
         edit(&mut d, &items, &inside);
         assert_eq!(reused(&d, &cache), after, "{what}");
     }
@@ -1626,5 +1626,29 @@ fn boxed_generated_content_and_nested_counter_scopes_survive_reuse() {
     d.text(b, "Y");
     assert_eq!(reused(&d, &cache), 0);
     assert_eq!(block_text(&d, p), "123XY321");
+    assert_eq!(reused(&d, &cache), 1);
+}
+
+#[test]
+fn generated_block_edges_keep_the_container_and_recompute_content() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "middle");
+    for which in [PseudoElement::Before, PseudoElement::After] {
+        let mut s = generated(vec![lode_css::ContentItem::Attr("title".into())]);
+        s.display = Display::Block;
+        d.styles.set_pseudo(section, which, s);
+    }
+    let cache = LayoutCache::with_block_reuse();
+    d.doc.set_attribute(section, "title", "old");
+    assert_eq!(reused(&d, &cache), 0);
+    d.doc.set_attribute(section, "title", "new");
+    assert_eq!(reused(&d, &cache), 4);
+    d.doc.set_attribute(section, "title", "");
+    assert_eq!(reused(&d, &cache), 4);
+    let b = d.el(section, "p", block());
+    d.text(b, "late");
     assert_eq!(reused(&d, &cache), 1);
 }

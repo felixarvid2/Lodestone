@@ -140,10 +140,12 @@ impl Store {
             }
         });
         self.containers.retain(|_, entry| {
-            if entry.items.iter().any(|k| match k {
-                ItemKey::Text(l) => changed.contains(&(l.text_id.index() as u32)),
-                _ => false,
-            }) {
+            if entry.exact.as_ref().is_some_and(|s| s.changed(changed))
+                || entry.items.iter().any(|k| match k {
+                    ItemKey::Text(l) => changed.contains(&(l.text_id.index() as u32)),
+                    _ => false,
+                })
+            {
                 self.bytes -= entry.bytes;
                 false
             } else {
@@ -271,12 +273,15 @@ pub(crate) fn same_in_place_lists(a: &ComputedStyle, b: &ComputedStyle) -> bool 
 /// The lists of [`simple`] and [`bounded`] other than the text decorations and the image URLs.
 #[inline]
 fn other_lists_empty(s: &ComputedStyle) -> bool {
+    s.text_shadow.is_empty() && other_lists(s)
+}
+
+fn other_lists(s: &ComputedStyle) -> bool {
     s.font_feature_settings.is_empty()
         && s.background_image.is_empty()
         && !s.background_sets.iter().any(Option::is_some)
         && s.background_layers.len() <= 1
         && s.box_shadow.is_empty()
-        && s.text_shadow.is_empty()
         && s.grid_template_columns.is_empty()
         && s.grid_template_rows.is_empty()
         && s.grid_auto_columns.is_empty()
@@ -870,7 +875,10 @@ struct AtomicKey {
     items: u32,
 }
 
+mod exact;
+
 struct Container {
+    exact: Option<Box<exact::Snapshot>>,
     used: bool,
     placement: Placement,
     /// The results at the latest position and at the one before it, the latest first (an edit
@@ -1069,6 +1077,7 @@ fn in_place_items(items: &[InlineItem], block: &SharedStyle, atomics: bool) -> b
                 style,
                 first_line: None,
                 generated,
+                option_selected: false,
                 ..
             } if generated.as_ref().is_none_or(|g| g.len() <= MAX_TEXT)
                 && bounded_item(style, block) => {}
@@ -1684,6 +1693,7 @@ pub(crate) fn container<'b, T: TextSystem>(
         return pass();
     };
     let at = y.to_bits();
+    let plain = container_root(engine, b);
     // The entry matches but for the position: the result there is added to it.
     let mut elsewhere = false;
     {
@@ -1698,7 +1708,11 @@ pub(crate) fn container<'b, T: TextSystem>(
             && e.placement == placement
             // A fresh layout would create every fragment it did (see `Container::inline_boxes`).
             && engine.inline_box_budget.get() >= e.inline_boxes
-            && {
+            && if let Some(key) = &e.exact {
+                e.at[0].as_ref().is_some_and(|r| r.y == at) && key.matches(engine, b)
+            } else if !plain {
+                false
+            } else {
                 if e.at[1].as_ref().is_some_and(|r| r.y == at) {
                     e.at.swap(0, 1);
                 }
@@ -1749,6 +1763,9 @@ pub(crate) fn container<'b, T: TextSystem>(
         {
             e.used = true;
             if let Some(r) = e.at[0].as_ref().filter(|r| r.y == at) {
+                if let Some(key) = &e.exact {
+                    key.replay(engine);
+                }
                 engine
                     .block_layouts
                     .set(engine.block_layouts.get().saturating_add(e.work));
@@ -1784,6 +1801,8 @@ pub(crate) fn container<'b, T: TextSystem>(
     // Never hold the cache borrow across a call back into layout.
     let before = engine.block_layouts.get();
     let budget = engine.inline_box_budget.get();
+    let incoming = engine.floats.borrow().clone();
+    let retries = engine.float_relayouts.get();
     let mut result = pass();
     let mut guard = blocks.borrow_mut();
     let store = &mut *guard;
@@ -1834,40 +1853,60 @@ pub(crate) fn container<'b, T: TextSystem>(
         let mut held = Held::default();
         let mut markers = Vec::new();
         let mut marker_bytes = 0usize;
-        let boxes = walk(
-            engine,
-            b,
-            &mut result.layout,
-            |block, l| {
-                let start = items.len();
-                if !push_keys(engine.doc, block.items, &mut items) || !atomics_pair(l, block.items)
-                {
-                    return false;
-                }
-                let (Ok(count), Some(bytes)) = (
-                    u32::try_from(block.items.len()),
-                    text_block_cost(l, block.own.is_some(), &items[start..], &mut held),
-                ) else {
-                    return false;
-                };
-                blocks.push(count);
-                own += u64::from(block.own.is_some());
-                text_blocks = text_blocks.saturating_add(bytes);
-                true
-            },
-            |m| {
-                markers.push(m.map(|(spec, style)| {
-                    marker_bytes = marker_bytes.saturating_add(marker_cost(spec, style));
-                    MarkerKey {
-                        spec: spec.clone(),
-                        style: style.clone(),
+        let boxes = if plain {
+            walk(
+                engine,
+                b,
+                &mut result.layout,
+                |block, l| {
+                    let start = items.len();
+                    if !push_keys(engine.doc, block.items, &mut items)
+                        || !atomics_pair(l, block.items)
+                    {
+                        return false;
                     }
-                }));
-                true
-            },
-        );
-        if let Some(boxes) = boxes
-            && let Some(bytes) = container_cost(boxes, text_blocks.saturating_add(marker_bytes))
+                    let (Ok(count), Some(bytes)) = (
+                        u32::try_from(block.items.len()),
+                        text_block_cost(l, block.own.is_some(), &items[start..], &mut held),
+                    ) else {
+                        return false;
+                    };
+                    blocks.push(count);
+                    own += u64::from(block.own.is_some());
+                    text_blocks = text_blocks.saturating_add(bytes);
+                    true
+                },
+                |m| {
+                    markers.push(m.map(|(spec, style)| {
+                        marker_bytes = marker_bytes.saturating_add(marker_cost(spec, style));
+                        MarkerKey {
+                            spec: spec.clone(),
+                            style: style.clone(),
+                        }
+                    }));
+                    true
+                },
+            )
+        } else {
+            None
+        };
+        let (exact, bytes) = if let Some(boxes) = boxes {
+            (
+                None,
+                container_cost(boxes, text_blocks.saturating_add(marker_bytes)),
+            )
+        } else if let Some((snapshot, bytes)) =
+            exact::Snapshot::capture(engine, b, &result.layout, incoming, retries)
+        {
+            items = Vec::new();
+            blocks = Vec::new();
+            markers = Vec::new();
+            own = 0;
+            (Some(Box::new(snapshot)), Some(bytes))
+        } else {
+            return result;
+        };
+        if let Some(bytes) = bytes
             && bytes <= MAX_BYTES - store.bytes
         {
             adopt(&mut store.entries, &mut result.layout);
@@ -1875,6 +1914,7 @@ pub(crate) fn container<'b, T: TextSystem>(
             store.containers.insert(
                 id,
                 Box::new(Container {
+                    exact,
                     used: true,
                     placement,
                     at: [

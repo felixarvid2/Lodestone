@@ -194,7 +194,10 @@ impl Store {
     }
 
     /// Puts the kept box `b` of element `el` (taken before) back, to be taken on its own.
-    fn put(&mut self, el: NodeId, b: BoxNode) {
+    fn put(&mut self, el: NodeId, mut b: BoxNode) {
+        if b.style.display.is_list_item() {
+            strip_marker(&mut b);
+        }
         let Some(at) = self.at.get_mut(el.index()) else {
             return;
         };
@@ -357,11 +360,14 @@ impl Store {
                     return None;
                 }
                 let mut n = 1u32;
+                let ordered = v.iter().any(ordered_child);
+                if ordered && v.iter().any(|c| c.kind != BoxKind::Block) {
+                    return None;
+                }
                 for c in v {
                     let w = match c.node {
-                        // A list item is kept on its own: box generation takes it without its
-                        // marker, which depends on the counters at its place.
-                        Some(_) if c.style.display.is_list_item() => return None,
+                        // The ordered check recomputes generated blocks and markers.
+                        None if c.kind == BoxKind::Block => 1,
                         Some(ce) => self.whole.get(ce.index())?.checked_sub(1)?,
                         // A box with quotes is kept on its own (below, the flag fails `w`).
                         // An anonymous block around a run of inline content, which nothing
@@ -384,7 +390,7 @@ impl Store {
                     }
                     n = n.saturating_add(w);
                 }
-                (n as usize <= MAX_BOXES).then_some(n)
+                (n as usize <= MAX_BOXES).then_some(if ordered { n | ROOT_ONLY } else { n })
             }
         }
     }
@@ -475,7 +481,7 @@ fn is_marker_item(item: &InlineItem, el: NodeId) -> bool {
 /// Takes the marker off the box `b` of a list item kept whole (see [`Store::whole_size`]): its
 /// outside marker, or its inside marker at the start of its inline content. What is left is the
 /// box `Builder::block` generates for it, before the marker is attached.
-fn strip_marker(b: &mut BoxNode) {
+pub(crate) fn strip_marker(b: &mut BoxNode) {
     b.extra = None;
     if let Some(el) = b.node
         && let BoxContent::Inline(items) = &mut b.content
@@ -483,6 +489,11 @@ fn strip_marker(b: &mut BoxNode) {
     {
         items.remove(0);
     }
+}
+
+/// These children change counters in tree order. Check their parent as a root.
+pub(crate) fn ordered_child(b: &BoxNode) -> bool {
+    b.kind == BoxKind::Block && (b.node.is_none() || b.style.display.is_list_item())
 }
 
 /// Whether the boxes `a` and `b` (a reused box and the box generated again for it) are equal
@@ -495,7 +506,7 @@ pub(crate) fn same_box(a: &BoxNode, b: &BoxNode) -> bool {
     let mut stack = vec![(a, b)];
     while let Some((a, b)) = stack.pop() {
         let bare = |b: &BoxNode| {
-            b.extra.is_none()
+            matches!(b.extra.as_deref(), None | Some(BoxExtra::Marker(..)))
                 && b.abs.is_empty()
                 && b.inline_relative.is_none()
                 && b.first_line.is_none()
@@ -504,6 +515,11 @@ pub(crate) fn same_box(a: &BoxNode, b: &BoxNode) -> bool {
             || a.node != b.node
             || a.order != b.order
             || a.style != b.style
+            || !match (a.extra.as_deref(), b.extra.as_deref()) {
+                (None, None) => true,
+                (Some(BoxExtra::Marker(m, x)), Some(BoxExtra::Marker(n, y))) => m == n && x == y,
+                _ => false,
+            }
             || !bare(a)
             || !bare(b)
         {

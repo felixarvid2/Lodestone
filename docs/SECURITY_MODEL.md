@@ -518,7 +518,12 @@ In place or being built:
     text blocks, so a text block nested in k containers costs up to k such steps per pass. A
     stored subtree is at most 256 boxes, so cloning and dropping it recurses at most 256 deep.
     Reuse requires equal placement inputs including the vertical
-    position, no float in the formatting context, and box for box equal nodes, styles and texts;
+    position and box for box equal nodes, styles and texts. Single-position entries
+    additionally check incoming floats and restore outgoing floats (128 per context).
+    They count nested atomic boxes in the same 256 boxes, at most 1024 inline items,
+    and charge their retained text, shadow and emphasis runs, images and float
+    snapshots against the same 32 MiB. A hit deducts the recorded float retries and
+    inline fragments from the pass budgets. In both paths
     a hit charges the stored block work like a text block hit. Unused entries are evicted after
     each pass, like the text blocks.
   - With the block cache, the box tree of the last pass is not dropped: up to 8192

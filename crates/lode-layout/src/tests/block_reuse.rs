@@ -1181,19 +1181,18 @@ fn text_blocks_with_atomic_inlines_are_reused_in_place() {
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.doc.set_text(tag_text, "a longer tag");
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
-    // The image moves into the `inline-block`: an atomic inline inside an atomic inline is not
-    // reused.
+    // The image moves into the `inline-block`: an atomic inline inside an atomic inline is keyed too.
     d.doc.insert_before(tag, img, Some(tag_text)).unwrap();
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.doc.append_child(around, img).unwrap();
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
-    // A block inside the `inline-block`: not reused.
+    // A block inside the `inline-block`.
     let inner = d.el(tag, "div", block());
     d.text(inner, "inner block");
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.doc.detach(inner);
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
-    // A scrolling `inline-block`: not reused.
+    // A scrolling `inline-block`.
     d.styles.set(
         tag,
         ComputedStyle {
@@ -1202,10 +1201,10 @@ fn text_blocks_with_atomic_inlines_are_reused_in_place() {
             ..inline_block(4.)
         },
     );
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.styles.set(tag, inline_block(4.));
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
-    // The image becomes a block: the paragraph is split into anonymous blocks, not reused.
+    // The image becomes a block: the paragraph is split into anonymous blocks.
     d.styles.set(
         img,
         ComputedStyle {
@@ -1213,7 +1212,7 @@ fn text_blocks_with_atomic_inlines_are_reused_in_place() {
             ..image(30., 25.)
         },
     );
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.styles.set(img, image(30., 25.));
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
 }
@@ -1390,15 +1389,15 @@ fn anonymous_blocks_are_reused_in_place() {
         },
     );
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
-    // The span gets a box of its own, split around the block: not reused.
+    // The span gets a box of its own, split around the block.
     d.styles.set(span, boxed());
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.styles.set(span, inline());
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     // The loose text goes, and the section holds blocks only.
     d.doc.detach(loose);
     assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
-    // A float at the start of the section, next to the text after it: not reused.
+    // A float at the start of the section, next to the text after it.
     let mut floating = block();
     floating.float = lode_css::Float::Left;
     floating.width = LPA::Px(30.);
@@ -1407,7 +1406,7 @@ fn anonymous_blocks_are_reused_in_place() {
     d.doc
         .insert_before(section, f, d.doc.node(section).first_child())
         .unwrap();
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.doc.detach(f);
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     let _ = p;
@@ -1463,10 +1462,8 @@ fn floats_in_flow_root_containers_are_reused_whole() {
         )
     };
     layout(&d, &cache);
-    // The first paragraph of each container (laid out before the float, in its own frame) and
-    // the paragraphs after them; both containers whole.
-    let all = layout(&d, &cache);
-    assert_eq!(all, (4, 2));
+    // A single hit now covers both formatting contexts and their floats.
+    assert_eq!(layout(&d, &cache), (0, 1));
     type Edit = fn(&mut Doc, &[lode_dom::NodeId], &[lode_dom::NodeId]);
     // Each edit, and the containers reused whole by the layout after it and the one after that.
     let edits: [(&str, Edit, [u64; 2]); 5] = [
@@ -1481,7 +1478,7 @@ fn floats_in_flow_root_containers_are_reused_whole() {
                     s
                 });
             },
-            [1, 2],
+            [1, 1],
         ),
         (
             "the float moves before the first paragraph",
@@ -1490,7 +1487,7 @@ fn floats_in_flow_root_containers_are_reused_whole() {
                 d.doc.detach(f[1]);
                 d.doc.insert_before(c[1], f[1], first).unwrap();
             },
-            [1, 2],
+            [1, 1],
         ),
         (
             "the float of the flow-root container moves first",
@@ -1499,7 +1496,7 @@ fn floats_in_flow_root_containers_are_reused_whole() {
                 d.doc.detach(f[0]);
                 d.doc.insert_before(c[0], f[0], first).unwrap();
             },
-            [1, 2],
+            [1, 1],
         ),
         (
             "the flow-root container stops being one",
@@ -1514,7 +1511,7 @@ fn floats_in_flow_root_containers_are_reused_whole() {
             |d, c, _| {
                 d.styles.set(c[1], block());
             },
-            [0, 0],
+            [1, 1],
         ),
     ];
     for (what, edit, whole) in edits {
@@ -1531,7 +1528,7 @@ fn floats_in_flow_root_containers_are_reused_whole() {
 /// anonymous block of its loose text, and by a clipping paragraph from its own style), their
 /// scroll containers (scrollport, area, which axes the user scrolls, always shown scrollbars),
 /// their trees scrolled by an offset and their scroll frames equal those of a fresh layout. A
-/// `clip` root with a float is refused (`clip` makes no formatting context, so the float reaches
+/// `clip` root with a float also records the outgoing float state (`clip` makes no formatting context, so the float reaches
 /// the content after it).
 #[test]
 fn clipping_containers_are_reused_whole() {
@@ -1621,39 +1618,39 @@ fn clipping_containers_are_reused_whole() {
     layout(&d, &cache);
     // The three scroll container roots (their floats are their own) and the section with its
     // `clip` container.
-    assert_eq!(layout(&d, &cache), 4);
+    assert_eq!(layout(&d, &cache), 1);
     assert!(d.doc.set_text(t, "last again"));
-    assert_eq!(layout(&d, &cache), 4);
+    assert_eq!(layout(&d, &cache), 5);
     // A text edit in the `hidden` container: laid out again, then reused.
     let loose = d.doc.children(roots[0]).next().unwrap();
     assert!(
         d.doc
             .set_text(loose, "other loose text, also long enough to be cut off")
     );
-    assert_eq!(layout(&d, &cache), 3);
     assert_eq!(layout(&d, &cache), 4);
+    assert_eq!(layout(&d, &cache), 1);
     // A text edit in the `scroll` container.
     let beside = d.doc.children(p_of(&d, roots[2])).next().unwrap();
     assert!(d.doc.set_text(beside, "beside"));
-    assert_eq!(layout(&d, &cache), 3);
     assert_eq!(layout(&d, &cache), 4);
+    assert_eq!(layout(&d, &cache), 1);
     // A text edit in the clipping paragraph.
     let t = d.doc.children(p_of(&d, clip)).next().unwrap();
     assert!(d.doc.set_text(
         t,
         "a new clipping paragraph, still long enough to be cut off"
     ));
-    assert_eq!(layout(&d, &cache), 3);
     assert_eq!(layout(&d, &cache), 4);
+    assert_eq!(layout(&d, &cache), 1);
     // The `auto` container scrolls always.
     d.styles.set(roots[1], overflow(Overflow::Scroll));
-    assert_eq!(layout(&d, &cache), 3);
     assert_eq!(layout(&d, &cache), 4);
+    assert_eq!(layout(&d, &cache), 1);
     // The `hidden` container stops clipping: its float reaches the content after it.
     d.styles.set(roots[0], block());
     // The next scroll root is narrowed. The last still fits at full width.
     assert_eq!(layout(&d, &cache), 1);
-    assert_eq!(layout(&d, &cache), 2);
+    assert_eq!(layout(&d, &cache), 1);
 }
 
 /// The first `p` child of `el`.
@@ -1777,4 +1774,59 @@ fn a_scroll_root_beside_a_float_checks_the_narrowed_width_and_restores_the_float
         assert_eq!(containers_reused(&d, &cache, 200.), 0);
         assert_eq!(containers_reused(&d, &cache, 200.), 1);
     }
+}
+
+#[test]
+fn exact_entries_check_control_state_marker_urls_and_text_effects() {
+    let mut d = Doc::new();
+    let (section, [p, _], _, _, _, other) = mixed_section(&mut d);
+    let check = d.el(p, "input", inline_block(0.));
+    d.doc.set_attribute(check, "type", "checkbox");
+    let li = d.el(section, "li", block());
+    d.text(li, "marked");
+    let cache = LayoutCache::with_block_reuse();
+    let styled = |url: &str, x: f32| {
+        with(|s| {
+            s.display = Display::FlowRootListItem;
+            s.list_style_image = Some(url.into());
+            s.text_emphasis_style = lode_css::TextEmphasisStyle::Text("*".into());
+            s.text_shadow = vec![lode_css::TextShadow {
+                offset_x: x,
+                offset_y: 2.,
+                blur: 0.,
+                color: None,
+            }];
+        })
+    };
+    for (url, x) in [("a.png", 1.), ("b.png", 1.), ("b.png", 3.)] {
+        d.styles.set(li, styled(url, x));
+        assert_eq!(twice(&mut d, &cache, other), [0, 1]);
+    }
+    d.doc.set_attribute(check, "checked", "");
+    assert_eq!(twice(&mut d, &cache, other), [0, 1]);
+}
+
+#[test]
+fn float_after_loose_text_and_incoming_float_replay_the_same_state() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let float = |w| {
+        with(|s| {
+            s.float = lode_css::Float::Left;
+            s.width = LPA::Px(w);
+            s.height = LPA::Px(90.);
+        })
+    };
+    let before = d.el(body, "div", float(15.));
+    let section = d.el(body, "section", block());
+    d.text(section, "one two three four five six");
+    d.el(section, "aside", float(28.));
+    let p = d.el(section, "p", block());
+    d.text(p, "beside both");
+    let next = d.el(body, "p", block());
+    let t = d.text(next, "after");
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(twice(&mut d, &cache, t), [0, 1]);
+    d.styles.set(before, float(58.));
+    assert_eq!(twice(&mut d, &cache, t), [0, 1]);
 }
