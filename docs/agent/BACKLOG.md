@@ -579,7 +579,7 @@ Networking, the JavaScript foundation, Ferrite integration and public API breaks
   shifted alpha for `drop-shadow`) and composites it. Layout makes a filtered box the containing block of
   absolute and fixed descendants. Caps: blur 100 px, drop-shadow offset 10 000 px, 8 blur-like functions
   per chain, 2^24 surface pixels (all in SECURITY_MODEL.md). `HitMap` records no filter items (filters do
-  not move content). Not supported: `url()` filters, `calc()` percentages / angles, `backdrop-filter`.
+  not move content). Not supported: `url()` filters, `calc()` percentages / angles (`backdrop-filter` is a separate task).
 - [x] `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
   Done: `mix-blend-mode` (all 16 modes, mapped to tiny-skia; `plus-lighter` is invalid) and
   `isolation: auto | isolate` in `lode-css` (not inherited, `@supports` true). Such a box is a
@@ -4390,12 +4390,20 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   end-to-end tests in `lodestone/tests/calc_size.rs` check the used width and height half
   way through, `min-` / `max-`, and the discrete jump. Not supported: bounded or
   `round()`-like calculations (discrete) and `fit-content()` / `stretch()` keyword values.
-- [ ] (tag: backdrop) `backdrop-filter` with the colour filter functions
+- [x] (tag: backdrop) `backdrop-filter` with the colour filter functions
   Parse `backdrop-filter`; it creates a stacking context and a backdrop root (Filter Effects 2).
   The area behind the border box (clipped by `border-radius`) is filtered before the element
   paints, with the per-pixel functions `filter` supports (`grayscale()`, `brightness()`,
   `contrast()`, `invert()`, `sepia()`, `saturate()`, `hue-rotate()`, `opacity()`). Pixel tests for
   `grayscale()` behind a translucent box, and that `none` changes nothing.
+  Done: `backdrop-filter` (none or 1..32 colour functions, inherited via `inherit`, computed and
+  serialized; `blur()`, `drop-shadow()` and `url()` are invalid until the spatial task); the box is
+  a stacking context, a containing block for `absolute` / `fixed` descendants and an offscreen
+  backdrop root painted as a group: the parent backdrop behind its border box is copied, filtered
+  and clipped by `border-radius` before the box's own background and content paint; its `opacity`
+  fades the whole group, hit testing is unaffected, and the backdrop is left unfiltered over
+  2^24 pixels or past the frame's filter work budget. Tests in `lode-css` (`tests/css.rs`,
+  `computed_value/specified.rs`) and `lodestone/tests/backdrop_filter.rs`.
 - [ ] (after: backdrop) `backdrop-filter`: `blur()` and `drop-shadow()`
   The spatial filter functions in `backdrop-filter`, sampling the backdrop with the edge mode the
   spec gives (mirror at the border box). Pixel tests for `blur()` behind a translucent box and a

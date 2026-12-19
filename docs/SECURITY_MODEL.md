@@ -396,6 +396,16 @@ In place or being built:
     its surface's pixels times six per blur or drop-shadow plus one per other function and one for
     compositing); groups past it paint nothing, so many nested or sibling filtered boxes stay
     bounded.
+  - `backdrop-filter`: only the colour filter functions are accepted (at most 32, like
+    `filter`; `blur()`, `drop-shadow()` and `url()` make the declaration invalid, and amounts
+    are clamped like `filter`'s). A backdrop group is one offscreen surface of at most the
+    visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget, and
+    a scratch copy of its border-box region is capped at 2^24 pixels
+    (`lode_paint::MAX_FILTER_PIXELS`). Its per-pixel passes (one per function plus
+    compositing) spend the frame's `MAX_FILTER_WORK` (2^27) budget with the `filter` groups; a
+    region over the pixel cap or work past the budget is left unfiltered, and a group that does
+    not fit the layer caps paints its content without the backdrop effect, so hostile nesting
+    or many backdrop boxes stay bounded and never allocate unboundedly.
   - Colour functions: `color-mix()` nests at most 8 levels (`MAX_MIX_DEPTH`; deeper is invalid) and
     takes exactly two operands, so parsing stays linear per level; all components are checked finite
     or clamped before conversion, which is a fixed number of matrix products with no loops.

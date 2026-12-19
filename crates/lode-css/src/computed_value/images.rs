@@ -372,13 +372,12 @@ pub(super) fn text_shadow(s: &ComputedStyle) -> String {
         .join(", ")
 }
 
-pub(super) fn filters(s: &ComputedStyle) -> String {
+fn filter_list(list: &[FilterFunction], color: Color) -> String {
     use FilterFunction::*;
-    if s.filter.is_empty() {
+    if list.is_empty() {
         return "none".into();
     }
-    s.filter
-        .iter()
+    list.iter()
         .map(|f| match *f {
             Blur(v) => format!("blur({})", px(v)),
             Brightness(v) => format!("brightness({})", scalar(v)),
@@ -396,11 +395,19 @@ pub(super) fn filters(s: &ComputedStyle) -> String {
                 color: c,
             } => format!(
                 "drop-shadow({})",
-                shadow(c.unwrap_or(s.color), offset_x, offset_y, blur)
+                shadow(c.unwrap_or(color), offset_x, offset_y, blur)
             ),
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+pub(super) fn filters(s: &ComputedStyle) -> String {
+    filter_list(&s.filter, s.color)
+}
+
+pub(super) fn backdrops(s: &ComputedStyle) -> String {
+    filter_list(&s.backdrop_filter, s.color)
 }
 
 fn shape_radius(r: &ShapeRadius) -> String {

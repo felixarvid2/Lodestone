@@ -3121,6 +3121,10 @@ pub struct ComputedStyle {
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
     pub filter: Vec<FilterFunction>,
+    /// `backdrop-filter` (Filter Effects 2) as a list of per-pixel colour functions; empty
+    /// for `none` (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries. Spatial
+    /// functions (`blur()`, `drop-shadow()`) are not supported yet.
+    pub backdrop_filter: Vec<FilterFunction>,
     /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
     pub clip_path: Option<Arc<ClipPath>>,
     /// The mask layers, top-most first (CSS Masking 1 §6); empty when no layer has an image
@@ -3528,6 +3532,7 @@ impl Default for ComputedStyle {
             transition: None,
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
+            backdrop_filter: Vec::new(),
             clip_path: None,
             mix_blend_mode: BlendMode::Normal,
             isolate: false,

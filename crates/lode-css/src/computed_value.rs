@@ -960,6 +960,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("aspect-ratio", |s, _| text::ratio(s)),
+    ("backdrop-filter", |s, _| images::backdrops(s)),
     ("background-attachment", |s, _| {
         images::background(s, images::Layer::Attachment)
     }),
@@ -2054,6 +2055,7 @@ mod tests {
             ("counter-increment", "none"),
             ("counter-reset", "none"),
             ("counter-set", "none"),
+            ("backdrop-filter", "none"),
             ("filter", "none"),
             ("fit-tolerance", "normal"),
             ("font-feature-settings", "normal"),

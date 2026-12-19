@@ -3295,31 +3295,38 @@ fn compute_element_into(
             Act::Value(Value::AspectRatio(Some(r), auto)) => (Some(r.value), *auto, r.terms),
             Act::Initial | Act::Value(_) => (None, false, [0.0, 1.0]),
         };
+    let resolve_filters = |list: &[SpecFilter]| {
+        let px = |l: &Lp| match l {
+            Lp::Len(l) => l.resolve(&ctx),
+            Lp::Percent(_) => 0.0,
+            Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+        };
+        let own_color = s.color;
+        list.iter()
+            .map(|f| match f {
+                SpecFilter::Plain(f) => *f,
+                SpecFilter::Blur(b) => FilterFunction::Blur(clamp_non_negative(px(b))),
+                SpecFilter::DropShadow { color, x, y, blur } => FilterFunction::DropShadow {
+                    offset_x: clamp_length(px(x)),
+                    offset_y: clamp_length(px(y)),
+                    blur: clamp_non_negative(px(blur)),
+                    color: match color {
+                        ColorValue::Color(c) => Some(*c),
+                        ColorValue::CurrentColor => None,
+                        c @ ColorValue::Deferred(_) => Some(c.resolve(own_color, dark)),
+                    },
+                },
+            })
+            .collect()
+    };
     s.filter = match act(cascaded, Prop::Filter) {
         Act::Inherit => parent.filter.clone(),
-        Act::Value(Value::Filter(list)) => {
-            let px = |l: &Lp| match l {
-                Lp::Len(l) => l.resolve(&ctx),
-                Lp::Percent(_) => 0.0,
-                Lp::Calc(c) => calc_px(c, &ctx, 0.0),
-            };
-            list.iter()
-                .map(|f| match f {
-                    SpecFilter::Plain(f) => *f,
-                    SpecFilter::Blur(b) => FilterFunction::Blur(clamp_non_negative(px(b))),
-                    SpecFilter::DropShadow { color, x, y, blur } => FilterFunction::DropShadow {
-                        offset_x: clamp_length(px(x)),
-                        offset_y: clamp_length(px(y)),
-                        blur: clamp_non_negative(px(blur)),
-                        color: match color {
-                            ColorValue::Color(c) => Some(*c),
-                            ColorValue::CurrentColor => None,
-                            c @ ColorValue::Deferred(_) => Some(c.resolve(s.color, dark)),
-                        },
-                    },
-                })
-                .collect()
-        }
+        Act::Value(Value::Filter(list)) => resolve_filters(list),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.backdrop_filter = match act(cascaded, Prop::BackdropFilter) {
+        Act::Inherit => parent.backdrop_filter.clone(),
+        Act::Value(Value::Filter(list)) => resolve_filters(list),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
     s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark);

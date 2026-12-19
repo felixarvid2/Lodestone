@@ -1814,6 +1814,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   drop-shadow deviation capped at 100 px, drop-shadow offsets at 10 000 px, only the first 8 `blur()` /
   `drop-shadow()` functions of a chain are applied, a surface over 2^24 pixels paints nothing, groups nest
   at most 32 deep with the other offscreen groups; `calc()` is not accepted for percentages or angles.
+- `backdrop-filter` (Filter Effects 2 §3): **Partial** (not inherited). `none | <filter-function>+`
+  with the per-pixel colour functions (`grayscale()`, `brightness()`, `contrast()`, `invert()`,
+  `sepia()`, `saturate()`, `hue-rotate()`, `opacity()`), at most 32 functions (more is invalid);
+  `blur()`, `drop-shadow()` and `url()` are invalid (the spatial functions are the next task). A
+  box with `backdrop-filter` other than `none` is a stacking context, a containing block for
+  `absolute` and `fixed` descendants and a backdrop root: it paints into one offscreen group
+  whose surface is first filled inside its border box (clipped by an anti-aliased mask of
+  `border-radius`) with the parent backdrop behind it run through the colour functions, then its
+  own background, border and content paint over that result (Filter Effects 2). The group's
+  `opacity` (folded into the group instead of a separate layer) fades the filtered backdrop
+  too; clips outside the group apply to the result and the backdrop is read only inside them.
+  A descendant's `backdrop-filter` samples the group's surface, not the page behind it. Hit
+  testing is unaffected. **Deviations:** the box's own `transform`, `mask`, `clip-path`,
+  `filter` and `mix-blend-mode` apply to its own content and not to the filtered backdrop,
+  which is read in the box's untransformed coordinates; a group that does not fit the layer
+  limits (32 nested surfaces, 2^27 live pixels) paints its content without the backdrop
+  effect; a backdrop over 2^24 pixels, or filter work past 2^27 pixel passes per frame, is
+  left unfiltered.
 - `clip-path` (CSS Masking 1 §5, CSS Shapes 1 §3): **Implemented** for basic shapes (not inherited).
   `none | [<basic-shape> || <geometry-box>]` with `inset(<lp>{1,4} [round <border-radius>]?)`,
   `circle([<radius>]? [at <position>]?)`, `ellipse([<radius>{2}]? [at <position>]?)` and
