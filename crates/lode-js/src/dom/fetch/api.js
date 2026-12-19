@@ -101,8 +101,11 @@
         if (init === null || (typeof init !== "object" && typeof init !== "function"))
             throw new Type("Invalid headers");
         let count = 0;
-        if (init[iterator] !== undefined) {
-            for (const pair of init) {
+        const method = init[iterator];
+        if (method != null) {
+            if (typeof method !== "function") throw new Type("Invalid headers iterator");
+            const source = {__proto__:null, [iterator]() { return apply(method,init,[]) }};
+            for (const pair of source) {
                 if (++count > 128) throw new Type("Too many headers");
                 if (!pair || typeof pair !== "object") throw new Type("Expected a header pair");
                 const fields = bare([], null);
