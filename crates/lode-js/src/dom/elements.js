@@ -183,12 +183,16 @@
     reflect(C.data,"value","data");
     live(C.progress,"labels",2,"progress");
     live(C.meter,"labels",2,"meter");
+    function progressNumber(el,key){
+        const match=P.regexpExec(/^[\t\n\f\r ]*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/,get(el,key)??"");
+        return match?+match[1]:NaN;
+    }
     function maximum(el){
-        const n=+get(el,"max");
+        const n=progressNumber(el,"max");
         return n>0&&P.isFinite(n)?n:1;
     }
     function value(el,max){
-        const n=+get(el,"value");
+        const n=progressNumber(el,"value");
         return n>0&&P.isFinite(n)?n<max?n:max:0;
     }
     function setter(name){
