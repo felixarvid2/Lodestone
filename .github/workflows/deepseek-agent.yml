@@ -659,7 +659,7 @@ jobs:
     # or in progress, that has a task of its own and did not fail its last three runs.
     needs: [agent]
     if: >-
-      always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true' &&
+      !cancelled() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true' &&
       vars.DEEPSEEK_AGENT_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -697,10 +697,11 @@ jobs:
     # When this run's publish ends and no other run of the lane is queued or running (the next run
     # found every task busy and stopped, for example), start one, so the chain does not wait for
     # GitHub's cron.
-    # Whatever publish did (it can also be cancelled or skipped): the step checks the rest.
+    # Whatever publish did (it can also fail, time out or be skipped), but not after a person
+    # cancelled the run (README: that is how a bad change is stopped); the step checks the rest.
     needs: [agent, publish]
     if: >-
-      always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true' &&
+      !cancelled() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true' &&
       vars.DEEPSEEK_AGENT_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
