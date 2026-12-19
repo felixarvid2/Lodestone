@@ -379,23 +379,33 @@
             const g=get(this,Segmenter).options.granularity;
             input=text(input);
             const word=g==="word",a=segments(input,word?1:g==="sentence"?2:0);
-            function item(i){
-                const index=i?a[i-2]:0,segment=cut(input,index,a[i]);
-                return word?{segment,index,input,isWordLike:a[i+1]}:{segment,index,input};
-            }
-            return {*[P.iterator](){for(let i=0;i<a.length;i+=2)yield item(i)},
-                containing(x){
-                    x=+x||0;x=x<0?-P.floor(-x):P.floor(x);
-                    if(x<0||x>=input.length)return;
-                    let lo=0,hi=a.length/2;
-                    while(lo<hi){
-                        const mid=(lo+hi)>>>1;
-                        if(x<a[mid*2])hi=mid;else lo=mid+1;
-                    }
-                    return item(lo*2);
-                }};
+            const result={__proto__:segmentPrototype};
+            put(result,segmentPrototype,{__proto__:null,input,word,a});
+            return result;
         }
     }
+    function segmentItem(s,i){
+        const {input,word,a}=s,index=i?a[i-2]:0,segment=cut(input,index,a[i]);
+        return word?{segment,index,input,isWordLike:a[i+1]}:{segment,index,input};
+    }
+    function* iterateSegments(s){
+        for(let i=0;i<s.a.length;i+=2)yield segmentItem(s,i);
+    }
+    const segmentPrototype={};
+    def(segmentPrototype,"containing",{__proto__:null,writable:true,configurable:true,
+        value:function containing(x=undefined){
+            const s=get(this,segmentPrototype).options;
+            x=+x||0;x=x<0?-P.floor(-x):P.floor(x);
+            if(x<0||x>=s.input.length)return;
+            let lo=0,hi=s.a.length/2;
+            while(lo<hi){
+                const mid=(lo+hi)>>>1;
+                if(x<s.a[mid*2])hi=mid;else lo=mid+1;
+            }
+            return segmentItem(s,lo*2);
+        }});
+    def(segmentPrototype,P.iterator,{__proto__:null,writable:true,configurable:true,
+        value:function(){return iterateSegments(get(this,segmentPrototype).options)}});
     function setup(C,action){
         def(C,"supportedLocalesOf",{__proto__:null,configurable:true,writable:true,value:supported});
         def(C.prototype,"resolvedOptions",{__proto__:null,configurable:true,writable:true,
