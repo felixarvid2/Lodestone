@@ -432,9 +432,13 @@
         }
         get locked(){return !!state(this,ReadableStream).lock}
         getReader(options={__proto__:null}){
+            state(this,ReadableStream);
+            if(options!=null&&typeof options!=="object"&&typeof options!=="function")throw err();
             const mode=options?.mode;
-            if(mode==="byob")return new ReadableStreamBYOBReader(this);
-            if(mode!==undefined)throw err();
+            if(mode!==undefined){
+                if(typeof mode==="symbol"||record.String(mode)!=="byob")throw err();
+                return new ReadableStreamBYOBReader(this);
+            }
             return new ReadableStreamDefaultReader(this);
         }
         cancel(reason){const s=state(this,ReadableStream);return s.lock?reject(err()):cancel(s,reason)}
