@@ -271,6 +271,22 @@ fn stream_roles_cannot_be_borrowed_to_release_locks_or_inject_chunks() {
 }
 
 #[test]
+fn web37_custom_validity_message() {
+    check(
+        r###"
+for(const tag of ["input","textarea"]){
+    const c=d.createElement(tag);c.setCustomValidity("old");
+    throws("TypeError",()=>c.setCustomValidity());
+    throws("TypeError",()=>c.setCustomValidity(Symbol()));
+    ok(c.validity.customError&&c.validationMessage==="old","preserved");
+    c.setCustomValidity(null);ok(c.validationMessage==="null","string");
+    c.setCustomValidity("");ok(c.checkValidity(),"cleared");
+}
+"###,
+    );
+}
+
+#[test]
 fn pipe_cancellation_uses_private_signal_state_and_releases_both_locks() {
     check(
         r###"
