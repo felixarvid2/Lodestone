@@ -89,11 +89,23 @@
     class SpeechSynthesisEvent extends P.Event{
         constructor(type,init){
             super(type,init);
-            fillSpeech(this,init.utterance,init.charIndex>>>0,init.charLength>>>0,+init.elapsedTime||0,str(init.name??""));
+            const index=init.charIndex>>>0,length=init.charLength>>>0,raw=init.elapsedTime;
+            const elapsed=raw===undefined?0:+raw;
+            if(!P.isFinite(elapsed)||elapsed>3.4028234663852886e38||elapsed< -3.4028234663852886e38)illegal();
+            const value=init.name;
+            if(typeof value==="symbol")illegal();
+            const name=value===undefined?"":str(value),u=init.utterance;
+            if(!read(utterances,u))illegal();
+            fillSpeech(this,u,index,length,elapsed,name);
         }
     }
     class SpeechSynthesisErrorEvent extends SpeechSynthesisEvent{
-        constructor(type,init){super(type,init);put(this,"error",init.error)}
+        constructor(type,init){
+            super(type,init);
+            const code=str(init.error);
+            if(!P.regexpExec(/^(canceled|interrupted|audio-busy|audio-hardware|network|synthesis-unavailable|synthesis-failed|language-unavailable|voice-unavailable|text-too-long|invalid-argument|not-allowed)$/,code))illegal();
+            put(this,"error",code);
+        }
     }
     class SpeechSynthesisUtterance extends P.EventTarget{
         constructor(text=""){
