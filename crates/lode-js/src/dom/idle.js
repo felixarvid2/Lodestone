@@ -51,11 +51,21 @@
     const api=[requestIdleCallback,cancelIdleCallback,IdleDeadline];
     for(let i=0;i<api.length;i++)
         expose(P.global,api[i].name,{__proto__:null,value:api[i],writable:true,configurable:true});
+    function coordinate(value){
+        const n=+value;
+        // The layout host receives CSS pixels as f32. Values at the
+        // halfway point above the largest finite float round to infinity.
+        if(!P.isFinite(n)||n>=3.4028235677973366e38||n<=-3.4028235677973366e38)
+            throw new P.TypeError("Expected finite coordinates");
+        return n;
+    }
     const names=["elementFromPoint","elementsFromPoint"];
     for(let i=0;i<names.length;i++){
         const name=names[i];
         expose(P.DocumentPrototype,name,{__proto__:null,configurable:true,writable:true,value:function(x,y){
-            const result=this===P.page?hits(+x,+y):[];
+            if(arguments.length<2)throw new P.TypeError("Expected two coordinates");
+            x=coordinate(x);y=coordinate(y);
+            const result=this===P.page?hits(x,y):[];
             return name==="elementFromPoint"?(result.length?result[0]:null):result;
         }});
     }
