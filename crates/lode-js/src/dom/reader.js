@@ -8,11 +8,16 @@
     const size=K.size, mime=K.mime, Decode=K.Decoder, decode=K.decode;
     const Exception=P.DOMException, construct=K.construct;
     const queue=P.queueMicrotask??(async f=>{await 0;f()});
+    function count(value){
+        const n=value===undefined?0:+value;
+        if(!P.isFinite(n))throw new P.TypeError("Expected finite progress");
+        return n;
+    }
     class ProgressEvent extends EventCtor {
         constructor(type,init={}) {
             super(type,init);
             set(progress,this,{__proto__:null,lengthComputable:!!init?.lengthComputable,
-                loaded:+(init?.loaded ?? 0),total:+(init?.total ?? 0)});
+                loaded:count(init?.loaded),total:count(init?.total)});
         }
         get lengthComputable() {return get(progress,this).lengthComputable}
         get loaded() {return get(progress,this).loaded}
