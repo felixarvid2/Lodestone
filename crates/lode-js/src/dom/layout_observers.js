@@ -97,16 +97,31 @@
         return P.setPrototypeOf([t,r,b,l],null);
     }
     function thresholds(value) {
-        const values = array(value) ? value : [value];
-        const count = values.length, result = list();
-        if (!P.isInteger(count) || count<0 || count > 256) quota();
-        if (!count) P.arrayPush(result,0);
-        for (let i = 0; i < count; ++i) {
-            const x = number(values[i]);
+        const result = list();
+        function add(v) {
+            if(result.length>=256)quota();
+            const x = +v;
             if (!finite(x)) throw new Invalid("Threshold must be finite");
             if (x < 0 || x > 1) throw new Range("Threshold must be between zero and one");
             P.arrayPush(result,x);
         }
+        if(array(value)){
+            // Keep the protected indexed path for arrays. In particular,
+            // never invoke a page replacement of Array.prototype[Symbol.iterator].
+            const count=value.length;
+            if(!P.isInteger(count)||count<0||count>256)quota();
+            for(let i=0;i<count;i++)add(value[i]);
+        }else{
+            const object=value!==null&&(typeof value==="object"||typeof value==="function");
+            const iterator=object?value[P.iterator]:undefined;
+            if(iterator==null)add(value);
+            else{
+                // Read the method once and close on conversion or quota errors.
+                const iterable={__proto__:null,[P.iterator](){return P.reflectApply(iterator,value,[])}};
+                for(const v of iterable)add(v);
+            }
+        }
+        if(!result.length)P.arrayPush(result,0);
         return freeze(publish(sort(result, (a,b) => a-b)));
     }
     class IntersectionObserver {

@@ -74,6 +74,34 @@
         v=+v;if(!P.isFinite(v))throw new Invalid("Invalid time");save(times,el,v);
     });
     prop(video,"videoWidth",()=>0);prop(video,"videoHeight",()=>0);
+    // A media element without a decoder never acquires any time ranges.
+    const ranges=new P.WeakMap();
+    function checkRange(o){
+        if(!read(ranges,o))throw new Invalid("Illegal invocation");
+    }
+    function boundary(o,args){
+        checkRange(o);
+        if(!args.length)throw new Invalid("Missing range index");
+        void +args[0];
+        throw new P.DOMException("Empty time range","IndexSizeError");
+    }
+    class TimeRanges{
+        constructor(){throw new Invalid("Illegal constructor")}
+        get length(){checkRange(this);return 0}
+        start(index){boundary(this,arguments)}
+        end(index){boundary(this,arguments)}
+    }
+    function emptyRanges(){
+        const r=P.create(TimeRanges.prototype);
+        save(ranges,r,true);
+        return r;
+    }
+    expose("TimeRanges",TimeRanges);
+    prop(media,"buffered",emptyRanges);
+    prop(media,"played",emptyRanges);
+    prop(media,"seekable",emptyRanges);
+    prop(media,"duration",()=>NaN);
+    prop(media,"seeking",()=>false);
     prop(media,"paused",()=>true);prop(media,"ended",()=>false);prop(media,"readyState",()=>0);
     const loading=new P.WeakMap(),errors=new P.WeakMap(),brands=new P.WeakMap(),key={__proto__:null};
     prop(media,"networkState",el=>read(loading,el)===1?2:read(errors,el)?3:0);

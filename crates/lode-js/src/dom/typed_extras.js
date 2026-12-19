@@ -13,6 +13,11 @@
         }
         [P.iterator](){return P.arrayValues(this)}
         entries(){return P.arrayEntries(this)}
+        forEach(callback,receiver=undefined){
+            if(typeof callback!=="function")fail();
+            const count=this.length;
+            for(let i=0;i<count;i++)P.reflectApply(callback,receiver,[this[i],i,this]);
+        }
         keys(){return P.arrayKeys(this)}
         values(){return P.arrayValues(this)}
         serialize(sep){
@@ -26,7 +31,7 @@
         }
     }
     P.setPrototypeOf(List.prototype,CSSStyleValue.prototype);
-    class CSSUnparsedValue extends List{toString(){return this.serialize("")}}
+    class CSSUnparsedValue extends List{toString(){return this.serialize("/**/")}}
     class CSSImageValue{
         constructor(value){
             const s=str(value);

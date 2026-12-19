@@ -112,7 +112,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
     const lazy = ["HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
-        "DOMTokenList","DOMStringMap","Image","Audio","MediaError","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+        "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
@@ -808,6 +808,7 @@ const TRIGGERS: &[&str] = &[
     "typeof Image",
     "typeof Audio",
     "typeof MediaError",
+    "typeof TimeRanges",
     "typeof document.createElement('video').paused",
     "typeof document.createElement('img').naturalWidth",
     "typeof document.createElement('td').rowSpan",
@@ -1102,6 +1103,31 @@ fn typed_factories_keep_their_names_order_and_units() {
         assert_eq!(text(&mut eager, use_units), before);
         assert_eq!(text(&mut lazy, use_units), before);
         assert_eq!(text(&mut lazy, names), before);
+    });
+}
+
+#[test]
+fn regression_font_set_iteration() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+function throws(name,f){try{f()}catch(e){if(e.name===name)return;throw e}throw Error("missing "+name)}
+const set=document.fonts,one=new FontFace("One","url(a)"),
+    two=new FontFace("Two","url(b)"),three=new FontFace("Three","url(c)");
+set.add(one);set.add(two);
+const receiver={},seen=[];
+set.forEach(function(value,key,owner){
+    ok(value===key&&this===receiver&&owner===set,"receiver");
+    seen.push(value.family);
+    if(value===one){set.delete(two);set.add(three)}
+},receiver);
+ok(seen.join()==="One,Three",seen.join());
+ok(three.status==="unloaded","no load");
+"###,
+        )
+        .unwrap();
     });
 }
 

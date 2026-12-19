@@ -261,6 +261,20 @@ ok(p.labels[0]===label,"progress label");label.setAttribute("for","m");ok(meter.
     );
 }
 #[test]
+fn regression_numeric_equality() {
+    check(
+        r###"
+const v=CSS.px(5),x=new CSSMathSum(v,CSS.px(3)),y=new CSSMathSum(CSS.px(5),CSS.px(3));
+ok(x.equals(y,x)&&!x.equals(new CSSMathSum(CSS.px(3),v)),"tree");
+ok(CSS.number(3).equals(3)&&!CSS.px(96).equals(CSS.in(1)),"units");
+v.value=6;ok(!x.equals(y)&&x.equals(),"mutation");
+throws("TypeError",()=>CSSNumericValue.prototype.equals.call({}));
+throws("TypeError",()=>v.equals(0,Symbol()));
+"###,
+    );
+}
+
+#[test]
 fn canvas_filters_shadows_conic_text_and_reset() {
     check(
         r###"
@@ -279,6 +293,22 @@ const metrics=g.measureText("A B");g.letterSpacing="2px";g.wordSpacing="3px";
 ok(metrics instanceof TextMetrics&&metrics.actualBoundingBoxAscent>0&&metrics.fontBoundingBoxDescent>0&&g.measureText("A B").width>metrics.width+8,"spacing");"###,
     );
 }
+#[test]
+fn regression_screen_receivers() {
+    check(
+        r###"
+throws("TypeError",()=>new Screen());
+throws("TypeError",()=>new ScreenOrientation());
+throws("TypeError",()=>Object.create(Screen.prototype).width);
+const o=screen.orientation;
+ok(o===screen.orientation&&screen instanceof Screen,"singleton");
+throws("TypeError",()=>o.unlock.call({}));
+ok(await o.lock("sideways").catch(e=>e.name)==="TypeError","enum");
+ok(await o.lock("natural").catch(e=>e.name)==="NotSupportedError","host");
+"###,
+    );
+}
+
 #[test]
 fn sanitizer_cleans_before_import_and_after_html_recovery() {
     check(
@@ -303,6 +333,27 @@ throws("QuotaExceededError",()=>m.setHTML("a".repeat(16385)));"###,
     );
 }
 #[test]
+fn regression_media_ranges() {
+    check(
+        r###"
+for(const tag of ["audio","video"]){
+    const e=d.createElement(tag);
+    ok(Number.isNaN(e.duration)&&!e.seeking,"idle");
+    for(const k of ["played","buffered","seekable"]){
+        const r=e[k];
+        ok(r instanceof TimeRanges&&r.length===0&&r!==e[k],k);
+        throws("IndexSizeError",()=>r.start(0));
+        throws("IndexSizeError",()=>r.end(-1));
+        throws("TypeError",()=>r.start());
+        throws("TypeError",()=>r.end.call({},0));
+    }
+}
+throws("TypeError",()=>new TimeRanges());
+"###,
+    );
+}
+
+#[test]
 fn registrations_share_the_css_parser() {
     check(
         r###"
@@ -314,6 +365,24 @@ throws("SyntaxError",()=>CSS.registerProperty({...spec,name:"--bad",initialValue
 throws("SyntaxError",()=>sheet.insertRule('@property --bad {syntax:"<length>";inherits:true;initial-value:1em}'));"###,
     );
 }
+#[test]
+fn regression_list_format_parts() {
+    check(
+        r###"
+const l=new Intl.ListFormat("en",{type:"disjunction"});
+const values=["a","","a"], p=l.formatToParts(values);
+ok(p.map(x=>x.type).join()==="element,literal,element,literal,element","parts");
+ok(p.map(x=>x.value).join("")===l.format(values)&&p[3].value===", or ","separator");
+ok(!l.formatToParts().length,"empty");
+let closed=false;
+function* bad(){try{yield 1}finally{closed=true}}
+throws("TypeError",()=>l.formatToParts(bad()));
+ok(closed,"closed");
+throws("RangeError",()=>l.formatToParts(["x".repeat(65535),"y"]));
+"###,
+    );
+}
+
 #[test]
 fn typed_property_maps_and_transform_values() {
     check(
@@ -329,6 +398,23 @@ ok(CSS.in(1).add(CSS.px(4)).toSum("px").values[0].value===100,"sum");"###,
     );
 }
 #[test]
+fn regression_rel_supports() {
+    check(
+        r###"
+for(const tag of ["a","area"]){
+    const link=d.createElement(tag),list=link.relList;
+    ok(list.supports("noOpEnEr")&&list.supports("noreferrer")&&!list.supports("stylesheet"),tag);
+    ok(!link.hasAttribute("rel"),"read only");
+}
+const list=d.createElement("link").relList;
+ok(list.supports("STYLESHEET")&&list.supports("modulepreload")&&!list.supports("noopener"),"resource");
+throws("TypeError",()=>list.supports());
+throws("TypeError",()=>a.classList.supports("active"));
+"###,
+    );
+}
+
+#[test]
 fn aria_references_are_scoped_and_notifications_bounded() {
     check(
         r###"
@@ -342,6 +428,23 @@ throws("QuotaExceededError",()=>d.ariaNotify("x".repeat(1025)));
 ok(navigator.getGamepads().length===0,"no host");"###,
     );
 }
+#[test]
+fn regression_typed_list_iteration() {
+    check(
+        r###"
+const u=new CSSUnparsedValue(["1","px"]);
+ok(String(u)==="1/**/px","token boundary");
+const seen=[],receiver={};
+u.forEach(function(value,i,list){ok(this===receiver&&list===u,"callback");seen.push(i+value)},receiver);
+ok(seen.join()==="01,1px","order");
+throws("TypeError",()=>u.forEach(null));
+const t=new CSSTransformValue([new CSSScale(2,2)]);
+let member;t.forEach(x=>member=x);
+ok(member===t[0],"transform");
+"###,
+    );
+}
+
 #[test]
 fn xpath_expanded_names_attributes_functions_and_order() {
     check(
@@ -367,6 +470,23 @@ fn xpath_expanded_names_attributes_functions_and_order() {
 }
 
 #[test]
+fn regression_observer_thresholds() {
+    check(
+        r###"
+const thresholds=threshold=>new IntersectionObserver(()=>{},{threshold}).thresholds;
+const a1=thresholds(new Float64Array([1,.25,.25,0]));
+ok(Object.isFrozen(a1)&&a1.join()==="0,0.25,0.25,1","sorted");
+ok(thresholds(new Set()).join()==="0"&&thresholds(".5")[0]===.5,"default");
+let closed=false;
+function* many(){try{for(let i=0;i<257;i++)yield .5}finally{closed=true}}
+throws("QuotaExceededError",()=>thresholds(many()));
+ok(closed,"closed");
+throws("TypeError",()=>thresholds([1n]));
+"###,
+    );
+}
+
+#[test]
 fn xpath_xml_whitespace_infinities_and_attribute_context_axes() {
     check(
         r###"
@@ -387,6 +507,20 @@ fn xpath_xml_whitespace_infinities_and_attribute_context_axes() {
  const it=q("//main/*[1]/@*",id);a.title="changed";
  ok(it.invalidIteratorState,"attribute iterator revision");
  throws("InvalidStateError",()=>it.iterateNext());
+"###,
+    );
+}
+
+#[test]
+fn regression_speech_event_init() {
+    check(
+        r###"
+const u=new SpeechSynthesisUtterance("hi"), E=SpeechSynthesisEvent, F=SpeechSynthesisErrorEvent;
+const e=new F("error",{utterance:u,error:"network",charIndex:-1,name:null});
+ok(e instanceof E&&e.utterance===u&&e.error==="network"&&e.name==="null"&&e.charIndex===4294967295,"fields");
+throws("TypeError",()=>new E("start",{utterance:{}}));
+throws("TypeError",()=>new E("start",{utterance:u,elapsedTime:NaN}));
+throws("TypeError",()=>new F("error",{utterance:u,error:"unknown"}));
 "###,
     );
 }
@@ -418,6 +552,22 @@ fn xpath_result_kinds_and_resolver_callbacks() {
  Object.defineProperty(resolve,"nodeType",{get(){throw Error("unexpected read")}});
  const q=d.createExpression("//q:root",resolve);
  ok(q.evaluate(xml,9).singleNodeValue===xml.documentElement&&calls===1,"resolver");
+"###,
+    );
+}
+
+#[test]
+fn regression_touch_init() {
+    check(
+        r###"
+let order="";
+const p=new Touch({get target(){order+="t";return a},get identifier(){order+="i";return null},
+    get clientX(){order+="x";return 1.25}});
+ok(p.identifier===0&&p.clientX===1.25&&order==="xit",order);
+throws("TypeError",()=>new Touch({identifier:1,target:{}}));
+throws("TypeError",()=>new Touch({target:a}));
+for(const k of ["clientY","radiusX","rotationAngle","force"])
+    throws("TypeError",()=>new Touch({identifier:1,target:d,[k]:Infinity}));
 "###,
     );
 }
@@ -456,6 +606,23 @@ fn text_tracks_and_cues_stay_live_across_edits_without_a_clock() {
  throws("NotFoundError",()=>other.removeCue(c));
  track.removeCue(c);ok(c.track===null&&cues.length===2,"remove cue");
  ok(changes===0,"no cuechange");
+"###,
+    );
+}
+
+#[test]
+fn regression_indexed_key_errors() {
+    check(
+        r###"
+const K=IDBKeyRange, r=K.only(1);
+for(const f of [()=>K.only(),()=>K.bound(1),()=>K.upperBound(),()=>K.lowerBound(),
+                ()=>r.includes(),()=>indexedDB.cmp(1)])throws("TypeError",f);
+throws("DataError",()=>K.only(undefined));
+let seen=0;const cycle=[];
+Object.defineProperty(cycle,0,{get(){seen++;return cycle}});
+throws("DataError",()=>K.only(cycle));
+ok(seen===1,"read once");
+const sub=[1];ok(K.only([sub,sub]).includes([[1],[1]]),"sibling");
 "###,
     );
 }
@@ -523,6 +690,21 @@ fn intl_locale_lists_and_formatter_slots_are_bounded() {
  throws("RangeError",()=>cmp.compare("x".repeat(65537),"x"));
  const seg=new Intl.Segmenter().segment("e\u0301😀x");
  ok(seg.containing().index===0&&seg.containing(3).index===2&&seg.containing(5)===undefined,"segment index");
+"###,
+    );
+}
+
+#[test]
+fn regression_dom_exception_strings() {
+    check(
+        r###"
+const e=new DOMException("\ud800","a\udfff");
+ok(e.message.length===1&&e.message.charCodeAt(0)===0xd800&&e.name==="a\udfff","UTF-16");
+for(const [k,v] of [["DOMSTRING_SIZE_ERR",2],["NO_DATA_ALLOWED_ERR",6],["VALIDATION_ERR",16]]){
+    const desc=Object.getOwnPropertyDescriptor(DOMException,k);
+    ok(desc.enumerable&&!desc.configurable&&!desc.writable&&desc.value===v&&e[k]===v,k);
+}
+ok(new DOMException("","ValidationError").code===0&&new DOMException("","AbortError").code===20,"codes");
 "###,
     );
 }

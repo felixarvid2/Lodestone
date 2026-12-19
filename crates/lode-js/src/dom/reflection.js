@@ -21,6 +21,7 @@
         return node;
     }
     const forLists=new WeakMap(),relLists=new WeakMap(),isFor=new WeakMap();
+    const resourceLinks=new WeakMap();
     const tokenAttribute = list=>find(isFor,list)===2?"rel":find(isFor,list)?"for":"class";
     const items = list => apply(tokens, owner(list), [find(isFor,list),"list"]);
     // `[for, op, ...args]` without the array iterator or index setters a page can replace: the
@@ -49,7 +50,15 @@
         replace(...args) { return call(this, "replace", args); }
         add(...args) { call(this, "add", args); }
         remove(...args) { call(this, "remove", args); }
-        supports() { throw new OwnerError("No supported tokens for class"); }
+        supports(value) {
+            owner(this);
+            if(!arguments.length||typeof value==="symbol")throw new OwnerError("Expected token");
+            const name=lower(stringify(value));
+            if(find(isFor,this)!==2)throw new OwnerError("No supported tokens for this list");
+            if(find(resourceLinks,this))return name==="stylesheet"||name==="modulepreload"||
+                name==="icon"||name==="apple-touch-icon";
+            return name==="noopener"||name==="noreferrer"||name==="opener";
+        }
         keys() { owner(this); return arrayKeys(this); }
         values() { owner(this); return arrayValues(this); }
         entries() { owner(this); return arrayEntries(this); }
@@ -161,7 +170,11 @@
         });
     }
     function rel(p,tag){
-        reflect(p,"relList",tag,o=>makeList(o,2),(o,v)=>set(o,"rel",v));
+        reflect(p,"relList",tag,o=>{
+            const list=makeList(o,2);
+            if(tag==="link")save(resourceLinks,list,true);
+            return list;
+        },(o,v)=>set(o,"rel",v));
     }
     function links(p,tag,href){
         rel(p,tag);
