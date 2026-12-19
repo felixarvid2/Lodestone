@@ -70,7 +70,8 @@
         return d;
     }
     function create(o,kind,strategy,byte=false){
-        const high=+(strategy?.highWaterMark??(byte?0:1)),size=strategy?.size;
+        const mark=strategy?.highWaterMark;
+        const high=mark===undefined?(byte?0:1):+mark,size=strategy?.size;
         if(high<0||high!==high)throw new Range("Invalid highWaterMark");
         if(size!==undefined&&(byte||typeof size!=="function"))throw err();
         const s={__proto__:null,byte,readBytes:0,high,size,bytes:0,weight:0,count:0,queue:bare([],null),reads:bare([],null),finished:deferred(),status:"open",lock:null};

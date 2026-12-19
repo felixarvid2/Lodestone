@@ -104,6 +104,20 @@ fn lock_queue_and_signal_composition() {
     );
 }
 #[test]
+fn web37_streams_null_watermark() {
+    check(
+        r###"
+let reads=0,desired;
+const strategy={get highWaterMark(){reads++;return null}};
+new ReadableStream({start(c){desired=c.desiredSize}},strategy);
+const w=new WritableStream({},strategy).getWriter();
+ok(reads===2&&desired===0&&w.desiredSize===0,"zero watermark");
+ok(new WritableStream().getWriter().desiredSize===1,"default watermark");
+"###,
+    );
+}
+
+#[test]
 fn storage_and_orientation_without_grants() {
     check(
         r#"
