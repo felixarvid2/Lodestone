@@ -120,8 +120,14 @@
     function span(key,max){
         const name=P.lower(key);
         prop(cell,key,el=>{
-            const n=C.parseInt(P.attr(el,name),10);
-            return n>0?C.min(n,max):key==="rowSpan"&&n===0?0:1;
+            const value=P.attr(el,name);
+            if(value===null)return 1;
+            // parseInt also skips non-HTML whitespace such as NBSP.
+            const m=P.regexpExec(/^[\t\n\f\r ]*([+-]?)([0-9]+)/,value);
+            if(!m)return 1;
+            const n=C.parseInt(m[2],10);
+            if(!n)return key==="rowSpan"?0:1;
+            return m[1]==="-"?1:C.min(n,max);
         },(el,v)=>P.attribute(el,name,v>>>0));
     }
     span("colSpan",1000);span("rowSpan",65534);
