@@ -23,10 +23,15 @@ on, set `DEEPSEEK_LANES` to `openscale,runcomputer`, set `RUNCOMPUTER_MODEL` (fo
 ## How a run works
 
 `.github/workflows/deepseek-agent.yml` starts at minutes 11 and 41 of every hour, or by hand
-(Actions → DeepSeek agent → Run workflow, choosing the lane). Only one run per lane is active at a
-time; the next run of that lane waits for it. Because GitHub's cron can start late or skip runs, each run whose agent produced a change
-also starts the next run itself (the `next` job), so the agent works continuously. A run that
-produced nothing does not chain, and the schedule takes over. The `next` job also restarts the
+(Actions → DeepSeek agent → Run workflow, choosing the lane). Only one agent job per lane runs at
+a time. The rest of a run (review, publish, and the CI on the PR, which can wait hours for a runner
+when many PRs are queued) overlaps with the next run: each run whose agent produced a change starts
+the next run as soon as its agent job is done (the `next` job), and that run takes another task.
+The Choose step reads the task of every unfinished run of the lane from its `agent-out` artifact
+and `choose.py decide --busy` skips those tasks (and the tasks `(after:)` them); with two changes
+already in flight the run is idle. When a publish ends and no other run of the lane is queued or
+running, the `restart` job starts one. A run that produced nothing does not chain, and the
+schedule takes over. The `next` job also restarts the
 other lanes whose chain stopped (`.github/deepseek/revive.sh`): a lane with no run queued or in
 progress (run titles name the lane), with a task of its own, and whose last three runs did not all
 fail. The `runcomputer` lane gets a 100-minute session and one repair round (60 minutes and two
@@ -179,8 +184,9 @@ One-time setup (repository owner): Settings → Pages → Build and deployment �
 Every run starts with the `gate` job, which stops the run when the agent is paused.
 
 - Pause with the pause file (the default, and the way Claude sessions pause it): merge an empty
-  `docs/agent/PAUSED` into `main`. `gate` reads it from the latest `main` through the API, so runs
-  that are already queued stop too, and the `next` job does not chain a new run. Remove the file
+  `docs/agent/PAUSED` into `main`. `gate`, and the agent job after it has waited for the lane's
+  previous one, read it from the latest `main` through the API, so runs that are already queued
+  or waiting stop too, and the `next` job does not chain a new run. Remove the file
   from `main` to resume. The agent cannot lift the pause: `guard.sh` rejects any change to the
   file.
 - Pause without a commit: Settings → Secrets and variables → Actions → Variables →

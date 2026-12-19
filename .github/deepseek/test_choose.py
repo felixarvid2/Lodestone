@@ -37,6 +37,52 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(choose.task_key("- [ ]  " + TASK + "  "), choose.task_key(TASK))
         self.assertEqual(len(choose.task_key(TASK)), 16)
 
+    def test_tasks_still_being_published_are_skipped(self):
+        backlog = "# B\n\n- [ ] A.\n- [x] Done.\n- [ ] B.\n- [ ] C.\n- [ ] D.\n"
+        def decide(busy, max_busy=2):
+            return choose.decide(backlog, [], False, 3, now=NOW, busy=busy, max_busy=max_busy)
+        self.assertEqual(decide([]), ("deepseek", "A."))
+        # A and its neighbours (here a done task) are skipped; B is two entries away.
+        self.assertEqual(decide(["- [ ] A."]), ("deepseek", "B."))
+        # B's neighbours: Done and C. D is free.
+        self.assertEqual(decide(["B."]), ("deepseek", "A."))
+        self.assertEqual(decide(["A.", "C."], max_busy=3), ("idle", ""))
+        self.assertEqual(decide(["A.", "D."], max_busy=3), ("deepseek", "B."))
+        # At most max_busy changes in flight per lane; blank lines do not count.
+        self.assertEqual(decide(["A.", "D."]), ("idle", ""))
+        self.assertEqual(decide(["", " "]), ("deepseek", "A."))
+
+    def test_no_second_refill_while_one_is_being_published(self):
+        self.assertEqual(choose.decide("# B\n\n- [x] Old.\n", [], False, 3, now=NOW,
+                                       busy=["New roadmap task."]), ("idle", ""))
+        self.assertEqual(choose.decide("# B\n\n- [x] Old.\n", [], False, 3, now=NOW),
+                         ("deepseek", ""))
+
+    def test_busy_file_splits_only_on_newlines(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            backlog = os.path.join(d, "B.md")
+            with open(backlog, "w") as f:
+                f.write("# B\n\n- [ ] A.\n- [x] x.\n- [x] y.\n- [ ] B.\n")
+            busy = os.path.join(d, "busy.txt")
+            with open(busy, "w", newline="") as f:
+                f.write("One.\rTwo.\u2028Three.\n")
+            out = os.path.join(d, "out")
+            os.environ["GITHUB_OUTPUT"] = out
+            try:
+                choose.main(["decide", "--backlog", backlog, "--prs", os.devnull, "--busy", busy])
+            finally:
+                del os.environ["GITHUB_OUTPUT"]
+            with open(out) as f:
+                self.assertEqual(f.read(), "mode=deepseek\ntask=A.\n")
+
+    def test_a_task_after_one_being_published_waits(self):
+        backlog = ("# B\n\n- [ ] (tag: a) First.\n- [x] x.\n- [ ] (after: a) Second.\n"
+                   "- [x] y.\n- [ ] Third.\n")
+        self.assertEqual(choose.decide(backlog, [], False, 3, now=NOW,
+                                       busy=["- [ ] (tag: a) First."]),
+                         ("deepseek", "Third."))
+
     def test_claimed_tasks_are_skipped(self):
         backlog = BACKLOG.replace("- [ ] `template`", "- [ ] (claimed: claude) `template`")
         self.assertEqual(choose.first_open_task(backlog), "Fragment parsing.")

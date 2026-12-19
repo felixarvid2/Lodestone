@@ -24,10 +24,12 @@ Usage:
   choose.py verify BASE AGENT_OUT
       Check the staged backlog and PR metadata. Print the task for the PR marker.
   choose.py decide --backlog BACKLOG.md --prs prs.json [--cap N] [--has-key true|false]
-                   [--lane NAME --lanes NAME,NAME]
+                   [--lane NAME --lanes NAME,NAME] [--busy BUSY.txt --max-busy N]
       Print `mode=deepseek|claude|idle` and `task=...` lines (also appended to $GITHUB_OUTPUT).
       prs.json is `gh pr list --label deepseek --state all --json
       number,state,mergedAt,labels,body,createdAt`.
+      BUSY.txt lists the first lines of the tasks earlier runs of this lane are still publishing
+      (their PR waits for CI): they are skipped, and with N or more of them the lane is idle.
 """
 
 import argparse
@@ -90,8 +92,23 @@ def eligible_tasks(backlog_text):
         yield normalize(line)
 
 
-def first_open_task(backlog_text, lane=None, lanes=()):
-    return next((t for t in eligible_tasks(backlog_text) if in_lane(t, lane, lanes)), None)
+def neighbours(backlog_text, busy):
+    """The tasks right before and after each busy one in the backlog. A change ticks its task and
+    adds a line under it, so a change to the next task conflicts with it in BACKLOG.md."""
+    entries = [normalize(l) for l in backlog_text.splitlines()
+               if OPEN_TASK.match(l) or DONE_TASK.match(l)]
+    keys = {task_key(b) for b in busy}
+    near = []
+    for i, entry in enumerate(entries):
+        if task_key(entry) in keys:
+            near += entries[max(i - 1, 0):i] + entries[i + 1:i + 2]
+    return near
+
+
+def first_open_task(backlog_text, lane=None, lanes=(), busy=()):
+    busy = {task_key(b) for b in busy}
+    return next((t for t in eligible_tasks(backlog_text)
+                 if in_lane(t, lane, lanes) and task_key(t) not in busy), None)
 
 
 def full_description(backlog, task):
@@ -179,9 +196,16 @@ def parse_time(s):
         return None
 
 
-def decide(backlog_text, prs, has_key, cap, now=None, lane=None, lanes=()):
+def decide(backlog_text, prs, has_key, cap, now=None, lane=None, lanes=(), busy=(), max_busy=2):
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    task = first_open_task(backlog_text, lane, lanes)
+    busy = [b for b in busy if b.strip()]
+    if busy and len(busy) >= max_busy:
+        return "idle", ""
+    task = first_open_task(backlog_text, lane, lanes, busy + neighbours(backlog_text, busy))
+    if not task and busy:
+        # The lane's tasks are all being published, or an earlier run is refilling the queue:
+        # wait rather than refill it again.
+        return "idle", ""
     if not task and lane and len(lanes) > 1:
         # Nothing for this lane: the other lanes' tasks are theirs, and only the first lane refills an
         # empty queue, so parallel agents never do the same work.
@@ -221,6 +245,8 @@ def main(argv=None):
     d.add_argument("--has-key", default="false")
     d.add_argument("--lane", default="")
     d.add_argument("--lanes", default="")
+    d.add_argument("--busy", default="")
+    d.add_argument("--max-busy", type=int, default=2)
     args = ap.parse_args(argv)
 
     if args.cmd == "key":
@@ -247,8 +273,18 @@ def main(argv=None):
             prs = []
     except (OSError, ValueError):
         prs = []
+    busy = []
+    if args.busy:
+        try:
+            with open(args.busy, encoding="utf-8", errors="replace", newline="") as f:
+                # Only newlines: the lines are written by agents, and other line breaks must not
+                # turn one into several.
+                busy = f.read().split("\n")
+        except OSError:
+            busy = []
     mode, task = decide(backlog, prs, args.has_key == "true", args.cap,
-                        lane=args.lane or None, lanes=parse_lanes(args.lanes))
+                        lane=args.lane or None, lanes=parse_lanes(args.lanes),
+                        busy=busy, max_busy=args.max_busy)
     task = task.replace("\n", " ")[:500]
     lines = f"mode={mode}\ntask={task}\n"
     sys.stdout.write(lines)

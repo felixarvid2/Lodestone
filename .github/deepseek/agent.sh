@@ -88,7 +88,10 @@ The backlog chooser (\`.github/deepseek/choose.py\`, which applies the skip and 
 rules) picked this task. Take it, unless recent-failures.md shows that it failed twice (then follow
 step 1 of \"Your task this run\"):
 
-$NEXT_TASK"
+$NEXT_TASK
+
+Earlier runs' changes may still be waiting for review or CI, so the chosen task need not be the
+first unchecked one. Do not take one of those tasks."
   case "${AGENT_LANES:-}" in
     *,*) prompt="$prompt
 

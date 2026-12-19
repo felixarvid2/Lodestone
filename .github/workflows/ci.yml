@@ -8,6 +8,13 @@ on:
   # not trigger pull_request runs).
   workflow_dispatch:
 
+# A new push to a pull request's branch cancels the run for the commit it replaces, so a busy PR
+# does not keep stale runs in the queue. Pushes to main and the DeepSeek agent's dispatched runs
+# (which publish.sh waits for) each get a group of their own and are never cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -91,32 +98,18 @@ jobs:
           fi
 
   fuzz-smoke:
-    # The stable driver's targets in parallel shards: every target still runs its 20000
-    # iterations per CI run (the long ones split across shards, each shard with its own seed).
+    # The stable driver's targets: every target runs its 20000 iterations per CI run. On main and
+    # on the DeepSeek agent's branches (workflow_dispatch) in eight parallel shards, the long
+    # targets split across shards with a seed each; on pull requests in one job, so that a batch
+    # of PRs does not fill the account's runners and hold up everything else.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - shard: script-1
-            runs: "script:5000:1"
-          - shard: script-2
-            runs: "script:5000:2"
-          - shard: script-3
-            runs: "script:5000:3"
-          - shard: script-4
-            runs: "script:5000:4"
-          - shard: relayout-1
-            runs: "relayout:10000:1"
-          - shard: relayout-2
-            runs: "relayout:10000:2"
-          - shard: pipeline-restyle-frames
-            runs: "pipeline:20000:1 restyle:20000:1 frames:300:1"
-          - shard: others
-            runs: >-
-              html:20000:1 xhtml:20000:1 css:20000:1 style_attr:20000:1 decode:20000:1
-              data_url:20000:1 image_decode:20000:1 svg:20000:1 woff2:20000:1 sniff:20000:1
-              redirects:20000:1 url_policy:20000:1 http_headers:20000:1 csp:20000:1
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' &&
+          '[{"shard":"all","runs":"script:20000:1 relayout:20000:1 pipeline:20000:1 restyle:20000:1 frames:300:1 html:20000:1 xhtml:20000:1 css:20000:1 style_attr:20000:1 decode:20000:1 data_url:20000:1 image_decode:20000:1 svg:20000:1 woff2:20000:1 sniff:20000:1 redirects:20000:1 url_policy:20000:1 http_headers:20000:1 csp:20000:1"}]' ||
+          '[{"shard":"script-1","runs":"script:5000:1"},{"shard":"script-2","runs":"script:5000:2"},{"shard":"script-3","runs":"script:5000:3"},{"shard":"script-4","runs":"script:5000:4"},{"shard":"relayout-1","runs":"relayout:10000:1"},{"shard":"relayout-2","runs":"relayout:10000:2"},{"shard":"pipeline-restyle-frames","runs":"pipeline:20000:1 restyle:20000:1 frames:300:1"},{"shard":"others","runs":"html:20000:1 xhtml:20000:1 css:20000:1 style_attr:20000:1 decode:20000:1 data_url:20000:1 image_decode:20000:1 svg:20000:1 woff2:20000:1 sniff:20000:1 redirects:20000:1 url_policy:20000:1 http_headers:20000:1 csp:20000:1"}]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -142,16 +135,16 @@ jobs:
           path: fuzz/artifacts
 
   fuzz-libfuzzer:
-    # The fifteen libFuzzer targets in four parallel shards, 60 s each as before.
+    # The fifteen libFuzzer targets, 60 s each: in four parallel shards on main and on the
+    # DeepSeek agent's branches, in one job on pull requests (see fuzz-smoke).
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        targets:
-          - script html css style_attr
-          - pipeline decode data_url image_decode
-          - woff2 sniff redirects url_policy
-          - http_headers csp xhtml
+        targets: >-
+          ${{ fromJSON(github.event_name == 'pull_request' &&
+          '["script html css style_attr pipeline decode data_url image_decode woff2 sniff redirects url_policy http_headers csp xhtml"]' ||
+          '["script html css style_attr", "pipeline decode data_url image_decode", "woff2 sniff redirects url_policy", "http_headers csp xhtml"]') }}
     env:
       RUSTFLAGS: ""
       TARGETS: ${{ matrix.targets }}
