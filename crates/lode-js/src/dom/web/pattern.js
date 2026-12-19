@@ -139,6 +139,15 @@
         }
         return out;
     }
+    function literal(value){
+        let out="";
+        for(let i=0;i<value.length;i++){
+            const c=value[i];
+            if(index("\\:*+?{}()",c)>=0)out+="\\";
+            out+=c;
+        }
+        return out;
+    }
     function parts(input,base,p){
         if(typeof input==="string"){
             if(!p)return url(input,base);
@@ -150,14 +159,18 @@
             const k=keys[j];
             let v=input[k];
             if(v===undefined){
-                obj[k]=inherit&&!(p&&(k==="username"||k==="password"))?b[k]:p?"*":"";
+                if(inherit&&!(p&&(k==="username"||k==="password")))obj[k]=p?literal(b[k]):b[k];
+                else obj[k]=p?"*":"";
                 continue;
             }
             inherit=false;v=limit(v);
             if(k==="protocol"&&v.length&&v[v.length-1]===":")v=slice(v,0,-1);
             if(k==="search"&&v.length&&v[0]==="?")v=slice(v,1);
             if(k==="hash"&&v.length&&v[0]==="#")v=slice(v,1);
-            if(k==="pathname"&&b&&slice(v,0,1)!=="/"&&slice(v,0,2)!=="{/")v=slice(b.pathname,0,last(b.pathname,"/")+1)+v;
+            if(k==="pathname"&&b&&slice(v,0,1)!=="/"&&slice(v,0,2)!=="{/"){
+                const directory=slice(b.pathname,0,last(b.pathname,"/")+1);
+                v=(p?literal(directory):directory)+v;
+            }
             if(k==="pathname"&&!execRe(/[:*{}()\\?+]/,v)&&slice(v,0,1)==="/")v=url("https://a.test"+v).pathname;
             if(k==="hostname"&&!execRe(/[:*{}()\\?+]/,v)&&v)v=url("https://"+v).hostname;
             if(k==="protocol"&&!execRe(/[:*{}()\\?+]/,v))v=P.toLower(v);

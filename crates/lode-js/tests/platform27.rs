@@ -222,6 +222,21 @@ ok(parsed.size===42.5&&parsed.vertical==="lr"&&parsed.align==="end","parsed");
 }
 
 #[test]
+fn web35_pattern_base_literals() {
+    check(
+        r###"
+const base="https://test.example/a+b/*/:admin/file?q=one+two";
+const p=new URLPattern(":id",base);
+ok(p.exec("https://test.example/a+b/*/:admin/42").pathname.groups.id==="42","parameter");
+ok(!p.test("https://test.example/a+b/anything/:admin/42"),"wildcard");
+ok(!p.test("https://test.example/a+b/*/any/42"),"colon");
+const exact=new URLPattern({baseURL:base,hash:"*"});
+ok(exact.test(base+"#yes")&&!exact.test(base.replace("one+two","onetwo")),"query");
+"###,
+    );
+}
+
+#[test]
 fn html_interface_reflection_matrix() {
     check(
         r###"
