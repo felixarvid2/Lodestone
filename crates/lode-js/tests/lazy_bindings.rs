@@ -1936,6 +1936,25 @@ fn user_timing_sequence_conversion_precedes_type_and_does_not_replace_a_registra
 }
 
 #[test]
+fn web37_message_event_strings() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+function throws(name,f){try{f()}catch(e){if(e.name===name)return;throw e}throw Error("missing "+name)}
+let log="";
+const e=new MessageEvent("message",{get data(){log+="d"},get lastEventId(){log+="i";return "\ud800"},get origin(){log+="o";return "\ud800"}});
+ok(log==="dio"&&e.origin==="\ufffd"&&e.lastEventId==="\ud800","strings");
+ok(new MessageEvent("message",{origin:null}).origin==="null","null");
+throws("TypeError",()=>new MessageEvent("message",{lastEventId:Symbol()}));
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn user_timing_entries_keep_their_brand_and_identity_through_buffers_and_observers() {
     on_big_stack(|| {
         let mut page = context(false, Limits::default());
