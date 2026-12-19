@@ -1189,6 +1189,25 @@ fn vtt_limits_hold_for_inline_and_programmatic_tracks() {
 }
 
 #[test]
+fn web36_canvas_curve_conversion() {
+    check(
+        r###"
+const g=d.createElement("canvas").getContext("2d");
+for(const p of [g,new Path2D()]){
+    let calls=0;
+    const x={valueOf(){calls++;return 1}};
+    p.quadraticCurveTo(x,1,4,4);
+    ok(calls===1,"control point");
+    throws("TypeError",()=>p.bezierCurveTo(1,2,3,4));
+}
+g.beginPath();g.bezierCurveTo(1,1,1,1,Infinity,1);
+g.lineTo(10,1);g.lineTo(10,10);g.closePath();
+ok(!g.isPointInPath(7,3),"no partial curve");
+"###,
+    );
+}
+
+#[test]
 fn intl_locale_lists_and_formatter_slots_are_bounded() {
     check(
         r###"
