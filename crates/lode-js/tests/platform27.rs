@@ -88,6 +88,23 @@ ok(dec.decode(new DataView(data.buffer,1,1),opts)==="€"&&reads===1,"snapshot")
 }
 
 #[test]
+fn web35_progress_event_init() {
+    check(
+        r###"
+let order="";
+const e=new ProgressEvent("progress",{get lengthComputable(){order+="c";return 1},
+    get loaded(){order+="l";return "1.25"},get total(){order+="t";return 2}});
+ok(order==="clt"&&e.lengthComputable&&e.loaded===1.25&&e.total===2,"dictionary");
+ok(new ProgressEvent("load").loaded===0,"default");
+for(const v of [NaN,Infinity,-Infinity]){
+    throws("TypeError",()=>new ProgressEvent("progress",{loaded:v}));
+    throws("TypeError",()=>new ProgressEvent("progress",{total:v}));
+}
+"###,
+    );
+}
+
+#[test]
 fn button_invokers_and_custom_commands() {
     check(
         r###"
