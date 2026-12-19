@@ -851,3 +851,359 @@ fn indexeddb_false_from_a_normal_listener_does_not_cancel_the_default_abort() {
         assert_eq!(logs, ["ConstraintError", "0"]);
     });
 }
+
+fn check_handles(source: &'static str, expected: &'static [&'static str]) {
+    big_stack(move || {
+        let engine = engine(StorageConfig::default());
+        let mut page = view(&engine, pages(&[PAGE]));
+        page.load_url(PAGE);
+        let script = format!(
+            "const attempt=f=>{{try{{f();return 'accepted'}}catch(e){{return e.name}}}};\n{source}"
+        );
+        assert_eq!(run(&mut page, &script), expected);
+    });
+}
+
+#[test]
+fn indexeddb_handles_are_local_to_a_transaction_and_survive_snapshot_loading() {
+    check_handles(
+        r#"
+const open=indexedDB.open("identity");
+let initial;
+open.onupgradeneeded=()=>{
+    const s=initial=open.result.createObjectStore("items",{autoIncrement:true});
+    const ix=s.createIndex("names","name");
+    console.log(open.transaction.objectStore("items")===s,s.index("names")===ix,ix.objectStore===s);
+    s.add({name:"Ada"});
+};
+open.onsuccess=()=>{
+    const db=open.result,tx=db.transaction("items","readwrite"),s=tx.objectStore("items"),ix=s.index("names");
+    const next=db.transaction("items","readwrite"),other=next.objectStore("items");
+    console.log(s!==initial,s!==other,ix!==other.index("names"));
+    const request=ix.get("Ada");
+    request.onsuccess=()=>{
+        console.log(request.source===ix,tx.objectStore("items")===s,s.index("names")===ix,request.result.name);
+        s.add({name:"Bo"}).onsuccess=e=>console.log(e.target.result);
+    };
+    next.oncomplete=()=>console.log(attempt(()=>next.objectStore("items")),attempt(()=>other.index("names")));
+    other.add({name:"Cy"}).onsuccess=e=>console.log(e.target.result);
+};
+"#,
+        &[
+            "true true true",
+            "true true true",
+            "true true true Ada",
+            "2",
+            "3",
+            "InvalidStateError InvalidStateError",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_deleted_stores_do_not_retarget_queued_or_future_requests() {
+    check_handles(
+        r#"
+const open=indexedDB.open("replace-store");
+open.onupgradeneeded=()=>{
+    const db=open.result,old=db.createObjectStore("items",{keyPath:"key"});
+    const index=old.createIndex("byTitle","title");
+    old.add({key:1,title:"old"});
+    const prior=index.get("old");
+    prior.onsuccess=()=>console.log(prior.source===index,prior.result?.title);
+    db.deleteObjectStore("items");
+    const live=db.createObjectStore("items");
+    live.createIndex("byTitle","newTitle");
+    live.add({newTitle:"new"},1);
+    console.log(old!==live,old.keyPath,index.keyPath,old.indexNames.length,open.transaction.objectStore("items")===live);
+    console.log(attempt(()=>old.clear()),attempt(()=>old.count()),attempt(()=>old.index("byTitle")));
+    console.log(attempt(()=>index.get("new")),attempt(()=>index.openCursor()),attempt(()=>old.deleteIndex("byTitle")));
+};
+open.onerror=()=>console.log(open.error.name);
+open.onsuccess=()=>{
+    const tx=open.result.transaction("items"),s=tx.objectStore("items");
+    s.getAll().onsuccess=e=>console.log(e.target.result.map(v=>v.newTitle).join());
+};
+"#,
+        &[
+            "true key title 0 true",
+            "InvalidStateError InvalidStateError InvalidStateError",
+            "InvalidStateError InvalidStateError InvalidStateError",
+            "true old",
+            "new",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_recreated_indexes_cannot_revive_a_deleted_index_or_cursor() {
+    check_handles(
+        r#"
+const open=indexedDB.open("replace-index");
+open.onupgradeneeded=()=>{
+    const s=open.result.createObjectStore("items"),old=s.createIndex("by","oldField");
+    s.add({oldField:"old",newField:"new"},7);
+    const rows=old.openCursor();
+    rows.onsuccess=()=>{
+        if(!rows.result)return;
+        const cursor=rows.result,prior=old.getKey("old");
+        prior.onsuccess=()=>console.log(prior.source===old,prior.result);
+        s.deleteIndex("by");
+        const current=s.createIndex("by","newField",{unique:true});
+        console.log(current===s.index("by"),old!==current,old.keyPath,current.keyPath,old.unique,current.unique);
+        console.log(attempt(()=>old.count()),attempt(()=>cursor.continue()),attempt(()=>cursor.update({})),attempt(()=>cursor.delete()));
+        current.getKey("new").onsuccess=e=>console.log(e.target.result);
+    };
+};
+"#,
+        &[
+            "true true oldField newField false true",
+            "InvalidStateError InvalidStateError InvalidStateError InvalidStateError",
+            "true 7",
+            "7",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_rename_keeps_handles_scope_and_data_together() {
+    check_handles(
+        r#"
+const open=indexedDB.open("rename");
+open.onupgradeneeded=()=>{
+    const db=open.result,tx=open.transaction,store=db.createObjectStore("one",{autoIncrement:true});
+    db.createObjectStore("other");
+    const index=store.createIndex("name","key");
+    store.createIndex("other","value");
+    store.put({key:"x"});
+    const queued=index.getKey("x");
+    queued.onsuccess=()=>console.log(queued.source===index,queued.result);
+    console.log(attempt(()=>{store.name="other"}),attempt(()=>{index.name="other"}));
+    store.name="two";index.name="lookup";
+    console.log([...db.objectStoreNames].join(),[...tx.objectStoreNames].join(),[...store.indexNames].join());
+    console.log(tx.objectStore("two")===store,store.index("lookup")===index,index.objectStore===store);
+    console.log(attempt(()=>tx.objectStore("one")),attempt(()=>store.index("name")));
+    store.put({key:"y"});
+};
+open.onsuccess=()=>{
+    open.result.close();
+    const again=indexedDB.open("rename");
+    again.onsuccess=()=>{
+        const tx=again.result.transaction("two"),s=tx.objectStore("two"),ix=s.index("lookup");
+        console.log(attempt(()=>{s.name="x"}),attempt(()=>{ix.name="x"}));
+        ix.getAllKeys().onsuccess=e=>console.log(e.target.result.join());
+    };
+};
+"#,
+        &[
+            "ConstraintError ConstraintError",
+            "other,two other,two lookup,other",
+            "true true true",
+            "NotFoundError NotFoundError",
+            "true 1",
+            "InvalidStateError InvalidStateError",
+            "1,2",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_aborted_upgrades_restore_the_original_handle_metadata() {
+    check_handles(
+        r#"
+const open=indexedDB.open("rollback",1);
+open.onupgradeneeded=()=>{
+    const s=open.result.createObjectStore("base");
+    s.createIndex("old","a");s.put({a:"first"},1);
+};
+open.onsuccess=()=>{
+    open.result.close();
+    const upgrade=indexedDB.open("rollback",2);
+    upgrade.onupgradeneeded=()=>{
+        const db=upgrade.result,tx=upgrade.transaction,s=tx.objectStore("base"),ix=s.index("old");
+        s.name="temp";ix.name="new";s.createIndex("extra","b");
+        db.deleteObjectStore("temp");
+        const added=db.createObjectStore("temp");
+        const created=added.createIndex("used","c");
+        added.name="replacement";created.name="latest";
+        const report=phase=>console.log(phase,db.version,[...db.objectStoreNames].join(),[...tx.objectStoreNames].join(),
+                                     s.name,ix.name,[...s.indexNames].join(),added.name,created.name,added.indexNames.length);
+        tx.onabort=()=>report("event");
+        tx.abort();
+        report("sync");
+        console.log(attempt(()=>s.get(1)),attempt(()=>created.get(1)),attempt(()=>tx.abort()),attempt(()=>tx.commit()));
+    };
+    upgrade.onerror=()=>{
+        console.log(upgrade.error.name);
+        const again=indexedDB.open("rollback");
+        again.onsuccess=()=>{
+            const s=again.result.transaction("base").objectStore("base");
+            s.index("old").getKey("first").onsuccess=e=>console.log(again.result.version,e.target.result);
+        };
+    };
+};
+"#,
+        &[
+            "sync 1 base base base old old replacement latest 0",
+            "TransactionInactiveError InvalidStateError InvalidStateError InvalidStateError",
+            "event 1 base base base old old replacement latest 0",
+            "AbortError",
+            "1 1",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_cursor_mutation_requests_keep_the_cursor_as_their_source() {
+    check_handles(
+        r#"
+const open=indexedDB.open("cursor-source");
+open.onupgradeneeded=()=>{
+    const s=open.result.createObjectStore("items");
+    s.createIndex("name","name");s.put({name:"old"},1);
+};
+open.onsuccess=()=>{
+    const tx=open.result.transaction("items","readwrite"),s=tx.objectStore("items"),ix=s.index("name");
+    const q=ix.openCursor();
+    q.onsuccess=()=>{
+        const c=q.result;
+        if(!c)return;
+        const change=c.update({name:"new"}),drop=c.delete();
+        console.log(c.source===ix,c.request===q,change.source===c,drop.source===c);
+        console.log(change.transaction===tx,drop.transaction===tx);
+        s.count().onsuccess=e=>console.log(e.target.result);
+    };
+};
+"#,
+        &["true true true true", "true true", "0"],
+    );
+}
+
+#[test]
+fn indexeddb_reentrant_schema_changes_cannot_steal_a_handle() {
+    check_handles(
+        r#"
+const open=indexedDB.open("conversions");
+open.onupgradeneeded=()=>{
+    const db=open.result,s=db.createObjectStore("s"),ix=s.createIndex("i","old");
+    const rename=attempt(()=>{ix.name={toString(){
+        s.deleteIndex("i");s.createIndex("i","new");return "stolen";
+    }}});
+    console.log(rename,s.index("i").keyPath,ix.name);
+    const create=attempt(()=>s.createIndex("late","id",{get unique(){
+        db.deleteObjectStore("s");db.createObjectStore("s");return false;
+    }}));
+    const replacement=open.transaction.objectStore("s");
+    console.log(create,replacement.indexNames.length,attempt(()=>{s.name="old"}));
+    console.log(attempt(()=>{replacement.name=Symbol()}),attempt(()=>{replacement.name="x".repeat(257)}),replacement.name);
+};
+"#,
+        &[
+            "InvalidStateError new i",
+            "InvalidStateError 0 InvalidStateError",
+            "TypeError QuotaExceededError s",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_rename_handles_arbitrary_names_without_page_map_hooks() {
+    check_handles(
+        r#"
+const open=indexedDB.open("names");
+open.onupgradeneeded=()=>{
+    const db=open.result,tx=open.transaction;
+    const trap=()=>{throw Error("page hook")};
+    const oldMap=Map.prototype.set,oldWeakMap=WeakMap.prototype.get;
+    Map.prototype.set=WeakMap.prototype.get=trap;
+    try{
+        const s=db.createObjectStore("__proto__"),ix=s.createIndex("constructor","field");
+        s.name="";ix.name="__proto__";s.put({field:"value"},1);
+        console.log(s===tx.objectStore(""),ix===s.index("__proto__"),ix.objectStore===s);
+    }finally{Map.prototype.set=oldMap;WeakMap.prototype.get=oldWeakMap}
+};
+open.onsuccess=()=>{
+    const ix=open.result.transaction("").objectStore("").index("__proto__");
+    ix.getKey("value").onsuccess=e=>console.log(e.target.result);
+};
+"#,
+        &["true true true", "1"],
+    );
+}
+
+#[test]
+fn indexeddb_rename_checks_deleted_handles_before_transaction_activity() {
+    check_handles(
+        r#"
+const open=indexedDB.open("activity");
+let kept,dropped,ix,gone;
+open.onupgradeneeded=()=>{
+    const db=open.result;
+    kept=db.createObjectStore("keep");dropped=db.createObjectStore("drop");
+    ix=kept.createIndex("kept","id");gone=kept.createIndex("gone","id");
+    const setter=o=>Object.getOwnPropertyDescriptor(Object.getPrototypeOf(o),"name").set;
+    console.log(attempt(()=>setter(kept).call(ix,"x")),attempt(()=>setter(ix).call(kept,"x")));
+    db.deleteObjectStore("drop");kept.deleteIndex("gone");
+    const tx=open.transaction;
+    tx.oncomplete=()=>console.log(open.transaction===tx,attempt(()=>db.createObjectStore("late")),attempt(()=>tx.abort()));
+};
+open.onsuccess=()=>{
+    console.log(open.transaction===null);
+    const rename=o=>attempt(()=>{o.name="late"});
+    console.log(rename(kept),rename(ix),rename(dropped),rename(gone));
+    console.log(attempt(()=>kept.deleteIndex("gone")),attempt(()=>dropped.deleteIndex("gone")));
+};
+"#,
+        &[
+            "TypeError TypeError",
+            "true InvalidStateError InvalidStateError",
+            "true",
+            "TransactionInactiveError TransactionInactiveError InvalidStateError InvalidStateError",
+            "TransactionInactiveError InvalidStateError",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_constraint_abort_restores_swapped_store_and_index_names() {
+    check_handles(
+        r#"
+const first=indexedDB.open("implicit",1);
+first.onupgradeneeded=()=>{
+    const s=first.result.createObjectStore("a");
+    s.createIndex("x","label",{unique:true});s.createIndex("y","score");
+    s.add({label:"occupied",score:42},1);
+    first.result.createObjectStore("b");
+};
+first.onsuccess=()=>{
+    first.result.close();
+    const next=indexedDB.open("implicit",2);
+    next.onupgradeneeded=()=>{
+        const db=next.result,tx=next.transaction,a=tx.objectStore("a"),b=tx.objectStore("b");
+        const x=a.index("x"),y=a.index("y");
+        a.name="tmp";b.name="a";a.name="b";
+        x.name="tmp";y.name="x";x.name="y";
+        console.log(tx.objectStore("b")===a,a.index("y")===x);
+        a.add({label:"occupied"},2);
+        b.put("pending",3).onerror=e=>console.log(e.target.error.name,db.version,a.name,b.name,x.name,y.name);
+        tx.onabort=()=>console.log(tx.error.name,next.transaction===tx,attempt(()=>tx.abort()));
+    };
+    next.onerror=()=>{
+        const again=indexedDB.open("implicit");
+        again.onsuccess=()=>{
+            const tx=again.result.transaction(["a","b"]);
+            tx.objectStore("a").index("x").getKey("occupied").onsuccess=e=>console.log(again.result.version,e.target.result);
+            tx.objectStore("b").count().onsuccess=e=>console.log(e.target.result);
+        };
+    };
+};
+"#,
+        &[
+            "true true",
+            "AbortError 1 a b x y",
+            "ConstraintError true InvalidStateError",
+            "1 1",
+            "0",
+        ],
+    );
+}
