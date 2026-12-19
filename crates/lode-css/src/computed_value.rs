@@ -503,6 +503,7 @@ fn align_items(a: AlignItems) -> &'static str {
         AlignItems::FlexEnd => "flex-end",
         AlignItems::Center => "center",
         AlignItems::Baseline => "baseline",
+        AlignItems::LastBaseline => "last baseline",
         AlignItems::Start => "start",
         AlignItems::End => "end",
         AlignItems::FlowStart => "flow-start",
@@ -1379,8 +1380,12 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("line-clamp", |s, _| {
-        s.line_clamp
-            .map_or_else(|| "none".into(), |v| v.to_string())
+        if s.line_clamp_auto {
+            "auto".into()
+        } else {
+            s.line_clamp
+                .map_or_else(|| "none".into(), |v| v.to_string())
+        }
     }),
     ("line-height", |s, _| match s.line_height {
         LineHeight::Normal => "normal".into(),

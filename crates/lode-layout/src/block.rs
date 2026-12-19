@@ -436,7 +436,9 @@ impl StaticAlign {
         match align {
             A::Center => 0.5,
             A::End | A::FlexEnd | A::FlowEnd => 1.0,
-            A::Stretch | A::FlexStart | A::Start | A::Baseline | A::FlowStart => 0.0,
+            A::Stretch | A::FlexStart | A::Start | A::Baseline | A::LastBaseline | A::FlowStart => {
+                0.0
+            }
         }
     }
 }
@@ -986,6 +988,9 @@ struct Flowed<'b> {
     has_content: bool,
     baseline: Option<f32>,
     first_baseline: Option<f32>,
+    /// Baseline of the last in-flow line box or block-level child that has one (CSS Box
+    /// Alignment 3 §9.1).
+    last_baseline: Option<f32>,
     /// Index of the next out-of-flow child of the box to record.
     next_abs: usize,
     /// Indices into `abs` of the boxes recorded before the content top was resolved: margins
@@ -1013,6 +1018,7 @@ impl<'b> Flowed<'b> {
             has_content: false,
             baseline: None,
             first_baseline: None,
+            last_baseline: None,
             next_abs: 0,
             early_abs: Vec::new(),
         }
@@ -1043,6 +1049,9 @@ impl<'b> Flowed<'b> {
         let mut child_box = r.layout;
         if r.baseline.is_some() {
             self.baseline = r.baseline;
+        }
+        if r.last_baseline.is_some() {
+            self.last_baseline = r.last_baseline;
         }
         if !r.collapsed_through {
             let border_box = child_box.dimensions.border_box();
@@ -1081,6 +1090,9 @@ pub(crate) struct BlockResult<'b> {
     pub collapsed_through: bool,
     /// Baseline of the first line box in this box or its in-flow descendants.
     pub first_baseline: Option<f32>,
+    /// Baseline of the last in-flow line box or block-level child that has one (CSS Box
+    /// Alignment 3 §9.1): the baseline a `last baseline` alignment uses.
+    pub last_baseline: Option<f32>,
     /// Out-of-flow descendants not claimed by a positioned box inside this one (all of them for
     /// a non-positioned box), in tree order.
     pub abs: Vec<PendingAbs<'b>>,
@@ -1788,7 +1800,8 @@ fn area_align_axis(
             AlignItems::Start
             | AlignItems::FlexStart
             | AlignItems::FlowStart
-            | AlignItems::Baseline => AreaAlign::Fraction(start_fraction),
+            | AlignItems::Baseline
+            | AlignItems::LastBaseline => AreaAlign::Fraction(start_fraction),
             AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => {
                 AreaAlign::Fraction(1.0 - start_fraction)
             }
@@ -2851,6 +2864,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.children = out.children;
         st.first_baseline = out.first_baseline;
         st.baseline = out.first_baseline;
+        st.last_baseline = out.last_baseline;
         st.content_y = Some(start);
         st.cursor = finite(start + out.height);
         st.pending = CollapsedMargin::default();
@@ -2948,6 +2962,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.children = out.children;
         st.first_baseline = out.first_baseline;
         st.baseline = out.first_baseline;
+        st.last_baseline = out.last_baseline;
         st.content_y = Some(start);
         st.cursor = finite(start + out.height);
         st.pending = CollapsedMargin::default();
@@ -2994,6 +3009,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.children = out.children;
         st.first_baseline = out.first_baseline;
         st.baseline = out.first_baseline;
+        st.last_baseline = out.last_baseline;
         st.content_y = Some(start);
         st.cursor = finite(start + out.height);
         st.pending = CollapsedMargin::default();
@@ -3570,6 +3586,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.first_baseline = st.lines.first().map(|l| l.baseline);
         if let Some(last) = st.lines.last() {
             st.baseline = Some(last.baseline);
+            st.last_baseline = Some(last.baseline);
             st.content_y = Some(start);
             st.cursor = finite(last.rect.y + last.rect.height);
             st.pending = CollapsedMargin::default();
@@ -3649,18 +3666,47 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         mut st: Flowed<'b>,
         floats_bottom: Option<f32>,
     ) -> BlockResult<'b> {
-        // `line-clamp`: the content ends after line N.
-        if let Some(n) = self.style_of(b).effective_line_clamp()
-            && let Some(cut) = crate::line_clamp::clamp(
+        // `line-clamp`: the content ends after line N, or after the last line that fits the
+        // definite height or `max-height` (`line-clamp: auto`).
+        let clamp_style = self.style_of(b);
+        let cut = if let Some(n) = clamp_style.effective_line_clamp() {
+            crate::line_clamp::clamp(
                 self.text,
-                (&self.style_of(b), b.node),
+                (&clamp_style, b.node),
                 &mut st.children,
                 &mut st.lines,
                 n,
             )
-        {
+        } else if clamp_style.effective_line_clamp_auto() {
+            // The limit of the content box: `height` / `max-height` (already content-box sizes),
+            // the maximum first and then `min-height` (which wins when they conflict).
+            let limit = match (g.specified_height, g.max_h) {
+                (Some(h), Some(m)) => Some(h.min(m)),
+                (h, m) => h.or(m),
+            }
+            .map(|l| l.max(g.min_h));
+            match (limit, st.content_y) {
+                (Some(limit), Some(content_y)) => crate::line_clamp::clamp_auto(
+                    self.text,
+                    (&clamp_style, b.node),
+                    &mut st.children,
+                    &mut st.lines,
+                    content_y,
+                    limit,
+                ),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(cut) = cut {
             st.cursor = cut.bottom;
-            st.baseline = Some(cut.baseline);
+            st.baseline = cut.baseline;
+            if cut.baseline.is_none() {
+                // No line is shown: there is no first baseline either.
+                st.first_baseline = None;
+            }
+            st.last_baseline = cut.baseline;
             st.pending = CollapsedMargin::default();
         }
         let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0;
@@ -3783,6 +3829,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             margin_out,
             collapsed_through,
             first_baseline: st.first_baseline,
+            last_baseline: st.last_baseline,
             abs,
         }
     }

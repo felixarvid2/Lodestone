@@ -11,6 +11,8 @@ mod abspos_inline;
 mod abspos_static_margins;
 #[path = "anchor_position.rs"]
 mod anchor_position;
+#[path = "animated_images.rs"]
+mod animated_images;
 #[path = "api.rs"]
 mod api;
 #[path = "aspect_ratio.rs"]

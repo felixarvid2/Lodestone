@@ -8,9 +8,19 @@
 //! `BlockLayout::close_block`), so it needs no second layout. Boxes cut through lose their bottom
 //! padding, border and margin (as `box-decoration-break: slice`) and end at line N.
 //!
-//! Not done: `line-clamp: auto` and the block-ellipsis forms, lines inside tables, flex or grid
-//! containers, inline-blocks and floats (they count as no lines and are kept whole when they
-//! come before line N), the legacy flex-like layout of `display: -webkit-box`.
+//! `line-clamp: auto` (CSS Overflow 4 §5.2) clamps at the last line that fits the block's
+//! definite `height` or `max-height` (the content box; `min-height` can raise the limit): the
+//! auto clamp point is the last clamp opportunity whose automatic block size is not greater than
+//! that block size. A line whose bottom edge is inside the content box fits; the first line that
+//! does not fit and everything after it are dropped, as for an integer clamp. When no line fits
+//! the clamp point is the start of the block: all in-flow content is hidden and there is no
+//! ellipsis. Without a definite `height` or `max-height` (an indefinite percentage included)
+//! nothing clamps.
+//!
+//! Not done: the block-ellipsis forms, `line-clamp: <integer> auto`, lines inside tables, flex or
+//! grid containers, inline-blocks and floats (they count as no lines and are kept whole when they
+//! come before line N), the legacy flex-like layout of `display: -webkit-box`, vertical writing
+//! modes.
 
 use lode_css::{ComputedStyle, Direction, Display, Float, Position};
 use lode_dom::NodeId;
@@ -21,11 +31,15 @@ use crate::{BoxKind, LayoutBox, LineBox};
 
 /// Where the content of a clamped block ends.
 pub(crate) struct Cut {
-    /// Absolute y of the bottom of line N.
+    /// Absolute y of the bottom of line N (the content box top when no line fits).
     pub(crate) bottom: f32,
-    /// Absolute y of the baseline of line N.
-    pub(crate) baseline: f32,
+    /// Absolute y of the baseline of line N; `None` when no line fits and all lines are hidden.
+    pub(crate) baseline: Option<f32>,
 }
+
+/// Tolerance in px when comparing a line's bottom edge with the content box's bottom edge (the
+/// positions are f32 sums).
+const FIT_EPSILON: f32 = 0.01;
 
 /// Whether the lines of `b` count towards the clamp of an ancestor: an in-flow block container.
 fn counts(b: &LayoutBox) -> bool {
@@ -80,6 +94,84 @@ pub(crate) fn clamp<T: TextSystem>(
     trim(text, (style, node), children, lines, &mut remaining)
 }
 
+/// Clamps the content (`children`, `lines`) of the block whose content box top is `content_y`
+/// (document px) to the lines that fit above `content_y + limit`: the last line whose bottom
+/// edge is not past the content box's bottom edge stays, with the ellipsis; when no line fits,
+/// all in-flow content is hidden and there is no ellipsis. `None` (nothing changed) when every
+/// line already fits within `limit`.
+pub(crate) fn clamp_auto<T: TextSystem>(
+    text: &T,
+    (style, node): (&ComputedStyle, Option<NodeId>),
+    children: &mut Vec<LayoutBox>,
+    lines: &mut Vec<LineBox>,
+    content_y: f32,
+    limit: f32,
+) -> Option<Cut> {
+    let bottom_limit = finite(content_y + non_negative(limit));
+    let mut n = 0usize;
+    let mut overflow = false;
+    fitting(
+        children,
+        lines,
+        bottom_limit,
+        lode_css::MAX_LINE_CLAMP as usize,
+        &mut n,
+        &mut overflow,
+    );
+    if !overflow {
+        return None;
+    }
+    if n == 0 {
+        // The clamp point is the start of the block: no line is shown and there is no line box
+        // to carry an ellipsis. Out-of-flow boxes stay, as for an integer clamp.
+        lines.clear();
+        let kept: Vec<LayoutBox> = std::mem::take(children)
+            .into_iter()
+            .filter(out_of_flow)
+            .collect();
+        *children = kept;
+        return Some(Cut {
+            bottom: content_y,
+            baseline: None,
+        });
+    }
+    let mut remaining = n;
+    trim(text, (style, node), children, lines, &mut remaining)
+}
+
+/// Adds to `n` the leading counted lines of `children` / `lines` whose bottom edge is not past
+/// `bottom_limit`, up to `cap`; sets `overflow` and stops at the first line that does not fit
+/// (later lines are below it in the flow). Linear in the counted lines, and it never descends
+/// into more boxes than [`count`] does.
+fn fitting(
+    children: &[LayoutBox],
+    lines: &[LineBox],
+    bottom_limit: f32,
+    cap: usize,
+    n: &mut usize,
+    overflow: &mut bool,
+) {
+    for l in lines {
+        if *overflow || *n >= cap {
+            return;
+        }
+        if finite(l.rect.y + l.rect.height) <= bottom_limit + FIT_EPSILON {
+            *n += 1;
+        } else {
+            *overflow = true;
+            return;
+        }
+    }
+    for c in children {
+        if *overflow || *n >= cap {
+            break;
+        }
+        if counts(c) {
+            fitting(&c.children, &c.lines, bottom_limit, cap, n, overflow);
+        }
+    }
+}
+
 fn trim<T: TextSystem>(
     text: &T,
     (style, node): (&ComputedStyle, Option<NodeId>),
@@ -111,7 +203,7 @@ fn trim<T: TextSystem>(
         );
         return Some(Cut {
             bottom: finite(last.rect.y + last.rect.height),
-            baseline: last.baseline,
+            baseline: Some(last.baseline),
         });
     }
     for i in 0..children.len() {

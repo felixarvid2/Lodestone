@@ -1365,6 +1365,7 @@ dependencies = [
 name = "lode-image"
 version = "0.1.0"
 dependencies = [
+ "gif",
  "image",
 ]
 
@@ -1471,6 +1472,7 @@ name = "lodestone"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "gif",
  "image",
  "lode-css",
  "lode-dom",

@@ -269,12 +269,29 @@ pub fn fuzz_image_decode(data: &[u8]) {
     let probed = lode_image::probe(data, &limits);
     if let Ok(img) = lode_image::decode(data, &limits) {
         assert!(img.width() <= limits.max_side && img.height() <= limits.max_side);
-        assert!(u64::from(img.width()) * u64::from(img.height()) <= limits.max_pixels);
-        assert_eq!(img.rgba().len() as u64, img.byte_len());
-        assert_eq!(
-            img.byte_len(),
-            u64::from(img.width()) * u64::from(img.height()) * 4
-        );
+        let screen = u64::from(img.width()) * u64::from(img.height());
+        assert!(screen <= limits.max_pixels);
+        // An animated GIF holds its frames within one pixel budget over all frames.
+        assert!(img.frame_count() >= 1 && img.frame_count() <= lode_image::MAX_ANIMATION_FRAMES);
+        assert_eq!(img.rgba().len() as u64, screen * 4);
+        assert_eq!(img.byte_len(), screen * 4 * u64::from(img.frame_count()));
+        assert!(img.byte_len() <= limits.max_pixels * 4);
+        // Every frame is premultiplied; the clock and frame selection stay in range.
+        assert_eq!(img.current_frame(), 0);
+        assert!(!img.set_current_frame(0));
+        if img.frame_count() > 1 {
+            for i in 0..img.frame_count() {
+                assert_eq!(img.set_current_frame(i), i != 0);
+                assert_eq!(img.current_frame(), i);
+                assert!(
+                    img.rgba()
+                        .chunks_exact(4)
+                        .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
+                );
+                assert!(img.frame_delay(i).is_some());
+            }
+            img.set_current_frame(0);
+        }
         assert_eq!(probed, Ok((img.width(), img.height())));
         assert!(
             img.rgba()

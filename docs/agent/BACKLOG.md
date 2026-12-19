@@ -4606,30 +4606,137 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   `crates/lodestone/tests/encoding.rs` (`http_charset_decodes_a_page_without_meta`,
   `bom_overrides_http_charset`, `http_charset_overrides_meta_and_unknown_labels_are_ignored`,
   `http_charset_decodes_a_frame_and_wins_over_its_meta`).
-- [ ] (claimed: claude) Stylesheet encodings
+- [x] (claimed: claude) Stylesheet encodings
   Decode `<link>` and `@import` sheets by the CSS Syntax rules: BOM, then the HTTP charset, then
   `@charset "…";` at the very start, then the `charset` attribute of `<link>`, then the referring
   document's encoding, with UTF-16 labels in `@charset` treated as UTF-8. Tests for a
   windows-1252 sheet chosen by each source and for an `@charset` that is not the first rule.
-- [ ] (claimed: claude) `@import layer()` and `supports()`
+  Done: a fetched sheet keeps its raw bytes and the encoding its transport names (the `charset`
+  parameter of the HTTP `Content-Type`, the MIME type of a `data:` URL or a blob's type; none for
+  `file:`); the text depends on the environment encoding of each use, so it is decoded in
+  `lodestone::stylesheets::decode` by CSS Syntax 3 §3.2: a UTF-8/UTF-16 BOM (stripped), then the
+  transport charset, then `@charset "..."` only as the exact first bytes of the sheet
+  (`@charset "` then an ASCII label then `";`, all within the first 1024 bytes; a UTF-16 label
+  reads as UTF-8), then the environment encoding (the `<link charset>` attribute when it is a
+  valid label, else the referring document's encoding; for an `@import`, the importing sheet's
+  resolved encoding, which its own imports inherit), then UTF-8. Unknown, empty, non-ASCII or
+  malformed labels are ignored at every step, and an `@charset` that is not at the very start
+  (after whitespace or a comment, different case or spacing) is ignored; the parser skips
+  `@charset` rules as before. `SheetServices::document_encoding` carries the page's encoding (and
+  a frame document's own encoding, now kept on `frames::Loaded`/`FrameDoc`);
+  `SheetCache::encoding` keeps it for CSSOM reads, which decode the same way. No deviation from
+  the encoding rules is known; encoders are still not supported (as before). Tests:
+  `lodestone::stylesheets` unit tests (`decode_follows_the_css_syntax_precedence`,
+  `charset_rule_only_matches_at_the_very_start`, `charset_scan_is_bounded_on_hostile_input`),
+  `crates/lodestone/tests/stylesheets.rs` (`http_charset_decodes_a_link_sheet`,
+  `bom_overrides_the_http_charset_of_a_sheet`, `at_charset_at_the_start_decides_a_sheet`,
+  `link_charset_attribute_decides_a_sheet`, `referring_document_encoding_decides_a_sheet`,
+  `imported_sheets_take_the_importing_sheets_encoding`, `at_charset_not_at_the_start_is_ignored`).
+- [x] (claimed: claude) `@import layer()` and `supports()`
   `@import url(...) layer;`, `layer(<name>)` and `supports(<condition>)` with a media list, in
   that order: the imported rules go in the named or anonymous cascade layer, and a false
   `supports()` skips the import (no fetch). Tests for layer order against `@layer` blocks and for
   the skipped fetch.
-- [ ] (claimed: claude) Animated GIFs
+  Done: `ImportRule` gains `layer: Option<ImportLayer>` (`Anonymous` for the bare `layer`
+  keyword, `Named(Vec<String>)` for `layer(<name>)`, one entry per dotted component), and
+  `lode_css::parse_stylesheet_with_base_and_layer` parses an imported sheet inside that layer
+  (`parse_stylesheet_with_base` calls it with `None`): the sheet's top-level rules and its own
+  `@layer` blocks sit in the named chain (created if needed) or in a new anonymous layer, and
+  the base layer's order event is in the import's media gates, so a gate that does not match
+  establishes no layer. A base layer past the 1024-layer cap drops the sheet's rules instead of
+  applying them unlayered. The `@import` prelude is parsed in the spec's order: URL, optional
+  `layer` / `layer(<name>)` (`<ident> ('.' <ident>)*`, at most 256 bytes a component and 1024
+  components, one name), optional `supports(<condition> | <declaration>)`, then the media list;
+  anything out of order or invalid drops the import with a diagnostic. `supports()` keeps its
+  parse-time evaluation: a false or invalid condition drops the import, so the loader never
+  sees it and never fetches it. The loader passes `import.layer.as_ref()` into `load_sheet` (the
+  imports of an imported sheet keep the layer of their own import rules). Not supported: an
+  `@layer` statement rule before an `@import` (the import is ignored, as before); `@import`
+  inside a `@layer` block or other rule. Tests: `crates/lode-css/tests/css.rs`
+  (`imports_are_recorded_in_order_with_their_media`, `import_layer_forms_are_recorded`,
+  `import_layer_and_supports_must_be_in_order_and_valid`, `import_layer_names_are_bounded`),
+  `crates/lode-css/tests/layer.rs` (`import_layer_puts_the_imported_rules_in_a_layer`,
+  `import_layer_anonymous_is_a_new_layer_in_order`,
+  `import_base_layer_past_the_cap_drops_the_sheet`), `crates/lodestone/tests/stylesheets.rs`
+  (`import_layer_and_supports_through_the_loader`, `import_supports_false_is_never_fetched`,
+  updated `import_media_and_inherited_link_media`).
+- [x] (claimed: claude) Animated GIFs
   Decode every frame of a GIF (disposal methods, delays with the browsers' 10 ms minimum for
   delays under 20 ms, the loop count) under a frame and pixel budget, and advance the frame on
   `pump()` from the view's clock, repainting only the image's area. A GIF in a hidden or
   `display: none` element does not schedule frames. Tests with a fake clock for the frame shown at
   given times, a loop count of 1, and the budget cutting a huge GIF down to its first frame.
-- [ ] (claimed: claude) `line-clamp: auto`
+  Done: `lode-image` decodes every frame of an animated GIF (`decode_gif`): at most
+  `MAX_ANIMATION_FRAMES` (1024) frames and one `ImageLimits::max_pixels` over all frames' full
+  screens (over the budget, or a frame of another size, gives the first frame only); frames are
+  composited by disposal method (keep, restore to background as transparent, restore to previous)
+  and transparency; a delay under 20 ms is 10 ms; the loop count is read from the NETSCAPE2.0
+  block by a bounded block walk (`gif_loop_extension`): no block plays once (`Times(1)`), 0 loops
+  forever, wire N repeats N times after the first play (`Times(N + 1)`). `DecodedImage` shares its
+  frames (`frame_count`, `is_animated`, `current_frame`, `set_current_frame`, `frame_delay`,
+  `loop_count`, `animation_frame_at`, `rgba()` of the shown frame; `byte_len` counts every frame).
+  `lodestone`: `View::pump(now)` advances painted animated images from its clock (the first pump
+  that paints one starts it at frame 0), queues `FrameInvalidated` only on a frame change, sets
+  `next_wakeup` to the earliest next change, and keeps the layout and display list (no restyle,
+  layout or display-list build). The display list decides what is painted: `display: none`,
+  `hidden`, `visibility: hidden`, `opacity: 0`, a removed element or a hidden iframe schedules
+  nothing; painted again it restarts from frame 0 (not pause/resume). Not supported: damage
+  rectangles (the engine has none; the embedder repaints the whole frame), animated WebP and APNG
+  (first frame), an opaque background for restore-to-background (transparent), pause/resume.
+  Tests: `crates/lode-image/src/tests.rs` (6 GIF tests), `crates/lodestone/tests/animated_images.rs`
+  (5 tests), and the `lode-fuzz` image fuzz target checks the frame API invariants.
+- [x] (claimed: claude) `line-clamp: auto`
   With a definite `max-height` or `height`, the block clamps after the last line that fits, with
   the same ellipsis and box-skipping rules as `line-clamp: <integer>`. Layout tests for the clamped
   line with different heights and for nested blocks.
-- [ ] (claimed: claude) `last baseline` in flex and grid
+  Done: `line-clamp: auto` parses as `Value::LineClampAuto` and computes to `line-clamp: auto`
+  (`ComputedStyle::line_clamp_auto`, `effective_line_clamp_auto()`; same block-container displays as
+  `line-clamp: N`); `-webkit-line-clamp: auto` stays invalid and `line-clamp: <integer> auto` is
+  not supported. Layout clamps after the last line whose bottom edge is inside the content box's
+  definite `height` or `max-height` (the content-box size, so `box-sizing` and padding/border count;
+  `min-height` can raise the limit; no `height`/`max-height`, or an indefinite percentage, does not
+  clamp): `lode-layout/src/line_clamp.rs` (`clamp_auto`, `fitting`, `FIT_EPSILON` 0.01 px); the cut
+  uses the same ellipsis and box-skipping rules as `line-clamp: <integer>` via `trim`. When no line
+  fits, the clamp point is the start of the block: all in-flow content is hidden, out-of-flow boxes
+  stay, and there is no ellipsis (no first baseline either). Auto height ends at the last shown
+  line; a definite height is kept. Not supported: `line-clamp: <integer> auto`, block-ellipsis and
+  percentage forms, vertical writing modes, lines in tables, flex or grid items, inline-blocks and
+  floats after the cut. Robustness: the auto scan is linear in the counted lines, stops at the first
+  line past the limit and caps the count at `MAX_LINE_CLAMP`; blocks clamped with `line-clamp: auto`
+  are excluded from the block cache and from vertical-mode conversion like `line-clamp: N`. Tests:
+  `crates/lode-css/tests/text_wrap.rs` (parser/cascade rules extended),
+  `crates/lode-css/src/computed_value/specified.rs` (`line-clamp: auto` serializes as `auto`),
+  `crates/lodestone/tests/line_clamp.rs` (10 new layout tests: max-height multiples, definite
+  height, no line fits, no constraint/indefinite percentage/min-height alone, min-height, box-sizing,
+  following content, nested blocks, prefixed/flex).
+- [x] (claimed: claude) `last baseline` in flex and grid
   `align-items` / `align-self: last baseline` in flex rows and grid rows, and baseline alignment
   in flex columns (`justify-content` stays out); `first baseline` as the explicit form. Layout
   tests for item offsets with several lines and different font sizes.
+  Done: `align-items` / `align-self` accept `first baseline` (computes to `baseline`) and
+  `last baseline` (`AlignItems::LastBaseline`; serialized `last baseline`); `justify-items` /
+  `justify-self` still reject both, `place-items` / `place-self` accept the two-word value as one
+  component. Flex rows and grid rows form separate first- and last-baseline sharing groups per
+  line / start row: a first-baseline group sits at the cross start, a last-baseline group at the
+  cross end (grid: against the row's block end; `wrap-reverse` swaps flex sides), the line/row
+  grows to hold each group, an item without a baseline uses the bottom of its border box, and
+  items with auto block margins stay out of grid groups. Flex columns align baselines on the
+  inline axis from the synthesized line-under border edge (`vertical-lr` assumed for `ltr`: right
+  edge; `vertical-rl` for `rtl`: left edge), first-baseline group at the inline start and
+  last-baseline group at the inline end. Blocks, tables, flex, grid and grid-lanes containers
+  record their last baseline (`BlockResult`, `block cache`, `TableOut`, `FlexOutput`, `GridOutput`)
+  for nesting. Not supported: `justify-content: baseline` / `justify-items` / `justify-self`
+  baselines, `align-content` baselines, grid-lanes last-baseline groups (a `last baseline` item
+  aligns at the start), last baseline sets of regular grids are the last item's own (no
+  multi-item set generation), vertical writing-mode items. Robustness: the parser changes only
+  accept keywords (bounded token count checks unchanged); baseline groups are linear in items.
+  Tests: `crates/lode-css/tests/css.rs` (valid/invalid forms), `crates/lode-css/tests/logical.rs`
+  (`place-items` / `place-self`), `crates/lode-css/src/computed_value/specified.rs`
+  (`baseline_alignments_serialize`), `crates/lode-layout/src/tests.rs` (flex:
+  `column_baseline_aligns_the_line_under_edges`, `last_baseline_aligns_the_last_lines_in_a_row`,
+  `align_self_last_baseline_is_a_separate_group`),
+  `crates/lode-layout/src/tests/grid_baseline.rs` (2 new tests),
+  `crates/lodestone/tests/grid_baseline.rs` (`last_baseline_aligns_the_bottom_edges` pixels).
 - [ ] (claimed: claude) `url()` sources in `border-image` and `mask-image`
   Load the images through the same path as `background-image: url()` (asynchronous with the
   view's `Fetcher`, CSP and mixed content checked, restyle on arrival) and draw them with the

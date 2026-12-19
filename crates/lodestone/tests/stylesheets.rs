@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use lode_net::MockFetcher;
 use lodestone::{
@@ -381,10 +382,10 @@ fn import_media_and_inherited_link_media() {
     v.resize(config(200));
     v.load_html(&page(&link("print.css")), base.clone());
     assert_color(&v.render(), WHITE);
-    // `layer()` is not supported: the import is dropped, not applied unlayered.
+    // `layer(x)` applies the import inside a layer (no unlayered rule competes here).
     v.load_html(&page(&link("layered.css")), base.clone());
-    assert_color(&v.render(), WHITE);
-    assert_eq!(v.stylesheet_stats().applied, 1);
+    assert_color(&v.render(), RED);
+    assert_eq!(v.stylesheet_stats().applied, 2);
     // The link's media also gates what its sheet imports.
     let head = "<link rel=stylesheet media=\"(min-width: 300px)\" href=\"plain.css\">";
     std::fs::write(dir.join("plain.css"), "@import \"b.css\";").unwrap();
@@ -625,6 +626,525 @@ fn resource_policy_sees_redirect_hops() {
     );
     assert_color(&f, WHITE);
     assert_eq!(v.stylesheet_stats().blocked, 1);
+}
+
+// ---- `@import layer()` and `supports()` ----
+
+#[test]
+fn import_layer_and_supports_through_the_loader() {
+    let dir = temp_dir("importlayer");
+    std::fs::write(dir.join("lib.css"), ".a{background:red}").unwrap();
+    let base = u(&file_url(&dir, "page.html"));
+    let mut v = view(true);
+    // A named import layer sorts before a later `@layer` block, which wins; the imported rule
+    // is not unlayered (unlayered would beat every layer).
+    std::fs::write(
+        dir.join("named.css"),
+        "@import \"lib.css\" layer(b); @layer a { .a{background:blue} }",
+    )
+    .unwrap();
+    v.load_html(&page(&link("named.css")), base.clone());
+    assert_color(&v.render(), BLUE);
+    assert_eq!(v.stylesheet_stats().applied, 2);
+    // The same named layer: the later `@layer x` block wins.
+    std::fs::write(
+        dir.join("same.css"),
+        "@import \"lib.css\" layer(x); @layer x { .a{background:blue} }",
+    )
+    .unwrap();
+    v.load_html(&page(&link("same.css")), base.clone());
+    assert_color(&v.render(), BLUE);
+    // An unlayered rule beats the imported layer.
+    std::fs::write(
+        dir.join("unlayered.css"),
+        "@import \"lib.css\" layer(x); .a{background:green}",
+    )
+    .unwrap();
+    v.load_html(&page(&link("unlayered.css")), base.clone());
+    assert_color(&v.render(), GREEN);
+    // The bare `layer` keyword: a new anonymous layer before `@layer a`, so a wins.
+    std::fs::write(
+        dir.join("anon.css"),
+        "@import \"lib.css\" layer; @layer a { .a{background:blue} }",
+    )
+    .unwrap();
+    v.load_html(&page(&link("anon.css")), base.clone());
+    assert_color(&v.render(), BLUE);
+    // Nested dotted layer name against an unlayered rule.
+    std::fs::write(
+        dir.join("dotted.css"),
+        "@import \"lib.css\" layer(x.y); .a{background:green}",
+    )
+    .unwrap();
+    v.load_html(&page(&link("dotted.css")), base.clone());
+    assert_color(&v.render(), GREEN);
+    // The import's media list still gates it: inside a layer, a non-matching media leaves the
+    // imported rule out and the later `@layer a` block decides.
+    std::fs::write(
+        dir.join("gated.css"),
+        "@import \"lib.css\" layer(x) print; @layer x { .a{background:blue} }",
+    )
+    .unwrap();
+    v.load_html(&page(&link("gated.css")), base.clone());
+    assert_color(&v.render(), BLUE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_supports_false_is_never_fetched() {
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/a.css",
+        200,
+        &[("Content-Type", "text/css")],
+        b"@import \"skip.css\" supports(foo: bar);\n\
+          @import \"skip2.css\" supports(display: grid) layer(x);\n\
+          @import \"ok.css\" layer(x) supports(display: grid);",
+    );
+    fetcher.respond(
+        "https://example.test/ok.css",
+        200,
+        &[("Content-Type", "text/css")],
+        ".caf\u{e9}{background:red}".as_bytes(),
+    );
+    // A false supports() is dropped at parse time, so its URL is never requested; an import
+    // with layer() after supports() is dropped too; the valid layered import applies.
+    let page = CAFE_PAGE.replace("/s.css", "/a.css");
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        page.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED);
+    let s = v.stylesheet_stats();
+    assert_eq!((s.applied, s.failed), (2, 0));
+    let requested: Vec<String> = fetcher.calls().iter().map(|c| c.url.to_string()).collect();
+    assert_eq!(
+        requested,
+        [
+            "https://example.test/page",
+            "https://example.test/a.css",
+            "https://example.test/ok.css"
+        ]
+    );
+}
+
+// ---- sheet encodings (CSS Syntax 3 §3.2) ----
+
+/// The page `<link rel=stylesheet href=/s.css>` with a `<div class="café">` (UTF-8).
+const CAFE_PAGE: &str = "<!DOCTYPE html><html><head>\
+     <link rel=stylesheet href=/s.css></head><body style=\"margin:0\">\
+     <div class=\"caf\u{e9}\" style=\"width:10px;height:10px\"></div></body></html>";
+
+/// A view that loads `page_url` from `fetcher` (`content_type`, `body`) and pumps once.
+fn http_page(fetcher: &Arc<MockFetcher>, page_url: &str, content_type: &str, body: &[u8]) -> View {
+    fetcher.respond(page_url, 200, &[("Content-Type", content_type)], body);
+    let mut v = view_with(Some(fetcher.clone()), None, 200);
+    v.load_url(page_url);
+    v.pump(Instant::now());
+    v
+}
+
+/// The CSS `.café{background:red}` in windows-1252 (`\xE9` is é).
+fn w1252_rule() -> Vec<u8> {
+    let mut css = b".caf".to_vec();
+    css.push(0xE9);
+    css.extend_from_slice(b"{background:red}");
+    css
+}
+
+/// The CSS `.café{background:red}` in UTF-8.
+fn utf8_rule() -> &'static [u8] {
+    ".caf\u{e9}{background:red}".as_bytes()
+}
+
+/// UTF-16LE bytes of `text` with a byte order mark.
+fn utf16le_bom(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn http_charset_decodes_a_link_sheet() {
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css; charset=windows-1252")],
+        &w1252_rule(),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        CAFE_PAGE.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "HTTP charset");
+    assert_eq!(v.stylesheet_stats().applied, 1);
+    // A quoted, upper-case label with another parameter first is the same.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "Text/CSS; x=y; CHARSET=\"ISO-8859-1\"")],
+        &w1252_rule(),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        CAFE_PAGE.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "quoted label");
+}
+
+#[test]
+fn bom_overrides_the_http_charset_of_a_sheet() {
+    // A UTF-8 BOM wins over `charset=windows-1252`, which would read the UTF-8 é as "Ã©".
+    let fetcher = Arc::new(MockFetcher::new());
+    let mut bom = vec![0xEF, 0xBB, 0xBF];
+    bom.extend_from_slice(utf8_rule());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css; charset=windows-1252")],
+        &bom,
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        CAFE_PAGE.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "UTF-8 BOM");
+    // A UTF-16LE BOM selects UTF-16LE, whatever the header says.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css; charset=windows-1252")],
+        &utf16le_bom(".caf\u{e9}{background:red}"),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        CAFE_PAGE.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "UTF-16LE BOM");
+}
+
+#[test]
+fn at_charset_at_the_start_decides_a_sheet() {
+    let css = |label: &str, rest: &[u8]| {
+        let mut bytes = format!("@charset \"{label}\";").into_bytes();
+        bytes.extend_from_slice(rest);
+        bytes
+    };
+    // No BOM, no HTTP charset: the @charset rule decides.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        &css("windows-1252", &w1252_rule()),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        CAFE_PAGE.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "@charset");
+    // It beats the link's `charset` attribute and the document's encoding.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        &css("windows-1252", &w1252_rule()),
+    );
+    let page = CAFE_PAGE.replace(
+        "<link rel=stylesheet href=/s.css>",
+        "<link rel=stylesheet charset=utf-8 href=/s.css>",
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        page.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "@charset before link charset");
+    // An unknown HTTP charset label is ignored, so the @charset rule still decides.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css; charset=x-bogus")],
+        &css("windows-1252", &w1252_rule()),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        CAFE_PAGE.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "unknown header label");
+    // A UTF-16 label in @charset means UTF-8: UTF-8 bytes decode right, not as UTF-16.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        &css("utf-16le", utf8_rule()),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        CAFE_PAGE.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "UTF-16 label in @charset");
+}
+
+#[test]
+fn link_charset_attribute_decides_a_sheet() {
+    let page = CAFE_PAGE.replace(
+        "<link rel=stylesheet href=/s.css>",
+        "<link rel=stylesheet charset=windows-1252 href=/s.css>",
+    );
+    // No BOM, no HTTP charset, no @charset: the link's charset attribute decides.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        &w1252_rule(),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        page.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "link charset");
+    // The HTTP charset comes before the attribute: UTF-8 here decodes the UTF-8 rule.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css; charset=utf-8")],
+        utf8_rule(),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        page.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "header before link charset");
+    // An unknown attribute label falls back to the document's encoding (UTF-8 here).
+    let page = CAFE_PAGE.replace(
+        "<link rel=stylesheet href=/s.css>",
+        "<link rel=stylesheet charset=x-bogus href=/s.css>",
+    );
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        utf8_rule(),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        page.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "unknown link charset label");
+}
+
+#[test]
+fn referring_document_encoding_decides_a_sheet() {
+    // The page is windows-1252 (from its HTTP charset) and so is its sheet, which names no
+    // encoding of its own.
+    let mut page = b"<!DOCTYPE html><html><head><link rel=stylesheet href=/s.css>\
+                     </head><body style=\"margin:0\"><div class=caf"
+        .to_vec();
+    page.push(0xE9);
+    page.extend_from_slice(b" style=\"width:10px;height:10px\"></div></body></html>");
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        &w1252_rule(),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html; charset=windows-1252",
+        &page,
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "link: document encoding");
+    // The `@import` of a `<style>` element takes the document's encoding too.
+    let mut page = b"<!DOCTYPE html><html><head><style>@import url(/s.css);</style>\
+                     </head><body style=\"margin:0\"><div class=caf"
+        .to_vec();
+    page.push(0xE9);
+    page.extend_from_slice(b" style=\"width:10px;height:10px\"></div></body></html>");
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        &w1252_rule(),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html; charset=windows-1252",
+        &page,
+    );
+    assert_eq!(
+        px(&v.render(), 3, 3),
+        RED,
+        "style @import: document encoding"
+    );
+    // A UTF-8 document does not decode the windows-1252 sheet: é becomes U+FFFD.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        &w1252_rule(),
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        CAFE_PAGE.as_bytes(),
+    );
+    assert_eq!(
+        px(&v.render(), 3, 3),
+        WHITE,
+        "UTF-8 document, windows-1252 sheet"
+    );
+}
+
+#[test]
+fn imported_sheets_take_the_importing_sheets_encoding() {
+    // UTF-8 page, UTF-8 link attribute: the outer sheet's own @charset selects windows-1252,
+    // and its import inherits that encoding.
+    let inner = |url: &str, content_type: &str| {
+        let fetcher = Arc::new(MockFetcher::new());
+        let mut outer = format!("@charset \"windows-1252\";@import \"{url}\";").into_bytes();
+        outer.shrink_to_fit();
+        fetcher.respond(
+            "https://example.test/outer.css",
+            200,
+            &[("Content-Type", "text/css")],
+            &outer,
+        );
+        fetcher.respond(
+            &format!("https://example.test/{url}"),
+            200,
+            &[("Content-Type", content_type)],
+            &w1252_rule(),
+        );
+        let page = CAFE_PAGE.replace("/s.css", "/outer.css");
+        let mut v = http_page(
+            &fetcher,
+            "https://example.test/page",
+            "text/html",
+            page.as_bytes(),
+        );
+        px(&v.render(), 3, 3)
+    };
+    assert_eq!(
+        inner("inner.css", "text/css"),
+        RED,
+        "inherits the importing sheet"
+    );
+    // The imported sheet's HTTP charset wins over the importing sheet's encoding.
+    assert_eq!(inner("inner.css", "text/css; charset=windows-1252"), RED);
+    // A page with no encoding source at all decodes it as UTF-8: no match.
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/outer.css",
+        200,
+        &[("Content-Type", "text/css")],
+        b"@import \"inner.css\";",
+    );
+    fetcher.respond(
+        "https://example.test/inner.css",
+        200,
+        &[("Content-Type", "text/css")],
+        &w1252_rule(),
+    );
+    let page = CAFE_PAGE.replace("/s.css", "/outer.css");
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        page.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), WHITE, "UTF-8 throughout");
+}
+
+#[test]
+fn at_charset_not_at_the_start_is_ignored() {
+    let mut with_comment = b"/* c */ @charset \"windows-1252\";".to_vec();
+    with_comment.extend_from_slice(&w1252_rule());
+    let mut after_rule = b".z{color:blue}@charset \"windows-1252\";".to_vec();
+    after_rule.extend_from_slice(&w1252_rule());
+    let mut spaced = b"@charset  \"windows-1252\";".to_vec();
+    spaced.extend_from_slice(&w1252_rule());
+    let mut upper = b"@CHARSET \"windows-1252\";".to_vec();
+    upper.extend_from_slice(&w1252_rule());
+    for (name, css) in [
+        ("after a comment", with_comment),
+        ("after a rule", after_rule),
+        ("two spaces", spaced),
+        ("upper case", upper),
+    ] {
+        let fetcher = Arc::new(MockFetcher::new());
+        fetcher.respond(
+            "https://example.test/s.css",
+            200,
+            &[("Content-Type", "text/css")],
+            &css,
+        );
+        // The page is UTF-8, so the ignored @charset leaves the sheet in UTF-8: no match.
+        let mut v = http_page(
+            &fetcher,
+            "https://example.test/page",
+            "text/html",
+            CAFE_PAGE.as_bytes(),
+        );
+        assert_eq!(px(&v.render(), 3, 3), WHITE, "{name}");
+    }
+    // Control: the same rule at the very start does select windows-1252.
+    let mut first = b"@charset \"windows-1252\";".to_vec();
+    first.extend_from_slice(&w1252_rule());
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        &first,
+    );
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        CAFE_PAGE.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED, "first");
 }
 
 // ---- later changes ----

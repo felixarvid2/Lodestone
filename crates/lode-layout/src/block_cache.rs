@@ -71,6 +71,7 @@ struct Entry {
     fresh: Option<(u32, Weak<Vec<LineBox>>)>,
     baseline: Option<f32>,
     first_baseline: Option<f32>,
+    last_baseline: Option<f32>,
     margin_out: CollapsedMargin,
     collapsed_through: bool,
     work: usize,
@@ -558,6 +559,7 @@ pub(crate) fn place(result: &mut BlockResult<'_>, y: f32) {
 fn place_baselines(result: &mut BlockResult<'_>, y: f32) {
     result.baseline = result.baseline.map(|b| finite(b + y));
     result.first_baseline = result.first_baseline.map(|b| finite(b + y));
+    result.last_baseline = result.last_baseline.map(|b| finite(b + y));
 }
 
 /// [`place`] for a box whose lines are already placed there: what `translate` does to the box
@@ -639,6 +641,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
                 layout,
                 baseline: e.baseline,
                 first_baseline: e.first_baseline,
+                last_baseline: e.last_baseline,
                 margin_out: e.margin_out,
                 collapsed_through: e.collapsed_through,
                 abs: vec![],
@@ -703,6 +706,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
             fresh: None,
             baseline: result.baseline,
             first_baseline: result.first_baseline,
+            last_baseline: result.last_baseline,
             margin_out: result.margin_out,
             collapsed_through: result.collapsed_through,
             work: engine.block_layouts.get() - before,
@@ -914,6 +918,7 @@ struct AtY {
     layout: LayoutBox,
     baseline: Option<f32>,
     first_baseline: Option<f32>,
+    last_baseline: Option<f32>,
 }
 
 fn scrolls(o: Overflow) -> bool {
@@ -1021,6 +1026,7 @@ fn plain_container(b: &BoxNode, root: bool) -> Option<&[BoxNode]> {
         && !s.writing_mode.is_vertical()
         && !s.size_keywords.any()
         && s.effective_line_clamp().is_none()
+        && !s.effective_line_clamp_auto()
         && b.first_line.is_none()
         && b.inline_relative.is_none()
         && b.abs.is_empty()
@@ -1102,6 +1108,7 @@ fn plain_atomic(a: &AtomicItem, block: &SharedStyle) -> bool {
         || scrolls(s.overflow_y)
         || s.is_multicol()
         || s.effective_line_clamp().is_some()
+        || s.effective_line_clamp_auto()
         || !bounded_item(s, block)
     {
         return false;
@@ -1752,6 +1759,7 @@ pub(crate) fn container<'b, T: TextSystem>(
                     layout: r.layout.clone(),
                     baseline: r.baseline,
                     first_baseline: r.first_baseline,
+                    last_baseline: r.last_baseline,
                     margin_out: e.margin_out,
                     collapsed_through: e.collapsed_through,
                     abs: vec![],
@@ -1804,6 +1812,7 @@ pub(crate) fn container<'b, T: TextSystem>(
                 layout: result.layout.clone(),
                 baseline: result.baseline,
                 first_baseline: result.first_baseline,
+                last_baseline: result.last_baseline,
             })),
             latest,
         ];
@@ -1874,6 +1883,7 @@ pub(crate) fn container<'b, T: TextSystem>(
                             layout: result.layout.clone(),
                             baseline: result.baseline,
                             first_baseline: result.first_baseline,
+                            last_baseline: result.last_baseline,
                         })),
                         None,
                     ],
