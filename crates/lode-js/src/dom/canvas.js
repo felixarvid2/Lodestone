@@ -257,15 +257,49 @@
             ellipse(s,x+u,y+v,r,r,0,Math.atan2(b*t-v,a*t-u),Math.atan2(d*t-v,c*t-u),a*d-b*c>0);
         }
         roundRect(x,y,w,h,radii=0){
-            const given=Array.isArray(radii)?radii:[radii],n=given.length,r=fresh();
-            if(!n||n>4)throw new RangeError("Invalid radius");
-            for(let i=0;i<n;i++)if(+given[i]<0)throw new RangeError("Invalid radius");
-            for(let i=0;i<n;i++)r[i]=Number(given[i]);
-            let a=r[0],b=n>1?r[1]:a,c=n>2?r[2]:a,d=n>3?r[3]:b;
-            const k=Math.min(1,Math.abs(w)/Math.max(a+b,c+d),Math.abs(h)/Math.max(a+d,b+c));
-            a*=k;b*=k;c*=k;d*=k;
-            this.moveTo(x+a,y);this.arcTo(x+w,y,x+w,y+h,b);this.arcTo(x+w,y+h,x,y+h,c);
-            this.arcTo(x,y+h,x,y,d);this.arcTo(x,y,x+w,y,a);this.closePath();
+            const s=state(this);
+            if(arguments.length<4)throw new T("Missing rectangle dimensions");
+            x=+x;y=+y;w=+w;h=+h;
+            const r=fresh(),invalid=()=>{throw new P.RangeError("Invalid radius")};
+            function radius(v){
+                if(r.length===4)invalid();
+                let u,t;
+                if(v!=null&&(typeof v==="object"||typeof v==="function")){
+                    u=+(v.x??0);t=+(v.y??0);
+                }else u=t=+v;
+                push(r,{__proto__:null,x:u,y:t});
+            }
+            const method=radii!=null&&(typeof radii==="object"||typeof radii==="function")?radii[P.iterator]:null;
+            if(method==null)radius(radii);
+            else{
+                const values={__proto__:null,[P.iterator](){return P.reflectApply(method,radii,[])}};
+                for(const value of values)radius(value);
+            }
+            const n=r.length;
+            if(!n)invalid();
+            if(!finite(x)||!finite(y)||!finite(w)||!finite(h))return;
+            for(let i=0;i<n;i++){
+                if(!finite(r[i].x)||!finite(r[i].y))return;
+                if(r[i].x<0||r[i].y<0)invalid();
+            }
+            const a=r[0],b=n>1?r[1]:a,c=n>2?r[2]:a,d=n>3?r[3]:b;
+            let k=1;
+            function fit(size,sum){if(sum>0&&size/sum<k)k=size/sum}
+            fit(P.abs(w),a.x+b.x);fit(P.abs(w),c.x+d.x);
+            fit(P.abs(h),a.y+d.y);fit(P.abs(h),b.y+c.y);
+            // Signed radii mirror the corners and preserve the winding direction.
+            const sx=w<0?-k:k,sy=h<0?-k:k,q=1-0.5522847498307936;
+            const right=x+w,bottom=y+h;
+            add(s,0,x+sx*a.x,y);
+            add(s,1,right-sx*b.x,y);
+            add(s,3,right-q*sx*b.x,y,right,y+q*sy*b.y,right,y+sy*b.y);
+            add(s,1,right,bottom-sy*c.y);
+            add(s,3,right,bottom-q*sy*c.y,right-q*sx*c.x,bottom,right-sx*c.x,bottom);
+            add(s,1,x+sx*d.x,bottom);
+            add(s,3,x+q*sx*d.x,bottom,x,bottom-q*sy*d.y,x,bottom-sy*d.y);
+            add(s,1,x,y+sy*a.y);
+            add(s,3,x,y+q*sy*a.y,x+q*sx*a.x,y,x+sx*a.x,y);
+            add(s,4);add(s,0,x,y);
         }
         fill(path,rule="nonzero"){const s=state(this);draw(s,"fill",geometry(s,path),typeof path==="string"?path:rule)}
         stroke(path){const s=state(this);draw(s,"stroke",geometry(s,path))}

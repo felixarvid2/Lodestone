@@ -13,6 +13,21 @@ fn check(src: &'static str) {
     }).unwrap().join().unwrap();
 }
 #[test]
+fn web37_roundrect_ellipses() {
+    check(
+        r###"
+const ctx=d.createElement("canvas").getContext("2d"),p=new Path2D();
+p.roundRect(40,0,-40,20,[{x:16,y:8},0,0,0]);
+ok(!ctx.isPointInPath(p,39,1)&&ctx.isPointInPath(p,1,1)&&ctx.isPointInPath(p,36,6),"reflected ellipse");
+ctx.roundRect(0,0,20,20,new Set([100]));
+ok(ctx.isPointInPath(10,10)&&!ctx.isPointInPath(1,1),"fit");
+throws("RangeError",()=>p.roundRect(0,0,1,1,{x:-1}));
+throws("RangeError",()=>p.roundRect(0,0,1,1,[1,2,3,4,5]));
+"###,
+    );
+}
+
+#[test]
 fn focus_reflection_and_silent_value_assignments() {
     check(
         r#"
