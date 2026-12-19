@@ -409,6 +409,22 @@ fn specialized_collections_keep_their_own_receiver_on_symbol_lookups() {
 }
 
 #[test]
+fn web37_canvas_image_data_size() {
+    check(
+        r###"
+const ctx=d.createElement("canvas").getContext("2d");
+const image=ctx.createImageData(4294967294,-3.4);
+ok(image.width===2&&image.height===3,"signed dimensions");
+image.data[1]=123;
+const blank=ctx.createImageData(image);
+ok(blank.width===2&&blank.height===3&&!blank.data[1],"fresh buffer");
+throws("TypeError",()=>ctx.createImageData(1));
+throws("IndexSizeError",()=>ctx.createImageData(0,1));
+"###,
+    );
+}
+
+#[test]
 fn option_edits_use_the_owner_and_original_dom_operations() {
     check(
         r###"
