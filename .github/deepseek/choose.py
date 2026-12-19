@@ -29,7 +29,8 @@ Usage:
       prs.json is `gh pr list --label deepseek --state all --json
       number,state,mergedAt,labels,body,createdAt`.
       BUSY.txt lists the first lines of the tasks earlier runs of this lane are still publishing
-      (their PR waits for CI): they are skipped, and with N or more of them the lane is idle.
+      (their PR waits for CI); the tasks of open agent PRs count too. They and the tasks next to
+      them are skipped, and with N or more of them the lane is idle.
 """
 
 import argparse
@@ -199,6 +200,12 @@ def parse_time(s):
 def decide(backlog_text, prs, has_key, cap, now=None, lane=None, lanes=(), busy=(), max_busy=2):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     busy = [b for b in busy if b.strip()]
+    # An open agent PR is in flight too, also when its run ended without merging or closing it
+    # (a publish job that timed out waiting for CI leaves the PR open).
+    open_keys = {pr_key(p) for p in prs if isinstance(p, dict) and p.get("state") == "OPEN"}
+    busy_keys = {task_key(b) for b in busy}
+    busy += [t for t in (normalize(l) for l in backlog_text.splitlines() if OPEN_TASK.match(l))
+             if task_key(t) in open_keys - busy_keys]
     if busy and len(busy) >= max_busy:
         return "idle", ""
     task = first_open_task(backlog_text, lane, lanes, busy + neighbours(backlog_text, busy))

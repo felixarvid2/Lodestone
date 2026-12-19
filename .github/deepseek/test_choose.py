@@ -52,6 +52,18 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(decide(["A.", "D."]), ("idle", ""))
         self.assertEqual(decide(["", " "]), ("deepseek", "A."))
 
+    def test_open_agent_prs_count_as_busy(self):
+        backlog = "# B\n\n- [ ] A.\n- [x] Done.\n- [ ] B.\n- [ ] C.\n- [ ] D.\n"
+        self.assertEqual(choose.decide(backlog, [pr("OPEN", task="A.")], False, 3, now=NOW),
+                         ("deepseek", "B."))
+        self.assertEqual(choose.decide(backlog, [pr("CLOSED", task="A.")], False, 3, now=NOW),
+                         ("deepseek", "A."))
+        # Counted once when the busy file names the same task.
+        self.assertEqual(choose.decide(backlog, [pr("OPEN", task="A.")], False, 3, now=NOW,
+                                       busy=["- [ ] A."]), ("deepseek", "B."))
+        self.assertEqual(choose.decide(backlog, [pr("OPEN", task="A.")], False, 3, now=NOW,
+                                       busy=["D."]), ("idle", ""))
+
     def test_no_second_refill_while_one_is_being_published(self):
         self.assertEqual(choose.decide("# B\n\n- [x] Old.\n", [], False, 3, now=NOW,
                                        busy=["New roadmap task."]), ("idle", ""))
@@ -111,7 +123,9 @@ class ChooseTest(unittest.TestCase):
     def test_one_failure_or_merged_does_not(self):
         self.assertEqual(self.decide([pr("CLOSED")])[0], "deepseek")
         self.assertEqual(self.decide([pr("CLOSED"), pr("MERGED", merged=True)])[0], "deepseek")
-        self.assertEqual(self.decide([pr("CLOSED"), pr("OPEN")])[0], "deepseek")
+        # An open PR is not a failure; it is in flight, so its task (and here the only other one,
+        # its neighbour) is skipped.
+        self.assertEqual(self.decide([pr("CLOSED"), pr("OPEN")]), ("idle", ""))
 
     def test_closes_for_a_conflict_with_main_do_not_count(self):
         conflict = pr("CLOSED")
