@@ -152,6 +152,22 @@ ok(!p.test("not an absolute URL"),"parse");
 }
 
 #[test]
+fn web35_drag_url_alias() {
+    check(
+        r###"
+const t=new DataTransfer(),raw="# comment\r\n\nhttps://one.test/a#b\r\nhttps://two.test/";
+t.setData("URL",raw);
+ok(t.getData("Url")==="https://one.test/a#b","first URI");
+ok(t.getData("text/uri-list")===raw,"raw data");
+t.setData("text/uri-list","# only comments\n# two");
+ok(t.getData("url")==="","empty");
+t.setData("text",raw);
+ok(t.getData("text")===raw,"plain text");
+"###,
+    );
+}
+
+#[test]
 fn intl_uses_fixed_locale_and_utf16_breaks() {
     check(
         r###"
