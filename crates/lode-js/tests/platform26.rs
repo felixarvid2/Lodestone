@@ -407,6 +407,21 @@ fn byte_tee_forwards_buffer_demand_and_counts_queued_bytes() {
 }
 
 #[test]
+fn web37_option_construction() {
+    check(
+        r###"
+throws("TypeError",()=>Option("plain call"));
+const o=new Option(null,null,true,false);
+ok(o.text==="null"&&o.value==="null"&&o.defaultSelected&&!o.selected,"null strings");
+const value=new Option("word",undefined);
+ok(!value.hasAttribute("value")&&value.value==="word","omitted value");
+throws("TypeError",()=>new Option(Symbol()));
+throws("TypeError",()=>new Option("text",Symbol()));
+"###,
+    );
+}
+
+#[test]
 fn stream_roles_cannot_be_borrowed_to_release_locks_or_inject_chunks() {
     check(
         r###"

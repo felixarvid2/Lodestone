@@ -169,6 +169,11 @@
     reflect(C.group,"label","optgroup");
     reflect(C.group,"disabled","optgroup",true);
     function Option(text="",value,defaultSelected=false,selected=false){
+        if(!new.target)throw new Invalid("Option requires new");
+        if(typeof text==="symbol")throw new Invalid("Expected option text");
+        text=str(text);
+        if(typeof value==="symbol")throw new Invalid("Expected option value");
+        if(value!==undefined)value=str(value);
         const o=P.createElement(P.page,"option");
         C.setText(o,text);
         if(value!==undefined)C.setValue(o,value);
