@@ -213,6 +213,34 @@
         const max=maximum(this);
         return value(this,max)/max;
     });
+    function meterNumber(el,k,fallback){
+        const match=P.regexpExec(/^[\t\n\f\r ]*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/,get(el,k)??"");
+        const n=match?+match[1]:NaN;
+        return P.isFinite(n)?n:fallback;
+    }
+    function meterField(key){
+        prop(C.meter,key,function(){
+            receiver(this,"meter");
+            const min=meterNumber(this,"min",0);
+            if(key==="min")return min;
+            const upper=meterNumber(this,"max",1),max=upper<min?min:upper;
+            if(key==="max")return max;
+            const clamp=n=>n<min?min:n>max?max:n;
+            if(key==="value")return clamp(meterNumber(this,key,0));
+            if(key==="optimum")return clamp(meterNumber(this,key,min/2+max/2));
+            const low=clamp(meterNumber(this,"low",min));
+            if(key==="low")return low;
+            const high=meterNumber(this,"high",max);
+            return high<low?low:high>max?max:high;
+        },function(value){
+            receiver(this,"meter");
+            const n=+value;
+            if(!P.isFinite(n))throw new Invalid("Expected finite number");
+            attr(this,key,n);
+        });
+    }
+    meterField("min");meterField("max");meterField("low");
+    meterField("high");meterField("optimum");meterField("value");
     return P.freeze({__proto__:null,setIndex,lookup(el,key,isSelect){
         const l=isSelect?options(el):elements(el);
         if(C.numeric(key))return l[key];
