@@ -166,6 +166,24 @@ fn intl_uses_fixed_locale_and_utf16_breaks() {
     );
 }
 #[test]
+fn regression_lock_options() {
+    check(
+        r###"
+const locks=navigator.locks, failed=e=>e.name;
+for(const opts of [{mode:null},{signal:false,steal:true},1])
+    ok(await locks.request("x",opts,()=>0).catch(failed)==="TypeError","invalid options");
+ok(await locks.request(Symbol(),()=>0).catch(failed)==="TypeError","symbol");
+let order="";
+const opts={get ifAvailable(){order+="i"},get mode(){order+="m";return "shared"},
+    get signal(){order+="s"},get steal(){order+="t"}};
+ok(await locks.request("x",opts,l=>l.mode)==="shared"&&order==="imst",order);
+const fn=()=>0;fn.mode="shared";
+ok(await locks.request("x",fn,l=>l.mode)==="shared","callable");
+"###,
+    );
+}
+
+#[test]
 fn unsupported_media_and_inline_webvtt() {
     check(
         r###"

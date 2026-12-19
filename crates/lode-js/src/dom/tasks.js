@@ -140,11 +140,18 @@
         request(name,o,callback) {
             if (this !== locks) throw new Type("Expected LockManager");
             return new C.Promise((accept,reject) => {
-                if (typeof o === "function") {callback=o;o=null}
-                if (typeof callback !== "function") throw new Type("Callback required");
+                if (arguments.length === 2) {callback=o;o=null}
+                if (typeof name === "symbol") throw new Type("Invalid lock name");
                 name = P.String(name);
-                const mode=P.String(o?.mode??"exclusive"), signal=o?.signal, steal=!!o?.steal, check=!!o?.ifAvailable;
+                if (o != null && typeof o !== "object" && typeof o !== "function")
+                    throw new Type("Invalid lock options");
+                const check=!!o?.ifAvailable, raw=o?.mode;
+                const mode=raw===undefined?"exclusive":P.String(raw);
                 if (mode !== "exclusive" && mode !== "shared") throw new Type("Invalid mode");
+                const signal=o?.signal;
+                if (signal !== undefined) reason(signal);
+                const steal=!!o?.steal;
+                if (typeof callback !== "function") throw new Type("Callback required");
                 if (name.length > 1024) throw quota();
                 if (name[0] === "-" || steal && (check || mode !== "exclusive") || signal && (steal || check))
                     throw new Exception("Invalid lock options","NotSupportedError");
