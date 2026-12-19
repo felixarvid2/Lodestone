@@ -939,6 +939,23 @@ fn xpath_xml_whitespace_infinities_and_attribute_context_axes() {
 }
 
 #[test]
+fn web36_css_namespace_arguments() {
+    check(
+        r###"
+for(const fn of [CSS.escape,CSS.supports]){
+    throws("TypeError",()=>fn());
+    throws("TypeError",()=>fn(Symbol()));
+}
+throws("TypeError",()=>CSS.supports("color",Symbol()));
+let order="";
+ok(CSS.supports({toString(){order+="p";return "color"}},{toString(){order+="v";return "red"}}),"pair");
+ok(order==="pv"&&CSS.escape(undefined)==="undefined","text");
+throws("QuotaExceededError",()=>CSS.escape("a".repeat(16385)));
+"###,
+    );
+}
+
+#[test]
 fn regression_speech_event_init() {
     check(
         r###"

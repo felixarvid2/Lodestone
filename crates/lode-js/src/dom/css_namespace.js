@@ -5,9 +5,19 @@
     const expose=(o,k,value)=>def(o,k,{__proto__:null,value,configurable:true,writable:true});
     const code=Function.call.bind(String.prototype.charCodeAt),hex=Function.call.bind(Number.prototype.toString);
     const ns=globalThis.CSS??{};
-    expose(ns,"supports",function(a,b){return arguments.length>1?supports(str(a),str(b)):supports(str(a))});
+    const Invalid=TypeError;
+    function string(value){
+        if(typeof value==="symbol")throw new Invalid("Expected CSS text");
+        return str(value);
+    }
+    expose(ns,"supports",function(condition){
+        if(!arguments.length)throw new Invalid("Missing CSS condition");
+        const text=string(condition);
+        return arguments.length>1?supports(text,string(arguments[1])):supports(text);
+    });
     expose(ns,"escape",function(v){
-        const s=str(v);let out="";
+        if(!arguments.length)throw new Invalid("Missing identifier");
+        const s=string(v);let out="";
         if(s.length>16384)throw new E("Identifier too long","QuotaExceededError");
         for(let i=0;i<s.length;i++){
             const n=code(s,i),digit=n>=48&&n<=57;
