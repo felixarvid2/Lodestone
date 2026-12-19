@@ -4290,7 +4290,8 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
-    if page.dirty.sheets_dirty() {
+    let sheets_dirty = page.dirty.sheets_dirty();
+    if sheets_dirty {
         let sheet_mode = match env.load_mode {
             LoadMode::Immediate => stylesheets::FetchMode::Inline(stylesheets::BLOCKING_TIMEOUT),
             LoadMode::Deferred => stylesheets::FetchMode::Async,
@@ -4426,8 +4427,19 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             full = true;
         }
     }
+    // A sheet that arrives while the first paint still waits for the sheets pending at the
+    // build is part of the document's first styles (CSS Transitions 2 §3.3): no element has
+    // a before-change style, so the transition records of the build are dropped and its
+    // styles are not kept as the before-change styles of the new ones.
+    let first_style = sheets_dirty && page.render_block.is_some();
     if full {
+        if first_style {
+            page.transitions.clear_for_first_style();
+        }
         let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+        if first_style {
+            old = lode_css::StyledDocument::new(0);
+        }
         (page.styles, page.layout, _, _) = style_and_layout_animated(
             &page.document,
             &sheets,
@@ -4449,7 +4461,13 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &page.styles.used_font_families(),
         ) {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
+            if first_style {
+                page.transitions.clear_for_first_style();
+            }
             let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+            if first_style {
+                old = lode_css::StyledDocument::new(0);
+            }
             (page.styles, page.layout, _, _) = style_and_layout_animated(
                 &page.document,
                 &sheets,

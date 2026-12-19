@@ -4311,7 +4311,7 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   `most-*` (the base style included among the options), else the last fallback tried.
   Tests in `crates/lode-css/tests/anchor.rs` and
   `crates/lode-layout/src/tests/anchor.rs`.
-- [ ] `@starting-style`: rules at top level and nested in style rules, used as the before-change
+- [x] `@starting-style`: rules at top level and nested in style rules, used as the before-change
   style when an element first gets a style or changes from `display: none`, so transitions run
   from them (`lodestone/src/transitions.rs`), together with `transition-behavior: allow-discrete`
   for `display` and `content-visibility` as CSS Transitions 2 says. Tests through the transition
@@ -4346,8 +4346,11 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   (tests in `async_stylesheets.rs`). A deviation: browsers do not style a page before its
   render-blocking sheets arrive, so they would fade it in from its starting style. The same goes
   for any `transition` in such a sheet: it animates from the styles of the build at first paint.
-  Remaining: treating a sheet that arrives before the first paint as part of the first styles
-  (no before-change styles, records dropped). A `::before` / `::after` box set to
+  Done (agent): a `<link>` sheet that arrives while the first paint waits for the sheets
+  pending at the build is part of the document's first styles: the transition records,
+  running transitions, events and before-change styles of the build are dropped, the styles
+  are computed again with the new sheets and a starting style applies (tests in
+  `async_stylesheets.rs`). A `::before` / `::after` box set to
   `display: none` is now kept rendered by `allow-discrete` (see the transitions item; not
   `::marker`). Fixed (transitions follow-ups 2): a hide with `display`
   and `allow-discrete` reversed half way by a viewport resize snapped to its end. No

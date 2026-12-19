@@ -22,6 +22,7 @@ const WHITE: [u8; 4] = [255, 255, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const GREEN: [u8; 4] = [0, 128, 0, 255];
+const PURPLE: [u8; 4] = [128, 0, 128, 255];
 
 fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * f.width + x) * 4) as usize;
@@ -623,11 +624,10 @@ fn pump_at_until_loaded(v: &mut View, t0: Instant) {
     }
 }
 
-/// `@starting-style` rules in a sheet that arrives before the first paint: the page was styled
-/// when it was built, so `.a` already had a style (transparent, no transition) and the sheet's
-/// arrival is a style change with that style as the before-change style. It transitions from
-/// transparent, not from its starting style. A deviation: browsers do not style a page before
-/// its render-blocking sheets arrive, so they would fade it in from red (see the backlog).
+/// `@starting-style` rules in a sheet that arrives before the first paint: the sheet is part
+/// of the document's first styles, so the page has no before-change styles and `.a` fades in
+/// from its starting style (red). The transitions of the styles computed at the build are
+/// dropped.
 #[test]
 fn starting_styles_of_a_sheet_that_arrives_before_the_first_paint() {
     let gate = Gated::new();
@@ -639,11 +639,74 @@ fn starting_styles_of_a_sheet_that_arrives_before_the_first_paint() {
     pump_at_until_loaded(&mut v, t0);
     let status = v.pump(t0);
     assert!(status.next_wakeup.is_some(), "a transition runs");
-    // From transparent (painted white), half way at 500 ms, blue at the end.
-    assert_color(&v.render(), WHITE);
+    // From the starting style (red), half way at 500 ms, blue at the end.
+    assert_color(&v.render(), RED);
     v.pump(t0 + Duration::from_millis(500));
-    assert_color(&v.render(), [128, 128, 255, 255]);
+    assert_color(&v.render(), PURPLE);
     let status = v.pump(t0 + Duration::from_millis(1000));
+    assert_color(&v.render(), BLUE);
+    assert_eq!(status.next_wakeup, None);
+}
+
+/// A sheet that arrives before the first paint is part of the first styles: the styles the
+/// build computed are no before-change style, so a transition declared in the sheet does not
+/// start from them (green) without a starting style; blue applies at once.
+#[test]
+fn a_sheet_that_arrives_before_the_first_paint_has_no_before_change_style() {
+    let gate = Gated::new();
+    let mut v = deferred(&gate, None);
+    load(
+        &mut v,
+        &page(&format!(
+            "<style>.a{{background:rgb(0,128,0);transition:background-color 1s linear}}</style>{}",
+            link("late")
+        )),
+    );
+    assert_color(&v.render(), WHITE);
+    gate.release("late", ".a{background:rgb(0,0,255)}");
+    let t0 = Instant::now();
+    pump_at_until_loaded(&mut v, t0);
+    let status = v.pump(t0);
+    assert_eq!(status.next_wakeup, None, "no transition starts");
+    assert_color(&v.render(), BLUE);
+}
+
+/// A transition the styles of the build started from a starting style is dropped when a sheet
+/// arrives before the first paint: the first styles transition from the starting style of the
+/// new sheets (red to blue, now 2 s), starting at the arrival, not from where the build's
+/// transition had got.
+#[test]
+fn a_sheet_that_arrives_before_the_first_paint_restarts_the_first_transition() {
+    let gate = Gated::new();
+    let mut v = deferred(&gate, None);
+    let start = Instant::now();
+    load(
+        &mut v,
+        &page(&format!(
+            "<style>body{{margin:0}}.a{{width:10px;height:10px;background:rgb(0,0,255);\
+             transition:background-color 1s linear}}\
+             @starting-style{{.a{{background:rgb(255,0,0)}}}}</style>{}",
+            link("late")
+        )),
+    );
+    // The build's transition (red to blue, 1 s) runs while the first paint waits.
+    let status = v.pump(start + Duration::from_millis(500));
+    assert!(status.next_wakeup.is_some(), "the build's transition runs");
+    assert_color(&v.render(), WHITE);
+    gate.release("late", ".a{transition-duration:2s}");
+    let t0 = start + Duration::from_millis(600);
+    pump_at_until_loaded(&mut v, t0);
+    let status = v.pump(t0);
+    assert!(status.next_wakeup.is_some(), "a transition runs");
+    // Restarted at the arrival from red (not 60% of the way to blue).
+    assert_color(&v.render(), RED);
+    v.pump(t0 + Duration::from_millis(500));
+    assert_color(&v.render(), [191, 0, 64, 255]);
+    v.pump(t0 + Duration::from_millis(1000));
+    assert_color(&v.render(), PURPLE);
+    v.pump(t0 + Duration::from_millis(1500));
+    assert_color(&v.render(), [64, 0, 191, 255]);
+    let status = v.pump(t0 + Duration::from_millis(2000));
     assert_color(&v.render(), BLUE);
     assert_eq!(status.next_wakeup, None);
 }
