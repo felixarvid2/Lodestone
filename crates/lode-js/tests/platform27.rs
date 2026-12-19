@@ -333,6 +333,26 @@ throws("QuotaExceededError",()=>m.setHTML("a".repeat(16385)));"###,
     );
 }
 #[test]
+fn web35_hit_test_coordinates() {
+    check(
+        r###"
+for(const name of ["elementFromPoint","elementsFromPoint"]){
+    let seen="";
+    const x={valueOf(){seen+="x";return "1"}},y={valueOf(){seen+="y";return 2}};
+    throws("TypeError",()=>d[name](x));
+    throws("TypeError",()=>d[name](Infinity,y));
+    throws("TypeError",()=>d[name](0,NaN));
+    throws("TypeError",()=>d[name](0,1e100));
+    ok(!seen,"early rejection");
+    // This context has no layout host. Valid coordinates reach that check.
+    throws("InvalidStateError",()=>d[name](x,y));
+    ok(seen==="xy","coordinate order");
+}
+"###,
+    );
+}
+
+#[test]
 fn regression_media_ranges() {
     check(
         r###"
