@@ -598,3 +598,222 @@ fn a_press_tells_no_other_document_of_itself() {
         assert_eq!(lines(&mut v), ["frame mousemove a 11,10 11,10"]);
     });
 }
+
+#[test]
+fn frame_background_scrolls_its_own_viewport_without_a_focused_element() {
+    big_stack(|| {
+        let doc = format!("{FRAME_STYLE}<div style='height:1000px;width:500px'></div>");
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, INSET + 10., INSET + 10.);
+        for (k, y) in [(Key::PageDown, 90.), (Key::End, 900.), (Key::Home, 0.)] {
+            key(&mut v, k);
+            v.render();
+            let hit = v.hit_test(INSET + 10., INSET + 10.).unwrap().frame.unwrap();
+            assert_eq!(hit.scroll_y, y);
+        }
+        key(&mut v, Key::ArrowRight);
+        v.render();
+        assert!(
+            v.hit_test(INSET + 10., INSET + 10.)
+                .unwrap()
+                .frame
+                .unwrap()
+                .scroll_x
+                > 0.
+        );
+    });
+}
+
+#[test]
+fn frame_edits_respect_cancelation_limits_and_commit_on_blur() {
+    big_stack(|| {
+        let doc = format!(
+            r#"{FRAME_STYLE}<input id=f maxlength=3><input readonly>
+          <script>
+          document.addEventListener('keydown', e => {{if(e.key==='x')e.preventDefault()}});
+          document.addEventListener('beforeinput',e=>{{if(e.data==='y')e.preventDefault()}});
+          document.addEventListener('input',e=>console.log(e.inputType+' '+e.target.value));
+          document.addEventListener('change',e=>console.log('change '+e.target.value));
+          </script>"#
+        );
+        let mut v = load_with(
+            &page_html(
+                &format!("src=\"{OTHER}\""),
+                "<script>document.oninput=()=>console.log('leak')</script>",
+            ),
+            &[(OTHER, &doc)],
+            true,
+        );
+        click(&mut v, INSET + 10., INSET + 10.);
+        lines(&mut v);
+        for pressed in [true, false] {
+            v.send_input(InputEvent::Key {
+                key: Key::Char('x'),
+                modifiers: Modifiers::default(),
+                pressed,
+            });
+            if pressed {
+                v.send_input(InputEvent::Text { text: "x".into() });
+            }
+        }
+        for text in ["y", "abcde"] {
+            v.send_input(InputEvent::Text { text: text.into() });
+        }
+        key(&mut v, Key::ArrowLeft);
+        key(&mut v, Key::Backspace);
+        click(&mut v, INSET + 10., INSET + 60.);
+        v.send_input(InputEvent::Text {
+            text: "readonly".into(),
+        });
+        assert_eq!(
+            lines(&mut v),
+            ["insertText abc", "deleteContentBackward ac", "change ac"]
+        );
+    });
+}
+
+#[test]
+fn frame_checkbox_click_and_space_are_cancelable() {
+    big_stack(|| {
+        let doc = format!(
+            r#"{FRAME_STYLE}<input type=checkbox style='width:50px'>
+          <script>let n=0;
+          document.addEventListener('click',e=>{{if(++n===2)e.preventDefault()}});
+          for(const t of ['input','change']) document.addEventListener(t,e=>console.log(t+' '+e.target.checked));
+          </script>"#
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        for _ in 0..2 {
+            click(&mut v, INSET + 10., INSET + 10.);
+        }
+        key(&mut v, Key::Space);
+        assert_eq!(
+            lines(&mut v),
+            ["input true", "change true", "input false", "change false"]
+        );
+    });
+}
+
+#[test]
+fn frame_listener_can_make_a_field_readonly_before_default_edit() {
+    big_stack(|| {
+        let doc = format!(
+            r#"{FRAME_STYLE}<input id=f value=safe>
+            <script>
+            let field=document.getElementById('f');
+            field.addEventListener('keydown',e=>{{if(e.key==='x')e.preventDefault()}});
+            field.addEventListener('beforeinput',e=>{{console.log(e.data);field.setAttribute('readonly','')}});
+            field.addEventListener('input',()=>console.log('unexpected'));
+            field.addEventListener('blur',()=>console.log(field.value));
+            </script>"#
+        );
+        let mut v = load(&format!(
+            "<body style='margin:0'><iframe style='display:block;border:0;height:100px' srcdoc=\"{}\"></iframe><input>",
+            srcdoc(&doc)
+        ));
+        click(&mut v, 10., 10.);
+        for pressed in [true, false] {
+            v.send_input(InputEvent::Key {
+                key: Key::Char('x'),
+                modifiers: Modifiers::default(),
+                pressed,
+            });
+            if pressed {
+                v.send_input(InputEvent::Text { text: "x".into() });
+            }
+        }
+        v.send_input(InputEvent::Text { text: "z".into() });
+        click(&mut v, 10., 110.);
+        assert_eq!(lines(&mut v), ["z", "safe"]);
+    });
+}
+
+#[test]
+fn a_frame_label_toggles_its_radio_group_and_reset_can_be_canceled() {
+    big_stack(|| {
+        let doc = format!(
+            r#"{FRAME_STYLE}<form>
+            <label style="display:block;height:40px" for=b>check</label>
+            <button type=reset style="width:100px;height:40px">reset</button>
+            <input id=a name=g type=radio checked><input id=b name=g type=radio></form>
+            <script>
+            let first=true;
+            let state=()=>console.log(document.getElementById('a').checked+' '+document.getElementById('b').checked);
+            document.addEventListener('change',state);
+            document.addEventListener('reset',e=>{{state();if(first)e.preventDefault();first=false}});
+            document.addEventListener('keydown',state);
+            </script>"#
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, INSET + 10., INSET + 10.);
+        for _ in 0..2 {
+            click(&mut v, INSET + 10., INSET + 60.);
+        }
+        key(&mut v, Key::Char('x'));
+        assert_eq!(
+            lines(&mut v),
+            ["false true", "false true", "false true", "true false"]
+        );
+    })
+}
+
+#[test]
+fn frame_list_and_slider_use_the_child_viewport_and_handle_keys() {
+    big_stack(|| {
+        let doc = r#"<style>body{margin:0}select,input{display:block;width:120px;height:40px;
+            padding:0;border:0;margin:0;font:16px/20px sans-serif}</style>
+            <select size=2><option value=a>A<option value=b>B</select>
+            <input type=range min=0 max=10 value=5>
+            <script>document.addEventListener('change',e=>console.log('value '+e.target.value))</script>"#;
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(doc)), ""));
+        click(&mut v, INSET + 10., INSET + 10.);
+        key(&mut v, Key::ArrowDown);
+        click(&mut v, INSET + 110., INSET + 60.);
+        key(&mut v, Key::ArrowLeft);
+        assert_eq!(lines(&mut v), ["value a", "value b", "value 10", "value 9"]);
+    });
+}
+
+#[test]
+fn frame_selection_is_painted_and_replaced_without_parent_paste() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}<style>input::selection{{background-color:#00ff00}}</style>\
+            <input value=testing><script>document.addEventListener('input',\
+            e=>console.log(e.inputType+' '+e.target.value))</script>"
+        );
+        let mut v = load_with(
+            &page_html(
+                &format!("src=\"{OTHER}\""),
+                "<script>document.addEventListener('paste',()=>console.log('leak'))</script>",
+            ),
+            &[(OTHER, &doc)],
+            true,
+        );
+        click(&mut v, INSET + 5., INSET + 10.);
+        for pressed in [true, false] {
+            v.send_input(InputEvent::Key {
+                key: Key::Char('a'),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+                pressed,
+            });
+        }
+        let selected = |v: &mut View| {
+            v.render()
+                .rgba
+                .chunks_exact(4)
+                .any(|p| p == [0, 255, 0, 255])
+        };
+        assert!(selected(&mut v));
+        v.debug_check_frames().unwrap();
+        v.send_input(InputEvent::Paste {
+            text: "next".into(),
+        });
+        assert!(!selected(&mut v));
+        v.debug_check_frames().unwrap();
+        assert_eq!(lines(&mut v), ["insertFromPaste next"]);
+    });
+}

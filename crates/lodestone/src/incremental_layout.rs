@@ -1166,10 +1166,9 @@ fn containers_with_inline_boxes_are_reused_whole() {
         verify(&v, 6 + step);
         reused.push(reused_containers(&v) - before);
     }
-    // The other three sections are reused while they stay where they were (the later ones are
-    // laid out again when the paragraph first grows, then reused at both heights); after a removal
-    // and re-insertion the later sections have been laid out at both places too.
-    assert_eq!(reused[..6], [3, 3, 1, 3, 3, 3], "{reused:?}");
+    // The later sections move when the paragraph first grows. Their
+    // local layout is reusable immediately, even at a new position.
+    assert_eq!(reused[..6], [3; 6], "{reused:?}");
     assert!(reused[9] >= 2, "{reused:?}");
 }
 
@@ -1212,7 +1211,7 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
         verify(&v, step);
         reused.push(reused_containers(&v) - before);
     }
-    assert_eq!(reused, [3, 3, 1, 3, 3, 3]);
+    assert_eq!(reused, [3; 6]);
     // Edits inside section 2 (its third paragraph): each is laid out again with its section, then
     // the section is reused when the first paragraph's text changes again.
     for step in 0..7 {
@@ -3435,4 +3434,47 @@ fn a_reinserted_element_does_not_transition_after_many_removals() {
     });
     v.pump(t0 + Duration::from_millis(20));
     assert_eq!(v.page.as_ref().unwrap().transitions.running(), 1);
+}
+
+/// Changing the height above a section forces a different fractional y on every
+/// pass. Compare both the geometry and the paint commands, including the lines
+/// of nested formatting contexts. A stationary second edit exercises a cache
+/// hit even for entries which require the incoming floats to stay in place.
+#[test]
+fn moving_sections_with_mixed_content_match_full_layout() {
+    for content in [
+        "<p>before <b>mixed inline text</b> after</p>",
+        "<div style='overflow:auto;height:20px'>before <i>float</i> after<p>last</p></div>",
+        "<p style='text-shadow:1px 2px red;text-emphasis:filled dot'>shadow</p>",
+        "<p><span><b style='display:block'>block</b><span>nested</span></span></p>",
+        "<p><input value=first><input type=checkbox checked><button>OK</button></p>",
+        "<ol><li>one<li style='display:flow-root list-item'>two</ol>",
+        "<div class=generated><p>start <b>count</b> end</p></div>",
+    ] {
+        let mut v = loaded(&format!(
+            "<style>section{{padding:1.35px;line-height:1.27}}p{{margin:2.7px}}
+            i{{float:left;width:53px}} span{{display:inline-block}}
+            .generated::before{{display:block;content:'before'}}
+            .generated::after{{content:'after';padding:1px}}
+            .generated b::before{{counter-reset:y 5;content:counter(y)}}
+            </style><body><header></header><section>{content}</section><footer>tail</footer>"
+        ));
+        for (step, height) in ["4.2", "39.41", "71.29", "0", "120.01", "4.2"]
+            .iter()
+            .enumerate()
+        {
+            v.mutate(|d| {
+                let header = d.elements_by_tag("header")[0];
+                d.set_attribute(header, "style", &format!("height:{height}px"));
+            });
+            v.pump(Instant::now());
+            verify(&v, step);
+            v.mutate(|d| {
+                let footer = d.elements_by_tag("footer")[0];
+                assert!(d.set_text(d.children(footer)[0], &format!("edit {step}")));
+            });
+            v.pump(Instant::now());
+            verify(&v, step);
+        }
+    }
 }

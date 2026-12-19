@@ -384,7 +384,7 @@ impl SizeKeyword {
 }
 
 /// The basis of a `calc-size()` function (CSS Values 5 §10.5): an intrinsic size keyword,
-/// `auto`, `stretch`, a `<length-percentage>`, or a nested `calc-size()`.
+/// `auto`, `stretch`, `any`, a `<length-percentage>`, or a nested `calc-size()`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CalcSizeBasis {
     Auto,
@@ -392,6 +392,10 @@ pub enum CalcSizeBasis {
     MaxContent,
     FitContent,
     Stretch,
+    /// `any`: a definite size that does not depend on a basis; the calculation cannot use
+    /// `size`. Produced by transitions between `<length-percentage>` values (their prepared
+    /// form) and accepted in syntax.
+    Any,
     /// A computed `<length-percentage>`; `auto` is not a length.
     Length(LengthPercentage),
     /// A nested `calc-size()` whose result is the basis.
@@ -3120,6 +3124,11 @@ pub struct ComputedStyle {
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
     pub filter: Vec<FilterFunction>,
+    /// `backdrop-filter` (Filter Effects 2) as a list of filter functions applied in order
+    /// (the same functions as `filter`); empty for `none` (not inherited). At most
+    /// [`MAX_FILTER_FUNCTIONS`] entries. Spatial functions sample the backdrop with the
+    /// mirror edge mode at the border box.
+    pub backdrop_filter: Vec<FilterFunction>,
     /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
     pub clip_path: Option<Arc<ClipPath>>,
     /// The mask layers, top-most first (CSS Masking 1 §6); empty when no layer has an image
@@ -3527,6 +3536,7 @@ impl Default for ComputedStyle {
             transition: None,
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
+            backdrop_filter: Vec::new(),
             clip_path: None,
             mix_blend_mode: BlendMode::Normal,
             isolate: false,
@@ -3937,10 +3947,11 @@ struct FirstLetterEntry {
 /// The supported pseudo-elements: generated content before or after an element's children
 /// (CSS Pseudo-Elements 4 §3.1) and the marker box of a list item (CSS Lists 3 §3.1).
 ///
-/// The style of a `Marker` only has the properties that apply to `::marker` (CSS Pseudo-Elements
+/// The style of a `Marker` supports the properties that apply to `::marker` (CSS Pseudo-Elements
 /// 4 §4.4: `color`, the font properties, `white-space`, `text-transform`, `letter-spacing`,
-/// `content`, the transition properties and custom properties, inherited from the list item);
-/// all others are ignored.
+/// `content`, the transition properties and custom properties, inherited from the list item).
+/// Lodestone also accepts `display: none` for marker hides and discrete transitions.
+/// Other display values cannot change the marker's box type.
 /// Unlike `Before` / `After` it is present whenever a `::marker` rule matches a `list-item`
 /// element, and `content` is `None` for `normal` (the marker of `list-style-type`) and
 /// `Some` of an empty list for `none` (no marker).

@@ -400,23 +400,34 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). NaN becomes 0 and infinity the largest length where a
   value is used; `calc(1 / 0)` stays invalid. Not supported: trig, `pow()`, `sqrt()`, `hypot()`, `log()`,
   `exp()`.
-- `calc-size()` and `interpolate-size` (CSS Values 5 §10.4, §10.5): **Partial** (values only, without
-  transitions). `calc-size(<basis>, <calc>)` is accepted in `width`, `height` and their `min-` / `max-`
+- `calc-size()` and `interpolate-size` (CSS Box Sizing 4 §7, formerly CSS Values 5 §10.4, §10.5):
+  **Partial**. `calc-size(<basis>, <calc>)` is accepted in `width`, `height` and their `min-` / `max-`
   forms (also through the logical size properties); `size` in the `<calc-sum>` stands for the basis.
-  The basis is `auto`, `min-content`, `max-content`, `fit-content`, a `<length-percentage>`, a nested
-  `calc-size()` (at most 8 deep) or, on the block axis, `stretch`. A plain length-percentage basis
-  is substituted into the calculation and a calculation without `size` or just `size` simplifies to a
-  `calc()` or the basis at computed-value time; a keyword basis stays a `SizeKeyword::CalcSize` and
-  resolves in block layout (`lode_layout::block`): `auto` is the available width (or the content's
-  block size), the intrinsic keywords the content measure, `fit-content` the clamp of the available
-  space, `stretch` the containing block height less margins and edges; percentages in the
-  calculation resolve against the property's percentage basis and `size` against the basis. Flex,
-  grid, table and replaced boxes treat the keyword bases as `auto` / none (their own algorithms size
-  them), and `stretch` is invalid as a width basis. `interpolate-size: numeric-only |
-  allow-keywords` is inherited, parsed, computed and serialized. **Not supported:** transitions to
-  and from sizing keywords through `calc-size()` (the transitions item below), `calc-size()` in
-  `flex-basis`, in grid tracks and in other length properties. Caps: nesting 8, the usual 16-level
-  and 64-term calculation limits; values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
+  The basis is `auto`, `min-content`, `max-content`, `fit-content`, `any`, a `<length-percentage>`,
+  a nested `calc-size()` (at most 8 deep) or, on the block axis, `stretch`; `any` cannot use `size`
+  in its calculation. A plain length-percentage basis is substituted into the calculation and a
+  calculation without `size` or just `size` simplifies to a `calc()` or the basis at
+  computed-value time; a keyword basis stays a `SizeKeyword::CalcSize` and resolves in block
+  layout (`lode_layout::block`): `auto` is the available width (or the content's block size), the
+  intrinsic keywords the content measure, `fit-content` the clamp of the available space,
+  `stretch` the containing block height less margins and edges; percentages in the calculation
+  resolve against the property's percentage basis and `size` against the basis. Flex, grid, table
+  and replaced boxes treat the keyword bases as `auto` / none (their own algorithms size them),
+  and `stretch` is invalid as a width basis. `interpolate-size: numeric-only | allow-keywords` is
+  inherited, parsed, computed and serialized. Transitions (`lode_css::transition`, CSS Transitions
+  1 / CSS Box Sizing 4 §7.2, §7.3) interpolate sizing values: a `<length-percentage>` and a sizing
+  keyword (`auto`, `min-content`, `max-content`, `fit-content`; `stretch` on the block axis) go
+  through `calc-size()` when the after-change style has `interpolate-size: allow-keywords`, while
+  `numeric-only` keeps them discrete (a half-way flip with `transition-behavior: allow-discrete`).
+  A `calc-size()` interpolates with a `<length-percentage>` or a compatible keyword /
+  `calc-size()` regardless of `interpolate-size`, and different keywords never interpolate.
+  Preparation folds a nested basis into the outer calculation and substitutes a length basis as
+  `any` or a de-percentified percentage basis as `100%`; the linear calculations then interpolate
+  and the result is a `calc-size()` in the non-`any` basis (or `any`). **Not supported:**
+  transitions with a bounded or `round()`-like calculation or with `fit-content()` /
+  `stretch()` keyword values (discrete), `calc-size()` in `flex-basis`, in grid tracks and in
+  other length properties. Caps: nesting 8, the usual 16-level and 64-term calculation limits;
+  values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`
@@ -1803,6 +1814,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   drop-shadow deviation capped at 100 px, drop-shadow offsets at 10 000 px, only the first 8 `blur()` /
   `drop-shadow()` functions of a chain are applied, a surface over 2^24 pixels paints nothing, groups nest
   at most 32 deep with the other offscreen groups; `calc()` is not accepted for percentages or angles.
+- `backdrop-filter` (Filter Effects 2 §3): **Implemented** (not inherited). `none |
+  <filter-function>+` with the same functions and limits as `filter` (`blur()`,
+  `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`,
+  `saturate()`, `sepia()` and `drop-shadow()`, at most 32 functions; `url()` is invalid). A
+  box with `backdrop-filter` other than `none` is a stacking context, a containing block for
+  `absolute` and `fixed` descendants and a backdrop root: it paints into one offscreen group
+  whose surface is first filled inside its border box (clipped by an anti-aliased mask of
+  `border-radius`) with the parent backdrop behind it run through the filter functions, then
+  its own background, border and content paint over that result (Filter Effects 2). Spatial
+  functions sample the backdrop image with the mirror edge mode at the border box (a part of
+  the border box cut away by an outer clip is clamped to the available edge). The group's
+  `opacity` (folded into the group instead of a separate layer) fades the filtered backdrop
+  too; clips outside the group apply to the result and the backdrop is read only inside them.
+  A descendant's `backdrop-filter` samples the group's surface, not the page behind it. Hit
+  testing is unaffected. **Limits:** blur and drop-shadow deviation capped at 100 px,
+  drop-shadow offsets at 10 000 px, only the first 8 `blur()` / `drop-shadow()` functions of
+  a chain are applied (like `filter`). **Deviations:** the box's own `transform`, `mask`,
+  `clip-path`, `filter` and `mix-blend-mode` apply to its own content and not to the filtered
+  backdrop, which is read in the box's untransformed coordinates; a group that does not fit
+  the layer limits (32 nested surfaces, 2^27 live pixels) paints its content without the
+  backdrop effect; a backdrop over 2^24 pixels, or filter work past 2^27 pixel passes per
+  frame, is left unfiltered.
 - `clip-path` (CSS Masking 1 §5, CSS Shapes 1 §3): **Implemented** for basic shapes (not inherited).
   `none | [<basic-shape> || <geometry-box>]` with `inset(<lp>{1,4} [round <border-radius>]?)`,
   `circle([<radius>]? [at <position>]?)`, `ellipse([<radius>{2}]? [at <position>]?)` and

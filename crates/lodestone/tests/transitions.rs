@@ -1465,3 +1465,59 @@ fn a_frame_script_change_restyles_the_frame_incrementally() {
         assert!(near(px(&v.render(), 10, 50), [0, 0, 255, 255]));
     });
 }
+
+#[test]
+fn markers_hide_only_after_a_discrete_display_transition() {
+    for position in ["inside", "outside"] {
+        for discrete in [true, false] {
+            let behavior = if discrete { " allow-discrete" } else { "" };
+            let mut v = load(
+                &format!(
+                    "<style>li{{margin-left:60px;list-style-position:{position};font-size:30px}}li::marker{{color:red;transition:display 1s{behavior},color 1s linear}}li.hide::marker{{display:none;color:blue}}</style><li id=a>item</li>"
+                ),
+                false,
+            );
+            let start = Instant::now();
+            let has_color = |v: &mut View, r: u8, b: u8| {
+                v.render()
+                    .rgba
+                    .chunks_exact(4)
+                    .any(|p| p[0].abs_diff(r) < 4 && p[1] < 4 && p[2].abs_diff(b) < 4)
+            };
+            v.pump(start);
+            assert!(has_color(&mut v, 255, 0), "{position} initial");
+            set_class(&mut v, "a", "hide");
+            v.pump(start);
+            let mid = v.pump(start + ms(500));
+            assert_eq!(mid.next_wakeup.is_some(), discrete, "{position} wakeup");
+            assert_eq!(has_color(&mut v, 128, 128), discrete, "{position} halfway");
+            assert_eq!(v.pump(start + ms(1100)).next_wakeup, None);
+            assert!(!has_color(&mut v, 0, 255), "{position} hidden");
+        }
+    }
+}
+
+#[test]
+fn generated_text_on_the_first_line_uses_the_running_color() {
+    for which in ["before", "after"] {
+        let mut v = load(
+            &format!(
+                "<style>#a::first-line{{font-size:40px}}#a::{which}{{content:'MMMM';color:red;transition:color 1s linear}}#a.x::{which}{{color:blue}}</style><div id=a></div>"
+            ),
+            false,
+        );
+        let start = Instant::now();
+        v.pump(start);
+        set_class(&mut v, "a", "x");
+        v.pump(start);
+        v.pump(start + ms(500));
+        assert!(
+            v.render()
+                .rgba
+                .chunks_exact(4)
+                .any(|p| p[0].abs_diff(128) < 4 && p[1] < 4 && p[2].abs_diff(128) < 4),
+            "{which}"
+        );
+        assert_eq!(v.pump(start + ms(1100)).next_wakeup, None);
+    }
+}

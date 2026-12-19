@@ -788,6 +788,7 @@ fn calc_size_basis_text(b: &crate::CalcSizeBasis) -> String {
         crate::CalcSizeBasis::MaxContent => "max-content".into(),
         crate::CalcSizeBasis::FitContent => "fit-content".into(),
         crate::CalcSizeBasis::Stretch => "stretch".into(),
+        crate::CalcSizeBasis::Any => "any".into(),
         crate::CalcSizeBasis::Length(v) => lp(v.clone()),
         crate::CalcSizeBasis::CalcSize(c) => calc_size_text(c),
     }
@@ -959,6 +960,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("aspect-ratio", |s, _| text::ratio(s)),
+    ("backdrop-filter", |s, _| images::backdrops(s)),
     ("background-attachment", |s, _| {
         images::background(s, images::Layer::Attachment)
     }),
@@ -2053,6 +2055,7 @@ mod tests {
             ("counter-increment", "none"),
             ("counter-reset", "none"),
             ("counter-set", "none"),
+            ("backdrop-filter", "none"),
             ("filter", "none"),
             ("fit-tolerance", "normal"),
             ("font-feature-settings", "normal"),

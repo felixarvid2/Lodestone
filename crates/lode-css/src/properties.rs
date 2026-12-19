@@ -10,7 +10,7 @@ use crate::calc::SCalc;
 use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
-use crate::filter::{SpecFilter, parse_filter};
+use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
 use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, split_commas};
 use crate::mask;
 use crate::parser::skip_block;
@@ -212,6 +212,7 @@ pub(crate) enum Prop {
     BackgroundPositionX,
     BackgroundPositionY,
     Filter,
+    BackdropFilter,
     MixBlendMode,
     Isolation,
     AspectRatio,
@@ -442,6 +443,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::BackgroundPositionX,
     Prop::BackgroundPositionY,
     Prop::Filter,
+    Prop::BackdropFilter,
     Prop::MixBlendMode,
     Prop::Isolation,
     Prop::AspectRatio,
@@ -692,6 +694,7 @@ pub(crate) enum SpecCalcSizeBasis {
     MaxContent,
     FitContent,
     Stretch,
+    Any,
     Length(Lp),
     CalcSize(Box<SpecCalcSize>),
 }
@@ -739,12 +742,17 @@ fn parse_calc_size(toks: &[Token], block: bool, depth: usize) -> Option<SpecCalc
             "max-content" => SpecCalcSizeBasis::MaxContent,
             "fit-content" => SpecCalcSizeBasis::FitContent,
             "stretch" if block => SpecCalcSizeBasis::Stretch,
+            "any" => SpecCalcSizeBasis::Any,
             _ => SpecCalcSizeBasis::Length(parse_lp(basis_toks, false)?),
         }
     } else {
         SpecCalcSizeBasis::Length(parse_lp(basis_toks, false)?)
     };
     let calc = crate::calc::parse_calc_size_sum(calc_toks)?;
+    // `any` cannot use the `size` keyword in its calculation.
+    if matches!(basis, SpecCalcSizeBasis::Any) && calc.has_size() {
+        return None;
+    }
     Some(SpecCalcSize { basis, calc })
 }
 
@@ -1023,7 +1031,7 @@ pub(crate) enum Value {
     Transform(Vec<SpecFn>),
     /// `transform-origin` (x, y).
     TransformOrigin(Lp, Lp),
-    /// `filter`: empty for `none`.
+    /// `filter` / `backdrop-filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
     /// `mask-mode` layers.
     MaskMode(Vec<crate::MaskMode>),
@@ -2226,6 +2234,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
         "filter" => vec![Prop::Filter],
+        "backdrop-filter" => vec![Prop::BackdropFilter],
         "clip-path" => vec![Prop::ClipPath],
         "mask-image" => vec![Prop::MaskImage],
         "mask-mode" => vec![Prop::MaskMode],
@@ -5502,6 +5511,11 @@ fn parse_specified(
             Value::Transform(parse_transform(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
+        "backdrop-filter" => spec(
+            out,
+            Prop::BackdropFilter,
+            Value::Filter(parse_backdrop_filter(toks)?),
+        ),
         "mask-image" => spec(
             out,
             Prop::MaskImage,

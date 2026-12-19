@@ -736,11 +736,6 @@ impl Page {
         }
     }
 
-    /// The highlight colours of `::selection` rules on `start` and its ancestors.
-    pub(crate) fn highlight_from(&self, start: Option<NodeId>) -> (Color, Option<Color>) {
-        highlight_colors(&self.document, &self.styles, start)
-    }
-
     /// The mark of every fragment of the layout (by order of [`collect_runs`]) for the selection.
     fn compute_marks(&self) -> Vec<Option<TextSelection>> {
         let Some(sel) = crate::interaction::edit_selection(&self.document).or(self.selection)

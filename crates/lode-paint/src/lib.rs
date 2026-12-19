@@ -24,6 +24,16 @@
 //! it spreads the content) and composites the result; clips of ancestors apply to the result.
 //! The group is a stacking context, like a transform group.
 //!
+//! Backdrop filters: a box with `backdrop-filter` other than `none` is wrapped in
+//! `PushBackdropFilter`/`PopBackdropFilter` (outermost of its groups). The rasterizer paints
+//! the group into an offscreen surface whose inside is first filled, in the box's border box
+//! cut by an anti-aliased mask of `border-radius`, with the backdrop of the surface below
+//! run through the filter functions (Filter Effects 2), spatial ones sampling with the mirror
+//! edge mode at the border box; the box's background, border and content then paint over it.
+//! The group's opacity fades the whole result and the surface is
+//! a backdrop root for descendants' backdrop filters; clips outside the group apply to its
+//! result. Hit testing is unaffected.
+//!
 //! Clip paths: a box with a `clip-path` other than `none` is wrapped in
 //! `PushClipPath`/`PopClipPath` (inside its transform group, outside its filter group, so the
 //! filtered result is what is clipped). The rasterizer paints the group into an offscreen
@@ -559,6 +569,28 @@ pub enum DisplayItem {
     /// Ends the innermost open [`DisplayItem::PushFilter`] (groups share one stack, like
     /// [`DisplayItem::PopTransform`]).
     PopFilter,
+    /// Starts a `backdrop-filter` group (Filter Effects 2 §3): an offscreen surface covering
+    /// `bounds` (the content extent and `rect`). Before anything paints into it, the surface is
+    /// filled inside `rect`, clipped to the rounded corners `radii`, with the parent surface
+    /// behind it run through `filters` (the backdrop root image; spatial filters sample it
+    /// with the mirror edge mode at `rect`); everything painted until the matching
+    /// [`DisplayItem::PopBackdropFilter`] then
+    /// paints over that result. `opacity` fades the whole group, filtered backdrop included.
+    /// Clips opened before the group apply to its result (and the backdrop is read only within
+    /// them). The surface is also a backdrop root: a descendant's `backdrop-filter` samples the
+    /// content of this surface, not the page behind it. A group over [`MAX_LAYER_PIXELS`] or
+    /// [`MAX_LAYER_DEPTH`] paints its content straight into the surface below, without the
+    /// backdrop effect; a backdrop over [`MAX_FILTER_PIXELS`], or filter work past
+    /// [`MAX_FILTER_WORK`], leaves the backdrop unfiltered.
+    PushBackdropFilter {
+        bounds: Rect,
+        rect: Rect,
+        radii: CornerRadii,
+        filters: Vec<FilterFunction>,
+        opacity: f32,
+    },
+    /// Ends the innermost open [`DisplayItem::PushBackdropFilter`] (groups share one stack).
+    PopBackdropFilter,
     /// Starts a blend group: everything painted until the matching [`DisplayItem::PopBlend`] is
     /// painted into an offscreen surface (which isolates it, see the module docs) and composited
     /// onto what is behind it with `mode`; `Normal` is a plain isolated group
@@ -983,6 +1015,27 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a backdrop-filter group. Like a filter group it hides the outer clips from the
+    /// items inside (the clip applies to the result); its extent starts with the border box
+    /// `rect`, which the backdrop effect covers even when the box paints nothing.
+    fn push_backdrop_filter(
+        &mut self,
+        rect: Rect,
+        radii: CornerRadii,
+        filters: Vec<FilterFunction>,
+        opacity: f32,
+    ) {
+        self.saved_clips.push(std::mem::take(&mut self.clips));
+        self.open.push((self.items.len(), Extent::of_rect(rect)));
+        self.items.push(DisplayItem::PushBackdropFilter {
+            bounds: Rect::default(),
+            rect,
+            radii,
+            filters,
+            opacity,
+        });
+    }
+
     /// Removes a transform group from the hit list.
     fn drop_hit_group(&mut self, group: Option<(usize, Option<Extent>)>) {
         if let Some((start, _)) = group {
@@ -1056,6 +1109,10 @@ impl ListBuilder {
         }
         let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
         let filter = matches!(self.items.get(idx), Some(DisplayItem::PushFilter { .. }));
+        let backdrop = matches!(
+            self.items.get(idx),
+            Some(DisplayItem::PushBackdropFilter { .. })
+        );
         if matches!(self.items.get(idx), Some(DisplayItem::PushClipPath { .. })) {
             if !matches!(
                 self.items.get(idx),
@@ -1110,7 +1167,7 @@ impl ListBuilder {
         }
         // The hit group, if any: where it starts and the extent of its targets.
         let mut hit_group = None;
-        if transform || filter {
+        if transform || filter || backdrop {
             self.clips = self.saved_clips.pop().unwrap_or_default();
         }
         if transform && self.record_hits {
@@ -1141,6 +1198,30 @@ impl ListBuilder {
                 *bounds = grown.map_or(e.rect(), Extent::rect);
             }
             self.items.push(DisplayItem::PopFilter);
+            if let Some(parent) = self.open.last_mut() {
+                parent.1 = Some(parent.1.map_or(visible, |t| t.union(visible)));
+            }
+            return;
+        }
+        if backdrop {
+            // The group covers its content and its border box; the clips outside limit what it
+            // adds to the parent scope.
+            let Some(e) = extent else {
+                self.items.truncate(idx);
+                return;
+            };
+            let visible = match self.clips.last() {
+                Some(&(_, clip)) => e.intersect(clip),
+                None => Some(e),
+            };
+            let Some(visible) = visible else {
+                self.items.truncate(idx);
+                return;
+            };
+            if let Some(DisplayItem::PushBackdropFilter { bounds, .. }) = self.items.get_mut(idx) {
+                *bounds = e.rect();
+            }
+            self.items.push(DisplayItem::PopBackdropFilter);
             if let Some(parent) = self.open.last_mut() {
                 parent.1 = Some(parent.1.map_or(visible, |t| t.union(visible)));
             }
@@ -1260,6 +1341,7 @@ enum Work<'a> {
     PopLayer,
     PopTransform,
     PopFilter,
+    PopBackdropFilter,
     PopClipPath,
     PopMask,
     PopBlend,
@@ -1269,13 +1351,16 @@ enum Work<'a> {
 /// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, a
 /// `position: fixed` or `sticky` box (CSS Positioned Layout 3 §3.4, §4), or any box with `opacity < 1` or a
 /// `transform` other than `none` (CSS Transforms 1 §3), or a `filter` other than `none`
-/// (Filter Effects 1 §2), or a `clip-path` other than `none` (CSS Masking 1 §5), or `mix-blend-mode` other than `normal` or `isolation: isolate`
-/// (Compositing and Blending 1 §3). Neither of those two is a containing block for positioned
-/// descendants (unlike `filter` and `transform`), so layout is unaffected.
+/// (Filter Effects 1 §2) or a `backdrop-filter` other than `none` (Filter Effects 2 §3), or a
+/// `clip-path` other than `none` (CSS Masking 1 §5), or `mix-blend-mode` other than `normal` or `isolation: isolate`
+/// (Compositing and Blending 1 §3). `clip-path`, `mask`, blending and `isolation` are not
+/// containing blocks for positioned descendants (unlike `filter`, `backdrop-filter` and
+/// `transform`), so layout is unaffected by them.
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     sane_opacity(b.style.opacity) < 1.0
         || !b.style.transform.is_empty()
         || !b.style.filter.is_empty()
+        || !b.style.backdrop_filter.is_empty()
         || b.style.clip_path.is_some()
         || !b.style.mask.is_empty()
         || b.style.mix_blend_mode != lode_css::BlendMode::Normal
@@ -1304,11 +1389,9 @@ fn is_item_container(b: &lode_layout::LayoutBox) -> bool {
     b.style.is_grid_layout() || matches!(b.style.display, Display::Flex | Display::InlineFlex)
 }
 
-/// The box's `filter` chain with `currentcolor` drop shadows resolved to the box's `color`.
-fn resolved_filters(b: &lode_layout::LayoutBox) -> Vec<FilterFunction> {
-    b.style
-        .filter
-        .iter()
+/// A filter chain with `currentcolor` drop shadows resolved to the box's `color`.
+fn resolved_filters(list: &[FilterFunction], own_color: Color) -> Vec<FilterFunction> {
+    list.iter()
         .map(|f| match *f {
             FilterFunction::DropShadow {
                 offset_x,
@@ -1319,7 +1402,7 @@ fn resolved_filters(b: &lode_layout::LayoutBox) -> Vec<FilterFunction> {
                 offset_x,
                 offset_y,
                 blur,
-                color: Some(color.unwrap_or(b.style.color)),
+                color: Some(color.unwrap_or(own_color)),
             },
             other => other,
         })
@@ -1778,9 +1861,11 @@ fn build_lists(
                         None => continue,
                     }
                 };
+                let has_backdrop = !b.style.backdrop_filter.is_empty();
                 let grouped = opacity < 1.0
                     || matrix.is_some()
                     || !b.style.filter.is_empty()
+                    || has_backdrop
                     || clip_shape.is_some()
                     || mask.is_some();
                 // A fixed box is placed relative to the viewport: its whole subtree, outside every
@@ -1795,17 +1880,29 @@ fn build_lists(
                     out.fixed_blocked += 1;
                     stack.push(Work::PopFixed);
                 }
-                if !b.style.transform.is_empty() || !b.style.filter.is_empty() {
+                if !b.style.transform.is_empty() || !b.style.filter.is_empty() || has_backdrop {
                     out.no_fixed += 1;
                     out.fixed_blocked += 1;
                     stack.push(Work::EndNoFixed);
+                }
+                // The backdrop group is outermost of the box's own groups: it reads the
+                // backdrop behind the box (before anything of the box paints) and holds the
+                // filtered result under the box's background, border and content. Its opacity
+                // is applied when the group composites, so the filtered backdrop fades too.
+                if has_backdrop {
+                    let rect = d.border_box();
+                    let radii =
+                        CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
+                    let filters = resolved_filters(&b.style.backdrop_filter, b.style.color);
+                    out.push_backdrop_filter(rect, radii, filters, opacity);
+                    stack.push(Work::PopBackdropFilter);
                 }
                 let mode = b.style.mix_blend_mode;
                 if mode != lode_css::BlendMode::Normal || (b.style.isolate && !grouped) {
                     out.push_blend(mode);
                     stack.push(Work::PopBlend);
                 }
-                if opacity < 1.0 {
+                if opacity < 1.0 && !has_backdrop {
                     out.push_layer(opacity);
                     stack.push(Work::PopLayer);
                 }
@@ -1828,7 +1925,7 @@ fn build_lists(
                 // The filter is innermost: it runs in the box's own coordinates, before the
                 // transform moves the result and the opacity fades it (Filter Effects 1 §2).
                 if !b.style.filter.is_empty() {
-                    out.push_filter(resolved_filters(b));
+                    out.push_filter(resolved_filters(&b.style.filter, b.style.color));
                     stack.push(Work::PopFilter);
                 }
                 paint_head(
@@ -1961,6 +2058,7 @@ fn build_lists(
             Work::PopLayer
             | Work::PopTransform
             | Work::PopFilter
+            | Work::PopBackdropFilter
             | Work::PopClipPath
             | Work::PopMask
             | Work::PopBlend => out.pop_group(),
@@ -4988,6 +5086,186 @@ impl LayerStack {
         Some(rect)
     }
 
+    /// Opens a backdrop-filter group (see [`DisplayItem::PushBackdropFilter`]): allocates its
+    /// surface covering `bounds` inside the surface below and the clip, fills it inside `rect`
+    /// (clipped to `radii`) with the parent backdrop run through `filters`, and returns
+    /// whether a surface was opened. When the surface does not fit the layer caps the content
+    /// is painted straight into the surface below with `opacity` and no backdrop effect.
+    #[allow(clippy::too_many_arguments)]
+    fn push_backdrop_filter(
+        &mut self,
+        main: &mut Pixmap,
+        bounds: Rect,
+        rect: Rect,
+        radii: &CornerRadii,
+        filters: &[FilterFunction],
+        opacity: f32,
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+    ) {
+        if self.skipping > 0 {
+            self.skip();
+            return;
+        }
+        let finite = |r: Rect| [r.x, r.y, r.width, r.height].iter().all(|v| v.is_finite());
+        if !finite(bounds) || !finite(rect) {
+            self.skip();
+            return;
+        }
+        let opacity = sane_opacity(opacity);
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        let dx = |v: f32| ((v - scroll.0) * scale).clamp(-1e9, 1e9);
+        let dy = |v: f32| ((v - scroll.1) * scale).clamp(-1e9, 1e9);
+        let (x0, y0, x1, y1) = (
+            (dx(bounds.x).floor() as i32).max(px0),
+            (dy(bounds.y).floor() as i32).max(py0),
+            (dx(bounds.x + bounds.width).ceil() as i32).min(px1),
+            (dy(bounds.y + bounds.height).ceil() as i32).min(py1),
+        );
+        if x1 <= x0 || y1 <= y0 {
+            self.skip();
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        let Some(mut pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
+            self.groups.push(Group::Flat(self.flat));
+            self.flat *= opacity;
+            return;
+        };
+        let snap = Snap { scale, scroll };
+        let snapped = snap.rect(rect);
+        let d = DRect::from_doc(
+            snapped.x,
+            snapped.y,
+            snapped.x + snapped.width,
+            snapped.y + snapped.height,
+            scale,
+            scroll,
+        );
+        let group = IRect { x0, y0, x1, y1 };
+        if let Some(v) = d.clipped(group) {
+            let region = IRect {
+                x0: (v.x0.floor() as i32).clamp(x0, x1),
+                y0: (v.y0.floor() as i32).clamp(y0, y1),
+                x1: (v.x1.ceil() as i32).clamp(x0, x1),
+                y1: (v.y1.ceil() as i32).clamp(y0, y1),
+            };
+            if !region.is_empty() {
+                let (sw, sh) = (
+                    (region.x1 - region.x0) as u32,
+                    (region.y1 - region.y0) as u32,
+                );
+                let sample_pixels = u64::from(sw) * u64::from(sh);
+                let work = sample_pixels.saturating_mul(filter::passes(filters));
+                let budget = sample_pixels <= MAX_FILTER_PIXELS
+                    && self.filter_work.saturating_add(work) <= MAX_FILTER_WORK;
+                if budget
+                    && let Some(mut temp) = Pixmap::new(sw, sh)
+                    && let Some(path) = rounded_rect_path(snapped, radii)
+                {
+                    // Copy the parent backdrop into `temp`, row by row.
+                    let copied = {
+                        let (pox, poy) = match self.surfaces.last() {
+                            Some(s) => (s.ox, s.oy),
+                            None => (0, 0),
+                        };
+                        let (tw, parent) = match self.surfaces.last() {
+                            Some(s) => (s.pm.width(), s.pm.data()),
+                            None => (main.width(), main.data()),
+                        };
+                        let (prx, pry) = (region.x0 - pox, region.y0 - poy);
+                        let row_bytes = sw as usize * 4;
+                        let ok = prx >= 0
+                            && pry >= 0
+                            && (prx as usize + sw as usize) <= tw as usize
+                            && (pry as usize + sh as usize) <= parent.len() / (tw as usize * 4);
+                        if ok {
+                            for row in 0..sh as usize {
+                                let src = ((pry as usize + row) * tw as usize + prx as usize) * 4;
+                                let dst = row * row_bytes;
+                                temp.data_mut()[dst..dst + row_bytes]
+                                    .copy_from_slice(&parent[src..src + row_bytes]);
+                            }
+                        }
+                        ok
+                    };
+                    if copied {
+                        // Filter Effects 2 §3: the backdrop image is the border box,
+                        // sampled with the mirror edge mode. A tile clipped by an outer
+                        // clip has the border box's missing pixels clamped to its edge.
+                        let bb = d.rounded();
+                        let mirror = [
+                            (
+                                (bb.x0 as i64 - i64::from(region.x0)).min(0),
+                                (bb.x1 as i64 - i64::from(region.x0)).max(i64::from(sw)),
+                            ),
+                            (
+                                (bb.y0 as i64 - i64::from(region.y0)).min(0),
+                                (bb.y1 as i64 - i64::from(region.y0)).max(i64::from(sh)),
+                            ),
+                        ];
+                        filter::apply_backdrop(&mut temp, filters, scale, mirror);
+                        if let Some(mut mask) = Mask::new(sw, sh) {
+                            let ts = Transform::from_scale(scale, scale)
+                                .pre_translate(-scroll.0, -scroll.1)
+                                .post_translate(-(region.x0 as f32), -(region.y0 as f32));
+                            mask.fill_path(&path, FillRule::Winding, true, ts);
+                            for (px, &m) in temp.data_mut().chunks_exact_mut(4).zip(mask.data()) {
+                                match m {
+                                    255 => {}
+                                    0 => px.copy_from_slice(&[0; 4]),
+                                    m => {
+                                        for c in px.iter_mut() {
+                                            *c = ((u32::from(*c) * u32::from(m) + 127) / 255) as u8;
+                                        }
+                                    }
+                                }
+                            }
+                            pm.draw_pixmap(
+                                region.x0 - x0,
+                                region.y0 - y0,
+                                temp.as_ref(),
+                                &tiny_skia::PixmapPaint::default(),
+                                Transform::identity(),
+                                None,
+                            );
+                            self.filter_work += work;
+                        }
+                    }
+                }
+            }
+        }
+        self.live_pixels += pixels;
+        self.surfaces.push(Surface {
+            pm,
+            ox: x0,
+            oy: y0,
+            opacity,
+            composite: None,
+            filter: None,
+            blend: tiny_skia::BlendMode::SourceOver,
+            clip_path: None,
+            mask: None,
+        });
+        self.groups.push(Group::Layer);
+    }
+
     /// The visible region to go back to when the innermost group closes, if it is a transform
     /// group that has a surface.
     fn view_to_restore(&self) -> Option<[f32; 4]> {
@@ -6253,6 +6531,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopFixed
         | DisplayItem::PushFilter { .. }
         | DisplayItem::PopFilter
+        | DisplayItem::PushBackdropFilter { .. }
+        | DisplayItem::PopBackdropFilter
         | DisplayItem::PushBlend { .. }
         | DisplayItem::PopBlend
         | DisplayItem::PushClipPath { .. }
@@ -6346,6 +6626,13 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
                 }
                 depth += 1;
             }
+            DisplayItem::PushBackdropFilter { bounds, .. } => {
+                if depth == 0 {
+                    start = i;
+                    extent = (bounds.y, bounds.y + bounds.height);
+                }
+                depth += 1;
+            }
             // A fixed group sits at its place in the viewport, wherever the page is scrolled to:
             // its items are always visited (the rasterizer culls them against the viewport).
             DisplayItem::PushFixed => {
@@ -6355,7 +6642,10 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
                 }
                 depth += 1;
             }
-            DisplayItem::PopTransform | DisplayItem::PopFilter | DisplayItem::PopFixed
+            DisplayItem::PopTransform
+            | DisplayItem::PopFilter
+            | DisplayItem::PopBackdropFilter
+            | DisplayItem::PopFixed
                 if depth > 0 =>
             {
                 depth -= 1;
@@ -6718,6 +7008,7 @@ fn rasterize_inner(
             DisplayItem::PopLayer
             | DisplayItem::PopTransform
             | DisplayItem::PopFilter
+            | DisplayItem::PopBackdropFilter
             | DisplayItem::PopClipPath
             | DisplayItem::PopMask
             | DisplayItem::PopBlend => {
@@ -6742,6 +7033,27 @@ fn rasterize_inner(
                     vx1 = r.x1 as f32 / scale + sx;
                     vy1 = r.y1 as f32 / scale + sy;
                 }
+                continue;
+            }
+            DisplayItem::PushBackdropFilter {
+                bounds,
+                rect,
+                radii,
+                filters,
+                opacity,
+            } => {
+                let clip = clips.current(layers.surfaces.len());
+                layers.push_backdrop_filter(
+                    &mut pm,
+                    *bounds,
+                    *rect,
+                    radii,
+                    filters,
+                    *opacity,
+                    scale,
+                    (sx, sy),
+                    clip,
+                );
                 continue;
             }
             DisplayItem::PushFilter { bounds, filters } => {
@@ -6808,6 +7120,8 @@ fn rasterize_inner(
             | DisplayItem::PopFixed
             | DisplayItem::PushFilter { .. }
             | DisplayItem::PopFilter
+            | DisplayItem::PushBackdropFilter { .. }
+            | DisplayItem::PopBackdropFilter
             | DisplayItem::PushBlend { .. }
             | DisplayItem::PopBlend
             | DisplayItem::PushClipPath { .. }
@@ -7530,6 +7844,8 @@ mod tests {
                 DisplayItem::PopFixed => "popfixed".into(),
                 DisplayItem::PushFilter { .. } => "pushfilter".into(),
                 DisplayItem::PopFilter => "popfilter".into(),
+                DisplayItem::PushBackdropFilter { .. } => "pushbackdropfilter".into(),
+                DisplayItem::PopBackdropFilter => "popbackdropfilter".into(),
                 DisplayItem::PushBlend { .. } => "pushblend".into(),
                 DisplayItem::PopBlend => "popblend".into(),
                 DisplayItem::PushClipPath { .. } => "pushclippath".into(),

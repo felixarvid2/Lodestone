@@ -243,8 +243,6 @@ pub(crate) struct ScriptHost {
     /// Whether the page's CSP lets event handler content attributes compile (set when the parse
     /// is over, when the whole document is known).
     inline_ok: bool,
-    /// A canceled `keydown` swallows the text that comes with the key until its `keyup`.
-    pub(crate) text_suppressed: bool,
     /// `load` was dispatched.
     pub(crate) load_fired: bool,
 }
@@ -419,7 +417,6 @@ impl ScriptHost {
             blocked_reported: false,
             limit_noted: false,
             inline_ok: true,
-            text_suppressed: false,
             load_fired: false,
         }
     }

@@ -579,7 +579,7 @@ Networking, the JavaScript foundation, Ferrite integration and public API breaks
   shifted alpha for `drop-shadow`) and composites it. Layout makes a filtered box the containing block of
   absolute and fixed descendants. Caps: blur 100 px, drop-shadow offset 10 000 px, 8 blur-like functions
   per chain, 2^24 surface pixels (all in SECURITY_MODEL.md). `HitMap` records no filter items (filters do
-  not move content). Not supported: `url()` filters, `calc()` percentages / angles, `backdrop-filter`.
+  not move content). Not supported: `url()` filters, `calc()` percentages / angles (`backdrop-filter` is a separate task).
 - [x] `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
   Done: `mix-blend-mode` (all 16 modes, mapped to tiny-skia; `plus-lighter` is invalid) and
   `isolation: auto | isolate` in `lode-css` (not inherited, `@supports` true). Such a box is a
@@ -671,7 +671,8 @@ Networking, the JavaScript foundation, Ferrite integration and public API breaks
   Done: `PseudoElement::Marker` (selector `::marker`, double colon only; `:marker`, `::marker::before`
   and pseudo-classes on it are invalid), cascaded for `display: list-item` elements with only
   `color`, `font-*`, `white-space`, `text-transform`, `letter-spacing`, `content` and custom
-  properties (`cascade::MARKER_PROPS`). `content: none` now computes to an empty list (no box for
+  properties (`cascade::MARKER_PROPS`). Part 17 adds a narrow `display: none` exception
+  for hiding a marker. Other display values remain ignored. `content: none` now computes to an empty list (no box for
   `::before` / `::after`, no marker for `::marker`); `box_gen::marker_for` renders string and
   counter content at the item, before its children. Outside markers honour colour and font only
   (no `white-space` / `text-transform` / `letter-spacing` / `word-spacing`); `direction` and
@@ -2495,8 +2496,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   also judges its initiator (cross-site or opaque: no cookies), a cross-site top-level `POST`
   withholds Lax cookies (`SiteContext::CrossSiteUnsafeNavigation`), and a key on a frame
   element a script focused is not a user activation (`Page::user_frame_focus`).
-  Tests: `form_frames.rs`, `form_targets.rs`. Remaining: editing, toggling, reset and labels
-  inside frame documents; file selections in frame forms; user activation for script
+  Tests: `form_frames.rs`, `form_targets.rs`. Editing, toggling, reset and labels now work
+  inside frame documents. Remaining: file selections in frame forms; user activation for script
   submissions in frames (#417's mechanism is not consulted: a click handler's `requestSubmit()`
   is treated as unactivated, so `allow-top-navigation-by-user-activation` does not reach the
   view from it); a script submission into an ancestor frame by name or `_parent` from a
@@ -2641,8 +2642,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   module map, cycles, and import maps. Tests for load order, cycles and errors.
   Done: `WebModuleLoader` in `lode-js` and the graph fetcher in
   `lodestone/src/script_modules.rs`, tests in `tests/script_modules.rs`. See `docs/design/JS_GATE.md`.
-- [ ] (claude session) Frames and security: a separate script context per iframe document with
-  same-origin `contentWindow`/`contentDocument`/`parent`/`top` access and cross-origin blocking,
+- [x] (claude session) Frames and security: a separate script context per iframe document with
+  isolated `contentWindow`/`parent`/`top` proxies and cross-origin blocking under D18,
   `sandbox` without `allow-scripts` disables scripting, `postMessage` with origin checks, and
   `javascript:` URLs (blocked or run under CSP, decided and documented). Update the threat model in
   `docs/SECURITY_MODEL.md` and review the change with the `ferrite-security` checklist. Tests.
@@ -2653,9 +2654,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Input events inside frames: mouse, key and focus events in the frame document's own context
   with frame-viewport coordinates, nothing to the page (`lodestone/src/dom_events.rs`,
   `tests/iframe_input.rs`).
-  Open: form controls inside frames (no toggling, editing or submission there), scroll keys in a
-  frame document focused without a focused element; synchronous same-origin access is not
-  planned (D18).
+  Done: frame-local control edits, cancellation, selection, toggles, labels, reset and
+  submission via the existing form and navigation policies. Scroll keys follow the focused
+  frame document even on a background click. See `iframe_input.rs`, `form_frames.rs` and the
+  frame input review in `SECURITY_MODEL.md`. Synchronous cross-realm DOM access remains
+  outside the design (D18).
 - [x] (claude session) Add the `lode-fuzz` script target of part 20 to the libFuzzer list in
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
   Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable
@@ -2769,7 +2772,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   container query), the parent's after-change value for inherited properties (no restart each
   frame under an animating parent), a `TransitionEvent` interface, and transition styles in the
   relayout and restyle fuzzers (which found a missed own-dirty root, now fixed).
-- [ ] (claude session) Transitions follow-ups: transitions in frame documents and on
+- [x] (claude session) Transitions follow-ups: transitions in frame documents and on
   pseudo-elements, `@starting-style` and `display` with `allow-discrete`. A test for a
   container query that flips during a transition (the settle path has none). Removed elements
   past the 65 536 noted per update can transition from their old style when they come back.
@@ -2796,9 +2799,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   to `::marker`; the per-element cap applies to each box and the document cap counts them;
   generated boxes in the restyle and relayout fuzzers.
   `@starting-style` and `content-visibility` with `allow-discrete`: done under the separate
-  `@starting-style` item. Remaining: a `::marker` set to `display: none` is not kept
-  rendered by a `display` transition with `allow-discrete`, and the `::first-line` style of a
-  box is not animated. (Elements inside a `display: none` subtree that is shown have no before-change
+  `@starting-style` item. Done: `::marker` stays visible
+  through a discrete transition to `display: none`. Generated text on the first line uses
+  the same animated values as the rest of the box. Pixel tests in `transitions.rs` cover
+  both marker positions and both generated boxes. (Elements inside a `display: none` subtree
+  that is shown have no before-change
   style and start from their starting styles: done under the `@starting-style` follow-ups.)
   Done (claude session, transitions follow-ups 2): a transition cancelled or reversed by a style
   change outside a frame (a resize, whose rendering update and full restyle run outside
@@ -2924,15 +2929,16 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   ancestor sits above a same-origin parent. See `an_opaque_ancestor_above_a_same_origin_parent_still_counts`
   and `a_sandboxed_frames_own_frames_are_cross_origin_to_it` in `iframes_resources.rs`,
   the CSP fuzz target and `docs/SECURITY_MODEL.md`.
-- [ ] (claude session) Review `X-Frame-Options: SAMEORIGIN` for chains of HTTP(S)
-  documents with different tuple origins. With A embedding B embedding B, Chromium 156
-  refuses the innermost B. Lodestone currently checks the immediate parent's origin and
-  rejects opaque ancestors at any depth. Keep enforced `frame-ancestors` precedence.
+- [x] (claude session) Review `X-Frame-Options: SAMEORIGIN` for chains of HTTP(S)
+  documents with different tuple origins. As in Chromium 156, A embedding B embedding B
+  blocks the innermost B. Compare every ancestor to the final response origin, preserving
+  enforced `frame-ancestors` precedence. Tested with distinct hosts and ports in
+  `iframes_resources.rs` in immediate and deferred modes.
 - [x] (claude session) `blob:` and CSSOM in frames: CSSOM `cssRules` of link sheets in frame
   documents (a sheet cache per frame, with the frame's own origin), `blob:` images in frames from
   the frame's own store, and `blob:` images that do not taint a canvas of the same document.
-- [ ] (claude session) `blob:` follow-ups: `blob:` for scripts, stylesheets, fonts, frames and
-  workers (each with its own origin and CSP check), and `Blob` request bodies for `fetch` and XHR.
+- [x] (claude session) `blob:` follow-ups: `blob:` for scripts, stylesheets, fonts and frames
+  (each with its own origin and CSP check), and `Blob` request bodies for `fetch` and XHR.
   From the review of the frame work: the comment on `FrameSheets.base` goes stale when a
   frame's `<base>` changes, and image fetches can start again after `View::stop`.
   Done (claude session): `Blob`/`File` request bodies were already in place (type default,
@@ -2957,13 +2963,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   transport: nothing to do, no document there has a tuple origin (`load_html` is opaque,
   `file:` origins are opaque, `http(s)` needs the fetcher), so no `blob:` URL can exist there
   (the old note that sheets, fonts and images work there was wrong); a test pins it.
-  Remaining: `blob:` workers, blocked: the engine has no `Worker` (no dedicated, module or
-  shared workers, no `importScripts`, no `worker-src` in the CSP parser), so workers come
-  first as a feature of their own. When they exist, a `blob:` worker should resolve in the
-  creator's own store only, take the creator's origin (opaque stays opaque) and inherit its
-  CSP, be checked under `worker-src` -> `child-src` -> `script-src` -> `default-src` with
-  `blob:` only by an explicit scheme source, and fire an error event (no run) for a revoked,
-  foreign or forged URL. Frame navigation to `blob:` by a link or form (claude session):
+  Workers remain excluded from part 17 by scope decision. See the separate engine task
+  in part 18. Frame navigation to `blob:` by a link or form (claude session):
   done. A frame navigation records the document that started it (the page, or the frame
   document whose link or form it is). A link with a frame `target`, a link inside the frame
   and a `GET` form into a frame resolve the URL when the navigation starts, in that
@@ -3132,6 +3133,14 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 
 ## Engine work, part 18 (Claude sessions)
 
+- [ ] (claude session) Worker support and `blob:` workers (separate from part 17).
+  The execution, lifetime and isolation proposal is in `docs/design/DEDICATED_WORKERS.md`. The engine
+  currently has no dedicated, module or shared workers, `importScripts` or CSP `worker-src`.
+  Resolve a `blob:` worker only in its creator's store, preserve the creator's origin
+  (opaque stays opaque) and inherit its CSP. Apply `worker-src` -> `child-src` ->
+  `script-src` -> `default-src` with `blob:` only by explicit scheme source. Test a
+  revoked, foreign or forged URL firing an error event without running any code.
+
 - [x] (claude session) Release node wrappers retained after an uncaught exception
   crosses a JavaScript call frame in Boa 0.22. See the pin test in `JS_GATE.md`.
   Verify stack cleanup in the engine before taking a fix. Preserve global
@@ -3194,14 +3203,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   the first run and the end of the last), and a run that is blank but for computed generated text
   when its new text is not blank. `View::debug_check_incremental_layout` compares the display list
   scrolled by the kept scroll offsets, and the relayout fuzzer scrolls.
-  Open: reusing a moved container at a new position exactly (needs containers laid out in their
-  own frame, which changes full layouts), other containers with floats (a scroll container below
-  an entry's root, a float after an anonymous block, floats entering a container), marker images
-  and `flow-root list-item` in the container cache, `inline-block`s holding blocks or atomic
-  inlines, form controls, emphasis marks, text shadows, `counter-reset` on an inline element's
-  pseudo-element, a container's own `::before`/`::after` that is not inline text (a block, an
-  inline box) or blank where the kept box has no anonymous block, and in box generation a
-  container with a list item child kept whole.
+  Self-contained containers use local coordinates in full and cached layout, so a first
+  move to a new y reuses their geometry. A formatting context can be reused beside a float
+  at the same available width. Box generation also checks boxed inline pseudo-elements,
+  inline pseudo-element counter resets and blank generated text without an anonymous block.
+  Open: nested scroll contexts and floats in a single entry, a float after an anonymous
+  block, floats entering an ordinary container, marker images and `flow-root list-item`,
+  `inline-block`s holding blocks or atomic inlines, form controls, emphasis marks, text
+  shadows, and keeping a container with a generated block or list item child whole in
+  box generation.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.
@@ -4350,9 +4360,8 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   pending at the build is part of the document's first styles: the transition records,
   running transitions, events and before-change styles of the build are dropped, the styles
   are computed again with the new sheets and a starting style applies (tests in
-  `async_stylesheets.rs`). A `::before` / `::after` box set to
-  `display: none` is now kept rendered by `allow-discrete` (see the transitions item; not
-  `::marker`). Fixed (transitions follow-ups 2): a hide with `display`
+  `async_stylesheets.rs`). A `::before` / `::after` / `::marker` box set to
+  `display: none` is now kept rendered by `allow-discrete` (see the transitions item). Fixed (transitions follow-ups 2): a hide with `display`
   and `allow-discrete` reversed half way by a viewport resize snapped to its end. No
   before-change style was lost: the resize styles outside a pump (no `now`), where a reversed
   transition was measured as not started, so its shortened duration was zero; it is now
@@ -4368,21 +4377,47 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   keyword bases and `stretch` (block axis) stay `SizeKeyword::CalcSize` and resolve in block
   layout; nested bases to depth 8. Tests in `lode-css/tests/calc_size.rs` and
   `lodestone/tests/calc_size.rs`.
-- [ ] (after: calc-size) Transitions to and from sizing keywords via `calc-size()`
+- [x] (after: calc-size) Transitions to and from sizing keywords via `calc-size()`
   With `interpolate-size: allow-keywords`, transitions between a length and `auto`,
   `min-content`, `max-content` or `fit-content` interpolate through `calc-size()`
   (`lodestone/src/transitions.rs`). Tests for the used size half-way through, and that
   `numeric-only` keeps the discrete jump.
-- [ ] (tag: backdrop) `backdrop-filter` with the colour filter functions
+  Done: sizing transitions of `width`, `height`, `min-*` and `max-*` read and write the
+  keyword (`AnimSize` in `lode-css/src/transition.rs`), prepare `calc-size()` values for
+  interpolation (nested bases folded, length bases `any`, percentage bases `100%`
+  de-percentified), and interpolate calculations linearly; `allow-keywords` comes from the
+  after-change style and is kept for the run, `numeric-only` stays discrete; `calc-size(any,
+  <calc>)` is accepted. Unit tests in `lode-css` (`transition.rs`, `tests/calc_size.rs`) and
+  end-to-end tests in `lodestone/tests/calc_size.rs` check the used width and height half
+  way through, `min-` / `max-`, and the discrete jump. Not supported: bounded or
+  `round()`-like calculations (discrete) and `fit-content()` / `stretch()` keyword values.
+- [x] (tag: backdrop) `backdrop-filter` with the colour filter functions
   Parse `backdrop-filter`; it creates a stacking context and a backdrop root (Filter Effects 2).
   The area behind the border box (clipped by `border-radius`) is filtered before the element
   paints, with the per-pixel functions `filter` supports (`grayscale()`, `brightness()`,
   `contrast()`, `invert()`, `sepia()`, `saturate()`, `hue-rotate()`, `opacity()`). Pixel tests for
   `grayscale()` behind a translucent box, and that `none` changes nothing.
-- [ ] (after: backdrop) `backdrop-filter`: `blur()` and `drop-shadow()`
+  Done: `backdrop-filter` (none or 1..32 colour functions, inherited via `inherit`, computed and
+  serialized; `blur()`, `drop-shadow()` and `url()` are invalid until the spatial task); the box is
+  a stacking context, a containing block for `absolute` / `fixed` descendants and an offscreen
+  backdrop root painted as a group: the parent backdrop behind its border box is copied, filtered
+  and clipped by `border-radius` before the box's own background and content paint; its `opacity`
+  fades the whole group, hit testing is unaffected, and the backdrop is left unfiltered over
+  2^24 pixels or past the frame's filter work budget. Tests in `lode-css` (`tests/css.rs`,
+  `computed_value/specified.rs`) and `lodestone/tests/backdrop_filter.rs`.
+- [x] (after: backdrop) `backdrop-filter`: `blur()` and `drop-shadow()`
   The spatial filter functions in `backdrop-filter`, sampling the backdrop with the edge mode the
   spec gives (mirror at the border box). Pixel tests for `blur()` behind a translucent box and a
   list of functions.
+  Done: `backdrop-filter` accepts `blur()` and `drop-shadow()` with the same caps and computed
+  form as `filter` (still no `url()`); the backdrop image is sampled with the mirror edge
+  mode at the border box (whole-sample mirror, a tile clipped by an outer clip clamped to its
+  edge): `blur()` blurs the premultiplied backdrop and `drop-shadow()` blurs the alpha before
+  offsetting, both through box passes with prefix-sum windows (linear in the pixels, never
+  quadratic in the radius). Tests in `lode-css` (`tests/css.rs`, `computed_value/specified.rs`),
+  `lode-paint` (`filter_tests.rs`) and `lodestone/tests/backdrop_filter.rs` (blur behind a
+  translucent box, mirror at the border box, a list of functions, drop-shadow and hostile
+  values).
 - [ ] `background-blend-mode` (all sixteen separable and non-separable modes): each background
   layer blends with the layers below it and the background colour, never with content behind the
   element. Pixel tests for `multiply`, `screen`, `difference` and `luminosity` against known

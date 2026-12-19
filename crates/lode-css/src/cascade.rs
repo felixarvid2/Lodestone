@@ -1320,6 +1320,15 @@ fn resolve_calc_size_value(
             CalcSizeBasis::MaxContent => (LengthPercentageAuto::Auto, SizeKeyword::MaxContent),
             CalcSizeBasis::FitContent => (LengthPercentageAuto::Auto, SizeKeyword::FitContent),
             CalcSizeBasis::Stretch => (LengthPercentageAuto::Auto, SizeKeyword::Stretch),
+            // `calc-size(any, size)` is rejected at parse time and no transition produces
+            // it: keep it as a `calc-size()` (it resolves with a zero basis).
+            CalcSizeBasis::Any => (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::CalcSize(Arc::new(CalcSize {
+                    basis: CalcSizeBasis::Any,
+                    calc: spec.calc.clone(),
+                })),
+            ),
             CalcSizeBasis::Length(l) => (length_to_lpa(l), SizeKeyword::None),
             CalcSizeBasis::CalcSize(inner) => {
                 (LengthPercentageAuto::Auto, SizeKeyword::CalcSize(inner))
@@ -1395,6 +1404,16 @@ fn resolve_calc_size(spec: &SpecCalcSize, ctx: &Ctx) -> (LengthPercentageAuto, S
         SpecCalcSizeBasis::MaxContent => resolve_calc_size_kw(spec, CalcSizeBasis::MaxContent, ctx),
         SpecCalcSizeBasis::FitContent => resolve_calc_size_kw(spec, CalcSizeBasis::FitContent, ctx),
         SpecCalcSizeBasis::Stretch => resolve_calc_size_kw(spec, CalcSizeBasis::Stretch, ctx),
+        SpecCalcSizeBasis::Any => {
+            let calc = resolve_units_scalc(&spec.calc, ctx);
+            (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::CalcSize(Arc::new(CalcSize {
+                    basis: CalcSizeBasis::Any,
+                    calc,
+                })),
+            )
+        }
     }
 }
 
@@ -3286,31 +3305,38 @@ fn compute_element_into(
             Act::Value(Value::AspectRatio(Some(r), auto)) => (Some(r.value), *auto, r.terms),
             Act::Initial | Act::Value(_) => (None, false, [0.0, 1.0]),
         };
+    let resolve_filters = |list: &[SpecFilter]| {
+        let px = |l: &Lp| match l {
+            Lp::Len(l) => l.resolve(&ctx),
+            Lp::Percent(_) => 0.0,
+            Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+        };
+        let own_color = s.color;
+        list.iter()
+            .map(|f| match f {
+                SpecFilter::Plain(f) => *f,
+                SpecFilter::Blur(b) => FilterFunction::Blur(clamp_non_negative(px(b))),
+                SpecFilter::DropShadow { color, x, y, blur } => FilterFunction::DropShadow {
+                    offset_x: clamp_length(px(x)),
+                    offset_y: clamp_length(px(y)),
+                    blur: clamp_non_negative(px(blur)),
+                    color: match color {
+                        ColorValue::Color(c) => Some(*c),
+                        ColorValue::CurrentColor => None,
+                        c @ ColorValue::Deferred(_) => Some(c.resolve(own_color, dark)),
+                    },
+                },
+            })
+            .collect()
+    };
     s.filter = match act(cascaded, Prop::Filter) {
         Act::Inherit => parent.filter.clone(),
-        Act::Value(Value::Filter(list)) => {
-            let px = |l: &Lp| match l {
-                Lp::Len(l) => l.resolve(&ctx),
-                Lp::Percent(_) => 0.0,
-                Lp::Calc(c) => calc_px(c, &ctx, 0.0),
-            };
-            list.iter()
-                .map(|f| match f {
-                    SpecFilter::Plain(f) => *f,
-                    SpecFilter::Blur(b) => FilterFunction::Blur(clamp_non_negative(px(b))),
-                    SpecFilter::DropShadow { color, x, y, blur } => FilterFunction::DropShadow {
-                        offset_x: clamp_length(px(x)),
-                        offset_y: clamp_length(px(y)),
-                        blur: clamp_non_negative(px(blur)),
-                        color: match color {
-                            ColorValue::Color(c) => Some(*c),
-                            ColorValue::CurrentColor => None,
-                            c @ ColorValue::Deferred(_) => Some(c.resolve(s.color, dark)),
-                        },
-                    },
-                })
-                .collect()
-        }
+        Act::Value(Value::Filter(list)) => resolve_filters(list),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.backdrop_filter = match act(cascaded, Prop::BackdropFilter) {
+        Act::Inherit => parent.backdrop_filter.clone(),
+        Act::Value(Value::Filter(list)) => resolve_filters(list),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
     s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark);
@@ -3434,7 +3460,8 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 26] = [
+const MARKER_PROPS: [Prop; 27] = [
+    Prop::Display,
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -3463,6 +3490,17 @@ const MARKER_PROPS: [Prop; 26] = [
     Prop::TransitionDelay,
     Prop::TransitionBehavior,
 ];
+
+/// A marker can be suppressed but cannot become an arbitrary layout box.
+/// Apply the same restriction to starting styles and ordinary rules.
+fn restrict_marker_display(pc: &mut Cascaded) {
+    if !matches!(
+        act(pc, Prop::Display),
+        Act::Value(Value::Display(Display::None))
+    ) {
+        pc[Prop::Display as usize] = None;
+    }
+}
 
 /// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
@@ -4287,6 +4325,9 @@ fn starting_pseudo(
         spare,
     );
     if let Some(only) = only {
+        if which == PseudoElement::Marker {
+            restrict_marker_display(&mut sc);
+        }
         let mut allowed = spare.take();
         for &p in only {
             allowed[p as usize] = sc[p as usize].take();
@@ -5264,8 +5305,16 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             generated_bytes += cost;
             if let Some(f) = &frame {
-                let (fps, _) =
+                let (mut fps, _) =
                     compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp), fonts);
+                // Layout uses a second style for generated text on the first
+                // line. Apply the same running values without creating a second
+                // transition record or overwriting its after-change values.
+                if let Some(values) = anim.and_then(|a| a.get_pseudo(el, which)) {
+                    for (prop, value) in values {
+                        crate::transition::write(&mut fps, *prop, value);
+                    }
+                }
                 out.set_first_line_pseudo(el, which, fps);
             }
             let starting = starting_pseudo(
@@ -5322,6 +5371,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &mut *spare,
                 );
                 let mut allowed = spare.take();
+                restrict_marker_display(&mut pc);
                 for p in MARKER_PROPS {
                     allowed[p as usize] = pc[p as usize].take();
                 }

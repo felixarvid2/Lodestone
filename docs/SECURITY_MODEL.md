@@ -396,6 +396,22 @@ In place or being built:
     its surface's pixels times six per blur or drop-shadow plus one per other function and one for
     compositing); groups past it paint nothing, so many nested or sibling filtered boxes stay
     bounded.
+  - `backdrop-filter`: the filter functions are accepted (at most 32, like `filter`; `url()`
+    makes the declaration invalid, and amounts, blur deviations and drop-shadow offsets are
+    clamped like `filter`'s; only the first 8 `blur()` / `drop-shadow()` of a chain run).
+    Spatial functions sample the backdrop image with the mirror edge mode at the border box,
+    each box pass costing one linear pass per axis (three box passes, radii bounded by the
+    blur cap; window sums use a prefix sum of the line, so a large radius never makes the
+    cost quadratic). A backdrop group is one offscreen surface of at most the
+    visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget, and
+    a scratch copy of its border-box region is capped at 2^24 pixels
+    (`lode_paint::MAX_FILTER_PIXELS`); its prefix sums use at most one `u32` per pixel of one
+    line and its blur and shadow scratch at most three one-byte planes per pixel. Its passes (one per colour function, six per blur or
+    drop-shadow, plus compositing) spend the frame's `MAX_FILTER_WORK` (2^27) budget with the
+    `filter` groups; a region over the pixel cap or work past the budget is left unfiltered,
+    and a group that does not fit the layer caps paints its content without the backdrop
+    effect, so hostile nesting or many backdrop boxes stay bounded and never allocate
+    unboundedly.
   - Colour functions: `color-mix()` nests at most 8 levels (`MAX_MIX_DEPTH`; deeper is invalid) and
     takes exactly two operands, so parsing stays linear per level; all components are checked finite
     or clamped before conversion, which is a fixed number of matrix products with no loops.
@@ -1266,8 +1282,8 @@ A sandbox without `allow-same-origin`, a `data:` or `load_html` document, or a d
 that inherits an opaque origin serializes its origin as `null`. That is no URL and matches
 no `frame-ancestors` source, including `*`, `'self'`, schemes and hosts. This agrees with
 Chromium 156. Without an enforced ancestor list, `SAMEORIGIN` requires the final response
-to match the immediate parent's origin and rejects any opaque origin higher up the chain,
-even above a same-origin network frame. The request keeps the immediate parent's actual
+to match **every** embedding document's origin, including scheme, host and port.
+An opaque or foreign ancestor blocks even above a same-origin network frame. The request keeps the immediate parent's actual
 origin as initiator. An opaque ancestor alone does not restrict embedding in the absence
 of either policy. A blocked frame makes its request (the policy is in the response), stays
 unparsed and produces `ResourceBlocked`.
@@ -1400,10 +1416,10 @@ input. The coordinates a frame sees are in its own viewport (`screenX`/`screenY`
 document's own context and carry a `relatedTarget` only within one document, so no node id of
 one document is handed to another context. A frame without a script context (scripting off,
 `sandbox` without `allow-scripts`, past the 16-frame cap, its scripts not started yet or ended)
-gets nothing dispatched and cannot cancel default actions. Dispatching needs the page out of its
-script lease (`View::run_in_page` takes the page while a page script runs), so input never runs a
-frame listener inside another context's script; each input is one event (two for a release that
-clicks) in one context, under that context's own per-task deadline, like the page's own input.
+receives no script events. Native controls still work with scripting disabled. While the
+frame's scripts are waiting to start, cancelable edits and submissions wait for a new input.
+Event dispatch runs outside the page's script lease. Each event in the fixed sequence of
+input and focus events runs under the receiving context's deadline.
 The press and its `click` must be in the same document (the press records the iframe path), and
 while a button is down only the document that got the `mousedown` receives `mousemove` and the
 `mouseup`, so a press in one document dragged or released over another tells that one nothing
@@ -1411,6 +1427,19 @@ while a button is down only the document that got the `mousedown` receives `mous
 navigation rules (a frame navigates itself or a named frame, `_top` goes through the delegate as
 a page link click), never a script navigation. Descending into frames for hit testing and
 dispatch follows the frame document tree, which `MAX_FRAME_DEPTH` (8) bounds.
+
+Frame input review (`ferrite-security`, checks applicable to the engine). Untrusted
+frame documents can change their own form state. Keyboard scrolling and editing use
+the same document path as key dispatch, even when only the document has focus. A
+canceled keydown suppresses its text even on a scriptless parent. Host-supplied paste
+uses the existing 524,288-byte limit and never passes through the parent's clipboard
+handler. The engine neither reads nor writes the system clipboard here. The control
+limit remains 2,000 characters. After `beforeinput` the default edit checks attachment,
+focus, control type and editability again. Only that frame sees the input and change
+events. No frame node becomes a page handle. Reset acts on the owning document.
+Submission still uses the sandbox, CSP, destination and user activation checks below.
+No privileged scheme, new host command, persistent state or permission is involved.
+See `iframe_input.rs`, `form_frames.rs` and `iframes_resources.rs`.
 
 User activation across frames (`lodestone::windows`, HTML "activation notification" and "consume
 user activation"). Transient and sticky activation are kept per window in the view's window tree,
@@ -1891,7 +1920,9 @@ A document adopts up to 64 sheets totaling 1 MiB.
 ### CSS transitions (`lode-css::transition`, `lodestone::transitions`)
 
 A page can start transitions on every element at every style change, and on its
-`::before`, `::after` and `::marker` boxes. At most 64 transitions run per
+`::before`, `::after` and `::marker` boxes. A hidden marker retains its computed
+style under the same generated-content budget. First-line generated text reuses the
+box's running values without extra transition records or events. At most 64 transitions run per
 element and per generated box, and 4096 per document, those of generated boxes
 included (`MAX_RUNNING_PER_ELEMENT`, `MAX_RUNNING_PER_DOCUMENT`); a transition
 past a cap is not started and the property takes its new value at once. A
@@ -1921,8 +1952,11 @@ that the cascade passes down are at most one per inherited animatable property
 65 536 waiting at once) so that they come back without a before-change style.
 Interpolated lengths and
 numbers are clamped to the property's range (non-negative widths, paddings and
-blur, opacity in 0..1), and every animated length, number and transform argument
-to ±10^7 with NaN as 0, however far an easing function overshoots. Transition events are dispatched once per pump; at most
+blur, opacity in 0..1), and every animated length, number, `calc-size()` coefficient
+and transform argument to ±10^7 with NaN as 0, however far an easing function
+overshoots. A transition through `calc-size()` folds at most the 8 stored nested
+bases and keeps the calculation's 16-level and 64-term limits; a calculation with
+bounds or a `round()`-like term is not interpolated. Transition events are dispatched once per pump; at most
 16384 wait between two pumps (`MAX_QUEUED_EVENTS`), later ones are dropped.
 `@starting-style` rules (top level, nested in style rules, inside `@media`,
 `@supports`, `@layer`) are ordinary rules with a flag: they count toward the

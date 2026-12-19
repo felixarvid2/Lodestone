@@ -18,7 +18,8 @@
 //! Out-of-flow boxes (`position: absolute | fixed`, CSS 2.1 §9.6) are not laid out with their
 //! parent's flow. While the in-flow tree is laid out each one is recorded with its static
 //! position ([`PendingAbs`]); the nearest ancestor that is positioned (any `position` other than
-//! `static`) or has a `transform` or `filter` (for `fixed` boxes too, CSS Transforms 1 §3), or an
+//! `static`) or has a `transform`, `filter` or `backdrop-filter` (for `fixed` boxes too,
+//! CSS Transforms 1 §3, Filter Effects 1 §2, Filter Effects 2 §3), or an
 //! `inline-block`, then lays them out against its padding box once its own size
 //! is known (§10.1, §10.3.7, §10.6.4; a replaced box takes its width as an inline replaced
 //! box does, §10.3.8) and appends them to its `children` (so they paint after the
@@ -690,6 +691,8 @@ impl Geometry {
             | lode_css::CalcSizeBasis::MaxContent
             | lode_css::CalcSizeBasis::FitContent => content,
             lode_css::CalcSizeBasis::Stretch => self.stretch_height().unwrap_or(content),
+            // `any` is a definite size: the calculation cannot use `size`.
+            lode_css::CalcSizeBasis::Any => 0.0,
             lode_css::CalcSizeBasis::Length(l) => {
                 let vedges = self.pt + self.pb + self.bt + self.bb;
                 content_size(&lp_to_lpa(l), self.cb_height, vedges, self.box_sizing)
@@ -919,11 +922,12 @@ fn geometry(
     g.bfc = bfc;
     g.separated_top = bfc || pt > 0.0 || bt > 0.0;
     g.separated_bottom = bfc || pb > 0.0 || bb > 0.0;
-    // A `filter` also makes the box the containing block of absolute and fixed descendants
-    // (Filter Effects 1 §2).
+    // A `filter` (Filter Effects 1 §2) or `backdrop-filter` (Filter Effects 2 §3) also makes
+    // the box the containing block of absolute and fixed descendants.
     // Layout containment keeps positioned descendants inside an auto subtree.
     let transformed = !style.transform.is_empty()
         || !style.filter.is_empty()
+        || !style.backdrop_filter.is_empty()
         || style.content_visibility != lode_css::ContentVisibility::Visible;
     g.claims = match flow {
         // The root element is a containing block when it is positioned (CSS 2.1 §10.1).
@@ -2045,6 +2049,8 @@ fn calc_size_width(
         lode_css::CalcSizeBasis::FitContent => avail.map_or(c.max, fit),
         // The parser rejects `stretch` as a width basis.
         lode_css::CalcSizeBasis::Stretch => return None,
+        // `any` is a definite size: the calculation cannot use `size`.
+        lode_css::CalcSizeBasis::Any => 0.0,
         lode_css::CalcSizeBasis::Length(l) => content_size(&lp_to_lpa(l), base, edges, sizing)?,
         lode_css::CalcSizeBasis::CalcSize(inner) => {
             calc_size_width(inner, c, avail, base, edges, sizing, depth + 1)?
@@ -2505,6 +2511,67 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         b.style.clone()
     }
 
+    /// Lay out small, self-contained runs of normal blocks in local coordinates.
+    /// No external float may affect line wrapping and no float may escape from
+    /// the subtree. A formatting context cuts off float propagation. Check the
+    /// same inputs with and without a cache, before doing any work in the pass.
+    /// Keep the scan bounded even for a long chain of nested containers.
+    #[inline(never)]
+    fn local_container(&self, root: &BoxNode) -> bool {
+        use crate::block_cache::{MAX_CONTAINER_BOXES, MAX_CONTAINER_TEXTS};
+        let mut left = MAX_CONTAINER_BOXES;
+        let mut items_left = MAX_CONTAINER_TEXTS;
+        let mut stack = vec![(root, false)];
+        while let Some((b, isolated)) = stack.pop() {
+            left -= 1;
+            let s = &b.style;
+            if !b.abs.is_empty()
+                || b.inline_relative.is_some()
+                || s.writing_mode.is_vertical()
+                || s.is_multicol()
+                || (s.float != Float::None && !isolated)
+                || (!matches!(
+                    b.kind,
+                    crate::BoxKind::AnonymousBlock | crate::BoxKind::InlineBlock
+                ) && !matches!(
+                    s.display,
+                    Display::Block
+                        | Display::FlowRoot
+                        | Display::ListItem
+                        | Display::FlowRootListItem
+                ))
+            {
+                return false;
+            }
+            match &b.content {
+                BoxContent::Blocks(children) => {
+                    if children.len() > left - stack.len() {
+                        return false;
+                    }
+                    let isolated = isolated || establishes_bfc(s);
+                    stack.extend(children.iter().map(|child| (child, isolated)));
+                }
+                BoxContent::Inline(items) => {
+                    if items.len() > items_left {
+                        return false;
+                    }
+                    items_left -= items.len();
+                    for item in items {
+                        match item {
+                            InlineItem::Atomic(a) if stack.len() < left => {
+                                stack.push((&a.node, true))
+                            }
+                            InlineItem::Atomic(_) => return false,
+                            InlineItem::Open(o) if o.abs.is_some() => return false,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Lays out `b` whose margin box starts after content ending at `y`, with
     /// `incoming` margins (previous siblings' bottom margins, or the parent's
     /// top margin when they collapse) adjoining its top margin.
@@ -2574,19 +2641,45 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             };
         }
-        if matches!(flow, Flow::Normal)
-            && cacheable
-            && let Some(blocks) = self.cache.and_then(|cache| cache.blocks.as_ref())
-            && crate::block_cache::container_root(self, b)
+        if !matches!(flow, Flow::Normal)
+            || !cacheable
+            || !matches!(b.content, BoxContent::Blocks(_))
         {
+            return pass(y);
+        }
+        // The parent has already narrowed the containing block and applied
+        // clearance. Isolate a formatting context's floats before the lookup,
+        // just as begin_block does on a miss. Ordinary blocks still see every
+        // incoming float and cannot use a cached result in its presence.
+        let outer = (establishes_bfc(&b.style) && !self.floats.borrow().is_empty())
+            .then(|| self.floats.take());
+        let result = if crate::block_cache::container_root(self, b) {
             let placement = crate::block_cache::Placement {
                 cb,
                 incoming,
                 adjoin,
             };
-            return crate::block_cache::container(self, blocks, b, placement, y, || pass(y));
+            let local = y != 0.0 && self.local_container(b);
+            let origin = if local { 0.0 } else { y };
+            let mut result = match self.cache.and_then(|cache| cache.blocks.as_ref()) {
+                Some(blocks) => {
+                    crate::block_cache::container(self, blocks, b, placement, origin, || {
+                        pass(origin)
+                    })
+                }
+                None => pass(origin),
+            };
+            if local {
+                crate::block_cache::place(&mut result, y);
+            }
+            result
+        } else {
+            pass(y)
+        };
+        if let Some(floats) = outer {
+            self.floats.replace(floats);
         }
-        pass(y)
+        result
     }
 
     /// The geometry and flow state of `b`, boxed: the state lives across the recursive layout of

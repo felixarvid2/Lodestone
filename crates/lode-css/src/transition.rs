@@ -89,9 +89,9 @@
 //! element of a box whose animated values changed: a restyle of the element computes its boxes
 //! again. A box takes part while it is generated (`content` other than `none`, `display` other
 //! than `none`, for `::marker` a list item with a matching rule) and its element is rendered;
-//! when it stops being generated its transitions are cancelled, so a box set to
-//! `display: none` does not stay rendered with `allow-discrete` as an element does. The
-//! `::first-line` style of a box (`StyledDocument::first_line_pseudo`) is not animated.
+//! a discrete transition to `display: none` keeps the box shown until its end. The marker
+//! keeps its computed style even when hidden so layout can suppress the default bullet.
+//! A generated box's first-line style shares its running values, records and events.
 //!
 //! # Known deviations
 //!
@@ -122,8 +122,9 @@ use lode_dom::{Document, NodeId};
 use crate::properties::{Prop, longhands_of};
 use crate::tokenizer::Token;
 use crate::{
-    BoxShadow, Calc, Color, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Linear,
-    PseudoElement, StyledDocument, TransformFunction, Visibility,
+    BoxShadow, Calc, CalcSize, CalcSizeBasis, Color, ComputedStyle, Display, InterpolateSize,
+    LengthPercentage, LengthPercentageAuto, Linear, PseudoElement, SizeKeyword, StyledDocument,
+    TransformFunction, Visibility,
 };
 
 /// Most items in one `transition-*` list; a longer list is invalid.
@@ -947,11 +948,30 @@ pub enum AnimValue {
     ZIndex(Option<i32>),
     Lpa(LengthPercentageAuto),
     Lp(LengthPercentage),
+    /// A sizing property (`width`, `height`, `min-*`, `max-*`): a length-percentage, a
+    /// size keyword or a `calc-size()` (CSS Box Sizing 4 §7).
+    Size(AnimSize),
     Visibility(Visibility),
     Display(Display),
     ContentVisibility(crate::ContentVisibility),
     Transform(Vec<TransformFunction>),
     Shadows(Vec<BoxShadow>),
+}
+
+/// A computed sizing value (see [`AnimValue::Size`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnimSize {
+    /// A `<length-percentage>`.
+    Length(LengthPercentageAuto),
+    /// The `auto` keyword.
+    Auto,
+    /// `none`, the initial value of `max-width` and `max-height` (not a size keyword).
+    None,
+    /// A size keyword: `min-content`, `max-content`, `fit-content`, `stretch`, or
+    /// `fit-content()` / `stretch()`.
+    Keyword(SizeKeyword),
+    /// A `calc-size()`.
+    CalcSize(Arc<CalcSize>),
 }
 
 fn lpa_side(e: &crate::Edges<LengthPercentageAuto>, i: usize) -> &LengthPercentageAuto {
@@ -1011,12 +1031,12 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::OutlineColor => V::Color(s.outline_color),
         Prop::TextDecorationColor => V::Color(s.text_decoration_color),
         Prop::Opacity => V::Number(s.opacity),
-        Prop::Width => V::Lpa(s.width.clone()),
-        Prop::Height => V::Lpa(s.height.clone()),
-        Prop::MinWidth => V::Lpa(s.min_width.clone()),
-        Prop::MinHeight => V::Lpa(s.min_height.clone()),
-        Prop::MaxWidth => V::Lpa(s.max_width.clone()),
-        Prop::MaxHeight => V::Lpa(s.max_height.clone()),
+        Prop::Width => V::Size(read_size(&s.width, &s.size_keywords.width, false)),
+        Prop::Height => V::Size(read_size(&s.height, &s.size_keywords.height, false)),
+        Prop::MinWidth => V::Size(read_size(&s.min_width, &s.size_keywords.min_width, false)),
+        Prop::MinHeight => V::Size(read_size(&s.min_height, &s.size_keywords.min_height, false)),
+        Prop::MaxWidth => V::Size(read_size(&s.max_width, &s.size_keywords.max_width, true)),
+        Prop::MaxHeight => V::Size(read_size(&s.max_height, &s.size_keywords.max_height, true)),
         Prop::MarginTop | Prop::MarginRight | Prop::MarginBottom | Prop::MarginLeft => {
             V::Lpa(lpa_side(&s.margin, i).clone())
         }
@@ -1054,6 +1074,22 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         ),
         _ => return None,
     })
+}
+
+/// The computed sizing value `(lpa, keyword)`: `max` makes `Auto` the `none` keyword
+/// (which is not a size keyword and does not transition with anything else).
+fn read_size(lpa: &LengthPercentageAuto, kw: &SizeKeyword, max: bool) -> AnimSize {
+    match kw {
+        SizeKeyword::None => {
+            if *lpa == LengthPercentageAuto::Auto {
+                if max { AnimSize::None } else { AnimSize::Auto }
+            } else {
+                AnimSize::Length(lpa.clone())
+            }
+        }
+        SizeKeyword::CalcSize(c) => AnimSize::CalcSize(c.clone()),
+        k => AnimSize::Keyword(k.clone()),
+    }
 }
 
 fn non_negative(v: f32) -> f32 {
@@ -1121,6 +1157,7 @@ fn sanitize(v: &AnimValue) -> AnimValue {
         V::Number(n) => V::Number(fin(*n)),
         V::Lpa(l) => V::Lpa(fin_lpa(l)),
         V::Lp(l) => V::Lp(fin_lp(l)),
+        V::Size(s) => V::Size(fin_size(s)),
         V::Transform(list) => V::Transform(
             list.iter()
                 .map(|f| match f {
@@ -1165,12 +1202,36 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::OutlineColor, V::Color(c)) => s.outline_color = *c,
         (Prop::TextDecorationColor, V::Color(c)) => s.text_decoration_color = *c,
         (Prop::Opacity, V::Number(n)) => s.opacity = n.clamp(0.0, 1.0),
-        (Prop::Width, V::Lpa(l)) => s.width = lpa_non_negative(l),
-        (Prop::Height, V::Lpa(l)) => s.height = lpa_non_negative(l),
-        (Prop::MinWidth, V::Lpa(l)) => s.min_width = lpa_non_negative(l),
-        (Prop::MinHeight, V::Lpa(l)) => s.min_height = lpa_non_negative(l),
-        (Prop::MaxWidth, V::Lpa(l)) => s.max_width = lpa_non_negative(l),
-        (Prop::MaxHeight, V::Lpa(l)) => s.max_height = lpa_non_negative(l),
+        (Prop::Width, V::Size(v)) => {
+            let (l, k) = size_parts(v);
+            s.width = l;
+            s.size_keywords.width = k;
+        }
+        (Prop::Height, V::Size(v)) => {
+            let (l, k) = size_parts(v);
+            s.height = l;
+            s.size_keywords.height = k;
+        }
+        (Prop::MinWidth, V::Size(v)) => {
+            let (l, k) = size_parts(v);
+            s.min_width = l;
+            s.size_keywords.min_width = k;
+        }
+        (Prop::MinHeight, V::Size(v)) => {
+            let (l, k) = size_parts(v);
+            s.min_height = l;
+            s.size_keywords.min_height = k;
+        }
+        (Prop::MaxWidth, V::Size(v)) => {
+            let (l, k) = size_parts(v);
+            s.max_width = l;
+            s.size_keywords.max_width = k;
+        }
+        (Prop::MaxHeight, V::Size(v)) => {
+            let (l, k) = size_parts(v);
+            s.max_height = l;
+            s.size_keywords.max_height = k;
+        }
         (
             Prop::MarginTop | Prop::MarginRight | Prop::MarginBottom | Prop::MarginLeft,
             V::Lpa(l),
@@ -1223,6 +1284,61 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
 
 fn lerp(a: f32, b: f32, p: f32) -> f32 {
     a + (b - a) * p
+}
+
+fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
+    use crate::calc::{Lin, SCalc, SNl};
+    let lin = |l: &Lin| -> Lin {
+        Lin {
+            px: f64::from(fin(l.px as f32)),
+            pct: f64::from(fin(l.pct as f32)),
+            sz: f64::from(fin(l.sz as f32)),
+            pct_seen: f64::from(fin(l.pct_seen as f32).abs()),
+            ..Lin::default()
+        }
+    };
+    SCalc {
+        value: lin(&c.value),
+        lo: c.lo.iter().map(lin).collect(),
+        hi: c.hi.iter().map(lin).collect(),
+        nl: c.nl.as_ref().map(|n| {
+            Box::new(SNl {
+                op: n.op,
+                k: f64::from(fin(n.k as f32)),
+                a: lin(&n.a),
+                b: lin(&n.b),
+            })
+        }),
+    }
+}
+
+fn fin_calc_size(c: &CalcSize) -> CalcSize {
+    let basis = match &c.basis {
+        CalcSizeBasis::CalcSize(inner) => CalcSizeBasis::CalcSize(Arc::new(fin_calc_size(inner))),
+        b => b.clone(),
+    };
+    CalcSize {
+        basis,
+        calc: fin_scalc(&c.calc),
+    }
+}
+
+fn fin_size(s: &AnimSize) -> AnimSize {
+    match s {
+        AnimSize::Length(l) => AnimSize::Length(lpa_non_negative(&fin_lpa(l))),
+        AnimSize::CalcSize(c) => AnimSize::CalcSize(Arc::new(fin_calc_size(c))),
+        o => o.clone(),
+    }
+}
+
+/// The `(length-percentage, keyword)` a computed sizing value writes to a style.
+fn size_parts(s: &AnimSize) -> (LengthPercentageAuto, SizeKeyword) {
+    match s {
+        AnimSize::Length(l) => (l.clone(), SizeKeyword::None),
+        AnimSize::Auto | AnimSize::None => (LengthPercentageAuto::Auto, SizeKeyword::None),
+        AnimSize::Keyword(k) => (LengthPercentageAuto::Auto, k.clone()),
+        AnimSize::CalcSize(c) => (LengthPercentageAuto::Auto, SizeKeyword::CalcSize(c.clone())),
+    }
 }
 
 /// Interpolates colours in sRGB premultiplied by alpha (CSS Color 4 §12.3 for legacy colours).
@@ -1322,8 +1438,21 @@ fn lerp_linear(a: (Linear, bool), b: (Linear, bool), p: f32) -> (Linear, u8) {
     )
 }
 
-/// The value `p` of the way from `a` to `b`, `None` when the two cannot be interpolated.
+/// The value `p` of the way from `a` to `b`, `None` when the two cannot be interpolated,
+/// with `interpolate-size: numeric-only`.
 pub fn interpolate(a: &AnimValue, b: &AnimValue, p: f32) -> Option<AnimValue> {
+    interpolate_with(a, b, p, false)
+}
+
+/// [`interpolate`], with `interpolate-size: allow-keywords` when `allow_keywords` is set
+/// (CSS Box Sizing 4 §7.3): a sizing keyword and a `<length-percentage>` then interpolate
+/// through `calc-size()`.
+fn interpolate_with(
+    a: &AnimValue,
+    b: &AnimValue,
+    p: f32,
+    allow_keywords: bool,
+) -> Option<AnimValue> {
     use AnimValue as V;
     Some(match (a, b) {
         (V::Color(x), V::Color(y)) => V::Color(interpolate_color(*x, *y, p)),
@@ -1361,10 +1490,280 @@ pub fn interpolate(a: &AnimValue, b: &AnimValue, p: f32) -> Option<AnimValue> {
                 Visibility::Visible
             })
         }
+        (V::Size(x), V::Size(y)) => V::Size(interpolate_size(x, y, p, allow_keywords)?),
         (V::Transform(x), V::Transform(y)) => V::Transform(interpolate_transform(x, y, p)?),
         (V::Shadows(x), V::Shadows(y)) => V::Shadows(interpolate_shadows(x, y, p)?),
         _ => return None,
     })
+}
+
+/// A prepared `calc-size()` for interpolation (CSS Box Sizing 4 §7.2.1): its basis is
+/// either `any` or one keyword or `100%`, and its calculation has units resolved and no
+/// `min()` / `max()` / `round()` bounds.
+#[derive(Clone, Debug, PartialEq)]
+enum PrepBasis {
+    Any,
+    Basis(CalcSizeBasis),
+}
+
+impl PrepBasis {
+    fn into_basis(self) -> CalcSizeBasis {
+        match self {
+            PrepBasis::Any => CalcSizeBasis::Any,
+            PrepBasis::Basis(b) => b,
+        }
+    }
+}
+
+fn size_calc() -> crate::calc::SCalc {
+    crate::calc::SCalc::plain(crate::calc::Lin {
+        sz: 1.0,
+        ..crate::calc::Lin::default()
+    })
+}
+
+fn linear_to_lin(l: &Linear) -> crate::calc::Lin {
+    let pct = f64::from(l.percent);
+    crate::calc::Lin {
+        px: f64::from(l.px),
+        pct,
+        pct_seen: if pct == 0.0 { 0.0 } else { pct.abs() },
+        ..crate::calc::Lin::default()
+    }
+}
+
+fn public_calc_scalc(c: &Calc) -> crate::calc::SCalc {
+    let pair = |v: &[Option<Linear>; 2]| -> Vec<crate::calc::Lin> {
+        v.iter().flatten().map(linear_to_lin).collect()
+    };
+    crate::calc::SCalc {
+        value: linear_to_lin(&c.value),
+        lo: pair(&c.lo),
+        hi: pair(&c.hi),
+        nl: c.nl.as_ref().map(|n| {
+            Box::new(crate::calc::SNl {
+                op: n.op,
+                k: f64::from(n.k),
+                a: linear_to_lin(&n.a),
+                b: linear_to_lin(&n.b),
+            })
+        }),
+    }
+}
+
+/// A computed `<length-percentage>` as a `calc-size()` calculation, or `None` for `auto`
+/// and the layout-resolved `anchor()` / `anchor-size()` functions.
+fn lp_to_scalc(l: &LengthPercentage) -> Option<crate::calc::SCalc> {
+    use crate::calc::{Lin, SCalc};
+    match l {
+        LengthPercentage::Px(x) => Some(SCalc::plain(Lin {
+            px: f64::from(*x),
+            ..Lin::default()
+        })),
+        LengthPercentage::Percent(x) => {
+            let p = f64::from(*x);
+            Some(SCalc::plain(Lin {
+                pct: p,
+                pct_seen: p.abs().max(f64::MIN_POSITIVE),
+                ..Lin::default()
+            }))
+        }
+        LengthPercentage::Calc(c) => Some(public_calc_scalc(c)),
+    }
+}
+
+/// `c` with `size` replaced by `basis` (a plain linear expression), or as it is when it
+/// does not use `size`.
+fn substitute_lin(c: &crate::calc::SCalc, basis: &crate::calc::Lin) -> Option<crate::calc::SCalc> {
+    crate::calc::substitute_size(c, basis)
+}
+
+/// `c` with `size` replaced by `inner` (a simplified calculation); `None` when `inner` is
+/// bounded or has a `round()`-like term and `c` uses `size`.
+fn substitute_calc(
+    c: &crate::calc::SCalc,
+    inner: &crate::calc::SCalc,
+) -> Option<crate::calc::SCalc> {
+    if !c.has_size() {
+        return Some(c.clone());
+    }
+    if !inner.is_plain() {
+        return None;
+    }
+    crate::calc::substitute_size(c, &inner.value)
+}
+
+/// Prepares a computed `calc-size()` for interpolation (CSS Box Sizing 4 §7.2.1): a nested
+/// basis is folded in, a length basis is substituted into the calculation (`any`, or `100%`
+/// with the basis de-percentified), and a keyword basis stays. `None` for a bounded basis
+/// (not substituted) or a keyword whose `fit-content()` / `stretch()` form has no
+/// `calc-size()` basis form.
+fn prepare_calc_size(c: &CalcSize) -> Option<(PrepBasis, crate::calc::SCalc)> {
+    match &c.basis {
+        CalcSizeBasis::Any => Some((PrepBasis::Any, c.calc.clone())),
+        CalcSizeBasis::Auto
+        | CalcSizeBasis::MinContent
+        | CalcSizeBasis::MaxContent
+        | CalcSizeBasis::FitContent
+        | CalcSizeBasis::Stretch => Some((PrepBasis::Basis(c.basis.clone()), c.calc.clone())),
+        CalcSizeBasis::CalcSize(inner) => {
+            let (ib, ic) = prepare_calc_size(inner)?;
+            Some((ib, substitute_calc(&c.calc, &ic)?))
+        }
+        CalcSizeBasis::Length(l) => {
+            let b = lp_to_scalc(l)?;
+            if !b.is_plain() {
+                return None;
+            }
+            let lin = b.value;
+            if !lin.has_pct() {
+                // A length basis (no percentage): replace the basis with `any` and
+                // substitute the basis into the calculation.
+                Some((PrepBasis::Any, substitute_lin(&c.calc, &lin)?))
+            } else {
+                // A percentage basis: replace it with `100%` and substitute the
+                // de-percentified basis (`size * pct`) into the calculation.
+                let de = crate::calc::Lin {
+                    sz: lin.sz + lin.pct / 100.0,
+                    pct: 0.0,
+                    pct_seen: 0.0,
+                    ..lin
+                };
+                let calc = substitute_lin(&c.calc, &de)?;
+                Some((
+                    PrepBasis::Basis(CalcSizeBasis::Length(LengthPercentage::Percent(100.0))),
+                    calc,
+                ))
+            }
+        }
+    }
+}
+
+/// Prepares a computed sizing value for interpolation: a `<length-percentage>` becomes
+/// `calc-size(any, value)`, a size keyword becomes `calc-size(keyword, size)`.
+fn prepare_size(s: &AnimSize) -> Option<(PrepBasis, crate::calc::SCalc)> {
+    match s {
+        AnimSize::Length(LengthPercentageAuto::Px(x)) => Some((
+            PrepBasis::Any,
+            crate::calc::SCalc::plain(crate::calc::Lin {
+                px: f64::from(*x),
+                ..crate::calc::Lin::default()
+            }),
+        )),
+        AnimSize::Length(LengthPercentageAuto::Percent(x)) => {
+            let p = f64::from(*x);
+            Some((
+                PrepBasis::Any,
+                crate::calc::SCalc::plain(crate::calc::Lin {
+                    pct: p,
+                    pct_seen: p.abs().max(f64::MIN_POSITIVE),
+                    ..crate::calc::Lin::default()
+                }),
+            ))
+        }
+        AnimSize::Length(LengthPercentageAuto::Calc(c)) => {
+            Some((PrepBasis::Any, public_calc_scalc(c)))
+        }
+        AnimSize::Length(_) => None,
+        AnimSize::None => None,
+        AnimSize::Auto => Some((PrepBasis::Basis(CalcSizeBasis::Auto), size_calc())),
+        AnimSize::Keyword(k) => {
+            let basis = match k {
+                SizeKeyword::MinContent => CalcSizeBasis::MinContent,
+                SizeKeyword::MaxContent => CalcSizeBasis::MaxContent,
+                SizeKeyword::FitContent => CalcSizeBasis::FitContent,
+                SizeKeyword::Stretch => CalcSizeBasis::Stretch,
+                SizeKeyword::None | SizeKeyword::FitContentLp(_) | SizeKeyword::StretchLp(_) => {
+                    return None;
+                }
+                SizeKeyword::CalcSize(c) => return prepare_calc_size(c),
+            };
+            Some((PrepBasis::Basis(basis), size_calc()))
+        }
+        AnimSize::CalcSize(c) => prepare_calc_size(c),
+    }
+}
+
+fn lerp_f64(a: f64, b: f64, p: f64) -> Option<f64> {
+    let v = a + (b - a) * p;
+    v.is_finite().then(|| v.clamp(-1e30, 1e30))
+}
+
+/// The interpolation of two simplified `calc-size()` calculations, `None` when either has
+/// bounds or a `round()`-like term.
+fn interpolate_scalc(
+    a: &crate::calc::SCalc,
+    b: &crate::calc::SCalc,
+    p: f32,
+) -> Option<crate::calc::SCalc> {
+    if !a.is_plain() || !b.is_plain() {
+        return None;
+    }
+    let (av, bv) = (&a.value, &b.value);
+    // Computed calculations have only px, percentage and `size` terms.
+    if [
+        av.em, av.rem, av.vw, av.vh, av.vmin, av.vmax, av.ch, av.ex, av.cqw, av.cqh, av.cqmin,
+        av.cqmax, bv.em, bv.rem, bv.vw, bv.vh, bv.vmin, bv.vmax, bv.ch, bv.ex, bv.cqw, bv.cqh,
+        bv.cqmin, bv.cqmax,
+    ]
+    .iter()
+    .any(|&v| v != 0.0)
+    {
+        return None;
+    }
+    let p = f64::from(p);
+    let mut pct_seen = lerp_f64(av.pct_seen, bv.pct_seen, p)?;
+    if pct_seen < 0.0 {
+        pct_seen = -pct_seen;
+    }
+    let value = crate::calc::Lin {
+        px: lerp_f64(av.px, bv.px, p)?,
+        pct: lerp_f64(av.pct, bv.pct, p)?,
+        sz: lerp_f64(av.sz, bv.sz, p)?,
+        pct_seen,
+        ..crate::calc::Lin::default()
+    };
+    Some(crate::calc::SCalc {
+        value,
+        lo: Vec::new(),
+        hi: Vec::new(),
+        nl: None,
+    })
+}
+
+fn interpolate_size(a: &AnimSize, b: &AnimSize, p: f32, allow_keywords: bool) -> Option<AnimSize> {
+    match (a, b) {
+        (AnimSize::Length(x), AnimSize::Length(y)) => {
+            let (v, kind) = lerp_linear(linear_of_lpa(x)?, linear_of_lpa(y)?, p);
+            Some(AnimSize::Length(match kind {
+                0 => LengthPercentageAuto::Px(v.px),
+                1 => LengthPercentageAuto::Percent(v.percent),
+                _ => LengthPercentageAuto::calc(calc_of(v)),
+            }))
+        }
+        (AnimSize::None, _) | (_, AnimSize::None) => None,
+        _ => {
+            let kw = |s: &AnimSize| matches!(s, AnimSize::Auto | AnimSize::Keyword(_));
+            let len = |s: &AnimSize| matches!(s, AnimSize::Length(_));
+            if ((kw(a) && len(b)) || (len(a) && kw(b))) && !allow_keywords {
+                return None;
+            }
+            let (ab, ac) = prepare_size(a)?;
+            let (bb, bc) = prepare_size(b)?;
+            let basis = match (&ab, &bb) {
+                (PrepBasis::Any, PrepBasis::Any) => PrepBasis::Any,
+                (PrepBasis::Any, other) => other.clone(),
+                (other, PrepBasis::Any) => other.clone(),
+                (x, y) if x == y => x.clone(),
+                _ => return None,
+            };
+            let calc = interpolate_scalc(&ac, &bc, p)?;
+            Some(AnimSize::CalcSize(Arc::new(CalcSize {
+                basis: basis.into_basis(),
+                calc,
+            })))
+        }
+    }
 }
 
 /// The value that shows strictly between `a` and `b` when one of them hides the element or its
@@ -1687,6 +2086,9 @@ struct Run {
     timing: TimingFunction,
     /// Not interpolable: flips half way (`allow-discrete`).
     discrete: bool,
+    /// The after-change style had `interpolate-size: allow-keywords` when it started (an
+    /// animation is not stopped or started later because `interpolate-size` changes).
+    allow_keywords: bool,
     current: AnimValue,
     run_sent: bool,
     start_sent: bool,
@@ -1738,7 +2140,8 @@ impl Run {
                 self.to.clone()
             };
         }
-        interpolate(&self.from, &self.to, p).unwrap_or_else(|| self.to.clone())
+        interpolate_with(&self.from, &self.to, p, self.allow_keywords)
+            .unwrap_or_else(|| self.to.clone())
     }
 
     fn cancel_elapsed(&self, now: Option<Instant>) -> f32 {
@@ -2204,6 +2607,7 @@ impl Transitions {
         {
             prev = previous.starting(key);
         }
+        let allow_keywords = style.interpolate_size == InterpolateSize::AllowKeywords;
         let rec = self.records.entry(key).or_default();
         let mut new_after = Vec::with_capacity(tracked.len());
         let mut touched = false;
@@ -2222,7 +2626,7 @@ impl Transitions {
                 None => {
                     if let (true, Some(before), Some(params)) =
                         (old_after_differs, old_after.as_ref(), params.as_ref())
-                        && let Some(run) = new_run(p, before, &after, params, now)
+                        && let Some(run) = new_run(p, before, &after, params, now, allow_keywords)
                         && rec.running.len() < MAX_RUNNING_PER_ELEMENT
                         && self.running < MAX_RUNNING_PER_DOCUMENT
                     {
@@ -2261,13 +2665,13 @@ impl Transitions {
                         if adj.delay < 0.0 {
                             adj.delay *= factor;
                         }
-                        new_run(p, &current, &after, &adj, now).map(|mut r| {
+                        new_run(p, &current, &after, &adj, now, allow_keywords).map(|mut r| {
                             r.factor = factor;
                             r.reversing_start = old.to.clone();
                             r
                         })
                     } else {
-                        new_run(p, &current, &after, params, now)
+                        new_run(p, &current, &after, params, now, allow_keywords)
                     };
                     if let Some(run) = run
                         && self.running < MAX_RUNNING_PER_DOCUMENT
@@ -2488,11 +2892,12 @@ fn new_run(
     after: &AnimValue,
     params: &Params,
     now: Option<Instant>,
+    allow_keywords: bool,
 ) -> Option<Run> {
     if params.duration.max(0.0) + params.delay <= 0.0 || !is_animatable(p) {
         return None;
     }
-    let interpolable = interpolate(before, after, 0.5).is_some();
+    let interpolable = interpolate_with(before, after, 0.5, allow_keywords).is_some();
     if !interpolable && !params.allow_discrete {
         return None;
     }
@@ -2507,6 +2912,7 @@ fn new_run(
         duration: params.duration,
         timing: params.timing.clone(),
         discrete: !interpolable,
+        allow_keywords,
         current: before.clone(),
         run_sent: false,
         start_sent: false,
@@ -2628,6 +3034,180 @@ mod tests {
         };
         let c = interpolate_color(red, blue, 0.5);
         assert_eq!((c.r, c.g, c.b, c.a), (128, 0, 128, 255));
+    }
+
+    fn size_len(v: LengthPercentageAuto) -> AnimValue {
+        AnimValue::Size(AnimSize::Length(v))
+    }
+
+    fn size_calc_size(basis: CalcSizeBasis, calc: crate::calc::SCalc) -> AnimValue {
+        AnimValue::Size(AnimSize::CalcSize(std::sync::Arc::new(CalcSize {
+            basis,
+            calc,
+        })))
+    }
+
+    fn plain_px(px: f64) -> crate::calc::SCalc {
+        crate::calc::SCalc::plain(crate::calc::Lin {
+            px,
+            ..crate::calc::Lin::default()
+        })
+    }
+
+    fn plain_size(k: f64) -> crate::calc::SCalc {
+        crate::calc::SCalc::plain(crate::calc::Lin {
+            sz: k,
+            ..crate::calc::Lin::default()
+        })
+    }
+
+    fn resolved_size(v: &AnimValue, base: Option<f32>, size: f32) -> Option<f32> {
+        match v {
+            AnimValue::Size(AnimSize::CalcSize(c)) => c.resolve(base, size),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn sizing_keywords_interpolate_with_lengths_only_with_allow_keywords() {
+        let len = size_len(LengthPercentageAuto::Px(100.0));
+        let auto = AnimValue::Size(AnimSize::Auto);
+        assert!(interpolate_with(&len, &auto, 0.5, false).is_none());
+        for (a, b) in [(&len, &auto), (&auto, &len)] {
+            let v = interpolate_with(a, b, 0.5, true).unwrap();
+            let AnimValue::Size(AnimSize::CalcSize(c)) = &v else {
+                panic!("{v:?}");
+            };
+            assert_eq!(c.basis, CalcSizeBasis::Auto);
+            assert_eq!(resolved_size(&v, Some(200.0), 200.0), Some(150.0));
+        }
+        // Each intrinsic keyword uses its own basis.
+        for (kw, basis, size, half) in [
+            (
+                SizeKeyword::MinContent,
+                CalcSizeBasis::MinContent,
+                40.0,
+                70.0,
+            ),
+            (
+                SizeKeyword::MaxContent,
+                CalcSizeBasis::MaxContent,
+                80.0,
+                90.0,
+            ),
+            (
+                SizeKeyword::FitContent,
+                CalcSizeBasis::FitContent,
+                80.0,
+                90.0,
+            ),
+        ] {
+            let kwv = AnimValue::Size(AnimSize::Keyword(kw));
+            let v = interpolate_with(&len, &kwv, 0.5, true).unwrap();
+            let AnimValue::Size(AnimSize::CalcSize(c)) = &v else {
+                panic!("{v:?}");
+            };
+            assert_eq!(c.basis, basis);
+            assert_eq!(resolved_size(&v, Some(200.0), size), Some(half));
+        }
+        // Different keywords do not interpolate even with allow-keywords.
+        let min = AnimValue::Size(AnimSize::Keyword(SizeKeyword::MinContent));
+        let max = AnimValue::Size(AnimSize::Keyword(SizeKeyword::MaxContent));
+        assert!(interpolate_with(&min, &max, 0.5, true).is_none());
+        // `none` (max-*) is not a size keyword.
+        let none = AnimValue::Size(AnimSize::None);
+        assert!(interpolate_with(&len, &none, 0.5, true).is_none());
+        // A percentage length goes into the calculation and resolves against the
+        // property's percentage basis.
+        let pct = size_len(LengthPercentageAuto::Percent(50.0));
+        let v = interpolate_with(&pct, &auto, 0.5, true).unwrap();
+        assert_eq!(resolved_size(&v, Some(200.0), 200.0), Some(150.0));
+    }
+
+    #[test]
+    fn calc_size_interpolates_with_lengths_and_keywords() {
+        // A calc-size() with a keyword basis interpolates with a length even numeric-only.
+        let cs = size_calc_size(CalcSizeBasis::MinContent, plain_px(0.0));
+        let len = size_len(LengthPercentageAuto::Px(100.0));
+        let v = interpolate_with(&cs, &len, 0.5, false).unwrap();
+        let AnimValue::Size(AnimSize::CalcSize(c)) = &v else {
+            panic!("{v:?}");
+        };
+        assert_eq!(c.basis, CalcSizeBasis::MinContent);
+        assert_eq!(resolved_size(&v, None, 40.0), Some(50.0));
+
+        // A keyword interpolates with a compatible calc-size().
+        let min = AnimValue::Size(AnimSize::Auto);
+        let cs = size_calc_size(CalcSizeBasis::Auto, plain_size(2.0));
+        let v = interpolate_with(&min, &cs, 0.5, false).unwrap();
+        assert_eq!(resolved_size(&v, Some(200.0), 200.0), Some(300.0));
+        let other = size_calc_size(CalcSizeBasis::MinContent, plain_size(2.0));
+        assert!(interpolate_with(&min, &other, 0.5, false).is_none());
+
+        // Two calc-size() values with the same basis.
+        let a = size_calc_size(CalcSizeBasis::Auto, plain_size(1.0));
+        let b = size_calc_size(CalcSizeBasis::Auto, plain_size(2.0));
+        let v = interpolate_with(&a, &b, 0.5, false).unwrap();
+        assert_eq!(resolved_size(&v, Some(200.0), 200.0), Some(300.0));
+
+        // A bounded calculation is discrete.
+        let bounded = crate::calc::SCalc {
+            value: crate::calc::Lin {
+                sz: 1.0,
+                ..crate::calc::Lin::default()
+            },
+            lo: Vec::new(),
+            hi: vec![crate::calc::Lin {
+                px: 50.0,
+                ..crate::calc::Lin::default()
+            }],
+            nl: None,
+        };
+        let b = size_calc_size(CalcSizeBasis::Auto, bounded);
+        assert!(interpolate_with(&a, &b, 0.5, false).is_none());
+    }
+
+    #[test]
+    fn a_percentage_basis_is_de_percentified_and_nested_bases_fold() {
+        // `calc-size(50%, size)` (100px of 200px) to `calc-size(60px, size)` (60px):
+        // the 50% basis becomes 100% and `size * 0.5`; half way is 80px.
+        let a = size_calc_size(
+            CalcSizeBasis::Length(LengthPercentage::Percent(50.0)),
+            plain_size(1.0),
+        );
+        let b = size_calc_size(
+            CalcSizeBasis::Length(LengthPercentage::Px(60.0)),
+            plain_size(1.0),
+        );
+        let v = interpolate_with(&a, &b, 0.5, false).unwrap();
+        let AnimValue::Size(AnimSize::CalcSize(c)) = &v else {
+            panic!("{v:?}");
+        };
+        assert_eq!(
+            c.basis,
+            CalcSizeBasis::Length(LengthPercentage::Percent(100.0))
+        );
+        assert_eq!(resolved_size(&v, Some(200.0), 200.0), Some(80.0));
+
+        // calc-size(calc-size(min-content, size / 2), size + 10px) is
+        // calc-size(min-content, size / 2 + 10px); half way to min-content is 35px.
+        let inner = CalcSize {
+            basis: CalcSizeBasis::MinContent,
+            calc: crate::calc::SCalc::plain(crate::calc::Lin {
+                sz: 0.5,
+                ..crate::calc::Lin::default()
+            }),
+        };
+        let nested = size_calc_size(CalcSizeBasis::CalcSize(std::sync::Arc::new(inner)), {
+            crate::calc::SCalc::plain(crate::calc::Lin {
+                sz: 1.0,
+                px: 10.0,
+                ..crate::calc::Lin::default()
+            })
+        });
+        let min = AnimValue::Size(AnimSize::Keyword(SizeKeyword::MinContent));
+        let v = interpolate_with(&nested, &min, 0.5, false).unwrap();
+        assert_eq!(resolved_size(&v, None, 40.0), Some(35.0));
     }
 
     #[test]
@@ -2758,7 +3338,10 @@ mod tests {
                 els[animated * 2],
                 vec![
                     (Prop::Color, AnimValue::Color(red)),
-                    (Prop::Width, AnimValue::Lpa(LengthPercentageAuto::Px(50.0))),
+                    (
+                        Prop::Width,
+                        AnimValue::Size(AnimSize::Length(LengthPercentageAuto::Px(50.0))),
+                    ),
                 ],
             );
             let styles = crate::compute_styles_animated(
@@ -3179,6 +3762,7 @@ mod tests {
                 allow_discrete: false,
             },
             None,
+            false,
         )
         .unwrap();
         let t0 = Instant::now();

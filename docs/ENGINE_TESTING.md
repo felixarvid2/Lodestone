@@ -165,6 +165,11 @@ the fade ends. `incremental_layout.rs` checks that every frame of
 a width transition equals a full style and layout with the same animated values (block reuse
 and the block cache stay exact) and that a finished transition leaves exactly the after-change
 style. Timing functions and interpolation have unit tests in `lode-css` (`transition.rs`).
+`crates/lodestone/tests/calc_size.rs` pumps transitions between lengths and sizing keywords
+(`auto`, `min-content`, `max-content`, `fit-content`, `min-` / `max-` forms) and `calc-size()`
+values through `interpolate-size: allow-keywords` and checks the used width and height half
+way through, that the after-change `interpolate-size` is the one used, and that
+`numeric-only` keeps the discrete jump.
 `an_edit_examines_only_the_restyled_transition_elements` checks through
 `Transitions::last_scanned` that an edit on a page with 300 transition elements examines only
 what the update restyled. `a_pump_that_starts_a_transition_lays_out_once` counts layouts

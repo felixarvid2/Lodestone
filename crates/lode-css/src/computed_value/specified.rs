@@ -60,10 +60,12 @@ fn backgrounds_keep_layer_order_and_url_quoting() {
 #[test]
 fn shadows_and_filter_lists_keep_current_color() {
     check("color:blue;box-shadow:inset 1px 2px 3px -4px, red 5px 6px;text-shadow:1px -2px;
-        filter:blur(3px) contrast(75%) brightness(1.5) hue-rotate(.5turn) grayscale(10%) invert(.25) opacity(.5) saturate(2) sepia(1) drop-shadow(4px 5px);",&[
+        filter:blur(3px) contrast(75%) brightness(1.5) hue-rotate(.5turn) grayscale(10%) invert(.25) opacity(.5) saturate(2) sepia(1) drop-shadow(4px 5px);
+        backdrop-filter:blur(3px) contrast(75%) brightness(1.5) hue-rotate(.5turn) grayscale(10%) invert(.25) opacity(.5) saturate(2) sepia(1) drop-shadow(4px 5px);",&[
         ("box-shadow","rgb(0, 0, 255) 1px 2px 3px -4px inset, rgb(255, 0, 0) 5px 6px 0px 0px"),
         ("text-shadow","rgb(0, 0, 255) 1px -2px 0px"),
         ("filter","blur(3px) contrast(0.75) brightness(1.5) hue-rotate(180deg) grayscale(0.1) invert(0.25) opacity(0.5) saturate(2) sepia(1) drop-shadow(rgb(0, 0, 255) 4px 5px 0px)"),
+        ("backdrop-filter","blur(3px) contrast(0.75) brightness(1.5) hue-rotate(180deg) grayscale(0.1) invert(0.25) opacity(0.5) saturate(2) sepia(1) drop-shadow(rgb(0, 0, 255) 4px 5px 0px)"),
     ]);
 }
 #[test]

@@ -1369,6 +1369,51 @@ fn a_sandboxed_frames_crossorigin_images_and_sheets_are_cross_origin_to_it() {
 }
 
 #[test]
+fn sameorigin_checks_every_tuple_ancestor_unless_enforced_csp_supersedes_it() {
+    const SAME: (&str, &str) = ("X-Frame-Options", "SAMEORIGIN");
+    const STAR: (&str, &str) = ("Content-Security-Policy", "frame-ancestors *");
+    const REPORT: (&str, &str) = ("Content-Security-Policy-Report-Only", "frame-ancestors *");
+    let cases: &[(&[_], bool)] = &[
+        (&[], true),
+        (&[SAME], false),
+        (&[STAR, SAME], true),
+        (&[REPORT, SAME], false),
+    ];
+    for mode in [LoadMode::Immediate, LoadMode::Deferred] {
+        for origin in ["https://b.test", "https://a.test:8443"] {
+            for &(headers, shown) in cases {
+                let parent = format!("{origin}/parent");
+                let child = format!("{origin}/leaf");
+                let mock = Arc::new(MockFetcher::new());
+                page_in(
+                    &mock,
+                    &parent,
+                    &[],
+                    &iframe(&format!("src='{child}'"), 100, 100),
+                );
+                page_in(&mock, &child, headers, LEAF);
+                let mut v = load_in(&mock, &iframe(&format!("src='{parent}'"), 100, 100), mode);
+                let case = format!("{mode:?}, {origin}, {headers:?}");
+                assert_eq!(is(&v.render(), 50, 50, RED), shown, "{case}");
+                let refused = blocked(&v.drain_events(), Destination::Frame);
+                let expected: Vec<_> = (!shown).then_some(child.as_str()).into_iter().collect();
+                assert_eq!(refused, expected, "{case}");
+                let calls = mock.calls();
+                let request = calls
+                    .iter()
+                    .find(|c| c.url.as_str() == child)
+                    .expect("leaf requested");
+                assert_eq!(
+                    request.initiator,
+                    Some(lode_net::Origin::of(&u(&parent))),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_opaque_ancestor_above_a_same_origin_parent_still_counts() {
     // The top document alone changes origin. Its base URL, the immediate parent
     // and the leaf all stay on a.test. Compare Chromium's opaque about:blank

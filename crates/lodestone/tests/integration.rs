@@ -19,6 +19,8 @@ mod aspect_ratio;
 mod async_stylesheets;
 #[path = "attr_pixels.rs"]
 mod attr_pixels;
+#[path = "backdrop_filter.rs"]
+mod backdrop_filter;
 #[path = "background_attachment.rs"]
 mod background_attachment;
 #[path = "background_clip_text.rs"]

@@ -193,7 +193,7 @@
 //! as a sandboxed document's, matches no source) with
 //! `lode_net::Csp::allows_ancestors`; a frame that fails stays empty and is reported like any
 //! blocked frame. A header `frame-ancestors` supersedes `X-Frame-Options`. Otherwise
-//! `SAMEORIGIN` rejects an opaque ancestor at any depth. `data:`, `file:` and
+//! `SAMEORIGIN` requires every ancestor to share the final response origin. `data:`, `file:` and
 //! `srcdoc` frames have no response headers, so nothing is checked for them.
 //!
 //! Find (part 3e-2): the page's find searches a frame's document too (see the `find`
@@ -214,7 +214,7 @@
 //! inserted or changed.
 //!
 //! Not supported (documented, not hidden): `allow`, `loading`,
-//! `<iframe>` content (fallback text) rendering, form editing, toggling and reset inside a frame,
+//! `<iframe>` content (fallback text) rendering, drag selection in frame text controls,
 //! frame history (back and forward), `<area>` links, downloads from a frame's link, a
 //! navigation to a URL's fragment after loading (the fragment is dropped), and a frame that is
 //! `display: none` (no box, so no load).
@@ -833,6 +833,8 @@ pub(crate) struct FrameDoc {
     selection: Option<Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
+    field_marked: Option<NodeId>,
+    reveal_field: bool,
     /// The frame's share of the page's find (see the `find` module): its matches and the
     /// active one.
     find: Option<crate::find::LocalFind>,
@@ -980,81 +982,44 @@ impl FrameSet {
         None
     }
 
-    /// The page-size key scroll of the focused frame: 90% of its innermost user-scrollable
-    /// container's height, else of its viewport.
-    pub(crate) fn key_page_px(&self) -> Option<f32> {
-        for slot in self.slots.values() {
-            let Some(frame) = slot.doc.as_ref() else {
-                continue;
-            };
-            if frame.document.focus().is_some() {
-                let chain = frame.key_scroll_chain();
-                return Some(frame.key_page_px(&chain));
-            }
-            if let Some(px) = frame.frames.key_page_px() {
-                return Some(px);
-            }
-        }
-        None
+    /// Route the default key action to the same viewport as keydown. A press on
+    /// the background focuses the document without focusing an element.
+    pub(crate) fn key_page_px(&self, path: &[NodeId]) -> Option<f32> {
+        let frame = self.frame_at(path)?;
+        Some(frame.key_page_px(&frame.key_scroll_chain()))
     }
 
-    /// A key scroll of the focused frame through its containers and its own scroll. Returns
-    /// what the frame did not take and whether anything moved.
-    pub(crate) fn key_scroll_by(&mut self, dy: f32) -> Option<(f32, bool)> {
-        for slot in self.slots.values_mut() {
-            let Some(frame) = slot.doc.as_mut() else {
-                continue;
-            };
-            if frame.document.focus().is_some() {
-                let chain = frame.key_scroll_chain();
-                return Some(frame.key_scroll_by(&chain, dy));
-            }
-            if let Some(found) = frame.frames.key_scroll_by(dy) {
-                return Some(found);
-            }
-        }
-        None
+    pub(crate) fn key_scroll_by(&mut self, path: &[NodeId], dy: f32) -> Option<(f32, bool)> {
+        let frame = self.frame_mut(path)?;
+        Some(frame.key_scroll_by(&frame.key_scroll_chain(), dy))
     }
 
-    /// A horizontal key scroll of the focused frame through its containers and its own
-    /// `scroll_x`. Returns what the frame did not take and whether anything moved.
-    pub(crate) fn key_scroll_by_x(&mut self, dx: f32) -> Option<(f32, bool)> {
-        for slot in self.slots.values_mut() {
-            let Some(frame) = slot.doc.as_mut() else {
-                continue;
-            };
-            if frame.document.focus().is_some() {
-                let chain = frame.key_scroll_chain_x();
-                return Some(frame.key_scroll_by_x(&chain, dx));
-            }
-            if let Some(found) = frame.frames.key_scroll_by_x(dx) {
-                return Some(found);
-            }
-        }
-        None
+    pub(crate) fn key_scroll_by_x(&mut self, path: &[NodeId], dx: f32) -> Option<(f32, bool)> {
+        let frame = self.frame_mut(path)?;
+        Some(frame.key_scroll_by_x(&frame.key_scroll_chain_x(), dx))
     }
 
-    /// Home / End in the focused frame (no chaining). Returns whether anything moved.
-    pub(crate) fn key_scroll_edge(&mut self, end: bool) -> Option<bool> {
-        for slot in self.slots.values_mut() {
-            let Some(frame) = slot.doc.as_mut() else {
-                continue;
-            };
-            if frame.document.focus().is_some() {
-                let chain = frame.key_scroll_chain();
-                return Some(frame.key_scroll_edge(&chain, end));
-            }
-            if let Some(found) = frame.frames.key_scroll_edge(end) {
-                return Some(found);
-            }
-        }
-        None
+    pub(crate) fn key_scroll_edge(&mut self, path: &[NodeId], end: bool) -> Option<bool> {
+        let frame = self.frame_mut(path)?;
+        Some(frame.key_scroll_edge(&frame.key_scroll_chain(), end))
     }
 
-    /// The iframe of the page whose nested document has focus (the outermost one).
-    pub(crate) fn outermost_iframe(&self) -> Option<NodeId> {
-        self.focused_position()
-            .and_then(|(path, _)| path.first().copied())
+    /// Synchronous native control edit. Never hold the document over script dispatch.
+    pub(crate) fn edit_control(
+        &mut self,
+        path: &[NodeId],
+        edit: impl FnOnce(&mut Document) -> bool,
+    ) -> bool {
+        let Some(frame) = self.frame_mut(path) else {
+            return false;
+        };
+        let changed = edit(&mut frame.document);
+        // Scripted documents already feed their mutations into the incremental
+        // restyle. Caret and selection changes alone only require paint.
+        frame.restyle |= changed && frame.script.is_none();
+        frame.stale |= changed;
+        frame.reveal_field |= changed;
+        changed
     }
 
     /// The frame document at `path` (the iframes from the page down).
@@ -2830,8 +2795,7 @@ struct FetchJob {
     /// referrer.
     owner_url: Url,
     /// That document's real origin (opaque for a sandbox without `allow-same-origin`): the
-    /// initiator of the request (a cross-site one for cookies when opaque) and the origin
-    /// `X-Frame-Options: SAMEORIGIN` compares with (an opaque one matches nothing).
+    /// initiator of the request (a cross-site one for cookies when opaque).
     owner_origin: lode_net::Origin,
     policy: Option<Arc<dyn ResourcePolicy>>,
     top_url: Option<Url>,
@@ -2991,13 +2955,16 @@ fn run_fetch(
         }
     } else if let Some(xfo) = response.response.header("x-frame-options") {
         let xfo = xfo.trim().to_ascii_lowercase();
-        // An opaque ancestor cannot share an HTTP(S) response's origin, even
-        // when an intervening network document has the same origin as the
-        // response. Its base URL cannot stand in for its origin.
+        // HTML's XFO check covers the entire embedding chain, using the
+        // final response origin after redirects. A base URL cannot stand in
+        // for an opaque origin. The immediate parent remains the initiator.
+        let origin = lode_net::Origin::of(&final_url);
         if xfo == "deny"
             || (xfo == "sameorigin"
-                && (lode_net::Origin::of(&final_url) != job.owner_origin
-                    || job.origins.iter().any(lode_net::Origin::is_opaque)))
+                && job
+                    .origins
+                    .iter()
+                    .any(|ancestor| ancestor.is_opaque() || ancestor != &origin))
         {
             return Outcome::Blocked;
         }
@@ -3447,6 +3414,30 @@ impl FrameDoc {
     fn reveal_stop(&mut self, node: NodeId, rect: Rect) {
         let cur = self.reveal_in_containers(node, rect, false);
         self.scroll_into_view(cur);
+    }
+
+    pub(crate) fn list_option(&self, node: NodeId, y: f32) -> Option<NodeId> {
+        self.with_paint_tree(|tree| {
+            crate::forms::list_option(&self.document, &self.styles, tree, node, y + self.scroll_y)
+        })
+    }
+
+    pub(crate) fn range_at(&self, node: NodeId, x: f32) -> Option<f64> {
+        self.with_paint_tree(|tree| {
+            crate::forms::range_at(&self.document, tree, node, x + self.scroll_x)
+        })
+    }
+
+    pub(crate) fn field_point(&self, node: NodeId, (x, y): (f32, f32)) -> Option<(usize, usize)> {
+        self.with_paint_tree(|tree| {
+            crate::forms::field_point(
+                &self.document,
+                tree,
+                node,
+                x + self.scroll_x,
+                y + self.scroll_y,
+            )
+        })
     }
 
     /// Calls `f` with this frame's layout as painted (its scroll containers and sticky boxes
@@ -3905,6 +3896,8 @@ impl FrameDoc {
             bars: Vec::new(),
             selection: None,
             selection_marked: false,
+            field_marked: None,
+            reveal_field: false,
             find: None,
             find_marked: false,
             laid_out: true,
@@ -4288,7 +4281,7 @@ impl FrameDoc {
                 ));
             }
         }
-        let expected = lode_layout::layout_with_images(
+        let mut expected = lode_layout::layout_with_images(
             &self.document,
             &self.styles,
             &self.fonts.ctx,
@@ -4297,6 +4290,11 @@ impl FrameDoc {
             &self.images.by_node,
         )
         .0;
+        // The kept tree includes the painter's selection marks. Recreate
+        // them on fresh fragments before comparing positions and text.
+        if self.field_marked.is_some() {
+            crate::forms::mark_field(&self.document, &self.styles, &mut expected, &mut None);
+        }
         if self.layout != expected {
             return Err(format!(
                 "the kept layout differs from a layout from scratch: {}",
@@ -4384,7 +4382,21 @@ impl FrameDoc {
     }
 
     fn rebuild_paint(&mut self) {
+        if std::mem::take(&mut self.reveal_field)
+            && let Some(n) = self.document.focus()
+            && crate::forms::is_text_control(&self.document, n)
+            && let Some(to) =
+                crate::forms::reveal_offset(&self.document, &self.layout, n, self.offset(n))
+        {
+            self.set_offset(n, to);
+        }
         self.apply_selection_marks();
+        crate::forms::mark_field(
+            &self.document,
+            &self.styles,
+            &mut self.layout,
+            &mut self.field_marked,
+        );
         self.apply_find_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollport is the frame's viewport at its own scroll offset.
@@ -4404,6 +4416,9 @@ impl FrameDoc {
             &self.images.backgrounds,
             &self.frames.paint_map(),
         );
+        if let Some(item) = crate::forms::caret_item(&self.document, &self.styles, tree) {
+            self.list.items.push(item);
+        }
         // The frame's bars are the last items, so they paint above everything in the frame
         // (nested frames included) and inside the clip the page paints the frame with. Their
         // geometry comes from the scrolled tree, so a container's port follows its ancestors'

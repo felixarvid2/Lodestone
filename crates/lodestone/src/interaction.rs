@@ -348,10 +348,17 @@ impl View {
         }
     }
     pub(crate) fn insert_input(&mut self, text: &str, paste: bool) {
-        if self.dom_text_suppressed() {
+        if self.page.as_ref().is_some_and(|p| p.text_suppressed) {
             return;
         }
-        if paste && (text.len() > 524288 || self.clipboard("clipboardPaste", text)) {
+        if paste && text.len() > 524288 {
+            return;
+        }
+        if let Some((path, node)) = self.frame_key_target() {
+            self.frame_text_input(&path, node, text, paste);
+            return;
+        }
+        if paste && self.clipboard("clipboardPaste", text) {
             return;
         }
         if !self.edit_command(if paste { "paste" } else { "insertText" }, text, false) {
