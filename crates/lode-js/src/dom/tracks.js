@@ -19,7 +19,8 @@
     function cue(o){return state(o,VTTCue)}
     function resetCue(o,start,end,text,id){
         if(id.length+text.length>65536)limit();
-        return save(o,{__proto__:null,type:VTTCue,id,start,end,text,track:null,size:100,vertical:"",align:"center"});
+        return save(o,{__proto__:null,type:VTTCue,id,start,end,text,track:null,size:100,vertical:"",align:"center",
+            line:"auto",lineAlign:"start",snapToLines:true,position:"auto",positionAlign:"auto"});
     }
     function order(a,b){
         const x=cue(a),y=cue(b);
@@ -45,6 +46,8 @@
         s[k]=text;
     }
     function valid(k,v){
+        if(k==="lineAlign")return v==="start"||v==="center"||v==="end";
+        if(k==="positionAlign")return v==="auto"||v==="line-left"||v==="center"||v==="line-right";
         return k==="vertical"?v===""||v==="rl"||v==="lr":
             v==="start"||v==="center"||v==="end"||v==="left"||v==="right";
     }
@@ -52,6 +55,18 @@
         const s=cue(o);v=str(v);
         if(!valid(k,v))illegal();
         s[k]=v;
+    }
+    function placement(s,key,v){
+        const p=index(v,","),value=p<0?v:cut(v,0,p),align=p<0?null:cut(v,p+1);
+        const field=key+"Align";
+        if(align!==null&&!valid(field,align))return;
+        const percent=!!P.regexpExec(/^\d+(?:\.\d+)?%$/,value);
+        if(!percent&&(key!=="line"||!P.regexpExec(/^-?\d+$/,value)))return;
+        const n=percent?+cut(value,0,-1):+value;
+        if(!P.isFinite(n)||(percent&&n>100))return;
+        s[key]=n;
+        if(key==="line")s.snapToLines=!percent;
+        if(align!==null)s[field]=align;
     }
     function settings(c,line,i){
         const s=cue(c);
@@ -62,7 +77,8 @@
             const token=cut(line,start,i),p=index(token,":");
             if(p<0)continue;
             const key=cut(token,0,p),v=cut(token,p+1);
-            if(key==="size"&&P.regexpExec(/^\d+(?:\.\d+)?%$/,v)){
+            if(key==="line"||key==="position")placement(s,key,v);
+            else if(key==="size"&&P.regexpExec(/^\d+(?:\.\d+)?%$/,v)){
                 const n=+cut(v,0,-1);
                 if(n<=100)s.size=n;
             }else if((key==="align"||key==="vertical")&&v&&valid(key,v))s[key]=v;
@@ -80,6 +96,23 @@
         set align(v){keyword(this,"align",v)}
         get vertical(){return cue(this).vertical}
         set vertical(v){keyword(this,"vertical",v)}
+        get line(){return cue(this).line}
+        set line(v){cue(this).line=v==="auto"?v:finite(v)}
+        get snapToLines(){return cue(this).snapToLines}
+        set snapToLines(v){cue(this).snapToLines=!!v}
+        get lineAlign(){return cue(this).lineAlign}
+        set lineAlign(v){keyword(this,"lineAlign",v)}
+        get position(){return cue(this).position}
+        set position(v){
+            const s=cue(this);
+            if(v!=="auto"){
+                v=finite(v);
+                if(v<0||v>100)throw new P.DOMException("Invalid cue position","IndexSizeError");
+            }
+            s.position=v;
+        }
+        get positionAlign(){return cue(this).positionAlign}
+        set positionAlign(v){keyword(this,"positionAlign",v)}
         get size(){return cue(this).size}
         set size(v){
             const s=cue(this);v=finite(v);
