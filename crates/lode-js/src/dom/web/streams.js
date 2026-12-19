@@ -22,6 +22,18 @@
         define(p,"constructor",{__proto__:null,value:P,configurable:true});
         return p;
     }
+    // Web IDL captures callback values once, before start can replace them.
+    function algorithms(owner,keys){
+        if(owner!=null&&typeof owner!=="object"&&typeof owner!=="function")throw err();
+        const record={__proto__:null};
+        for(let i=0;i<keys.length;i++){
+            const k=keys[i],fn=owner?.[k];
+            if(fn===undefined)continue;
+            if(typeof fn!=="function")throw err();
+            record[k]=(...args)=>C.reflectApply(fn,owner,args);
+        }
+        return record;
+    }
     const internal=fn=>(...args)=>owned(C.reflectApply(fn,undefined,args));
     // Reactions on intrinsic promises must not run a page's replacement
     // of Promise.prototype.then or consult its @@species to build a chain.
@@ -353,12 +365,14 @@
             },{__proto__:null,highWaterMark:0});
         }
         constructor(source={__proto__:null},strategy={__proto__:null}){
-            const kind=source.type;
+            const auto=source?.autoAllocateChunkSize;
+            const callbacks=algorithms(source,["cancel","pull","start"]);
+            const kind=source?.type;
+            source=callbacks;
             if(kind!==undefined&&kind!=="bytes")throw new Range("Invalid stream type");
             const byte=kind==="bytes";
             const s=create(this,ReadableStream,strategy,byte);s.source=source;s.stream=this;
             if(byte){
-                const auto=source.autoAllocateChunkSize;
                 if(auto!==undefined){
                     const n=+auto;
                     if(!integer(n)||n<=0)throw new Range("Invalid automatic allocation");
@@ -540,6 +554,7 @@
     }
     class WritableStream{
         constructor(sink={__proto__:null},strategy={__proto__:null}){
+            sink=algorithms(sink,["abort","close","start","write"]);
             const s=create(this,WritableStream,strategy);s.sink=sink;
             s.controller=new WritableStreamDefaultController(token,s);
             s.tail=owned(then(sink.start?.(s.controller),noop,e=>fail(s,e)));
@@ -563,6 +578,7 @@
     }
     class TransformStream{
         constructor(transformer={__proto__:null},writeStrategy={__proto__:null},readStrategy={__proto__:null}){
+            transformer=algorithms(transformer,["cancel","flush","start","transform"]);
             const s={__proto__:null},control=new TransformStreamDefaultController(token,s);
             function resume(){s.gate?.yes();s.gate=null}
             function pause(){if(desired(s.out)<=0&&!state(s.out,ReadableStreamDefaultController).reads.length&&!s.gate)s.gate=deferred()}

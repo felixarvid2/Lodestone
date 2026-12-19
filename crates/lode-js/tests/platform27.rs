@@ -267,6 +267,31 @@ fn xpath_snapshot_iterator_and_predicates() {
     );
 }
 #[test]
+fn web35_stream_callbacks() {
+    check(
+        r###"
+let calls=0;
+const src={get pull(){calls++;return function(c){ok(this===src,"pull receiver");c.enqueue(7);c.close()}}};
+const r=new ReadableStream(src);
+ok(calls===1,"get pull before demand");
+ok((await r.getReader().read()).value===7&&calls===1,"single lookup");
+let seen=0;
+const sink={write(n){ok(this===sink,"sink receiver");seen=n}};
+const w=new WritableStream(sink).getWriter();sink.write=null;
+await w.write(5);ok(seen===5,"write snapshot");
+const tr={transform(n,c){ok(this===tr,"receiver");c.enqueue(n*2)}};
+const t=new TransformStream(tr);tr.transform=null;
+const pending=t.readable.getReader().read();
+await t.writable.getWriter().write(2);
+ok((await pending).value===4,"transform snapshot");
+throws("TypeError",()=>new ReadableStream({cancel:1}));
+throws("TypeError",()=>new WritableStream({close:false}));
+throws("TypeError",()=>new TransformStream({flush:1}));
+"###,
+    );
+}
+
+#[test]
 fn regression_pattern_inputs() {
     check(
         r###"
