@@ -173,6 +173,21 @@ ok(p.cssRules.length===1&&p.cssText.includes("margin:2px"));
     );
 }
 #[test]
+fn web37_supported_locales_options() {
+    check(
+        r###"
+for(const C of [Intl.Collator,Intl.NumberFormat,Intl.Segmenter,Intl.ListFormat,Intl.PluralRules,Intl.RelativeTimeFormat,Intl.DateTimeFormat]){
+    let order="";
+    const r=C.supportedLocalesOf([{toString(){order+="l";return "en-us"}}],{get localeMatcher(){order+="m";return "lookup"}});
+    ok(order==="lm"&&r.join()==="en-US","options order");
+    throws("RangeError",()=>C.supportedLocalesOf([],{localeMatcher:"bad"}));
+    throws("TypeError",()=>C.supportedLocalesOf([],null));
+}
+"###,
+    );
+}
+
+#[test]
 fn secure_without_device_host() {
     check(
         r#"

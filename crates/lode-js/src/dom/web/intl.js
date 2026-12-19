@@ -64,8 +64,10 @@
         }
         return out;
     }
-    function supported(arg){
+    function supported(arg,options=undefined){
         const list=locales(arg),out=[];
+        if(options===null)illegal();
+        if(options!==undefined)choice(options.localeMatcher,/^(lookup|best fit)$/,"best fit");
         for(let i=0;i<list.length;i++)if(P.regexpExec(/^en(-|$)/,list[i]))push(out,list[i]);
         return out;
     }
