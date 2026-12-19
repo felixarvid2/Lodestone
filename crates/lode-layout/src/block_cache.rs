@@ -282,6 +282,7 @@ fn other_lists_empty(s: &ComputedStyle) -> bool {
         && s.grid_auto_rows.is_empty()
         && s.transform.is_empty()
         && s.filter.is_empty()
+        && s.backdrop_filter.is_empty()
         && s.mask.is_empty()
         && s.container_name.is_empty()
         && s.counter_reset.is_empty()

@@ -143,6 +143,7 @@ fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
         && s.initial_letter == InitialLetter::Normal
         && s.transform.is_empty()
         && s.filter.is_empty()
+        && s.backdrop_filter.is_empty()
         && s.text_overflow == TextOverflow::Clip
 }
 
@@ -215,6 +216,7 @@ fn eligible(
         && s.column_span == lode_css::ColumnSpan::None
         && s.transform.is_empty()
         && s.filter.is_empty()
+        && s.backdrop_filter.is_empty()
         && s.content_visibility == ContentVisibility::Visible
         && s.container_type == ContainerType::Normal
         && crate::block::size_containment(s) == (false, false)

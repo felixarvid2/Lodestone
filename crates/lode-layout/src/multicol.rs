@@ -166,6 +166,7 @@ fn monolithic(b: &LayoutBox) -> bool {
         || s.is_multicol()
         || !s.transform.is_empty()
         || !s.filter.is_empty()
+        || !s.backdrop_filter.is_empty()
         || s.float != Float::None
         || out_of_flow(b)
         || (b.children.is_empty() && b.lines.is_empty())

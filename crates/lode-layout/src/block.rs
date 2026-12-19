@@ -18,7 +18,8 @@
 //! Out-of-flow boxes (`position: absolute | fixed`, CSS 2.1 §9.6) are not laid out with their
 //! parent's flow. While the in-flow tree is laid out each one is recorded with its static
 //! position ([`PendingAbs`]); the nearest ancestor that is positioned (any `position` other than
-//! `static`) or has a `transform` or `filter` (for `fixed` boxes too, CSS Transforms 1 §3), or an
+//! `static`) or has a `transform`, `filter` or `backdrop-filter` (for `fixed` boxes too,
+//! CSS Transforms 1 §3, Filter Effects 1 §2, Filter Effects 2 §3), or an
 //! `inline-block`, then lays them out against its padding box once its own size
 //! is known (§10.1, §10.3.7, §10.6.4; a replaced box takes its width as an inline replaced
 //! box does, §10.3.8) and appends them to its `children` (so they paint after the
@@ -921,11 +922,12 @@ fn geometry(
     g.bfc = bfc;
     g.separated_top = bfc || pt > 0.0 || bt > 0.0;
     g.separated_bottom = bfc || pb > 0.0 || bb > 0.0;
-    // A `filter` also makes the box the containing block of absolute and fixed descendants
-    // (Filter Effects 1 §2).
+    // A `filter` (Filter Effects 1 §2) or `backdrop-filter` (Filter Effects 2 §3) also makes
+    // the box the containing block of absolute and fixed descendants.
     // Layout containment keeps positioned descendants inside an auto subtree.
     let transformed = !style.transform.is_empty()
         || !style.filter.is_empty()
+        || !style.backdrop_filter.is_empty()
         || style.content_visibility != lode_css::ContentVisibility::Visible;
     g.claims = match flow {
         // The root element is a containing block when it is positioned (CSS 2.1 §10.1).

@@ -5162,6 +5162,110 @@ fn filter_function_count_is_capped() {
     assert!(one(&format!("filter: {too_many}")).filter.is_empty());
 }
 
+// ---------- backdrop-filter ----------
+
+fn backdrop(decl: &str) -> Vec<FilterFunction> {
+    one(&format!("backdrop-filter: {decl}")).backdrop_filter
+}
+
+#[test]
+fn backdrop_filter_initial_none_not_inherited_and_only_colour_functions() {
+    use FilterFunction as F;
+    assert!(one("color: red").backdrop_filter.is_empty());
+    assert!(backdrop("none").is_empty());
+    assert_eq!(backdrop("grayscale()"), vec![F::Grayscale(1.0)]);
+    assert_eq!(backdrop("gray"), vec![]);
+    assert_eq!(
+        backdrop(
+            "grayscale(25%) brightness(50%) contrast(2) invert(1) sepia(0.5) \
+                  saturate(150%) hue-rotate(90deg) opacity(40%)"
+        ),
+        vec![
+            F::Grayscale(0.25),
+            F::Brightness(0.5),
+            F::Contrast(2.0),
+            F::Invert(1.0),
+            F::Sepia(0.5),
+            F::Saturate(1.5),
+            F::HueRotate(90.0),
+            F::Opacity(0.4),
+        ]
+    );
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "backdrop-filter: grayscale(1)")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "backdrop-filter: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(outer).unwrap().backdrop_filter,
+        vec![F::Grayscale(1.0)]
+    );
+    assert!(st.get(inner).unwrap().backdrop_filter.is_empty());
+    assert_eq!(
+        st.get(inh).unwrap().backdrop_filter,
+        vec![F::Grayscale(1.0)]
+    );
+}
+
+#[test]
+fn backdrop_filter_rejects_spatial_functions_and_invalid_values() {
+    for bad in [
+        "blur(4px)",
+        "drop-shadow(2px 2px)",
+        "grayscale(1) blur(2px)",
+        "url(#f)",
+        "grayscale(-1)",
+        "grayscale(1 2)",
+        "gray",
+        "none grayscale(1)",
+        "grayscale(1), invert(1)",
+        "grayscale(1",
+        "",
+    ] {
+        let decl = format!("backdrop-filter: invert(1); backdrop-filter: {bad}");
+        assert_eq!(
+            one(&decl).backdrop_filter,
+            vec![FilterFunction::Invert(1.0)],
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn backdrop_filter_amounts_clamp_and_count_is_capped() {
+    use FilterFunction as F;
+    assert_eq!(backdrop("grayscale(5)"), vec![F::Grayscale(1.0)]);
+    assert_eq!(backdrop("sepia(250%)"), vec![F::Sepia(1.0)]);
+    assert_eq!(backdrop("invert(2)"), vec![F::Invert(1.0)]);
+    assert_eq!(backdrop("opacity(3)"), vec![F::Opacity(1.0)]);
+    assert_eq!(backdrop("brightness(1e999)"), vec![F::Brightness(1e6)]);
+    assert_eq!(backdrop("hue-rotate(calc(1 + 1))"), vec![]);
+    for f in backdrop("hue-rotate(1e999deg)") {
+        assert!(matches!(f, F::HueRotate(a) if a.is_finite()), "{f:?}");
+    }
+    let ok = "invert(1) ".repeat(MAX_FILTER_FUNCTIONS);
+    assert_eq!(
+        one(&format!("backdrop-filter: {ok}")).backdrop_filter.len(),
+        MAX_FILTER_FUNCTIONS
+    );
+    let too_many = "invert(1) ".repeat(MAX_FILTER_FUNCTIONS + 1);
+    assert!(
+        one(&format!("backdrop-filter: {too_many}"))
+            .backdrop_filter
+            .is_empty()
+    );
+}
+
 #[test]
 fn filter_hostile_numbers_stay_finite() {
     for decl in [

@@ -598,6 +598,11 @@ status = "supported"
 note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, saturate, sepia, drop-shadow; painted through an offscreen group; creates a stacking context and a containing block for absolute/fixed boxes; no url() (SVG) filters, blur capped at 100 px"
 
 [[category.feature]]
+name = "`backdrop-filter` (colour filter functions)"
+status = "partial"
+note = "none or the per-pixel colour functions (grayscale, brightness, contrast, invert, sepia, saturate, hue-rotate, opacity; at most 32); filters the backdrop behind the border box (clipped by border-radius) before the box paints, through an offscreen group; creates a stacking context, a containing block for absolute/fixed boxes and a backdrop root; opacity fades the filtered backdrop too; no blur(), drop-shadow() or url() yet (invalid), no element transform/mask/clip-path/filter on the backdrop; past the layer or filter-work caps the effect is skipped"
+
+[[category.feature]]
 name = "`clip-path` (basic shapes)"
 status = "supported"
 note = "inset() (with round), circle(), ellipse(), polygon() (at most 1024 points) and a geometry box (border/padding/content/margin-box, alone or with a shape); anti-aliased, clips descendants and hit testing; a stacking context, not a containing block; no url()/path()/SVG boxes, no edge-offset positions, ignored on non-atomic inline elements; past the layer limits the element paints nothing"
