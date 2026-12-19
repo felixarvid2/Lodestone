@@ -382,10 +382,10 @@ fn import_media_and_inherited_link_media() {
     v.resize(config(200));
     v.load_html(&page(&link("print.css")), base.clone());
     assert_color(&v.render(), WHITE);
-    // `layer()` is not supported: the import is dropped, not applied unlayered.
+    // `layer(x)` applies the import inside a layer (no unlayered rule competes here).
     v.load_html(&page(&link("layered.css")), base.clone());
-    assert_color(&v.render(), WHITE);
-    assert_eq!(v.stylesheet_stats().applied, 1);
+    assert_color(&v.render(), RED);
+    assert_eq!(v.stylesheet_stats().applied, 2);
     // The link's media also gates what its sheet imports.
     let head = "<link rel=stylesheet media=\"(min-width: 300px)\" href=\"plain.css\">";
     std::fs::write(dir.join("plain.css"), "@import \"b.css\";").unwrap();
@@ -626,6 +626,108 @@ fn resource_policy_sees_redirect_hops() {
     );
     assert_color(&f, WHITE);
     assert_eq!(v.stylesheet_stats().blocked, 1);
+}
+
+// ---- `@import layer()` and `supports()` ----
+
+#[test]
+fn import_layer_and_supports_through_the_loader() {
+    let dir = temp_dir("importlayer");
+    std::fs::write(dir.join("lib.css"), ".a{background:red}").unwrap();
+    let base = u(&file_url(&dir, "page.html"));
+    let mut v = view(true);
+    // A named import layer sorts before a later `@layer` block, which wins; the imported rule
+    // is not unlayered (unlayered would beat every layer).
+    std::fs::write(
+        dir.join("named.css"),
+        "@import \"lib.css\" layer(b); @layer a { .a{background:blue} }",
+    )
+    .unwrap();
+    v.load_html(&page(&link("named.css")), base.clone());
+    assert_color(&v.render(), BLUE);
+    assert_eq!(v.stylesheet_stats().applied, 2);
+    // The same named layer: the later `@layer x` block wins.
+    std::fs::write(
+        dir.join("same.css"),
+        "@import \"lib.css\" layer(x); @layer x { .a{background:blue} }",
+    )
+    .unwrap();
+    v.load_html(&page(&link("same.css")), base.clone());
+    assert_color(&v.render(), BLUE);
+    // An unlayered rule beats the imported layer.
+    std::fs::write(
+        dir.join("unlayered.css"),
+        "@import \"lib.css\" layer(x); .a{background:green}",
+    )
+    .unwrap();
+    v.load_html(&page(&link("unlayered.css")), base.clone());
+    assert_color(&v.render(), GREEN);
+    // The bare `layer` keyword: a new anonymous layer before `@layer a`, so a wins.
+    std::fs::write(
+        dir.join("anon.css"),
+        "@import \"lib.css\" layer; @layer a { .a{background:blue} }",
+    )
+    .unwrap();
+    v.load_html(&page(&link("anon.css")), base.clone());
+    assert_color(&v.render(), BLUE);
+    // Nested dotted layer name against an unlayered rule.
+    std::fs::write(
+        dir.join("dotted.css"),
+        "@import \"lib.css\" layer(x.y); .a{background:green}",
+    )
+    .unwrap();
+    v.load_html(&page(&link("dotted.css")), base.clone());
+    assert_color(&v.render(), GREEN);
+    // The import's media list still gates it: inside a layer, a non-matching media leaves the
+    // imported rule out and the later `@layer a` block decides.
+    std::fs::write(
+        dir.join("gated.css"),
+        "@import \"lib.css\" layer(x) print; @layer x { .a{background:blue} }",
+    )
+    .unwrap();
+    v.load_html(&page(&link("gated.css")), base.clone());
+    assert_color(&v.render(), BLUE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_supports_false_is_never_fetched() {
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "https://example.test/a.css",
+        200,
+        &[("Content-Type", "text/css")],
+        b"@import \"skip.css\" supports(foo: bar);\n\
+          @import \"skip2.css\" supports(display: grid) layer(x);\n\
+          @import \"ok.css\" layer(x) supports(display: grid);",
+    );
+    fetcher.respond(
+        "https://example.test/ok.css",
+        200,
+        &[("Content-Type", "text/css")],
+        ".caf\u{e9}{background:red}".as_bytes(),
+    );
+    // A false supports() is dropped at parse time, so its URL is never requested; an import
+    // with layer() after supports() is dropped too; the valid layered import applies.
+    let page = CAFE_PAGE.replace("/s.css", "/a.css");
+    let mut v = http_page(
+        &fetcher,
+        "https://example.test/page",
+        "text/html",
+        page.as_bytes(),
+    );
+    assert_eq!(px(&v.render(), 3, 3), RED);
+    let s = v.stylesheet_stats();
+    assert_eq!((s.applied, s.failed), (2, 0));
+    let requested: Vec<String> = fetcher.calls().iter().map(|c| c.url.to_string()).collect();
+    assert_eq!(
+        requested,
+        [
+            "https://example.test/page",
+            "https://example.test/a.css",
+            "https://example.test/ok.css"
+        ]
+    );
 }
 
 // ---- sheet encodings (CSS Syntax 3 §3.2) ----
