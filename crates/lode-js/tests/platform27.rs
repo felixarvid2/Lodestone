@@ -74,6 +74,20 @@ fn text_control_modes_and_coalesced_selection() {
     );
 }
 #[test]
+fn regression_decoder_snapshot() {
+    check(
+        r###"
+const dec=new TextDecoder(), data=new Uint8Array([0,65,0]);
+let reads=0;
+const opts={get stream(){reads++;data[1]=0xac;dec.decode(new Uint8Array([0xe2,0x82]),{stream:true});return false}};
+throws("TypeError",()=>dec.decode({},opts));
+ok(reads===0,"brand first");
+ok(dec.decode(new DataView(data.buffer,1,1),opts)==="€"&&reads===1,"snapshot");
+"###,
+    );
+}
+
+#[test]
 fn button_invokers_and_custom_commands() {
     check(
         r###"
