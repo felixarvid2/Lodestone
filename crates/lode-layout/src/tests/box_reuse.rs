@@ -1069,7 +1069,7 @@ fn a_failed_check_puts_the_counters_back() {
 }
 
 /// A `counter-reset` of the root's own pseudo-element is applied in the frame of the root's
-/// children, which ends with the root; one of an inline element's pseudo-element, and counters
+/// children. A nested inline reset ends with its own element. Counters
 /// read after a change outside the root's own content (an `inline-block`), are refused.
 #[test]
 fn pseudo_element_counter_resets_end_with_their_element() {
@@ -1103,7 +1103,7 @@ fn pseudo_element_counter_resets_end_with_their_element() {
     assert_eq!(reused(&d, &cache), 5);
     assert_eq!(reused(&d, &cache), 5);
     assert_eq!(block_text(&d, ps[2]), "text 0");
-    // A reset on an inline element's `::before` is refused.
+    // A reset on an inline element's `::before` ends at the inline element.
     let em = d.doc.children(hs[1]).nth(1).unwrap();
     d.styles.set_pseudo(
         em,
@@ -1113,16 +1113,17 @@ fn pseudo_element_counter_resets_end_with_their_element() {
             ..generated(vec![counter("k")])
         },
     );
-    assert_eq!(reused(&d, &cache), 4);
-    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 4); // New text item.
+    assert_eq!(block_text(&d, hs[1]), "2. b1!");
+    assert_eq!(reused(&d, &cache), 5);
     // An `inline-block` in the first heading reads `h` after the heading's `::before` changed
     // it: refused (inline-blocks are checked after the walk of the heading's content).
     let ib = d.el(hs[0], "span", with(|s| s.display = Display::InlineBlock));
     d.text(ib, "x");
     d.styles
         .set_pseudo(ib, PseudoElement::Before, generated(vec![counter("h")]));
-    assert_eq!(reused(&d, &cache), 3);
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 4);
 }
 
 /// A check that computes quotes and then fails puts the quote depth back: the block is generated
@@ -1589,10 +1590,41 @@ fn containers_with_their_own_generated_content_are_kept_whole() {
     assert_eq!(reused(&d, &cache), all - 2);
     assert_eq!(anonymous_texts(&d, section), ["Intro", "back"]);
     assert_eq!(reused(&d, &cache), all);
-    // Blank text: the run of the `::before` is blank now, which gets no anonymous block. (Where
-    // the kept box has none, the check refuses blank generated text too.)
+    // Blank text: the run of the `::before` is blank now, which gets no anonymous block.
     assert!(d.doc.set_attribute(section, "lang", " "));
     assert_eq!(reused(&d, &cache), all - 2);
     assert_eq!(anonymous_texts(&d, section), ["back"]);
-    assert_eq!(reused(&d, &cache), all - 2);
+    assert_eq!(reused(&d, &cache), all - 1);
+}
+
+#[test]
+fn boxed_generated_content_and_nested_counter_scopes_survive_reuse() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    let a = d.el(p, "em", inline());
+    let b = d.el(a, "b", inline());
+    d.text(b, "X");
+    for (el, value) in [(p, 1), (a, 2), (b, 3)] {
+        d.styles.set_pseudo(
+            el,
+            PseudoElement::Before,
+            ComputedStyle {
+                counter_reset: op("i", value),
+                background_color: Color::rgb(10, 20, 30),
+                ..generated(vec![counter("i")])
+            },
+        );
+        d.styles
+            .set_pseudo(el, PseudoElement::After, generated(vec![counter("i")]));
+    }
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(block_text(&d, p), "123X321");
+    assert_eq!(reused(&d, &cache), 1);
+    // Failing after a nested reset must restore every frame before regeneration.
+    d.text(b, "Y");
+    assert_eq!(reused(&d, &cache), 0);
+    assert_eq!(block_text(&d, p), "123XY321");
+    assert_eq!(reused(&d, &cache), 1);
 }
