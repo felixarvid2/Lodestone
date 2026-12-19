@@ -56,7 +56,8 @@ class BusyTest(unittest.TestCase):
                 run(6, None, status="queued"), run(5, "failure"),
                 run(4, None, status="in_progress", lane="runcomputer"),
                 run(3, None, status="in_progress", event="pull_request"),
-                run(2, None, status="in_progress", head="fork/repo")]
+                run(2, None, status="in_progress", head="fork/repo"),
+                run(1, None, status="in_progress", branch="other")]
         self.assertEqual(previous.busy(runs, "openscale", 9, REPO), [6, 7])
 
 
