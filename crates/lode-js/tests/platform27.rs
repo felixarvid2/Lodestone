@@ -119,6 +119,27 @@ ok(controller.desiredSize===1,"pressure");
 }
 
 #[test]
+fn web35_cue_placement() {
+    check(
+        r###"
+const c=new VTTCue(0,1,"x");
+ok(c.line==="auto"&&c.snapToLines&&c.position==="auto"&&c.lineAlign==="start","defaults");
+c.line=-2;c.position=37.5;c.positionAlign="line-right";
+throws("IndexSizeError",()=>c.position=101);
+throws("TypeError",()=>c.lineAlign="left");
+ok(c.line===-2&&c.position===37.5&&c.positionAlign==="line-right","placement");
+const el=d.createElement("track");
+el.textContent="WEBVTT\n\n00:01.000 --> 00:02.000 line:25%,center position:40%,line-left\nabc\n\n00:03.000 --> 00:04.000 line:-1 position:150%\nx";
+el.track.mode="hidden";
+const list=el.track.cues,x=list[0];
+ok(x.line===25&&!x.snapToLines&&x.lineAlign==="center","line");
+ok(x.position===40&&x.positionAlign==="line-left","position");
+ok(list[1].line===-1&&list[1].snapToLines&&list[1].position==="auto","ignored");
+"###,
+    );
+}
+
+#[test]
 fn xpath_snapshot_iterator_and_predicates() {
     check(
         r###"
