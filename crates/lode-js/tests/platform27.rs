@@ -788,6 +788,22 @@ fn intl_first_use_keeps_the_original_builtins() {
 }
 
 #[test]
+fn web36_intl_segment_receivers() {
+    check(
+        r###"
+const g=new Intl.Segmenter(),x=g.segment("abc"),y=g.segment("😀z");
+ok(x.containing===y.containing&&!Object.keys(x).length,"shared methods");
+ok(x.containing.call(y,1).segment==="😀","borrowed method");
+const it=x[Symbol.iterator];
+ok(it.call(y).next().value.input==="😀z","borrowed iterator");
+throws("TypeError",()=>it.call({}));
+throws("TypeError",()=>x.containing.call(g,0));
+ok([...x].length===3&&[...y].length===2,"independent");
+"###,
+    );
+}
+
+#[test]
 fn text_control_direction_and_selection_notifications_follow_the_editor() {
     check(
         r###"
