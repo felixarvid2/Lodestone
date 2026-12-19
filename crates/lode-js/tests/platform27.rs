@@ -559,6 +559,23 @@ throws("TypeError",()=>new F("error",{utterance:u,error:"unknown"}));
 }
 
 #[test]
+fn web36_inline_style_indices() {
+    check(
+        r###"
+const s=a.style;
+s.cssText="color:red; --test: 3";
+ok(Object.keys(s).join()==="0,1"&&0 in s&&!(2 in s),"keys");
+const desc=Object.getOwnPropertyDescriptor(s,"1");
+ok(desc.value===s.item(1)&&desc.enumerable&&!desc.writable,"descriptor");
+ok(!Reflect.defineProperty(s,"0",{value:"bad"})&&!Reflect.deleteProperty(s,"0"),"read only");
+const sym=Symbol();Object.defineProperty(s,sym,{value:7});
+a.setAttribute("style","width: 2px");
+ok(s[0]==="width"&&!(1 in s)&&s[sym]===7&&Reflect.ownKeys(s)[1]===sym,"live");
+"###,
+    );
+}
+
+#[test]
 fn xpath_result_kinds_and_resolver_callbacks() {
     check(
         r###"

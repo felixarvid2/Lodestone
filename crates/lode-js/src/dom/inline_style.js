@@ -38,7 +38,28 @@
         item(i){if(!arguments.length)throw new ErrorCtor("Expected an index");return run(this,"item",i>>>0);},
         [iterator](){return iter(run(this,"keys"));},
     };
+    const ownKeys=Reflect.ownKeys,descriptor=Reflect.getOwnPropertyDescriptor;
+    const setProto=Object.setPrototypeOf,defineKey=Reflect.defineProperty,removeKey=Reflect.deleteProperty;
     const handler={__proto__:null,
+        has(t,k){return index(k)?+k<run(t,"length"):has(t,k)},
+        ownKeys(t){
+            const keys=setProto([],null),other=ownKeys(t),n=run(t,"length");
+            for(let i=0;i<n;i++)keys[i]=stringify(i);
+            for(let i=0;i<other.length;i++)keys[keys.length]=other[i];
+            return keys;
+        },
+        getOwnPropertyDescriptor(t,k){
+            if(index(k)){
+                const value=run(t,"item",k);
+                if(value)return {__proto__:null,value,enumerable:true,writable:false,configurable:true};
+                return;
+            }
+            const d=descriptor(t,k);
+            if(d)return setProto(d,null);
+        },
+        defineProperty(t,k,d){return !index(k)&&defineKey(t,k,d)},
+        deleteProperty(t,k){return index(k)?+k>=run(t,"length"):removeKey(t,k)},
+        preventExtensions(){return false},
         get(t,k,r){
             if (k===iterator || k!=="constructor" && has(api,k)) return fallback(api,k,r);
             if (typeof k!=="string" || k==="constructor")return fallback(t,k,r);
@@ -57,7 +78,9 @@
             let style=get(styles,this);
             if(!style){
                 apply(operation,this,["length",""]);
-                style=new ProxyCtor(create(proto),handler);
+                const target=create(proto);
+                set(owners,target,this);
+                style=new ProxyCtor(target,handler);
                 set(owners,style,this);set(styles,this,style);
             }
             return style;
