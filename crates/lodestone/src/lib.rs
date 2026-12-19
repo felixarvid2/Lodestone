@@ -60,6 +60,7 @@
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher; `http(s)` sheets load on the worker pool in deferred mode,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
+mod animations;
 mod base_url;
 mod boundary;
 mod context;
@@ -958,6 +959,8 @@ struct Page {
     layout_cache: lode_layout::LayoutCache,
     /// Running CSS transitions and their animated values (see the `transitions` module).
     transitions: lode_css::Transitions,
+    /// The clocks of the animated images painted now (see the `animations` module).
+    animations: animations::ImageAnimations,
     /// [`View::anim_now`] for the page's frame documents, whose transitions start at the time
     /// of the pump that restyles them (see the `frames` module).
     anim_now: Option<Instant>,
@@ -1500,8 +1503,9 @@ pub struct PumpStatus {
     /// `None`: the end of the first-paint wait for pending stylesheets, the deadline of a
     /// declarative refresh, the next script timer (`setTimeout`, `setInterval`), the next
     /// animation frame while `requestAnimationFrame` callbacks wait, and `now` itself while the
-    /// per-pump script budget left tasks over (see [`View::pump`]), and one frame (1/60 s) after
-    /// `now` while CSS transitions run or their events wait.
+    /// per-pump script budget left tasks over (see [`View::pump`]), one frame (1/60 s) after
+    /// `now` while CSS transitions run or their events wait, and the next frame change of a
+    /// painted animated image.
     pub next_wakeup: Option<Instant>,
     /// A frame is wanted: the output changed since the last [`View::render`].
     pub wants_frame: bool,
@@ -1868,6 +1872,14 @@ impl View {
     /// advances them to `now`, dispatches their events and restyles the animated elements in the
     /// rendering update; a style change starts its transitions at the `now` of the pump that
     /// sees it. While any run, `next_wakeup` is at most one frame (1/60 s) after `now`.
+    ///
+    /// Animated GIF images (see the `animations` module) are timed by `now` alone too: a painted
+    /// animated image starts its clock at the first pump that finds it painted (frame 0) and
+    /// shows the frame of the time elapsed since then. A changed frame only changes the image's
+    /// pixels (no restyle, no layout, display list kept) and queues `FrameInvalidated`. An image
+    /// that is not painted (`display: none`, the `hidden` attribute, `visibility: hidden`, a
+    /// removed element) schedules nothing and starts again from its first frame when painted
+    /// again. While a painted image has a next frame, `next_wakeup` is at most that frame change.
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
         self.anim_now = Some(now);
         if let Some(page) = self.page.as_mut() {
@@ -1904,6 +1916,11 @@ impl View {
         self.tick_transitions(now);
         self.flush_rendering(true);
         if let Some(wake) = self.transitions_wakeup(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
+        // Animated images: the display list built above says which ones are painted now; a
+        // changed frame keeps the layout and the display list and only invalidates the frame.
+        if let Some(wake) = self.tick_image_animations(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
         let crossed = self.refresh_boundaries();
@@ -2958,6 +2975,22 @@ impl View {
         self.scroll_y = self.scroll_y.clamp(0.0, max);
     }
 
+    /// Advances the frames of the animated images painted now to the pump's `now` (see the
+    /// `animations` module). A changed frame invalidates the frame; returns when the next frame
+    /// change is due.
+    fn tick_image_animations(&mut self, now: Instant) -> Option<Instant> {
+        let page = self.page.as_mut()?;
+        // While the first paint waits for stylesheets, nothing is painted yet.
+        if page.render_block.is_some() {
+            return None;
+        }
+        let (changed, wake) = page.animations.tick(&page.display_list.items, now);
+        if changed {
+            self.invalidate_frame();
+        }
+        wake
+    }
+
     fn invalidate_frame(&mut self) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
         if self.page.as_ref().is_some_and(|p| p.render_block.is_some()) {
@@ -3963,6 +3996,7 @@ impl View {
         let mut sheet_net = self.net.sheet_net();
         sheet_net.policy = policy.clone();
         let mut sheet_cache = stylesheets::SheetCache::new(&url, Some(sheet_net));
+        sheet_cache.encoding = encoding;
         // `blob:` sheets resolve in the store of the document's script context, like images.
         sheet_cache.blobs = script
             .as_ref()
@@ -3980,6 +4014,7 @@ impl View {
                 policy: policy.as_ref(),
                 referrer_policy,
                 csp: &csp,
+                document_encoding: encoding,
             },
             &mut sheet_cache,
             sheet_mode,
@@ -4111,6 +4146,7 @@ impl View {
             started_at_build: false,
             layout_cache,
             transitions: lode_css::Transitions::new(),
+            animations: animations::ImageAnimations::default(),
             anim_now: None,
             display_list: lode_paint::DisplayList {
                 background: lode_css::Color::WHITE,
@@ -4469,6 +4505,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 policy: page.policy.as_ref(),
                 referrer_policy: page.referrer_policy,
                 csp: &page.csp,
+                document_encoding: page.encoding,
             },
             &mut page.sheet_cache,
             sheet_mode,

@@ -8138,7 +8138,11 @@ mod flex_tests {
     }
 
     #[test]
-    fn baseline_falls_back_to_flex_start_in_a_column() {
+    fn column_baseline_aligns_the_line_under_edges() {
+        // In a column the cross axis is the inline axis. A horizontal-writing item has no
+        // baseline there, so one is synthesized from its border edges with an axis-compatible
+        // writing mode (Box Alignment 3 §9.1): `vertical-lr` for `ltr` (the line-under edge is
+        // the right one), `vertical-rl` for `rtl` (the left one).
         let (d, _, n) = row_of(
             fx(|s| {
                 s.flex_direction = FlexDirection::Column;
@@ -8147,7 +8151,27 @@ mod flex_tests {
             vec![item(30.0, 10.0), item(50.0, 10.0)],
         );
         let t = d.layout();
-        near_all(&xs(&t, &n), &[0.0, 0.0]);
+        // The first-baseline group falls back to the cross start (self-start): right edges
+        // line up at x = 50.
+        near_all(&xs(&t, &n), &[20.0, 0.0]);
+        for &i in &n {
+            assert!(approx(bb(&t, i).x + bb(&t, i).width, 50.0));
+        }
+        // `last baseline` uses the same synthesized edge, and its group falls back to the
+        // cross end (self-end): right edges line up at the container's right edge.
+        let (d, c, n) = row_of(
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.align_items = AlignItems::LastBaseline;
+            }),
+            vec![item(30.0, 10.0), item(50.0, 10.0)],
+        );
+        let t = d.layout();
+        let right = bb(&t, c).x + bb(&t, c).width;
+        near_all(&xs(&t, &n), &[right - 30.0, right - 50.0]);
+        for &i in &n {
+            assert!(approx(bb(&t, i).x + bb(&t, i).width, right));
+        }
     }
 
     #[test]
@@ -8162,6 +8186,84 @@ mod flex_tests {
         // The box's baseline is its bottom (40), the text's is 14.4 below its top.
         assert!(approx(bb(&t, boxy).y, 0.0));
         assert!(approx(bb(&t, text).y, 40.0 - 14.4));
+    }
+
+    /// A block item whose content is one `x` per line, each line at the given font size.
+    fn lines_item(
+        d: &mut Doc,
+        parent: NodeId,
+        sizes: &[f32],
+        align_self: Option<AlignItems>,
+    ) -> (NodeId, Vec<NodeId>) {
+        let item = d.el(parent, "div", it(|s| s.align_self = align_self));
+        let lines = sizes
+            .iter()
+            .map(|&fs| {
+                let line = d.el(item, "div", it(|s| s.font_size = fs));
+                d.text(line, "x");
+                line
+            })
+            .collect();
+        (item, lines)
+    }
+
+    #[test]
+    fn last_baseline_aligns_the_last_lines_in_a_row() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            fx(|s| s.align_items = AlignItems::LastBaseline),
+        );
+        let (a, al) = lines_item(&mut d, c, &[16.0, 16.0], None);
+        let (b, bl) = lines_item(&mut d, c, &[32.0, 32.0], None);
+        let t = d.layout();
+        let baseline = |n| get(&t, n).lines[0].baseline;
+        // a is 38.4 tall with its last line baseline at 33.6; b is 76.8 tall with its last
+        // line baseline at 67.2. The last baselines share the line's cross end (9.6 below).
+        assert!(approx(baseline(al[0]), 48.0), "{}", baseline(al[0]));
+        assert!(approx(baseline(bl[0]), 28.8), "{}", baseline(bl[0]));
+        assert!(approx(baseline(al[1]), 67.2), "{}", baseline(al[1]));
+        assert!(approx(baseline(al[1]), baseline(bl[1])));
+        // The 32px item stays at the top; the smaller one moves down by 33.6 px.
+        assert!(approx(bb(&t, b).y, 0.0));
+        assert!(approx(bb(&t, a).y, 33.6), "{}", bb(&t, a).y);
+        assert!(approx(bb(&t, c).height, 76.8), "{}", bb(&t, c).height);
+    }
+
+    #[test]
+    fn align_self_last_baseline_is_a_separate_group() {
+        // Container `align-items: baseline`: a (2 lines of 16 px) and b (1 line of 32 px)
+        // share their first baselines at the cross start; c (3 lines of 16 px) and d (1 line
+        // of 32 px) ask for `last baseline` and share their last baselines at the cross end.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|s| s.align_items = AlignItems::Baseline));
+        let (a, al) = lines_item(&mut d, c, &[16.0, 16.0], None);
+        let (b, bl) = lines_item(&mut d, c, &[32.0], None);
+        let (last_c, cl) = lines_item(
+            &mut d,
+            c,
+            &[16.0, 16.0, 16.0],
+            Some(AlignItems::LastBaseline),
+        );
+        let (last_d, dl) = lines_item(&mut d, c, &[32.0], Some(AlignItems::LastBaseline));
+        let t = d.layout();
+        let baseline = |n| get(&t, n).lines[0].baseline;
+        // First-baseline group at the line's cross start: shared baseline 28.8.
+        assert!(approx(baseline(al[0]), 28.8) && approx(baseline(bl[0]), 28.8));
+        assert!(approx(bb(&t, a).y, 14.4), "{}", bb(&t, a).y);
+        assert!(approx(bb(&t, b).y, 0.0));
+        // Last-baseline group at the line's cross end: shared last baseline 52.8.
+        assert!(approx(baseline(cl[2]), 52.8), "{}", baseline(cl[2]));
+        assert!(approx(baseline(cl[2]), baseline(dl[0])));
+        assert!(approx(bb(&t, last_c).y, 0.0), "{}", bb(&t, last_c).y);
+        assert!(approx(bb(&t, last_d).y, 24.0), "{}", bb(&t, last_d).y);
+        // c's first line is not in the first-baseline group.
+        assert!(approx(baseline(cl[0]), 14.4), "{}", baseline(cl[0]));
+        // The line is as tall as the last-baseline group's extent above and below.
+        assert!(approx(bb(&t, c).height, 62.4), "{}", bb(&t, c).height);
     }
 
     #[test]

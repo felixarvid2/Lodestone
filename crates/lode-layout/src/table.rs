@@ -142,6 +142,9 @@ pub(crate) struct TableOut<'b> {
     pub height: f32,
     pub abs: Vec<PendingAbs<'b>>,
     pub first_baseline: Option<f32>,
+    /// Baseline of the last baseline-bearing cell in the last row (CSS Box Alignment 3 §9.1:
+    /// the last baseline set of a table is that of its last row).
+    pub last_baseline: Option<f32>,
     /// How much narrower than the area the table is because of collapsed columns.
     pub narrow: f32,
 }
@@ -678,6 +681,8 @@ struct LaidCell<'b> {
     base_off: f32,
     /// Absolute first baseline, where the cell was laid out.
     baseline: Option<f32>,
+    /// Absolute last baseline of the cell, where it was laid out.
+    last_baseline: Option<f32>,
 }
 
 /// What the rows know while their cells are laid out.
@@ -741,6 +746,7 @@ impl<'b> Rows<'b> {
             align,
             base_off,
             baseline: r.first_baseline,
+            last_baseline: r.last_baseline,
         });
     }
 }
@@ -1070,6 +1076,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             height: 0.0,
             abs: Vec::new(),
             first_baseline: None,
+            last_baseline: None,
             narrow: ctx.narrow,
         };
         let mut bottom = BottomCaptions::default();
@@ -1342,6 +1349,7 @@ fn table_assemble<'b, T: TextSystem>(
     tops.push(y);
     let grid_bottom = if nv == 0 { grid_top } else { tops[n] };
 
+    let last_row = cells.iter().map(|c| c.row).max();
     for cell in &mut cells {
         let info = &infos[cell.row];
         let dy = finite(tops[cell.row] - info.top);
@@ -1397,6 +1405,11 @@ fn table_assemble<'b, T: TextSystem>(
         }
         if out.first_baseline.is_none() {
             out.first_baseline = cell.baseline.map(|bl| finite(bl + shift));
+        }
+        if Some(cell.row) == last_row
+            && let Some(bl) = cell.last_baseline
+        {
+            out.last_baseline = Some(finite(bl + shift));
         }
         if !ctx.collapse
             && cell.layout.style.empty_cells == EmptyCells::Hide

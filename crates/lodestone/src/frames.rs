@@ -240,7 +240,7 @@ use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, Wor
 use crate::referrer::NavReferrer;
 use crate::scrollbar::BarHit;
 use crate::selection::{self, Selection};
-use crate::{Page, base_url, csp, details, fonts, images, referrer, scroll, stylesheets};
+use crate::{Encoding, Page, base_url, csp, details, fonts, images, referrer, scroll, stylesheets};
 
 /// Deepest nesting of frames: the page's frames are level 1, their frames level 2, and so on.
 /// A frame at a deeper level stays empty.
@@ -526,6 +526,9 @@ struct Loaded {
     html: String,
     /// The text is an XHTML document, parsed as XML (see `lode_html::parse_xhtml`).
     xml: bool,
+    /// The encoding the bytes were decoded with: the environment encoding of the document's
+    /// `<link>` and `<style>` `@import` sheets when nothing above it applies.
+    encoding: Encoding,
     /// The `Content-Security-Policy` headers of the response.
     csp: Csp,
     referrer_policy: ReferrerPolicy,
@@ -757,6 +760,9 @@ pub(crate) struct FrameDoc {
     policy: Option<Arc<dyn ResourcePolicy>>,
     referrer_policy: ReferrerPolicy,
     document: Document,
+    /// The encoding the document's bytes were decoded with: the environment encoding of its
+    /// `<link>` and `<style>` `@import` sheets when nothing above it applies.
+    encoding: Encoding,
     author: Vec<Stylesheet>,
     /// The document's sheet cache (kept from the build), the base its links resolved against
     /// and its origin: what the frame's scripts may read of its `<link>` sheets (see the
@@ -2538,6 +2544,7 @@ fn load(
             url,
             html,
             xml: false,
+            encoding: Encoding::Utf8,
             csp: Csp::default(),
             referrer_policy: owner.referrer_policy,
         })))
@@ -2631,13 +2638,14 @@ fn load_url(
                 .mime
                 .parameter("charset")
                 .and_then(crate::Encoding::from_label);
-            let Some((html, xml)) = document_text(&kind, &data.body, hint) else {
+            let Some((html, xml, encoding)) = document_text(&kind, &data.body, hint) else {
                 return failed;
             };
             Loaded {
                 url: url.clone(),
                 html,
                 xml,
+                encoding,
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
             }
@@ -2647,14 +2655,16 @@ fn load_url(
                 return failed;
             };
             let xml = crate::net::is_xhtml_path(&url);
+            let (html, encoding) = if xml {
+                lode_html::decode_xml(&bytes)
+            } else {
+                lode_html::decode(&bytes)
+            };
             Loaded {
                 url: url.clone(),
-                html: if xml {
-                    lode_html::decode_xml(&bytes).0
-                } else {
-                    lode_html::decode(&bytes).0
-                },
+                html,
                 xml,
+                encoding,
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
             }
@@ -2745,13 +2755,14 @@ fn load_blob(
     let content_type = (!entry.content_type.is_empty()).then_some(entry.content_type.as_str());
     let kind = sniff_document(content_type, false, &entry.bytes);
     let hint = content_type.and_then(crate::net::charset_from_content_type);
-    let Some((html, xml)) = document_text(&kind, &entry.bytes, hint) else {
+    let Some((html, xml, encoding)) = document_text(&kind, &entry.bytes, hint) else {
         return Outcome::Failed;
     };
     Outcome::Doc(Box::new(Loaded {
         url: url.clone(),
         html,
         xml,
+        encoding,
         csp: Csp::default(),
         referrer_policy,
     }))
@@ -2766,23 +2777,29 @@ fn chain_checked(loaded: Loaded, chain: &[Url]) -> Outcome {
     }
 }
 
-/// The text of a document body of kind `kind` and whether it is XML: HTML as is, plain text as a
-/// `<pre>` document, XHTML decoded by its XML declaration. `hint` is the encoding named by the
-/// transport (the `charset` parameter of a `data:` or blob MIME type or an HTTP `Content-Type`).
+/// The text of a document body of kind `kind`, whether it is XML, and the encoding it was
+/// decoded with: HTML as is, plain text as a `<pre>` document, XHTML decoded by its XML
+/// declaration. `hint` is the encoding named by the transport (the `charset` parameter of a
+/// `data:` or blob MIME type or an HTTP `Content-Type`).
 fn document_text(
     kind: &DocumentType,
     body: &[u8],
     hint: Option<crate::Encoding>,
-) -> Option<(String, bool)> {
+) -> Option<(String, bool, crate::Encoding)> {
     match kind {
-        DocumentType::Html => Some((lode_html::decode_with_encoding_hint(body, hint).0, false)),
-        DocumentType::PlainText => Some((
-            crate::net::plain_text_document(&lode_html::decode_with_encoding_hint(body, hint).0),
-            false,
-        )),
+        DocumentType::Html => {
+            let (text, encoding) = lode_html::decode_with_encoding_hint(body, hint);
+            Some((text, false, encoding))
+        }
+        DocumentType::PlainText => {
+            let (text, encoding) = lode_html::decode_with_encoding_hint(body, hint);
+            Some((crate::net::plain_text_document(&text), false, encoding))
+        }
         DocumentType::Other(mime) if crate::net::is_xml_mime(mime) => {
-            (!crate::net::xml_is_not_xhtml_with_hint(mime, body, hint))
-                .then(|| (lode_html::decode_xml_with_encoding_hint(body, hint).0, true))
+            (!crate::net::xml_is_not_xhtml_with_hint(mime, body, hint)).then(|| {
+                let (text, encoding) = lode_html::decode_xml_with_encoding_hint(body, hint);
+                (text, true, encoding)
+            })
         }
         _ => None,
     }
@@ -2980,13 +2997,14 @@ fn run_fetch(
     let hint = response
         .content_type()
         .and_then(crate::net::charset_from_content_type);
-    let Some((html, xml)) = document_text(&kind, &body, hint) else {
+    let Some((html, xml, encoding)) = document_text(&kind, &body, hint) else {
         return Outcome::Failed;
     };
     Outcome::Doc(Box::new(Loaded {
         url: final_url,
         html,
         xml,
+        encoding,
         csp,
         referrer_policy,
     }))
@@ -3701,6 +3719,7 @@ impl FrameDoc {
         // origin, not that of `origin_url`: a sandboxed frame without `allow-same-origin` sends
         // `Origin: null` and nothing it loads is same-origin with it.
         let mut sheet_cache = stylesheets::SheetCache::new(&origin_url, None);
+        sheet_cache.encoding = loaded.encoding;
         sheet_cache.set_origin(origin.clone());
         let sheet_state =
             crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone());
@@ -3759,6 +3778,7 @@ impl FrameDoc {
                 policy: policy.as_ref(),
                 referrer_policy,
                 csp: &csp,
+                document_encoding: loaded.encoding,
             },
             &mut sheet_state.borrow_mut().cache,
             mode,
@@ -3857,6 +3877,7 @@ impl FrameDoc {
             policy,
             referrer_policy,
             document,
+            encoding: loaded.encoding,
             author,
             sheet_generation,
             blocked_sheets,
@@ -4356,6 +4377,7 @@ impl FrameDoc {
             policy: self.policy.as_ref(),
             referrer_policy: self.referrer_policy,
             csp: &self.csp,
+            document_encoding: self.encoding,
         }
     }
 

@@ -208,11 +208,27 @@ fn line_clamp_parses_integers_and_none() {
     assert_eq!(one("-webkit-line-clamp: 2").line_clamp, Some(2));
     assert!(one("-webkit-line-clamp: 2").line_clamp_legacy);
     assert!(!one("line-clamp: 2").line_clamp_legacy);
+    let auto = one("line-clamp: auto");
+    assert!(auto.line_clamp_auto);
+    assert_eq!(auto.line_clamp, None);
+    assert!(!auto.line_clamp_legacy);
+    assert!(one("LINE-CLAMP: AUTO").line_clamp_auto);
+    assert!(!one("").line_clamp_auto);
+    // A later declaration replaces an earlier one in both directions.
+    let s = one("line-clamp: 3; line-clamp: auto");
+    assert!(s.line_clamp_auto && s.line_clamp.is_none());
+    let s = one("line-clamp: auto; line-clamp: 2");
+    assert!(!s.line_clamp_auto && s.line_clamp == Some(2));
+    let s = one("line-clamp: auto; line-clamp: none");
+    assert!(!s.line_clamp_auto && s.line_clamp.is_none());
     for bad in [
         "line-clamp: 0",
         "line-clamp: -1",
         "line-clamp: 1.5",
-        "line-clamp: auto",
+        "line-clamp: 3 auto",
+        "line-clamp: auto 3",
+        "line-clamp: auto auto",
+        "line-clamp: auto \"...\"",
         "line-clamp: 50%",
         "line-clamp: 2 \"...\"",
         "line-clamp: 2px",
@@ -226,11 +242,17 @@ fn line_clamp_parses_integers_and_none() {
             "{bad}"
         );
     }
+    // The prefixed property has no `auto`: an invalid value keeps the earlier integer.
+    assert!(!one("-webkit-line-clamp: auto").line_clamp_auto);
     // Not inherited.
     let (_, c) = pair("line-clamp: 2", "");
     assert_eq!(c.line_clamp, None);
     let (_, c) = pair("line-clamp: 2", "line-clamp: inherit");
     assert_eq!(c.line_clamp, Some(2));
+    let (_, c) = pair("line-clamp: auto", "");
+    assert!(!c.line_clamp_auto);
+    let (_, c) = pair("line-clamp: auto", "line-clamp: inherit");
+    assert!(c.line_clamp_auto && c.line_clamp.is_none());
 }
 
 #[test]
@@ -275,6 +297,14 @@ fn effective_line_clamp_rules() {
         one("display: inline; line-clamp: 2").effective_line_clamp(),
         None
     );
+    // `auto` has the same block-container rule.
+    assert!(one("line-clamp: auto").effective_line_clamp_auto());
+    assert_eq!(one("line-clamp: auto").effective_line_clamp(), None);
+    assert!(one("display: inline-block; line-clamp: auto").effective_line_clamp_auto());
+    assert!(!one("display: flex; line-clamp: auto").effective_line_clamp_auto());
+    assert!(!one("display: inline; line-clamp: auto").effective_line_clamp_auto());
+    assert!(!one("line-clamp: 2").effective_line_clamp_auto());
+    assert!(!one("-webkit-line-clamp: 2").effective_line_clamp_auto());
     // The prefixed one needs `-webkit-box` and a vertical orientation.
     assert_eq!(one("-webkit-line-clamp: 2").effective_line_clamp(), None);
     assert_eq!(

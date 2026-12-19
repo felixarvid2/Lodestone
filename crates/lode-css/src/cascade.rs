@@ -2253,10 +2253,15 @@ fn compute_element_into(
         Act::Value(Value::TextBoxEdge(v)) => *v,
         Act::Value(_) => parent.text_box_edge,
     };
-    (s.line_clamp, s.line_clamp_legacy) = match act(cascaded, Prop::LineClamp) {
-        Act::Inherit => (parent.line_clamp, parent.line_clamp_legacy),
-        Act::Value(Value::LineClamp(n, legacy)) => (*n, *legacy),
-        Act::Initial | Act::Value(_) => (None, false),
+    (s.line_clamp, s.line_clamp_legacy, s.line_clamp_auto) = match act(cascaded, Prop::LineClamp) {
+        Act::Inherit => (
+            parent.line_clamp,
+            parent.line_clamp_legacy,
+            parent.line_clamp_auto,
+        ),
+        Act::Value(Value::LineClamp(n, legacy)) => (*n, *legacy, false),
+        Act::Value(Value::LineClampAuto) => (None, false, true),
+        Act::Initial | Act::Value(_) => (None, false, false),
     };
     s.webkit_box = match act(cascaded, Prop::WebkitBox) {
         Act::Inherit => parent.webkit_box,

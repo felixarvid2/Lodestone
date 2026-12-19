@@ -124,11 +124,23 @@ pub(crate) struct ParsedRules {
 /// Most `@import` rules kept per stylesheet (later ones are dropped with a diagnostic).
 pub const MAX_IMPORTS_PER_SHEET: usize = 256;
 
-/// An `@import` at the top of a stylesheet: the (unresolved) URL and the media condition.
+/// The cascade layer an `@import` places its sheet's rules in (CSS Cascade 5 §2.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportLayer {
+    /// The bare `layer` keyword: a new anonymous layer for this import.
+    Anonymous,
+    /// `layer(<name>)`: the named layer, one entry per dotted component (`a.b` is two).
+    Named(Vec<String>),
+}
+
+/// An `@import` at the top of a stylesheet: the (unresolved) URL, the media condition and the
+/// cascade layer (if any) its rules go in.
 #[derive(Clone, Debug)]
 pub struct ImportRule {
     pub href: String,
     pub media: crate::MediaCondition,
+    /// `layer` or `layer(<name>)`, if the import names a layer.
+    pub layer: Option<ImportLayer>,
 }
 
 /// `toks[i]` must open a block (`{`, `(`, `[` or a function). Returns the index just after the
@@ -1346,8 +1358,12 @@ impl RuleParser<'_> {
         end
     }
 
-    /// `body` is what follows `@import` up to and including the `;`: `<url> [<media list>]`.
-    /// `supports(...)` is evaluated at parse time; `layer(...)` is not supported and drops the rule.
+    /// `body` is what follows `@import` up to and including the `;`: `<url> [ layer |
+    /// layer(<name>) ]? [ supports(<condition>) ]? [<media list>]` (Cascade 5 §2.3).
+    /// `supports(...)` is evaluated at parse time: a false or invalid condition drops the rule
+    /// (the loader never sees it, so it is never fetched). `layer` places the imported sheet's
+    /// rules in a new anonymous layer, `layer(<name>)` in the named layer; the loader parses the
+    /// imported sheet with [`ImportLayer`].
     fn parse_import(&mut self, body: &[Token]) {
         let mut body: Vec<Token> = body.to_vec();
         if body.last() == Some(&Token::Semicolon) {
@@ -1370,13 +1386,64 @@ impl RuleParser<'_> {
                 return;
             }
         };
-        let mut rest = &body[rest.min(body.len())..];
-        // `supports( <condition> | <declaration> )` (Cascade 5 §2.3) sits before the media list;
-        // an import whose condition is false or invalid is dropped.
+        let rest = &body[rest.min(body.len())..];
         let mut at = 0;
         while rest.get(at) == Some(&Token::Whitespace) {
             at += 1;
         }
+        // `layer` / `layer(<name>)` comes before `supports()` and the media list.
+        let layer = match rest.get(at) {
+            Some(Token::Ident(n)) if n.eq_ignore_ascii_case("layer") => {
+                at += 1;
+                Some(ImportLayer::Anonymous)
+            }
+            Some(Token::Function(f)) if f.eq_ignore_ascii_case("layer") => {
+                let (end, closed) = skip_block(rest, at);
+                if !closed {
+                    self.diags.push("@import dropped: unclosed layer()".into());
+                    return;
+                }
+                let names = match parse_layer_names(&rest[at + 1..end - 1]) {
+                    Ok(names) if names.len() == 1 => names,
+                    Ok(_) => {
+                        self.diags
+                            .push("@import dropped: layer() takes one layer name".into());
+                        return;
+                    }
+                    Err(e) => {
+                        self.diags.push(format!("@import dropped: layer(): {e}"));
+                        return;
+                    }
+                };
+                // The imported sheet creates one layer node per component (at most
+                // `MAX_LAYERS` in a sheet): bound the path here so a small source cannot carry
+                // an unbounded name.
+                if names[0].len() > MAX_LAYERS {
+                    self.diags.push(format!(
+                        "@import dropped: layer name has more than {MAX_LAYERS} components"
+                    ));
+                    return;
+                }
+                at = end;
+                Some(ImportLayer::Named(
+                    names
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                ))
+            }
+            _ => None,
+        };
+        let rest = &rest[at.min(rest.len())..];
+        let mut at = 0;
+        while rest.get(at) == Some(&Token::Whitespace) {
+            at += 1;
+        }
+        // `supports( <condition> | <declaration> )` (Cascade 5 §2.3) sits before the media list;
+        // an import whose condition is false or invalid is dropped.
         if matches!(rest.get(at), Some(Token::Function(f)) if f.eq_ignore_ascii_case("supports")) {
             let Some(close) = skip_block(rest, at).1.then(|| skip_block(rest, at).0 - 1) else {
                 self.diags
@@ -1408,16 +1475,20 @@ impl RuleParser<'_> {
                     return;
                 }
             }
-            rest = &rest[close + 1..];
+            at = close + 1;
         }
+        let rest = &rest[at.min(rest.len())..];
+        // Any other `layer` or `supports()` is out of order or stray, and invalid here.
         if rest.iter().any(|t| {
             matches!(t, Token::LBrace)
                 || matches!(t, Token::Function(f)
                     if f.eq_ignore_ascii_case("layer") || f.eq_ignore_ascii_case("supports"))
                 || matches!(t, Token::Ident(n) if n.eq_ignore_ascii_case("layer"))
         }) {
-            self.diags
-                .push("@import dropped: layer() is not supported".into());
+            self.diags.push(
+                "@import dropped: layer and supports() must come in that order, before the media list"
+                    .into(),
+            );
             return;
         }
         if self.imports.len() >= MAX_IMPORTS_PER_SHEET {
@@ -1430,6 +1501,7 @@ impl RuleParser<'_> {
             Ok(list) => self.imports.push(ImportRule {
                 href,
                 media: crate::MediaCondition(list),
+                layer,
             }),
             Err(e) => self.diags.push(e),
         }
@@ -1641,6 +1713,7 @@ pub(crate) fn parse_rules(
     diags: &mut Vec<String>,
     gates: &[crate::MediaCondition],
     base: Option<&url::Url>,
+    import_layer: Option<&ImportLayer>,
 ) -> ParsedRules {
     let mut toks = tokenize(source);
     if let Some(base) = base {
@@ -1689,7 +1762,33 @@ pub(crate) fn parse_rules(
         });
         root = Some(p.media.len() - 1);
     }
-    p.parse_list(&toks, 0, root);
+    // An `@import ... layer` sheet: all its top-level rules and its own `@layer` blocks sit in
+    // that layer (a new anonymous one, or the named chain). The base layer's order event is in
+    // the gates' media, so a gate that does not match establishes no layer; a sheet whose base
+    // layer cannot be created (the layer cap) drops all its rules instead of applying them
+    // unlayered.
+    let mut keep = true;
+    if let Some(import_layer) = import_layer {
+        let id = match import_layer {
+            ImportLayer::Anonymous => p.touch_layer(None, None, root),
+            ImportLayer::Named(path) => {
+                let path: Vec<Arc<str>> = path.iter().map(|s| Arc::from(s.as_str())).collect();
+                p.touch_path(&path, root)
+            }
+        };
+        match id {
+            Some(id) => p.layer = Some(id),
+            None => {
+                p.diags.push(format!(
+                    "imported sheet dropped: its layer is beyond {MAX_LAYERS} layers"
+                ));
+                keep = false;
+            }
+        }
+    }
+    if keep {
+        p.parse_list(&toks, 0, root);
+    }
     if p.over_budget > 0 {
         p.diags.push(format!(
             "{} rule(s) dropped: the stylesheet exceeds {MAX_SELECTORS_PER_SHEET} selectors",
@@ -1865,7 +1964,7 @@ mod tests {
 
     fn parse(css: &str) -> (ParsedRules, Vec<String>) {
         let mut diags = Vec::new();
-        let r = parse_rules(css, &mut diags, &[], None);
+        let r = parse_rules(css, &mut diags, &[], None, None);
         (r, diags)
     }
 

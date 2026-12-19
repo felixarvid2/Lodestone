@@ -903,9 +903,10 @@ pub enum JustifyContent {
     End,
 }
 
-/// `align-items` / `align-self` (CSS Flexbox 1 §8.3; `normal` computes to `Stretch`).
-/// `first baseline` is accepted as `baseline`; `last baseline`, `self-start` and `self-end`
-/// are not supported (invalid). `FlowStart` / `FlowEnd` (CSS Grid 3, grid-lanes) are the
+/// `align-items` / `align-self` (CSS Box Alignment 3 §4.2; `normal` computes to `Stretch`).
+/// `Baseline` is `baseline` and `first baseline` (which compute to `baseline`);
+/// `LastBaseline` is `last baseline`. `self-start` and `self-end` are not supported (invalid).
+/// `FlowStart` / `FlowEnd` (CSS Grid 3, grid-lanes) are the
 /// start and end of the placement direction: outside a grid-lanes container they act as
 /// `Start` / `End` (`lode-layout` resolves them with the container's direction).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -915,7 +916,10 @@ pub enum AlignItems {
     FlexStart,
     FlexEnd,
     Center,
+    /// `baseline` / `first baseline`: align the first baselines.
     Baseline,
+    /// `last baseline`: align the last baselines.
+    LastBaseline,
     Start,
     End,
     FlowStart,
@@ -2851,6 +2855,9 @@ pub struct ComputedStyle {
     pub line_clamp: Option<u32>,
     /// `line_clamp` was set through `-webkit-line-clamp`, which works only on a `-webkit-box`.
     pub line_clamp_legacy: bool,
+    /// `line-clamp: auto` (not inherited): clamp at the last line that fits the definite
+    /// `height` or `max-height`.
+    pub line_clamp_auto: bool,
     /// `display: -webkit-box` (computes to `block`; not inherited).
     pub webkit_box: bool,
     /// `-webkit-box-orient: vertical` (not inherited).
@@ -3417,6 +3424,7 @@ impl Default for ComputedStyle {
             text_box_edge: TextBoxEdge::Auto,
             line_clamp: None,
             line_clamp_legacy: false,
+            line_clamp_auto: false,
             webkit_box: false,
             webkit_box_vertical: false,
             visibility: Visibility::Visible,
@@ -3686,6 +3694,22 @@ impl ComputedStyle {
         );
         let allowed = !self.line_clamp_legacy || (self.webkit_box && self.webkit_box_vertical);
         (block && allowed).then_some(n)
+    }
+
+    /// Whether the box clamps with `line-clamp: auto` (CSS Overflow 4 §5.2): on any block
+    /// container (the same displays as [`ComputedStyle::effective_line_clamp`]), the content
+    /// ends after the last line that fits the box's definite `height` or `max-height`. The
+    /// prefixed `-webkit-line-clamp` has no `auto` value.
+    pub fn effective_line_clamp_auto(&self) -> bool {
+        self.line_clamp_auto
+            && matches!(
+                self.display,
+                Display::Block
+                    | Display::FlowRoot
+                    | Display::InlineBlock
+                    | Display::ListItem
+                    | Display::FlowRootListItem
+            )
     }
 
     /// The shear of the synthetic oblique for this style: [`FontStyle::skew`], or 0 when
@@ -5022,7 +5046,7 @@ impl MediaCondition {
     }
 }
 
-pub use parser::{ImportRule, MAX_IMPORTS_PER_SHEET};
+pub use parser::{ImportLayer, ImportRule, MAX_IMPORTS_PER_SHEET};
 
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
@@ -5057,8 +5081,24 @@ pub fn parse_stylesheet_with_base(
     gates: &[MediaCondition],
     base: Option<&url::Url>,
 ) -> Stylesheet {
+    parse_stylesheet_with_base_and_layer(source, origin, gates, base, None)
+}
+
+/// [`parse_stylesheet_with_base`] for an `@import` sheet that its import rule places in a
+/// cascade layer (CSS Cascade 5 §2.3): `layer` is the `layer` or `layer(<name>)` of the import
+/// (`ImportRule::layer`). All the sheet's top-level rules and its own `@layer` blocks then sit
+/// inside that layer; `ImportLayer::Anonymous` creates a new anonymous layer for this call and
+/// `ImportLayer::Named` joins the named chain (created if it does not exist yet). `None` parses
+/// the sheet unlayered.
+pub fn parse_stylesheet_with_base_and_layer(
+    source: &str,
+    origin: Origin,
+    gates: &[MediaCondition],
+    base: Option<&url::Url>,
+    layer: Option<&ImportLayer>,
+) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let parsed = parser::parse_rules(source, &mut diagnostics, gates, base);
+    let parsed = parser::parse_rules(source, &mut diagnostics, gates, base, layer);
     Stylesheet {
         origin,
         svg_presentation: (origin == Origin::Author

@@ -334,7 +334,7 @@
         get cssRules(){const s=sheetState(this);refresh(s);return s.list;}
         get ownerNode(){return sheetState(this).owner;}
         get type(){return "text/css";}
-        get href(){const s=sheetState(this);if(!s.external)return null;
+        get href(){const s=sheetState(this);if(!s.external)return s.moduleURL??null;
             const raw=s.owner.getAttribute("href")??"";
             try{return new URL(raw,document.URL).href;}catch{return raw;}}
         get title(){return this.ownerNode?.getAttribute("title")||null;}
@@ -486,4 +486,12 @@
         adopt(this,array()); // Checks the receiver.
         return observe(this,[]).proxy;
     },function(v){assign(this,v);});
+    // Keep the original constructor and parser private even when the page
+    // replaces the global constructor or its public replaceSync method.
+    return (css,url)=>{
+        const sheet=new CSSStyleSheet({__proto__:null}),s=sheetState(sheet);
+        s.moduleURL=url;
+        s.rules=parse(css,s,null,0,false);
+        return sheet;
+    };
 })

@@ -524,3 +524,162 @@ fn layer_nesting_depth_and_counts_are_capped() {
         "layer past the cap: rules dropped"
     );
 }
+
+// ---- `@import` into a layer (Cascade 5 §2.3) ----
+
+/// The width of `<p>` with `imported` parsed in the layer of the first `@import` of `importer`,
+/// then the importer sheet: the import comes first in cascade order.
+fn imported_width(importer: &str, imported: &str) -> f32 {
+    let sheet = parse_stylesheet(importer, Origin::Author);
+    let import = sheet.imports().first().expect("an @import rule");
+    let child = parse_stylesheet_with_base_and_layer(
+        imported,
+        Origin::Author,
+        &[],
+        None,
+        import.layer.as_ref(),
+    );
+    let (d, p) = doc_with(&[]);
+    let sheets: Vec<&Stylesheet> = vec![&child, &sheet];
+    let st = compute_styles_with_viewport(
+        &d,
+        &sheets,
+        Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        },
+    );
+    match st.get(p).unwrap().width.clone() {
+        LengthPercentageAuto::Px(v) => v,
+        other => panic!("unexpected width {other:?}"),
+    }
+}
+
+#[test]
+fn import_layer_puts_the_imported_rules_in_a_layer() {
+    // The import creates layer b; `@layer a` comes after it and wins. Unlayered, the imported
+    // 1px rule would win instead.
+    assert_eq!(
+        imported_width(
+            "@import 'x.css' layer(b); @layer a { p { width: 2px } }",
+            "p { width: 1px }"
+        ),
+        2.0
+    );
+    // Unlayered rules beat any imported layer.
+    assert_eq!(
+        imported_width(
+            "@import 'x.css' layer(b); p { width: 3px }",
+            "p { width: 1px }"
+        ),
+        3.0
+    );
+    // Same named layer: the `@layer x` block of the importing sheet comes after the import and
+    // wins within the layer.
+    assert_eq!(
+        imported_width(
+            "@import 'x.css' layer(x); @layer x { p { width: 2px } }",
+            "p { width: 1px }"
+        ),
+        2.0
+    );
+    // A dotted name joins the tree: a rule directly in `x` beats its sublayer `x.y`, wherever
+    // each one was written.
+    assert_eq!(
+        imported_width(
+            "@import 'x.css' layer(x.y); @layer x { p { width: 2px } }",
+            "p { width: 1px }"
+        ),
+        2.0
+    );
+    assert_eq!(
+        imported_width(
+            "@import 'x.css' layer(x); @layer x.y { p { width: 2px } }",
+            "p { width: 1px }"
+        ),
+        1.0
+    );
+    // The imported sheet's own `@layer` blocks are children of the import's layer: its
+    // top-level rules (in `x`) beat `x.inner`, and the importing sheet's later `@layer x` rule
+    // beats both.
+    assert_eq!(
+        imported_width(
+            "@import 'x.css' layer(x); @layer x { p { width: 2px } }",
+            "@layer inner { p { width: 1px } } p { width: 3px }"
+        ),
+        2.0
+    );
+}
+
+#[test]
+fn import_layer_anonymous_is_a_new_layer_in_order() {
+    // The anonymous layer comes first, then `@layer x`: x wins.
+    assert_eq!(
+        imported_width(
+            "@import 'x.css' layer; @layer x { p { width: 2px } }",
+            "p { width: 1px }"
+        ),
+        2.0
+    );
+    // Unlayered beats it.
+    assert_eq!(
+        imported_width(
+            "@import 'x.css' layer; p { width: 3px }",
+            "p { width: 1px }"
+        ),
+        3.0
+    );
+    // Two anonymous imports are two layers in order: the second wins.
+    let sheet = parse_stylesheet(
+        "@import 'a.css' layer; @import 'b.css' layer;",
+        Origin::Author,
+    );
+    assert_eq!(sheet.imports().len(), 2);
+    let a = parse_stylesheet_with_base_and_layer(
+        "p { width: 1px }",
+        Origin::Author,
+        &[],
+        None,
+        sheet.imports()[0].layer.as_ref(),
+    );
+    let b = parse_stylesheet_with_base_and_layer(
+        "p { width: 2px }",
+        Origin::Author,
+        &[],
+        None,
+        sheet.imports()[1].layer.as_ref(),
+    );
+    let (d, p) = doc_with(&[]);
+    let sheets: Vec<&Stylesheet> = vec![&a, &b, &sheet];
+    let st = compute_styles_with_viewport(
+        &d,
+        &sheets,
+        Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        },
+    );
+    assert_eq!(st.get(p).unwrap().width, LengthPercentageAuto::Px(2.0));
+}
+
+#[test]
+fn import_base_layer_past_the_cap_drops_the_sheet() {
+    // A base layer path past the per-sheet layer cap: all the sheet's rules are dropped, never
+    // applied unlayered.
+    let deep = ImportLayer::Named(vec!["a".into(); 1100]);
+    let sheet = parse_stylesheet_with_base_and_layer(
+        "p { width: 5px }",
+        Origin::Author,
+        &[],
+        None,
+        Some(&deep),
+    );
+    assert_eq!(sheet.rule_count(), 0);
+    assert!(
+        sheet.diagnostics().iter().any(|d| d.contains("1024")),
+        "{:?}",
+        sheet.diagnostics()
+    );
+}

@@ -347,3 +347,192 @@ fn flex_container_is_not_clamped() {
     );
     assert_eq!(height("", &body, "a"), 200.0);
 }
+
+#[test]
+fn line_clamp_auto_clamps_at_the_lines_that_fit_the_max_height() {
+    // 50 px holds two 20 px lines; the third does not fit and is dropped.
+    let two = page("line-clamp:auto;max-height:50px");
+    let lines = texts("", &two, "a");
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0], "word0abcde");
+    assert_ellipsized(&lines[1], "word1abc");
+    // An auto height ends at the last shown line, not at the max-height.
+    assert_eq!(height("", &two, "a"), 40.0);
+    // Exact multiples of the line height keep that many lines.
+    let three = page("line-clamp:auto;max-height:60px");
+    let lines = texts("", &three, "a");
+    assert_eq!(lines.len(), 3);
+    assert_ellipsized(&lines[2], "word2abc");
+    assert_eq!(height("", &three, "a"), 60.0);
+    // 75 px holds three lines (60 px), not four (80 px).
+    let three = page("line-clamp:auto;max-height:75px");
+    assert_eq!(texts("", &three, "a").len(), 3);
+    assert_eq!(height("", &three, "a"), 60.0);
+    // When the whole content fits there is no clamp and no ellipsis.
+    let short = "<div class=c id=a style=\"line-clamp:auto;max-height:80px\">aaaaaaaaaa bbbbbbbbbb cccccccccc</div>";
+    let lines = texts("", short, "a");
+    assert_eq!(lines.len(), 3);
+    assert!(lines.iter().all(|l| !l.contains('\u{2026}')));
+    assert_eq!(height("", short, "a"), 60.0);
+}
+
+#[test]
+fn line_clamp_auto_keeps_a_definite_height() {
+    let p = page("line-clamp:auto;height:100px");
+    assert_eq!(height("", &p, "a"), 100.0);
+    let lines = texts("", &p, "a");
+    assert_eq!(lines.len(), 5);
+    assert_ellipsized(&lines[4], "word4abc");
+    // 70 px holds three lines and keeps the 70 px height.
+    let p = page("line-clamp:auto;height:70px");
+    assert_eq!(height("", &p, "a"), 70.0);
+    assert_eq!(texts("", &p, "a").len(), 3);
+}
+
+#[test]
+fn line_clamp_auto_hides_all_lines_when_none_fits() {
+    let p = page("line-clamp:auto;max-height:10px");
+    assert_eq!(texts("", &p, "a").len(), 0);
+    assert_eq!(height("", &p, "a"), 0.0);
+    let p = page("line-clamp:auto;height:10px");
+    assert_eq!(texts("", &p, "a").len(), 0);
+    assert_eq!(height("", &p, "a"), 10.0);
+    let p = page("line-clamp:auto;max-height:0px");
+    assert_eq!(texts("", &p, "a").len(), 0);
+    assert_eq!(height("", &p, "a"), 0.0);
+}
+
+#[test]
+fn line_clamp_auto_without_a_block_size_constraint_does_not_clamp() {
+    for css in [
+        "line-clamp:auto",
+        "line-clamp:auto;max-height:50%",
+        "line-clamp:auto;height:50%",
+        "line-clamp:auto;min-height:80px",
+    ] {
+        let p = page(css);
+        assert_eq!(height("", &p, "a"), 200.0, "{css}");
+        let lines = texts("", &p, "a");
+        assert_eq!(lines.len(), 10, "{css}");
+        assert!(lines.iter().all(|l| !l.contains('\u{2026}')), "{css}");
+    }
+}
+
+#[test]
+fn line_clamp_auto_min_height_raises_the_limit() {
+    // max-height 30 px with min-height 80 px: the box is 80 px tall and four lines fit.
+    let p = page("line-clamp:auto;max-height:30px;min-height:80px");
+    let lines = texts("", &p, "a");
+    assert_eq!(lines.len(), 4);
+    assert_ellipsized(&lines[3], "word3abc");
+    assert_eq!(height("", &p, "a"), 80.0);
+    // A definite height below min-height: min-height wins.
+    let p = page("line-clamp:auto;height:40px;min-height:100px");
+    let lines = texts("", &p, "a");
+    assert_eq!(lines.len(), 5);
+    assert_ellipsized(&lines[4], "word4abc");
+    assert_eq!(height("", &p, "a"), 100.0);
+}
+
+#[test]
+fn line_clamp_auto_measures_the_content_box_by_box_sizing() {
+    let content = page("line-clamp:auto;max-height:60px;padding:5px;border:2px solid");
+    assert_eq!(texts("", &content, "a").len(), 3);
+    assert_eq!(height("", &content, "a"), 60.0 + 14.0);
+    // border-box: 60 px minus 14 px of padding and border leaves 46 px of content, two lines.
+    let border =
+        page("line-clamp:auto;box-sizing:border-box;max-height:60px;padding:5px;border:2px solid");
+    let lines = texts("", &border, "a");
+    assert_eq!(lines.len(), 2);
+    // The content is 106 px wide (120 px minus the 14 px of padding and border), so the
+    // ellipsis replaces the end of the 8-character line.
+    assert_ellipsized(&lines[1], "word1ab");
+    assert_eq!(height("", &border, "a"), 40.0 + 14.0);
+}
+
+#[test]
+fn line_clamp_auto_auto_height_ends_at_the_last_shown_line() {
+    let body = format!(
+        "{}<p id=after style=\"margin:0\">tail</p>",
+        page("line-clamp:auto;max-height:52px")
+    );
+    let (doc, tree) = layout("", &body);
+    let root = tree.root.as_ref().unwrap();
+    let a = find(&doc, root, "a").unwrap();
+    assert_eq!(a.dimensions.border_box().height, 40.0);
+    let after = find(&doc, root, "after").unwrap();
+    assert_eq!(after.dimensions.border_box().y, 40.0);
+}
+
+#[test]
+fn line_clamp_auto_nested_blocks_clamp_after_the_last_line_that_fits() {
+    // Three paragraphs of three lines each; max-height 90 px holds three lines of the first
+    // and one line of the second.
+    let p =
+        |id: &str| format!("<p id={id} style=\"margin:0\">aaaaaaaaaa bbbbbbbbbb cccccccccc</p>");
+    let body = format!(
+        "<div class=c id=a style=\"line-clamp:auto;max-height:90px\">{}{}{}</div>",
+        p("p1"),
+        p("p2"),
+        p("p3")
+    );
+    let (doc, tree) = layout("", &body);
+    let root = tree.root.as_ref().unwrap();
+    let a = find(&doc, root, "a").unwrap();
+    assert_eq!(a.dimensions.border_box().height, 80.0);
+    let p1 = find(&doc, root, "p1").unwrap();
+    assert_eq!(p1.lines.len(), 3);
+    assert!(
+        p1.lines
+            .iter()
+            .all(|l| l.fragments.iter().all(|f| !f.text.contains('\u{2026}')))
+    );
+    let p2 = find(&doc, root, "p2").unwrap();
+    assert_eq!(p2.lines.len(), 1);
+    assert_eq!(p2.dimensions.border_box().height, 20.0);
+    let last: String = p2.lines[0]
+        .fragments
+        .iter()
+        .map(|f| f.text.as_ref())
+        .collect();
+    assert_ellipsized(&last, "aaaaaaaa");
+    assert!(find(&doc, root, "p3").is_none());
+    // A whole number of lines that fits the limit exactly.
+    let body = format!(
+        "<div class=c id=a style=\"line-clamp:auto;max-height:100px\">{}{}{}</div>",
+        p("p1"),
+        p("p2"),
+        p("p3")
+    );
+    let (doc, tree) = layout("", &body);
+    let root = tree.root.as_ref().unwrap();
+    let a = find(&doc, root, "a").unwrap();
+    assert_eq!(a.dimensions.border_box().height, 100.0);
+    assert_eq!(find(&doc, root, "p1").unwrap().lines.len(), 3);
+    let p2 = find(&doc, root, "p2").unwrap();
+    assert_eq!(p2.lines.len(), 2);
+    let last: String = p2.lines[1]
+        .fragments
+        .iter()
+        .map(|f| f.text.as_ref())
+        .collect();
+    assert_ellipsized(&last, "bbbbbbbb");
+    assert!(find(&doc, root, "p3").is_none());
+}
+
+#[test]
+fn line_clamp_auto_is_not_the_prefixed_form_and_not_for_flex() {
+    // `-webkit-line-clamp` has no `auto` value: unclamped.
+    let p = page("-webkit-line-clamp:auto;max-height:40px");
+    assert_eq!(texts("", &p, "a").len(), 10);
+    // A flex container is not a clamping block container; the lines stay (max-height clips
+    // nothing here, the content overflows).
+    let body = format!(
+        "<div class=c id=a style=\"display:flex;line-clamp:auto;max-height:40px\"><div>{}</div></div>",
+        words()
+    );
+    let (doc, tree) = layout("", &body);
+    let a = find(&doc, tree.root.as_ref().unwrap(), "a").unwrap();
+    assert_eq!(a.dimensions.border_box().height, 40.0);
+    assert_eq!(texts("", &body, "a").len(), 10);
+}

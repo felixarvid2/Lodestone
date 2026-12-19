@@ -4614,30 +4614,137 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   `crates/lodestone/tests/encoding.rs` (`http_charset_decodes_a_page_without_meta`,
   `bom_overrides_http_charset`, `http_charset_overrides_meta_and_unknown_labels_are_ignored`,
   `http_charset_decodes_a_frame_and_wins_over_its_meta`).
-- [ ] (claimed: claude) Stylesheet encodings
+- [x] (claimed: claude) Stylesheet encodings
   Decode `<link>` and `@import` sheets by the CSS Syntax rules: BOM, then the HTTP charset, then
   `@charset "…";` at the very start, then the `charset` attribute of `<link>`, then the referring
   document's encoding, with UTF-16 labels in `@charset` treated as UTF-8. Tests for a
   windows-1252 sheet chosen by each source and for an `@charset` that is not the first rule.
-- [ ] (claimed: claude) `@import layer()` and `supports()`
+  Done: a fetched sheet keeps its raw bytes and the encoding its transport names (the `charset`
+  parameter of the HTTP `Content-Type`, the MIME type of a `data:` URL or a blob's type; none for
+  `file:`); the text depends on the environment encoding of each use, so it is decoded in
+  `lodestone::stylesheets::decode` by CSS Syntax 3 §3.2: a UTF-8/UTF-16 BOM (stripped), then the
+  transport charset, then `@charset "..."` only as the exact first bytes of the sheet
+  (`@charset "` then an ASCII label then `";`, all within the first 1024 bytes; a UTF-16 label
+  reads as UTF-8), then the environment encoding (the `<link charset>` attribute when it is a
+  valid label, else the referring document's encoding; for an `@import`, the importing sheet's
+  resolved encoding, which its own imports inherit), then UTF-8. Unknown, empty, non-ASCII or
+  malformed labels are ignored at every step, and an `@charset` that is not at the very start
+  (after whitespace or a comment, different case or spacing) is ignored; the parser skips
+  `@charset` rules as before. `SheetServices::document_encoding` carries the page's encoding (and
+  a frame document's own encoding, now kept on `frames::Loaded`/`FrameDoc`);
+  `SheetCache::encoding` keeps it for CSSOM reads, which decode the same way. No deviation from
+  the encoding rules is known; encoders are still not supported (as before). Tests:
+  `lodestone::stylesheets` unit tests (`decode_follows_the_css_syntax_precedence`,
+  `charset_rule_only_matches_at_the_very_start`, `charset_scan_is_bounded_on_hostile_input`),
+  `crates/lodestone/tests/stylesheets.rs` (`http_charset_decodes_a_link_sheet`,
+  `bom_overrides_the_http_charset_of_a_sheet`, `at_charset_at_the_start_decides_a_sheet`,
+  `link_charset_attribute_decides_a_sheet`, `referring_document_encoding_decides_a_sheet`,
+  `imported_sheets_take_the_importing_sheets_encoding`, `at_charset_not_at_the_start_is_ignored`).
+- [x] (claimed: claude) `@import layer()` and `supports()`
   `@import url(...) layer;`, `layer(<name>)` and `supports(<condition>)` with a media list, in
   that order: the imported rules go in the named or anonymous cascade layer, and a false
   `supports()` skips the import (no fetch). Tests for layer order against `@layer` blocks and for
   the skipped fetch.
-- [ ] (claimed: claude) Animated GIFs
+  Done: `ImportRule` gains `layer: Option<ImportLayer>` (`Anonymous` for the bare `layer`
+  keyword, `Named(Vec<String>)` for `layer(<name>)`, one entry per dotted component), and
+  `lode_css::parse_stylesheet_with_base_and_layer` parses an imported sheet inside that layer
+  (`parse_stylesheet_with_base` calls it with `None`): the sheet's top-level rules and its own
+  `@layer` blocks sit in the named chain (created if needed) or in a new anonymous layer, and
+  the base layer's order event is in the import's media gates, so a gate that does not match
+  establishes no layer. A base layer past the 1024-layer cap drops the sheet's rules instead of
+  applying them unlayered. The `@import` prelude is parsed in the spec's order: URL, optional
+  `layer` / `layer(<name>)` (`<ident> ('.' <ident>)*`, at most 256 bytes a component and 1024
+  components, one name), optional `supports(<condition> | <declaration>)`, then the media list;
+  anything out of order or invalid drops the import with a diagnostic. `supports()` keeps its
+  parse-time evaluation: a false or invalid condition drops the import, so the loader never
+  sees it and never fetches it. The loader passes `import.layer.as_ref()` into `load_sheet` (the
+  imports of an imported sheet keep the layer of their own import rules). Not supported: an
+  `@layer` statement rule before an `@import` (the import is ignored, as before); `@import`
+  inside a `@layer` block or other rule. Tests: `crates/lode-css/tests/css.rs`
+  (`imports_are_recorded_in_order_with_their_media`, `import_layer_forms_are_recorded`,
+  `import_layer_and_supports_must_be_in_order_and_valid`, `import_layer_names_are_bounded`),
+  `crates/lode-css/tests/layer.rs` (`import_layer_puts_the_imported_rules_in_a_layer`,
+  `import_layer_anonymous_is_a_new_layer_in_order`,
+  `import_base_layer_past_the_cap_drops_the_sheet`), `crates/lodestone/tests/stylesheets.rs`
+  (`import_layer_and_supports_through_the_loader`, `import_supports_false_is_never_fetched`,
+  updated `import_media_and_inherited_link_media`).
+- [x] (claimed: claude) Animated GIFs
   Decode every frame of a GIF (disposal methods, delays with the browsers' 10 ms minimum for
   delays under 20 ms, the loop count) under a frame and pixel budget, and advance the frame on
   `pump()` from the view's clock, repainting only the image's area. A GIF in a hidden or
   `display: none` element does not schedule frames. Tests with a fake clock for the frame shown at
   given times, a loop count of 1, and the budget cutting a huge GIF down to its first frame.
-- [ ] (claimed: claude) `line-clamp: auto`
+  Done: `lode-image` decodes every frame of an animated GIF (`decode_gif`): at most
+  `MAX_ANIMATION_FRAMES` (1024) frames and one `ImageLimits::max_pixels` over all frames' full
+  screens (over the budget, or a frame of another size, gives the first frame only); frames are
+  composited by disposal method (keep, restore to background as transparent, restore to previous)
+  and transparency; a delay under 20 ms is 10 ms; the loop count is read from the NETSCAPE2.0
+  block by a bounded block walk (`gif_loop_extension`): no block plays once (`Times(1)`), 0 loops
+  forever, wire N repeats N times after the first play (`Times(N + 1)`). `DecodedImage` shares its
+  frames (`frame_count`, `is_animated`, `current_frame`, `set_current_frame`, `frame_delay`,
+  `loop_count`, `animation_frame_at`, `rgba()` of the shown frame; `byte_len` counts every frame).
+  `lodestone`: `View::pump(now)` advances painted animated images from its clock (the first pump
+  that paints one starts it at frame 0), queues `FrameInvalidated` only on a frame change, sets
+  `next_wakeup` to the earliest next change, and keeps the layout and display list (no restyle,
+  layout or display-list build). The display list decides what is painted: `display: none`,
+  `hidden`, `visibility: hidden`, `opacity: 0`, a removed element or a hidden iframe schedules
+  nothing; painted again it restarts from frame 0 (not pause/resume). Not supported: damage
+  rectangles (the engine has none; the embedder repaints the whole frame), animated WebP and APNG
+  (first frame), an opaque background for restore-to-background (transparent), pause/resume.
+  Tests: `crates/lode-image/src/tests.rs` (6 GIF tests), `crates/lodestone/tests/animated_images.rs`
+  (5 tests), and the `lode-fuzz` image fuzz target checks the frame API invariants.
+- [x] (claimed: claude) `line-clamp: auto`
   With a definite `max-height` or `height`, the block clamps after the last line that fits, with
   the same ellipsis and box-skipping rules as `line-clamp: <integer>`. Layout tests for the clamped
   line with different heights and for nested blocks.
-- [ ] (claimed: claude) `last baseline` in flex and grid
+  Done: `line-clamp: auto` parses as `Value::LineClampAuto` and computes to `line-clamp: auto`
+  (`ComputedStyle::line_clamp_auto`, `effective_line_clamp_auto()`; same block-container displays as
+  `line-clamp: N`); `-webkit-line-clamp: auto` stays invalid and `line-clamp: <integer> auto` is
+  not supported. Layout clamps after the last line whose bottom edge is inside the content box's
+  definite `height` or `max-height` (the content-box size, so `box-sizing` and padding/border count;
+  `min-height` can raise the limit; no `height`/`max-height`, or an indefinite percentage, does not
+  clamp): `lode-layout/src/line_clamp.rs` (`clamp_auto`, `fitting`, `FIT_EPSILON` 0.01 px); the cut
+  uses the same ellipsis and box-skipping rules as `line-clamp: <integer>` via `trim`. When no line
+  fits, the clamp point is the start of the block: all in-flow content is hidden, out-of-flow boxes
+  stay, and there is no ellipsis (no first baseline either). Auto height ends at the last shown
+  line; a definite height is kept. Not supported: `line-clamp: <integer> auto`, block-ellipsis and
+  percentage forms, vertical writing modes, lines in tables, flex or grid items, inline-blocks and
+  floats after the cut. Robustness: the auto scan is linear in the counted lines, stops at the first
+  line past the limit and caps the count at `MAX_LINE_CLAMP`; blocks clamped with `line-clamp: auto`
+  are excluded from the block cache and from vertical-mode conversion like `line-clamp: N`. Tests:
+  `crates/lode-css/tests/text_wrap.rs` (parser/cascade rules extended),
+  `crates/lode-css/src/computed_value/specified.rs` (`line-clamp: auto` serializes as `auto`),
+  `crates/lodestone/tests/line_clamp.rs` (10 new layout tests: max-height multiples, definite
+  height, no line fits, no constraint/indefinite percentage/min-height alone, min-height, box-sizing,
+  following content, nested blocks, prefixed/flex).
+- [x] (claimed: claude) `last baseline` in flex and grid
   `align-items` / `align-self: last baseline` in flex rows and grid rows, and baseline alignment
   in flex columns (`justify-content` stays out); `first baseline` as the explicit form. Layout
   tests for item offsets with several lines and different font sizes.
+  Done: `align-items` / `align-self` accept `first baseline` (computes to `baseline`) and
+  `last baseline` (`AlignItems::LastBaseline`; serialized `last baseline`); `justify-items` /
+  `justify-self` still reject both, `place-items` / `place-self` accept the two-word value as one
+  component. Flex rows and grid rows form separate first- and last-baseline sharing groups per
+  line / start row: a first-baseline group sits at the cross start, a last-baseline group at the
+  cross end (grid: against the row's block end; `wrap-reverse` swaps flex sides), the line/row
+  grows to hold each group, an item without a baseline uses the bottom of its border box, and
+  items with auto block margins stay out of grid groups. Flex columns align baselines on the
+  inline axis from the synthesized line-under border edge (`vertical-lr` assumed for `ltr`: right
+  edge; `vertical-rl` for `rtl`: left edge), first-baseline group at the inline start and
+  last-baseline group at the inline end. Blocks, tables, flex, grid and grid-lanes containers
+  record their last baseline (`BlockResult`, `block cache`, `TableOut`, `FlexOutput`, `GridOutput`)
+  for nesting. Not supported: `justify-content: baseline` / `justify-items` / `justify-self`
+  baselines, `align-content` baselines, grid-lanes last-baseline groups (a `last baseline` item
+  aligns at the start), last baseline sets of regular grids are the last item's own (no
+  multi-item set generation), vertical writing-mode items. Robustness: the parser changes only
+  accept keywords (bounded token count checks unchanged); baseline groups are linear in items.
+  Tests: `crates/lode-css/tests/css.rs` (valid/invalid forms), `crates/lode-css/tests/logical.rs`
+  (`place-items` / `place-self`), `crates/lode-css/src/computed_value/specified.rs`
+  (`baseline_alignments_serialize`), `crates/lode-layout/src/tests.rs` (flex:
+  `column_baseline_aligns_the_line_under_edges`, `last_baseline_aligns_the_last_lines_in_a_row`,
+  `align_self_last_baseline_is_a_separate_group`),
+  `crates/lode-layout/src/tests/grid_baseline.rs` (2 new tests),
+  `crates/lodestone/tests/grid_baseline.rs` (`last_baseline_aligns_the_bottom_edges` pixels).
 - [ ] (claimed: claude) `url()` sources in `border-image` and `mask-image`
   Load the images through the same path as `background-image: url()` (asynchronous with the
   view's `Fetcher`, CSP and mixed content checked, restyle on arrival) and draw them with the
@@ -4668,6 +4775,9 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
 
 ## JavaScript and web compatibility, part 30 (Astra)
 
+The module follow-up, [Astra part 32](../design/JS_GATE.md#javascript-modules-part-32),
+covers import expressions, maps, JSON, CSS and Chromium tests.
+
 - [x] (claimed: claude) Canonicalize fixed URLPattern components alongside named groups,
   wildcards and expressions. Test IDNA, escaping, numeric ports and encoded size limits.
 - [x] (claimed: claude) Coordinate IndexedDB upgrades and deletions in the same realm.
@@ -4678,3 +4788,110 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   Cover documents, moved nodes, prefix aliases and default namespace resets.
 - [x] (claimed: claude) Run shared JavaScript probes in Lodestone and Chromium.
   See [Engine testing](../ENGINE_TESTING.md) for reproduction.
+
+## Freebuff, part 31
+
+Twenty more tasks for the Freebuff agent, under the same rules as part 29: each is marked
+`(claimed: claude)` so the DeepSeek agent skips them; Freebuff works from the top, one task per
+branch and pull request, and ticks the task (`- [x]`, with a `Done:` note) in the same pull
+request. A task marked `(after: NAME)` waits for the task tagged `(tag: NAME)`. Parsing and
+computed-value tests in `lode-css`, layout or pixel tests where the feature draws, a robustness
+test for every new parser path, bounded work on adversarial input (caps in
+`docs/SECURITY_MODEL.md`), an entry in `docs/features.toml`, and a plain note of what is not
+supported instead of a stub. Split a task that grows past about 800 changed lines. Do not touch
+the test-count lines in `README.md` and `docs/ENGINE_TESTING.md`.
+
+- [ ] (claimed: claude) (tag: text-stroke) `-webkit-text-stroke`
+  `-webkit-text-stroke-width` (`<length>` or `thin | medium | thick`), `-webkit-text-stroke-color`
+  (`currentcolor` initial) and the `-webkit-text-stroke` shorthand, inherited, and
+  `-webkit-text-fill-color`. Glyph outlines are stroked centred on the outline, after the fill.
+  Pixel tests for a stroked glyph, a transparent fill with a stroke, and zero width drawing
+  nothing extra.
+- [ ] (claimed: claude) (after: text-stroke) `paint-order` for text
+  `paint-order: normal | [fill || stroke || markers]` (inherited) decides whether a text stroke
+  is drawn under or over the fill; `markers` is accepted and has no effect on HTML text. Pixel test
+  of a thick stroke under and over the fill, and serialization of the shortest form.
+- [ ] (claimed: claude) `font-variant-alternates` and `@font-feature-values`
+  `@font-feature-values <family-name>#` with `@stylistic`, `@styleset`, `@character-variant`,
+  `@swash`, `@ornaments` and `@annotation` blocks, and `font-variant-alternates` (`normal`,
+  `historical-forms`, `stylistic()`, `styleset()`, `character-variant()`, `swash()`,
+  `ornaments()`, `annotation()`) mapped to OpenType features through the named values. Caps on
+  the number of names and values. Tests for the feature tags produced and a shaping test with a
+  bundled font that has `salt` or `ss01`.
+- [ ] (claimed: claude) `font-variant-east-asian` and `font-variant-position`
+  The keywords of both properties (and their place in the `font-variant` shorthand) turned into
+  OpenType features (`jp78`, `jp83`, `jp90`, `jp04`, `smpl`, `trad`, `fwid`, `pwid`, `ruby`,
+  `sups`, `subs`); `font-variant-position` does not synthesize when the font lacks the feature
+  (documented). Computed-value and serialization tests, and the feature list passed to shaping.
+- [ ] (claimed: claude) `font-variant-emoji`
+  `normal | text | emoji | unicode` (inherited): `text` and `emoji` append VS15 / VS16 to
+  emoji-capable code points before font fallback, so the monochrome or colour face is chosen.
+  Tests for the face picked for U+2764 with each value.
+- [ ] (claimed: claude) `font-optical-sizing`
+  `auto | none` (inherited): with `auto`, a variable font with an `opsz` axis gets the used font
+  size in CSS px, unless `font-variation-settings` sets `opsz` itself. Tests for the axis value
+  passed to the font for both values and for an explicit `opsz` winning.
+- [ ] (claimed: claude) `@font-face` metric overrides
+  `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`) replace
+  the face's metrics for line height and baseline placement. Layout tests for the line box of a
+  bundled face with and without overrides, and a cap on extreme percentages.
+- [ ] (claimed: claude) `text-combine-upright`
+  `none | all` in vertical writing modes: the text of the element is set horizontally inside one
+  em of the vertical line (compressed when wider than 1em, as UAs do with a scale), and `digits`
+  is parsed and documented as not supported. Layout and pixel tests in `vertical-rl` for two and
+  four digits.
+- [ ] (claimed: claude) `text-autospace` and `text-spacing-trim`
+  `text-autospace: normal | no-autospace` adds 1/8 em between ideographs and non-ideographic
+  letters or digits; `text-spacing-trim: normal | space-all | space-first | trim-start` trims the
+  blank half of fullwidth punctuation at the start of a line and between adjacent punctuation.
+  Layout tests with a bundled CJK-capable font or the test text system's metrics.
+- [ ] (claimed: claude) (tag: ruby) Ruby layout
+  `display: ruby`, `ruby-base`, `ruby-text`, `ruby-base-container` and `ruby-text-container` in
+  the UA sheet for `<ruby>`, `<rb>`, `<rt>`, `<rtc>` (and `<rp>` hidden), with the annotation set
+  centred above its base in a smaller font and the line height grown to fit. Box-generation
+  tests for the anonymous ruby boxes of the HTML examples, and layout and pixel tests of one and
+  several bases.
+- [ ] (claimed: claude) (after: ruby) `ruby-position` and `ruby-align`
+  `ruby-position: alternate | over | under | inter-character` (the last parsed and documented as
+  not supported) and `ruby-align: start | center | space-between | space-around`. Layout tests
+  for each value, and ruby in `vertical-rl` placed to the right of the base.
+- [ ] (claimed: claude) (tag: breaks) `break-before`, `break-after` and `break-inside` in multicol
+  Parse the properties (with the legacy `page-break-*` aliases) and honour them in multi-column
+  layout: `column`/`always` forces a column break, `avoid` and `avoid-column` keep a box in one
+  column when it fits. `page` values are parsed and documented as having no effect without
+  paged media. Layout tests for forced and avoided breaks.
+- [ ] (claimed: claude) (after: breaks) `orphans` and `widows` in multicol
+  Line breaks between columns keep at least `orphans` lines at the bottom of a column and
+  `widows` at the top of the next (inherited, initial 2), giving up the rule when a block cannot
+  satisfy it. Layout tests with a paragraph split across two columns.
+- [ ] (claimed: claude) `mask-border`
+  `mask-border-source`, `-slice`, `-width`, `-outset`, `-repeat` and `-mode` and the shorthand
+  (plus the `-webkit-mask-box-image` alias), drawn with the nine-slice code of `border-image` into
+  the mask of the box. Pixel tests with a gradient source and with `data:` PNG sources.
+- [ ] (claimed: claude) (tag: scroll-timeline) Scroll-driven animations: `scroll()`
+  `animation-timeline: auto | none | scroll(<scroller>? <axis>?)` and named `scroll-timeline`
+  (`-name`, `-axis`) on scroll containers: the animation's progress follows the scroll offset of
+  the scroller instead of time, updated on every scroll. Tests with a scripted scroll offset
+  checking the animated value at 0 %, 50 % and 100 %, and an inactive timeline.
+- [ ] (claimed: claude) (after: scroll-timeline) Scroll-driven animations: `view()`
+  `animation-timeline: view(<axis>? <view-timeline-inset>?)`, named `view-timeline` and
+  `animation-range` (`cover`, `contain`, `entry`, `exit` with percentages): progress follows the
+  subject's position in its scrollport. Tests for each range at several scroll offsets.
+- [ ] (claimed: claude) `sibling-index()` and `sibling-count()`
+  The tree-counting functions of CSS Values 5 as integers in `calc()` (and anywhere a number or
+  integer is valid), resolved at computed-value time per element; elements using them are never
+  style-shared, and a sibling insertion restyles the siblings. Tests for computed values in a
+  list and after inserting and removing a child.
+- [ ] (claimed: claude) `if()`
+  CSS Values 5 `if(<condition>: <value>; ... ; else: <value>)` with `style()`, `media()` and
+  `supports()` tests, substituted at computed-value time like `var()` (shared depth and token
+  caps). Tests for each condition kind, the `else` branch, no matching branch, and nesting.
+- [ ] (claimed: claude) `progress()`
+  CSS Values 5 `progress(<value>, <start>, <end>)` as a number in `calc()`, clamped to 0..1, with
+  lengths, percentages and numbers of matching types; a zero range gives 0. Computed-value tests
+  and invalid type mixes.
+- [ ] (claimed: claude) `shape()` in `clip-path`
+  CSS Shapes 2 `shape(from <position>, <command>#)` with `move`, `line`, `hline`, `vline`,
+  `curve`, `smooth`, `arc` and `close` (by and to), in `clip-path` with the reference box, and
+  interpolated in transitions when the commands match. Caps on the command count. Pixel tests
+  for a triangle and an arc, and parser robustness tests.

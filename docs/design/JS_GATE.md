@@ -1079,18 +1079,22 @@ common codes and otherwise an empty string. Bodies are buffered before delivery.
 
 ### Modules
 
+#### JavaScript modules, part 32
+
+The [Chromium comparison](../ENGINE_TESTING.md) covers import maps, computed imports,
+JSON modules, CSS modules and rejection of incorrect types.
+
 `<script type=module>` runs on HTTP(S) pages (`crates/lode-js/src/modules.rs`,
 `crates/lodestone/src/script_modules.rs`). The engine never fetches and never touches the
 filesystem: both standalone contexts and page event loops use `WebModuleLoader`, which only
 looks up sources the host added. Without a resolver every import is a `TypeError`.
 
-The host fetches the whole graph before any of it runs. It scans each source for its static
-imports and for `import()` calls with a string literal, resolves them, and fetches what is new.
-A module fetch is a CORS request for a script with the root's nonce, credentials mode
-(`same-origin` unless `crossorigin=use-credentials`) and referrer policy. The page's CSP and
-resource policy apply to every module and every redirect. The response must have a JavaScript
-MIME type; a missing type fails. `integrity` applies to the root only. Graphs share one module
-map per page, keyed by URL without the fragment, so a module is fetched and evaluated once.
+The host fetches each static graph before any of it runs. It scans imports and re-exports,
+resolves them and fetches new dependencies. A module fetch is a CORS request for a script
+with the root's nonce, credentials mode (`same-origin` unless `crossorigin=use-credentials`)
+and referrer policy. The page's CSP and resource policy apply to every module and every
+redirect. The response must have the expected MIME type. `integrity` applies to the root.
+Graphs share a module map keyed by type and URL without the fragment.
 
 - `<link rel=modulepreload>` hints fetch the root through the module loader. The parser
   reports hints as it encounters them. Links created with `document.createElement('link')`
@@ -1105,27 +1109,32 @@ map per page, keyed by URL without the fragment, so a module is fetched and eval
 - A static import that fails to fetch fails the graph: `error` fires at the script element and
   nothing runs. A failed dynamic import only rejects that `import()` with `TypeError`. A syntax
   error, a link error or a throw is a `ScriptError`; an external root still gets `load`.
-- An `import()` whose specifier is not a string literal, or whose module no graph fetched,
-  rejects with `TypeError`. A classic script can import a module that a graph already fetched.
-- Only `http` and `https` URLs resolve. `data:`, `blob:` and `file:` imports reject.
+- A classic script or module can use `import(expr, options)`. A missing source starts a
+  fetch when the expression runs, including for string literals. Relative imports in
+  modules use the response URL. Visible external HTTP(S) classic scripts use their source
+  URL. Other classic imports use the document base and default credentials.
+- HTTP(S) and the document's own live `blob:` URLs can load. `data:` and `file:` reject.
 - `import.meta.url` and `import.meta.resolve()` work. `document.currentScript` is null.
-- Import maps: the first inline `<script type=importmap>` before any module script is the
-  page's map (top-level `imports`, `scopes`, prefix keys ending in `/`, `null` addresses). A
-  later or an external map fires `error`. An invalid map is a `ScriptError`. The map is capped
-  at 256 KiB and 4096 entries.
-- Limits: 256 fetched modules per page, 16 fetches in flight, 256 requests per module, the
-  page's script byte budget for all module sources, and the 10 s fetch timeout. The parser's
-  waits for deferred graphs share one 10 s budget per page.
-- A classic script with `nomodule` does not run.
-- Not supported: JSON and CSS modules (import attributes), merging several
-  import maps, and module workers. A top-level `await` that waits on a timer finishes later,
-  in a later task.
+- Inline import maps merge in order. Each uses its own base. Duplicate keys, blocked keys and
+  already resolved specifiers keep their earlier meaning, including within matching scopes.
+  External maps fire `error` and invalid maps report a script error. See the
+  [security model](../SECURITY_MODEL.md) for the aggregate limits.
+- A JavaScript MIME type is required without attributes. With `with { type: "json" }`,
+  JSON or a +json response supplies one default export. With `with { type: "css" }`,
+  a text/css response supplies a constructed CSSStyleSheet for adoptedStyleSheets.
+  The sheet parser skips @import. Adoption uses the existing document-relative CSS URL
+  handling. No automatic application or separate stylesheet fetch occurs.
+- The host fetches up to 256 modules per page with 16 in flight. Per-source requests are
+  bounded at 256. The page script byte budget and 10 s fetch timeout apply. Deferred
+  graphs share one 10 s wait budget per page.
+- A classic script with `nomodule` does not run. Module workers are unsupported.
+  Top-level await on a timer finishes in a later task.
 
 Module bodies run under the loop-iteration, recursion and stack limits of classic scripts and
 count against the page's script count, bytes and time; the wall-clock deadline is checked
-between promise jobs. A runaway module ends scripting for the page. The import jobs are ready when
-they are polled, so they share the capped microtask FIFO; nothing waits on the network inside
-the engine.
+between promise jobs. A runaway module ends scripting for the page. Import jobs share the capped microtask FIFO.
+A waiting job releases the page context until the host signals its completion. It resumes
+in a new task under a document lease and the same deadline and job limits.
 
 ### Encoding, URLs and console output
 

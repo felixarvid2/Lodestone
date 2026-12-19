@@ -892,6 +892,8 @@ pub(crate) enum Value {
     TextBoxEdge(crate::TextBoxEdge),
     /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
     LineClamp(Option<u32>, bool),
+    /// `line-clamp: auto` (the standard name only).
+    LineClampAuto,
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
     Flag(bool),
     Visibility(Visibility),
@@ -3988,9 +3990,11 @@ fn parse_fit_tolerance(toks: &[Token]) -> Option<SpecFitTolerance> {
     Some(SpecFitTolerance::Size(parse_lp(toks, false)?))
 }
 
-/// `justify-items` / `justify-self` keyword: like [`align_keyword`] without `baseline`.
+/// `justify-items` / `justify-self` keyword: like [`align_keyword`] without `baseline`
+/// (`baseline` and `last baseline` both offer baselines in the inline axis, which these
+/// properties do not support).
 fn justify_keyword(toks: &[Token]) -> Option<AlignItems> {
-    align_keyword(toks).filter(|a| *a != AlignItems::Baseline)
+    align_keyword(toks).filter(|a| !matches!(a, AlignItems::Baseline | AlignItems::LastBaseline))
 }
 
 /// A `flex-grow` / `flex-shrink` factor: a non-negative number (clamped to a sane maximum).
@@ -4001,7 +4005,8 @@ fn flex_factor(tok: &Token) -> Option<f32> {
     }
 }
 
-/// `align-items` / `align-self` keyword (`first baseline` is `baseline`).
+/// `align-items` / `align-self` keyword (`first baseline` computes to `baseline`,
+/// `last baseline` is `LastBaseline`).
 fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
     let k: Vec<String> = toks.iter().map(kw).collect::<Option<_>>()?;
     let k: Vec<&str> = k.iter().map(String::as_str).collect();
@@ -4011,6 +4016,7 @@ fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
         ["flex-end"] => AlignItems::FlexEnd,
         ["center"] => AlignItems::Center,
         ["baseline"] | ["first", "baseline"] => AlignItems::Baseline,
+        ["last", "baseline"] => AlignItems::LastBaseline,
         ["start"] => AlignItems::Start,
         ["end"] => AlignItems::End,
         ["flow-start"] => AlignItems::FlowStart,
@@ -4765,9 +4771,24 @@ fn parse_specified(
                 _ => ("align-self", "justify-self"),
             };
             let parts = components(toks)?;
+            // `place-items` / `place-self` take `[first | last]? baseline` as one value of two
+            // identifiers, so three components can still be the two values of the shorthand.
+            let ident = |c: &[Token]| match c {
+                [t] => kw(t),
+                _ => None,
+            };
+            let joined: Vec<Token>;
             let (a, j) = match parts.as_slice() {
                 [a] => (*a, *a),
                 [a, j] => (*a, *j),
+                [a, b, j]
+                    if name != "place-content"
+                        && matches!(ident(a).as_deref(), Some("first" | "last"))
+                        && ident(b).as_deref() == Some("baseline") =>
+                {
+                    joined = a.iter().chain(b.iter()).cloned().collect();
+                    (joined.as_slice(), *j)
+                }
                 _ => return None,
             };
             parse_specified(align, a, out, None)?;
@@ -5505,20 +5526,26 @@ fn parse_specified(
             spec(out, Prop::TextBoxEdge, Value::TextBoxEdge(edge));
         }
         "line-clamp" | "-webkit-line-clamp" => {
-            // `none | <integer [1,inf]>`; the `auto`, `<percentage>` and block-ellipsis forms
-            // are unsupported, so they are invalid.
+            // `none | <integer [1,inf]>`, plus `auto` for the standard name; the `<percentage>`,
+            // the integer-with-`auto` and the block-ellipsis forms are unsupported, so they are
+            // invalid.
             let legacy = name.starts_with('-');
-            let v = match one()? {
-                Token::Number {
-                    value,
-                    is_int: true,
-                } if value.is_finite() && *value >= 1.0 => {
-                    Some((*value).min(f64::from(crate::MAX_LINE_CLAMP)) as u32)
-                }
-                t if kw(t).as_deref() == Some("none") => None,
-                _ => return None,
-            };
-            spec(out, Prop::LineClamp, Value::LineClamp(v, legacy));
+            let t = one()?;
+            if !legacy && kw(t).as_deref() == Some("auto") {
+                spec(out, Prop::LineClamp, Value::LineClampAuto);
+            } else {
+                let v = match t {
+                    Token::Number {
+                        value,
+                        is_int: true,
+                    } if value.is_finite() && *value >= 1.0 => {
+                        Some((*value).min(f64::from(crate::MAX_LINE_CLAMP)) as u32)
+                    }
+                    t if kw(t).as_deref() == Some("none") => None,
+                    _ => return None,
+                };
+                spec(out, Prop::LineClamp, Value::LineClamp(v, legacy));
+            }
         }
         "-webkit-box-orient" => {
             // `horizontal` and `inline-axis` are accepted but make the clamp inert: only the

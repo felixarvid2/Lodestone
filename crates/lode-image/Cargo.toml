@@ -12,3 +12,6 @@ workspace = true
 
 [dependencies]
 image.workspace = true
+
+[dev-dependencies]
+gif = "0.14"

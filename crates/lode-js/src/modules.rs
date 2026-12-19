@@ -5,13 +5,9 @@
 //!
 //! The engine never fetches a module and never touches the filesystem. The host (the
 //! `lodestone` crate) fetches a module graph first, with the page's CSP, module CORS, the
-//! strict JavaScript MIME check and integrity, and hands the sources over with
-//! [`crate::JsContext::add_module_source`]. Boa then loads the graph through
-//! [`WebModuleLoader`], which only looks sources up in that map, so every `import` completes in
-//! one poll on the owning thread (see the event loop's job executor). An import of a module the
-//! host did not fetch rejects with a `TypeError`. To find what to fetch, the host scans each
-//! source with [`module_requests`]: the static imports and re-exports, and every dynamic
-//! `import()` whose argument is a string literal.
+//! type-specific MIME checks and integrity. It hands static sources to Boa before linking.
+//! Dynamic imports can suspend until the host supplies another complete static graph.
+//! Without a document loader, only previously supplied sources can be imported.
 //!
 //! # Specifiers
 //!
@@ -25,6 +21,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+use boa_engine::ast::declaration::{ExportDeclaration, ImportAttribute, ImportDeclaration};
 use boa_engine::ast::expression::literal::LiteralKind;
 use boa_engine::ast::expression::{Expression, ImportCall};
 use boa_engine::ast::scope::Scope;
@@ -39,6 +36,8 @@ use boa_engine::{
 use url::Url;
 
 use crate::{Limits, check_nesting};
+mod maps;
+pub use maps::PageMap;
 
 /// Distinct modules one context parses; the host's own per-page cap is lower.
 pub const MAX_MODULES: usize = 1024;
@@ -56,11 +55,52 @@ type SpecifierMap = Vec<(String, Option<Url>)>;
 /// or says why it cannot.
 pub type Resolver = Rc<dyn Fn(&str, &str) -> Result<String, String>>;
 
-/// What one module source asks for, each specifier once, in source order.
+/// A type is part of module identity. Network URLs never use the internal
+/// prefixes (the host only accepts HTTP(S) and its own blob URLs).
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ModuleType {
+    JavaScript,
+    Json,
+    Css,
+}
+
+impl ModuleType {
+    fn attribute(name: &str, value: &str) -> Option<Self> {
+        match (name, value) {
+            ("type", "json") => Some(Self::Json),
+            ("type", "css") => Some(Self::Css),
+            _ => None,
+        }
+    }
+
+    /// The private module map key for an already resolved URL.
+    pub fn key(self, url: &str) -> String {
+        match self {
+            Self::JavaScript => url.to_owned(),
+            Self::Json => format!("json:{url}"),
+            Self::Css => format!("css:{url}"),
+        }
+    }
+
+    /// Recover the expected type and the unmodified fetch URL.
+    pub fn split(key: &str) -> (Self, &str) {
+        if let Some(url) = key.strip_prefix("json:") {
+            (Self::Json, url)
+        } else if let Some(url) = key.strip_prefix("css:") {
+            (Self::Css, url)
+        } else {
+            (Self::JavaScript, key)
+        }
+    }
+}
+
+/// Static edges and literal dynamic imports in a module.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Requests {
     /// Static imports and re-exports: the module cannot link without them.
     pub statics: Vec<String>,
+    /// Typed static imports and re-exports.
+    pub typed: Vec<(String, ModuleType)>,
     /// Dynamic `import()` calls whose argument is a string literal (and not also static).
     pub dynamics: Vec<String>,
 }
@@ -68,6 +108,16 @@ pub struct Requests {
 /// The module requests of `source`. `Err` is a syntax error (or a source over the limits), in
 /// which case the module will fail when it is evaluated.
 pub fn module_requests(source: &str, limits: &Limits) -> Result<Requests, String> {
+    scan(source, limits, false)
+}
+
+/// The document loader leaves syntax diagnostics to Boa at evaluation time.
+/// Unsupported attributes and excessive graphs must instead fail before I/O.
+pub fn graph_requests(source: &str, limits: &Limits) -> Result<Requests, String> {
+    scan(source, limits, true)
+}
+
+fn scan(source: &str, limits: &Limits, defer_syntax: bool) -> Result<Requests, String> {
     if source.len() > limits.max_source_bytes {
         return Err("module source is too large".into());
     }
@@ -75,27 +125,28 @@ pub fn module_requests(source: &str, limits: &Limits) -> Result<Requests, String
         return Err("module source nests too deeply".into());
     }
     let mut interner = Interner::default();
-    let module = Parser::new(Source::from_bytes(source.as_bytes()))
+    let module = match Parser::new(Source::from_bytes(source.as_bytes()))
         .parse_module(&Scope::new_global(), &mut interner)
-        .map_err(|e| e.to_string())?;
+    {
+        Ok(module) => module,
+        Err(_) if defer_syntax => return Ok(Requests::default()),
+        Err(e) => return Err(e.to_string()),
+    };
     let mut out = Requests::default();
-    for sym in module.items().requests() {
-        let s = interner.resolve_expect(sym).to_string();
-        if !out.statics.contains(&s) {
-            out.statics.push(s);
-        }
-    }
-    let mut dynamic = DynamicImports {
+    let mut dynamic = Imports {
         interner: &interner,
         found: Vec::new(),
+        out: &mut out,
     };
-    let _ = module.visit_with(&mut dynamic);
+    if module.visit_with(&mut dynamic).is_break() {
+        return Err("unsupported module attributes or too many requests".into());
+    }
     for s in dynamic.found {
         if !out.statics.contains(&s) && !out.dynamics.contains(&s) {
             out.dynamics.push(s);
         }
     }
-    if out.statics.len() + out.dynamics.len() > MAX_REQUESTS_PER_MODULE {
+    if out.statics.len() + out.typed.len() + out.dynamics.len() > MAX_REQUESTS_PER_MODULE {
         return Err(format!(
             "a module may request at most {MAX_REQUESTS_PER_MODULE} modules"
         ));
@@ -103,14 +154,62 @@ pub fn module_requests(source: &str, limits: &Limits) -> Result<Requests, String
     Ok(out)
 }
 
-struct DynamicImports<'a> {
+struct Imports<'a> {
+    out: &'a mut Requests,
     interner: &'a Interner,
     found: Vec<String>,
 }
 
-impl<'ast> Visitor<'ast> for DynamicImports<'_> {
+impl Imports<'_> {
+    fn edge(
+        &mut self,
+        sym: boa_engine::interner::Sym,
+        attrs: &[ImportAttribute],
+    ) -> ControlFlow<()> {
+        let text = |sym| self.interner.resolve_expect(sym).to_string();
+        let name = text(sym);
+        match attrs {
+            [] => {
+                if !self.out.statics.contains(&name) {
+                    self.out.statics.push(name)
+                }
+            }
+            [a] => {
+                let Some(kind) = ModuleType::attribute(&text(a.key()), &text(a.value())) else {
+                    return ControlFlow::Break(());
+                };
+                let item = (name, kind);
+                if !self.out.typed.contains(&item) {
+                    self.out.typed.push(item)
+                }
+            }
+            _ => return ControlFlow::Break(()),
+        }
+        if self.out.statics.len() + self.out.typed.len() > MAX_REQUESTS_PER_MODULE {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl<'ast> Visitor<'ast> for Imports<'_> {
     type BreakTy = ();
 
+    fn visit_import_declaration(&mut self, node: &'ast ImportDeclaration) -> ControlFlow<()> {
+        self.edge(node.specifier().sym(), node.attributes())
+    }
+    fn visit_export_declaration(&mut self, node: &'ast ExportDeclaration) -> ControlFlow<()> {
+        if let ExportDeclaration::ReExport {
+            specifier,
+            attributes,
+            ..
+        } = node
+        {
+            self.edge(specifier.sym(), attributes)
+        } else {
+            node.visit_with(self)
+        }
+    }
     fn visit_import_call(&mut self, node: &'ast ImportCall) -> ControlFlow<()> {
         if let Expression::Literal(lit) = node.specifier()
             && let LiteralKind::String(sym) = lit.kind()
@@ -308,12 +407,34 @@ fn imports_match(
     None
 }
 
+/// One suspended import. The document loader installs the entire graph
+/// before signaling completion. Only the script thread owns this token.
+#[derive(Debug)]
+pub struct Import {
+    pub key: String,
+    pub referrer: Option<String>,
+    result: Rc<std::cell::Cell<Option<bool>>>,
+    wake: std::task::Waker,
+}
+impl Import {
+    /// Wake the original Boa job once, including on failure.
+    pub fn finish(self, success: bool) {
+        self.result.set(Some(success));
+        self.wake.wake();
+    }
+}
+/// Reject immediately if the page has stopped or the pending cap is full.
+pub type ImportHost = Rc<dyn Fn(Import) -> bool>;
+
 #[derive(Default)]
 struct LoaderState {
+    host: Option<ImportHost>,
+    keys: HashMap<Module, String>,
     resolver: Option<Resolver>,
     /// The base URL of classic scripts and event handlers that import (their referrer has no
     /// URL of its own).
     base: String,
+    document: String,
     sources: HashMap<String, Rc<str>>,
     modules: HashMap<String, Module>,
     /// The response URL of each source whose fetch was redirected (by key).
@@ -353,8 +474,17 @@ impl WebModuleLoader {
         }
     }
 
+    pub(crate) fn set_host(&self, host: ImportHost) {
+        self.state.borrow_mut().host = Some(host);
+    }
+
+    pub(crate) fn has_host(&self) -> bool {
+        self.state.borrow().host.is_some()
+    }
+
     pub(crate) fn set_resolver(&self, base: String, resolver: Resolver) {
         let mut s = self.state.borrow_mut();
+        s.document = base.clone();
         s.base = base;
         s.resolver = Some(resolver);
     }
@@ -438,61 +568,113 @@ impl WebModuleLoader {
                 .with_message(format!("the module {key} is too large"))
                 .into());
         }
-        if !check_nesting(&source, limits.max_nesting, limits.max_operator_run) {
+        let kind = ModuleType::split(key).0;
+        if kind != ModuleType::Css
+            && !check_nesting(&source, limits.max_nesting, limits.max_operator_run)
+        {
             return Err(JsNativeError::syntax()
                 .with_message(format!("the module {key} nests too deeply"))
                 .into());
         }
-        // Attributed to the module's own URL, or muted while a muted script's location is in
-        // effect (see `crate::origin`).
-        let path = crate::origin::module_path(context, meta_url);
-        let src = Source::from_bytes(padded.unwrap_or(&source).as_bytes());
-        let module = match &path {
-            Some(p) => Module::parse(src.with_path(p), None, context)?,
-            None => Module::parse(src, None, context)?,
+        let module = match kind {
+            ModuleType::Json => Module::parse_json(JsString::from(source.as_ref()), context)?,
+            ModuleType::Css => {
+                let sheet = crate::dom::module_sheet(&source, meta_url, context)?;
+                Module::from_value_as_default(sheet, context)
+            }
+            ModuleType::JavaScript => {
+                // Attributed to the module's own URL, or muted while a muted script's location is in
+                // effect (see `crate::origin`).
+                let path = crate::origin::module_path(context, meta_url);
+                let src = Source::from_bytes(padded.unwrap_or(&source).as_bytes());
+                match &path {
+                    Some(p) => Module::parse(src.with_path(p), None, context)?,
+                    None => Module::parse(src, None, context)?,
+                }
+            }
         };
         let mut s = self.state.borrow_mut();
         s.modules.insert(key.to_owned(), module.clone());
         s.urls.insert(module.clone(), meta_url.to_owned());
+        s.keys.insert(module.clone(), key.to_owned());
         Ok(module)
-    }
-
-    fn load(
-        &self,
-        referrer: &Referrer,
-        specifier: &str,
-        context: &mut Context,
-    ) -> JsResult<Module> {
-        let base = match referrer {
-            Referrer::Module(m) => self.state.borrow().urls.get(m).cloned(),
-            _ => None,
-        }
-        .unwrap_or_else(|| self.state.borrow().base.clone());
-        let url = self
-            .resolve(&base, specifier)
-            .map_err(|e| JsNativeError::typ().with_message(e))?;
-        let meta = self.state.borrow().response_urls.get(&url).cloned();
-        self.module(&url, meta.as_deref().unwrap_or(&url), None, context)
     }
 }
 
 impl ModuleLoader for WebModuleLoader {
-    fn load_imported_module(
+    async fn load_imported_module(
         self: Rc<Self>,
         referrer: Referrer,
         request: boa_engine::module::ModuleRequest,
         context: &RefCell<&mut Context>,
-    ) -> impl Future<Output = JsResult<Module>> {
-        let result = if request.attributes().is_empty() {
-            let specifier = request.specifier().to_std_string_escaped();
-            self.load(&referrer, &specifier, &mut context.borrow_mut())
-        } else {
-            // JSON and CSS modules (`with { type: ... }`) are not supported.
-            Err(JsNativeError::typ()
-                .with_message("import attributes (JSON and CSS modules) are not supported")
-                .into())
+    ) -> JsResult<Module> {
+        let kind = match request.attributes() {
+            [] => Some(ModuleType::JavaScript),
+            [a] => ModuleType::attribute(
+                &a.key().to_std_string_escaped(),
+                &a.value().to_std_string_escaped(),
+            ),
+            _ => None,
+        }
+        .ok_or_else(|| JsNativeError::typ().with_message("invalid import attributes"))?;
+        let (base, parent) = {
+            let s = self.state.borrow();
+            match &referrer {
+                Referrer::Module(m) => (
+                    s.urls.get(m).unwrap_or(&s.base).clone(),
+                    s.keys.get(m).cloned(),
+                ),
+                Referrer::Script(_) => {
+                    let url = referrer.path().and_then(|p| p.to_str()).filter(|path| {
+                        *path != s.document
+                            && (path.starts_with("https://") || path.starts_with("http://"))
+                    });
+                    (url.unwrap_or(&s.base).to_owned(), None)
+                }
+                _ => (s.base.clone(), None),
+            }
         };
-        std::future::ready(result)
+        let specifier = request.specifier().to_std_string_escaped();
+        let url = self
+            .resolve(&base, &specifier)
+            .map_err(|e| JsNativeError::typ().with_message(e))?;
+        let key = kind.key(&url);
+        let host = self.state.borrow().host.clone();
+        if !self.has_source(&key)
+            && let Some(host) = host
+        {
+            let result = Rc::new(std::cell::Cell::new(None));
+            let mut first = true;
+            let ok = std::future::poll_fn(|cx| {
+                if first {
+                    first = false;
+                    if !host(Import {
+                        key: key.clone(),
+                        referrer: parent.clone(),
+                        result: result.clone(),
+                        wake: cx.waker().clone(),
+                    }) {
+                        return std::task::Poll::Ready(false);
+                    }
+                }
+                result
+                    .get()
+                    .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+            })
+            .await;
+            if !ok {
+                return Err(JsNativeError::typ()
+                    .with_message("module fetch failed")
+                    .into());
+            }
+        }
+        let meta = self.state.borrow().response_urls.get(&key).cloned();
+        self.module(
+            &key,
+            meta.as_deref().unwrap_or(&url),
+            None,
+            &mut context.borrow_mut(),
+        )
     }
 
     fn init_import_meta(
