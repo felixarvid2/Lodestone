@@ -1938,6 +1938,21 @@ impl Transitions {
         self.inserted.extend(roots);
     }
 
+    /// Drops every record, running transition and animated value without events, and forgets
+    /// noted insertions: a style change that is still part of the document's first styles
+    /// (a sheet that arrives before the first paint while the first paint waits for the
+    /// sheets pending at the build) has no before-change style and compares with nothing, as
+    /// the document's first style does (see [`Transitions::after_style`]).
+    pub fn clear_for_first_style(&mut self) {
+        self.records.clear();
+        self.overrides = Overrides::default();
+        self.running = 0;
+        self.events.clear();
+        self.scanned = 0;
+        self.inserted.clear();
+        self.inserted_unknown = false;
+    }
+
     /// Forgets the insertions noted since the last [`Transitions::after_style`] (an update that
     /// has nothing to examine, see [`Transitions::needs_scan`]).
     pub fn clear_inserted(&mut self) {
