@@ -42,7 +42,10 @@
     }
     function fail(name){throw new E("IndexedDB operation failed",name)}
     const quota=()=>fail("QuotaExceededError"),dataError=()=>fail("DataError");
-    function nameOf(v){const s=str(v);if(s.length>256)quota();return s}
+    function nameOf(v){
+        if(typeof v==="symbol")throw new Type("Expected a name");
+        const s=str(v);if(s.length>256)quota();return s;
+    }
     function find(a,test){
         for(let i=0;i<a.length;i++)if(test(a[i]))return i;
         return -1;
@@ -262,22 +265,37 @@
         if(write&&s.mode==="readonly")fail("ReadOnlyError");
         return s;
     }
-    function request(source,action,write=false,existing=null){
-        const tx=sourceOf(source).tx,s=check(tx,write);
+    function mayFinish(tx){
+        const s=txOf(tx);
+        if(s.done||s.aborted||s.committing)fail("InvalidStateError");
+        return s;
+    }
+    function request(source,action,write=false,existing=null,origin=source){
+        // Recheck identity after conversions that may have deleted the source.
+        const handle=liveSource(source),tx=handle.tx,s=check(tx,write);
         if(s.pending.length>=256||++s.count>2048)quota();
-        const req=existing??makeRequest(IDBRequest,source,tx);
+        const req=existing??makeRequest(IDBRequest,origin,tx);
         reqOf(req).pending=true;
-        push(s.pending,{__proto__:null,req,action});
+        // An upgrade can rename or replace the store before the queue runs.
+        // Capture those rows now. Ordinary transactions acquire a fresh
+        // snapshot only after the preceding transaction commits.
+        const target=s.open?bindSource(handle):null;
+        push(s.pending,{__proto__:null,req,action,handle,target});
         return req;
     }
     function abort(tx,error){
         const t=txOf(tx);
         t.done=true;t.error=error;
+        if(t.open){
+            const db=dbOf(t.db);
+            db.closed=true;db.upgrade=null;
+            if(t.original)restoreSchema(t,db);
+        }
         if(t.rows)P.mapClear(t.rows);
         for(let i=0;i<t.pending.length;i++)finish(t.pending[i].req,undefined,new E("Aborted","AbortError"));
         t.pending=list();
         event(tx,"abort");
-        if(t.open){reqOf(t.open).tx=null;dbOf(t.db).closed=true;finish(t.open,undefined,error??new E("Aborted","AbortError"))}
+        if(t.open){reqOf(t.open).tx=null;finish(t.open,undefined,error??new E("Aborted","AbortError"))}
         next();
     }
     function pump(tx){
@@ -285,7 +303,7 @@
         if(t.aborted)return abort(tx,null);
         const job=shift(t.pending);
         if(job){
-            try{finish(job.req,job.action(job.req))}
+            try{finish(job.req,job.action(job.req,job.target??bindSource(job.handle)))}
             catch(e){
                 if(finish(job.req,undefined,e)&&event(tx,"error",true)&&event(t.db,"error",true))return abort(tx,e);
             }
@@ -306,9 +324,11 @@
             }
         }catch(e){return abort(tx,e)}
         t.done=true;P.mapClear(t.rows);
-        if(t.open){db.upgrade=null;reqOf(t.open).tx=null}
+        if(t.open){t.original=null;db.upgrade=null}
+        // As with abort, the open request still exposes this transaction
+        // inside its final event, but no longer accepts schema mutations.
         event(tx,"complete");
-        if(t.open)finish(t.open,t.db);
+        if(t.open){reqOf(t.open).tx=null;finish(t.open,t.db)}
         next();
     }
     function snapshot(t,snap){
@@ -324,9 +344,40 @@
             push(P.mapGet(t.rows,r[0]),{__proto__:null,key:r[1],value:r[2]});
         }
     }
+    // Keep only the original definitions, bounded by the existing store and
+    // index caps. There is no growing undo log for repeated rename/delete.
+    function saveSchema(t,version){
+        const stores=list();
+        for(let i=0;i<t.schema.length;i++){
+            const info=t.schema[i],indexes=list();
+            for(let j=0;j<info.indexes.length;j++){
+                const index=info.indexes[j];
+                push(indexes,{__proto__:null,index,name:index.name});
+            }
+            push(stores,{__proto__:null,info,name:info.name,counter:info.counter,indexes});
+        }
+        t.original={__proto__:null,version,stores};
+    }
+    function restoreSchema(t,db){
+        const saved=t.original;
+        t.original=null;db.version=saved.version;
+        t.schema.length=t.scope.length=0;
+        for(let i=0;i<saved.stores.length;i++){
+            const old=saved.stores[i],info=old.info;
+            info.name=old.name;info.counter=old.counter;info.indexes.length=0;
+            for(let j=0;j<old.indexes.length;j++){
+                const item=old.indexes[j];
+                item.index.name=item.name;push(info.indexes,item.index);
+            }
+            push(t.schema,info);push(t.scope,info.name);
+        }
+    }
     function transaction(db,scope,mode,open=null){
-        return make(IDBTransaction,{__proto__:null,db,scope,mode,open,schema:dbOf(db).schema,
-            pending:list(),count:0,error:null},new Target());
+        // Handle identity follows the visible definitions, not the snapshot
+        // loaded later for record operations. Neither cache nor wrappers are
+        // part of the structured clone sent to the native storage host.
+        return make(IDBTransaction,{__proto__:null,db,scope,mode,open,view:dbOf(db).schema,
+            handles:new P.WeakMap(),pending:list(),count:0,error:null},new Target());
     }
     class IDBTransaction extends Target{
         constructor(){illegal()}
@@ -335,33 +386,37 @@
         get error(){return txOf(this).error}
         get objectStoreNames(){return names(txOf(this).scope)}
         objectStore(name){
-            const s=check(this);name=nameOf(name);
+            const s=txOf(this);name=nameOf(name);
+            if(s.done||s.aborted)fail("InvalidStateError");
             if(find(s.scope,x=>x===name)<0)fail("NotFoundError");
-            return objectStore(this,name);
+            return handle(this,s.view[named(s.view,name)]);
         }
-        abort(){check(this).aborted=true}
-        commit(){check(this).committing=true}
+        abort(){
+            const t=mayFinish(this);
+            t.aborted=true;
+            // Roll back visible metadata before returning to the caller.
+            // Request errors and the abort event still run in the pump.
+            if(t.original)restoreSchema(t,dbOf(t.db));
+        }
+        commit(){mayFinish(this).committing=true}
     }
     attributes(IDBTransaction,txOf,["complete","abort","error"]);
-    function schema(source){
-        const s=sourceOf(source),a=txOf(s.tx).schema,i=named(a,s.name);
-        if(i<0)fail("InvalidStateError");
-        return a[i];
+    function storeInfo(handle){return handle.source?storeOf(handle.source).info:handle.info}
+    function liveSource(source){
+        const handle=sourceOf(source),info=storeInfo(handle),t=txOf(handle.tx);
+        if(find(t.view,x=>x===info)<0||
+            (handle.source&&find(info.indexes,x=>x===handle.info)<0))fail("InvalidStateError");
+        return handle;
     }
-    function rowsOf(source){
-        const s=sourceOf(source);
-        return P.mapGet(txOf(s.tx).rows,s.name)??fail("InvalidStateError");
-    }
-    function indexOf(source){
-        const ix=sourceOf(source).index;
-        if(ix===undefined)return null;
-        const a=schema(source).indexes,i=named(a,ix);
-        if(i<0)fail("InvalidStateError");
-        return a[i];
+    function bindSource(handle){
+        const t=txOf(handle.tx),name=storeInfo(handle).name;
+        const meta=t.schema[named(t.schema,name)],rows=P.mapGet(t.rows,name);
+        if(!meta||!rows)fail("InvalidStateError");
+        return {__proto__:null,meta,rows,index:handle.source?handle.info:null};
     }
     const reverse=dir=>dir==="prev"||dir==="prevunique",unique=dir=>dir==="prevunique"||dir==="nextunique";
-    function collect(source,filter,dir="next"){
-        const ix=indexOf(source),out=list(),rows=rowsOf(source);
+    function collect(target,filter,dir="next"){
+        const ix=target.index,out=list(),rows=target.rows;
         for(let i=0;i<rows.length;i++){
             const row=rows[i],keys=ix?indexKeys(ix,row.value):[row.key];
             for(let j=0;j<keys.length;j++)if(contains(filter,keys[j])){
@@ -377,10 +432,11 @@
         return seen;
     }
     function read(source,q,field,count,single){
+        liveSource(source);
         const filter=range(q,!single);
         if(count!==undefined&&(!P.isInteger(count)||count<=0))throw new Type("Invalid count");
-        return request(source,()=>{
-            const rows=collect(source,filter);
+        return request(source,(_,target)=>{
+            const rows=collect(target,filter);
             if(field==="count")return rows.length;
             if(single)return rows.length?clone(rows[0][field]):undefined;
             return project(rows,x=>clone(x[field]),count<rows.length?count:rows.length);
@@ -396,16 +452,35 @@
         openCursor(q,dir="next"){return cursor(this,q,dir,false)}
         openKeyCursor(q,dir="next"){return cursor(this,q,dir,true)}
     }
-    function makeIndex(source,index){
-        const s=storeOf(source);
-        return make(IDBIndex,{__proto__:null,source,index,name:s.name,tx:s.tx});
+    function handle(tx,info,source=null){
+        const handles=txOf(tx).handles;
+        let object=wget(handles,info);
+        if(!object){
+            object=make(source?IDBIndex:IDBObjectStore,{__proto__:null,tx,info,source});
+            wset(handles,info,object);
+        }
+        return object;
+    }
+    function rename(object,kind,value){
+        const s=get(object,kind),name=nameOf(value),t=upgrade(s.tx,object);
+        const info=s.info,old=info.name;
+        if(name===old)return;
+        const defs=s.source?storeInfo(s).indexes:t.schema;
+        if(named(defs,name)>=0)fail("ConstraintError");
+        if(!s.source){
+            const rows=P.mapGet(t.rows,old);
+            P.mapDelete(t.rows,old);P.mapSet(t.rows,name,rows);
+            t.scope[find(t.scope,x=>x===old)]=name;
+        }
+        info.name=name;
     }
     class IDBIndex extends IDBSource{
         get objectStore(){return get(this,IDBIndex).source}
-        get name(){return get(this,IDBIndex).index}
-        get keyPath(){get(this,IDBIndex);return clone(indexOf(this).keyPath)}
-        get unique(){get(this,IDBIndex);return indexOf(this).unique}
-        get multiEntry(){get(this,IDBIndex);return indexOf(this).multiEntry}
+        get name(){return get(this,IDBIndex).info.name}
+        set name(v){rename(this,IDBIndex,v)}
+        get keyPath(){return clone(get(this,IDBIndex).info.keyPath)}
+        get unique(){return get(this,IDBIndex).info.unique}
+        get multiEntry(){return get(this,IDBIndex).info.multiEntry}
     }
     function validateUnique(index,rows,value,old){
         if(!index.unique)return;
@@ -418,9 +493,9 @@
                 if(find(keys,k=>!cmp(candidates[j],k))>=0)fail("ConstraintError");
         }
     }
-    function write(source,data,k,add,update){
-        check(storeOf(source).tx,true);
-        const info=schema(source),p=info.keyPath;
+    function write(source,data,k,add,update,cursor=null){
+        const info=storeOf(source).info,p=info.keyPath;
+        check(liveSource(source).tx,true);
         if(p!==null&&k!==undefined)dataError();
         const value=clone(data);
         if(p!==null)k=readPath(value,p);
@@ -428,8 +503,8 @@
             if(!info.autoIncrement||p!==null&&(!value||typeof value!=="object"))dataError();
         }else k=key(k);
         if(update!==undefined&&(k===undefined||cmp(update,k)))dataError();
-        return request(source,()=>{
-            const d=schema(source),rows=rowsOf(source);
+        return request(cursor?cursorOf(cursor).source:source,(_,target)=>{
+            const d=target.meta,rows=target.rows;
             if(k===undefined){
                 k=d.counter;if(k>9007199254740991)fail("ConstraintError");
                 if(p!==null)inject(value,p,k);
@@ -444,71 +519,79 @@
             }
             if(d.autoIncrement&&typeof k==="number"&&k>=d.counter)d.counter=P.floor(k)+1;
             return clone(k);
-        },true);
+        },true,null,cursor??source);
     }
-    function upgrade(tx){
-        const s=check(tx);
-        if(s.mode!=="versionchange")fail("InvalidStateError");
-        return s;
+    function upgrade(tx,source=null){
+        if(txOf(tx).mode!=="versionchange")fail("InvalidStateError");
+        if(source)liveSource(source);
+        return check(tx);
     }
-    function objectStore(tx,name){
-        return make(IDBObjectStore,{__proto__:null,tx,name});
-    }
-    function erase(source,r){
+    function erase(source,r,cursor=null){
         storeOf(source);
-        return request(source,()=>{
-            const rows=rowsOf(source);
+        return request(cursor?cursorOf(cursor).source:source,(_,target)=>{
+            const rows=target.rows;
             let n=0;
             for(let i=0;i<rows.length;i++)if(!contains(r,rows[i].key))rows[n++]=rows[i];
             rows.length=n;
-        },true);
+        },true,null,cursor??source);
     }
     class IDBObjectStore extends IDBSource{
-        get name(){return storeOf(this).name}
+        get name(){return storeOf(this).info.name}
+        set name(v){rename(this,IDBObjectStore,v)}
         get transaction(){return storeOf(this).tx}
-        get keyPath(){storeOf(this);return clone(schema(this).keyPath)}
-        get indexNames(){storeOf(this);return names(schema(this).indexes)}
-        get autoIncrement(){storeOf(this);return schema(this).autoIncrement}
+        get keyPath(){return clone(storeOf(this).info.keyPath)}
+        get indexNames(){
+            const s=storeOf(this),t=txOf(s.tx);
+            // Deleted stores expose no indexes, even if a replacement
+            // under the same name already exists.
+            if(find(t.view,x=>x===s.info)<0)return names(list());
+            return names(s.info.indexes);
+        }
+        get autoIncrement(){return storeOf(this).info.autoIncrement}
         add(v,k){return write(this,v,k,true)}
         put(v,k){return write(this,v,k,false)}
         clear(){return erase(this,null)}
-        delete(q){return erase(this,range(q,false))}
+        delete(q){liveSource(this);return erase(this,range(q,false))}
         index(n){
-            check(storeOf(this).tx);n=nameOf(n);
-            if(named(schema(this).indexes,n)<0)fail("NotFoundError");
-            return makeIndex(this,n);
+            const s=storeOf(this),t=txOf(s.tx);n=nameOf(n);
+            if(t.done||t.aborted)fail("InvalidStateError");
+            const indexes=liveSource(this).info.indexes,i=named(indexes,n);
+            if(i<0)fail("NotFoundError");
+            return handle(s.tx,indexes[i],this);
         }
         createIndex(name,k,options={}){
             const tx=storeOf(this).tx;
-            upgrade(tx);name=nameOf(name);
+            upgrade(tx,this);name=nameOf(name);
             const keyPath=path(k),ix={__proto__:null,name,keyPath,unique:!!options.unique,multiEntry:!!options.multiEntry};
             if(keyPath===null||P.isArray(keyPath)&&ix.multiEntry)fail("InvalidAccessError");
-            upgrade(tx);
-            const indexes=schema(this).indexes;
+            upgrade(tx,this);
+            const indexes=storeOf(this).info.indexes;
             if(indexes.length>=16)quota();
             if(named(indexes,name)>=0)fail("ConstraintError");
-            const seen=list(),rows=rowsOf(this);
+            const seen=list(),rows=bindSource(storeOf(this)).rows;
             for(let i=0;i<rows.length;i++){validateUnique(ix,seen,rows[i].value);push(seen,rows[i])}
-            push(indexes,ix);return makeIndex(this,name);
+            push(indexes,ix);return handle(tx,ix,this);
         }
         deleteIndex(name){
-            name=str(name);upgrade(storeOf(this).tx);
-            const a=schema(this).indexes;
+            const tx=storeOf(this).tx;
+            name=nameOf(name);upgrade(tx,this);
+            const a=storeOf(this).info.indexes;
             const i=named(a,name);if(i<0)fail("NotFoundError");remove(a,i);
         }
     }
     function cursor(source,q,dir,only){
+        liveSource(source);
         if(!reverse(dir)&&dir!=="next"&&dir!=="nextunique")throw new Type("Direction");
         const filter=range(q,true);
-        return request(source,req=>{
+        return request(source,(req,target)=>{
             const c=make(only?IDBCursor:IDBCursorWithValue,{__proto__:null,source,tx:sourceOf(source).tx,req,dir,filter,only});
-            return advance(c,1);
+            return advance(c,target,1);
         });
     }
-    function advance(c,n,target){
+    function advance(c,binding,n,target){
         const s=cursorOf(c),rev=reverse(s.dir)?-1:1;
         s.moving=false;
-        const rows=collect(s.source,s.filter,s.dir);
+        const rows=collect(binding,s.filter,s.dir);
         for(let i=0;i<rows.length;i++){
             const item=rows[i];
             if(s.row){
@@ -521,7 +604,7 @@
         s.row=null;return null;
     }
     function ready(c){
-        const s=cursorOf(c);check(s.tx);
+        const s=cursorOf(c);check(s.tx);liveSource(s.source);
         if(!s.row||s.moving)fail("InvalidStateError");
         return s;
     }
@@ -531,8 +614,8 @@
             target=key(target);
             if(cmp(target,s.row.key)*(reverse(s.dir)?-1:1)<=0)dataError();
         }
+        request(s.source,(_,binding)=>advance(c,binding,n,target),false,s.req);
         s.moving=true;
-        request(s.source,()=>advance(c,n,target),false,s.req);
     }
     class IDBCursor{
         constructor(){illegal()}
@@ -546,12 +629,12 @@
         update(v){
             const s=ready(this);if(s.only)fail("InvalidStateError");
             const src=sourceOf(s.source).source??s.source;
-            return write(src,v,schema(src).keyPath===null?s.row.primaryKey:undefined,false,s.row.primaryKey);
+            return write(src,v,storeOf(src).info.keyPath===null?s.row.primaryKey:undefined,false,s.row.primaryKey,this);
         }
         delete(){
             const s=ready(this);if(s.only)fail("InvalidStateError");
             const k=s.row.primaryKey;
-            return erase(sourceOf(s.source).source??s.source,bounds(k,k,false,false));
+            return erase(sourceOf(s.source).source??s.source,bounds(k,k,false,false),this);
         }
     }
     class IDBCursorWithValue extends IDBCursor{get value(){return clone(get(this,IDBCursorWithValue).row?.value)}}
@@ -565,14 +648,17 @@
             const tx=dbOf(this).upgrade;
             if(!tx)fail("InvalidStateError");
             name=nameOf(name);
-            const p=path(options.keyPath),auto=!!options.autoIncrement;
-            if(auto&&(p===""||P.isArray(p)))fail("InvalidAccessError");
-            const t=upgrade(tx);
+            const auto=!!options?.autoIncrement,k=options?.keyPath;
+            // An inactive upgrade takes precedence over key path syntax.
+            // Converting the path can run page code, so check again after it.
+            upgrade(tx);
+            const p=path(k),t=upgrade(tx);
             if(named(t.schema,name)>=0)fail("ConstraintError");
+            if(auto&&(p===""||P.isArray(p)))fail("InvalidAccessError");
             if(t.schema.length>=16)quota();
-            push(t.schema,{__proto__:null,name,keyPath:p,autoIncrement:auto,counter:1,indexes:list()});
-            P.mapSet(t.rows,name,list());push(t.scope,name);
-            return objectStore(tx,name);
+            const info={__proto__:null,name,keyPath:p,autoIncrement:auto,counter:1,indexes:list()};
+            push(t.schema,info);P.mapSet(t.rows,name,list());push(t.scope,name);
+            return handle(tx,info);
         }
         deleteObjectStore(name){
             const tx=dbOf(this).upgrade;
@@ -630,6 +716,7 @@
                 for(let i=0;i<snap[2].length;i++)push(scope,snap[2][i].name);
                 const tx=transaction(db,scope,"versionchange",req);
                 snapshot(txOf(tx),snap);
+                saveSchema(txOf(tx),oldVersion);
                 dbOf(db).upgrade=tx;
                 r.pending=false;r.result=db;r.tx=tx;
                 dispatch(req,versionEvent("upgradeneeded",oldVersion,v));

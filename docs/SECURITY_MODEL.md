@@ -2314,6 +2314,12 @@ allows 2048 requests in total including cursor steps. Binary keys are charged fo
 view span before copying, even when the page shadows buffer properties. Schema limits are
 checked again after reading options and converting names. Mutators check the receiver brand.
 Only cloned keys and values leave the transaction, including in cursor reads.
+Each transaction reuses handles for the same store and index definitions. Deleting and
+recreating a name leaves the old handle invalid. Already queued requests retain their
+original targets. Only upgrade transactions can rename stores or indexes. For rollback
+they keep a single copy of the original names and definition references, bounded by the
+same store and index limits regardless of how often the schema changes. The handle
+cache and rollback information stay in the realm and never enter the stored schema.
 
 ### Paths, bitmaps and inline SVG
 
