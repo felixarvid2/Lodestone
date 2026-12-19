@@ -44,6 +44,18 @@ pub(crate) struct Rule {
     pub starting: bool,
 }
 
+/// A kept `@position-try` rule (CSS Anchor Positioning 1 §4.2).
+#[derive(Clone, Debug)]
+pub(crate) struct SheetPositionTry {
+    pub name: Arc<str>,
+    pub declarations: Vec<Declaration>,
+    /// Innermost enclosing `@media` or `@container` block.
+    pub media: Option<usize>,
+}
+
+/// Most `@position-try` rules kept per stylesheet; later ones are dropped.
+pub(crate) const MAX_POSITION_TRY_RULES: usize = 1024;
+
 /// `@scope` blocks kept per stylesheet; later ones are dropped with one diagnostic.
 pub(crate) const MAX_SCOPE_BLOCKS: usize = 64;
 /// `@scope` blocks nested inside each other deeper than this are dropped.
@@ -102,6 +114,7 @@ pub(crate) struct ParsedRules {
     pub scopes: Vec<ScopeBlock>,
     pub counter_styles: Vec<SheetCounterStyle>,
     pub font_faces: Vec<SheetFontFace>,
+    pub position_tries: Vec<SheetPositionTry>,
     pub pages: Vec<crate::PageRule>,
     pub palettes: Vec<crate::FontPaletteValues>,
     pub properties: Vec<SheetProperty>,
@@ -436,9 +449,11 @@ struct RuleParser<'a> {
     counter_styles: Vec<SheetCounterStyle>,
     counter_styles_dropped: usize,
     font_faces: Vec<SheetFontFace>,
+    position_tries: Vec<SheetPositionTry>,
     pages: Vec<crate::PageRule>,
     palettes: Vec<crate::FontPaletteValues>,
     font_faces_dropped: usize,
+    position_tries_dropped: usize,
     properties: Vec<SheetProperty>,
     properties_dropped: usize,
     /// The next `parse_list` call is the sheet's top level (where `@import` may appear).
@@ -530,6 +545,9 @@ impl RuleParser<'_> {
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("property") => {
                     i = self.parse_property(toks, i, parent);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("position-try") => {
+                    i = self.parse_position_try(toks, i, parent);
                 }
                 Token::AtKeyword(name) => {
                     self.diags
@@ -1087,6 +1105,60 @@ impl RuleParser<'_> {
         end
     }
 
+    /// Handles `@position-try <dashed-ident> { <declaration-list> }` (CSS Anchor Positioning 1
+    /// §4.2); returns the index after it.
+    fn parse_position_try(&mut self, toks: &[Token], i: usize, parent: Option<usize>) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && toks[j] != Token::LBrace && toks[j] != Token::Semicolon {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if j >= toks.len() || toks[j] == Token::Semicolon {
+            self.diags
+                .push("@position-try rule without a block dropped".into());
+            return (j + 1).min(toks.len());
+        }
+        let (end, closed) = skip_block(toks, j);
+        if self.in_container(parent) {
+            self.diags
+                .push("@position-try inside @container dropped (not supported)".into());
+            return end;
+        }
+        let prelude: Vec<&Token> = toks[i + 1..j]
+            .iter()
+            .filter(|t| **t != Token::Whitespace)
+            .collect();
+        let name = match prelude.as_slice() {
+            [Token::Ident(n)]
+                if n.starts_with("--")
+                    && n.len() > 2
+                    && n.len() <= crate::MAX_ANCHOR_NAME_BYTES =>
+            {
+                Arc::<str>::from(n.as_str())
+            }
+            _ => {
+                self.diags
+                    .push("@position-try rule with an invalid name dropped".into());
+                return end;
+            }
+        };
+        if self.position_tries.len() >= MAX_POSITION_TRY_RULES {
+            self.position_tries_dropped += 1;
+            return end;
+        }
+        let body = &toks[j + 1..if closed { end - 1 } else { end }];
+        let declarations = parse_declarations(body, self.diags);
+        self.position_tries.push(SheetPositionTry {
+            name,
+            declarations,
+            media: parent,
+        });
+        end
+    }
+
     /// Handles the `@property` at `toks[i]`; returns the index after it.
     fn parse_property(&mut self, toks: &[Token], i: usize, parent: Option<usize>) -> usize {
         let mut j = i + 1;
@@ -1579,9 +1651,11 @@ pub(crate) fn parse_rules(
         counter_styles: Vec::new(),
         counter_styles_dropped: 0,
         font_faces: Vec::new(),
+        position_tries: Vec::new(),
         pages: Vec::new(),
         palettes: Vec::new(),
         font_faces_dropped: 0,
+        position_tries_dropped: 0,
         properties: Vec::new(),
         properties_dropped: 0,
         at_top: true,
@@ -1656,10 +1730,17 @@ pub(crate) fn parse_rules(
             p.properties_dropped
         ));
     }
+    if p.position_tries_dropped > 0 {
+        p.diags.push(format!(
+            "{} @position-try rule(s) dropped: the stylesheet exceeds {MAX_POSITION_TRY_RULES} of them",
+            p.position_tries_dropped
+        ));
+    }
     ParsedRules {
         imports: p.imports,
         counter_styles: p.counter_styles,
         font_faces: p.font_faces,
+        position_tries: p.position_tries,
         pages: p.pages,
         palettes: p.palettes,
         properties: p.properties,

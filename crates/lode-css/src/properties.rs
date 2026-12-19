@@ -268,9 +268,11 @@ pub(crate) enum Prop {
     PositionAnchor,
     AnchorScope,
     PositionArea,
+    PositionTryFallbacks,
+    PositionTryOrder,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::PositionArea as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::PositionTryOrder as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -495,6 +497,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::PositionAnchor,
     Prop::AnchorScope,
     Prop::PositionArea,
+    Prop::PositionTryFallbacks,
+    Prop::PositionTryOrder,
 ];
 
 /// The `border-image` longhands.
@@ -814,6 +818,10 @@ pub(crate) enum Value {
     AnchorScope(crate::AnchorScope),
     /// `position-area` (CSS Anchor Positioning 1 §3.1).
     PositionArea(crate::PositionArea),
+    /// `position-try-fallbacks` (CSS Anchor Positioning 1 §4.1).
+    PositionTryFallbacks(Vec<crate::PositionTryFallback>),
+    /// `position-try-order` (CSS Anchor Positioning 1 §4.4).
+    PositionTryOrder(crate::PositionTryOrder),
     PointerEvents(PointerEvents),
     Cursor(Cursor),
     UserSelect(UserSelect),
@@ -1512,6 +1520,129 @@ fn parse_position_area(toks: &[Token]) -> Option<crate::PositionArea> {
     }
 }
 
+/// A `position-try-order` keyword (`normal`, `most-width`, ...).
+fn parse_position_try_order(toks: &[Token]) -> Option<crate::PositionTryOrder> {
+    use crate::PositionTryOrder as O;
+    let [t] = toks else {
+        return None;
+    };
+    Some(match kw(t)?.as_str() {
+        "normal" => O::Normal,
+        "most-width" => O::MostWidth,
+        "most-height" => O::MostHeight,
+        "most-block-size" => O::MostBlockSize,
+        "most-inline-size" => O::MostInlineSize,
+        _ => return None,
+    })
+}
+
+/// `position-try-fallbacks`: `none | [ <dashed-ident> || <try-tactic> ]#` (CSS Anchor
+/// Positioning 1 §4.1): at most [`crate::MAX_POSITION_TRY_FALLBACKS`] comma-separated
+/// items of a name and/or try tactic keywords, each at most once per item.
+fn parse_position_try_fallbacks(toks: &[Token]) -> Option<Vec<crate::PositionTryFallback>> {
+    if toks.is_empty() {
+        return None;
+    }
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(Vec::new());
+    }
+    // Each item has at most 4 components (a name and up to 3 tactics); check before
+    // splitting, so a huge list is rejected without allocating.
+    if toks.len() > 5 * crate::MAX_POSITION_TRY_FALLBACKS - 1 {
+        return None;
+    }
+    let parts = split_commas(toks);
+    if parts.len() > crate::MAX_POSITION_TRY_FALLBACKS {
+        return None;
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let comps = components(part)?;
+        if comps.is_empty() || comps.len() > 4 {
+            return None;
+        }
+        let mut name: Option<Arc<str>> = None;
+        let mut tactic = crate::PositionTryTactic::default();
+        for c in comps {
+            let [t] = c else {
+                return None;
+            };
+            if let Some(k) = kw(t) {
+                let dup = match k.as_str() {
+                    "flip-block" => {
+                        let d = tactic.flip_block;
+                        tactic.flip_block = true;
+                        d
+                    }
+                    "flip-inline" => {
+                        let d = tactic.flip_inline;
+                        tactic.flip_inline = true;
+                        d
+                    }
+                    "flip-start" => {
+                        let d = tactic.flip_start;
+                        tactic.flip_start = true;
+                        d
+                    }
+                    _ => false,
+                };
+                if dup {
+                    return None;
+                }
+                if matches!(k.as_str(), "flip-block" | "flip-inline" | "flip-start") {
+                    continue;
+                }
+            }
+            if name.is_some() {
+                return None;
+            }
+            name = Some(Arc::from(dashed_ident(t)?));
+        }
+        if name.is_none() && tactic.is_none() {
+            return None;
+        }
+        out.push(crate::PositionTryFallback { name, tactic });
+    }
+    Some(out)
+}
+
+/// The `position-try` shorthand: `normal | [<'position-try-order'> ||
+/// <'position-try-fallbacks'>]` (CSS Anchor Positioning 1 §4.4). `normal` alone resets
+/// both longhands; an omitted longhand gets its initial value.
+fn parse_position_try_shorthand(
+    toks: &[Token],
+) -> Option<(Vec<crate::PositionTryFallback>, crate::PositionTryOrder)> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("normal")
+    {
+        return Some((Vec::new(), crate::PositionTryOrder::Normal));
+    }
+    let comps = components(toks)?;
+    if comps.is_empty() {
+        return None;
+    }
+    // An order keyword is one of the components; the others are the fallback list.
+    let mut order: Option<crate::PositionTryOrder> = None;
+    let mut rest: Vec<Token> = Vec::new();
+    for c in comps {
+        if let Some(o) = parse_position_try_order(c) {
+            if order.replace(o).is_some() {
+                return None;
+            }
+            continue;
+        }
+        rest.extend_from_slice(c);
+    }
+    let order = order.unwrap_or(crate::PositionTryOrder::Normal);
+    if rest.is_empty() {
+        return Some((Vec::new(), order));
+    }
+    let fallbacks = parse_position_try_fallbacks(&rest)?;
+    Some((fallbacks, order))
+}
+
 /// `container-type`: `normal | size | inline-size`. (`scroll-state` is not supported.)
 fn parse_container_type(tok: &Token) -> Option<crate::ContainerType> {
     Some(match kw(tok)?.as_str() {
@@ -1793,6 +1924,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "position-anchor" => vec![Prop::PositionAnchor],
         "anchor-scope" => vec![Prop::AnchorScope],
         "position-area" => vec![Prop::PositionArea],
+        "position-try-fallbacks" => vec![Prop::PositionTryFallbacks],
+        "position-try-order" => vec![Prop::PositionTryOrder],
+        "position-try" => vec![Prop::PositionTryFallbacks, Prop::PositionTryOrder],
         "padding" => all(Prop::padding),
         "padding-top" => vec![Prop::PaddingTop],
         "padding-right" => vec![Prop::PaddingRight],
@@ -4604,6 +4738,25 @@ fn parse_specified(
             Prop::PositionArea,
             Value::PositionArea(parse_position_area(toks)?),
         ),
+        "position-try-fallbacks" => spec(
+            out,
+            Prop::PositionTryFallbacks,
+            Value::PositionTryFallbacks(parse_position_try_fallbacks(toks)?),
+        ),
+        "position-try-order" => spec(
+            out,
+            Prop::PositionTryOrder,
+            Value::PositionTryOrder(parse_position_try_order(toks)?),
+        ),
+        "position-try" => {
+            let (fallbacks, order) = parse_position_try_shorthand(toks)?;
+            spec(
+                out,
+                Prop::PositionTryFallbacks,
+                Value::PositionTryFallbacks(fallbacks),
+            );
+            spec(out, Prop::PositionTryOrder, Value::PositionTryOrder(order));
+        }
         "border-top-left-radius"
         | "border-top-right-radius"
         | "border-bottom-right-radius"

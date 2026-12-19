@@ -2671,7 +2671,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         boxes: &'b [BoxNode],
         area: FlexArea,
     ) -> FlexOutput<'b> {
-        let cs = &container.style;
+        let own = self.style_of(container);
+        let cs = &*own;
         if cs.is_column_lanes() {
             return self.layout_lanes(container, boxes, area);
         }
@@ -2748,7 +2749,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         boxes: &'b [BoxNode],
         area: FlexArea,
     ) -> FlexOutput<'b> {
-        let cs = &container.style;
+        let own = self.style_of(container);
+        let cs = &*own;
         let rtl = cs.direction == lode_css::Direction::Rtl;
         let mut setup = self.grid_setup(container, boxes, &container.abs, cs, area);
         let lanes = setup.col_sizes.len();
@@ -3035,7 +3037,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         boxes: &'b [BoxNode],
         area: FlexArea,
     ) -> FlexOutput<'b> {
-        let cs = &container.style;
+        let own = self.style_of(container);
+        let cs = &*own;
         let cbw = area.width;
         let rtl = cs.direction == lode_css::Direction::Rtl;
         let mut ordered: Vec<&'b BoxNode> = boxes.iter().collect();
@@ -4647,7 +4650,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// a min-content and a max-content constraint (§11.1 with an indefinite container).
     #[inline(never)]
     pub(crate) fn grid_intrinsic(&self, b: &BoxNode, children: &[BoxNode]) -> Intrinsic {
-        let cs = &b.style;
+        let own = self.style_of(b);
+        let cs = &*own;
         let mut ordered: Vec<&BoxNode> = children.iter().collect();
         ordered.sort_by_key(|c| c.style.order);
         let styles: Vec<&ComputedStyle> = ordered.iter().map(|c| &*c.style).collect();

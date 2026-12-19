@@ -1106,3 +1106,499 @@ fn position_area_parses_through_var_and_is_bounded() {
         Some("span-all")
     );
 }
+
+fn fallbacks(s: &ComputedStyle) -> &[PositionTryFallback] {
+    &s.position_try_fallbacks
+}
+
+fn try_fallbacks(css: &str) -> String {
+    let s = one(css);
+    computed_property_value(&s, "position-try-fallbacks", None).unwrap_or_default()
+}
+
+fn try_order(css: &str) -> String {
+    let s = one(css);
+    computed_property_value(&s, "position-try-order", None).unwrap_or_default()
+}
+
+fn tactics(t: &PositionTryTactic) -> [bool; 3] {
+    [t.flip_block, t.flip_inline, t.flip_start]
+}
+
+#[test]
+fn position_try_defaults_and_inheritance() {
+    let s = one("");
+    assert!(s.position_try_fallbacks.is_empty());
+    assert_eq!(s.position_try_order, PositionTryOrder::Normal);
+    assert_eq!(
+        computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+        Some("none")
+    );
+    assert_eq!(
+        computed_property_value(&s, "position-try-order", None).as_deref(),
+        Some("normal")
+    );
+    // None of the position try properties is inherited.
+    let (p, c) = pair(
+        "position-try-fallbacks: flip-block; position-try-order: most-width",
+        "",
+    );
+    assert_eq!(fallbacks(&p).len(), 1);
+    assert_eq!(p.position_try_order, PositionTryOrder::MostWidth);
+    assert!(c.position_try_fallbacks.is_empty());
+    assert_eq!(c.position_try_order, PositionTryOrder::Normal);
+    // `inherit` takes the parent's value.
+    let s = one("position-try-fallbacks: inherit; position-try-order: inherit");
+    assert!(s.position_try_fallbacks.is_empty());
+    assert_eq!(s.position_try_order, PositionTryOrder::Normal);
+}
+
+#[test]
+fn position_try_fallbacks_values() {
+    assert_eq!(try_fallbacks("position-try-fallbacks: none"), "none");
+    assert_eq!(try_fallbacks("position-try-fallbacks: NONE"), "none");
+    assert_eq!(
+        try_fallbacks("position-try-fallbacks: flip-block"),
+        "flip-block"
+    );
+    assert_eq!(
+        try_fallbacks("position-try-fallbacks: flip-inline"),
+        "flip-inline"
+    );
+    assert_eq!(
+        try_fallbacks("position-try-fallbacks: flip-start"),
+        "flip-start"
+    );
+    // A name and a tactic can be combined in either order, as can the tactics.
+    assert_eq!(
+        try_fallbacks("position-try-fallbacks: --a flip-block"),
+        "--a flip-block"
+    );
+    assert_eq!(
+        try_fallbacks("position-try-fallbacks: flip-block --a"),
+        "--a flip-block"
+    );
+    assert_eq!(
+        try_fallbacks("position-try-fallbacks: flip-inline flip-block"),
+        "flip-block flip-inline"
+    );
+    assert_eq!(
+        try_fallbacks("position-try-fallbacks: --a, flip-block, --b flip-start"),
+        "--a, flip-block, --b flip-start"
+    );
+    let s = one("position-try-fallbacks: --a flip-inline flip-start");
+    assert_eq!(fallbacks(&s).len(), 1);
+    assert_eq!(fallbacks(&s)[0].name.as_deref(), Some("--a"));
+    assert_eq!(tactics(&fallbacks(&s)[0].tactic), [false, true, true]);
+    // Dashed idents are case-sensitive.
+    assert_eq!(
+        try_fallbacks("position-try-fallbacks: --A, --a"),
+        "--A, --a"
+    );
+}
+
+#[test]
+fn position_try_fallbacks_invalid_values_are_ignored() {
+    for bad in [
+        "",
+        "auto",
+        "foo",
+        "--a --b",
+        "--a --a",
+        "flip-block flip-block",
+        "--a flip-block flip-block",
+        "flip-x",
+        "flip-block, ",
+        ", flip-block",
+        "--a,",
+        "--a, , --b",
+        "flip-block flip-inline flip-start flip-block",
+        "1px",
+        "url(a)",
+    ] {
+        let s = one(&format!(
+            "position-try-fallbacks: flip-block; position-try-fallbacks: {bad}"
+        ));
+        assert_eq!(
+            computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+            Some("flip-block"),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn position_try_order_values() {
+    for (css, want) in [
+        ("normal", "normal"),
+        ("most-width", "most-width"),
+        ("most-height", "most-height"),
+        ("most-block-size", "most-block-size"),
+        ("most-inline-size", "most-inline-size"),
+        ("MOST-WIDTH", "most-width"),
+    ] {
+        assert_eq!(try_order(&format!("position-try-order: {css}")), want);
+    }
+    for bad in ["", "auto", "flip-block", "most", "most-width most-height"] {
+        let s = one(&format!(
+            "position-try-order: most-height; position-try-order: {bad}"
+        ));
+        assert_eq!(
+            computed_property_value(&s, "position-try-order", None).as_deref(),
+            Some("most-height"),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn position_try_shorthand_sets_both_longhands() {
+    // `normal` resets both.
+    let s = one(
+        "position-try-fallbacks: flip-block; position-try-order: most-width; position-try: normal",
+    );
+    assert!(s.position_try_fallbacks.is_empty());
+    assert_eq!(s.position_try_order, PositionTryOrder::Normal);
+    // A fallback list alone sets the order to its initial value.
+    let s = one("position-try: flip-block, --a");
+    assert_eq!(
+        computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+        Some("flip-block, --a")
+    );
+    assert_eq!(s.position_try_order, PositionTryOrder::Normal);
+    // An order keyword in either order with the fallbacks.
+    for css in [
+        "position-try: most-width flip-block",
+        "position-try: flip-block most-width",
+    ] {
+        let s = one(&format!("position-try-order: most-height; {css}"));
+        assert_eq!(
+            computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+            Some("flip-block"),
+            "{css}"
+        );
+        assert_eq!(s.position_try_order, PositionTryOrder::MostWidth, "{css}");
+    }
+    // An order keyword alone resets the fallbacks.
+    let s = one("position-try-fallbacks: flip-block; position-try: most-height");
+    assert!(s.position_try_fallbacks.is_empty());
+    assert_eq!(s.position_try_order, PositionTryOrder::MostHeight);
+    // Invalid shorthands leave both longhands.
+    // `none` is a valid fallback value: it resets both longhands.
+    let s = one(
+        "position-try-fallbacks: flip-block; position-try-order: most-width; position-try: none",
+    );
+    assert!(s.position_try_fallbacks.is_empty());
+    assert_eq!(s.position_try_order, PositionTryOrder::Normal);
+    for bad in ["", "most-width most-height", "--a --b", "flip-block none"] {
+        let s = one(&format!(
+            "position-try-fallbacks: flip-start; position-try-order: most-inline-size; \
+             position-try: {bad}"
+        ));
+        assert_eq!(
+            computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+            Some("flip-start"),
+            "{bad}"
+        );
+        assert_eq!(
+            s.position_try_order,
+            PositionTryOrder::MostInlineSize,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn position_try_parses_through_var() {
+    let s = one("--t: flip-block; position-try-fallbacks: var(--t)");
+    assert_eq!(
+        computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+        Some("flip-block")
+    );
+    let s = one("--o: most-width; position-try-order: var(--o)");
+    assert_eq!(s.position_try_order, PositionTryOrder::MostWidth);
+    let s = one("--f: --a flip-inline; position-try: var(--f)");
+    assert_eq!(
+        computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+        Some("--a flip-inline")
+    );
+}
+
+#[test]
+fn position_try_fallbacks_caps_are_enforced() {
+    // 16 items fit; 17 are invalid.
+    let names = |n: usize| {
+        (0..n)
+            .map(|i| format!("--a{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let s = one("position-try-fallbacks: none");
+    assert!(s.position_try_fallbacks.is_empty());
+    let s = one(&format!("position-try-fallbacks: {}", names(16)));
+    assert_eq!(fallbacks(&s).len(), 16);
+    let s = one(&format!(
+        "position-try-fallbacks: flip-block; position-try-fallbacks: {}",
+        names(17)
+    ));
+    assert_eq!(
+        computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+        Some("flip-block")
+    );
+    // A name of 256 bytes fits; 257 bytes is invalid.
+    let ok = format!("--{}", "a".repeat(254));
+    let long = format!("--{}", "a".repeat(255));
+    let s = one(&format!("position-try-fallbacks: {ok}"));
+    assert_eq!(fallbacks(&s).len(), 1);
+    let s = one(&format!(
+        "position-try-fallbacks: flip-block; position-try-fallbacks: {long}"
+    ));
+    assert_eq!(
+        computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+        Some("flip-block")
+    );
+}
+
+#[test]
+fn position_try_parsers_are_bounded() {
+    // A huge value is rejected without allocating proportional to it.
+    let long = std::iter::repeat_n("--a", 20_000)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let s = one(&format!(
+        "position-try-fallbacks: flip-block; position-try-fallbacks: {long}"
+    ));
+    assert_eq!(
+        computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+        Some("flip-block")
+    );
+    let long = std::iter::repeat_n("flip-block", 20_000)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let s = one(&format!(
+        "position-try-fallbacks: flip-inline; position-try-fallbacks: {long}"
+    ));
+    assert_eq!(
+        computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+        Some("flip-inline")
+    );
+}
+
+#[test]
+fn position_try_rules_are_parsed_and_bounded() {
+    let sheet = parse_stylesheet(
+        "@position-try --a { top: auto; bottom: anchor(top); } \
+         @position-try --b { width: 10px; } \
+         @position-try { top: 0; } \
+         @position-try foo { top: 0; } \
+         @position-try --c --d { top: 0; } \
+         @media print { @position-try --print { top: 0; } }",
+        Origin::Author,
+    );
+    // `--a`, `--b` and the print-gated rule are kept; the invalid names are dropped.
+    assert_eq!(sheet.position_try_rule_count(), 3);
+    assert!(
+        sheet
+            .diagnostics()
+            .iter()
+            .any(|d| d.contains("@position-try"))
+    );
+    // A rule inside `@container` is dropped.
+    let sheet = parse_stylesheet(
+        "@container (min-width: 1px) { @position-try --a { top: 0; } }",
+        Origin::Author,
+    );
+    assert_eq!(sheet.position_try_rule_count(), 0);
+    // The cap keeps 1024 rules and drops the rest.
+    let many = (0..1030)
+        .map(|i| format!("@position-try --a{i} {{ top: 0; }}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sheet = parse_stylesheet(&many, Origin::Author);
+    assert_eq!(sheet.position_try_rule_count(), 1024);
+}
+
+#[test]
+fn position_try_rule_computes_the_fallback_style() {
+    let (mut d, body) = page();
+    let n = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "position: absolute; top: anchor(bottom); position-try-fallbacks: --a",
+        )],
+    );
+    let s = parse_stylesheet(
+        "@position-try --a { top: auto; bottom: anchor(top); width: 30px; }",
+        Origin::Author,
+    );
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &s]);
+    let style = st.get(n).unwrap();
+    assert_eq!(style.position_try_fallbacks.len(), 1);
+    let fallbacks = st.position_try_styles(n).expect("fallback styles");
+    assert_eq!(fallbacks.len(), 1);
+    assert_eq!(fallbacks[0].inset.top, LengthPercentageAuto::Auto);
+    assert_eq!(
+        fallbacks[0].inset.bottom,
+        LengthPercentageAuto::Anchor(Arc::new(AnchorFunction {
+            name: None,
+            side: AnchorSide::Top,
+            fallback: None,
+        }))
+    );
+    assert_eq!(fallbacks[0].width, LengthPercentageAuto::Px(30.0));
+    assert_eq!(style.width, LengthPercentageAuto::Auto);
+}
+
+#[test]
+fn position_try_rule_accepts_only_position_try_properties() {
+    let (mut d, body) = page();
+    let n = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "position: absolute; display: flex; top: 1px; color: red; font-size: 30px; \
+             padding: 2px; align-items: center; position-try-fallbacks: --a",
+        )],
+    );
+    let s = parse_stylesheet(
+        "@position-try --a { \
+           top: 5px; width: 20px; margin-inline-start: 3px; inset-block-start: 7px; \
+           align-self: end; position-anchor: --b; position-area: top; \
+           display: none; position: relative; writing-mode: vertical-rl; \
+           overflow: hidden; font-size: 40px; padding: 9px; align-items: flex-end; \
+           position-try-fallbacks: flip-block; top: 99px !important; \
+           width: 98px !important; }",
+        Origin::Author,
+    );
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &s]);
+    let style = st.get(n).unwrap();
+    let fallbacks = st.position_try_styles(n).expect("fallback styles");
+    assert_eq!(fallbacks.len(), 1);
+    let f = &fallbacks[0];
+    // Accepted properties apply, with logical ones mapped to physical.
+    assert_eq!(f.inset.top, LengthPercentageAuto::Px(7.0));
+    assert_eq!(f.width, LengthPercentageAuto::Px(20.0));
+    assert_eq!(f.margin.left, LengthPercentageAuto::Px(3.0));
+    assert_eq!(f.align_self, Some(AlignItems::End));
+    assert_eq!(f.position_anchor.as_deref(), Some("--b"));
+    assert_eq!(
+        computed_property_value(f, "position-area", None).as_deref(),
+        Some("top")
+    );
+    // Other properties and `!important` declarations are ignored.
+    assert_eq!(f.display, style.display);
+    assert_eq!(f.display, Display::Flex);
+    assert_eq!(f.position, Position::Absolute);
+    assert_eq!(f.writing_mode, WritingMode::HorizontalTb);
+    assert_eq!(f.font_size, 30.0);
+    assert_eq!(f.color, style.color);
+    assert_eq!(f.padding, style.padding);
+    assert_eq!(f.align_items, style.align_items);
+    assert_eq!(f.align_items, AlignItems::Center);
+    assert_eq!(f.position_try_fallbacks, style.position_try_fallbacks);
+    assert_eq!(f.position_try_fallbacks.len(), 1);
+    assert_eq!(f.position_try_fallbacks[0].name.as_deref(), Some("--a"));
+}
+
+#[test]
+fn try_tactics_mirror_anchor_sides_on_both_axes() {
+    let (mut d, body) = page();
+    let n = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "position: absolute; left: anchor(start); right: auto; \
+             position-try-fallbacks: flip-inline, flip-block",
+        )],
+    );
+    let st = compute_styles(&d, &[user_agent_stylesheet()]);
+    let fb = st.position_try_styles(n).expect("fallback styles");
+    assert_eq!(fb.len(), 2);
+    let anchor = |side| {
+        LengthPercentageAuto::Anchor(Arc::new(AnchorFunction {
+            name: None,
+            side,
+            fallback: None,
+        }))
+    };
+    // `flip-inline`: `left: anchor(start)` becomes `right: anchor(end)`.
+    assert_eq!(fb[0].inset.left, LengthPercentageAuto::Auto);
+    assert_eq!(fb[0].inset.right, anchor(AnchorSide::End));
+    // `flip-block` does not swap the inline axis.
+    assert_eq!(fb[1].inset.left, anchor(AnchorSide::Start));
+    assert_eq!(fb[1].inset.right, LengthPercentageAuto::Auto);
+
+    let n = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "position: absolute; left: anchor(end); right: auto; \
+             position-try-fallbacks: flip-inline",
+        )],
+    );
+    let st = compute_styles(&d, &[user_agent_stylesheet()]);
+    let fb = st.position_try_styles(n).expect("fallback styles");
+    assert_eq!(fb[0].inset.right, anchor(AnchorSide::Start));
+
+    // In a vertical writing mode the inline axis is vertical.
+    let n = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "position: absolute; writing-mode: vertical-rl; top: anchor(start); \
+             bottom: auto; position-try-fallbacks: flip-inline",
+        )],
+    );
+    let st = compute_styles(&d, &[user_agent_stylesheet()]);
+    let fb = st.position_try_styles(n).expect("fallback styles");
+    assert_eq!(fb[0].inset.top, LengthPercentageAuto::Auto);
+    assert_eq!(fb[0].inset.bottom, anchor(AnchorSide::End));
+}
+
+#[test]
+fn position_try_fallbacks_with_a_missing_rule_are_ignored() {
+    let (mut d, body) = page();
+    let n = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "position: absolute; position-try-fallbacks: --missing, flip-inline",
+        )],
+    );
+    let st = compute_styles(&d, &[user_agent_stylesheet()]);
+    let fb = st.position_try_styles(n).expect("fallback styles");
+    // The unknown name adds no option; the tactic alone does.
+    assert_eq!(fb.len(), 1);
+}
+
+#[test]
+fn position_try_fallbacks_accepts_sixteen_full_items() {
+    let item = |i: usize| format!("--a{i} flip-block flip-inline flip-start");
+    let list = (0..16).map(item).collect::<Vec<_>>().join(", ");
+    let s = one(&format!("position-try-fallbacks: {list}"));
+    assert_eq!(fallbacks(&s).len(), 16);
+    for f in fallbacks(&s) {
+        assert_eq!(tactics(&f.tactic), [true, true, true]);
+    }
+    let list = (0..17).map(item).collect::<Vec<_>>().join(", ");
+    let s = one(&format!(
+        "position-try-fallbacks: flip-block; position-try-fallbacks: {list}"
+    ));
+    assert_eq!(
+        computed_property_value(&s, "position-try-fallbacks", None).as_deref(),
+        Some("flip-block")
+    );
+}

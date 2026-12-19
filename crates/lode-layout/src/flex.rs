@@ -1017,7 +1017,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         boxes: &'b [BoxNode],
         area: FlexArea,
     ) -> FlexOutput<'b> {
-        let cs = &container.style;
+        let own = self.style_of(container);
+        let cs = &*own;
         let cbw = area.width;
         let mut fl = self.flex_prepare(cs, boxes, area);
         if !fl.axis.row {

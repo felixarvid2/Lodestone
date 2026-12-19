@@ -62,7 +62,7 @@
 use lode_css::{
     AlignItems, AnchorScope, BoxSizing, Clear, ComputedStyle, Direction, Display, Float,
     LengthPercentage, LengthPercentageAuto, Overflow, Position, PositionArea, PositionAreaAxis,
-    SizeKeyword, StyledDocument, WritingMode,
+    SharedStyle, SizeKeyword, StyledDocument, WritingMode,
 };
 use lode_dom::{Document, NodeId};
 use std::cell::Cell;
@@ -132,6 +132,10 @@ pub(crate) struct ContainingBlock {
 /// Most out-of-flow boxes laid out per document; further ones generate no box. Each box is laid
 /// out once, so this bounds the work they cause (see docs/SECURITY_MODEL.md).
 pub(crate) const MAX_ABS_BOXES: usize = 10_000;
+
+/// Most fallback layouts tried for `position-try-fallbacks` per document (each is one more
+/// layout of the positioned box; see docs/SECURITY_MODEL.md). Past it the base layout is used.
+pub(crate) const MAX_POSITION_TRY_LAYOUTS: usize = 1024;
 
 /// Anchor search work (boxes indexed and anchor entries examined) per layout pass, so
 /// `anchor()` lookups stay bounded on hostile input (see docs/SECURITY_MODEL.md). When it
@@ -1378,6 +1382,23 @@ impl AnchorIndex {
     }
 }
 
+/// Moves an out-of-flow box placed with a `bottom` offset and an auto height once its
+/// height is known.
+fn adjust_abs_y(r: &mut BlockResult<'_>, known_y: Option<f32>, vertical: &AbsVertical) {
+    if known_y.is_none() {
+        // `bottom` with an auto height: the height is known only now.
+        let h = r.layout.dimensions.content.height;
+        let dy =
+            finite(vertical.cb_y + vertical.margin_top(h) - r.layout.dimensions.margin_box().y);
+        if dy != 0.0 {
+            translate(&mut r.layout, 0.0, dy);
+            for q in &mut r.abs {
+                q.y = finite(q.y + dy);
+            }
+        }
+    }
+}
+
 /// Whether an inset of `style` is an `anchor()` function.
 fn has_anchor_inset(style: &ComputedStyle) -> bool {
     matches!(&style.inset.top, LengthPercentageAuto::Anchor(_))
@@ -1775,6 +1796,11 @@ pub(crate) struct BlockLayout<'a, T> {
     pub abs_count: Cell<usize>,
     /// Anchor search work left in this layout pass (against [`MAX_ANCHOR_WORK`]).
     pub anchor_work: Cell<usize>,
+    /// Position try fallback layouts left in this pass (against [`MAX_POSITION_TRY_LAYOUTS`]).
+    pub position_try_layouts: Cell<usize>,
+    /// Style overrides of boxes laid out with a position try fallback style: the address of
+    /// the box and its style, innermost last.
+    pub style_overrides: std::cell::RefCell<Vec<(usize, SharedStyle)>>,
     /// The floats of the block formatting context being laid out, in absolute coordinates. A
     /// box that establishes a block formatting context swaps in an empty set while its content
     /// is laid out ([`Self::layout_block`]); the others, in normal flow, share the set of their
@@ -2372,6 +2398,27 @@ struct BlockState<'b> {
 }
 
 impl<T: TextSystem> BlockLayout<'_, T> {
+    /// The computed style of the box `b`: its position try fallback style while it is laid out
+    /// with one (see [`Self::style_overrides`]), else the box's own.
+    pub(crate) fn overridden(&self, b: &BoxNode) -> bool {
+        let key = b as *const BoxNode as usize;
+        self.style_overrides.borrow().iter().any(|(p, _)| *p == key)
+    }
+
+    pub(crate) fn style_of(&self, b: &BoxNode) -> SharedStyle {
+        let key = b as *const BoxNode as usize;
+        if let Some((_, s)) = self
+            .style_overrides
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(p, _)| *p == key)
+        {
+            return s.clone();
+        }
+        b.style.clone()
+    }
+
     /// Lays out `b` whose margin box starts after content ending at `y`, with
     /// `incoming` margins (previous siblings' bottom margins, or the parent's
     /// top margin when they collapse) adjoining its top margin.
@@ -2409,7 +2456,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             return result;
         }
         if matches!(flow, Flow::Normal)
-            && b.style.writing_mode.is_vertical()
+            && self.style_of(b).writing_mode.is_vertical()
             && let Some(result) = self.layout_vertical(b, cb, y, incoming)
         {
             return result;
@@ -2419,7 +2466,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             self.flow_content(b, &mut state, y);
             self.finish_and_position(b, state, y)
         };
-        let cacheable = self.vertical_depth.get() == 0;
+        let cacheable = self.vertical_depth.get() == 0 && !self.overridden(b);
         if matches!(flow, Flow::Normal)
             && cacheable
             && let Some(leaf) = crate::block_cache::own_frame(self, b)
@@ -2473,21 +2520,35 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.blocks_begun.set(self.blocks_begun.get() + 1);
         // Only block-level boxes in normal flow take their width from the style, so only they
         // need the content measure for a keyword (memoized, see `content_intrinsic`).
-        let intr = (b.style.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))
-            .then(|| self.content_intrinsic(b));
+        let intr = (self.style_of(b).size_keywords.any()
+            && matches!(flow, Flow::Normal | Flow::Root))
+        .then(|| self.content_intrinsic(b));
         // A replaced block-level box in normal flow takes its width from the replaced sizing
         // rules (CSS 2.2 §10.3.4) and then the margin rules of §10.3.3, which the table flow
         // runs for a decided width (auto margins centre the box).
         let replaced = b.replaced().map(|r| r.natural());
         let flow = match (replaced, flow) {
             (Some(nat), Flow::Normal) => Flow::Table {
-                width: crate::replaced::used_size(&b.style, nat, Some(cb.width), cb.height).0,
+                width: crate::replaced::used_size(
+                    &self.style_of(b),
+                    nat,
+                    Some(cb.width),
+                    cb.height,
+                )
+                .0,
             },
             (_, f) => f,
         };
-        let mut g = geometry(&b.style, cb, flow, intr, adjoin, replaced.is_some());
+        let mut g = geometry(
+            &self.style_of(b),
+            cb,
+            flow,
+            intr,
+            adjoin,
+            replaced.is_some(),
+        );
         if let Some(nat) = replaced {
-            self.replaced_height(&b.style, nat, cb, flow, &mut g);
+            self.replaced_height(&self.style_of(b), nat, cb, flow, &mut g);
         }
         let top_set = incoming.join(g.mt);
         let st = Flowed::new(&g, y, top_set);
@@ -2629,7 +2690,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             BoxContent::Blocks(boxes) if g.is_table => self.flow_table(b, boxes, g, y, st),
             BoxContent::Blocks(boxes) if g.is_grid => self.flow_grid(b, boxes, g, y, st),
             BoxContent::Blocks(boxes) if g.is_flex => self.flow_flex(b, boxes, g, y, st),
-            _ if b.style.is_multicol() && !g.is_table => self.flow_multicol(b, g, y, top_set, st),
+            _ if self.style_of(b).is_multicol() && !g.is_table => {
+                self.flow_multicol(b, g, y, top_set, st)
+            }
             BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, g, st),
             BoxContent::Inline(items) => self.flow_inline(b, items, g, y, top_set, st),
         }
@@ -2670,20 +2733,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let s = &b.abs[i].node.style;
             // The static position rectangle is the content box (CSS Grid 1 §9.2, CSS Box
             // Alignment 3 §6.4); a right-to-left container keeps the start edge.
-            let mut x = if b.style.direction == lode_css::Direction::Rtl {
+            let mut x = if self.style_of(b).direction == lode_css::Direction::Rtl {
                 0.0
             } else {
-                StaticAlign::fraction(s.justify_self.unwrap_or(b.style.justify_items))
+                StaticAlign::fraction(s.justify_self.unwrap_or(self.style_of(b).justify_items))
             };
-            let mut y = StaticAlign::fraction(s.align_self.unwrap_or(b.style.align_items));
+            let mut y = StaticAlign::fraction(s.align_self.unwrap_or(self.style_of(b).align_items));
             // A `grid-lanes` container puts its out-of-flow children at the start of its
             // placement direction (CSS Grid 3 §abspos), which `track-reverse` runs from the
             // end of the lanes axis: the block axis in row lanes, the inline axis in column
             // lanes (an `rtl` container keeps the left edge, which is also the inline end).
-            if b.style.grid_lanes_direction.track_reverse {
-                if b.style.is_row_lanes() {
+            if self.style_of(b).grid_lanes_direction.track_reverse {
+                if self.style_of(b).is_row_lanes() {
                     y = 1.0 - y;
-                } else if b.style.is_column_lanes() && b.style.direction != lode_css::Direction::Rtl
+                } else if self.style_of(b).is_column_lanes()
+                    && self.style_of(b).direction != lode_css::Direction::Rtl
                 {
                     x = 1.0 - x;
                 }
@@ -2744,7 +2808,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             height: out.height,
         };
         for a in st.abs.iter_mut().skip(first_abs) {
-            let (x, y) = crate::flex::static_fractions(&b.style, &a.node().style);
+            let (x, y) = crate::flex::static_fractions(&self.style_of(b), &a.node().style);
             a.aligned(StaticAlign { rect, x, y });
         }
         st.abs.extend(out.abs);
@@ -2769,7 +2833,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         top_set: CollapsedMargin,
         st: &mut Flowed<'b>,
     ) {
-        let style = &b.style;
+        let __s = self.style_of(b);
+        let style = &*__s;
         let gap = match &style.column_gap {
             lode_css::Gap::Normal => non_negative(finite(style.font_size)),
             lode_css::Gap::Size(lp) => non_negative(resolve_lp(lp, g.h.width)),
@@ -2848,7 +2913,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     && !children.is_empty()
                 {
                     let out = crate::multicol::layout_columns(
-                        &b.style,
+                        &self.style_of(b),
                         crate::multicol::Input {
                             children,
                             lines: Default::default(),
@@ -2922,7 +2987,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: g.h.content_x,
             width: g.h.width,
             height: g.specified_height,
-            rtl: b.style.direction == lode_css::Direction::Rtl,
+            rtl: self.style_of(b).direction == lode_css::Direction::Rtl,
             trim_start: false,
             trim_end: false,
         };
@@ -3292,7 +3357,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             .unwrap_or_else(|| finite(y + top_set.resolve()));
         // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
         // clipping block carry its value (see `box_gen`).
-        let style = &b.style;
+        let __s = self.style_of(b);
+        let style = &*__s;
         let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
             && (style.overflow_x != lode_css::Overflow::Visible
                 || b.kind == crate::BoxKind::AnonymousBlock);
@@ -3405,10 +3471,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         floats_bottom: Option<f32>,
     ) -> BlockResult<'b> {
         // `line-clamp`: the content ends after line N.
-        if let Some(n) = b.style.effective_line_clamp()
+        if let Some(n) = self.style_of(b).effective_line_clamp()
             && let Some(cut) = crate::line_clamp::clamp(
                 self.text,
-                (&b.style, b.node),
+                (&self.style_of(b), b.node),
                 &mut st.children,
                 &mut st.lines,
                 n,
@@ -3450,7 +3516,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let (cursor, pending) = (st.cursor, st.pending);
         // Size containment (`container-type: size`, CSS Containment 2 §3): an `auto` height
         // ignores the contents, which overflow.
-        let contained = b.style.container_type == lode_css::ContainerType::Size;
+        let contained = self.style_of(b).container_type == lode_css::ContainerType::Size;
         let (height, margin_out) = match g.specified_height {
             None if contained => (g.clamp_h(0.0), CollapsedMargin::new(g.mb)),
             Some(hgt) => (
@@ -3527,7 +3593,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 kind: b.kind,
                 node: b.node,
                 order: b.order,
-                style: b.style.clone(),
+                style: self.style_of(b),
                 dimensions: dims,
                 children: st.children,
                 lines: st.lines.into(),
@@ -3587,9 +3653,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             };
             // The anchor index is built only when a box with `anchor()` or `anchor-size()`
             // is resolved.
+            let fallback_anchors = p.node.node.is_some_and(|n| {
+                self.styles.position_try_styles(n).is_some_and(|list| {
+                    list.iter().any(|s| {
+                        has_anchor_inset(s)
+                            || has_anchor_size(s)
+                            || s.position_area != PositionArea::None
+                    })
+                })
+            });
             if (has_anchor_inset(&p.node.style)
                 || has_anchor_size(&p.node.style)
-                || p.node.style.position_area != PositionArea::None)
+                || p.node.style.position_area != PositionArea::None
+                || fallback_anchors)
                 && index.is_none()
                 && let ClaimTarget::Box(root) = &target
             {
@@ -3639,27 +3715,135 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let node = p.node;
         // The geometry is solved out of line: its locals would otherwise stay on the stack
         // through the nested layout, once per level of out-of-flow nesting.
-        let (flow, cbk, known_y, vertical) = self.abs_geometry(&p, cb, owner, anchors);
-        let mut r = self.layout_block(
+        let (flow, cbk, known_y, vertical, imcb) =
+            self.abs_geometry(&p, cb, owner, anchors, &node.style);
+        let mut base = self.layout_block(
             node,
             cbk,
             known_y.unwrap_or(0.0),
             CollapsedMargin::default(),
             flow,
         );
-        if known_y.is_none() {
-            // `bottom` with an auto height: the height is known only now.
-            let h = r.layout.dimensions.content.height;
-            let dy =
-                finite(vertical.cb_y + vertical.margin_top(h) - r.layout.dimensions.margin_box().y);
-            if dy != 0.0 {
-                translate(&mut r.layout, 0.0, dy);
-                for q in &mut r.abs {
-                    q.y = finite(q.y + dy);
+        adjust_abs_y(&mut base, known_y, &vertical);
+        // The margin box fits the inset-modified containing block (CSS Anchor Positioning 1
+        // §6.5).
+        let fits = |r: &BlockResult<'_>, area: Rect| -> bool {
+            const EPS: f32 = 1e-3;
+            let b = r.layout.dimensions.margin_box();
+            b.x >= area.x - EPS
+                && b.y >= area.y - EPS
+                && b.x + b.width <= area.x + area.width + EPS
+                && b.y + b.height <= area.y + area.height + EPS
+        };
+        // `position-try-fallbacks`: try the precomputed fallback styles in order (or by
+        // the available space selected by `position-try-order`) until one fits the
+        // inset-modified containing block.
+        let Some(fallbacks) = node
+            .node
+            .and_then(|n| self.styles.position_try_styles(n))
+            .filter(|f| !f.is_empty())
+        else {
+            return Some(base);
+        };
+        let order = node.style.position_try_order;
+        // Logical sizes of `position-try-order` use the containing block's writing mode.
+        let cb_vertical = owner
+            .and_then(|n| self.styles.get(n))
+            .is_some_and(|s| s.writing_mode.is_vertical());
+        let score = |area: Rect| -> f32 {
+            match order {
+                lode_css::PositionTryOrder::Normal => 0.0,
+                lode_css::PositionTryOrder::MostWidth => area.width,
+                lode_css::PositionTryOrder::MostHeight => area.height,
+                lode_css::PositionTryOrder::MostBlockSize => {
+                    if cb_vertical {
+                        area.width
+                    } else {
+                        area.height
+                    }
+                }
+                lode_css::PositionTryOrder::MostInlineSize => {
+                    if cb_vertical {
+                        area.height
+                    } else {
+                        area.width
+                    }
                 }
             }
+        };
+        let try_one = |style: &SharedStyle| -> Option<(Box<BlockResult<'b>>, Rect)> {
+            if self.position_try_layouts.get() == 0 {
+                return None;
+            }
+            self.position_try_layouts
+                .set(self.position_try_layouts.get() - 1);
+            let (flow, cbk, known_y, vertical, im) =
+                self.abs_geometry(&p, cb, owner, anchors, style);
+            let key = node as *const BoxNode as usize;
+            self.style_overrides.borrow_mut().push((key, style.clone()));
+            let mut res = self.layout_block(
+                node,
+                cbk,
+                known_y.unwrap_or(0.0),
+                CollapsedMargin::default(),
+                flow,
+            );
+            self.style_overrides.borrow_mut().pop();
+            adjust_abs_y(&mut res, known_y, &vertical);
+            Some((res, im))
+        };
+        if matches!(order, lode_css::PositionTryOrder::Normal) {
+            if fits(&base, imcb) {
+                return Some(base);
+            }
+            let mut last = None;
+            for style in fallbacks {
+                let Some((res, im)) = try_one(style) else {
+                    break;
+                };
+                if fits(&res, im) {
+                    return Some(res);
+                }
+                last = Some(res);
+            }
+            return Some(last.unwrap_or(base));
         }
-        Some(r)
+        // Other orders sort the whole position options list (the fallback base styles
+        // first, then the fallback options) by the inset-modified containing block size
+        // each produces, largest first, stably.
+        let mut options: Vec<(usize, f32)> = Vec::with_capacity(fallbacks.len() + 1);
+        options.push((0, score(imcb)));
+        for (i, style) in fallbacks.iter().enumerate() {
+            let (_flow, _cbk, _known, _vert, im) = self.abs_geometry(&p, cb, owner, anchors, style);
+            options.push((i + 1, score(im)));
+        }
+        options.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let base_fits = fits(&base, imcb);
+        let base = Some(base);
+        let mut last = None;
+        let mut exhausted = false;
+        for (i, _) in options {
+            if i == 0 {
+                if base_fits {
+                    return base;
+                }
+                continue;
+            }
+            let Some((res, im)) = try_one(&fallbacks[i - 1]) else {
+                exhausted = true;
+                break;
+            };
+            if fits(&res, im) {
+                return Some(res);
+            }
+            last = Some(res);
+        }
+        // Past the layout cap the base layout is used.
+        if exhausted {
+            return base;
+        }
+        // None fit: the last fallback tried, else the base layout.
+        last.or(base)
     }
 
     /// Resolves `position-area` (CSS Anchor Positioning 1 §3.1) for the positioned box
@@ -3994,16 +4178,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cb: Rect,
         owner: Option<NodeId>,
         anchors: Option<&AnchorIndex>,
-    ) -> (Flow, ContainingBlock, Option<f32>, AbsVertical) {
+        own: &ComputedStyle,
+    ) -> (Flow, ContainingBlock, Option<f32>, AbsVertical, Rect) {
         let node = p.node;
         let pos_node = p.node.node;
         let pos_order = p.node.order;
-        let pa = self.resolve_position_area(&node.style, cb, owner, anchors, pos_node, pos_order);
+        let pa = self.resolve_position_area(own, cb, owner, anchors, pos_node, pos_order);
         let cb = pa.as_ref().map_or(cb, |a| a.rect);
-        let resolved = self.resolved_anchor_sizes(&node.style, owner, anchors, pos_node, pos_order);
+        let resolved = self.resolved_anchor_sizes(own, owner, anchors, pos_node, pos_order);
         let style: &ComputedStyle = match &resolved {
             Some(s) => s,
-            None => &node.style,
+            None => own,
         };
         let (cbw, cbh) = (non_negative(cb.width), non_negative(cb.height));
         let pl = resolve_lp(&style.padding.left, cbw);
@@ -4050,6 +4235,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             mt = Some(mt.unwrap_or(0.0));
             mb = Some(mb.unwrap_or(0.0));
         }
+        // The inset-modified containing block (CSS Position 3 §3.5): the containing
+        // block reduced by the insets, auto insets treated as zero for fallback sizing.
+        let mut imcb = cb;
+        if let Some(l) = left {
+            imcb.x = finite(imcb.x + l);
+            imcb.width = finite(imcb.width - l);
+        }
+        if let Some(r) = right {
+            imcb.width = finite(imcb.width - r);
+        }
+        if let Some(t) = top {
+            imcb.y = finite(imcb.y + t);
+            imcb.height = finite(imcb.height - t);
+        }
+        if let Some(b) = bottom {
+            imcb.height = finite(imcb.height - b);
+        }
+        imcb.width = non_negative(imcb.width);
+        imcb.height = non_negative(imcb.height);
         let align = pa.as_ref().map(|a| {
             let h_center = a.anchor.x + a.anchor.width / 2.0;
             let v_center = a.anchor.y + a.anchor.height / 2.0;
@@ -4288,7 +4492,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             trim_start: false,
             trim_end: false,
         };
-        (flow, cbk, known_y, vertical)
+        (flow, cbk, known_y, vertical, imcb)
     }
 
     /// The positioned marker of a list item: on the first line's baseline, or
@@ -4303,12 +4507,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             return None;
         };
         let baseline = first_baseline.unwrap_or_else(|| {
-            finite(dims.content.y + vertical_metrics(self.text, &b.style).above)
+            finite(dims.content.y + vertical_metrics(self.text, &self.style_of(b)).above)
         });
-        let style = ms.as_deref().unwrap_or(&b.style);
+        let own = self.style_of(b);
+        let style = ms.as_deref().unwrap_or(&own);
         // The marker is on the inline-start side: the right of the content box when the item
         // is right to left.
-        let rtl = b.style.direction == lode_css::Direction::Rtl;
+        let rtl = self.style_of(b).direction == lode_css::Direction::Rtl;
         let edge = if rtl {
             dims.content.x + dims.content.width
         } else {

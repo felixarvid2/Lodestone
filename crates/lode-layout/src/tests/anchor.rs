@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use lode_css::{
     AlignItems, AnchorFunction, AnchorScope, AnchorSide, AnchorSize, AnchorSizeFunction, Direction,
-    PositionArea, PositionAreaAxis as PA, WritingMode,
+    Origin, PositionArea, PositionAreaAxis as PA, WritingMode, compute_styles, parse_stylesheet,
+    user_agent_stylesheet,
 };
 
 use super::*;
@@ -1027,4 +1028,247 @@ fn position_area_has_no_effect_without_a_default_anchor() {
     // Static position after the anchor (which is 40 x 20 at (20, 30), with 30 px
     // top and 20 px left margins): the box is at the flow position below it.
     assert_eq!((r.x, r.y), (0.0, 50.0));
+}
+
+/// Lays out a page with `css` (the test's author stylesheet) and returns the border box
+/// of the element with id `id`.
+fn styled_rect(css: &str, id: &str) -> Rect {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let body = d.create_element("body", vec![]);
+    d.append_child(html, body).unwrap();
+    let names = ["cb", "a", "t"];
+    let mut ids = Vec::new();
+    let cb = d.create_element("div", vec![lode_dom::Attribute::new("id", "cb")]);
+    d.append_child(body, cb).unwrap();
+    ids.push(cb);
+    for n in ["a", "t"] {
+        let e = d.create_element("div", vec![lode_dom::Attribute::new("id", n)]);
+        d.append_child(cb, e).unwrap();
+        ids.push(e);
+    }
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let styles = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    let tree = super::layout_with(&d, &styles, &FakeText, super::VIEWPORT, None);
+    let mut found = None;
+    tree.for_each_box(|b, _| {
+        if let Some(n) = b.node
+            && names.iter().zip(&ids).any(|(s, &e)| e == n && *s == id)
+        {
+            found = Some(b.dimensions.border_box());
+        }
+    });
+    found.expect("laid out box")
+}
+
+const FLIP_PAGE: &str = "html, body { margin: 0; padding: 0; }
+     #cb { display: flow-root; position: relative; width: 200px; height: 100px; }
+     #a { display: block; width: 40px; height: 20px; margin: 80px 0 0 20px; anchor-name: --a; }
+     #t { position: absolute; width: 10px; height: 10px; position-anchor: --a;
+           top: anchor(bottom); left: anchor(left);
+           position-try-fallbacks: flip-block; }";
+
+#[test]
+fn flip_block_moves_a_box_that_overflows_the_containing_block() {
+    let r = styled_rect(FLIP_PAGE, "t");
+    // `top: anchor(bottom)` = 100 overflows the 100 px containing block; `flip-block`
+    // puts `bottom: anchor(top)` = 80, so the box is at y = 70. `left` stays at 20.
+    assert_eq!((r.x, r.y, r.width, r.height), (20.0, 70.0, 10.0, 10.0));
+}
+
+#[test]
+fn a_box_that_fits_keeps_the_base_position() {
+    let css = "html, body { margin: 0; padding: 0; }
+         #cb { display: flow-root; position: relative; width: 200px; height: 100px; }
+         #a { display: block; width: 40px; height: 20px; margin: 30px 0 0 20px; anchor-name: --a; }
+         #t { position: absolute; width: 10px; height: 10px; position-anchor: --a;
+               top: anchor(bottom); left: anchor(left);
+               position-try-fallbacks: flip-block; }";
+    let r = styled_rect(css, "t");
+    // Anchor bottom is 50: `top: anchor(bottom)` = 50 fits, so no flip.
+    assert_eq!((r.x, r.y), (20.0, 50.0));
+}
+
+#[test]
+fn flip_inline_moves_a_box_that_overflows_the_containing_block() {
+    let css = "html, body { margin: 0; padding: 0; }
+         #cb { display: flow-root; position: relative; width: 100px; height: 100px; }
+         #a { display: block; width: 20px; height: 20px; margin: 10px 0 0 80px; anchor-name: --a; }
+         #t { position: absolute; width: 10px; height: 10px; position-anchor: --a;
+               top: anchor(top); left: anchor(right);
+               position-try-fallbacks: flip-inline; }";
+    let r = styled_rect(css, "t");
+    // `left: anchor(right)` = 100 overflows the 100 px containing block; `flip-inline`
+    // puts `right: anchor(left)` = 80, so the box is at x = 70.
+    assert_eq!((r.x, r.y), (70.0, 10.0));
+}
+
+#[test]
+fn flip_start_swaps_the_start_sides_diagonally() {
+    let css = "html, body { margin: 0; padding: 0; }
+         #cb { display: flow-root; position: relative; width: 200px; height: 100px; }
+         #a { display: block; width: 40px; height: 20px; margin: 80px 0 0 20px; anchor-name: --a; }
+         #t { position: absolute; width: 10px; height: 10px; position-anchor: --a;
+               top: anchor(bottom); left: 5px;
+               position-try-fallbacks: flip-start; }";
+    let r = styled_rect(css, "t");
+    // `top: anchor(bottom)` = 100 overflows. flip-start turns it into
+    // `left: anchor(right)` = 60 and `left: 5px` into `top: 5px`: the box is at (60, 5).
+    assert_eq!((r.x, r.y), (60.0, 5.0));
+}
+
+#[test]
+fn position_try_rule_applies_declarations() {
+    let css = "html, body { margin: 0; padding: 0; }
+         #cb { display: flow-root; position: relative; width: 200px; height: 100px; }
+         #a { display: block; width: 40px; height: 20px; margin: 80px 0 0 20px; anchor-name: --a; }
+         #t { position: absolute; width: 10px; height: 10px; position-anchor: --a;
+               top: anchor(bottom); left: anchor(left);
+               position-try-fallbacks: --above; }
+         @position-try --above { top: auto; bottom: anchor(top); width: 30px; }";
+    let r = styled_rect(css, "t");
+    // `--above` overrides `top`, sets `bottom: anchor(top)` = 80 and width 30.
+    assert_eq!((r.x, r.y, r.width, r.height), (20.0, 70.0, 30.0, 10.0));
+}
+
+#[test]
+fn position_try_order_picks_the_largest_available_option() {
+    // Each rule gives a different inset-modified containing block; the box itself is
+    // 10 px high, except `--tall`.
+    let rules = "@position-try --narrow { top: 10px; bottom: 40px; left: 20px; right: 150px; width: 30px; height: 10px; }
+         @position-try --wide { top: 10px; bottom: 40px; left: 20px; right: 80px; width: 80px; height: 10px; }
+         @position-try --short { top: 10px; bottom: 40px; left: 20px; right: 120px; width: 10px; height: 10px; }
+         @position-try --tall { top: 10px; bottom: 10px; left: 20px; right: 120px; width: 10px; height: 40px; }";
+    let base = |order: &str| {
+        format!(
+            "html, body {{ margin: 0; padding: 0; }}
+         #cb {{ display: flow-root; position: relative; width: 200px; height: 100px; }}
+         #a {{ display: block; width: 40px; height: 20px; margin: 80px 0 0 20px; anchor-name: --a; }}
+         #t {{ position: absolute; width: 10px; height: 10px; position-anchor: --a;
+               top: anchor(bottom); left: anchor(left);
+               position-try-fallbacks: --narrow, --wide, --short, --tall;
+               position-try-order: {order}; }}"
+        )
+    };
+    // `normal`: the first fitting option, `--narrow`.
+    let r = styled_rect(&format!("{} {rules}", base("normal")), "t");
+    assert_eq!((r.x, r.y, r.width, r.height), (20.0, 10.0, 30.0, 10.0));
+    // `most-width`: `--wide` leaves 100 px wide and fits, more than the others.
+    let r = styled_rect(&format!("{} {rules}", base("most-width")), "t");
+    assert_eq!((r.x, r.y, r.width), (20.0, 10.0, 80.0));
+    // `most-inline-size`: inline size is the width in horizontal-tb.
+    let r = styled_rect(&format!("{} {rules}", base("most-inline-size")), "t");
+    assert_eq!(r.width, 80.0);
+    // `most-height`: `--tall` leaves 80 px high and fits, more than the others.
+    let r = styled_rect(&format!("{} {rules}", base("most-height")), "t");
+    assert_eq!((r.y, r.height), (10.0, 40.0));
+    // `most-block-size` is the height in horizontal-tb.
+    let r = styled_rect(&format!("{} {rules}", base("most-block-size")), "t");
+    assert_eq!(r.height, 40.0);
+}
+
+#[test]
+fn position_try_order_includes_the_base_style() {
+    let css = |order: &str| {
+        format!(
+            "html, body {{ margin: 0; padding: 0; }}
+         #cb {{ display: flow-root; position: relative; width: 200px; height: 100px; }}
+         #t {{ position: absolute; top: 10px; left: 20px; width: 10px; height: 10px;
+               position-try-fallbacks: --tall; position-try-order: {order}; }}
+         @position-try --tall {{ top: 0; }}"
+        )
+    };
+    // The base style fits; `normal` uses it.
+    let r = styled_rect(&css("normal"), "t");
+    assert_eq!(r.y, 10.0);
+    // `most-height` sorts the base style (90 px available) with the fallback (100 px):
+    // the fallback comes first and fits.
+    let r = styled_rect(&css("most-height"), "t");
+    assert_eq!(r.y, 0.0);
+}
+
+#[test]
+fn position_try_falls_back_when_the_margin_box_overflows() {
+    let css = "html, body { margin: 0; padding: 0; }
+         #cb { display: flow-root; position: relative; width: 200px; height: 100px; }
+         #a { display: block; width: 40px; height: 20px; margin: 70px 0 0 20px; anchor-name: --a; }
+         #t { position: absolute; left: 20px; top: anchor(top); position-anchor: --a;
+               width: 10px; height: 10px; margin-bottom: 25px;
+               position-try-fallbacks: flip-block; }";
+    let r = styled_rect(css, "t");
+    // The border box (y 70..80) fits, but the margin box (y 70..105) does not;
+    // `flip-block` swaps the margins (`margin-top: 25px`) and puts
+    // `bottom: anchor(bottom)` 10 px above the bottom, so the margin box spans
+    // y 55..90 and the border box starts at 55 + 25 = 80.
+    assert_eq!((r.x, r.y), (20.0, 80.0));
+}
+
+#[test]
+fn position_try_falls_back_when_the_inset_modified_containing_block_overflows() {
+    let css = "html, body { margin: 0; padding: 0; }
+         #cb { display: flow-root; position: relative; width: 200px; height: 100px; }
+         #t { position: absolute; top: 0; left: 10px; right: 10px;
+               width: 190px; height: 10px;
+               position-try-fallbacks: --fit; }
+         @position-try --fit { right: auto; width: 100px; }";
+    let r = styled_rect(css, "t");
+    // The border box fits the containing block, but 190 px is wider than the
+    // inset-modified containing block (180 px).
+    assert_eq!((r.x, r.y, r.width), (10.0, 0.0, 100.0));
+}
+
+#[test]
+fn flip_inline_mirrors_anchor_start_and_end_sides() {
+    let css = "html, body { margin: 0; padding: 0; }
+         #cb { display: flow-root; position: relative; width: 100px; height: 100px; }
+         #a { display: block; width: 20px; height: 20px; margin: 10px 0 0 80px; anchor-name: --a; }
+         #t { position: absolute; top: 0; width: 30px; height: 10px; position-anchor: --a;
+               left: anchor(start); position-try-fallbacks: flip-inline; }";
+    let r = styled_rect(css, "t");
+    // `left: anchor(start)` is 80 (overflowing); `flip-inline` mirrors it to
+    // `right: anchor(end)` = 100, so the box spans x 70..100.
+    assert_eq!((r.x, r.y, r.width), (70.0, 0.0, 30.0));
+}
+
+#[test]
+fn fallback_styles_work_when_the_style_is_shared() {
+    let css = "html, body { margin: 0; padding: 0; }
+         #cb { display: flow-root; position: relative; width: 200px; height: 100px; }
+         #a { display: block; width: 40px; height: 20px; margin: 80px 0 0 20px; anchor-name: --a; }
+         .t { position: absolute; width: 10px; height: 10px; position-anchor: --a;
+               top: anchor(bottom); left: anchor(left);
+               position-try-fallbacks: flip-block; }";
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let body = d.create_element("body", vec![]);
+    d.append_child(html, body).unwrap();
+    let cb = d.create_element("div", vec![lode_dom::Attribute::new("id", "cb")]);
+    d.append_child(body, cb).unwrap();
+    let a = d.create_element("div", vec![lode_dom::Attribute::new("id", "a")]);
+    d.append_child(cb, a).unwrap();
+    let ids: Vec<_> = (0..2)
+        .map(|_| {
+            let e = d.create_element("div", vec![lode_dom::Attribute::new("class", "t")]);
+            d.append_child(cb, e).unwrap();
+            e
+        })
+        .collect();
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let styles = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    let tree = super::layout_with(&d, &styles, &FakeText, super::VIEWPORT, None);
+    let mut ys = Vec::new();
+    tree.for_each_box(|b, _| {
+        if let Some(n) = b.node
+            && ids.contains(&n)
+        {
+            ys.push(b.dimensions.border_box().y);
+        }
+    });
+    // Both boxes use the fallback, even though they share a computed style.
+    ys.sort_by(f32::total_cmp);
+    assert_eq!(ys, [70.0, 70.0]);
 }
