@@ -545,6 +545,8 @@
                 headers:responseHeaders(undefined,true),body:null,used:false});
         }
         static redirect(url,status=302){
+            if (!arguments.length) throw new Type("Expected redirect URL");
+            url=scalar(url);
             status=+status & 0xffff;
             if (!(status===301 || status===302 || status===303 || status===307 || status===308))
                 throw new Range("Invalid redirect status");
