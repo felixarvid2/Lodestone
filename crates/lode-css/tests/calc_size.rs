@@ -296,6 +296,18 @@ fn calc_size_serializes_as_calc_size() {
         computed_property_value(&s, "width", None).as_deref(),
         Some("calc-size(auto, size + 10%)")
     );
+    // `any` is a definite basis that cannot use `size` in its calculation; a calculation
+    // without `size` simplifies like any calc-size() without it.
+    let s = one("width: calc-size(any, 100px + 10%)");
+    assert_eq!(calc_of(s.width.clone()).resolve(200.0), 120.0);
+    assert_eq!(
+        computed_property_value(&s, "width", None).as_deref(),
+        Some("calc(100px + 10%)")
+    );
+    let s = one("width: 10px; width: calc-size(any, size)");
+    assert_eq!(s.width, px(10.0));
+    let s = one("height: 10px; height: calc-size(any, size + 1px)");
+    assert_eq!(s.height, px(10.0));
 }
 
 // ---------- interpolate-size ----------

@@ -4376,11 +4376,20 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   keyword bases and `stretch` (block axis) stay `SizeKeyword::CalcSize` and resolve in block
   layout; nested bases to depth 8. Tests in `lode-css/tests/calc_size.rs` and
   `lodestone/tests/calc_size.rs`.
-- [ ] (after: calc-size) Transitions to and from sizing keywords via `calc-size()`
+- [x] (after: calc-size) Transitions to and from sizing keywords via `calc-size()`
   With `interpolate-size: allow-keywords`, transitions between a length and `auto`,
   `min-content`, `max-content` or `fit-content` interpolate through `calc-size()`
   (`lodestone/src/transitions.rs`). Tests for the used size half-way through, and that
   `numeric-only` keeps the discrete jump.
+  Done: sizing transitions of `width`, `height`, `min-*` and `max-*` read and write the
+  keyword (`AnimSize` in `lode-css/src/transition.rs`), prepare `calc-size()` values for
+  interpolation (nested bases folded, length bases `any`, percentage bases `100%`
+  de-percentified), and interpolate calculations linearly; `allow-keywords` comes from the
+  after-change style and is kept for the run, `numeric-only` stays discrete; `calc-size(any,
+  <calc>)` is accepted. Unit tests in `lode-css` (`transition.rs`, `tests/calc_size.rs`) and
+  end-to-end tests in `lodestone/tests/calc_size.rs` check the used width and height half
+  way through, `min-` / `max-`, and the discrete jump. Not supported: bounded or
+  `round()`-like calculations (discrete) and `fit-content()` / `stretch()` keyword values.
 - [ ] (tag: backdrop) `backdrop-filter` with the colour filter functions
   Parse `backdrop-filter`; it creates a stacking context and a backdrop root (Filter Effects 2).
   The area behind the border box (clipped by `border-radius`) is filtered before the element

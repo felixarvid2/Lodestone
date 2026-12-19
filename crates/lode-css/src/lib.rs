@@ -381,7 +381,7 @@ impl SizeKeyword {
 }
 
 /// The basis of a `calc-size()` function (CSS Values 5 §10.5): an intrinsic size keyword,
-/// `auto`, `stretch`, a `<length-percentage>`, or a nested `calc-size()`.
+/// `auto`, `stretch`, `any`, a `<length-percentage>`, or a nested `calc-size()`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CalcSizeBasis {
     Auto,
@@ -389,6 +389,10 @@ pub enum CalcSizeBasis {
     MaxContent,
     FitContent,
     Stretch,
+    /// `any`: a definite size that does not depend on a basis; the calculation cannot use
+    /// `size`. Produced by transitions between `<length-percentage>` values (their prepared
+    /// form) and accepted in syntax.
+    Any,
     /// A computed `<length-percentage>`; `auto` is not a length.
     Length(LengthPercentage),
     /// A nested `calc-size()` whose result is the basis.
