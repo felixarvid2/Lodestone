@@ -1,9 +1,8 @@
 use super::*;
-use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
-use image::{ExtendedColorType, Frame, ImageEncoder, Rgba, RgbaImage};
+use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage};
 
 fn solid(w: u32, h: u32, px: [u8; 4]) -> RgbaImage {
     RgbaImage::from_pixel(w, h, Rgba(px))
@@ -14,6 +13,62 @@ fn png(img: &RgbaImage) -> Vec<u8> {
     PngEncoder::new(&mut out)
         .write_image(img, img.width(), img.height(), ExtendedColorType::Rgba8)
         .unwrap();
+    out
+}
+
+/// The palette of the GIFs built by the tests: 0 red, 1 blue, 2 green, 3 black (used for
+/// transparent pixels).
+const GIF_PALETTE: &[u8] = &[255, 0, 0, 0, 0, 255, 0, 128, 0, 0, 0, 0];
+
+/// One frame of an indexed GIF: `w` x `h` palette `pixels` at (`left`, `top`) of a larger
+/// canvas, with `dispose`, a delay in centiseconds and no transparent index.
+fn gif_frame(
+    w: u16,
+    h: u16,
+    pixels: Vec<u8>,
+    left: u16,
+    top: u16,
+    dispose: gif::DisposalMethod,
+    centiseconds: u16,
+) -> gif::Frame<'static> {
+    let mut f = gif::Frame::from_indexed_pixels(w, h, pixels, None);
+    f.left = left;
+    f.top = top;
+    f.dispose = dispose;
+    f.delay = centiseconds;
+    f
+}
+
+/// [`gif_frame`] whose palette index 3 (black) is transparent.
+fn gif_frame_transparent(
+    w: u16,
+    h: u16,
+    pixels: Vec<u8>,
+    left: u16,
+    top: u16,
+    dispose: gif::DisposalMethod,
+    centiseconds: u16,
+) -> gif::Frame<'static> {
+    let mut f = gif::Frame::from_indexed_pixels(w, h, pixels, Some(3));
+    f.left = left;
+    f.top = top;
+    f.dispose = dispose;
+    f.delay = centiseconds;
+    f
+}
+
+/// Encodes `frames` in a `w` x `h` GIF with [`GIF_PALETTE`] and the given loop extension.
+fn gif_bytes(w: u16, h: u16, frames: &[gif::Frame], repeat: Option<gif::Repeat>) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = gif::Encoder::new(&mut out, w, h, GIF_PALETTE).unwrap();
+        if let Some(r) = repeat {
+            enc.set_repeat(r).unwrap();
+        }
+        for f in frames {
+            enc.write_frame(f).unwrap();
+        }
+    }
     out
 }
 
@@ -67,18 +122,276 @@ fn jpeg_decodes_close_to_the_source_colour() {
 }
 
 #[test]
-fn gif_animation_gives_the_first_frame() {
-    let mut out = Vec::new();
-    {
-        let mut enc = GifEncoder::new(&mut out);
-        let f1 = Frame::new(solid(4, 4, [255, 0, 0, 255]));
-        let f2 = Frame::new(solid(4, 4, [0, 0, 255, 255]));
-        enc.encode_frames([f1, f2]).unwrap();
-    }
-    let d = decode(&out, &ImageLimits::DEFAULT).unwrap();
+fn gif_frames_delays_loop_count_and_clock() {
+    let frames = vec![
+        gif_frame(4, 4, vec![0; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+        gif_frame(4, 4, vec![1; 16], 0, 0, gif::DisposalMethod::Keep, 4),
+        gif_frame(4, 4, vec![2; 16], 0, 0, gif::DisposalMethod::Keep, 0),
+    ];
+    let bytes = gif_bytes(4, 4, &frames, Some(gif::Repeat::Finite(1)));
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
     assert_eq!((d.width(), d.height()), (4, 4));
-    let p = pixel(&d, 1, 1);
-    assert!(p[0] > 200 && p[2] < 50, "first frame is red: {p:?}");
+    assert_eq!(d.frame_count(), 3);
+    assert!(d.is_animated());
+    // A wire loop count of 1 repeats once: two plays in total, as browsers show it.
+    assert_eq!(d.loop_count(), LoopCount::Times(2));
+    assert_eq!(d.frame_delay(0), Some(Duration::from_millis(100)));
+    assert_eq!(d.frame_delay(1), Some(Duration::from_millis(40)));
+    // A delay under 20 ms is 10 ms (a 0 cs and a 1 cs delay).
+    assert_eq!(d.frame_delay(2), Some(Duration::from_millis(10)));
+    assert_eq!(d.frame_delay(3), None);
+    assert_eq!(d.byte_len(), 3 * 4 * 4 * 4);
+    // The first frame is what `decode` gave before.
+    assert_eq!(d.current_frame(), 0);
+    assert_eq!(pixel(&d, 0, 0), [255, 0, 0, 255]);
+    assert!(d.set_current_frame(1));
+    assert_eq!(pixel(&d, 1, 1), [0, 0, 255, 255]);
+    assert!(!d.set_current_frame(1), "same frame: nothing changed");
+    assert!(d.set_current_frame(9), "clamped to the last frame");
+    assert_eq!(d.current_frame(), 2);
+    assert_eq!(pixel(&d, 0, 0), [0, 128, 0, 255]);
+    assert!(d.set_current_frame(0));
+    assert_eq!(d.current_frame(), 0);
+    // The clock: frame at each time and how long until the next change.
+    let ms = Duration::from_millis;
+    assert_eq!(
+        d.animation_frame_at(Duration::ZERO),
+        Some((0, Some(ms(100))))
+    );
+    assert_eq!(d.animation_frame_at(ms(99)), Some((0, Some(ms(1)))));
+    assert_eq!(d.animation_frame_at(ms(100)), Some((1, Some(ms(40)))));
+    assert_eq!(d.animation_frame_at(ms(139)), Some((1, Some(ms(1)))));
+    assert_eq!(d.animation_frame_at(ms(140)), Some((2, Some(ms(10)))));
+    assert_eq!(d.animation_frame_at(ms(149)), Some((2, Some(ms(1)))));
+    // Loop count 1: a second play starts at 150 ms (one play is 150 ms), then the last frame
+    // rests (no further wakeup).
+    assert_eq!(d.animation_frame_at(ms(150)), Some((0, Some(ms(100)))));
+    assert_eq!(d.animation_frame_at(ms(299)), Some((2, Some(ms(1)))));
+    assert_eq!(d.animation_frame_at(ms(300)), Some((2, None)));
+    assert_eq!(
+        d.animation_frame_at(Duration::from_secs(3600)),
+        Some((2, None))
+    );
+    // A GIF without the loop block plays once (150 ms), then rests on its last frame.
+    let once = gif_bytes(4, 4, &frames, None);
+    let o = decode(&once, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!(o.loop_count(), LoopCount::Times(1));
+    assert_eq!(o.animation_frame_at(ms(149)), Some((2, Some(ms(1)))));
+    assert_eq!(o.animation_frame_at(ms(150)), Some((2, None)));
+    assert_eq!(
+        o.animation_frame_at(Duration::from_secs(3600)),
+        Some((2, None))
+    );
+}
+
+#[test]
+fn gif_infinite_loop_wraps_and_a_huge_loop_count_is_harmless() {
+    let frames = vec![
+        gif_frame(4, 4, vec![0; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+        gif_frame(4, 4, vec![1; 16], 0, 0, gif::DisposalMethod::Keep, 5),
+    ];
+    let bytes = gif_bytes(4, 4, &frames, Some(gif::Repeat::Infinite));
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!(d.frame_count(), 2);
+    assert_eq!(d.loop_count(), LoopCount::Forever);
+    let ms = Duration::from_millis;
+    assert_eq!(d.animation_frame_at(ms(149)), Some((1, Some(ms(1)))));
+    assert_eq!(d.animation_frame_at(ms(150)), Some((0, Some(ms(100)))));
+    assert_eq!(
+        d.animation_frame_at(Duration::from_secs(3600 * 24)),
+        Some((0, Some(ms(100))))
+    );
+    // A huge finite count (wire 65535 = 65536 plays): saturating arithmetic, still settles on
+    // the last frame.
+    let bytes = gif_bytes(4, 4, &frames, Some(gif::Repeat::Finite(u16::MAX)));
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!(d.loop_count(), LoopCount::Times(65536));
+    assert!(matches!(
+        d.animation_frame_at(Duration::from_secs(3600 * 24 * 365)),
+        Some((1, None))
+    ));
+    // The frame at 150 ms of each play is frame 0.
+    assert_eq!(d.animation_frame_at(ms(150)), Some((0, Some(ms(100)))));
+}
+
+#[test]
+fn gif_frames_use_disposal_methods() {
+    // Frame 1: red screen. Frame 2: blue 2x2 at (1,1), disposed to the background. Frame 3:
+    // green 1x1 at (0,0).
+    let frames = vec![
+        gif_frame(4, 4, vec![0; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+        gif_frame(2, 2, vec![1; 4], 1, 1, gif::DisposalMethod::Background, 10),
+        gif_frame(1, 1, vec![2], 0, 0, gif::DisposalMethod::Keep, 10),
+    ];
+    let bytes = gif_bytes(4, 4, &frames, None);
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!(d.frame_count(), 3);
+    d.set_current_frame(0);
+    assert_eq!(pixel(&d, 0, 0), [255, 0, 0, 255]);
+    d.set_current_frame(1);
+    assert_eq!(pixel(&d, 0, 0), [255, 0, 0, 255]);
+    assert_eq!(pixel(&d, 1, 1), [0, 0, 255, 255]);
+    assert_eq!(pixel(&d, 2, 2), [0, 0, 255, 255]);
+    assert_eq!(pixel(&d, 3, 3), [255, 0, 0, 255]);
+    d.set_current_frame(2);
+    assert_eq!(pixel(&d, 0, 0), [0, 128, 0, 255]);
+    // The blue rectangle was restored to the background, which is transparent here.
+    assert_eq!(pixel(&d, 1, 1), [0, 0, 0, 0]);
+    assert_eq!(pixel(&d, 0, 1), [255, 0, 0, 255], "kept from frame 1");
+    // Disposal `previous`: the frame before the disposed one shows again.
+    let frames = vec![
+        gif_frame(4, 4, vec![0; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+        gif_frame(2, 2, vec![1; 4], 1, 1, gif::DisposalMethod::Previous, 10),
+        gif_frame(1, 1, vec![2], 0, 0, gif::DisposalMethod::Keep, 10),
+    ];
+    let bytes = gif_bytes(4, 4, &frames, None);
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    d.set_current_frame(2);
+    assert_eq!(pixel(&d, 0, 0), [0, 128, 0, 255]);
+    assert_eq!(
+        pixel(&d, 1, 1),
+        [255, 0, 0, 255],
+        "the red screen shows again where frame 2 was"
+    );
+    // A transparent pixel of a frame shows the screen below it (frame 1 with palette index 3
+    // transparent over frame 0).
+    let frames = vec![
+        gif_frame(4, 4, vec![0; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+        gif_frame_transparent(4, 4, vec![3; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+    ];
+    let bytes = gif_bytes(4, 4, &frames, None);
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    d.set_current_frame(1);
+    assert_eq!(pixel(&d, 2, 2), [255, 0, 0, 255], "transparent over red");
+}
+
+#[test]
+fn gif_over_the_frame_or_pixel_budget_is_the_first_frame() {
+    // Four 4x4 frames: 64 px over all frames together.
+    let frames: Vec<_> = (0..4)
+        .map(|i| gif_frame(4, 4, vec![i % 3; 16], 0, 0, gif::DisposalMethod::Keep, 10))
+        .collect();
+    let bytes = gif_bytes(4, 4, &frames, Some(gif::Repeat::Finite(2)));
+    let exact = ImageLimits {
+        max_pixels: 64,
+        ..ImageLimits::DEFAULT
+    };
+    let d = decode(&bytes, &exact).unwrap();
+    assert_eq!(d.frame_count(), 4);
+    assert_eq!(d.loop_count(), LoopCount::Times(3));
+    let over = ImageLimits {
+        max_pixels: 63,
+        ..ImageLimits::DEFAULT
+    };
+    let d = decode(&bytes, &over).unwrap();
+    assert_eq!(d.frame_count(), 1, "cut down to the first frame");
+    assert!(!d.is_animated());
+    assert_eq!(pixel(&d, 0, 0), [255, 0, 0, 255]);
+    assert_eq!(d.loop_count(), LoopCount::Times(1));
+    assert_eq!(d.animation_frame_at(Duration::ZERO), None);
+    assert_eq!(d.byte_len(), 64);
+    // A frame count over MAX_ANIMATION_FRAMES is cut to the first frame; exactly the cap is kept.
+    let tiny: Vec<_> = (0..MAX_ANIMATION_FRAMES + 1)
+        .map(|_| gif_frame(1, 1, vec![0], 0, 0, gif::DisposalMethod::Keep, 10))
+        .collect();
+    let bytes = gif_bytes(1, 1, &tiny, None);
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!(d.frame_count(), 1);
+    let tiny: Vec<_> = tiny
+        .into_iter()
+        .take(MAX_ANIMATION_FRAMES as usize)
+        .collect();
+    let bytes = gif_bytes(1, 1, &tiny, None);
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!(d.frame_count(), MAX_ANIMATION_FRAMES);
+    // A huge declared frame count stops at the cap (the iterator is dropped early): 2048 tiny
+    // frames decode in bounded time and give the first frame only.
+    let huge: Vec<_> = (0..MAX_ANIMATION_FRAMES * 2)
+        .map(|_| gif_frame(1, 1, vec![1], 0, 0, gif::DisposalMethod::Keep, 10))
+        .collect();
+    let bytes = gif_bytes(1, 1, &huge, None);
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!(d.frame_count(), 1);
+    assert_eq!(pixel(&d, 0, 0), [0, 0, 255, 255]);
+}
+
+#[test]
+fn corrupt_and_truncated_animated_gifs_never_panic() {
+    let frames = vec![
+        gif_frame(4, 4, vec![0; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+        gif_frame(4, 4, vec![1; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+        gif_frame(2, 2, vec![2; 4], 1, 1, gif::DisposalMethod::Background, 10),
+    ];
+    let bytes = gif_bytes(4, 4, &frames, Some(gif::Repeat::Finite(3)));
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!(d.frame_count(), 3);
+    for cut in (0..bytes.len()).step_by(3) {
+        if let Ok(d) = decode(&bytes[..cut], &ImageLimits::DEFAULT) {
+            assert!((1..=3).contains(&d.frame_count()));
+            assert_eq!(pixel(&d, 0, 0), [255, 0, 0, 255]);
+        }
+    }
+    for i in (6..bytes.len()).step_by(7) {
+        let mut bad = bytes.clone();
+        bad[i] ^= 0x5A;
+        if let Ok(d) = decode(&bad, &ImageLimits::DEFAULT) {
+            assert!((1..=3).contains(&d.frame_count()));
+        }
+    }
+    assert!(decode(&bytes, &ImageLimits::DEFAULT).is_ok());
+    let small = ImageLimits {
+        max_encoded_bytes: 8,
+        ..ImageLimits::DEFAULT
+    };
+    assert_eq!(
+        decode(&bytes, &small),
+        Err(ImageError::EncodedTooLarge { limit: 8 })
+    );
+}
+
+#[test]
+fn gif_loop_extension_walk_is_bounded_and_ignores_lookalikes() {
+    let frames = vec![
+        gif_frame(4, 4, vec![0; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+        gif_frame(4, 4, vec![1; 16], 0, 0, gif::DisposalMethod::Keep, 10),
+    ];
+    let finite = gif_bytes(4, 4, &frames, Some(gif::Repeat::Finite(7)));
+    assert_eq!(gif_loop_extension(&finite), Some(7));
+    let forever = gif_bytes(4, 4, &frames, Some(gif::Repeat::Infinite));
+    assert_eq!(gif_loop_extension(&forever), Some(0));
+    let none = gif_bytes(4, 4, &frames, None);
+    assert_eq!(gif_loop_extension(&none), None);
+    // Every prefix and many single-byte corruptions end the walk without a panic.
+    for cut in 0..finite.len() {
+        let _ = gif_loop_extension(&finite[..cut]);
+    }
+    for i in 0..finite.len() {
+        for x in [0x01u8, 0x03, 0x21, 0x2C, 0x80, 0xF7, 0xFF] {
+            let mut bad = finite.clone();
+            bad[i] ^= x;
+            let _ = gif_loop_extension(&bad);
+        }
+    }
+    // A header claiming the largest colour table in a 13-byte file reads nothing past the end.
+    let stub = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 4, 0, 4, 0, 0xF7, 0, 0];
+    assert_eq!(gif_loop_extension(&stub), None);
+    assert_eq!(gif_loop_extension(&stub[..10]), None);
+    // The NETSCAPE2.0 bytes inside a comment extension or inside pixel sub-blocks are not a
+    // loop block.
+    let mut comment = b"GIF89a\x04\x00\x04\x00\x81\x00\x00".to_vec();
+    comment.extend_from_slice(&[0; 12]);
+    comment.extend_from_slice(&[0x21, 0xFE, 16]);
+    comment.extend_from_slice(b"NETSCAPE2.0");
+    comment.extend_from_slice(&[3, 1, 0, 0, 0, 0, 0x3B]);
+    assert_eq!(gif_loop_extension(&comment), None);
+    let mut pixels = b"GIF89a\x04\x00\x04\x00\x81\x00\x00".to_vec();
+    pixels.extend_from_slice(&[0; 12]);
+    pixels.extend_from_slice(&[0x2C]);
+    pixels.extend_from_slice(&[0; 8]);
+    pixels.extend_from_slice(&[0x00, 2, 16]);
+    pixels.extend_from_slice(b"NETSCAPE2.0");
+    pixels.extend_from_slice(&[3, 1, 0, 0, 0, 0, 0x3B]);
+    assert_eq!(gif_loop_extension(&pixels), None);
 }
 
 #[test]

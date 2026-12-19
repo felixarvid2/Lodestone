@@ -298,6 +298,9 @@ fn scrolling_columns_and_sizing() {
             ("line-clamp", "3"),
         ],
     );
+    check("line-clamp:auto", &[("line-clamp", "auto")]);
+    check("line-clamp: 3; line-clamp: auto", &[("line-clamp", "auto")]);
+    check("line-clamp: auto; line-clamp: 2", &[("line-clamp", "2")]);
     check("aspect-ratio:1.5", &[("aspect-ratio", "1.5 / 1")]);
     check(
         "aspect-ratio:1e30 / 1e-30",
@@ -380,4 +383,34 @@ fn shared_grid_names_are_charged_for_each_repetition() {
     for key in ["grid-template-columns", "grid-template", "grid"] {
         assert_eq!(computed_property_value(&s, key, None).as_deref(), Some(""));
     }
+}
+
+#[test]
+fn baseline_alignments_serialize() {
+    // `first baseline` computes to `baseline` (CSS Box Alignment 3: the shorter form);
+    // `last baseline` stays itself and the `place-*` shorthands take it as one value.
+    check(
+        "place-items:last baseline center",
+        &[
+            ("place-items", "last baseline center"),
+            ("align-items", "last baseline"),
+            ("justify-items", "center"),
+        ],
+    );
+    check(
+        "place-items:last baseline center;align-items:first baseline;\
+         align-self:last baseline",
+        &[
+            ("place-items", "baseline center"),
+            ("align-items", "baseline"),
+            ("align-self", "last baseline"),
+            ("justify-items", "center"),
+        ],
+    );
+    check("align-items:baseline", &[("align-items", "baseline")]);
+    // `justify-items` / `justify-self` reject the baseline values.
+    check(
+        "justify-items:last baseline;justify-self:first baseline",
+        &[("justify-items", "normal"), ("justify-self", "auto")],
+    );
 }

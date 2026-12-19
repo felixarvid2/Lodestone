@@ -221,6 +221,7 @@ fn eligible(
         && !s.is_multicol()
         && s.aspect_ratio.is_none()
         && s.line_clamp.is_none()
+        && !s.line_clamp_auto
         && s.text_overflow == TextOverflow::Clip
         && no_keywords
         && b.extra.is_none()
@@ -735,6 +736,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         s.size_keywords = Default::default();
         s.aspect_ratio = None;
         s.line_clamp = None;
+        s.line_clamp_auto = false;
         s.text_overflow = TextOverflow::Clip;
         s.content_visibility = ContentVisibility::Visible;
         s.container_type = ContainerType::Normal;
@@ -777,6 +779,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             margin_out: laid.margin_out,
             collapsed_through: laid.collapsed_through,
             first_baseline: laid.first_baseline,
+            last_baseline: laid.last_baseline,
             abs: Vec::new(),
         }))
     }
@@ -877,6 +880,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             margin_out: CollapsedMargin::new(bottom),
             collapsed_through: false,
             first_baseline: None,
+            last_baseline: None,
             abs: Vec::new(),
         }))
     }

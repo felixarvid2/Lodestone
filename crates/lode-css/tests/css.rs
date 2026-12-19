@@ -4475,6 +4475,14 @@ fn flex_properties_parse_and_compute() {
         one("align-items: first baseline").align_items,
         AlignItems::Baseline
     );
+    assert_eq!(
+        one("align-items: last baseline").align_items,
+        AlignItems::LastBaseline
+    );
+    assert_eq!(
+        one("align-self: LAST BASELINE").align_self,
+        Some(AlignItems::LastBaseline)
+    );
     assert_eq!(one("align-items: normal").align_items, AlignItems::Stretch);
     assert_eq!(
         one("align-self: center").align_self,
@@ -4526,13 +4534,26 @@ fn invalid_flex_values_are_dropped() {
         JustifyContent::Center
     );
     assert_eq!(
-        one("align-items: center; align-items: last baseline").align_items,
+        one("align-items: center; align-items: self-start").align_items,
         AlignItems::Center
     );
     assert_eq!(
         one("align-items: center; align-items: auto").align_items,
         AlignItems::Center
     );
+    // A `last baseline` without the keyword, with extra tokens or in the wrong order is invalid.
+    for bad in [
+        "last",
+        "last baseline last",
+        "baseline last",
+        "first last baseline",
+    ] {
+        assert_eq!(
+            one(&format!("align-items: center; align-items: {bad}")).align_items,
+            AlignItems::Center,
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -5503,6 +5524,7 @@ fn justify_items_and_self() {
     for bad in [
         "baseline",
         "first baseline",
+        "last baseline",
         "legacy",
         "left",
         "self-start",
