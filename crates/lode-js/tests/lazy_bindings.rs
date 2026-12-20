@@ -127,7 +127,7 @@ const NAMES: &str = r#"(() => {
         "StyleSheetList", "CSSStyleSheet", "CSSStyleRule", "CSSMediaRule", "CSSImportRule",
         "CSSFontFaceRule", "CSSKeyframesRule", "MediaList", "IDBKeyRange", "IDBFactory",
         "IDBVersionChangeEvent", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex",
-        "IDBRequest", "IDBOpenDBRequest", "IDBCursor", "IDBCursorWithValue", "URLPattern",
+        "IDBRequest", "IDBOpenDBRequest", "IDBCursor", "IDBCursorWithValue", "IDBRecord", "URLPattern",
         "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamDefaultController",
         "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest", "ReadableByteStreamController",
         "WritableStream", "WritableStreamDefaultWriter", "WritableStreamDefaultController",

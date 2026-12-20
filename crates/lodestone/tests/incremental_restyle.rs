@@ -382,3 +382,28 @@ fn a_background_shorthand_edit_keeps_the_layout_of_a_fresh_one() {
         assert_eq!(since(&v, before).3, paint_only, "{style}");
     }
 }
+
+#[test]
+fn a_background_shorthand_edit_preserves_nested_block_rounding() {
+    // A block without lines of its own can still give its children a local origin.
+    // Moving three 18.2px lines from that origin rounds differently than laying
+    // them out directly below the spacer (frames seed 10689, iteration 214).
+    let mut v = loaded(
+        &engine(),
+        "<style>body{margin:2px;line-height:1.3;font-size:14px}</style>\
+         <div style='height:27.3px'></div><div id=box><div>a<br>b<br>c</div></div>",
+    );
+    v.render();
+    for (style, paint_only) in [
+        ("background:red", 0),
+        ("background:blue", 1),
+        ("background-color:green", 0),
+        ("background-color:red", 1),
+    ] {
+        let before = v.debug_counters();
+        apply(&mut v, "box", "style", style);
+        v.debug_check_incremental_layout()
+            .unwrap_or_else(|e| panic!("{style}: {e}"));
+        assert_eq!(since(&v, before).3, paint_only, "{style}");
+    }
+}

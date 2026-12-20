@@ -376,6 +376,24 @@ const PROBES: &[&str] = &[
         return a.textContent===(k==="value"?"null":"") && e.attributes[0]!==a &&
             e.getAttribute(name)==="replacement";
     "#,
+    r#"
+        const key="pulse"+n, capture=!!(m&1), old=new AbortController(), live=new AbortController();
+        const signal=(m&2)?AbortSignal.any([old.signal]):old.signal;
+        let calls=0;
+        const hit=()=>++calls, listener=(m&4)?{handleEvent:hit}:hit;
+        box.addEventListener(key,()=>{
+            old.abort(n);
+            box.addEventListener(key,listener,{capture,signal:live.signal,once:!!(m&8)});
+        },{capture,once:true});
+        box.addEventListener(key,listener,{capture,signal});
+        box.dispatchEvent(new Event(key));
+        if(calls!==0||signal.reason!==n)return false;
+        box.dispatchEvent(new Event(key));
+        live.abort(m);
+        box.addEventListener(key,listener,{capture,signal});
+        box.dispatchEvent(new Event(key));
+        return calls===1;
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {

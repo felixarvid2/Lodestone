@@ -247,3 +247,122 @@ fn immediate_termination_discards_queued_replies_and_pending_errors() {
         )
     });
 }
+
+/// A worker and its owner keep a message outstanding until load. Counting
+/// that message as a page resource would make both sides wait forever.
+#[test]
+fn active_worker_does_not_hold_load_or_lose_its_wakeup() {
+    big_stack(|| {
+        for nested in [false, true] {
+            let code = r#"<script>
+                const src = "onmessage=()=>postMessage(1);postMessage(1)";
+                const w = new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
+                let done = false;
+                w.onmessage = () => {
+                    if(done){w.terminate();console.log('done')}
+                    else w.postMessage(0);
+                };
+                if (parent===self) addEventListener('load',()=>{done=true; console.log('load')});
+                else onmessage=()=>{done=true};
+            </script>"#;
+            let html = if nested {
+                format!(
+                    r#"<iframe id=f srcdoc="{}"></iframe>
+                    <script>addEventListener('load',()=>{{
+                        console.log('load');
+                        document.getElementById('f').contentWindow.postMessage('ok','*');
+                    }})</script>"#,
+                    code.replace('"', "&quot;")
+                )
+            } else {
+                code.into()
+            };
+            let mut view = start(page(&html, ""));
+            let mut events = view.drain_events();
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until && !console(&events).contains(&"done") {
+                let status = view.pump(Instant::now());
+                events.extend(view.drain_events());
+                if !nested && !console(&events).contains(&"done") {
+                    assert!(status.next_wakeup.is_some(), "lost worker wakeup");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(errors(&events).is_empty(), "{:?}", errors(&events));
+            assert_eq!(console(&events), ["load", "done"], "nested={nested}");
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, lodestone::ViewEvent::LoadFinished { .. }))
+                    .count(),
+                1
+            );
+        }
+    });
+}
+
+#[test]
+fn replacing_a_frame_discards_the_old_worker_route() {
+    big_stack(|| {
+        let html = r#"<iframe id=f srcdoc="<script>
+            const src='onmessage=()=>postMessage(1);postMessage(1)';
+            const w=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
+            w.onmessage=()=>{console.log('old');w.postMessage(1)};
+        </script>"></iframe>"#;
+        let mut v = start(page(html, ""));
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            v.pump(Instant::now());
+            let e = v.drain_events();
+            assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+            if console(&e).contains(&"old") {
+                break;
+            }
+            assert!(Instant::now() < until, "missing first reply");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(v.evaluate_script(r#"document.getElementById('f').setAttribute('srcdoc',
+            "<script>const w=new Worker(URL.createObjectURL(new Blob([\"postMessage(7);close()\"],{type:'text/javascript'})));w.onmessage=e=>console.log('new',e.data)</script>")"#));
+        let mut events = vec![];
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until && !console(&events).contains(&"new 7") {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for _ in 0..3 {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert!(errors(&events).is_empty(), "{:?}", errors(&events));
+        assert_eq!(console(&events), ["new 7"]);
+    });
+}
+
+#[test]
+fn a_worker_created_in_a_delayed_load_handler_schedules_its_first_turn() {
+    big_stack(|| {
+        let html = r#"<iframe srcdoc="<p>child</p>"></iframe>
+            <script>addEventListener('load',()=>{
+                const src='postMessage(42);close()';
+                const w=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
+                w.onmessage=e=>console.log(e.data);
+                console.log('created');
+            })</script>"#;
+        let mut v = start(page(html, ""));
+        let mut events = v.drain_events();
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until && !console(&events).contains(&"42") {
+            let now = Instant::now();
+            let status = v.pump(now);
+            let fresh = v.drain_events();
+            if console(&fresh).contains(&"created") {
+                assert!(status.next_wakeup.is_some_and(|at| at <= now));
+            }
+            events.extend(fresh);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(errors(&events).is_empty(), "{:?}", errors(&events));
+        assert_eq!(console(&events), ["created", "42"]);
+    });
+}

@@ -458,29 +458,80 @@
             }
         }
         const sign=reverse(dir)?-1:1;
-        P.sort(out,(a,b)=>sign*(cmp(a.key,b.key)||cmp(a.primaryKey,b.primaryKey)));
+        // Both unique directions select the first primary key in each group.
+        // Only a non-unique reverse scan reverses the order within a group.
+        const tie=unique(dir)?1:sign;
+        P.sort(out,(a,b)=>sign*cmp(a.key,b.key)||tie*cmp(a.primaryKey,b.primaryKey));
         if(!unique(dir))return out;
         const seen=list();
         for(let i=0;i<out.length;i++)if(!i||cmp(out[i].key,out[i-1].key))push(seen,out[i]);
         return seen;
     }
-    function read(source,q,field,count,single){
+    // A collected row captures the key and value references at read time.
+    // Later puts replace the value on the store row. Clone each public field
+    // once, on access, to avoid eagerly expanding multi-entry duplicates.
+    function recordField(s,field){
+        if(!own(s,field))s[field]=clone(s.row[field]);
+        return s[field];
+    }
+    class IDBRecord{
+        constructor(){illegal()}
+        get key(){return recordField(get(this,IDBRecord),"key")}
+        get primaryKey(){return recordField(get(this,IDBRecord),"primaryKey")}
+        get value(){return recordField(get(this,IDBRecord),"value")}
+    }
+    function direction(value){
+        const dir=value===undefined?"next":nameOf(value);
+        if(!reverse(dir)&&dir!=="next"&&dir!=="nextunique")throw new Type("Direction");
+        return dir;
+    }
+    function countLimit(value){
+        if(value===undefined)return 0;
+        const x=+value,n=x<0?-P.floor(-x):P.floor(x);
+        if(!P.isFinite(n)||n<0||n>4294967295)throw new Type("Invalid count");
+        return n;
+    }
+    // The legacy positional query accepts ranges, arrays, dates and binary
+    // keys. Identify them through captured intrinsics before reading options.
+    function dictionary(v){
+        if(!v||(typeof v!=="object"&&typeof v!=="function"))return false;
+        if(wget(ranges,v)||P.isArray(v)||timestamp(v)!==undefined)return false;
+        try{P.byteLength(v);return false}catch{}
+        try{P.typedBuffer(v);return false}catch{}
+        try{P.dataViewBuffer(v);return false}catch{}
+        return true;
+    }
+    function all(source,q,count,field){
+        sourceOf(source);
+        let limit=countLimit(count),dir="next";
+        const records=field==="record";
+        if(records&&q!=null&&typeof q!=="object"&&typeof q!=="function")illegal();
+        if(records?q!=null:dictionary(q)){
+            limit=countLimit(q.count);
+            dir=direction(q.direction);
+            q=q.query;
+        }
+        return read(source,q,field,limit,false,dir);
+    }
+    function read(source,q,field,count,single,dir="next"){
         liveSource(source);
         const filter=range(q,!single);
-        if(count!==undefined&&(!P.isInteger(count)||count<=0))throw new Type("Invalid count");
         return request(source,(_,target)=>{
-            const rows=collect(target,filter);
+            const rows=collect(target,filter,dir);
             if(field==="count")return rows.length;
             if(single)return rows.length?clone(rows[0][field]):undefined;
-            return project(rows,x=>clone(x[field]),count<rows.length?count:rows.length);
+            const size=count&&count<rows.length?count:rows.length;
+            if(field==="record")return project(rows,row=>make(IDBRecord,{__proto__:null,row}),size);
+            return project(rows,x=>clone(x[field]),size);
         });
     }
     class IDBSource{
         constructor(){illegal()}
         get(q){return read(this,q,"value",1,true)}
         getKey(q){return read(this,q,"primaryKey",1,true)}
-        getAll(q,count){return read(this,q,"value",count,false)}
-        getAllKeys(q,count){return read(this,q,"primaryKey",count,false)}
+        getAll(q,count){return all(this,q,count,"value")}
+        getAllKeys(q,count){return all(this,q,count,"primaryKey")}
+        getAllRecords(options=undefined){return all(this,options,undefined,"record")}
         count(q){return read(this,q,"count")}
         openCursor(q,dir="next"){return cursor(this,q,dir,false)}
         openKeyCursor(q,dir="next"){return cursor(this,q,dir,true)}
@@ -614,14 +665,18 @@
     }
     function cursor(source,q,dir,only){
         liveSource(source);
-        if(!reverse(dir)&&dir!=="next"&&dir!=="nextunique")throw new Type("Direction");
+        dir=direction(dir);
         const filter=range(q,true);
         return request(source,(req,target)=>{
             const c=make(only?IDBCursor:IDBCursorWithValue,{__proto__:null,source,tx:sourceOf(source).tx,req,dir,filter,only});
             return advance(c,target,1);
         });
     }
-    function advance(c,binding,n,target){
+    function comparePosition(item,target,primary){
+        const d=cmp(item.key,target);
+        return d||(primary===undefined?0:cmp(item.primaryKey,primary));
+    }
+    function advance(c,binding,n,target,primary){
         const s=cursorOf(c),rev=reverse(s.dir)?-1:1;
         s.moving=false;
         const rows=collect(binding,s.filter,s.dir);
@@ -631,8 +686,14 @@
                 const d=cmp(item.key,s.row.key);
                 if((d||(unique(s.dir)?0:cmp(item.primaryKey,s.row.primaryKey)))*rev<=0)continue;
             }
-            if(target!==undefined&&cmp(item.key,target)*rev<0)continue;
-            if(--n===0){s.row=item;return c}
+            if(target!==undefined&&comparePosition(item,target,primary)*rev<0)continue;
+            if(--n===0){
+                // Mutations of public keys must not change the seek position.
+                // Keep the last exposed fields even after the cursor runs out.
+                s.row=item;
+                s.fields={__proto__:null,row:item};
+                return c;
+            }
         }
         s.row=null;return null;
     }
@@ -641,13 +702,17 @@
         if(!s.row||s.moving)fail("InvalidStateError");
         return s;
     }
-    function move(c,n,target){
+    function move(c,n,target,pair=false,primary=undefined){
         const s=ready(c);
-        if(target!==undefined){
+        if(pair&&(unique(s.dir)||!sourceOf(s.source).source))fail("InvalidAccessError");
+        if(pair||target!==undefined){
             target=key(target);
-            if(cmp(target,s.row.key)*(reverse(s.dir)?-1:1)<=0)dataError();
+            if(pair)primary=key(primary);
+            // Indexed array getters can move this cursor or delete the index.
+            ready(c);
+            if(comparePosition(s.row,target,primary)*(reverse(s.dir)?-1:1)>=0)dataError();
         }
-        request(s.source,(_,binding)=>advance(c,binding,n,target),false,s.req);
+        request(s.source,(_,binding)=>advance(c,binding,n,target,primary),false,s.req);
         s.moving=true;
     }
     class IDBCursor{
@@ -655,10 +720,18 @@
         get source(){return cursorOf(this).source}
         get request(){return cursorOf(this).req}
         get direction(){return cursorOf(this).dir}
-        get key(){return clone(cursorOf(this).row?.key)}
-        get primaryKey(){return clone(cursorOf(this).row?.primaryKey)}
+        get key(){return recordField(cursorOf(this).fields,"key")}
+        get primaryKey(){return recordField(cursorOf(this).fields,"primaryKey")}
         continue(k){move(this,1,k)}
-        advance(n){if(!P.isInteger(n)||n<=0)throw new Type("Invalid count");move(this,n)}
+        continuePrimaryKey(k,primary){
+            if(arguments.length<2)illegal();
+            move(this,1,k,true,primary);
+        }
+        advance(n){
+            const count=countLimit(n);
+            if(!count)throw new Type("Invalid count");
+            move(this,count);
+        }
         update(v){
             const s=ready(this);if(s.only)fail("InvalidStateError");
             const src=sourceOf(s.source).source??s.source;
@@ -670,7 +743,7 @@
             return erase(sourceOf(s.source).source??s.source,bounds(k,k,false,false),this);
         }
     }
-    class IDBCursorWithValue extends IDBCursor{get value(){return clone(get(this,IDBCursorWithValue).row?.value)}}
+    class IDBCursorWithValue extends IDBCursor{get value(){return recordField(get(this,IDBCursorWithValue).fields,"value")}}
     class IDBDatabase extends Target{
         constructor(){illegal()}
         get name(){return dbOf(this).name}
@@ -798,9 +871,9 @@
         cmp(a,b){get(this,IDBFactory);if(arguments.length<2)illegal();return cmp(key(a),key(b))}
     }
     const classes=[IDBKeyRange,IDBFactory,IDBVersionChangeEvent,IDBDatabase,IDBTransaction,IDBObjectStore,IDBIndex,IDBRequest,
-        IDBOpenDBRequest,IDBCursor,IDBCursorWithValue];
+        IDBOpenDBRequest,IDBCursor,IDBCursorWithValue,IDBRecord];
     const keys=["IDBKeyRange","IDBFactory","IDBVersionChangeEvent","IDBDatabase","IDBTransaction","IDBObjectStore","IDBIndex","IDBRequest",
-        "IDBOpenDBRequest","IDBCursor","IDBCursorWithValue"];
+        "IDBOpenDBRequest","IDBCursor","IDBCursorWithValue","IDBRecord"];
     for(let i=0;i<classes.length;i++)share(P.global,keys[i],{__proto__:null,value:classes[i],writable:true,configurable:true});
     share(P.global,"indexedDB",{__proto__:null,value:make(IDBFactory,{__proto__:null}),configurable:true});
 })

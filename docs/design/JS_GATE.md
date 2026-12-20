@@ -1573,6 +1573,14 @@ In one realm, upgrades and deletions dispatch `versionchange` to open connection
 If connections remain, the request fires `blocked` once. It resumes after they close and
 pending transactions finish. Requests for the same database keep their order. Other
 databases can proceed during the wait. Call `close()` to release a connection.
+Store and index batch reads accept a query, direction and count. A zero count
+selects all matching rows within the scan limit. `getAllRecords()` returns
+`IDBRecord` snapshots with lazily cloned keys, primary keys and values.
+Both unique directions select the lowest primary key for each index key.
+`continuePrimaryKey()` seeks by the index and primary key together on ordinary
+index cursors. At each position, repeated reads of a cursor field return the
+same public clone. Changing a public array key leaves the internal seek position
+intact. The shared test is `tests/compat/indexed-reads.js`.
 Cross-realm notifications and durable persistence remain unsupported.
 
 ### Canvas paths and inline vector images

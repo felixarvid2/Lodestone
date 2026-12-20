@@ -2379,7 +2379,9 @@ applies separately to the schema and each record (including keys). Transactions 
 revision-checked replacement only after validation. Each database allows 16 object stores
 with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path lists allow
 16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
-depth 8. Multi-entry indexes allow 128 values per record. Ordered scans stop at 4096 entries.
+depth 8. Multi-entry indexes allow 128 values per record. Ordered scans stop at 4096 entries,
+including directional batch reads and cursor seeks. A requested count never
+allocates slots beyond the scan result. Record fields are cloned on first access.
 A realm holds up to 64 open connections. An additional open fails with
 `QuotaExceededError`. Closing releases a slot once pending transactions finish.
 The 64 queued operations or transactions per realm include blocked upgrades and
