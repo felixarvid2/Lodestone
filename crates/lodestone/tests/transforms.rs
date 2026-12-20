@@ -217,10 +217,10 @@ fn degenerate_and_invalid_transforms() {
     // skewX(90deg) has an infinite tangent: nothing paints either.
     let f = render(&page("transform:skewX(90deg)"));
     assert_eq!(count(&f, RED), 0);
-    // 3D functions and malformed lists are invalid: the declaration is dropped.
+    // `perspective()` and malformed lists are invalid: the declaration is dropped.
     for bad in [
-        "translate3d(10px, 0, 0)",
-        "rotateX(45deg)",
+        "perspective(100px)",
+        "translate3d(10px, 0, 50%)",
         "scale(1,2,3)",
         "rotate(10)",
     ] {
@@ -327,4 +327,99 @@ fn z_index_children_of_a_transformed_box_stay_inside_it() {
     );
     assert_eq!(px(&f, 110, 10), BLUE);
     assert_eq!(px(&f, 140, 40), [0, 255, 0, 255]);
+}
+
+#[test]
+fn rotate_y_flips_a_box_and_squeezes_it() {
+    // rotateY(45deg) halves nothing but scales x by cos(45deg): 40px -> ~28px around x = 70.
+    let f = render(&page("transform:rotateY(45deg)"));
+    assert_eq!(px(&f, 70, 70), RED);
+    assert_eq!(px(&f, 60, 70), RED);
+    assert_eq!(px(&f, 54, 70), WHITE);
+    assert_eq!(px(&f, 70, 52), RED);
+    // Edge on (rotateY(90deg)) the box is degenerate and paints nothing.
+    let f = render(&page("transform:rotateY(90deg)"));
+    assert_eq!(count(&f, RED), 0);
+    // Rotations compose in 4x4 before the projection: rotateX(60) rotateX(-60) is identity.
+    let f = render(&page("transform:rotateX(60deg) rotateX(-60deg)"));
+    assert_eq!(px(&f, 52, 52), RED);
+    assert_eq!(px(&f, 88, 88), RED);
+    // translateZ and scaleZ do not move a box in the orthographic projection.
+    let f = render(&page("transform:translateZ(30px) scaleZ(3)"));
+    assert_eq!(px(&f, 52, 52), RED);
+    assert_eq!(px(&f, 48, 52), WHITE);
+}
+
+#[test]
+fn backface_hidden_hides_a_box_turned_away() {
+    // Flipped by rotateY(180deg): the mirror image of a symmetric box is in the same place.
+    let f = render(&page("transform:rotateY(180deg)"));
+    assert_eq!(px(&f, 70, 70), RED);
+    for hidden in [
+        "transform:rotateY(180deg);backface-visibility:hidden",
+        "transform:rotateX(180deg);backface-visibility:hidden",
+        "transform:rotateY(135deg);backface-visibility:hidden",
+        "transform:rotateY(180deg) rotateX(180deg) rotateX(180deg);backface-visibility:hidden",
+        "transform:scaleX(-1);backface-visibility:hidden",
+    ] {
+        let f = render(&page(hidden));
+        assert_eq!(count(&f, RED), 0, "{hidden}");
+    }
+    for shown in [
+        "transform:rotateY(180deg);backface-visibility:visible",
+        "transform:rotateY(0);backface-visibility:hidden",
+        "transform:rotateY(45deg);backface-visibility:hidden",
+        "transform:rotateY(-45deg);backface-visibility:hidden",
+        "transform:rotateY(360deg);backface-visibility:hidden",
+        "transform:rotateY(180deg) rotateY(180deg);backface-visibility:hidden",
+        "transform:rotateZ(180deg);backface-visibility:hidden",
+        "backface-visibility:hidden",
+    ] {
+        let f = render(&page(shown));
+        assert_eq!(px(&f, 70, 70), RED, "{shown}");
+    }
+}
+
+#[test]
+fn backface_hidden_hides_children_and_is_not_inherited() {
+    // A flipped hidden card hides what is inside it.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #c{width:80px;height:80px;transform:rotateY(180deg);backface-visibility:hidden}\
+         #k{width:40px;height:40px;background:blue}</style><div id=c><div id=k></div></div>",
+    );
+    assert_eq!(count(&f, BLUE), 0);
+    // The property is not inherited: a hidden parent does not hide a flipped visible child.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #c{width:80px;height:80px;backface-visibility:hidden}\
+         #k{width:40px;height:40px;background:blue;transform:rotateY(180deg)}\
+         </style><div id=c><div id=k></div></div>",
+    );
+    assert_eq!(px(&f, 20, 20), BLUE);
+    // Front and back faces of a card: only the facing one shows.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         .f{position:absolute;left:0;top:0;width:40px;height:40px;backface-visibility:hidden}\
+         #front{background:red}#back{background:blue;transform:rotateY(180deg)}\
+         #card{transform:none}</style><div id=card>\
+         <div class=f id=front></div><div class=f id=back></div></div>",
+    );
+    assert_eq!(px(&f, 20, 20), RED);
+    assert_eq!(count(&f, BLUE), 0);
+}
+
+#[test]
+fn hostile_3d_transforms_do_not_panic() {
+    for t in [
+        "matrix3d(1e30,0,0,0,0,1e30,0,0,0,0,1e30,0,0,0,0,1)",
+        "matrix3d(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1)",
+        "rotate3d(1e30,1e-30,0,1e30deg)",
+        "rotate3d(0,0,0,1deg)",
+        "scale3d(1e38,1e38,1e38)",
+        "translate3d(1e30px,1e30px,1e30px)",
+        "rotateY(1e30deg) rotateX(-1e30deg)",
+    ] {
+        render(&page(&format!("transform:{t};backface-visibility:hidden")));
+    }
 }

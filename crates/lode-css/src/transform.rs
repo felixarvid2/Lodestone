@@ -2,10 +2,15 @@
 //! values. The computed forms ([`crate::TransformFunction`], [`crate::TransformOrigin`]) live
 //! in the crate root; the matrix maths is in `lode-paint`.
 //!
-//! Deliberate limits: the 3D functions (`translate3d()`, `rotateX()`, `perspective()`,
-//! `matrix3d()`, ...) and the individual `translate`/`rotate`/`scale` properties are not
-//! supported (the declaration is invalid); `transform-origin` accepts a third value (a length,
-//! the z offset) and ignores it, since there is no third dimension.
+//! The 3D functions (CSS Transforms 2 §13: `translateZ()`, `translate3d()`, `scaleZ()`,
+//! `scale3d()`, `rotateX()`, `rotateY()`, `rotateZ()`, `rotate3d()`, `matrix3d()`) are parsed;
+//! all but `translate3d()`'s x/y and `rotateZ()` compute to a 4x4 `matrix3d()`.
+//!
+//! Deliberate limits: `perspective()`, a `matrix3d()` with a perspective row (its last row must
+//! be `0 0 0 1`) and the individual `translate`/`rotate`/`scale` properties are not supported
+//! (the declaration is invalid); `transform-origin` accepts a third value (a length, the z
+//! offset) and ignores it, and the painter projects 3D transforms orthographically (no
+//! perspective, no `transform-style: preserve-3d`).
 
 use crate::gradient::{parse_angle, split_commas};
 use crate::tokenizer::Token;
@@ -26,6 +31,54 @@ pub(crate) enum SpecFn {
     Rotate(f32),
     /// Degrees (x, y).
     Skew(f32, f32),
+    /// A 4x4 matrix in `matrix3d()` (column-major) order.
+    Matrix3d([f32; 16]),
+    /// `translateZ()` / the z of `translate3d()`; resolved to a `Matrix3d` at compute time.
+    TranslateZ(Length),
+}
+
+/// `rotate3d(x, y, z, a)` as a `matrix3d()` (CSS Transforms 2 §13.2). A direction that cannot
+/// be normalised (zero or not finite) means no rotation.
+fn rotate3d(x: f32, y: f32, z: f32, deg: f32) -> [f32; 16] {
+    let (x, y, z) = (f64::from(x), f64::from(y), f64::from(z));
+    let len = (x * x + y * y + z * z).sqrt();
+    if !len.is_finite() || len < 1e-12 {
+        return IDENTITY_4;
+    }
+    let (x, y, z) = (x / len, y / len, z / len);
+    let half = f64::from(deg).rem_euclid(360.0).to_radians() / 2.0;
+    let (sin, cos) = half.sin_cos();
+    let (sc, sq) = (sin * cos, sin * sin);
+    [
+        1.0 - 2.0 * (y * y + z * z) * sq,
+        2.0 * (x * y * sq + z * sc),
+        2.0 * (x * z * sq - y * sc),
+        0.0,
+        2.0 * (x * y * sq - z * sc),
+        1.0 - 2.0 * (x * x + z * z) * sq,
+        2.0 * (y * z * sq + x * sc),
+        0.0,
+        2.0 * (x * z * sq + y * sc),
+        2.0 * (y * z * sq - x * sc),
+        1.0 - 2.0 * (x * x + y * y) * sq,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ]
+    .map(|v| v as f32)
+}
+
+const IDENTITY_4: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// The 4x4 matrix of `translate(0, 0, z)`.
+pub(crate) fn translate_z_matrix(z: f32) -> [f32; 16] {
+    let mut m = IDENTITY_4;
+    m[14] = z;
+    m
 }
 
 fn number(arg: &[Token]) -> Option<f32> {
@@ -65,6 +118,35 @@ fn parse_function(name: &str, args: &[&[Token]]) -> Option<SpecFn> {
         ("skew", 1) | ("skewx", 1) => SpecFn::Skew(a(0)?, 0.0),
         ("skew", 2) => SpecFn::Skew(a(0)?, a(1)?),
         ("skewy", 1) => SpecFn::Skew(0.0, a(0)?),
+        ("matrix3d", 16) => {
+            let mut m = [0.0; 16];
+            for (i, v) in m.iter_mut().enumerate() {
+                *v = n(i)?;
+            }
+            // No perspective row.
+            if m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 || m[15] != 1.0 {
+                return None;
+            }
+            SpecFn::Matrix3d(m)
+        }
+        ("translatez", 1) => match parse_lp(args[0], true)? {
+            Lp::Len(len) => SpecFn::TranslateZ(len),
+            _ => return None,
+        },
+        ("scalez", 1) => {
+            let mut m = IDENTITY_4;
+            m[10] = n(0)?;
+            SpecFn::Matrix3d(m)
+        }
+        ("scale3d", 3) => {
+            let mut m = IDENTITY_4;
+            (m[0], m[5], m[10]) = (n(0)?, n(1)?, n(2)?);
+            SpecFn::Matrix3d(m)
+        }
+        ("rotatex", 1) => SpecFn::Matrix3d(rotate3d(1.0, 0.0, 0.0, a(0)?)),
+        ("rotatey", 1) => SpecFn::Matrix3d(rotate3d(0.0, 1.0, 0.0, a(0)?)),
+        ("rotatez", 1) => SpecFn::Rotate(a(0)?),
+        ("rotate3d", 4) => SpecFn::Matrix3d(rotate3d(n(0)?, n(1)?, n(2)?, a(3)?)),
         _ => return None,
     })
 }
@@ -86,7 +168,18 @@ pub(crate) fn parse_transform(toks: &[Token]) -> Option<Vec<SpecFn>> {
             return None;
         };
         let args = split_commas(inner);
-        out.push(parse_function(&name.to_ascii_lowercase(), &args)?);
+        let name = name.to_ascii_lowercase();
+        if name == "translate3d" && args.len() == 3 {
+            // x and y keep their percentages; z is a plain length.
+            let (x, y) = (parse_lp(args[0], true)?, parse_lp(args[1], true)?);
+            let Lp::Len(z) = parse_lp(args[2], true)? else {
+                return None;
+            };
+            out.push(SpecFn::Translate(x, y));
+            out.push(SpecFn::TranslateZ(z));
+            continue;
+        }
+        out.push(parse_function(&name, &args)?);
     }
     Some(out)
 }

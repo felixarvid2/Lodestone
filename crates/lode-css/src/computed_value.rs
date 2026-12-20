@@ -624,40 +624,56 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
             LengthPercentage::Calc(ref c) => c.resolve(base),
         })
     };
-    // [a, b, c, d, e, f]: x' = a x + c y + e, y' = b x + d y + f.
-    let mul = |m: [f64; 6], o: [f64; 6]| -> [f64; 6] {
+    // Column-major 4x4 (the `matrix3d()` order); a 2D function is lifted to it.
+    let mul = |m: [f64; 16], o: [f64; 16]| -> [f64; 16] {
+        let mut r = [0.0; 16];
+        for col in 0..4 {
+            for row in 0..4 {
+                r[col * 4 + row] = (0..4).map(|k| m[k * 4 + row] * o[col * 4 + k]).sum();
+            }
+        }
+        r
+    };
+    let lift = |g: [f64; 6]| -> [f64; 16] {
         [
-            m[0] * o[0] + m[2] * o[1],
-            m[1] * o[0] + m[3] * o[1],
-            m[0] * o[2] + m[2] * o[3],
-            m[1] * o[2] + m[3] * o[3],
-            m[0] * o[4] + m[2] * o[5] + m[4],
-            m[1] * o[4] + m[3] * o[5] + m[5],
+            g[0], g[1], 0.0, 0.0, g[2], g[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, g[4], g[5], 0.0, 1.0,
         ]
     };
-    let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut m = lift([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let mut is_3d = false;
     for f in &s.transform {
         let g = match *f {
-            TransformFunction::Matrix(v) => v.map(f64::from),
-            TransformFunction::Translate(ref x, ref y) => {
-                [1.0, 0.0, 0.0, 1.0, resolve(x, w), resolve(y, h)]
+            TransformFunction::Matrix3d(v) => {
+                is_3d = true;
+                v.map(f64::from)
             }
-            TransformFunction::Scale(x, y) => [f64::from(x), 0.0, 0.0, f64::from(y), 0.0, 0.0],
+            TransformFunction::Matrix(v) => lift(v.map(f64::from)),
+            TransformFunction::Translate(ref x, ref y) => {
+                lift([1.0, 0.0, 0.0, 1.0, resolve(x, w), resolve(y, h)])
+            }
+            TransformFunction::Scale(x, y) => {
+                lift([f64::from(x), 0.0, 0.0, f64::from(y), 0.0, 0.0])
+            }
             TransformFunction::Rotate(deg) => {
                 let (sin, cos) = f64::from(deg).rem_euclid(360.0).to_radians().sin_cos();
-                [cos, sin, -sin, cos, 0.0, 0.0]
+                lift([cos, sin, -sin, cos, 0.0, 0.0])
             }
-            TransformFunction::Skew(x, y) => [
+            TransformFunction::Skew(x, y) => lift([
                 1.0,
                 f64::from(y).rem_euclid(360.0).to_radians().tan(),
                 f64::from(x).rem_euclid(360.0).to_radians().tan(),
                 1.0,
                 0.0,
                 0.0,
-            ],
+            ]),
         };
         m = mul(m, g);
     }
+    if is_3d {
+        let parts: Vec<String> = m.iter().map(|v| number(*v)).collect();
+        return format!("matrix3d({})", parts.join(", "));
+    }
+    let m = [m[0], m[1], m[4], m[5], m[12], m[13]];
     let parts: Vec<String> = m.iter().map(|v| number(*v)).collect();
     format!("matrix({})", parts.join(", "))
 }
@@ -1009,6 +1025,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("aspect-ratio", |s, _| text::ratio(s)),
     ("backdrop-filter", |s, _| images::backdrops(s)),
+    ("backface-visibility", |s, _| {
+        if s.backface_hidden {
+            "hidden"
+        } else {
+            "visible"
+        }
+        .into()
+    }),
     ("background-attachment", |s, _| {
         images::background(s, images::Layer::Attachment)
     }),
@@ -2463,6 +2487,29 @@ mod tests {
             ..ComputedStyle::default()
         };
         assert_eq!(get(&r, "transform"), "matrix(0, 1, -1, 0, 0, 0)");
+        // A 3D function makes the resolved value a matrix3d (column-major, composed).
+        let d = ComputedStyle {
+            transform: vec![
+                TransformFunction::Matrix3d([
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 7.0, 1.0,
+                ]),
+                TransformFunction::Scale(2.0, 3.0),
+            ],
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            get(&d, "transform"),
+            "matrix3d(2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1, 0, 0, 0, 7, 1)"
+        );
+        let b = ComputedStyle {
+            backface_hidden: true,
+            ..ComputedStyle::default()
+        };
+        assert_eq!(get(&b, "backface-visibility"), "hidden");
+        assert_eq!(
+            get(&ComputedStyle::default(), "backface-visibility"),
+            "visible"
+        );
     }
 
     #[test]

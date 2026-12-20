@@ -4412,10 +4412,20 @@ fn transform_functions_parse() {
 fn transform_invalid_values_are_dropped() {
     // An invalid declaration leaves the earlier valid one.
     for bad in [
-        "translate3d(1px, 2px, 3px)",
-        "rotateX(10deg)",
+        "translate3d(1px, 2px, 50%)",
+        "translateZ(10%)",
+        "translateZ(1)",
+        "translate3d(1px, 2px)",
+        "rotateX(10)",
+        "rotate3d(1, 0, 0)",
+        "rotate3d(1, 0, 0, 10deg, 1)",
+        "scale3d(1, 2)",
+        "scaleZ(1px)",
         "perspective(10px)",
-        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)",
+        // A perspective row is not supported.
+        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,2)",
+        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0.1,0,0,0,1)",
+        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0)",
         "translate()",
         "translate(1px, 2px, 3px)",
         "translate(10)",
@@ -8622,4 +8632,111 @@ fn animation_effect_count_is_bounded_even_for_empty_keyframes() {
     timeline.after_style(&d, &mut styles, None);
     assert_eq!(timeline.running(), 1024);
     assert_eq!(timeline.take_events().len(), 1024);
+}
+
+// ---------- 3D transform functions and backface-visibility ----------
+
+fn m3(t: &[TF]) -> [f32; 16] {
+    match t {
+        [TF::Matrix3d(m)] => *m,
+        other => panic!("expected one matrix3d, got {other:?}"),
+    }
+}
+
+fn close(a: [f32; 16], b: [f32; 16]) {
+    for i in 0..16 {
+        assert!((a[i] - b[i]).abs() < 1e-5, "{i}: {a:?} vs {b:?}");
+    }
+}
+
+#[test]
+fn transform_3d_functions_compute_to_matrix3d() {
+    #[rustfmt::skip]
+    let rot_y_90 = [
+        0.0, 0.0, -1.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    close(m3(&one("transform: rotateY(90deg)").transform), rot_y_90);
+    close(
+        m3(&one("transform: rotate3d(0, 2, 0, 90deg)").transform),
+        rot_y_90,
+    );
+    #[rustfmt::skip]
+    let rot_x_90 = [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, -1.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    close(m3(&one("transform: rotatex(90deg)").transform), rot_x_90);
+    let mut scale = [0.0; 16];
+    (scale[0], scale[5], scale[10], scale[15]) = (2.0, 3.0, 4.0, 1.0);
+    close(m3(&one("transform: scale3d(2, 3, 4)").transform), scale);
+    let mut sz = [0.0; 16];
+    (sz[0], sz[5], sz[10], sz[15]) = (1.0, 1.0, 5.0, 1.0);
+    close(m3(&one("transform: scaleZ(5)").transform), sz);
+    let mut tz = [0.0; 16];
+    (tz[0], tz[5], tz[10], tz[15], tz[14]) = (1.0, 1.0, 1.0, 1.0, 32.0);
+    close(m3(&one("transform: translateZ(2em)").transform), tz);
+    // translate3d keeps the percentages of x and y.
+    assert_eq!(
+        one("transform: translate3d(10%, 5px, 0)").transform.len(),
+        2
+    );
+    assert_eq!(
+        one("transform: translate3d(10%, 5px, 0)").transform[0],
+        TF::Translate(pct_lp(10.0), px_lp(5.0))
+    );
+    // rotateZ is the 2D rotation; a zero axis means no rotation.
+    assert_eq!(
+        one("transform: rotateZ(30deg)").transform,
+        one("transform: rotate(30deg)").transform
+    );
+    close(m3(&one("transform: rotate3d(0, 0, 0, 30deg)").transform), {
+        let mut i = [0.0; 16];
+        (i[0], i[5], i[10], i[15]) = (1.0, 1.0, 1.0, 1.0);
+        i
+    });
+    // matrix3d is taken as written.
+    let src = "matrix3d(1,2,0,0, 3,4,0,0, 0,0,1,0, 5,6,7,1)";
+    let m = m3(&one(&format!("transform: {src}")).transform);
+    assert_eq!(
+        (m[0], m[1], m[4], m[5], m[12], m[13], m[14]),
+        (1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+    );
+}
+
+#[test]
+fn backface_visibility_parses_and_is_not_inherited() {
+    assert!(!one("color: red").backface_hidden);
+    assert!(one("backface-visibility: hidden").backface_hidden);
+    assert!(one("backface-visibility: HIDDEN").backface_hidden);
+    assert!(!one("backface-visibility: hidden; backface-visibility: visible").backface_hidden);
+    for bad in ["none", "hidden visible", "1", "", "collapse"] {
+        assert!(
+            one(&format!(
+                "backface-visibility: hidden; backface-visibility: {bad}"
+            ))
+            .backface_hidden,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn backface_visibility_is_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(backface-visibility: hidden)"));
+    assert!(red("(backface-visibility: visible)"));
+    assert!(!red("(backface-visibility: none)"));
+    assert!(red("(transform: rotateY(10deg))"));
+    assert!(!red("(transform: perspective(10px))"));
 }

@@ -206,7 +206,62 @@ pub fn function_matrix(f: &TransformFunction, w: f32, h: f32) -> Matrix {
         TransformFunction::Scale(x, y) => Matrix::scale(f64::from(x), f64::from(y)),
         TransformFunction::Rotate(a) => Matrix::rotate(f64::from(a)),
         TransformFunction::Skew(x, y) => Matrix::skew(f64::from(x), f64::from(y)),
+        // Orthographic projection (z dropped) of this function alone; lists with 3D
+        // functions are composed in 4x4 by `compose_4x4` instead.
+        TransformFunction::Matrix3d(m) => project(&m.map(f64::from)),
     }
+}
+
+/// A column-major 4x4 (the `matrix3d()` order) as the 2D matrix of its xy projection.
+fn project(m: &[f64; 16]) -> Matrix {
+    Matrix {
+        a: m[0],
+        b: m[1],
+        c: m[4],
+        d: m[5],
+        e: m[12],
+        f: m[13],
+    }
+}
+
+/// `a * b` for column-major 4x4 matrices: `b` applies first.
+fn mul4(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut r = [0.0; 16];
+    for col in 0..4 {
+        for row in 0..4 {
+            r[col * 4 + row] = (0..4).map(|k| a[k * 4 + row] * b[col * 4 + k]).sum();
+        }
+    }
+    r
+}
+
+fn lift(m: Matrix) -> [f64; 16] {
+    [
+        m.a, m.b, 0.0, 0.0, m.c, m.d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m.e, m.f, 0.0, 1.0,
+    ]
+}
+
+/// The 4x4 composition of a transform list (2D functions lifted), for a `w` x `h` border box.
+fn compose_4x4(functions: &[TransformFunction], w: f32, h: f32) -> [f64; 16] {
+    let mut m = lift(Matrix::IDENTITY);
+    for f in functions {
+        let g = match f {
+            TransformFunction::Matrix3d(g) => g.map(f64::from),
+            f => lift(function_matrix(f, w, h)),
+        };
+        m = mul4(&m, &g);
+    }
+    m
+}
+
+/// Whether the box's own transform turns its front face away from the viewer (CSS Transforms 2
+/// §11.1, `backface-visibility: hidden`): the z component of the transformed normal is
+/// negative, which for the orthographic projection used here is a negative determinant of the
+/// xy block of the composed 4x4 (so `rotateY(180deg)` and `scaleX(-1)` both face away). A
+/// degenerate (zero-determinant, edge-on) box faces the viewer.
+pub fn faces_away(style: &ComputedStyle) -> bool {
+    let m = compose_4x4(&style.transform, 0.0, 0.0);
+    m[0] * m[5] - m[1] * m[4] < 0.0
 }
 
 /// The transform of a box with border box `border_box` in document coordinates: the functions
@@ -224,8 +279,16 @@ pub fn layer_matrix(
 ) -> Option<Matrix> {
     let (w, h) = (border_box.width, border_box.height);
     let mut m = Matrix::IDENTITY;
-    for f in functions {
-        m = m.compose(function_matrix(f, w, h));
+    if functions
+        .iter()
+        .any(|f| matches!(f, TransformFunction::Matrix3d(_)))
+    {
+        // z cannot be dropped per function: `rotateY() rotateX()` mixes it into x and y.
+        m = project(&compose_4x4(functions, w, h));
+    } else {
+        for f in functions {
+            m = m.compose(function_matrix(f, w, h));
+        }
     }
     let ox = f64::from(border_box.x) + resolve(&origin.x, w);
     let oy = f64::from(border_box.y) + resolve(&origin.y, h);
