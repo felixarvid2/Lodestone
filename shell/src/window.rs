@@ -1,8 +1,8 @@
-//! Window mode: winit window + softbuffer blit of `View::render()`.
+//! Window mode: a winit window showing `View::render()` through softbuffer, or with `--gpu`
+//! the view's paint snapshot through the wgpu compositor (see the `gpu` module).
 
 use std::num::NonZeroU32;
-use std::rc::Rc;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use lodestone::{
@@ -15,6 +15,15 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
+/// Why the event loop was woken from another thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wake {
+    /// The view has work (timers, loads).
+    View,
+    /// The compositor thread has news (a scroll offset, a failure).
+    Compositor,
+}
+
 /// Pixels scrolled per mouse-wheel line (CSS px); keys scroll in the engine.
 const LINE_PX: f32 = 40.0;
 
@@ -23,14 +32,16 @@ const LINE_PX: f32 = 40.0;
 type Operation = Box<dyn FnOnce(&mut View) + Send>;
 enum WindowView {
     Local(Box<View>),
-    Worker(mpsc::SyncSender<Operation>),
+    /// The view on its worker, and a page offset for it to adopt before its next operation
+    /// (what the compositor thread scrolled to), so posting it never waits for a busy script.
+    Worker(mpsc::SyncSender<Operation>, Arc<Mutex<Option<f32>>>),
 }
 
 impl WindowView {
     fn call<R: Send + 'static>(&mut self, f: impl FnOnce(&mut View) -> R + Send + 'static) -> R {
         match self {
             Self::Local(view) => f(view),
-            Self::Worker(tx) => {
+            Self::Worker(tx, _) => {
                 let (reply, result) = mpsc::sync_channel(0);
                 tx.send(Box::new(move |view| {
                     let _ = reply.send(f(view));
@@ -40,16 +51,31 @@ impl WindowView {
             }
         }
     }
+
+    /// Has the view adopt the page offset `scroll_y` (CSS px) the compositor scrolled to,
+    /// without waiting for it: a busy worker adopts it before its next operation.
+    fn post_scroll(&mut self, scroll_y: f32) {
+        match self {
+            Self::Local(view) => view.scroll_page_to(scroll_y),
+            Self::Worker(tx, pending) => {
+                *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(scroll_y);
+                // An idle worker takes this at once; a busy one finds the offset later.
+                let _ = tx.try_send(Box::new(|_| {}));
+            }
+        }
+    }
 }
 
 pub fn run(options: &crate::Options) -> Result<(), String> {
     if !options.enable_javascript {
         return show(
             WindowView::Local(Box::new(crate::load_view(options)?)),
-            options.events,
+            options,
         );
     }
     let (send, commands) = mpsc::sync_channel::<Operation>(0);
+    let pending = Arc::new(Mutex::new(None::<f32>));
+    let scroll_slot = Arc::clone(&pending);
     let (ready, started) = mpsc::sync_channel(0);
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
@@ -66,6 +92,10 @@ pub fn run(options: &crate::Options) -> Result<(), String> {
                     return;
                 }
                 for command in commands {
+                    let scrolled = scroll_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some(y) = scrolled {
+                        view.scroll_page_to(y);
+                    }
                     command(&mut view);
                 }
             })
@@ -73,24 +103,27 @@ pub fn run(options: &crate::Options) -> Result<(), String> {
         started
             .recv()
             .map_err(|_| "view worker failed to start")??;
-        let result = show(WindowView::Worker(send), options.events);
+        let result = show(WindowView::Worker(send, pending), options);
         worker.join().map_err(|_| "view worker panicked")?;
         result
     })
 }
 
-fn show(mut view: WindowView, print_events: bool) -> Result<(), String> {
-    let event_loop =
-        EventLoop::<()>::new().map_err(|e| format!("cannot create event loop: {e}"))?;
+fn show(mut view: WindowView, options: &crate::Options) -> Result<(), String> {
+    let event_loop = EventLoop::<Wake>::with_user_event()
+        .build()
+        .map_err(|e| format!("cannot create event loop: {e}"))?;
     let proxy = event_loop.create_proxy();
     view.call(move |v| {
         v.set_waker(Arc::new(move || {
-            let _ = proxy.send_event(());
+            let _ = proxy.send_event(Wake::View);
         }))
     });
     let mut app = App {
+        proxy: event_loop.create_proxy(),
         view,
-        print_events,
+        print_events: options.events,
+        want_gpu: options.gpu,
         gfx: None,
         modifiers: ModifiersState::empty(),
         pointer: (0.0, 0.0),
@@ -103,15 +136,31 @@ fn show(mut view: WindowView, print_events: bool) -> Result<(), String> {
     app.error.map_or(Ok(()), Err)
 }
 
+enum Presenter {
+    Cpu(softbuffer::Surface<Arc<Window>, Arc<Window>>),
+    Gpu(Box<crate::gpu::GpuPresenter>),
+}
+
 struct Gfx {
-    window: Rc<Window>,
-    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    window: Arc<Window>,
+    presenter: Presenter,
+}
+
+fn cpu_presenter(window: &Arc<Window>) -> Result<Presenter, String> {
+    let context = softbuffer::Context::new(Arc::clone(window))
+        .map_err(|e| format!("cannot create graphics context: {e}"))?;
+    let surface = softbuffer::Surface::new(&context, Arc::clone(window))
+        .map_err(|e| format!("cannot create surface: {e}"))?;
+    Ok(Presenter::Cpu(surface))
 }
 
 struct App {
+    proxy: winit::event_loop::EventLoopProxy<Wake>,
     view: WindowView,
     next_wakeup: Option<Instant>,
     print_events: bool,
+    /// `--gpu`: try the wgpu compositor first.
+    want_gpu: bool,
     gfx: Option<Gfx>,
     modifiers: ModifiersState,
     /// The last pointer position in CSS px (a button event carries none).
@@ -237,31 +286,39 @@ impl App {
     fn redraw(&mut self) {
         let Some(gfx) = &mut self.gfx else { return };
         let size = gfx.window.inner_size();
-        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
-            return;
-        };
-        let frame = self.view.call(View::render);
-        if gfx.surface.resize(w, h).is_err() {
+        if size.width == 0 || size.height == 0 {
             return;
         }
-        let Ok(mut buffer) = gfx.surface.buffer_mut() else {
-            return;
+        let failed = match &mut gfx.presenter {
+            Presenter::Cpu(surface) => {
+                let frame = self.view.call(View::render);
+                blit(surface, size, &frame);
+                None
+            }
+            Presenter::Gpu(gpu) => {
+                // The compositor thread draws; this only hands it the page as it is now.
+                gpu.resize(size.width, size.height);
+                gpu.commit(self.view.call(View::paint_snapshot));
+                None
+            }
         };
-        let (fw, fh) = (frame.width as usize, frame.height as usize);
-        let width = w.get() as usize;
-        for (y, row) in buffer.chunks_mut(width).enumerate() {
-            for (x, px) in row.iter_mut().enumerate() {
-                *px = if x < fw && y < fh {
-                    let i = (y * fw + x) * 4;
-                    u32::from(frame.rgba[i]) << 16
-                        | u32::from(frame.rgba[i + 1]) << 8
-                        | u32::from(frame.rgba[i + 2])
-                } else {
-                    0x00FF_FFFF
-                };
+        self.fall_back(failed);
+    }
+
+    /// After the compositor failed, carries on with the CPU frame.
+    fn fall_back(&mut self, failed: Option<lode_gpu::GpuError>) {
+        let Some(gfx) = &mut self.gfx else { return };
+        if let Some(e) = failed {
+            // A lost device or surface: carry on with the CPU frame.
+            eprintln!("lode-shell: GPU compositor stopped ({e}); using the CPU frame");
+            match cpu_presenter(&gfx.window) {
+                Ok(p) => {
+                    gfx.presenter = p;
+                    gfx.window.request_redraw();
+                }
+                Err(e) => eprintln!("lode-shell: {e}"),
             }
         }
-        let _ = buffer.present();
     }
 
     fn key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
@@ -337,10 +394,79 @@ impl App {
         }
     }
 
+    /// A vertical wheel over a page the compositor thread may scroll by itself goes straight
+    /// to it, without asking the view; `false` when the view must handle the wheel.
+    fn compositor_wheel(&mut self, delta: MouseScrollDelta) -> bool {
+        let Some(Gfx {
+            presenter: Presenter::Gpu(gpu),
+            ..
+        }) = &mut self.gfx
+        else {
+            return false;
+        };
+        let (dx, dy) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (-x * LINE_PX, -y * LINE_PX),
+            MouseScrollDelta::PixelDelta(p) => {
+                let scale = gpu.scale();
+                (-(p.x as f32) / scale, -(p.y as f32) / scale)
+            }
+        };
+        dx == 0.0 && gpu.wheel(dy)
+    }
+
+    /// Reads the compositor thread's news: the view adopts the offset it scrolled to, and a
+    /// failure falls back to the CPU frame.
+    fn compositor_news(&mut self) {
+        let Some(Gfx {
+            presenter: Presenter::Gpu(gpu),
+            ..
+        }) = &mut self.gfx
+        else {
+            return;
+        };
+        let news = gpu.news();
+        if let Some(y) = news.scrolled_to {
+            self.view.post_scroll(y);
+        }
+        self.fall_back(news.failed);
+    }
+
     fn reload(&mut self) {
         self.view.call(View::reload);
         self.sync_events();
     }
+}
+
+/// Copies `frame` into the softbuffer surface sized `size` (white outside the frame).
+fn blit(
+    surface: &mut softbuffer::Surface<Arc<Window>, Arc<Window>>,
+    size: PhysicalSize<u32>,
+    frame: &lodestone::Frame,
+) {
+    let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+        return;
+    };
+    if surface.resize(w, h).is_err() {
+        return;
+    }
+    let Ok(mut buffer) = surface.buffer_mut() else {
+        return;
+    };
+    let (fw, fh) = (frame.width as usize, frame.height as usize);
+    let width = w.get() as usize;
+    for (y, row) in buffer.chunks_mut(width).enumerate() {
+        for (x, px) in row.iter_mut().enumerate() {
+            *px = if x < fw && y < fh {
+                let i = (y * fw + x) * 4;
+                u32::from(frame.rgba[i]) << 16
+                    | u32::from(frame.rgba[i + 1]) << 8
+                    | u32::from(frame.rgba[i + 2])
+            } else {
+                0x00FF_FFFF
+            };
+        }
+    }
+    let _ = buffer.present();
 }
 
 /// Multiplier of one zoom step (Ctrl+= / Ctrl+-).
@@ -397,7 +523,23 @@ fn history_command(key: NamedKey, ctrl: bool, alt: bool, shift: bool) -> Option<
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<Wake> for App {
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.print_events
+            && let Some(Gfx {
+                presenter: Presenter::Gpu(gpu),
+                ..
+            }) = &self.gfx
+        {
+            let c = gpu.counts();
+            eprintln!(
+                "lode-shell: GPU compositor: {} frames ({} with tiles still missing), \
+                 {} scrolls on the compositor thread",
+                c.frames, c.frames_missing_tiles, c.scrolls
+            );
+        }
+    }
+
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
             self.sync_events();
@@ -411,7 +553,11 @@ impl ApplicationHandler for App {
         );
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, wake: Wake) {
+        if wake == Wake::Compositor {
+            self.compositor_news();
+            return;
+        }
         self.sync_events();
     }
 
@@ -426,16 +572,38 @@ impl ApplicationHandler for App {
                 f64::from(vp.width) / f64::from(vp.scale_factor),
                 f64::from(vp.height) / f64::from(vp.scale_factor),
             ));
+        let want_gpu = self.want_gpu;
+        let print_events = self.print_events;
         let setup = event_loop
             .create_window(attrs)
             .map_err(|e| format!("cannot create window: {e}"))
-            .map(Rc::new)
+            .map(Arc::new)
             .and_then(|window| {
-                let context = softbuffer::Context::new(Rc::clone(&window))
-                    .map_err(|e| format!("cannot create graphics context: {e}"))?;
-                let surface = softbuffer::Surface::new(&context, Rc::clone(&window))
-                    .map_err(|e| format!("cannot create surface: {e}"))?;
-                Ok(Gfx { window, surface })
+                let gpu = if want_gpu {
+                    let proxy = self.proxy.clone();
+                    let waker = Arc::new(move || {
+                        let _ = proxy.send_event(Wake::Compositor);
+                    });
+                    match crate::gpu::GpuPresenter::new(Arc::clone(&window), waker) {
+                        Ok(p) => {
+                            if print_events {
+                                eprintln!("lode-shell: GPU compositor on {}", p.describe());
+                            }
+                            Some(Presenter::Gpu(Box::new(p)))
+                        }
+                        Err(e) => {
+                            eprintln!("lode-shell: no GPU compositor ({e}); using the CPU frame");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let presenter = match gpu {
+                    Some(p) => p,
+                    None => cpu_presenter(&window)?,
+                };
+                Ok(Gfx { window, presenter })
             });
         match setup {
             Ok(gfx) => {
@@ -462,6 +630,9 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.compositor_wheel(delta) {
+                    return;
+                }
                 // The engine's coordinates are CSS px of the zoomed layout.
                 let scale = self.view.call(|v| v.effective_scale());
                 let (dx, dy) = match delta {

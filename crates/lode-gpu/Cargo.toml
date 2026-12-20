@@ -1,0 +1,22 @@
+[package]
+name = "lode-gpu"
+description = "Lodestone: the wgpu compositor (D13)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lode-paint.workspace = true
+lode-layout.workspace = true
+lode-text.workspace = true
+lode-css.workspace = true
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "metal", "dx12"] }
+pollster = "0.4"
+
+[dev-dependencies]
+lodestone.workspace = true

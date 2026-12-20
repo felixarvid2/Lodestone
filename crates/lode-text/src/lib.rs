@@ -89,10 +89,15 @@ pub const SYNTHETIC_BOLD_SERIF: FontId = FontId(4);
 /// The synthetic bold of the monospace face.
 pub const SYNTHETIC_BOLD_MONO: FontId = FontId(5);
 
+const LIBERATION_SANS: FontId = FontId(6);
+const LIBERATION_SANS_BOLD: FontId = FontId(7);
+const OPEN_SANS: FontId = FontId(8);
+const OPEN_SANS_BOLD: FontId = FontId(9);
+
 /// The first [`FontId`] that is not built in. Ids below it are the bundled faces and the
 /// synthetic bolds; system faces are allocated from here on, in load order. The only place that
 /// knows how many built-in ids exist.
-pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = SYNTHETIC_BOLD_MONO.0 + 1;
+pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = OPEN_SANS_BOLD.0 + 1;
 
 /// How much a synthetic bold widens each glyph at `size_px`, in px: the total stroke width, as
 /// Skia's fake bold uses it (`size / 24` up to 9 px text, `size / 32` from 36 px on, interpolated
@@ -483,6 +488,25 @@ const SANS_BOLD: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
 const SERIF: &[u8] = include_bytes!("../fonts/DejaVuSerif.ttf");
 const MONO: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
 
+// Slots 0..4 are also the generic fallback chain. The remaining faces are
+// selected only by name. Public ids 4 and 5 belong to synthetic bolds.
+const BUNDLED: [(FontId, &[u8]); 8] = [
+    (FontId(0), SANS),
+    (FontId(1), SANS_BOLD),
+    (FontId(2), SERIF),
+    (FontId(3), MONO),
+    (
+        LIBERATION_SANS,
+        include_bytes!("../fonts/LiberationSans-Regular.ttf"),
+    ),
+    (
+        LIBERATION_SANS_BOLD,
+        include_bytes!("../fonts/LiberationSans-Bold.ttf"),
+    ),
+    (OPEN_SANS, include_bytes!("../fonts/OpenSans-Regular.ttf")),
+    (OPEN_SANS_BOLD, include_bytes!("../fonts/OpenSans-Bold.ttf")),
+];
+
 struct Face {
     font: skrifa::Font,
     units_per_em: f32,
@@ -629,7 +653,8 @@ fn sanitize_size(size_px: f32) -> f32 {
 
 /// The set of loaded faces. Must be `Send + Sync` (faces are parsed from `'static` bytes).
 ///
-/// Face indices: 0 sans, 1 sans bold, 2 serif, 3 monospace.
+/// The real face slots are independent of public ids. Synthetic ids 4 and 5
+/// continue to use their original serif and monospace slots.
 #[derive(Debug)]
 pub struct FontContext {
     faces: Arc<Vec<Face>>,
@@ -690,13 +715,13 @@ impl std::ops::Deref for FaceRef<'_> {
 }
 
 impl FontContext {
-    /// Loads the bundled DejaVu faces (`fonts/`, embedded with `include_bytes!`).
+    /// Loads the bundled DejaVu, Liberation Sans and Open Sans faces (`fonts/`, embedded with `include_bytes!`).
     pub fn with_bundled_fonts() -> FontContext {
-        // The bundled fonts are fixed at compile time and verified by tests; a
-        // face that failed to parse is skipped so that we never panic.
-        let faces: Vec<Face> = [SANS, SANS_BOLD, SERIF, MONO]
+        // The files are fixed at compile time and verified by tests. Stop on a
+        // parse failure so later faces never shift into another face's slot.
+        let faces = BUNDLED
             .into_iter()
-            .filter_map(Face::parse)
+            .map_while(|(_, data)| Face::parse(data))
             .collect();
         FontContext {
             faces: Arc::new(faces),
@@ -897,15 +922,15 @@ impl FontContext {
     /// The regular face a synthetic bold id is made from.
     fn synthetic_base(&self, font: FontId) -> Option<usize> {
         match font {
-            SYNTHETIC_BOLD_SERIF if self.faces.len() == 4 => Some(2),
-            SYNTHETIC_BOLD_MONO if self.faces.len() == 4 => Some(3),
+            SYNTHETIC_BOLD_SERIF => Some(2),
+            SYNTHETIC_BOLD_MONO => Some(3),
             _ => None,
         }
     }
 
     /// Best face for the query; never fails (falls back to the regular sans face).
     ///
-    /// Only DejaVu Sans has a bold face; serif and monospace bold, and every
+    /// Of the generics only sans has a bold face; serif and monospace bold, and every
     /// italic request, use the regular face (no synthetic bold; an oblique is the
     /// painter's job, see [`GlyphOutline::skewed`]).
     pub fn select(&self, query: &FontQuery) -> FontId {
@@ -921,23 +946,20 @@ impl FontContext {
         let id = match query.family {
             Family::SansSerif if bold => 1,
             Family::SansSerif => 0,
-            Family::Serif if bold && synthesize_bold && self.faces.len() == 4 => 4,
-            Family::Monospace if bold && synthesize_bold && self.faces.len() == 4 => 5,
+            Family::Serif if bold && synthesize_bold => 4,
+            Family::Monospace if bold && synthesize_bold => 5,
             Family::Serif => 2,
             Family::Monospace => 3,
         };
-        if usize::from(id) < self.faces.len() || (id >= 4 && self.faces.len() == 4) {
+        if self.face(FontId(id)).is_some() {
             FontId(id)
         } else {
             FontId(0)
         }
     }
 
-    /// As [`FontContext::select`], but with the `font-family` names of the style (the named
-    /// families before the first generic keyword, in order). With system fonts on, the first
-    /// name the system collection has is matched by weight and style (width is always normal)
-    /// and its face is returned; with them off, or when no name matches, this is exactly
-    /// `select(query)`, so the generic families keep their bundled faces.
+    /// Try the named families in CSS order before the generic fallback. Within a family,
+    /// prefer a web face, then an opt-in system face, then a bundled substitute.
     pub fn select_named<S: AsRef<str>>(&self, query: &FontQuery, names: &[S]) -> FontId {
         self.select_named_with(query, names, false)
     }
@@ -951,56 +973,63 @@ impl FontContext {
         names: &[S],
         synthesize_bold: bool,
     ) -> FontId {
-        if !names.is_empty()
-            && let Some(id) = self.select_web(query, names)
-        {
-            return id;
-        }
-        if let Some(system) = &self.system
-            && !names.is_empty()
-            && let Some(id) = system.select_named(query, names)
-        {
-            return id;
-        }
-        self.select_with(query, synthesize_bold)
+        self.named_face(query, names, false)
+            .unwrap_or_else(|| self.select_with(query, synthesize_bold))
     }
 
-    /// The first available font of `names` for a web or system face (CSS Fonts 3 §5.1): the
-    /// first listed family with a web face whose `unicode-range` includes the space character
-    /// (a face limited to other ranges is not usable as the basis of `ex` and `ch`), else the
-    /// system face `names` select. `None` when no such face exists (the generic family's bundled
-    /// face is then the first available font).
+    /// The first available named face for `ex` and `ch` (CSS Fonts 3 §5.1). A web face
+    /// with a unicode-range excluding space cannot provide these metrics. Return `None`
+    /// for the generic fallback so the cascade can use its existing unit ratios.
     pub fn first_available_face<S: AsRef<str>>(
         &self,
         query: &FontQuery,
         names: &[S],
     ) -> Option<FontId> {
-        if let Ok(web) = self.web.read() {
-            for name in names {
-                let family = name.as_ref().to_ascii_lowercase();
-                for i in web.ordered(&family, query.weight, query.italic) {
-                    if web.faces[i].range_has(' ') {
+        self.named_face(query, names, true)
+    }
+
+    fn named_face<S: AsRef<str>>(
+        &self,
+        query: &FontQuery,
+        names: &[S],
+        require_space: bool,
+    ) -> Option<FontId> {
+        if names.is_empty() {
+            return None;
+        }
+        let web = self.web.read().ok().filter(|w| !w.faces.is_empty());
+        for name in names {
+            let name = name.as_ref();
+            if let Some(web) = &web {
+                for i in web.ordered(&name.to_ascii_lowercase(), query.weight, query.italic) {
+                    if !require_space || web.faces[i].range_has(' ') {
                         return Some(FontId(web.id_of(i)?));
                     }
                 }
             }
-        }
-        self.system
-            .as_ref()
-            .filter(|_| !names.is_empty())
-            .and_then(|s| s.select_named(query, names))
-    }
-
-    /// The best web face of the first listed family that has one.
-    fn select_web<S: AsRef<str>>(&self, query: &FontQuery, names: &[S]) -> Option<FontId> {
-        let web = self.web.read().ok()?;
-        if web.faces.is_empty() {
-            return None;
-        }
-        for name in names {
-            let family = name.as_ref().to_ascii_lowercase();
-            if let Some(&best) = web.ordered(&family, query.weight, query.italic).first() {
-                return Some(FontId(web.id_of(best)?));
+            if let Some(system) = &self.system
+                && let Some(id) = system.select_named(query, &[name])
+            {
+                return Some(id);
+            }
+            // The CSS parser retains system-ui in the name list. Keep the UI
+            // default instead of picking an Arial alias later in the stack.
+            if name.eq_ignore_ascii_case("system-ui") {
+                return None;
+            }
+            let (regular, bold) = if name.eq_ignore_ascii_case("Open Sans") {
+                (OPEN_SANS, OPEN_SANS_BOLD)
+            } else if ["Arial", "Helvetica", "Liberation Sans", "Verdana"]
+                .iter()
+                .any(|alias| name.eq_ignore_ascii_case(alias))
+            {
+                (LIBERATION_SANS, LIBERATION_SANS_BOLD)
+            } else {
+                continue;
+            };
+            let id = if query.weight >= 600 { bold } else { regular };
+            if self.face(id).is_some() {
+                return Some(id);
             }
         }
         None
@@ -1273,8 +1302,13 @@ impl FontContext {
         if let Some(base) = self.synthetic_base(font) {
             return base;
         }
-        let i = usize::from(font.0);
-        if i < self.faces.len() { i } else { 0 }
+        match font {
+            FontId(i) if (LIBERATION_SANS.0..FIRST_DYNAMIC_FONT_ID).contains(&i) => {
+                usize::from(i - 2)
+            }
+            FontId(i @ 0..=3) => usize::from(i),
+            _ => 0,
+        }
     }
 
     /// `(byte offset, face)` runs of `text`. Empty or one entry on `font` when no fallback is
@@ -1300,7 +1334,7 @@ impl FontContext {
         }
         // The real faces in id order, without the one a synthetic bold is made from.
         let skip = self.synthetic_base(font);
-        let bundled = (0..self.faces.len())
+        let bundled = (0..4usize)
             .filter(move |&i| Some(i) != skip)
             .filter_map(|i| u16::try_from(i).ok());
         match &self.system {
@@ -1593,14 +1627,14 @@ fn is_neutral(c: char) -> bool {
         )
 }
 
-// These slots are shared only by the four immutable faces in with_bundled_fonts.
+// These slots are shared only by the immutable faces in with_bundled_fonts.
 // The first 128 glyphs cover the ASCII repertoire of each bundled face. Cache
 // y-down coordinates in font units so neither size nor synthetic weight adds keys.
 const BUNDLED_GLYPHS: usize = 128;
 const MAX_CACHED_COMMANDS: usize = 64;
 type OutlineSlot = OnceLock<Option<Box<[PathCmd]>>>;
-static OUTLINES: [[OutlineSlot; BUNDLED_GLYPHS]; 4] =
-    [const { [const { OnceLock::new() }; BUNDLED_GLYPHS] }; 4];
+static OUTLINES: [[OutlineSlot; BUNDLED_GLYPHS]; BUNDLED.len()] =
+    [const { [const { OnceLock::new() }; BUNDLED_GLYPHS] }; BUNDLED.len()];
 
 impl Face {
     fn draw_outline(&self, glyph_id: u16, scale: f32) -> Option<GlyphOutline> {
@@ -2002,7 +2036,7 @@ mod tests {
     #[test]
     fn faces_load_and_select() {
         let ctx = FontContext::with_bundled_fonts();
-        assert_eq!(ctx.faces.len(), 4);
+        assert_eq!(ctx.faces.len(), BUNDLED.len());
         assert_eq!(ctx.select(&q(Family::SansSerif, 400, false)), FontId(0));
         assert_eq!(ctx.select(&q(Family::SansSerif, 700, false)), FontId(1));
         assert_eq!(ctx.select(&q(Family::SansSerif, 600, false)), FontId(1));
@@ -2049,7 +2083,8 @@ mod tests {
     fn bundled_paths_match_direct_drawing_at_every_cached_id_and_the_boundary() {
         let ctx = FontContext::with_bundled_fonts();
         for (index, face) in ctx.faces.iter().enumerate() {
-            let id = FontId(index as u16);
+            let id = BUNDLED[index].0;
+            assert_eq!(ctx.face_index(id), index);
             for glyph in 0..=BUNDLED_GLYPHS as u16 {
                 for size in [11.375, 0.0, 37.125, f32::NAN] {
                     let direct = face.draw_outline(glyph, sanitize_size(size) / face.units_per_em);

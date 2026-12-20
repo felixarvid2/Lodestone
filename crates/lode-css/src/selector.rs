@@ -6,7 +6,7 @@
 //! combinators, selector lists, and these pseudo-classes:
 //!
 //! - `:lang()` with a list of language ranges (Selectors 4 §3.3): see below.
-//! - structural: `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
+//! - structural: `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
 //!   `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`,
 //!   `:nth-of-type()`, `:nth-last-of-type()` with the CSS Syntax `an+b` microsyntax
 //!   (`odd`, `even`, `-n+3`, `+5`, `2n - 1`, ...). `:nth-child()` and `:nth-last-child()`
@@ -251,6 +251,8 @@ pub(crate) enum Logical {
 /// `:visited`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum State {
+    /// No element or non-empty text children (including whitespace).
+    Empty,
     Defined,
     Modal,
     PopoverOpen,
@@ -479,6 +481,7 @@ fn parse_compound(
                             c.scope = 1;
                             None
                         }
+                        "empty" => Some(Pseudo::State(State::Empty)),
                         "first-child" => Some(Pseudo::Nth(Nth::single(false, false))),
                         "last-child" => Some(Pseudo::Nth(Nth::single(true, false))),
                         "only-child" => Some(Pseudo::Only { of_type: false }),
@@ -821,8 +824,10 @@ pub(crate) struct Features {
     pub global: bool,
     /// Tag names of the anchors of `:has()` (all tagged, with descendant/child arguments).
     pub has_tags: std::collections::HashSet<String>,
-    /// `:placeholder-shown`: the text inside a control matters.
+    /// `:empty` or `:placeholder-shown` can change on a text-only edit.
     pub text: bool,
+    /// `:empty` to the left of a sibling combinator or in the filter of an nth selector.
+    pub empty_sibling: bool,
     /// Some declaration value contains an `attr()`: a change of any attribute can change the
     /// element's own style.
     pub attr: bool,
@@ -896,7 +901,20 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
                 let t = c.tag.as_deref().or(tag);
                 args.iter().for_each(|a| scan_complex(a, pos, t, f));
             }
+            Pseudo::State(State::Empty) => {
+                f.text = true;
+                f.empty_sibling |= matches!(pos, Pos::Sib | Pos::Both);
+            }
             Pseudo::Has(rels) => {
+                // A text-only edit can affect the anchor through a relative
+                // selector too. Its other dependencies are covered below.
+                if !f.text {
+                    let mut inner = Features::default();
+                    for rel in rels {
+                        scan_complex(&rel.parts, Pos::Own, None, &mut inner);
+                    }
+                    f.text = inner.text;
+                }
                 let simple = rels.iter().all(|r| {
                     matches!(r.lead, Combinator::Descendant | Combinator::Child)
                         && r.parts.iter().skip(1).all(|p| {
@@ -1917,6 +1935,9 @@ impl AncestorFilter {
 #[derive(Debug, Default)]
 pub(crate) struct SiblingIndex {
     entries: Vec<[u32; 4]>,
+    // Precompute this during the same walk so repeated :empty tests never
+    // rescan a long sequence of comments or zero-length text nodes.
+    empty: Vec<bool>,
 }
 
 impl SiblingIndex {
@@ -1930,14 +1951,24 @@ impl SiblingIndex {
     /// tree keep all-zero entries.
     pub(crate) fn build_under(doc: &Document, top: NodeId) -> Self {
         let mut entries = vec![[0u32; 4]; doc.len()];
+        let mut empty = vec![false; doc.len()];
         let mut kids: Vec<(NodeId, &str)> = Vec::new();
         let mut order: Vec<usize> = Vec::new();
         for parent in doc.descendants(top) {
             kids.clear();
+            let mut has_text = false;
             for c in doc.children(parent) {
                 if let Some(d) = doc.element(c) {
                     kids.push((c, d.name.as_str()));
+                } else if matches!(doc.node(c).data(), lode_dom::NodeData::Text(t) if !t.is_empty())
+                {
+                    has_text = true;
                 }
+            }
+            // Text-only and empty nodes need no sibling positions or sort.
+            if kids.is_empty() {
+                empty[parent.index()] = !has_text;
+                continue;
             }
             let n = kids.len();
             let total = u32::try_from(n).unwrap_or(u32::MAX);
@@ -1970,7 +2001,7 @@ impl SiblingIndex {
                 i = j;
             }
         }
-        SiblingIndex { entries }
+        SiblingIndex { entries, empty }
     }
 
     fn get(&self, node: NodeId) -> [u32; 4] {
@@ -2293,6 +2324,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
             el.doc.layer(el.node),
             Some(lode_dom::Layer::Auto | lode_dom::Layer::Manual)
         ),
+        Pseudo::State(State::Empty) => el.sibling_index.empty[el.node.index()],
         Pseudo::State(State::Defined) => el.doc.is_defined(el.node),
         Pseudo::State(State::Hover) => el.doc.in_chain_of(el.node, el.doc.hover()),
         Pseudo::State(State::Active) => el.doc.in_chain_of(el.node, el.doc.active()),

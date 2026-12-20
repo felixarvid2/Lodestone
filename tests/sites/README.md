@@ -53,9 +53,14 @@ and passes every applicable check. This provisional per-page threshold is
 separate from the M5 goal of 80 usable pages. The initial run on 20 December
 2026 passed 65 pages on functional checks and 15 on both measures. After fixing
 scripted checkbox activation and document height for overflowing pages, all 100
-pass the applicable functional checks and 23 meet the visual threshold as well.
-The inputs and all 100 similarity scores are unchanged. Manual usability and
-full application workflows remain unmeasured.
+passed the applicable functional checks and 23 met the visual threshold as well.
+
+Bundled Liberation Sans and Open Sans, corrected list margins and alignment,
+and support for `:empty` raised the combined result to **82 of 100**.
+All 100 pages still pass the functional checks. Mean similarity increased
+from 68.06 to 87.94 on the same inputs. Scores rose on 80 pages and stayed
+unchanged on 20. This meets the automated target. Manual usability and full
+application workflows remain unmeasured.
 
 | Check | Baseline pass count | What is exercised |
 | --- | ---: | --- |

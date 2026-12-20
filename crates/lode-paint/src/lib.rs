@@ -7592,7 +7592,17 @@ pub fn rasterize_viewport(
     scale: f32,
     scroll: Point,
 ) -> Image {
-    rasterize_inner(list, None, fonts, width, height, scale, scroll).0
+    rasterize_inner(
+        list,
+        None,
+        fonts,
+        width,
+        height,
+        scale,
+        scroll,
+        &RasterScope::FRAME,
+    )
+    .0
 }
 
 /// [`rasterize_viewport`] using a prebuilt [`DisplayIndex`] of `list`, so the cost scales with the
@@ -7608,7 +7618,17 @@ pub fn rasterize_viewport_indexed(
     scroll: Point,
 ) -> Image {
     let index = (index.item_count() == list.items.len()).then_some(index);
-    rasterize_inner(list, index, fonts, width, height, scale, scroll).0
+    rasterize_inner(
+        list,
+        index,
+        fonts,
+        width,
+        height,
+        scale,
+        scroll,
+        &RasterScope::FRAME,
+    )
+    .0
 }
 
 /// Like [`rasterize_viewport_indexed`] (`index` is `Some`) or [`rasterize_viewport`] (`None`),
@@ -7624,7 +7644,66 @@ pub fn rasterize_viewport_counted(
     scroll: Point,
 ) -> (Image, usize) {
     let index = index.filter(|ix| ix.item_count() == list.items.len());
-    rasterize_inner(list, index, fonts, width, height, scale, scroll)
+    rasterize_inner(
+        list,
+        index,
+        fonts,
+        width,
+        height,
+        scale,
+        scroll,
+        &RasterScope::FRAME,
+    )
+}
+
+/// Which part of a display list a raster paints, and onto what: see [`rasterize_layer`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RasterScope {
+    /// The items painted, as a range of indices into [`DisplayList::items`] (clamped to the
+    /// list). Items outside it are skipped, so a range must start and end outside any group: a
+    /// compositor layer, as `lode-gpu` plans them.
+    pub items: std::ops::Range<usize>,
+    /// Paint opaque white and [`DisplayList::background`] first, as a frame does. Without it
+    /// the surface starts transparent.
+    pub background: bool,
+    /// Return premultiplied RGBA (what a compositor blends with `One, OneMinusSrcAlpha`) instead
+    /// of straight RGBA. The bytes are the same for opaque pixels.
+    pub premultiplied: bool,
+    /// Where the surface's top-left is relative to the viewport's, in CSS px: `position: fixed`
+    /// groups and `background-attachment: fixed` layers are placed in the viewport, which is
+    /// the surface itself in a frame (`(0, 0)`). A compositor painting a margin around the
+    /// viewport passes minus the margin. Non-finite components count as 0.
+    pub canvas_offset: Point,
+}
+
+impl RasterScope {
+    /// A whole frame: every item, on the opaque background, straight RGBA.
+    pub const FRAME: RasterScope = RasterScope {
+        items: 0..usize::MAX,
+        background: true,
+        premultiplied: false,
+        canvas_offset: Point { x: 0.0, y: 0.0 },
+    };
+}
+
+/// Rasterizes part of `list` (`scope`) into a `width` x `height` device-pixel image whose
+/// top-left is the document point `scroll` (CSS px), like [`rasterize_viewport_indexed`]. With
+/// `scope` [`RasterScope::FRAME`] the image is byte-identical to that call; a compositor uses a
+/// range of items and a transparent, premultiplied surface for each of its layers and tiles.
+/// `index` is used when it was built for `list` and ignored otherwise.
+#[allow(clippy::too_many_arguments)]
+pub fn rasterize_layer(
+    list: &DisplayList,
+    index: Option<&DisplayIndex>,
+    fonts: &lode_text::FontContext,
+    width: u32,
+    height: u32,
+    scale: f32,
+    scroll: Point,
+    scope: &RasterScope,
+) -> Image {
+    let index = index.filter(|ix| ix.item_count() == list.items.len());
+    rasterize_inner(list, index, fonts, width, height, scale, scroll, scope).0
 }
 
 /// What a fixed group of [`rasterize_inner`] hides while it is open.
@@ -7635,6 +7714,7 @@ struct FixedOuter {
     clips: Vec<ClipEntry>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rasterize_inner(
     list: &DisplayList,
     index: Option<&DisplayIndex>,
@@ -7643,6 +7723,7 @@ fn rasterize_inner(
     height: u32,
     scale: f32,
     scroll: Point,
+    scope: &RasterScope,
 ) -> (Image, usize) {
     let (w, h) = (
         width.clamp(1, MAX_DIMENSION),
@@ -7659,9 +7740,12 @@ fn rasterize_inner(
             return (blank, 0);
         }
     };
-    pm.fill(tiny_skia::Color::WHITE);
+    if scope.background {
+        pm.fill(tiny_skia::Color::WHITE);
+    }
     let bg = list.background;
-    if !bg.is_transparent()
+    if scope.background
+        && !bg.is_transparent()
         && let Some(full) =
             tiny_skia::Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32)
     {
@@ -7675,6 +7759,10 @@ fn rasterize_inner(
     let mut sx = if scroll.x.is_finite() { scroll.x } else { 0.0 };
     let mut sy = if scroll.y.is_finite() { scroll.y } else { 0.0 };
     let ts = Transform::from_scale(scale, scale).pre_translate(-sx, -sy);
+    // The surface's origin relative to the viewport's (CSS px): the viewport is scrolled to
+    // `(sx - ox, sy - oy)`. Fixed groups and fixed backgrounds are placed in the viewport.
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let (cox, coy) = (finite(scope.canvas_offset.x), finite(scope.canvas_offset.y));
     // Visible region in document CSS px.
     let (mut vx0, mut vy0) = (sx, sy);
     let (mut vx1, mut vy1) = (
@@ -7691,10 +7779,15 @@ fn rasterize_inner(
     // The scroll, transform, visible region and clips outside each open fixed group.
     let mut fixed: Vec<FixedOuter> = Vec::new();
 
+    let range = scope.items.start.min(list.items.len())..scope.items.end.min(list.items.len());
     let visible = index.map(|ix| ix.query(qy0, qy1).items);
     let items: Box<dyn Iterator<Item = &DisplayItem>> = match &visible {
-        Some(v) => Box::new(v.iter().map(|&i| &list.items[i as usize])),
-        None => Box::new(list.items.iter()),
+        Some(v) => Box::new(
+            v.iter()
+                .filter(|&&i| range.contains(&(i as usize)))
+                .map(|&i| &list.items[i as usize]),
+        ),
+        None => Box::new(list.items[range.clone()].iter()),
     };
     let mut items_visited = 0usize;
     for item in items {
@@ -7748,9 +7841,10 @@ fn rasterize_inner(
                     view: [vx0, vy0, vx1, vy1],
                     clips: std::mem::take(&mut clips.entries),
                 });
-                (vx0, vy0, vx1, vy1) = (vx0 - sx, vy0 - sy, vx1 - sx, vy1 - sy);
-                (sx, sy) = (0.0, 0.0);
-                base_ts = Transform::from_scale(scale, scale);
+                let (vsx, vsy) = (sx - cox, sy - coy);
+                (vx0, vy0, vx1, vy1) = (vx0 - vsx, vy0 - vsy, vx1 - vsx, vy1 - vsy);
+                (sx, sy) = (cox, coy);
+                base_ts = Transform::from_scale(scale, scale).pre_translate(-cox, -coy);
                 continue;
             }
             DisplayItem::PopFixed => {
@@ -8055,7 +8149,13 @@ fn rasterize_inner(
                 // A fixed layer's tile is in viewport coordinates: the page scroll moves it back
                 // to the viewport.
                 let tile = if *fixed {
-                    moved(*tile, Point { x: sx, y: sy })
+                    moved(
+                        *tile,
+                        Point {
+                            x: sx - cox,
+                            y: sy - coy,
+                        },
+                    )
                 } else {
                     *tile
                 };
@@ -8253,8 +8353,14 @@ fn rasterize_inner(
                 }
                 let (tile, shape) = if *fixed {
                     (
-                        moved(*tile, Point { x: sx, y: sy }),
-                        shape.translated(sx, sy),
+                        moved(
+                            *tile,
+                            Point {
+                                x: sx - cox,
+                                y: sy - coy,
+                            },
+                        ),
+                        shape.translated(sx - cox, sy - coy),
                     )
                 } else {
                     (*tile, *shape)
@@ -8511,10 +8617,15 @@ fn rasterize_inner(
     // Demultiply in place: the old copy pushed every pixel into a second buffer, which held
     // two full frames at once and cost more than the painting in debug builds.
     let (width, height) = (pm.width(), pm.height());
+    let rgba = if scope.premultiplied {
+        pm.take()
+    } else {
+        pm.take_demultiplied()
+    };
     let image = Image {
         width,
         height,
-        rgba: pm.take_demultiplied(),
+        rgba,
     };
     (image, items_visited)
 }
@@ -12818,6 +12929,8 @@ mod clip_path_tests;
 #[cfg(test)]
 mod mask_tests;
 
+#[cfg(test)]
+mod layer_tests;
 #[cfg(test)]
 mod snap_tests;
 

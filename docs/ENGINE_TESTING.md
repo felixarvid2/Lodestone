@@ -7,7 +7,10 @@ Last updated: 2026-12-20
 - [Site corpus v1](../tests/sites/) (2026-12-20). CI replays 100 pages from 14 hosts
   with scripting enabled. Fixes for checkbox activation and viewport scrolling raised
   functional passes from 65 to 100. Pages passing both functional checks and the visual
-  threshold rose from 15 to 23 without changes to the similarity scores. See the [per-page
+  threshold rose from 15 to 23 without changes to the similarity scores. Named bundled
+  fonts, HTML alignment hints, nested list margins and `:empty` then raised that count
+  to **82/100**. Mean similarity went from 68.06 to 87.94, with no page scoring lower.
+  The archives, Chromium references, checks and threshold are unchanged. See the [per-page
   results](https://felixarvid2.github.io/Lodestone/#sites) for the latest run on main.
 - Module loading, part 32 (2026-12-19). Five groups passed with Chromium 156.0.8078.79
   and Lodestone using the same files in `tests/compat/modules/`. Run
@@ -759,7 +762,7 @@ earlier allocation's fresh id and not being offered; they matter only when the k
 equals the new one but not bit for bit). The 21 demo pages and the hello fixture render
 byte-identically (44 PNGs, `--png` and `--full-page --png`); `lode-fuzz relayout --iterations
 3000` passes for seeds 1, 2 and 3, and `lode-fuzz restyle --iterations 3000 --seed 1` passes.
-`:empty`, `:dir()` and `:visited` are not implemented, so they have no test here. Not tried:
+At the time of this measurement, `:empty`, `:dir()` and `:visited` were unimplemented. Not tried:
 sharing the style allocation itself instead of copying it (would save most of the 17.7M, but
 layout's caches compare styles by pointer).
 

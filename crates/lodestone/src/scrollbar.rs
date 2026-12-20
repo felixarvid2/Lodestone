@@ -182,6 +182,17 @@ pub(crate) fn offset_for(start: f32, track_len: f32, thumb_len: f32, inset: f32,
 }
 
 impl Bar {
+    /// How far the thumb moves per px of scrolling (0 when the box cannot scroll).
+    pub(crate) fn travel_ratio(&self) -> f32 {
+        let free =
+            (self.track_len() - 2.0 * inset_of(self.thickness()) - self.thumb_len()).max(0.0);
+        if self.max > 0.0 && self.max.is_finite() {
+            free / self.max
+        } else {
+            0.0
+        }
+    }
+
     fn track_len(&self) -> f32 {
         if self.vertical {
             self.track.height
@@ -442,12 +453,16 @@ impl Page {
     /// `scroll_y`. The culling index is not rebuilt.
     pub(crate) fn set_bars(&mut self, scroll_y: f32) {
         let keep = self.display_list.items.len().saturating_sub(self.bar_items);
-        self.display_list.items.truncate(keep);
         self.bars = self.compute_bars(scroll_y);
-        for b in &self.bars {
-            b.items(&mut self.display_list.items);
+        if self.bar_items == 0 && self.bars.is_empty() {
+            return;
         }
-        self.bar_items = self.display_list.items.len() - keep;
+        let list = std::sync::Arc::make_mut(&mut self.display_list);
+        list.items.truncate(keep);
+        for b in &self.bars {
+            b.items(&mut list.items);
+        }
+        self.bar_items = list.items.len() - keep;
     }
 
     /// The viewport scrolled: moves the viewport bar (a no-op without scrollbars).

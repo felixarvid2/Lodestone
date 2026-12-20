@@ -10,6 +10,7 @@
 
 mod bench;
 mod cli;
+mod gpu;
 mod timings;
 mod window;
 
