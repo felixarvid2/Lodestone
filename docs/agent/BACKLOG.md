@@ -4536,10 +4536,18 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   a forced break at the start or end is ignored. Tests in `lode-css/tests/multicol.rs`,
   `lode-css/src/computed_value.rs`, `lode-layout/src/tests/multicol.rs` and
   `lodestone/tests/multicol.rs`.
-- [ ] (after: col-breaks) Avoiding column breaks: `avoid`, `avoid-column` and `break-inside`
+- [x] (after: col-breaks) Avoiding column breaks: `avoid`, `avoid-column` and `break-inside`
   `break-before` / `break-after: avoid | avoid-column` and `break-inside: avoid | avoid-column`
   are honoured when columns are filled and balanced. Layout tests for an unbreakable box moved to
   the next column.
+  Done: `break-before` / `break-after` `avoid` and `avoid-column`, and `break-inside` `avoid`
+  and `avoid-column`, mark break opportunities avoided (also from a nested subtree's
+  `break-after` / `break-inside`); filling a column picks the latest non-avoided fitting
+  opportunity while one exists, so a box that fits a column moves whole to the next one, and
+  balancing requires no avoided break; an avoided one is taken only when none fits (a box
+  taller than a column is still cut), and a forced break wins over avoid. `page`,
+  `avoid-page`, `region`, `avoid-region` and `orphans` / `widows` still have no effect on
+  screen. Tests in `lode-layout/src/tests/multicol.rs`.
 - [ ] `backface-visibility: visible | hidden`
   A box whose accumulated 3D transform (with `perspective`) faces away from the viewer is not
   painted under `hidden`. Pixel tests for a card flipped with `rotateY(180deg)` with each value.

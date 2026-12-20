@@ -2,7 +2,9 @@
 //! opportunities, forced column breaks, sliced boxes, overflow columns, rules and hostile
 //! input.
 
-use lode_css::{BorderStyle, BreakBetween, Color, ColumnFill, ComputedStyle, Gap, Overflow};
+use lode_css::{
+    BorderStyle, BreakBetween, BreakInside, Color, ColumnFill, ComputedStyle, Gap, Overflow,
+};
 
 use super::*;
 use crate::multicol::{MAX_COLUMNS, resolve_columns};
@@ -895,4 +897,239 @@ fn forced_breaks_beyond_the_column_cap_stay_bounded() {
     assert!(h.is_finite());
     let cols = column_boxes(&t, c).len();
     assert!((1..=crate::multicol::MAX_COLUMNS).contains(&cols), "{cols}");
+}
+
+/// A block with the given `break-inside`.
+fn unbreakable(d: &mut Doc, parent: NodeId, inside: BreakInside) -> NodeId {
+    d.el(
+        parent,
+        "div",
+        ComputedStyle {
+            break_inside: inside,
+            ..block()
+        },
+    )
+}
+
+#[test]
+fn avoid_before_and_after_move_the_box_to_the_next_column() {
+    for v in [BreakBetween::Avoid, BreakBetween::AvoidColumn] {
+        // Fixed height 55, `column-fill: auto`: all three blocks fit in one column, but the
+        // avoided opportunity before the third is skipped: the second and third move together
+        // to column 1 instead of breaking before the third.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| {
+            s.column_count = Some(2);
+            s.height = LPA::Px(55.0);
+            s.column_fill = ColumnFill::Auto;
+        });
+        let a = broken(&mut d, c, 30.0, BreakBetween::Auto, BreakBetween::Auto);
+        let x = broken(&mut d, c, 20.0, BreakBetween::Auto, BreakBetween::Auto);
+        let b = broken(&mut d, c, 20.0, v, BreakBetween::Auto);
+        let t = d.layout();
+        assert_eq!(xy(&t, a), (0.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, x), (220.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, b), (220.0, 20.0), "{v:?}");
+        assert_eq!(get(&t, c).dimensions.content.height, 55.0);
+        assert_eq!(column_boxes(&t, c).len(), 2);
+
+        // `break-after` avoid on the second block has the same effect.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| {
+            s.column_count = Some(2);
+            s.height = LPA::Px(55.0);
+            s.column_fill = ColumnFill::Auto;
+        });
+        let a = broken(&mut d, c, 30.0, BreakBetween::Auto, BreakBetween::Auto);
+        let x = broken(&mut d, c, 20.0, BreakBetween::Auto, v);
+        let b = broken(&mut d, c, 20.0, BreakBetween::Auto, BreakBetween::Auto);
+        let t = d.layout();
+        assert_eq!(xy(&t, a), (0.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, x), (220.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, b), (220.0, 20.0), "{v:?}");
+        assert_eq!(get(&t, c).dimensions.content.height, 55.0);
+        assert_eq!(column_boxes(&t, c).len(), 2);
+    }
+}
+
+#[test]
+fn avoid_before_in_balanced_columns_keeps_the_box_with_its_predecessor() {
+    for v in [BreakBetween::Avoid, BreakBetween::AvoidColumn] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| s.column_count = Some(2));
+        let a = broken(&mut d, c, 20.0, BreakBetween::Auto, BreakBetween::Auto);
+        let x = broken(&mut d, c, 20.0, BreakBetween::Auto, BreakBetween::Auto);
+        let b = broken(&mut d, c, 20.0, v, BreakBetween::Auto);
+        let t = d.layout();
+        // Three 20px blocks balanced over two columns: without avoid the break would be
+        // before the third (two in column 0); avoiding it breaks before the second instead.
+        assert_eq!(xy(&t, a), (0.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, x), (220.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, b), (220.0, 20.0), "{v:?}");
+        assert_eq!(get(&t, c).dimensions.content.height, 40.0);
+        assert_eq!(column_boxes(&t, c).len(), 2);
+    }
+}
+
+#[test]
+fn break_inside_avoid_moves_the_box_to_the_next_column() {
+    for v in [BreakInside::Avoid, BreakInside::AvoidColumn] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| s.column_count = Some(2));
+        let a = blocks(&mut d, c, 1, 20.0);
+        let wrap = unbreakable(&mut d, c, v);
+        let inner = blocks(&mut d, wrap, 2, 20.0);
+        let z = blocks(&mut d, c, 1, 20.0);
+        let t = d.layout();
+        // The wrapper fits whole in a column, so the 60px balance moves it (with its
+        // predecessor) to column 0 and the last block to column 1 rather than cutting it.
+        assert_eq!(xy(&t, a[0]), (0.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, inner[0]), (0.0, 20.0), "{v:?}");
+        assert_eq!(xy(&t, inner[1]), (0.0, 40.0), "{v:?}");
+        assert_eq!(xy(&t, z[0]), (220.0, 0.0), "{v:?}");
+        assert_eq!(frags(&t, wrap).len(), 1, "{v:?}");
+        assert_eq!(get(&t, c).dimensions.content.height, 60.0);
+        assert_eq!(column_boxes(&t, c).len(), 2);
+    }
+}
+
+#[test]
+fn a_taller_avoided_break_inside_box_is_still_cut() {
+    for v in [BreakInside::Avoid, BreakInside::AvoidColumn] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| {
+            s.column_count = Some(2);
+            s.height = LPA::Px(100.0);
+            s.column_fill = ColumnFill::Auto;
+        });
+        let wrap = unbreakable(&mut d, c, v);
+        let inner = blocks(&mut d, wrap, 2, 60.0);
+        let t = d.layout();
+        // The box is taller than a column, so avoid cannot be honoured: it is cut at 60px.
+        assert_eq!(frags(&t, wrap).len(), 2, "{v:?}");
+        assert_eq!(xy(&t, inner[0]), (0.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, inner[1]), (220.0, 0.0), "{v:?}");
+        assert_eq!(get(&t, c).dimensions.content.height, 100.0);
+        assert_eq!(column_boxes(&t, c).len(), 2);
+    }
+}
+
+#[test]
+fn a_forced_break_wins_over_avoid() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.column_count = Some(2);
+        s.height = LPA::Px(55.0);
+        s.column_fill = ColumnFill::Auto;
+    });
+    let a = broken(&mut d, c, 30.0, BreakBetween::Auto, BreakBetween::Auto);
+    let x = broken(&mut d, c, 20.0, BreakBetween::Auto, BreakBetween::Avoid);
+    let b = broken(&mut d, c, 20.0, BreakBetween::Column, BreakBetween::Auto);
+    let t = d.layout();
+    // `break-after: avoid` on the second block conflicts with `break-before: column` on the
+    // third: the forced break is taken.
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, x), (0.0, 30.0));
+    assert_eq!(xy(&t, b), (220.0, 0.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 55.0);
+}
+
+#[test]
+fn avoid_after_in_a_nested_subtree_applies_to_the_next_sibling() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.column_count = Some(2);
+        s.height = LPA::Px(55.0);
+        s.column_fill = ColumnFill::Auto;
+    });
+    let wrap = d.el(c, "div", block());
+    let a = d.el(wrap, "div", sized(30.0));
+    let x = broken(&mut d, wrap, 20.0, BreakBetween::Auto, BreakBetween::Avoid);
+    let b = broken(&mut d, c, 20.0, BreakBetween::Auto, BreakBetween::Auto);
+    let t = d.layout();
+    // The wrapper's last child has `break-after: avoid`, so the break before the next
+    // sibling outside the wrapper is avoided too.
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, x), (220.0, 0.0));
+    assert_eq!(xy(&t, b), (220.0, 20.0));
+    assert_eq!(frags(&t, wrap).len(), 2);
+    assert_eq!(get(&t, c).dimensions.content.height, 55.0);
+}
+
+#[test]
+fn avoid_page_and_region_do_not_avoid_column_breaks() {
+    for v in [
+        BreakBetween::AvoidPage,
+        BreakBetween::AvoidRegion,
+        BreakBetween::Page,
+        BreakBetween::Region,
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| {
+            s.column_count = Some(2);
+            s.height = LPA::Px(55.0);
+            s.column_fill = ColumnFill::Auto;
+        });
+        let a = broken(&mut d, c, 30.0, BreakBetween::Auto, BreakBetween::Auto);
+        let x = broken(&mut d, c, 20.0, BreakBetween::Auto, BreakBetween::Auto);
+        let b = broken(&mut d, c, 20.0, v, BreakBetween::Auto);
+        let t = d.layout();
+        assert_eq!(xy(&t, a), (0.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, x), (0.0, 30.0), "{v:?}");
+        assert_eq!(xy(&t, b), (220.0, 0.0), "{v:?}");
+    }
+    for v in [
+        BreakInside::AvoidPage,
+        BreakInside::AvoidRegion,
+        BreakInside::Auto,
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| s.column_count = Some(2));
+        let a = blocks(&mut d, c, 1, 20.0);
+        let wrap = unbreakable(&mut d, c, v);
+        let inner = blocks(&mut d, wrap, 2, 20.0);
+        let z = blocks(&mut d, c, 1, 20.0);
+        let t = d.layout();
+        // Not a column avoidance: the box is cut inside at the 40px balance.
+        assert_eq!(frags(&t, wrap).len(), 2, "{v:?}");
+        assert_eq!(xy(&t, a[0]), (0.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, inner[0]), (0.0, 20.0), "{v:?}");
+        assert_eq!(xy(&t, inner[1]), (220.0, 0.0), "{v:?}");
+        assert_eq!(xy(&t, z[0]), (220.0, 20.0), "{v:?}");
+        assert_eq!(get(&t, c).dimensions.content.height, 40.0);
+    }
+}
+
+#[test]
+fn break_inside_avoid_keeps_a_text_block_whole_in_balanced_columns() {
+    for v in [BreakInside::Avoid, BreakInside::AvoidColumn] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| {
+            s.column_count = Some(2);
+            s.width = LPA::Px(200.0);
+            s.column_gap = Gap::Size(LP::Px(0.0));
+        });
+        let p = unbreakable(&mut d, c, v);
+        let words = "wwww ".repeat(12);
+        d.text(p, &words);
+        let t = d.layout();
+        // The block is six 19.2px lines tall (115.2px). Avoid keeps it in one column;
+        // without avoid the balance would cut it between lines into two 57.6px columns.
+        assert_eq!(frags(&t, p).len(), 1, "{v:?}");
+        let cols = column_boxes(&t, c);
+        assert_eq!(cols.len(), 1, "{v:?}");
+        assert_eq!(get(&t, p).lines.len(), 6, "{v:?}");
+        assert!(approx(get(&t, c).dimensions.content.height, 6.0 * 19.2));
+        assert!(approx(cols[0].dimensions.content.x, 0.0));
+    }
 }
