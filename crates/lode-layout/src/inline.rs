@@ -2804,6 +2804,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 upright: crate::vertical::upright_glyphs(text, &glyphs, style.text_orientation),
                 center: 0.0,
             });
+            let (stroke_width, stroke_color) = style.used_text_stroke();
             let mut fragment = TextFragment {
                 node: *node,
                 text: std::sync::Arc::from(text),
@@ -2813,13 +2814,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 } else {
                     f.size
                 },
-                color: style.color,
+                color: style.text_fill_color(),
+                stroke_width,
+                stroke_color,
                 font_palette: style.font_palette_resolved.clone(),
                 origin: Point { x: pen, y: base },
                 glyphs: glyphs.into_shared(),
                 width,
                 decorations,
-                shadows: style.text_shadow.clone(),
+                shadows: crate::fragment_shadows(style),
                 opacity: style.opacity.clamp(0.0, 1.0),
                 visible: style.visibility == lode_css::Visibility::Visible,
                 hittable: style.pointer_events == lode_css::PointerEvents::Auto,

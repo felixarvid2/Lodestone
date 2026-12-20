@@ -240,7 +240,16 @@ pub struct TextFragment {
     pub text: std::sync::Arc<str>,
     pub font: FontId,
     pub font_size: f32,
+    /// The colour of the fragment's glyph fill: `color`, unless `-webkit-text-fill-color`
+    /// overrides it (`ComputedStyle::text_fill_color`). Decorations, emphasis marks and
+    /// `text-shadow` keep their own colours (a `currentcolor` shadow resolves to `color`).
     pub color: Color,
+    /// `-webkit-text-stroke-width` in px (`0` is no stroke), clamped to
+    /// [`lode_css::MAX_TEXT_STROKE_WIDTH`]. The stroke is painted around the glyph outlines; it
+    /// never changes line boxes or advances.
+    pub stroke_width: f32,
+    /// The resolved `-webkit-text-stroke-color` (`color` when it is `currentcolor`).
+    pub stroke_color: Color,
     /// The font palette that applies to this fragment's text: `font-palette` resolved against
     /// the matching `@font-palette-values` rule (CSS Fonts 4 §7.4). The painter draws COLR v0
     /// colour glyph layers with it; the default is the `normal` palette.
@@ -290,6 +299,23 @@ pub struct TextFragment {
     /// How the fragment is painted when it is in a vertical writing mode (`None` for horizontal
     /// text).
     pub vertical: Option<VerticalText>,
+}
+
+/// `text-shadow` layers for a fragment whose glyph fill colour is `style.text_fill_color()`: a
+/// `currentcolor` shadow resolves to `color` (the property), not to `-webkit-text-fill-color`.
+/// The style's vector is cloned unchanged when the fill colour is `color`.
+pub(crate) fn fragment_shadows(style: &lode_css::ComputedStyle) -> Vec<lode_css::TextShadow> {
+    if style.text_fill_color() == style.color {
+        return style.text_shadow.clone();
+    }
+    style
+        .text_shadow
+        .iter()
+        .map(|s| lode_css::TextShadow {
+            color: s.color.or(Some(style.color)),
+            ..*s
+        })
+        .collect()
 }
 
 /// How a text fragment of a vertical writing mode is painted (CSS Writing Modes 4 §5.1): each

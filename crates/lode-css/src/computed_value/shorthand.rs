@@ -259,6 +259,12 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
     ("text-emphasis", |s, _| {
         parts(s, &["text-emphasis-style", "text-emphasis-color"])
     }),
+    ("-webkit-text-stroke", |s, _| {
+        parts(
+            s,
+            &["-webkit-text-stroke-width", "-webkit-text-stroke-color"],
+        )
+    }),
     ("text-decoration", |s, _| {
         parts(
             s,

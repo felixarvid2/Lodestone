@@ -1563,6 +1563,16 @@ fn resolve_border_width(v: &Lp, ctx: &Ctx) -> f32 {
     }
 }
 
+/// `-webkit-text-stroke-width`: a non-negative length in px, clamped to the painted cap.
+fn resolve_text_stroke_width(v: &Lp, ctx: &Ctx) -> f32 {
+    let px = match v {
+        Lp::Len(l) => l.resolve(ctx),
+        Lp::Percent(_) => 0.0,
+        Lp::Calc(c) => calc_px(c, ctx, 0.0),
+    };
+    clamp_to(px, 0.0, crate::MAX_TEXT_STROKE_WIDTH)
+}
+
 /// A computed `contain-intrinsic-width` / `-height`: not inherited; a `calc()` below zero is 0.
 fn contain_intrinsic(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
@@ -2551,6 +2561,23 @@ fn compute_element_into(
         Act::Inherit => parent.text_emphasis_position,
         Act::Value(Value::TextEmphasisPosition(v)) => *v,
         Act::Initial | Act::Value(_) => TextEmphasisPosition::default(),
+    };
+    s.webkit_text_stroke_width = match act(cascaded, Prop::WebkitTextStrokeWidth) {
+        Act::Inherit => parent.webkit_text_stroke_width,
+        Act::Value(Value::TextStrokeWidth(w)) => resolve_text_stroke_width(w, &ctx),
+        Act::Initial | Act::Value(_) => 0.0,
+    };
+    s.webkit_text_stroke_color = match act(cascaded, Prop::WebkitTextStrokeColor) {
+        Act::Inherit => parent.webkit_text_stroke_color,
+        Act::Value(Value::Color(ColorValue::Color(c))) => Some(*c),
+        Act::Value(Value::Color(c @ ColorValue::Deferred(_))) => Some(c.resolve(s.color, dark)),
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.webkit_text_fill_color = match act(cascaded, Prop::WebkitTextFillColor) {
+        Act::Inherit => parent.webkit_text_fill_color,
+        Act::Value(Value::Color(ColorValue::Color(c))) => Some(*c),
+        Act::Value(Value::Color(c @ ColorValue::Deferred(_))) => Some(c.resolve(s.color, dark)),
+        Act::Initial | Act::Value(_) => None,
     };
     s.text_decoration_style = match act(cascaded, Prop::TextDecorationStyle) {
         Act::Inherit => parent.text_decoration_style,

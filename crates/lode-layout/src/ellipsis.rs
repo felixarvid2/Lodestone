@@ -121,12 +121,15 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
     for a in atomics.iter_mut() {
         a.before_fragment = a.before_fragment.min(fragments.len());
     }
+    let (stroke_width, stroke_color) = style.used_text_stroke();
     fragments.push(TextFragment {
         node,
         text: "\u{2026}".into(),
         font,
         font_size: size,
-        color: style.color,
+        color: style.text_fill_color(),
+        stroke_width,
+        stroke_color,
         font_palette: style.font_palette_resolved.clone(),
         origin: Point {
             x: end,
@@ -135,7 +138,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         glyphs: run.glyphs.into(),
         width: run.width,
         decorations: Vec::new(),
-        shadows: style.text_shadow.clone(),
+        shadows: crate::fragment_shadows(style),
         opacity: 1.0,
         visible: style.visibility == lode_css::Visibility::Visible,
         hittable: style.pointer_events == lode_css::PointerEvents::Auto,
@@ -274,12 +277,15 @@ fn apply_ellipsis_rtl<T: TextSystem>(
     for a in atomics.iter_mut() {
         a.before_fragment = map[a.before_fragment.min(map.len() - 1)];
     }
+    let (stroke_width, stroke_color) = style.used_text_stroke();
     fragments.push(TextFragment {
         node,
         text: "\u{2026}".into(),
         font,
         font_size: size,
-        color: style.color,
+        color: style.text_fill_color(),
+        stroke_width,
+        stroke_color,
         font_palette: style.font_palette_resolved.clone(),
         origin: Point {
             x: finite(start - run.width),
@@ -288,7 +294,7 @@ fn apply_ellipsis_rtl<T: TextSystem>(
         glyphs: run.glyphs.into(),
         width: run.width,
         decorations: Vec::new(),
-        shadows: style.text_shadow.clone(),
+        shadows: crate::fragment_shadows(style),
         opacity: 1.0,
         visible: style.visibility == lode_css::Visibility::Visible,
         hittable: style.pointer_events == lode_css::PointerEvents::Auto,

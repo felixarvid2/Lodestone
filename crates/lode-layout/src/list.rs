@@ -212,12 +212,15 @@ pub(crate) fn place_marker<T: TextSystem>(
         MarkerSpec::Text(s) => {
             let shaped = text.shape(font, size, s);
             let width = non_negative(shaped.width);
+            let (stroke_width, stroke_color) = style.used_text_stroke();
             Some(ListMarker::Text(Box::new(TextFragment {
                 node: node?,
                 text: s.as_str().into(),
                 font,
                 font_size: size,
-                color: style.color,
+                color: style.text_fill_color(),
+                stroke_width,
+                stroke_color,
                 font_palette: style.font_palette_resolved.clone(),
                 origin: Point {
                     x: finite(if rtl { content_x } else { content_x - width }),
@@ -226,7 +229,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 glyphs: shaped.glyphs.into(),
                 width,
                 decorations: Vec::new(),
-                shadows: style.text_shadow.clone(),
+                shadows: crate::fragment_shadows(style),
                 opacity: 1.0,
                 visible: style.visibility == lode_css::Visibility::Visible,
                 hittable: style.pointer_events == lode_css::PointerEvents::Auto,

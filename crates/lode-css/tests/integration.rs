@@ -111,6 +111,8 @@ mod target;
 mod template_contents;
 #[path = "text_box.rs"]
 mod text_box;
+#[path = "text_stroke.rs"]
+mod text_stroke;
 #[path = "text_wrap.rs"]
 mod text_wrap;
 #[path = "writing_mode.rs"]

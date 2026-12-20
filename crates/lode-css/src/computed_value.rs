@@ -887,6 +887,13 @@ fn vertical_align(v: VerticalAlign) -> String {
 /// function that writes its resolved value. [`UsedValues`] is `Some` only for an element with a
 /// box of its own.
 pub static PROPERTIES: &[(&str, Serialize)] = &[
+    ("-webkit-text-fill-color", |s, _| color(s.text_fill_color())),
+    ("-webkit-text-stroke-color", |s, _| {
+        color(s.webkit_text_stroke_color.unwrap_or(s.color))
+    }),
+    ("-webkit-text-stroke-width", |s, _| {
+        px(s.webkit_text_stroke_width)
+    }),
     ("accent-color", |s, _| {
         s.accent_color.map_or_else(|| "auto".into(), color)
     }),
@@ -2070,6 +2077,9 @@ mod tests {
     fn defaults() {
         let s = ComputedStyle::default();
         for (name, want) in [
+            ("-webkit-text-fill-color", "rgb(0, 0, 0)"),
+            ("-webkit-text-stroke-color", "rgb(0, 0, 0)"),
+            ("-webkit-text-stroke-width", "0px"),
             ("accent-color", "auto"),
             ("anchor-name", "none"),
             ("anchor-scope", "none"),

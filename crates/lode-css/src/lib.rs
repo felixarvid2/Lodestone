@@ -56,6 +56,7 @@ mod selector;
 mod share_tests;
 mod sizes;
 mod supports;
+mod text_stroke;
 mod tokenizer;
 mod transform;
 mod transition;
@@ -119,6 +120,7 @@ pub use restyle::{
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use supports::css_supports;
+pub use text_stroke::MAX_TEXT_STROKE_WIDTH;
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
 use std::collections::{HashMap, HashSet};
@@ -3242,6 +3244,16 @@ pub struct ComputedStyle {
     pub text_emphasis_color: Option<Color>,
     /// Inherited. `text-emphasis-position`.
     pub text_emphasis_position: TextEmphasisPosition,
+    /// Inherited. `-webkit-text-stroke-width` in px (`0` is no stroke), clamped to
+    /// `0..=MAX_TEXT_STROKE_WIDTH`.
+    pub webkit_text_stroke_width: f32,
+    /// Inherited. `-webkit-text-stroke-color`; `None` is `currentcolor` (the element's own
+    /// `color`).
+    pub webkit_text_stroke_color: Option<Color>,
+    /// Inherited. `-webkit-text-fill-color`: the colour of the glyph fill; `None` is
+    /// `currentcolor` (the element's own `color`). Decorations, emphasis marks and `text-shadow`
+    /// keep using `color`.
+    pub webkit_text_fill_color: Option<Color>,
     /// The decorations in effect for this element's text: those of its ancestors (CSS Text
     /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
     /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
@@ -3729,6 +3741,9 @@ impl Default for ComputedStyle {
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
             text_emphasis_position: TextEmphasisPosition::default(),
+            webkit_text_stroke_width: 0.0,
+            webkit_text_stroke_color: None,
+            webkit_text_fill_color: None,
             text_decorations: Vec::new(),
             opacity: 1.0,
             zoom: Zoom::Factor(1.0),
@@ -3820,6 +3835,25 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// The colour glyphs are filled with: `-webkit-text-fill-color` when it is not
+    /// `currentcolor`, else `color`.
+    pub fn text_fill_color(&self) -> Color {
+        self.webkit_text_fill_color.unwrap_or(self.color)
+    }
+
+    /// `-webkit-text-stroke` as painted: the used width in px (clamped to
+    /// `0..=MAX_TEXT_STROKE_WIDTH`; a non-finite width is `0`) and the resolved colour (`color`
+    /// for `currentcolor`). A width of `0` draws no stroke.
+    pub fn used_text_stroke(&self) -> (f32, Color) {
+        let w = if self.webkit_text_stroke_width.is_finite() {
+            self.webkit_text_stroke_width
+                .clamp(0.0, MAX_TEXT_STROKE_WIDTH)
+        } else {
+            0.0
+        };
+        (w, self.webkit_text_stroke_color.unwrap_or(self.color))
+    }
+
     /// The outline ring as painted: its used width in px, style and colour, or `None` when it
     /// paints nothing. `outline-style: auto` is the focus ring: [`FOCUS_RING_WIDTH`] px in
     /// [`FOCUS_RING_COLOR`] drawn as a solid ring (so it follows `border-radius`), whatever
@@ -4019,6 +4053,9 @@ impl ComputedStyle {
             text_emphasis_style: parent.text_emphasis_style.clone(),
             text_emphasis_color: parent.text_emphasis_color,
             text_emphasis_position: parent.text_emphasis_position,
+            webkit_text_stroke_width: parent.webkit_text_stroke_width,
+            webkit_text_stroke_color: parent.webkit_text_stroke_color,
+            webkit_text_fill_color: parent.webkit_text_fill_color,
             ..ComputedStyle::default()
         }
     }

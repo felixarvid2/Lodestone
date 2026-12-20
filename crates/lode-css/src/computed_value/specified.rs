@@ -355,6 +355,31 @@ fn fonts_emphasis_and_decorations() {
     );
 }
 #[test]
+fn text_stroke_and_fill_serialize() {
+    check(
+        r#"color: blue; -webkit-text-fill-color: transparent; -webkit-text-stroke: 2px red"#,
+        &[
+            ("-webkit-text-fill-color", "rgba(0, 0, 0, 0)"),
+            ("-webkit-text-stroke-width", "2px"),
+            ("-webkit-text-stroke-color", "rgb(255, 0, 0)"),
+            ("-webkit-text-stroke", "2px rgb(255, 0, 0)"),
+        ],
+    );
+    check(
+        r#"color: #0f0; -webkit-text-stroke: thick; -webkit-text-fill-color: currentcolor"#,
+        &[
+            ("-webkit-text-fill-color", "rgb(0, 255, 0)"),
+            ("-webkit-text-stroke-width", "5px"),
+            ("-webkit-text-stroke-color", "rgb(0, 255, 0)"),
+            ("-webkit-text-stroke", "5px rgb(0, 255, 0)"),
+        ],
+    );
+    check(
+        "-webkit-text-stroke-width: 5000px",
+        &[("-webkit-text-stroke-width", "1000px")],
+    );
+}
+#[test]
 fn generated_content_counters_and_escapes() {
     check(
         r#"content:'a"b' attr(title) open-quote counter(step) counters(section, '.', upper-roman) close-quote;

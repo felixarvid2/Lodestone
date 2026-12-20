@@ -281,6 +281,9 @@ pub(crate) enum Prop {
     PositionTryFallbacks,
     PositionTryOrder,
     InterpolateSize,
+    WebkitTextStrokeWidth,
+    WebkitTextStrokeColor,
+    WebkitTextFillColor,
     Zoom,
 }
 
@@ -520,6 +523,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::PositionTryFallbacks,
     Prop::PositionTryOrder,
     Prop::InterpolateSize,
+    Prop::WebkitTextStrokeWidth,
+    Prop::WebkitTextStrokeColor,
+    Prop::WebkitTextFillColor,
     Prop::Zoom,
 ];
 
@@ -662,6 +668,9 @@ impl Prop {
                 | Prop::CaretColor
                 | Prop::ColorScheme
                 | Prop::InterpolateSize
+                | Prop::WebkitTextStrokeWidth
+                | Prop::WebkitTextStrokeColor
+                | Prop::WebkitTextFillColor
         )
     }
 }
@@ -885,6 +894,8 @@ pub(crate) enum Value {
     Spacing(Lp, Lp),
     /// A length; percentages are not allowed.
     BorderWidth(Lp),
+    /// `-webkit-text-stroke-width`: a non-negative length (no percentages).
+    TextStrokeWidth(Lp),
     BorderStyle(BorderStyle),
     FontSize(FontSizeValue),
     FontWeight(FontWeightValue),
@@ -2268,6 +2279,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-emphasis-color" => vec![Prop::TextEmphasisColor],
         "text-emphasis-position" => vec![Prop::TextEmphasisPosition],
         "text-emphasis" => vec![Prop::TextEmphasisStyle, Prop::TextEmphasisColor],
+        "-webkit-text-stroke-width" => vec![Prop::WebkitTextStrokeWidth],
+        "-webkit-text-stroke-color" => vec![Prop::WebkitTextStrokeColor],
+        "-webkit-text-stroke" => vec![Prop::WebkitTextStrokeWidth, Prop::WebkitTextStrokeColor],
+        "-webkit-text-fill-color" => vec![Prop::WebkitTextFillColor],
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
@@ -6237,6 +6252,30 @@ fn parse_specified(
                 Value::TextEmphasisStyle(style),
             );
             spec(out, Prop::TextEmphasisColor, Value::Color(color));
+        }
+        "-webkit-text-stroke-width" => spec(
+            out,
+            Prop::WebkitTextStrokeWidth,
+            Value::TextStrokeWidth(crate::text_stroke::parse_width(toks)?),
+        ),
+        "-webkit-text-stroke-color" => spec(
+            out,
+            Prop::WebkitTextStrokeColor,
+            Value::Color(parse_single_color(toks)?),
+        ),
+        "-webkit-text-fill-color" => spec(
+            out,
+            Prop::WebkitTextFillColor,
+            Value::Color(parse_single_color(toks)?),
+        ),
+        "-webkit-text-stroke" => {
+            let (width, color) = crate::text_stroke::parse_shorthand(toks)?;
+            spec(
+                out,
+                Prop::WebkitTextStrokeWidth,
+                Value::TextStrokeWidth(width),
+            );
+            spec(out, Prop::WebkitTextStrokeColor, Value::Color(color));
         }
         "text-decoration" => {
             let (line, color, style, thickness) = parse_text_decoration(toks)?;
