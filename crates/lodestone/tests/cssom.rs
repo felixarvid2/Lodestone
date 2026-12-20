@@ -307,6 +307,29 @@ const SCROLL_PAGE: &str = r#"<style>body{margin:0;height:1500px}
     </script>"#;
 
 #[test]
+fn viewport_scroll_reaches_visible_overflow_below_a_percentage_height_root() {
+    big_stack(|| {
+        for height in ["min-height", "height"] {
+            let (mut v, _) = load(&format!(
+                "<!doctype html><style>html{{height:100%}}body{{margin:0;display:flex;
+                 flex-direction:column;{height}:100%}}main{{flex:none;height:960px}}</style>
+                 <main></main>"
+            ));
+            assert_eq!(v.document_height(), 960.);
+            assert_eq!(
+                one(
+                    &mut v,
+                    "scrollTo({top:240,behavior:'instant'});console.log([scrollY,
+                     document.documentElement.scrollHeight,document.documentElement.clientHeight].join(','))"
+                ),
+                "240,960,300"
+            );
+            assert_eq!(one(&mut v, "scrollTo(0,2000);console.log(scrollY)"), "660");
+        }
+    });
+}
+
+#[test]
 fn layout_metrics_and_scrolling_elements() {
     big_stack(|| {
         let (mut v, _) = load(SCROLL_PAGE);
