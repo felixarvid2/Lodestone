@@ -92,10 +92,10 @@ fn escape(s: &str, ident: bool) -> String {
     }
     out
 }
-fn string(s: &str) -> String {
+pub(crate) fn string(s: &str) -> String {
     escape(s, false)
 }
-fn ident(s: &str) -> String {
+pub(crate) fn ident(s: &str) -> String {
     escape(s, true)
 }
 fn url(s: &str) -> String {
@@ -1073,6 +1073,26 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
                     .join(", ")
             }
         }
+    }),
+    ("animation-delay", |s, _| crate::animation::serialize(s, 3)),
+    ("animation-direction", |s, _| {
+        crate::animation::serialize(s, 5)
+    }),
+    ("animation-duration", |s, _| {
+        crate::animation::serialize(s, 1)
+    }),
+    ("animation-fill-mode", |s, _| {
+        crate::animation::serialize(s, 6)
+    }),
+    ("animation-iteration-count", |s, _| {
+        crate::animation::serialize(s, 4)
+    }),
+    ("animation-name", |s, _| crate::animation::serialize(s, 0)),
+    ("animation-play-state", |s, _| {
+        crate::animation::serialize(s, 7)
+    }),
+    ("animation-timing-function", |s, _| {
+        crate::animation::serialize(s, 2)
     }),
     ("appearance", |s, _| {
         match s.appearance {

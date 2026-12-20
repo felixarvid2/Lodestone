@@ -129,6 +129,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### CSS
 
+- CSS Animations Level 1 (M5, main thread). `@keyframes`, `animation` and the eight longhands
+  drive the same computed-value and layout path as transitions. Names are case-sensitive.
+  The last definition in the winning origin and layer applies. Duplicate offsets cascade
+  together. Each property has its own offsets and segment easing. Missing endpoints use the
+  underlying value, including earlier animations in the list. Important declarations and
+  running transitions take precedence. The timeline supports negative delays, fractional and
+  infinite repeats, direction, fill and pause/resume. Changing the list matches names from
+  right to left. The clock comes from `View::pump`, including for iframe documents and
+  `::before`, `::after` and `::marker`. Script can edit `CSSKeyframesRule` and
+  `CSSKeyframeRule`, read the sampled style and listen for the four `AnimationEvent` types.
+  Interpolation covers the engine's transition property set. Keyframes can read variables
+  but cannot animate custom properties. Web Animations, scroll timelines and off-thread
+  animation sampling are separate work. See the [limits](SECURITY_MODEL.md#css-animations).
+
 - Paged media (parser only). Stylesheets keep named and pseudo-class page selectors, `size`,
   page margins and margin boxes. Screen layout ignores them. There is no print path.
 - Colour font palettes. `font-palette` computes and inherits. `@font-palette-values` stores
@@ -2800,7 +2814,7 @@ Next, in order (the milestone each item serves in brackets):
 3. Process split and a Linux sandbox for the renderer (phase F, D12), and the wgpu compositor
    with off-thread scrolling (phase E, D13; steps 1 to 3, tiles composited on the GPU, presented
    in the shell's window and scrolled on a compositor thread, are done, see
-   [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)) and CSS animations (M5).
+   [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)) (M5). Main-thread CSS animations are in place.
 4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
    (M5). The automated proxy reached 100/100. CI also runs four workflows for local search,
    form validation and navigation. Manual usability checks remain open. The progress site

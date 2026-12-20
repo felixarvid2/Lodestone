@@ -2003,6 +2003,21 @@ style under the document CSP. It cannot load imports. Each CSSOM sheet is
 limited to 256 KiB and each rule list to 1024 rules with 16 levels of nesting.
 A document adopts up to 64 sheets totaling 1 MiB.
 
+### CSS animations
+
+Each stylesheet retains at most 256 keyframe definitions. Each definition supports up to
+128 offsets and 512 expanded declarations across those offsets. Oversized definitions are
+ignored. Names are limited to 1024 UTF-8 bytes and each longhand list to 32 entries. The
+transition parser bounds duration and delay to 10 million seconds in magnitude. Iteration
+counts can be infinite. Sampling uses division and a binary search per property. A clock
+jump across many iterations produces at most one iteration event per effect per sample.
+
+A cascade pass spends at most 8192 units on resolving animations, one per effect, offset
+and expanded declaration. Effects exceeding the remaining budget are skipped. A document
+retains at most 1024 effects, including pseudo-elements, paused and finished effects. Only
+advancing effects request frames. Events share the 16384-entry transition queue. Stylesheet
+edits use the existing origin-clean checks, size limits and rollback path.
+
 ### CSS transitions (`lode-css::transition`, `lodestone::transitions`)
 
 A page can start transitions on every element at every style change, and on its
