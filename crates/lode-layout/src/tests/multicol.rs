@@ -1,7 +1,8 @@
 //! Multi-column layout: used column count and width (CSS Multicol 1 §3.4), balancing, break
-//! opportunities, sliced boxes, overflow columns, rules and hostile input.
+//! opportunities, forced column breaks, sliced boxes, overflow columns, rules and hostile
+//! input.
 
-use lode_css::{BorderStyle, Color, ColumnFill, ComputedStyle, Gap, Overflow};
+use lode_css::{BorderStyle, BreakBetween, Color, ColumnFill, ComputedStyle, Gap, Overflow};
 
 use super::*;
 use crate::multicol::{MAX_COLUMNS, resolve_columns};
@@ -631,4 +632,267 @@ fn spanners_beyond_the_cap_act_as_none() {
         200.0,
         "the 65th is a normal box"
     );
+}
+
+/// A block of height `h` with the given `break-before` and `break-after`.
+fn broken(
+    d: &mut Doc,
+    parent: NodeId,
+    h: f32,
+    before: BreakBetween,
+    after: BreakBetween,
+) -> NodeId {
+    d.el(
+        parent,
+        "div",
+        ComputedStyle {
+            break_before: before,
+            break_after: after,
+            ..sized(h)
+        },
+    )
+}
+
+#[test]
+fn break_before_column_starts_the_box_in_the_next_column() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let mut kids = Vec::new();
+    for i in 0..6 {
+        let before = if i == 2 {
+            BreakBetween::Column
+        } else {
+            BreakBetween::Auto
+        };
+        kids.push(broken(&mut d, c, 50.0, before, BreakBetween::Auto));
+    }
+    let t = d.layout();
+    // Without the break the six blocks would balance 3 + 3 at 150px; the forced break before
+    // the third puts two blocks in column 0 and four in column 1 (200px tall).
+    for (i, k) in kids.iter().enumerate().take(2) {
+        assert_eq!(xy(&t, *k), (0.0, i as f32 * 50.0), "{i}");
+    }
+    for (i, k) in kids.iter().enumerate().skip(2) {
+        assert_eq!(xy(&t, *k), (220.0, (i - 2) as f32 * 50.0), "{i}");
+    }
+    assert_eq!(get(&t, c).dimensions.content.height, 200.0);
+    assert_eq!(column_boxes(&t, c).len(), 2);
+}
+
+#[test]
+fn break_after_column_starts_the_next_box_in_the_next_column() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let a = broken(&mut d, c, 50.0, BreakBetween::Auto, BreakBetween::Column);
+    let b = broken(&mut d, c, 50.0, BreakBetween::Auto, BreakBetween::Auto);
+    let c2 = broken(&mut d, c, 50.0, BreakBetween::Auto, BreakBetween::Auto);
+    let e = broken(&mut d, c, 50.0, BreakBetween::Auto, BreakBetween::Auto);
+    let t = d.layout();
+    // Break after the first block: one before in column 0, three after in column 1 (150px).
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, b), (220.0, 0.0));
+    assert_eq!(xy(&t, c2), (220.0, 50.0));
+    assert_eq!(xy(&t, e), (220.0, 100.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 150.0);
+}
+
+#[test]
+fn break_before_column_balances_the_remaining_columns() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(3));
+    let first = blocks(&mut d, c, 1, 40.0);
+    let b = broken(&mut d, c, 40.0, BreakBetween::Column, BreakBetween::Auto);
+    let more = blocks(&mut d, c, 3, 40.0);
+    let t = d.layout();
+    // A 40px block alone in column 0; the four 40px blocks after the break balance over
+    // columns 1 and 2 at 80px.
+    let stride = 380.0 / 3.0 + 20.0;
+    assert!(approx(xy(&t, first[0]).0, 0.0));
+    assert!(approx(xy(&t, first[0]).1, 0.0));
+    assert!(approx(xy(&t, b).0, stride));
+    assert!(approx(xy(&t, b).1, 0.0));
+    assert!(approx(xy(&t, more[0]).0, stride));
+    assert!(approx(xy(&t, more[0]).1, 40.0));
+    assert!(approx(xy(&t, more[1]).0, 2.0 * stride));
+    assert!(approx(xy(&t, more[1]).1, 0.0));
+    assert!(approx(xy(&t, more[2]).0, 2.0 * stride));
+    assert!(approx(xy(&t, more[2]).1, 40.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 80.0);
+}
+
+#[test]
+fn a_forced_break_grows_the_other_column_and_overflows_beyond_column_count() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let a = broken(&mut d, c, 50.0, BreakBetween::Auto, BreakBetween::Auto);
+    let b = broken(&mut d, c, 50.0, BreakBetween::Column, BreakBetween::Auto);
+    let more = blocks(&mut d, c, 3, 50.0);
+    let t = d.layout();
+    // One block before the break in column 0; the four blocks after need a 200px column 1.
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, b), (220.0, 0.0));
+    for (i, k) in more.iter().enumerate() {
+        assert_eq!(xy(&t, *k), (220.0, 50.0 + i as f32 * 50.0), "{i}");
+    }
+    assert_eq!(get(&t, c).dimensions.content.height, 200.0);
+
+    // A forced break before each of the second and third blocks creates a third (overflow)
+    // column past the two columns of `column-count`.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let a = blocks(&mut d, c, 1, 50.0);
+    let b = broken(&mut d, c, 50.0, BreakBetween::Column, BreakBetween::Auto);
+    let e = broken(&mut d, c, 50.0, BreakBetween::Column, BreakBetween::Auto);
+    let t = d.layout();
+    assert_eq!(xy(&t, a[0]), (0.0, 0.0));
+    assert_eq!(xy(&t, b), (220.0, 0.0));
+    assert_eq!(xy(&t, e), (440.0, 0.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 50.0);
+    assert_eq!(column_boxes(&t, c).len(), 3);
+}
+
+#[test]
+fn a_forced_break_at_the_start_or_end_is_ignored() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let first = broken(&mut d, c, 50.0, BreakBetween::Column, BreakBetween::Auto);
+    let last = broken(&mut d, c, 50.0, BreakBetween::Auto, BreakBetween::Column);
+    let t = d.layout();
+    // No empty first or last column: the two blocks balance one per column as usual.
+    assert_eq!(xy(&t, first), (0.0, 0.0));
+    assert_eq!(xy(&t, last), (220.0, 0.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 50.0);
+    assert_eq!(column_boxes(&t, c).len(), 2);
+}
+
+#[test]
+fn forced_break_with_auto_fill_and_a_fixed_height() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.column_count = Some(2);
+        s.height = LPA::Px(100.0);
+        s.column_fill = ColumnFill::Auto;
+    });
+    let a = broken(&mut d, c, 40.0, BreakBetween::Auto, BreakBetween::Auto);
+    let b = broken(&mut d, c, 40.0, BreakBetween::Column, BreakBetween::Auto);
+    let e = broken(&mut d, c, 40.0, BreakBetween::Auto, BreakBetween::Auto);
+    let t = d.layout();
+    // Column 0 would hold two 40px blocks, but the forced break moves the second to column 1.
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, b), (220.0, 0.0));
+    assert_eq!(xy(&t, e), (220.0, 40.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 100.0);
+
+    // The forced break is honoured even when the content before it overflows the height.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.column_count = Some(2);
+        s.height = LPA::Px(100.0);
+        s.column_fill = ColumnFill::Auto;
+    });
+    let tall = d.el(c, "div", sized(120.0));
+    let b = broken(&mut d, c, 30.0, BreakBetween::Column, BreakBetween::Auto);
+    let t = d.layout();
+    assert_eq!(xy(&t, tall), (0.0, 0.0));
+    assert_eq!(xy(&t, b), (220.0, 0.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 100.0);
+}
+
+#[test]
+fn a_forced_break_splits_a_nested_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let wrap = d.el(c, "div", block());
+    let a = d.el(wrap, "div", sized(50.0));
+    let b = broken(&mut d, wrap, 50.0, BreakBetween::Column, BreakBetween::Auto);
+    let e = d.el(wrap, "div", sized(50.0));
+    let t = d.layout();
+    // The wrapper continues in column 1: the block before the break in column 0, the two
+    // after it in column 1.
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, b), (220.0, 0.0));
+    assert_eq!(xy(&t, e), (220.0, 50.0));
+    assert_eq!(frags(&t, wrap).len(), 2);
+    assert_eq!(get(&t, c).dimensions.content.height, 100.0);
+}
+
+#[test]
+fn break_before_always_forces_a_column_and_page_breaks_have_no_effect() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let a = blocks(&mut d, c, 2, 50.0);
+    let b = broken(&mut d, c, 50.0, BreakBetween::Always, BreakBetween::Auto);
+    let e = broken(&mut d, c, 50.0, BreakBetween::Always, BreakBetween::Auto);
+    let t = d.layout();
+    // `always` forces a column break before each: blocks 0 and 1 share column 0, then one per
+    // column (four columns, two of them overflow columns).
+    assert_eq!(xy(&t, a[0]), (0.0, 0.0));
+    assert_eq!(xy(&t, a[1]), (0.0, 50.0));
+    assert_eq!(xy(&t, b), (220.0, 0.0));
+    assert_eq!(xy(&t, e), (440.0, 0.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 100.0);
+
+    // A page break has no effect on screen: the four blocks balance two per column.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let a = broken(&mut d, c, 50.0, BreakBetween::Auto, BreakBetween::Auto);
+    let b = broken(&mut d, c, 50.0, BreakBetween::Page, BreakBetween::Auto);
+    let c2 = blocks(&mut d, c, 2, 50.0);
+    let t = d.layout();
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, b), (0.0, 50.0));
+    assert_eq!(xy(&t, c2[0]), (220.0, 0.0));
+    assert_eq!(xy(&t, c2[1]), (220.0, 50.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 100.0);
+}
+
+#[test]
+fn a_zero_height_trailing_forced_break_is_ignored() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.column_count = Some(2);
+        s.height = LPA::Px(100.0);
+        s.column_fill = ColumnFill::Auto;
+    });
+    let a = blocks(&mut d, c, 2, 50.0);
+    let z = broken(&mut d, c, 0.0, BreakBetween::Column, BreakBetween::Auto);
+    let t = d.layout();
+    // The zero-height last box is at the end of the content, so its forced break is ignored:
+    // the two 50px blocks sit in one column and no empty trailing column is made.
+    assert_eq!(xy(&t, a[0]), (0.0, 0.0));
+    assert_eq!(xy(&t, a[1]), (0.0, 50.0));
+    assert_eq!(xy(&t, z), (0.0, 100.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 100.0);
+    assert_eq!(column_boxes(&t, c).len(), 1);
+}
+
+#[test]
+fn forced_breaks_beyond_the_column_cap_stay_bounded() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.column_count = Some(2);
+        s.column_gap = Gap::Size(LP::Px(0.0));
+    });
+    let n = crate::multicol::MAX_COLUMNS + 200;
+    for _ in 0..n {
+        broken(&mut d, c, 1.0, BreakBetween::Column, BreakBetween::Auto);
+    }
+    let t = d.layout();
+    let h = get(&t, c).dimensions.content.height;
+    assert!(h.is_finite());
+    let cols = column_boxes(&t, c).len();
+    assert!((1..=crate::multicol::MAX_COLUMNS).contains(&cols), "{cols}");
 }
