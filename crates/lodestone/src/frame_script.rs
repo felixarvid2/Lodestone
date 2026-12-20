@@ -587,11 +587,11 @@ impl FrameScript {
         }
     }
 
-    /// Work that holds the page's `LoadFinished`: the first run, script and module loads, and
-    /// the frame's `load` event.
-    pub(crate) fn pending(&self) -> usize {
+    /// The frame's first run, script loads and load event block page load.
+    /// Include worker activity only when reporting work to the embedder.
+    pub(crate) fn pending(&self, kind: crate::script::Pending) -> usize {
         let unfinished = !self.started || (!self.host.load_fired && !self.host.disabled);
-        self.host.pending_tasks() + usize::from(unfinished)
+        self.host.pending_tasks(kind) + usize::from(unfinished)
     }
 
     /// The parsed scripts have not run yet: the next pump must come at once.

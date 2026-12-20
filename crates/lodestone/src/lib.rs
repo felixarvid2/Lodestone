@@ -1961,8 +1961,20 @@ impl View {
             }
         }
         // `LoadFinished` follows the rendering update of the last arrival.
-        if self.pending_subresources() == 0 {
+        if self.load_finished_waiting.is_some()
+            && self.pending_resources(script::Pending::Load) == 0
+        {
             self.release_load_finished();
+            // The late load handlers ran after script_tick. A worker they
+            // created still needs a first turn before it can wake the host.
+            if self
+                .page
+                .as_ref()
+                .and_then(|p| p.script.as_ref())
+                .is_some_and(|s| s.worker_delay().is_some())
+            {
+                next_wakeup = Some(now);
+            }
         }
         if self.has_script_request() {
             next_wakeup = Some(now);
@@ -2929,19 +2941,22 @@ impl View {
     /// How many classic scripts, images and stylesheets of the current page are still being fetched
     /// or wait for a free fetch slot, plus the `<iframe>` documents still loading in
     /// [`LoadMode::Deferred`] (0 without a page). Those images are broken, and those
-    /// sheets not applied, until `pump()` applies them. `LoadFinished` is queued once this
-    /// reaches 0, so an embedder or test that pumps until it is 0 knows the subresources have
-    /// settled (arrived, failed or were blocked).
+    /// sheets not applied, until `pump()` applies them. Also counts one active worker
+    /// queue per document for embedders that pump until work settles. Workers never
+    /// delay `load` or `LoadFinished`, so a page exchanging messages continuously can
+    /// finish loading while this count remains positive.
     pub fn pending_subresources(&self) -> usize {
+        self.pending_resources(script::Pending::Pump)
+    }
+
+    fn pending_resources(&self, kind: script::Pending) -> usize {
         self.page.as_ref().map_or(0, |p| {
             p.images.pending()
                 + p.sheet_cache.pending()
                 + p.fonts.pending()
                 + p.subframes.pending_count()
-                + p.script
-                    .as_ref()
-                    .map_or(0, script::ScriptHost::pending_tasks)
-                + p.subframes.pending_scripts()
+                + p.script.as_ref().map_or(0, |s| s.pending_tasks(kind))
+                + p.subframes.pending_scripts(kind)
         })
     }
 
@@ -3841,7 +3856,7 @@ impl View {
         if finished {
             // `LoadFinished` waits for the page's pending `http(s)` images, as the design says:
             // `apply_image_results` queues it once they arrived, failed or were blocked.
-            if self.pending_subresources() > 0 {
+            if self.pending_resources(script::Pending::Load) > 0 {
                 self.load_finished_waiting = Some((nav, url));
             } else {
                 self.dom_fire_load();
