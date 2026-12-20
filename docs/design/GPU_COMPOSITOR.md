@@ -272,7 +272,9 @@ the compositor thread scrolls most of them itself.
   box does: `Scene::covers`, from `lode_paint::paint_rects_in` of the document layers above,
   such as a menu or the box's own bar) scrolls the box within its range on both axes at
   once and reports `CompositorEvent::BoxScrolled` with both offsets (same `seq` count as page
-  scrolls). Tiles are fetched ahead sideways too for a box that scrolls sideways. The box
+  scrolls). Tiles are fetched ahead sideways too for a box that scrolls sideways, and a box
+  in the margin around the viewport gets its tiles like the document there
+  (`Scene::tiles_for_boxes`), so a box the page scrolls into view is ready. The box
   keeps that offset (`Compositor::set_box_scroll`) until a commit says the view has seen it.
   A wheel that moves in lines glides the box as it glides the page (over `SMOOTH_SCROLL`, a
   `BoxScrolled` for each step; another wheel adds to where it is going, an instant one starts
@@ -287,8 +289,13 @@ the compositor thread scrolls most of them itself.
   box step by step, keep the layer's tiles through three offsets, scroll and glide a carousel
   sideways (and keep its tiles when the view moved it), and plan scroll groups. A lodestone test
   checks the frame and hits of a box painted this way (a solid colour and a gradient, which the
-  rasterizer places in two ways) and the boxes that stay scrolled by the tree. The 100 corpus pages
-  have no box that overflows when they load, so their frames are unchanged. Under Xvfb a box of a
+  rasterizer places in two ways) and the boxes that stay scrolled by the tree. Of the 100 corpus
+  pages at 800 x 600, 18 have scroll layers (code blocks that scroll sideways), and none hands a
+  wheel to the view but a sideways one over the page (the 5 Python pages keep a region for a
+  sidebar off screen). Scrolling 8 of them under Xvfb (55 wheel steps each) made 15 frames with a
+  hole in all, against 34 while a box below the fold got no tiles until it showed and the
+  thumb vanished at each commit; all but one are the first frames, before any tile is painted.
+  Tests check that such a box needs no new tile and that the old thumb stands in. Under Xvfb a box of a
   page in `lode-shell --window --gpu` scrolled on the thread with no wheel handed to the view, and
   its bar followed. A carousel scrolled sideways there with ten wheel steps, 1 of 59 frames with a
   hole (36 of 59 while a sideways offset still dropped the layer's tiles).
@@ -330,7 +337,10 @@ scene. `Compositor::set_scene` keeps the old scene's tiles that the new list pai
 - **Stand-ins**: a changed tile of a layer that is still there is kept aside and drawn where the
   new scene does not have its tile yet, until that arrives (`CompositorStats::tiles_stale`;
   `Drawn::holes` counts the tiles a frame left empty). A box's bar that moves with every step of
-  a glide shows a frame late instead of disappearing. Under Xvfb, gliding a box in
+  a glide shows a frame late instead of disappearing. The thumb of a scene painted at another
+  offset stands in too when it moves as far per pixel of scroll (the same thumb size): it is
+  drawn where the old scene would draw it (`Scene::thumb_shift_from`), so the bar does not
+  vanish for a frame each time the view commits while the thread scrolls. Under Xvfb, gliding a box in
   `lode-shell --window --gpu` left a hole in 1 of 121 frames (the first), where it had left
   one in 65 of 105.
 - **Tests**: a property test in `lode-paint` makes random edits to random lists (the display

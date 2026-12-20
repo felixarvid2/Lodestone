@@ -231,6 +231,9 @@ pub struct Compositor {
     /// does not have its own tile yet (an old frame of a small change, such as a moved bar,
     /// rather than a hole), until it has.
     stale: HashMap<TileKey, GpuTile>,
+    /// Where the thumb of the stale tiles of the thumb layer was painted (device px of scroll):
+    /// they are drawn moved from there, as that scene would have drawn them.
+    stale_thumb: Option<i32>,
     /// The mask of a tile drawn without one: an opaque texel.
     white: wgpu::BindGroup,
     /// The masks of the scene's scroll layers inside clip paths, by layer, for the scene of
@@ -319,6 +322,7 @@ impl Compositor {
             boxes: BoxScroll::new(),
             history: VecDeque::new(),
             stale: HashMap::new(),
+            stale_thumb: None,
             white,
             masks: (u64::MAX, Vec::new()),
         };
@@ -432,6 +436,7 @@ impl Compositor {
         self.tiles.clear();
         self.history.clear();
         self.stale.clear();
+        self.stale_thumb = None;
         self.scene = None;
     }
 
@@ -450,14 +455,37 @@ impl Compositor {
             return;
         }
         let damage = scene.damage_from(&old);
+        // The thumb layer of a scene painted at another offset (or with a changed bar) is
+        // painted again; while it is, the old thumb stands in, drawn where the old scene would
+        // draw it, if it moves as far for each pixel of scroll (the same thumb size).
+        let thumb = scene
+            .plan()
+            .layers
+            .iter()
+            .position(|l| l.kind == LayerKind::Thumb)
+            .filter(|&i| {
+                matches!(damage.get(i), Some(None))
+                    && old.plan().layers.get(i).map(|l| l.kind) == Some(LayerKind::Thumb)
+                    && old.plan().layers.len() == scene.plan().layers.len()
+                    && scene.scale() == old.scale()
+                    && scene.thumb_ratio().is_some()
+                    && scene.thumb_ratio() == old.thumb_ratio()
+            });
+        let of_thumb = |key: &TileKey| thumb == Some(key.layer as usize);
         // A changed tile of a layer that is still there stays as a stand-in; the tiles of a
         // layer that is not are dropped.
         let fits = |key: &TileKey| matches!(damage.get(key.layer as usize), Some(Some(_)));
-        self.stale.retain(|key, _| fits(key));
+        if self.tiles.keys().any(of_thumb) {
+            // The old scene's own thumb tiles replace older stand-ins.
+            self.stale.retain(|key, _| fits(key));
+            self.stale_thumb = Some(old.painted_scroll().1);
+        } else {
+            self.stale.retain(|key, _| fits(key) || of_thumb(key));
+        }
         for (key, tile) in std::mem::take(&mut self.tiles) {
             if keeps(&damage, &key) {
                 self.tiles.insert(key, tile);
-            } else if fits(&key) {
+            } else if fits(&key) || of_thumb(&key) {
                 self.stale.insert(key, tile);
             }
         }
@@ -706,6 +734,11 @@ impl Compositor {
             ),
             None => ([255; 4], Vec::new(), false, Vec::new()),
         };
+        // Where a stale thumb tile is drawn: moved from where its scene painted it.
+        let stale_thumb_dy = self
+            .stale_thumb
+            .zip(self.scene.as_ref())
+            .map(|(painted, scene)| scene.thumb_shift_from(vp.scroll_y, painted));
         // Place the tiles held; note the missing ones.
         let mut missing = Vec::new();
         let mut holes = 0;
@@ -754,7 +787,12 @@ impl Compositor {
                         }
                     }
                 }
-                Some((LayerKind::Thumb, (_, dy), _, _, _)) => y += *dy as i64,
+                Some((LayerKind::Thumb, (_, dy), _, _, _)) => {
+                    y += match (fresh, stale_thumb_dy) {
+                        (false, Some(dy)) => dy,
+                        _ => *dy,
+                    } as i64
+                }
                 _ => {}
             }
             if clip.is_some_and(|[_, _, w, h]| w == 0 || h == 0) {

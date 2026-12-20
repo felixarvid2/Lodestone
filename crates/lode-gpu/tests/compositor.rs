@@ -1171,6 +1171,42 @@ fn a_sideways_wheel_scrolls_a_carousel_on_the_compositor() {
 }
 
 #[test]
+fn a_box_below_the_fold_is_ready_when_the_page_scrolls_to_it() {
+    // The box starts 60 px below the viewport.
+    let page = BOX_PAGE.replace("height:40px", "height:300px");
+    let mut v = view(320, 240, 1.0, &page);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let layer = (0..scene.plan().layers.len())
+        .find(|&i| scene.plan().layers[i].kind == LayerKind::Scroll)
+        .expect("a scroll layer");
+    let of_box =
+        |keys: Vec<lode_gpu::TileKey>| keys.iter().filter(|k| k.layer as usize == layer).count();
+    assert_eq!(of_box(scene.tiles_for(vp, 0)), 0, "the box is not in view");
+    assert!(
+        of_box(scene.tiles_for(vp, 128)) > 0,
+        "the box is in the margin"
+    );
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    assert!(c.render(&fonts, vp, 128).unwrap().missing.is_empty());
+    // Scrolled by less than the margin, the frame needs no new tile.
+    let moved = Viewport {
+        scroll_y: 120,
+        ..vp
+    };
+    let out = c.render(&fonts, moved, 0).unwrap();
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    assert_exact(
+        &out.frame,
+        &scene,
+        &fonts,
+        moved,
+        1,
+        "the box scrolled into view",
+    );
+}
+
+#[test]
 fn a_carousel_the_view_scrolled_keeps_its_tiles() {
     let mut v = view(320, 240, 1.0, CAROUSEL_PAGE);
     let (scene, vp, fonts) = scene_of(&mut v);
@@ -2031,6 +2067,56 @@ fn a_scrollable_box_keeps_its_bar_while_the_thread_moves_the_thumb() {
         assert!(bar.len() <= 24, "at {y}: the thumb differs: {bar:?}");
         assert!(page.len() <= OUTLIERS, "at {y}: the page differs: {page:?}");
     }
+}
+
+#[test]
+fn the_old_thumb_stands_in_while_a_new_scene_paints_its_own() {
+    let mut v = view_with_bars(320, 240, PAGE);
+    let (commit, vp) = commit_with_thumb(&mut v);
+    let fonts = commit.fonts.clone().expect("fonts");
+    let mut c = compositor();
+    c.set_scene(commit.scene.clone());
+    // The page's tiles down to 200 px further are held.
+    assert!(c.render(&fonts, vp, 256).unwrap().missing.is_empty());
+    // The view paints the page again at another offset: its thumb is painted there.
+    v.scroll_page_to(200.0);
+    let s = v.paint_snapshot().expect("a page");
+    let thumb = s.thumb.expect("the bar is a movable thumb");
+    let scene = Arc::new(
+        Scene::new(s.list, s.scale, s.scroll_dependent, (0, 200))
+            .with_thumb(thumb.items, thumb.ratio),
+    );
+    c.set_scene(scene.clone());
+    let at = Viewport {
+        scroll_y: 200,
+        ..vp
+    };
+    let thumb_layer = scene
+        .plan()
+        .layers
+        .iter()
+        .position(|l| l.kind == LayerKind::Thumb)
+        .expect("a thumb layer");
+    let f = c
+        .composite_at(
+            at,
+            lode_gpu::wgpu::TextureFormat::Rgba8Unorm,
+            std::time::Instant::now(),
+        )
+        .unwrap();
+    // The thumb's tiles are painted again, and until they are the old ones show it where the
+    // new scene would (up to its anti-aliased ends: the CPU places it at a fraction).
+    assert!(
+        !f.missing.is_empty() && f.missing.iter().all(|k| k.layer as usize == thumb_layer),
+        "{:?}",
+        f.missing
+    );
+    let want = scene.reference_frame(&fonts, at);
+    let (bar, page): (Vec<_>, Vec<_>) = differences(&f.frame, &want, 2, EDGE)
+        .into_iter()
+        .partition(|(x, ..)| *x + 16 >= at.width);
+    assert!(bar.len() <= 24, "the thumb differs: {bar:?}");
+    assert!(page.is_empty(), "the page differs: {page:?}");
 }
 
 #[test]
