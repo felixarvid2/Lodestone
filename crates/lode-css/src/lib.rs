@@ -29,6 +29,7 @@ mod emphasis;
 mod env;
 mod filter;
 mod font_face;
+mod font_feature_values;
 mod font_features;
 mod font_palette;
 mod page;
@@ -105,6 +106,11 @@ pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_face::{
     FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
     MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_UNICODE_RANGES, script_font_face,
+};
+pub use font_feature_values::{
+    FeatureValueMap, FeatureValueType, FontFeatureValues, FontVariantAlternates,
+    MAX_ALTERNATE_FEATURES, MAX_ALTERNATE_REFS, MAX_FEATURE_FAMILIES, MAX_FEATURE_INDEXES,
+    MAX_FEATURE_NAME_BYTES, MAX_FEATURE_NAMES, MAX_FONT_FEATURE_VALUES_RULES,
 };
 pub use font_features::{
     FontFeatureSetting, FontKerning, FontSizeAdjust, FontVariantLigatures, FontVariantNumeric,
@@ -3071,6 +3077,14 @@ pub struct ComputedStyle {
     pub font_palette_resolved: ResolvedFontPalette,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
+    /// Inherited. `font-variant-alternates` (CSS Fonts 4 §6.8): the names as specified. See
+    /// [`ComputedStyle::font_variant_alternates_resolved`] for the features they make.
+    pub font_variant_alternates: FontVariantAlternates,
+    /// The OpenType features `font_variant_alternates` resolves to for this element's
+    /// `font-family` through the `@font-feature-values` rules (at most
+    /// [`MAX_ALTERNATE_FEATURES`]). Appended to [`ComputedStyle::font_features`] before
+    /// `font-feature-settings`.
+    pub font_variant_alternates_resolved: Arc<[([u8; 4], u32)]>,
     /// Inherited. `font-variant-ligatures` (see [`ComputedStyle::font_features`]).
     pub font_variant_ligatures: FontVariantLigatures,
     /// Inherited. `font-variant-numeric`.
@@ -3665,6 +3679,8 @@ impl Default for ComputedStyle {
             font_palette: FontPalette::Normal,
             font_palette_resolved: ResolvedFontPalette::default(),
             font_variant_caps: FontVariantCaps::Normal,
+            font_variant_alternates: FontVariantAlternates::default(),
+            font_variant_alternates_resolved: Arc::from([]),
             font_variant_ligatures: FontVariantLigatures::default(),
             font_variant_numeric: FontVariantNumeric::default(),
             font_feature_settings: Vec::new(),
@@ -4021,6 +4037,8 @@ impl ComputedStyle {
             font_palette: parent.font_palette.clone(),
             font_palette_resolved: parent.font_palette_resolved.clone(),
             font_variant_caps: parent.font_variant_caps,
+            font_variant_alternates: parent.font_variant_alternates.clone(),
+            font_variant_alternates_resolved: parent.font_variant_alternates_resolved.clone(),
             font_variant_ligatures: parent.font_variant_ligatures,
             font_variant_numeric: parent.font_variant_numeric,
             font_feature_settings: parent.font_feature_settings.clone(),
@@ -4687,6 +4705,8 @@ impl StyledDocument {
                     s.font_family = fl.font_family;
                     s.font_family_names = fl.font_family_names.clone();
                     s.font_palette_resolved = fl.font_palette_resolved.clone();
+                    s.font_variant_alternates_resolved =
+                        fl.font_variant_alternates_resolved.clone();
                 }
                 Prop::LineHeight => s.line_height = fl.line_height,
                 Prop::TextTransform => {
@@ -4698,6 +4718,11 @@ impl StyledDocument {
                     s.font_palette_resolved = fl.font_palette_resolved.clone();
                 }
                 Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,
+                Prop::FontVariantAlternates => {
+                    s.font_variant_alternates = fl.font_variant_alternates.clone();
+                    s.font_variant_alternates_resolved =
+                        fl.font_variant_alternates_resolved.clone();
+                }
                 Prop::FontVariantLigatures => s.font_variant_ligatures = fl.font_variant_ligatures,
                 Prop::FontVariantNumeric => s.font_variant_numeric = fl.font_variant_numeric,
                 Prop::FontFeatureSettings => {
@@ -5076,6 +5101,8 @@ pub struct Stylesheet {
     pub(crate) position_tries: Vec<parser::SheetPositionTry>,
     pages: Vec<PageRule>,
     palettes: Vec<FontPaletteValues>,
+    /// The valid `@font-feature-values` rules in source order.
+    feature_values: Vec<FontFeatureValues>,
     /// The valid `@property` rules in source order.
     pub(crate) properties: Vec<registered::SheetProperty>,
     /// Whether the source may use a container query length unit (see [`mentions_cq_units`]).
@@ -5137,6 +5164,7 @@ impl Default for Stylesheet {
             position_tries: Vec::new(),
             pages: Vec::new(),
             palettes: Vec::new(),
+            feature_values: Vec::new(),
             properties: Vec::new(),
             cq_units: false,
             imports: Vec::new(),
@@ -5267,6 +5295,35 @@ impl Stylesheet {
                     .is_none_or(|m| active.get(m).copied().unwrap_or(false))
             })
             .map(|f| &f.rule)
+            .collect()
+    }
+    /// Number of valid `@font-feature-values` rules that were kept (whether or not their
+    /// `@media` condition currently matches).
+    pub fn font_feature_values_count(&self) -> usize {
+        self.feature_values.len()
+    }
+    /// `@font-feature-values` rules whose enclosing conditions match the viewport, in source
+    /// order.
+    pub fn font_feature_values(&self, viewport: Viewport) -> Vec<&FontFeatureValues> {
+        self.font_feature_values_with_environment(viewport, &Environment::default())
+    }
+    /// [`Stylesheet::font_feature_values`] with the environment variables `env` that `env()` in
+    /// the media queries resolves against.
+    pub fn font_feature_values_with_environment(
+        &self,
+        viewport: Viewport,
+        env: &Environment,
+    ) -> Vec<&FontFeatureValues> {
+        if self.feature_values.is_empty() {
+            return Vec::new();
+        }
+        let active = self.active_media_with_env(viewport, env);
+        self.feature_values
+            .iter()
+            .filter(|r| {
+                r.media
+                    .is_none_or(|i| active.get(i).copied().unwrap_or(false))
+            })
             .collect()
     }
     /// Number of valid `@property` rules that were kept.
@@ -5415,6 +5472,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         position_tries: parsed.position_tries,
         pages: parsed.pages,
         palettes: parsed.palettes,
+        feature_values: parsed.feature_values,
         properties: parsed.properties,
         cq_units: mentions_cq_units(source),
         imports: parsed.imports,

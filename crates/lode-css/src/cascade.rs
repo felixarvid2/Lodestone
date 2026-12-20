@@ -17,6 +17,7 @@ use crate::custom::{
 };
 use crate::env::Environment;
 use crate::filter::SpecFilter;
+use crate::font_feature_values::FontFeatureValues;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
@@ -40,12 +41,13 @@ use crate::{
     BorderImageWidth, BorderStyle, BoxShadow, BoxSizing, Calc, CalcSize, CalcSizeBasis,
     CaptionSide, Clear, Color, ColorScheme, ComputedStyle, CornerRadius, Cursor, Direction,
     Display, Edges, EmptyCells, FieldSizing, FilterFunction, FitTolerance, FlexBasis,
-    FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust, FontStyle, FontVariantCaps,
-    FontVariantLigatures, FontVariantNumeric, Gap, Gradient, GradientPoint, GridAutoFlow,
-    GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation, ImageRendering,
-    JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear,
-    MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox,
-    OverflowWrap, OverscrollBehavior, PointerEvents, Position, PositionTryTactic, PseudoElement,
+    FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust, FontStyle, FontVariantAlternates,
+    FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap, Gradient, GradientPoint,
+    GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation,
+    ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight,
+    Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow,
+    OverflowClipBox, OverflowWrap, OverscrollBehavior, PointerEvents, Position, PositionTryTactic,
+    PseudoElement,
     ScrollbarColor, ScrollbarGutter, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument,
     Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
     TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
@@ -1961,6 +1963,16 @@ fn apply_flip_start(s: &mut ComputedStyle) {
     std::mem::swap(&mut s.align_self, &mut s.justify_self);
 }
 
+/// The font rules of the stylesheets that apply in a pass, in source order: the
+/// `@font-palette-values` and `@font-feature-values` rules, and the index of the feature value
+/// rules by lower-cased family name (each list holds source-order rule indexes).
+#[derive(Clone, Copy)]
+struct FontRules<'a> {
+    palettes: &'a [crate::FontPaletteValues],
+    feature_values: &'a [FontFeatureValues],
+    feature_family_index: &'a HashMap<String, Vec<usize>>,
+}
+
 /// Computes the style of one element from its cascaded declarations and its parent's style.
 #[allow(clippy::too_many_arguments)]
 fn compute_element(
@@ -1971,10 +1983,10 @@ fn compute_element(
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
-    palettes: &[crate::FontPaletteValues],
+    font_rules: FontRules<'_>,
 ) -> (ComputedStyle, Extra) {
     compute_element_inner(
-        cascaded, parent, pextra, rem, vp, cq, fonts, palettes, false,
+        cascaded, parent, pextra, rem, vp, cq, fonts, font_rules, false,
     )
 }
 
@@ -1989,9 +2001,11 @@ fn compute_element_letter(
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
-    palettes: &[crate::FontPaletteValues],
+    font_rules: FontRules<'_>,
 ) -> (ComputedStyle, Extra) {
-    compute_element_inner(cascaded, parent, pextra, rem, vp, cq, fonts, palettes, true)
+    compute_element_inner(
+        cascaded, parent, pextra, rem, vp, cq, fonts, font_rules, true,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2003,7 +2017,7 @@ fn compute_element_inner(
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
-    palettes: &[crate::FontPaletteValues],
+    font_rules: FontRules<'_>,
     initial_letter: bool,
 ) -> (ComputedStyle, Extra) {
     let mut s = ComputedStyle::default();
@@ -2016,7 +2030,7 @@ fn compute_element_inner(
         vp,
         cq,
         fonts,
-        palettes,
+        font_rules,
         initial_letter,
         false,
     );
@@ -2036,7 +2050,7 @@ fn compute_element_into(
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
-    palettes: &[crate::FontPaletteValues],
+    font_rules: FontRules<'_>,
     initial_letter: bool,
     inside_svg: bool,
 ) -> Extra {
@@ -2125,6 +2139,12 @@ fn compute_element_into(
         Act::Value(Value::FontVariantLigatures(v)) => *v,
         Act::Value(_) => parent.font_variant_ligatures,
     };
+    s.font_variant_alternates = match act(cascaded, Prop::FontVariantAlternates) {
+        Act::Inherit => parent.font_variant_alternates.clone(),
+        Act::Initial => FontVariantAlternates::default(),
+        Act::Value(Value::FontVariantAlternates(v)) => v.clone(),
+        Act::Value(_) => parent.font_variant_alternates.clone(),
+    };
     s.font_kerning = match act(cascaded, Prop::FontKerning) {
         Act::Inherit => parent.font_kerning,
         Act::Initial => FontKerning::Auto,
@@ -2177,7 +2197,13 @@ fn compute_element_into(
         Act::Value(_) => (parent.font_family, parent.font_family_names.clone()),
     };
     s.font_palette_resolved =
-        crate::font_palette::resolve(&s.font_palette, &s.font_family_names, palettes);
+        crate::font_palette::resolve(&s.font_palette, &s.font_family_names, font_rules.palettes);
+    s.font_variant_alternates_resolved = crate::font_feature_values::resolve(
+        &s.font_variant_alternates,
+        &s.font_family_names,
+        font_rules.feature_values,
+        font_rules.feature_family_index,
+    );
     let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s)).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,
@@ -3669,7 +3695,7 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 27] = [
+const MARKER_PROPS: [Prop; 28] = [
     Prop::Display,
     Prop::Color,
     Prop::FontSize,
@@ -3677,6 +3703,7 @@ const MARKER_PROPS: [Prop; 27] = [
     Prop::FontStyle,
     Prop::FontPalette,
     Prop::FontVariantCaps,
+    Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
     Prop::FontFeatureSettings,
@@ -3716,13 +3743,14 @@ fn restrict_marker_display(pc: &mut Cascaded) {
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
 /// `text-transform`, `line-height`, `letter-spacing`, `word-spacing` and `initial-letter`.
 /// (`float` is not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 63] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 64] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
     Prop::FontPalette,
     Prop::FontVariantCaps,
+    Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
     Prop::FontFeatureSettings,
@@ -3785,13 +3813,14 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 63] = [
 /// The properties that apply to `::placeholder` (CSS Pseudo-Elements 4 §3.4) among the supported
 /// ones: `color`, the font properties and `opacity`. Browsers also accept some other text and
 /// background properties; those are ignored here. Custom properties always apply.
-const PLACEHOLDER_PROPS: [Prop; 16] = [
+const PLACEHOLDER_PROPS: [Prop; 17] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
     Prop::FontPalette,
     Prop::FontVariantCaps,
+    Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
     Prop::FontFeatureSettings,
@@ -3810,13 +3839,14 @@ const PLACEHOLDER_PROPS: [Prop; 16] = [
 /// `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 27] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 28] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
     Prop::FontPalette,
     Prop::FontVariantCaps,
+    Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
     Prop::FontFeatureSettings,
@@ -4481,9 +4511,9 @@ fn starting_pseudo(
         &ComputedStyle,
         &Extra,
     ),
-    (sheets, palettes, cq, vp, rem, fonts, env, doc, el): (
+    (sheets, font_rules, cq, vp, rem, fonts, env, doc, el): (
         &[&Stylesheet],
-        &[crate::FontPaletteValues],
+        FontRules<'_>,
         &mut crate::container::CqState<'_>,
         Viewport,
         f32,
@@ -4546,7 +4576,7 @@ fn starting_pseudo(
         spare.give(std::mem::replace(&mut sc, allowed));
     }
     let (mut style, _) =
-        compute_element(&sc, parent, extra, rem, vp, cq.units(vp), fonts, palettes);
+        compute_element(&sc, parent, extra, rem, vp, cq.units(vp), fonts, font_rules);
     inherit_after_change(
         &mut style,
         &sc,
@@ -4748,6 +4778,11 @@ pub(crate) struct Pass<'a, 'o> {
     /// The `@font-palette-values` rules of `sheets` whose enclosing media conditions match this
     /// pass, in source order.
     palettes: Vec<crate::FontPaletteValues>,
+    /// The `@font-feature-values` rules of `sheets` whose enclosing media conditions match this
+    /// pass, in source order.
+    feature_values: Vec<FontFeatureValues>,
+    /// Indices of `feature_values` by lower-cased family name, in source order.
+    feature_family_index: HashMap<String, Vec<usize>>,
 }
 
 /// Most position try fallback styles one [`Pass`] computes; each is one more style computed from
@@ -4781,10 +4816,28 @@ impl<'a, 'o> Pass<'a, 'o> {
             .flat_map(|s| s.font_palette_values_with_environment(vp, &env))
             .cloned()
             .collect();
+        let feature_values: Vec<FontFeatureValues> = sheets
+            .iter()
+            .flat_map(|s| s.font_feature_values_with_environment(vp, &env))
+            .cloned()
+            .collect();
+        let mut feature_family_index: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, rule) in feature_values.iter().enumerate() {
+            for family in &rule.families {
+                let list = feature_family_index
+                    .entry(family.to_ascii_lowercase())
+                    .or_default();
+                if list.last() != Some(&i) {
+                    list.push(i);
+                }
+            }
+        }
         Pass {
             doc,
             sheets,
             palettes,
+            feature_values,
+            feature_family_index,
             vp,
             env,
             fonts,
@@ -4896,6 +4949,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             doc,
             sheets,
             palettes,
+            feature_values,
+            feature_family_index,
             registry,
             index,
             sibling_index,
@@ -4929,7 +4984,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             ..
         } = self;
         let data = doc.element(el)?;
-        let palette_rules: &[crate::FontPaletteValues] = palettes;
+        let palette_rules = FontRules {
+            palettes: &palettes[..],
+            feature_values: &feature_values[..],
+            feature_family_index,
+        };
         // An element with animated values neither shares nor is shared (its result is not a
         // function of the cascade inputs alone).
         let animated = anim.and_then(|a| a.get(el));

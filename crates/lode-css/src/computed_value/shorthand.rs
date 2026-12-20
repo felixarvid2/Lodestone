@@ -42,6 +42,7 @@ fn font(s: &ComputedStyle) -> String {
     let mut fields = Vec::new();
     if get(s, "font-variant-numeric") != "normal"
         || get(s, "font-variant-ligatures") != "normal"
+        || get(s, "font-variant-alternates") != "normal"
         || get(s, "font-variant-caps") == "all-small-caps"
         || get(s, "font-size-adjust") != "none"
         || get(s, "font-kerning") != "auto"
@@ -73,6 +74,7 @@ fn variant(s: &ComputedStyle) -> String {
     for name in [
         "font-variant-ligatures",
         "font-variant-caps",
+        "font-variant-alternates",
         "font-variant-numeric",
     ] {
         let v = get(s, name);

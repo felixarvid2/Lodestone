@@ -15,6 +15,7 @@ use crate::custom::{
     parse_custom_value, parse_template_with, trim_whitespace,
 };
 use crate::font_face::{MAX_FONT_FACE_RULES, SheetFontFace, parse_font_face_rule};
+use crate::font_feature_values::{MAX_FONT_FEATURE_VALUES_RULES, parse_font_feature_values_rule};
 use crate::media::{
     ContainerQuery, MediaQueryList, parse_container_prelude, parse_media_query_list,
 };
@@ -117,6 +118,7 @@ pub(crate) struct ParsedRules {
     pub position_tries: Vec<SheetPositionTry>,
     pub pages: Vec<crate::PageRule>,
     pub palettes: Vec<crate::FontPaletteValues>,
+    pub feature_values: Vec<crate::FontFeatureValues>,
     pub properties: Vec<SheetProperty>,
     pub imports: Vec<ImportRule>,
 }
@@ -472,6 +474,8 @@ struct RuleParser<'a> {
     position_tries: Vec<SheetPositionTry>,
     pages: Vec<crate::PageRule>,
     palettes: Vec<crate::FontPaletteValues>,
+    feature_values: Vec<crate::FontFeatureValues>,
+    feature_values_dropped: usize,
     font_faces_dropped: usize,
     position_tries_dropped: usize,
     properties: Vec<SheetProperty>,
@@ -562,6 +566,9 @@ impl RuleParser<'_> {
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("font-face") => {
                     i = self.parse_font_face(toks, i, parent);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("font-feature-values") => {
+                    i = self.parse_font_feature_values(toks, i, parent);
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("property") => {
                     i = self.parse_property(toks, i, parent);
@@ -1121,6 +1128,45 @@ impl RuleParser<'_> {
                 rule,
                 media: parent,
             });
+        }
+        end
+    }
+
+    /// Handles the `@font-feature-values` at `toks[i]`; returns the index after it.
+    fn parse_font_feature_values(
+        &mut self,
+        toks: &[Token],
+        i: usize,
+        parent: Option<usize>,
+    ) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && toks[j] != Token::LBrace && toks[j] != Token::Semicolon {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if j >= toks.len() || toks[j] == Token::Semicolon {
+            self.diags
+                .push("@font-feature-values rule without a block dropped".into());
+            return (j + 1).min(toks.len());
+        }
+        let (end, closed) = skip_block(toks, j);
+        if self.in_container(parent) {
+            self.diags
+                .push("@font-feature-values inside @container dropped (not supported)".into());
+            return end;
+        }
+        if self.feature_values.len() >= MAX_FONT_FEATURE_VALUES_RULES {
+            self.feature_values_dropped += 1;
+            return end;
+        }
+        let body = &toks[j + 1..if closed { end - 1 } else { end }];
+        if let Some(rule) =
+            parse_font_feature_values_rule(&toks[i + 1..j], body, parent, self.diags)
+        {
+            self.feature_values.push(rule);
         }
         end
     }
@@ -1735,6 +1781,8 @@ pub(crate) fn parse_rules(
         position_tries: Vec::new(),
         pages: Vec::new(),
         palettes: Vec::new(),
+        feature_values: Vec::new(),
+        feature_values_dropped: 0,
         font_faces_dropped: 0,
         position_tries_dropped: 0,
         properties: Vec::new(),
@@ -1837,6 +1885,12 @@ pub(crate) fn parse_rules(
             p.properties_dropped
         ));
     }
+    if p.feature_values_dropped > 0 {
+        p.diags.push(format!(
+            "{} @font-feature-values rule(s) dropped: the stylesheet exceeds {MAX_FONT_FEATURE_VALUES_RULES} of them",
+            p.feature_values_dropped
+        ));
+    }
     if p.position_tries_dropped > 0 {
         p.diags.push(format!(
             "{} @position-try rule(s) dropped: the stylesheet exceeds {MAX_POSITION_TRY_RULES} of them",
@@ -1850,6 +1904,7 @@ pub(crate) fn parse_rules(
         position_tries: p.position_tries,
         pages: p.pages,
         palettes: p.palettes,
+        feature_values: p.feature_values,
         properties: p.properties,
         rules: p.rules,
         media: p.media,

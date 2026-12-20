@@ -51,6 +51,8 @@ mod first_line;
 mod float;
 #[path = "font_family_names.rs"]
 mod font_family_names;
+#[path = "font_feature_values.rs"]
+mod font_feature_values;
 #[path = "font_features.rs"]
 mod font_features;
 #[path = "font_size_adjust.rs"]

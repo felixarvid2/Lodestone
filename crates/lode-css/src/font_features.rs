@@ -1,13 +1,15 @@
 //! `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`, `font-kerning`
 //! (CSS Fonts 4 §6.3, §6.4, §6.7 and §7.1) and `font-size-adjust` (CSS Fonts 5
-//! §7): parsing, and the OpenType feature list they make together.
+//! §7): parsing, and the OpenType feature list they make together. `font-variant-alternates`
+//! and `@font-feature-values` (CSS Fonts 4 §6.8–6.9) are in `font_feature_values.rs`; their
+//! resolved features join the list too.
 //!
 //! They are inherited. Layout hands [`ComputedStyle::font_features`] to the shaper, which
 //! applies the features to the whole text of a run. A feature the face lacks has no effect, as
 //! in browsers. `font-size-adjust` scales the used `font-size` (in layout, not here). The
-//! other `font-variant-*` longhands (`-position`, `-east-asian`, `-alternates`, `-emoji`), the
-//! other values of the `font-variant` shorthand and the other `font-size-adjust` aspect ratios
-//! (`ch-height`, `ic-width`, ...) and `from-font` are not supported.
+//! other `font-variant-*` longhands (`-position`, `-east-asian`, `-emoji`), the other values of
+//! the `font-variant` shorthand and the other `font-size-adjust` aspect ratios (`ch-height`,
+//! `ic-width`, ...) and `from-font` are not supported.
 
 use crate::tokenizer::Token;
 
@@ -256,8 +258,9 @@ pub(crate) fn parse_variant_numeric(toks: &[Token]) -> Option<FontVariantNumeric
 impl crate::ComputedStyle {
     /// The OpenType features this style asks the shaper for, in the order they apply: `kern`
     /// from `font-kerning`, the `font-variant-ligatures` ones, the `font-variant-numeric`
-    /// ones, then `font-feature-settings` (so it wins over the others for the same tag). Empty
-    /// for the initial values.
+    /// ones, the ones `font-variant-alternates` resolves to through `@font-feature-values`,
+    /// then `font-feature-settings` (so it wins over the others for the same tag). Empty for
+    /// the initial values.
     pub fn font_features(&self) -> Vec<([u8; 4], u32)> {
         let mut out: Vec<([u8; 4], u32)> = Vec::new();
         let mut push = |tag: &[u8; 4], on: bool| out.push((*tag, u32::from(on)));
@@ -302,6 +305,7 @@ impl crate::ComputedStyle {
         if n.slashed_zero {
             push(b"zero", true);
         }
+        out.extend(self.font_variant_alternates_resolved.iter().copied());
         out.extend(self.font_feature_settings.iter().map(|s| (s.tag, s.value)));
         out
     }

@@ -25,15 +25,15 @@ use crate::{
     AlignContent, AlignItems, BackgroundAttachment, BackgroundBox, BackgroundRepeat, BlendMode,
     BorderCollapse, BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display,
     EmptyCells, FieldSizing, FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning,
-    FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric,
-    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
-    ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
-    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
-    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter, ScrollbarWidth,
-    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
-    TextOrientation, TextOverflow, TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle,
-    UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
-    WritingMode,
+    FontSizeAdjust, FontStyle, FontVariantAlternates, FontVariantCaps, FontVariantLigatures,
+    FontVariantNumeric, GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens,
+    JustifyContent, LineBreak, ListStylePosition, ListStyleType, MAX_GRID_AREAS,
+    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
+    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents,
+    Position, ScrollbarGutter, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
+    TextDecorationLine, TextDecorationStyle, TextOrientation, TextOverflow, TextTransform,
+    TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign,
+    Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -136,6 +136,7 @@ pub(crate) enum Prop {
     TextTransform,
     FontPalette,
     FontVariantCaps,
+    FontVariantAlternates,
     FontVariantLigatures,
     FontVariantNumeric,
     FontFeatureSettings,
@@ -379,6 +380,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextTransform,
     Prop::FontPalette,
     Prop::FontVariantCaps,
+    Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
     Prop::FontFeatureSettings,
@@ -627,6 +629,7 @@ impl Prop {
                 | Prop::TextTransform
                 | Prop::FontPalette
                 | Prop::FontVariantCaps
+                | Prop::FontVariantAlternates
                 | Prop::FontVariantLigatures
                 | Prop::FontVariantNumeric
                 | Prop::FontFeatureSettings
@@ -1006,6 +1009,7 @@ pub(crate) enum Value {
     Hyphens(Hyphens),
     FontPalette(crate::FontPalette),
     FontVariantCaps(FontVariantCaps),
+    FontVariantAlternates(FontVariantAlternates),
     FontVariantLigatures(FontVariantLigatures),
     FontVariantNumeric(FontVariantNumeric),
     FontFeatureSettings(Vec<FontFeatureSetting>),
@@ -2130,6 +2134,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::FontFamily,
             Prop::FontPalette,
             Prop::FontVariantCaps,
+            Prop::FontVariantAlternates,
             Prop::FontVariantLigatures,
             Prop::FontVariantNumeric,
             Prop::FontFeatureSettings,
@@ -2147,7 +2152,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
         "font-palette" => vec![Prop::FontPalette],
-        "font-variant" | "font-variant-caps" => vec![Prop::FontVariantCaps],
+        "font-variant" => vec![Prop::FontVariantCaps, Prop::FontVariantAlternates],
+        "font-variant-caps" => vec![Prop::FontVariantCaps],
+        "font-variant-alternates" => vec![Prop::FontVariantAlternates],
         "font-variant-ligatures" => vec![Prop::FontVariantLigatures],
         "font-variant-numeric" => vec![Prop::FontVariantNumeric],
         "font-feature-settings" => vec![Prop::FontFeatureSettings],
@@ -2977,6 +2984,11 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         out,
         Prop::FontPalette,
         Value::FontPalette(crate::FontPalette::Normal),
+    );
+    spec(
+        out,
+        Prop::FontVariantAlternates,
+        Value::FontVariantAlternates(FontVariantAlternates::default()),
     );
     spec(
         out,
@@ -5341,10 +5353,21 @@ fn parse_specified(
             Prop::FontPalette,
             Value::FontPalette(crate::FontPalette::parse(one()?)?),
         ),
-        // `font-variant` only takes the caps keywords the engine implements; its other
-        // sub-properties (ligatures, numerics, ...) are not supported, so every other value
-        // (`none`, `petite-caps`, `unicase`, ...) is invalid.
-        "font-variant" | "font-variant-caps" => {
+        // `font-variant` takes the caps keywords and `font-variant-alternates` components the
+        // engine implements; its other sub-properties (ligatures, numerics, ...) are not in
+        // its syntax here, so every other value (`none`, `petite-caps`, `unicase`, ...) is
+        // invalid.
+        "font-variant" => {
+            let (caps, alternates) =
+                crate::font_feature_values::parse_font_variant_shorthand(toks)?;
+            spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(caps));
+            spec(
+                out,
+                Prop::FontVariantAlternates,
+                Value::FontVariantAlternates(alternates),
+            );
+        }
+        "font-variant-caps" => {
             let c = match kw(one()?)?.as_str() {
                 "normal" => FontVariantCaps::Normal,
                 "small-caps" => FontVariantCaps::SmallCaps,
@@ -5353,6 +5376,13 @@ fn parse_specified(
             };
             spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(c));
         }
+        "font-variant-alternates" => spec(
+            out,
+            Prop::FontVariantAlternates,
+            Value::FontVariantAlternates(crate::font_feature_values::parse_variant_alternates(
+                toks,
+            )?),
+        ),
         "font-variant-ligatures" => spec(
             out,
             Prop::FontVariantLigatures,

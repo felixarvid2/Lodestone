@@ -1262,6 +1262,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             "none".into()
         }
     }),
+    ("font-variant-alternates", |s, _| {
+        text::alternates(&s.font_variant_alternates)
+    }),
     ("font-variant-caps", |s, _| {
         match s.font_variant_caps {
             crate::FontVariantCaps::Normal => "normal",
@@ -2129,6 +2132,7 @@ mod tests {
             ("font-synthesis-small-caps", "auto"),
             ("font-synthesis-style", "auto"),
             ("font-synthesis-weight", "auto"),
+            ("font-variant-alternates", "normal"),
             ("font-variant-caps", "normal"),
             ("font-variant-ligatures", "normal"),
             ("font-variant-numeric", "normal"),
